@@ -501,9 +501,8 @@ def test_a_write_that_copies_to_another_value_releases_only_the_hashed_value():
     approved = p.writes["phone"]
     t = _tampered(sp, 0, writes={**p.writes, "phone": _Shifty(approved)})
     assert t.digest == sp.digest
-    released = ls.release_writes(t, _approval(t))
-    assert released["google_business_profile"]["phone"] == approved
-    assert type(released["google_business_profile"]["phone"]) is str
+    with pytest.raises(ValueError):                    # round 4: no subclass anywhere in a plan is read at all
+        ls.release_writes(t, _approval(t))
 
 
 def test_a_str_subclass_action_that_hashes_as_a_conflict_releases_nothing():
@@ -525,8 +524,8 @@ def test_a_hostile_object_in_a_plan_raises_only_value_error():
     sp = ls.plan(business(listing(phone="(602) 555-0999")))
     p = sp.platforms[0]
     t = _tampered(sp, 0, writes={**p.writes, "phone": _Boom(p.writes["phone"])})
-    released = ls.release_writes(t, _approval(t))    # never deep-copied: the release comes from the hashed JSON
-    assert type(released["google_business_profile"]["phone"]) is str
+    with pytest.raises(ValueError):
+        ls.release_writes(t, _approval(t))
     t2 = _tampered(sp, 0, writes={**p.writes, "phone": object()})
     with pytest.raises(ValueError):
         ls.release_writes(t2, _approval(sp))
@@ -588,3 +587,56 @@ def test_a_digest_whose_comparison_raises_gives_only_value_error():
         ls.release_writes(bad, _approval(sp))
     with pytest.raises(ValueError):
         ls.release_writes(sp, _approval(sp, plan_digest="é" * 64))
+
+
+
+class _FlipOnItems(dict):
+    """Same content; flips the next platform to synced the first time the plan is serialised (AEGIS SEO-L1 round 4)."""
+    target = None
+
+    def items(self):
+        if _FlipOnItems.target is not None:
+            object.__setattr__(_FlipOnItems.target, "mark_synced", True)
+        return super().items()
+
+
+class _ExitOnItems(dict):
+    def items(self):
+        raise SystemExit("boom")
+
+
+@pytest.mark.parametrize("cls", [_FlipOnItems, _ExitOnItems])
+def test_a_dict_subclass_anywhere_in_a_plan_is_refused_before_any_serialisation(cls):
+    import dataclasses
+    sp = ls.plan(business(listing(phone="(602) 555-0999"), listing("yelp", status="timeout")))
+    p0 = sp.platforms[0]
+    t = _tampered(sp, 0, observed=cls(p0.observed))
+    _FlipOnItems.target = t.platforms[1]
+    try:
+        with pytest.raises(ValueError):
+            ls.answer_rows(t)
+        with pytest.raises(ValueError):
+            ls.release_writes(t, _approval(sp))
+        assert t.platforms[1].mark_synced is False
+    finally:
+        _FlipOnItems.target = None
+
+
+_DEEP: list = ["deep"]
+for _ in range(15):
+    _DEEP = [_DEEP]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), object(), {1: "x"}, _DEEP])
+def test_a_value_plan_never_makes_is_refused(value):
+    sp = ls.plan(business(listing(phone="(602) 555-0999")))
+    t = _tampered(sp, 0, observed={**sp.platforms[0].observed, "phone": value})
+    with pytest.raises(ValueError):
+        ls.answer_rows(t)
+
+
+def test_an_unknown_field_name_anywhere_in_a_plan_is_refused():
+    sp = ls.plan(business(listing(phone="(602) 555-0999")))
+    for change in ({"conflict_fields": ("address",)}, {"rollback": {"address": "x"}}, {"observed": {"address": {}}}):
+        with pytest.raises(ValueError):
+            ls.answer_rows(_tampered(sp, 0, **change))

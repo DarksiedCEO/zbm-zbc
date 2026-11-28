@@ -1677,3 +1677,12 @@ Both are fixed. The released writes are now rebuilt from the exact canonical JSO
 - the plan still hashes to its own digest.
 
 The rows are rebuilt from the plan's canonical JSON, so they hold plain values only.
+
+**SEO-L1, AEGIS round 4 (Nov 28 2026).** Round 4 found two High issues.
+- **The rows did not come from the checked text.** `answer_rows` serialised the plan twice: once to check the digest, then again to build the rows. A dict subclass nested in an honest plan's `observed` changed the plan between the two serialisations. It set a platform error to synced while the digest still matched.
+- **Some errors escaped as something other than ValueError.** The same nested subclass could raise SystemExit straight out of the readers.
+
+**Fixed:**
+- Before anything is serialised, every nested value is now walked with exact JSON types: dict with str keys, list, tuple, str, int, finite float, bool, None. Depth is bounded. A subclass anywhere is refused, so no caller code runs while a plan is read.
+- Field names in `conflict_fields`, `writes`, `rollback` and `observed` must be known.
+- The plan is serialised exactly once. That one text is what is hashed, compared against the digest, and parsed for the rows or the release.

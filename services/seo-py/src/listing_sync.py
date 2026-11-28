@@ -329,32 +329,62 @@ def release_writes(sync_plan: object, approval: object) -> dict:
         raise ValueError("the plan or the approval cannot be read") from exc
 
 
-def _plan_shape(sync_plan: object) -> None:
-    """Exact types throughout: no subclass of the plan, its platforms or its digest can stand in for the real thing."""
+def _plain(value: object, depth: int = 0) -> None:
+    """Exact JSON types only (dict with str keys, list, tuple, str, int, float, bool, None), finite numbers, bounded
+    depth: no subclass anywhere, so no caller code runs while the plan is checked or serialised."""
+    if depth > 12:
+        raise ValueError("the plan nests too deep")
+    t = type(value)
+    if value is None or t is str or t is bool or t is int:
+        return
+    if t is float:
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("the plan holds a number JSON cannot carry")
+        return
+    if t is list or t is tuple:
+        for v in value:
+            _plain(v, depth + 1)
+        return
+    if t is dict:
+        for k, v in value.items():
+            if type(k) is not str:
+                raise ValueError("the plan holds a key that is not text")
+            _plain(v, depth + 1)
+        return
+    raise ValueError("the plan holds a value plan() never makes")
+
+
+def _plan_text(sync_plan: object) -> str:
+    """The plan's one canonical text, after checking that the plan is exactly in the form plan() makes and still hashes
+    to its own digest. Both public readers use only this text (checked once, read once: AEGIS SEO-L1 round 4)."""
     if type(sync_plan) is not SyncPlan:
         raise ValueError("this needs a SyncPlan from plan()")
     if type(sync_plan.business_id) is not str or type(sync_plan.digest) is not str or \
             type(sync_plan.platforms) is not tuple or not all(type(p) is PlatformPlan for p in sync_plan.platforms):
         raise ValueError("the plan is not in the form plan() makes")
+    known = set(SYNC_FIELDS)
     for p in sync_plan.platforms:
         if (type(p.platform) is not str or p.platform not in PLATFORMS or type(p.action) is not str
                 or p.action not in ACTIONS or type(p.fields) is not tuple
-                or not all(type(f) is str and f in SYNC_FIELDS for f in p.fields)
+                or not all(type(f) is str and f in known for f in p.fields)
                 or type(p.mark_synced) is not bool or p.mark_synced is not (p.action == "none")
                 or type(p.needs_approval) is not bool or p.needs_approval is not (p.action == "update_with_approval")
                 or type(p.reason) is not str or type(p.conflict_fields) is not tuple
-                or not all(type(f) is str for f in p.conflict_fields)
+                or not all(type(f) is str and f in known for f in p.conflict_fields)
                 or type(p.writes) is not dict or type(p.rollback) is not dict or type(p.observed) is not dict
-                or not all(type(k) is str for d in (p.writes, p.rollback, p.observed) for k in d)
+                or not all(type(k) is str and k in known for d in (p.writes, p.rollback, p.observed) for k in d)
                 or (p.action != "update_with_approval" and p.writes)):
             raise ValueError("the plan is not in the form plan() makes")
-    if not hmac.compare_digest(hashlib.sha256(_canonical(sync_plan.business_id, sync_plan.platforms)
-                                              .encode("ascii")).hexdigest(), sync_plan.digest):
+        for d in (p.writes, p.rollback, p.observed):
+            _plain(d)
+    text = _canonical(sync_plan.business_id, sync_plan.platforms)
+    if not hmac.compare_digest(hashlib.sha256(text.encode("ascii")).hexdigest(), sync_plan.digest):
         raise ValueError("the plan changed after plan() made it")
+    return text
 
 
 def _release(sync_plan: object, approval: object) -> dict:
-    _plan_shape(sync_plan)
+    text = _plan_text(sync_plan)
     if type(approval) is not dict or set(approval) != {"tier", "approved_by", "plan_digest"}:
         raise ValueError("an approval must hold exactly tier, approved_by and plan_digest")
     if type(approval["tier"]) is not int or approval["tier"] != 0:
@@ -362,15 +392,10 @@ def _release(sync_plan: object, approval: object) -> dict:
     _text(approval["approved_by"], "approved_by", clean=True)
     if type(approval["plan_digest"]) is not str:
         raise ValueError("the approval names another plan")
-    # The released writes are rebuilt from the exact canonical JSON of the plan, and the digest compared is the one
-    # computed here, never the plan's own digest object: neither a str subclass inside the plan nor one standing in for
-    # its digest can make the release differ from what was approved (AEGIS SEO-L1 rounds 1-2).
-    text = _canonical(sync_plan.business_id, sync_plan.platforms)
-    computed = hashlib.sha256(text.encode("ascii")).hexdigest()
-    if not hmac.compare_digest(computed, approval["plan_digest"]):
+    # The released writes are rebuilt from the one canonical text that was checked and hashed here; the digest compared
+    # is the one computed from that text (AEGIS SEO-L1 rounds 1-4).
+    if not hmac.compare_digest(hashlib.sha256(text.encode("ascii")).hexdigest(), approval["plan_digest"]):
         raise ValueError("the approval names another plan, or the plan changed after it was approved")
-    if not hmac.compare_digest(computed, sync_plan.digest):
-        raise ValueError("the plan changed after it was approved")
     body = json.loads(text)
     out: dict = {}
     for p in body["platforms"]:
@@ -389,8 +414,7 @@ def answer_rows(sync_plan: object) -> list[dict[str, Any]]:
     field, ``mark_synced`` true only for ``none``, and the digest plan() gave it, raises ValueError and nothing else.
     The rows are rebuilt from the plan's canonical JSON, so they hold plain values only."""
     try:
-        _plan_shape(sync_plan)
-        body = json.loads(_canonical(sync_plan.business_id, sync_plan.platforms))
+        body = json.loads(_plan_text(sync_plan))
         return [{"platform": p["platform"], "action": p["action"], "fields": p["fields"], "mark_synced": p["mark_synced"]}
                 for p in body["platforms"]]
     except ValueError:
