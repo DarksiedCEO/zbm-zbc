@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 import re
 import unicodedata
@@ -320,26 +321,42 @@ def release_writes(sync_plan: object, approval: object) -> dict:
     only (never a conflict, an error or an in-sync listing). The approval must be exactly
     ``{"tier": 0, "approved_by": <non-empty text>, "plan_digest": <this plan's digest>}``, and the plan must still
     hash to its digest; anything else raises ValueError and releases nothing. Returns copies."""
+    try:
+        return _release(sync_plan, approval)
+    except ValueError:
+        raise
+    except Exception as exc:      # no TypeError, AttributeError or RecursionError escapes (AEGIS SEO-L1 round 2)
+        raise ValueError("the plan or the approval cannot be read") from exc
+
+
+def _plan_shape(sync_plan: object) -> None:
+    """Exact types throughout: no subclass of the plan, its platforms or its digest can stand in for the real thing."""
     if type(sync_plan) is not SyncPlan:
-        raise ValueError("release_writes needs a SyncPlan from plan()")
+        raise ValueError("this needs a SyncPlan from plan()")
+    if type(sync_plan.business_id) is not str or type(sync_plan.digest) is not str or \
+            type(sync_plan.platforms) is not tuple or not all(type(p) is PlatformPlan for p in sync_plan.platforms):
+        raise ValueError("the plan is not in the form plan() makes")
+
+
+def _release(sync_plan: object, approval: object) -> dict:
+    _plan_shape(sync_plan)
     if type(approval) is not dict or set(approval) != {"tier", "approved_by", "plan_digest"}:
         raise ValueError("an approval must hold exactly tier, approved_by and plan_digest")
     if type(approval["tier"]) is not int or approval["tier"] != 0:
         raise ValueError("listing writes need a tier-0 approval")
     _text(approval["approved_by"], "approved_by", clean=True)
-    if type(approval["plan_digest"]) is not str or approval["plan_digest"] != sync_plan.digest:
+    if type(approval["plan_digest"]) is not str:
         raise ValueError("the approval names another plan")
-    # The released writes are rebuilt from the exact canonical JSON that hashes to the approved digest, never read
-    # from the plan's own objects: a str subclass or an object with its own __deepcopy__ inside the plan cannot make
-    # the release differ from what was hashed (AEGIS SEO-L1 round 1).
-    try:
-        text = _canonical(sync_plan.business_id, sync_plan.platforms)
-        same = hashlib.sha256(text.encode("ascii")).hexdigest() == sync_plan.digest
-        body = json.loads(text) if same else None
-    except Exception as exc:
-        raise ValueError("the plan cannot be read") from exc
-    if not same:
+    # The released writes are rebuilt from the exact canonical JSON of the plan, and the digest compared is the one
+    # computed here, never the plan's own digest object: neither a str subclass inside the plan nor one standing in for
+    # its digest can make the release differ from what was approved (AEGIS SEO-L1 rounds 1-2).
+    text = _canonical(sync_plan.business_id, sync_plan.platforms)
+    computed = hashlib.sha256(text.encode("ascii")).hexdigest()
+    if not hmac.compare_digest(computed, approval["plan_digest"]):
+        raise ValueError("the approval names another plan, or the plan changed after it was approved")
+    if not hmac.compare_digest(computed, sync_plan.digest):
         raise ValueError("the plan changed after it was approved")
+    body = json.loads(text)
     out: dict = {}
     for p in body["platforms"]:
         if p["action"] == "update_with_approval" and p["needs_approval"] is True and p["writes"]:
@@ -353,8 +370,12 @@ def release_writes(sync_plan: object, approval: object) -> dict:
 
 def answer_rows(sync_plan: object) -> list[dict[str, Any]]:
     """The plan in the pool's answer shape: ``{"platform", "action", "fields", "mark_synced"}`` per platform.
-    Anything but a SyncPlan raises ValueError."""
-    if type(sync_plan) is not SyncPlan:
-        raise ValueError("answer_rows needs a SyncPlan from plan()")
-    return [{"platform": p.platform, "action": p.action, "fields": list(p.fields), "mark_synced": p.mark_synced}
-            for p in sync_plan.platforms]
+    Anything but a plan in the form plan() makes raises ValueError and nothing else."""
+    try:
+        _plan_shape(sync_plan)
+        return [{"platform": p.platform, "action": p.action, "fields": list(p.fields), "mark_synced": p.mark_synced}
+                for p in sync_plan.platforms]
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("the plan cannot be read") from exc

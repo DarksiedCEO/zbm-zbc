@@ -259,7 +259,7 @@ def test_the_module_imports_no_network_clock_or_randomness():
     tree = ast.parse(Path(ls.__file__).read_text(encoding="utf-8"))
     names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | \
         {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert names == {"__future__", "copy", "hashlib", "json", "re", "unicodedata", "dataclasses", "typing", "nap"}
+    assert names == {"__future__", "copy", "hashlib", "hmac", "json", "re", "unicodedata", "dataclasses", "typing", "nap"}
 
 
 # ---------------------------------------------------------------- must-never 2: never overwrite an owner hand edit
@@ -519,3 +519,55 @@ def test_a_hostile_object_in_a_plan_raises_only_value_error():
 def test_answer_rows_refuses_anything_but_a_plan(bad):
     with pytest.raises(ValueError):
         ls.answer_rows(bad)
+
+
+class _AlwaysEqual(str):
+    def __eq__(self, other):
+        return True
+
+    def __ne__(self, other):
+        return False
+
+    __hash__ = str.__hash__
+
+
+def test_a_digest_that_claims_to_equal_anything_releases_nothing():
+    import dataclasses
+    a = ls.plan(business(listing("yelp", phone="(602) 555-0999")))
+    b = ls.plan(business(listing(log=[edit("name", days=1)], name="Owner Hand Edit LLC")))
+    assert b.platforms[0].action == "surface_conflict"
+    forged = _tampered(b, 0, action="update_with_approval", needs_approval=True, writes={"name": "Overwritten"})
+    forged = dataclasses.replace(forged, digest=_AlwaysEqual(a.digest))
+    with pytest.raises(ValueError):
+        ls.release_writes(forged, _approval(a))
+
+
+class _RaisingNe(str):
+    def __ne__(self, other):
+        raise TypeError("boom")
+
+    def __eq__(self, other):
+        raise TypeError("boom")
+
+    __hash__ = str.__hash__
+
+
+@pytest.mark.parametrize("platforms", [None, (1,), ("x",), [], (object(),)])
+def test_a_plan_in_another_form_raises_only_value_error(platforms):
+    import dataclasses
+    sp = ls.plan(business(listing(phone="(602) 555-0999")))
+    bad = dataclasses.replace(sp, platforms=platforms)
+    with pytest.raises(ValueError):
+        ls.answer_rows(bad)
+    with pytest.raises(ValueError):
+        ls.release_writes(bad, _approval(sp))
+
+
+def test_a_digest_whose_comparison_raises_gives_only_value_error():
+    import dataclasses
+    sp = ls.plan(business(listing(phone="(602) 555-0999")))
+    bad = dataclasses.replace(sp, digest=_RaisingNe(sp.digest))
+    with pytest.raises(ValueError):
+        ls.release_writes(bad, _approval(sp))
+    with pytest.raises(ValueError):
+        ls.release_writes(sp, _approval(sp, plan_digest="é" * 64))

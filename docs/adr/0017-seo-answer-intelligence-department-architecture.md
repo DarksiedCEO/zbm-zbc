@@ -1654,3 +1654,12 @@ so is confirming an approved write before marking it synced; GBP and the other p
 - **A TypeError could escape.**
 
 Both are fixed. The released writes are now rebuilt from the exact canonical JSON that hashes to the approved digest, so no object inside the plan is ever copied or compared. The rebuild refuses any unknown platform or field with ValueError. `answer_rows` now refuses anything that is not a plan.
+
+**SEO-L1, AEGIS round 2 (Nov 28 2026).** Two High findings.
+- **Forged digest.** A plan's own `digest` object was still trusted. A str subclass whose `__eq__` and `__ne__` always agree let an approval for one plan release another plan's writes, over an owner's hand edit.
+- **Wrong error type.** A comparison that raised, or a plan holding junk platforms, let errors other than ValueError escape.
+
+**Fixed.** `release_writes` and `answer_rows` now require exact types throughout: the plan, its business id, its platforms tuple, each PlatformPlan and its digest. The release now works like this:
+- It computes the digest from the plan's canonical JSON itself.
+- It compares that digest with `hmac.compare_digest` against both the approval and the plan's recorded digest, and both must be plain str.
+- It turns any other error into ValueError.
