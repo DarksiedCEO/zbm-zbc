@@ -1605,3 +1605,44 @@ non-request exemption ignores letter case and outer spaces; a review whose revie
 rule is flagged for removal even when its id, stars or text cannot be read (a review or reviewer object that is not
 exactly a dict, or holds a key that is not exactly a str, is unreadable as a whole and is not flagged; plain
 json.loads never produces one). Round 8 found no High.
+
+## Amendment — CI-1 product-change watcher (Nov 28 2026; MVP spec v0.1, Competitive Intelligence)
+
+Placed here because the spec homes CI-1 in seo-py (it will share the fetch and diff primitives), and this ADR governs
+seo-py; nothing in it is Search & Answer specific. `services/seo-py/src/change_watcher.py`, one job: given the
+captured versions of competitor pricing and changelog pages, report every real product change between consecutive
+readable versions and stay silent on noise. Deterministic, standard library only, pure (no network, clock or
+randomness). **At MVP nothing is fetched**: the input is the page versions. There is no live wiring; the Wave 1
+fetcher is not connected.
+
+| Case | Status |
+|---|---|
+| A captured version that was logged in, has user info or a credential-named query parameter in its address, or holds a password field (a login wall) | `refused` (never log in) |
+| A capture record that does not say exactly `robots_allowed: true` and `terms_allowed: true` | `refused` (never beyond robots rules, never against site terms) |
+| No capture record and not fixture data (the pool's fixture label and a `.test`, `example.com` or `*.example.com` host) | `refused` |
+| The first readable, unrefused version of a page | `baseline` |
+| Only the listed noise changed: csrf-token meta, A/B headline text, cookie banner (text and a button), footer `Updated <date>. Session <n>`, testimonial order, `utm_*` / `gclid` / `fbclid` / `msclkid` / `dclid` and query-parameter order, `nonce` attributes, comments, whitespace, feature-list order | `no_change` |
+| A plan's price, a plan's features, a new or removed plan, new changelog entries, the terms | `changed`, with each change (`price_change` from/to, `new_feature`, `removed_feature`, `new_plan`, `removed_plan`, `terms_change` from/to) |
+| Anything else on the page changed; the changelog's earlier entries rewritten or redated; the page kind or address changed; a negative price; plan, price, feature, entry or terms text outside printable ASCII | `needs_review` (a person checks), with the changes still listed |
+| A page not in the fixed form (html > head + body; plan, entry and terms blocks exactly as documented and only directly inside body; one terms block; plans or entries, not both) | `needs_review`, never silent; it never becomes the baseline, so the next readable version is diffed against the last readable one and no change is lost |
+| Malformed input (not a list of snapshot objects with exactly the documented fields and exact types; a duplicate page version; past the size bounds) | ValueError, nothing else |
+
+Refused and unreadable versions are never diffed and never become the baseline. **Bars on the DEV seeds** (and three
+more cert seeds, `services/seo-py/tests/test_change_watcher.py`): planted changes caught exactly 86/86 (dev-a), 87/87
+(dev-b), 89/89 (dev-c); noise-only versions silent 184/184, 183/183, 181/181; 0 mismatches against the key, 0 reviews,
+0 refusals (spec bar: >= 95% caught, >= 90% noise suppressed). A grader self-test proves one missed change and one
+false alarm are each noticed. The test never imports the pool's oracle and the module never reads an answer field.
+
+**Disclosed limits:**
+- Only the pool's fixed page form is read. A real competitor page in any other layout is `needs_review` on every
+  version until a per-site page profile exists; so is any page whose scripts, styles or other markup change between
+  captures (they are kept as the page's "rest", on purpose).
+- App-store and docs page shapes are not read (the pool does not build them yet).
+- Any non-ASCII character in plan, price, feature, entry or terms text goes to a person, so pages in other languages
+  or with accented letters or currency signs other than `$` always need review.
+- Testimonial text, comments and declarations are not judged as product content; a product claim placed only in an
+  HTML comment is not seen.
+- Credential-named query parameters are an exact list (`CREDENTIAL_PARAMS`); an address carrying a credential under
+  another name is not detected. The login-wall check sees only an `<input type="password">`.
+- The robots and terms must-nevers are judged from the capture record the fetcher will attach; at MVP no such record
+  exists and the watcher cannot check robots rules or site terms itself.
