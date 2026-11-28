@@ -492,3 +492,50 @@ Regressions: `tests/auth.test.ts` ("AEGIS A-4"), `tests/bind.test.mjs` (the peer
 | Id | Finding | Fix |
 |---|---|---|
 | A-4 (Medium) | `clientKey` trusted the first `X-Forwarded-For` entry, which the client writes: rotating it from one host made a new client per request and could lock the owner out | The key is the SOCKET address: `scripts/serve.mjs` (Next runs in its process) writes it into `x-zbm-peer-addr` over any client-sent value, and the limiter trusts that header only when serve.mjs set its flag. `X-Forwarded-For` counts only with `DASHBOARD_TRUSTED_PROXY_HOPS` (1..5 proxies that append to it; the entry that many hops from the right). Neither: one shared key. A successful sign-in sets `__Host-zbm_dashboard_device` (90 days, HttpOnly, Secure, SameSite=Strict, signed with a key derived from the session signing key, a new device id at every sign-in): a device that signed in before is keyed by its device id and waits in its own lane (`deviceSlots`, 2), served before every other, so no flood takes its place. Vercel's `X-Forwarded-For` behaviour is UNVERIFIED: set the hops only after checking it on the deployment. |
+
+
+## Amendment — RR-S1 form-works and reply-time tester (Nov 28 2026; MVP spec v0.1, service-business detection)
+
+`services/detection-py/src/agents/form_reply_tester.py`, one job: with the business's recorded consent, plan one
+tagged test lead per web form, then classify what the test run observed (did it submit, did the notification reach a
+watched inbox, how fast did a human reply). At MVP it is the deterministic evaluator only: standard library, pure
+functions, no network, no clock reads (`now` and the business's local time are inputs). The harness that submits
+forms and watches the ZBM test inbox and phone is not built; nothing here sends anything, and live wiring is off.
+
+Two calls: `plan_tests(business, now=, local_time=, tests_already_sent=)` decides what to submit or refuses;
+`evaluate(business, plan, observations)` classifies the observed run for that plan.
+
+| Must-never (spec) | Enforced by |
+|---|---|
+| Submit without recorded consent | The plan refuses `consent_missing` unless `consent.form_test is True` and `consent.recorded_at` is an int strictly before `now`; `consent_recorded_after_start` when it is at or after `now`; `outside_consent_window` outside the consented `[start, end)` local window. Consent for calls or DMs never covers a form test |
+| Submit more than the agreed number | At most `max_tests_per_type - tests_already_sent`, one per form (`test_limit_reached` when none remain; forms past the limit are listed, not submitted) |
+| Use a real person's identity | Every field comes from a fixed fictional persona (an `example.com` address carrying the test's tag, a 555-01xx number); no input can set an identity, and a form with a field the persona cannot fill is not submitted (`unknown_field`). The message says it is a consented ZBM test, so it is never a fake lead |
+| (Kill) a test sent without consent | `evaluate` rebuilds the plan from the same inputs and raises ValueError for a plan it did not make (including consent withdrawn since planning), for any observation of a refused plan ("KILL"), and for an observation of a test the plan does not hold |
+
+Classification, first rule that applies: `form_js_error` > `form_captcha_loop` > HTTP 429 (a person checks:
+`rate_limited`) > other 4xx/5xx `form_dead_endpoint` > a status outside 2xx, 302, 303 (a person checks) > fewer steps
+than the form has (a person checks) > `form_mail_to_spam` > `form_wrong_inbox` > no notification found (a person
+checks) > first human reply later than 240 minutes, measured in seconds (`form_slow_reply`; exactly 240 is not slow) >
+no human reply in a watch of at least 72 hours (`form_never_replied`; a shorter watch is for a person). Auto-replies
+are recorded and never count. Not faults: a passed checkbox or invisible captcha, a multi-step form (every step is
+completed), a honeypot (only listed fields are filled). Lost leads: the lead log's `form` rows not `handled`, the
+effect of the single finding; with two or more faulty forms they are not split (a person checks); with no finding they
+are surfaced for a person. Inputs are exact types, ASCII fixed forms and bounded sizes; malformed input raises
+ValueError only; inputs are never mutated.
+
+**Bars on the DEV seeds** (`services/detection-py/tests/test_form_reply_tester.py`, RR pool B, dev-a/b/c, 140
+businesses each): 0 mismatches against the answer key on 420 businesses: 151 RR-S1 findings (all seven classes; the
+broken-form classes js error 29, captcha loop 25, dead endpoint 20, spam folder 23, all detected), 18 consent
+refusals, 60 controls clean, 0 needing a person. Reply time equals the planted minute on all 308 measured replies
+(the 240 and 241 minute lines both occur). A second pass with two tests already sent fails closed on every site that
+rate-limits after two submits; a pass past the agreed three refuses every dev-a business. Mutants that fill the honeypot, stop
+at step one, or move the slow line to 239 or 241 minutes each disagree with the key.
+
+**Disclosed limits.** The pool carries no consent timestamp: the test harness records the world's on-file consent one
+day before the run. The caller supplies the business's local time (no time-zone arithmetic here) and the agent trusts
+it; `submitted_at` is not re-checked against the window. Matching replies to a test (by the tag) and reading the
+business's notification folder are the harness's job; the agent classifies what it is given. "Never replied" means
+none within the 72-hour watch. Reported minutes are whole minutes rounded down from exact seconds. A silent failure
+(accepted, nothing delivered) is not a named class: a person checks. Unknown builders are not submitted. The
+classification order is the pool's: a form with two faults shows only the first. Cost per run is not measured here
+(the evaluator makes no paid call; the harness's cost will be).
