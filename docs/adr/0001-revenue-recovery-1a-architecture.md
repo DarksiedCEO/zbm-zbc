@@ -521,7 +521,7 @@ sentence outside the set, or one that trips the screen, raises RuntimeError. Gua
 `test_the_import_check_refuses_a_sentence_that_trips_the_screen`, `test_a_sentence_outside_the_fixed_set_is_never_emitted`,
 `test_an_incentive_sentence_is_never_emitted_even_if_added_to_the_set`, `test_no_input_value_ever_reaches_a_sentence`,
 `test_the_screen_catches_gating_incentive_and_suppression_wording` (22 positive controls) and
-`test_every_fixed_sentence_passes_the_ftc_screen`. Each of the guard's checks was removed in turn and a named test failed.
+`test_every_fixed_sentence_passes_the_ftc_screen`. Each of the guard's checks was removed in turn and a named test failed; the import-time call itself is pinned by `test_the_text_screen_runs_when_the_module_is_imported` (AEGIS RR-S5 round 1 found it untested).
 
 **Bars on the DEV seeds** (dev-a, dev-b, dev-c; 140 businesses each, 119 planted S5 findings in all: 40 / 36 / 43):
 the S5 classes and actions equal the answer key on every business, 0 mismatches; every planted trap (newest review

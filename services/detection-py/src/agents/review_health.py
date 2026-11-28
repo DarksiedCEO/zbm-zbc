@@ -120,7 +120,7 @@ def ftc_screen(text: str) -> bool:
 def _check_text_set() -> None:
     for t in ALLOWED_TEXTS:
         if type(t) is not str or ftc_screen(t):
-            raise RuntimeError("an RR-S5 output sentence trips the FTC screen")
+            raise RuntimeError("an RR-S5 output sentence fails the FTC check")
 
 
 _check_text_set()
@@ -286,4 +286,4 @@ def _guard_output(result: ReviewHealth) -> None:
     """The must-never, at emit time: only fixed, screened sentences leave this agent."""
     for t in output_texts(result):
         if t not in ALLOWED_TEXTS or ftc_screen(t):
-            raise RuntimeError("RR-S5 refused to emit a sentence outside its fixed, FTC-screened set")
+            raise RuntimeError("RR-S5 refused to emit a sentence outside its fixed, FTC-checked set")

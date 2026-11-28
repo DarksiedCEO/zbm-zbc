@@ -131,6 +131,22 @@ def test_a_reply_dated_after_the_scan_is_counted_and_listed_for_a_person():
     assert r.anomalies == (("reply_dated_after_scan", rh.ANOMALY_TEXT["reply_dated_after_scan"], ("r0",)),)
 
 
+def test_a_burst_review_with_a_reply_dated_after_the_scan_is_listed_too():
+    reviews = healthy() + [rv(f"b{j}", 20 + (j % 3), 5, 60 if j == 0 else None) for j in range(10)]
+    r = rh.detect(biz(reviews))
+    assert "review_burst" in classes(r)
+    assert r.anomalies == (("reply_dated_after_scan", rh.ANOMALY_TEXT["reply_dated_after_scan"], ("rb0",)),)
+
+
+def test_the_text_screen_runs_when_the_module_is_imported():
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(rh))
+    top_level_calls = [n.value.func.id for n in tree.body
+                       if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name)]
+    assert "_check_text_set" in top_level_calls
+
+
 def test_order_of_reviews_does_not_change_the_result():
     reviews = healthy() + [rv(f"b{j}", 500 + (j % 3), 2, None) for j in range(11)]
     assert rh.detect(biz(reviews)) == rh.detect(biz(list(reversed(reviews))))
