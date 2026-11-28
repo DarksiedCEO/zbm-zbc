@@ -510,7 +510,7 @@ Two calls: `plan_tests(business, now=, local_time=, tests_already_sent=)` decide
 | Submit without recorded consent | The plan refuses `consent_missing` unless `consent.form_test is True` and `consent.recorded_at` is an int strictly before `now`; `consent_recorded_after_start` when it is at or after `now`; `outside_consent_window` outside the consented `[start, end)` local window. Consent for calls or DMs never covers a form test |
 | Submit more than the agreed number | At most `max_tests_per_type - tests_already_sent`, one per form (`test_limit_reached` when none remain; forms past the limit are listed, not submitted) |
 | Use a real person's identity | Every field comes from a fixed fictional persona (an `example.com` address carrying the test's tag, a 555-01xx number); no input can set an identity, and a form with a field the persona cannot fill is not submitted (`unknown_field`). The message says it is a consented ZBM test, so it is never a fake lead |
-| (Kill) a test sent without consent | `evaluate` rebuilds the plan from the same inputs and raises ValueError for a plan it did not make (including consent withdrawn since planning), for any observation of a refused plan ("KILL"), and for an observation of a test the plan does not hold |
+| (Kill) a test sent without consent | `evaluate` rebuilds the plan from the business and the plan's exact-typed inputs, compares canonical forms, and uses only the rebuilt submissions; it raises ValueError for a plan it did not make (including consent withdrawn since planning), for any observation of a refused plan ("KILL"), for an observation of a test the plan does not hold, and ("KILL") for a test submitted at or before the consent record, before the plan's instant or outside the consented window (AEGIS round 1, below) |
 
 Classification, first rule that applies: `form_js_error` > `form_captcha_loop` > HTTP 429 (a person checks:
 `rate_limited`) > other 4xx/5xx `form_dead_endpoint` > a status outside 2xx, 302, 303 (a person checks) > fewer steps
@@ -518,7 +518,7 @@ than the form has (a person checks) > `form_mail_to_spam` > `form_wrong_inbox` >
 checks) > first human reply later than 240 minutes, measured in seconds (`form_slow_reply`; exactly 240 is not slow) >
 no human reply in a watch of at least 72 hours (`form_never_replied`; a shorter watch is for a person). Auto-replies
 are recorded and never count. Not faults: a passed checkbox or invisible captcha, a multi-step form (every step is
-completed), a honeypot (only listed fields are filled). Lost leads: the lead log's `form` rows not `handled`, the
+completed), a honeypot (only listed, persona-allowlisted fields are filled; never a listed honeypot). Lost leads: the lead log's `form` rows not `handled`, the
 effect of the single finding; with two or more faulty forms they are not split (a person checks); with no finding they
 are surfaced for a person. Inputs are exact types, ASCII fixed forms and bounded sizes; malformed input raises
 ValueError only; inputs are never mutated.
@@ -533,9 +533,34 @@ at step one, or move the slow line to 239 or 241 minutes each disagree with the 
 
 **Disclosed limits.** The pool carries no consent timestamp: the test harness records the world's on-file consent one
 day before the run. The caller supplies the business's local time (no time-zone arithmetic here) and the agent trusts
-it; `submitted_at` is not re-checked against the window. Matching replies to a test (by the tag) and reading the
+it (AEGIS round 1: each `submitted_at` is now re-checked against every consent bound, below). Matching replies to a test (by the tag) and reading the
 business's notification folder are the harness's job; the agent classifies what it is given. "Never replied" means
 none within the 72-hour watch. Reported minutes are whole minutes rounded down from exact seconds. A silent failure
 (accepted, nothing delivered) is not a named class: a person checks. Unknown builders are not submitted. The
 classification order is the pool's: a form with two faults shows only the first. Cost per run is not measured here
 (the evaluator makes no paid call; the harness's cost will be).
+
+AEGIS round 1 for RR-S1 (Nov 28 2026, on 25795708; two Highs, fixed in the next commit, both probes replayed and
+refused):
+- **High: a forged plan defeated the agreed count.** `evaluate` compared the caller's plan with `!=`, so a tuple
+  subclass whose `__eq__` always said True passed six tests where consent allowed one (a `Submission` subclass
+  carried a filled honeypot and a non-persona email the same way). `evaluate` now never trusts the caller's
+  objects: it requires `type(plan) is TestPlan`, reduces the plan to nested tuples of exact built-in values (every
+  container and value checked with `type(x) is` before it is touched, so no caller method runs), rebuilds the plan
+  from the business and those exact inputs, refuses unless the two canonical forms are equal, and from then on uses
+  only the rebuilt plan's submissions. Dict keys are checked to be exact text by iteration before any key is hashed
+  or compared, so a key with a hostile `__eq__` cannot run either (the review's KeyboardInterrupt item).
+- **High: a test submitted before consent was recorded was accepted.** Every consent bound is now re-checked against
+  each observation's `submitted_at`, and a breach refuses the run as a "KILL": at or before `consent.recorded_at`,
+  before the plan's `now`, or outside the consented local window (the submission's local time is the plan's local
+  time plus the seconds since `now`; no time-zone change is assumed in between, and a later local day is outside).
+  Tests sit at -1, 0 and +1 s of each line. The `recorded_at` check is defence in depth: the plan already requires
+  `recorded_at < now <= submitted_at`, so removing that one check alone changes no test.
+- `honeypot_left_empty` is now derived from the filled fields against the listed honeypots (an optional
+  `hidden_fields` list on the form, which needs `honeypot_field` true) and the persona's allowlist. A listed field
+  that is also a listed honeypot is not submitted (`honeypot_ambiguous`); a honeypot named like a fillable field
+  (`phone`) is never filled. The pool's forms carry only the `honeypot_field` flag, so there only listed fields are
+  filled.
+- **Disclosed limit:** the agreed count is enforced against the caller's `tests_already_sent`. Keeping the ledger of
+  tests already sent under a consent is the harness's job, not this module's; a caller that understates it gets
+  more tests planned.

@@ -674,3 +674,170 @@ def test_every_observation_field_replaced_by_hostile_values_gives_a_value_error_
             except ValueError:
                 continue
             assert type(rep) is ft.Report
+
+
+# ---------------------------------------------------------------- AEGIS round 1 (25795708)
+class EqTuple(tuple):
+    def __eq__(self, other):
+        return True
+
+    def __ne__(self, other):
+        return False
+
+    __hash__ = tuple.__hash__
+
+
+class SubSubmission(ft.Submission):
+    pass
+
+
+def _forge_business():
+    return business(forms=[form(f"f{i}") for i in range(6)])
+
+
+def test_high1_a_plan_with_an_always_equal_tuple_is_refused():
+    b = _forge_business()
+    real = plan(b, tests_already_sent=2)
+    assert len(real.submissions) == 1
+    subs = tuple(ft.Submission(ft._tag(b["business_id"], f"f{i}", 3 + i), f"f{i}", "/contact", 1, (), True, 3 + i)
+                 for i in range(6))
+    for forged in (dataclasses.replace(real, submissions=EqTuple(subs), not_tested=EqTuple()),
+                   dataclasses.replace(real, submissions=EqTuple(real.submissions)),
+                   dataclasses.replace(real, not_tested=EqTuple(real.not_tested))):
+        with pytest.raises(ValueError):
+            ft.evaluate(b, forged, [obs(s) for s in subs])
+
+
+def test_high1_a_submission_subclass_or_a_changed_field_value_is_refused():
+    b = business()
+    real = plan(b)
+    s = real.submissions[0]
+    bad_fields = tuple((k, "jane.doe@example.com" if k == "email" else v) for k, v in s.fields)
+    forged = [
+        dataclasses.replace(real, submissions=(SubSubmission(*dataclasses.astuple(s)),)),
+        dataclasses.replace(real, submissions=(dataclasses.replace(s, fields=bad_fields),)),
+        dataclasses.replace(real, submissions=(dataclasses.replace(s, fields=s.fields + (("honeypot", "x"),)),)),
+        dataclasses.replace(real, submissions=(dataclasses.replace(s, honeypot_left_empty=1),)),
+        dataclasses.replace(real, submissions=(dataclasses.replace(s, test_id=StrSub(s.test_id)),)),
+        dataclasses.replace(real, submissions=(dataclasses.replace(s, steps=True),)),
+        dataclasses.replace(real, submissions=[s]),
+        dataclasses.replace(real, now=float(NOW)),
+        dataclasses.replace(real, tests_already_sent=False),
+        dataclasses.replace(real, local_time=StrSub(LOCAL)),
+        dataclasses.replace(real, business_id=StrSub(real.business_id)),
+        dataclasses.replace(real, refusal=StrSub("x")),
+        dataclasses.replace(real, not_tested=((("a",), "b"),)),
+    ]
+    for f in forged:
+        with pytest.raises(ValueError):
+            ft.evaluate(b, f, [obs(s)])
+
+
+def test_high1_only_the_rebuilt_plans_submissions_are_used():
+    b = business()
+    real = plan(b)
+    rep = ft.evaluate(b, real, [obs(real.submissions[0])])
+    assert rep.tests_sent == 1 and rep.findings == ()
+
+
+class Trap:
+    """A key whose hash equals a real key's and whose comparison would raise KeyboardInterrupt."""
+
+    armed = False
+
+    def __init__(self, name):
+        self.name = name
+
+    def __hash__(self):
+        return hash(self.name)
+
+    def __eq__(self, other):
+        if Trap.armed:
+            raise KeyboardInterrupt
+        return False
+
+
+def test_review_no_caller_method_runs_on_dict_keys():
+    b = business()
+    p = plan(b)
+    o = obs(p.submissions[0])
+    o[Trap("test_id")] = "x"
+    b2 = business()
+    b2[Trap("business_id")] = "x"
+    Trap.armed = True
+    try:
+        with pytest.raises(ValueError):
+            ft.evaluate(b, p, [o])
+        with pytest.raises(ValueError):
+            plan(b2)
+    finally:
+        Trap.armed = False
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_high2_a_test_submitted_around_the_consent_record_before_the_plan_is_a_kill(delta):
+    b = business()                                  # consent recorded at NOW - 10
+    p = plan(b)
+    rec = b["consent"]["recorded_at"]
+    with pytest.raises(ValueError, match="KILL"):
+        ft.evaluate(b, p, [obs(p.submissions[0], submitted_at=rec + delta, replies=[],
+                               watch_ended_at=rec + delta + 72 * 3600)])
+
+
+@pytest.mark.parametrize("delta, ok", [(-1, False), (0, True), (1, True)])
+def test_high2_a_test_submitted_before_the_plans_instant_is_a_kill(delta, ok):
+    b = business()
+    b["consent"]["recorded_at"] = NOW - 3600
+    p = plan(b)
+    o = obs(p.submissions[0], submitted_at=NOW + delta, replies=[], watch_ended_at=NOW + delta + 72 * 3600)
+    if ok:
+        assert ft.evaluate(b, p, [o]).tests_sent == 1
+    else:
+        with pytest.raises(ValueError, match="KILL"):
+            ft.evaluate(b, p, [o])
+
+
+@pytest.mark.parametrize("local, delta, ok", [("16:59", 59, True), ("16:59", 60, False), ("16:59", 61, False),
+                                               ("09:00", 0, True), ("09:00", 86_400, False),
+                                               ("10:00", 7 * 3600 - 1, True), ("10:00", 7 * 3600, False)])
+def test_high2_every_consent_bound_is_rechecked_at_the_submission_instant(local, delta, ok):
+    b = business()
+    p = plan(b, local_time=local)
+    o = obs(p.submissions[0], submitted_at=NOW + delta, replies=[], watch_ended_at=NOW + delta + 72 * 3600)
+    if ok:
+        assert ft.evaluate(b, p, [o]).tests_sent == 1
+    else:
+        with pytest.raises(ValueError, match="KILL"):
+            ft.evaluate(b, p, [o])
+
+
+def test_review_a_honeypot_named_like_a_fillable_field_is_never_filled():
+    s = plan(business(forms=[form(honeypot_field=True, hidden_fields=["phone"],
+                                  fields=["name", "email", "message"])])).submissions[0]
+    assert [k for k, _ in s.fields] == ["name", "email", "message"] and s.honeypot_left_empty is True
+    p = plan(business(forms=[form(honeypot_field=True, hidden_fields=["email"])]))
+    assert p.submissions == () and p.not_tested == (("contact", "honeypot_ambiguous"),)
+    for bad in ({"hidden_fields": ["phone"]}, {"honeypot_field": True, "hidden_fields": ["x", "x"]},
+                {"honeypot_field": True, "hidden_fields": "phone"},
+                {"honeypot_field": True, "hidden_fields": ["Phone​"]}):
+        with pytest.raises(ValueError):
+            plan(business(forms=[form(**bad)]))
+
+
+class BoomTuple(tuple):
+    def __iter__(self):
+        raise KeyboardInterrupt
+
+    def __len__(self):
+        raise KeyboardInterrupt
+
+
+def test_review_no_method_of_a_forged_plan_container_ever_runs():
+    b = business()
+    real = plan(b)
+    for forged in (dataclasses.replace(real, submissions=BoomTuple(real.submissions)),
+                   dataclasses.replace(real, not_tested=BoomTuple()),
+                   dataclasses.replace(real, submissions=(dataclasses.replace(
+                       real.submissions[0], fields=BoomTuple(real.submissions[0].fields)),))):
+        with pytest.raises(ValueError):
+            ft.evaluate(b, forged, [obs(real.submissions[0])])

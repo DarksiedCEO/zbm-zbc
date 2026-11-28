@@ -20,10 +20,20 @@ Consent gate (the must-nevers; each is enforced in ``plan_tests`` and re-checked
 - Never a real person's identity. Every field is filled from the fixed test persona below (a fictional name, an
   ``example.com`` address carrying the test's tag, a 555-01xx number); nothing in the input can set an identity. The
   message says it is a consented ZBM test and carries the tag, so it is never a fake lead. Only the form's listed
-  fields are filled, so a hidden honeypot is always left empty; every step of a multi-step form is completed.
-- ``evaluate`` rebuilds the plan from the same inputs and refuses (ValueError) a plan this agent did not make, any
-  observation for a refused plan, and any observation for a test the plan does not hold (so an extra test is never
-  classified as if it were allowed).
+  visible fields that the persona can fill are filled; a form whose listed field is also named in ``hidden_fields``
+  (a honeypot) is not submitted (``honeypot_ambiguous``), and ``honeypot_left_empty`` is derived from the filled
+  fields against the listed honeypots and the persona's allowlist. Every step of a multi-step form is completed.
+- ``evaluate`` never trusts the caller's plan objects. It requires ``type(plan) is TestPlan``, reduces the caller's
+  plan to a canonical form of exact built-in types (every container and value checked with ``type(x) is``; nothing
+  of the caller's is compared or called), rebuilds the plan from the business and the plan's own exact-typed
+  inputs, refuses (ValueError) unless the two canonical forms are equal, and from then on uses ONLY the rebuilt
+  plan's submissions. It also refuses any observation for a refused plan ("KILL"), any observation of a test the
+  rebuilt plan does not hold, and (as a "KILL") any test submitted at or before ``consent.recorded_at``, before
+  ``plan.now``, or outside the consented local window. The local time of a submission is ``local_time`` plus the
+  seconds since ``now`` (no time-zone change is assumed between the two; a submission on a later local day is
+  outside the window).
+- The agreed count is enforced against the caller's ``tests_already_sent``: keeping the ledger of tests already sent
+  is the harness's job, not this module's.
 
 Classification of one observed test, in this order (the first that applies):
 ``form_js_error`` (a script error on submit) > ``form_captcha_loop`` (the captcha comes back after it is solved) >
@@ -60,7 +70,7 @@ FORM_BUILDERS = frozenset({"wordpress_cf7", "wix", "squarespace", "jotform", "ty
 CLASSES = ("form_js_error", "form_captcha_loop", "form_dead_endpoint", "form_mail_to_spam", "form_wrong_inbox",
            "form_slow_reply", "form_never_replied")
 REFUSALS = ("consent_missing", "consent_recorded_after_start", "outside_consent_window", "test_limit_reached")
-NEEDS_PERSON = ("no_forms_found", "unknown_builder", "unknown_field", "rate_limited", "unexpected_status",
+NEEDS_PERSON = ("no_forms_found", "unknown_builder", "unknown_field", "honeypot_ambiguous", "rate_limited", "unexpected_status",
                 "incomplete_submission", "delivery_not_found", "watch_too_short", "lost_leads_split_between_forms",
                 "lost_form_leads_without_a_found_fault")
 
@@ -94,6 +104,7 @@ _HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 _BUSINESS_KEYS = frozenset({"business_id", "website", "consent", "lead_log"})
 _WEBSITE_KEYS = frozenset({"domain", "forms"})
 _FORM_KEYS = frozenset({"form_id", "page", "builder", "steps", "honeypot_field", "fields"})
+_FORM_OPTIONAL = frozenset({"hidden_fields"})       # names of hidden inputs the crawl found (honeypots)
 _CONSENT_REQUIRED = frozenset({"form_test", "window_local", "max_tests_per_type"})
 _CONSENT_OPTIONAL = frozenset({"recorded_at", "call_test", "dm_test"})
 _LEAD_KEYS = frozenset({"lead_id", "day", "channel", "outcome"})
@@ -110,7 +121,7 @@ class Submission:
     page: str
     steps: int                      # every step is completed
     fields: tuple                   # ((field, value), ...) in the form's order; only the form's listed fields
-    honeypot_left_empty: bool       # always True: nothing outside the listed fields is ever filled
+    honeypot_left_empty: bool       # derived: no filled field is a listed honeypot, all are persona-allowlisted
     sequence: int                   # the nth form test under this consent (tests_already_sent + 1, ...)
 
 
@@ -176,9 +187,10 @@ def _fail(msg: str):
 def _dict(x: object, what: str, required: frozenset, optional: frozenset = frozenset()) -> dict:
     if type(x) is not dict:
         _fail(f"{what} must be an object")
+    for k in x:                     # iterating a dict calls no key method; checked before any hashing or comparing
+        if type(k) is not str:
+            _fail(f"{what} has a key that is not text")
     keys = set(x)
-    if not all(type(k) is str for k in keys):
-        _fail(f"{what} has a key that is not text")
     if not required <= keys or not keys <= required | optional:
         _fail(f"{what} must have exactly the keys {sorted(required)} (optional {sorted(optional)})")
     return x
@@ -224,6 +236,7 @@ class _Form:
     builder: str
     steps: int
     fields: tuple
+    hidden: tuple
 
 
 @dataclass(frozen=True)
@@ -241,19 +254,23 @@ def _read_business(b: object) -> _Business:
     _match(site["domain"], _DOMAIN, "website domain")
     forms, seen = [], set()
     for f in _list(site["forms"], "forms", MAX_FORMS):
-        f = _dict(f, "form", _FORM_KEYS)
+        f = _dict(f, "form", _FORM_KEYS, _FORM_OPTIONAL)
         fid = _match(f["form_id"], _SLUG, "form_id")
         if fid in seen:
             _fail("form_id appears twice")
         seen.add(fid)
         if type(f["builder"]) is not str:
             _fail("builder must be text")
-        _bool(f["honeypot_field"], "honeypot_field")      # read for validation only: a honeypot is never filled
+        honeypot = _bool(f["honeypot_field"], "honeypot_field")
         fields = [_match(x, _FIELD, "field name") for x in _list(f["fields"], "fields", MAX_FIELDS)]
         if not fields or len(set(fields)) != len(fields):
             _fail("a form's fields must be a non-empty list without repeats")
+        hidden = [_match(x, _FIELD, "hidden field name")
+                  for x in _list(f.get("hidden_fields", []), "hidden_fields", MAX_FIELDS)]
+        if len(set(hidden)) != len(hidden) or (hidden and not honeypot):
+            _fail("hidden_fields must not repeat, and need honeypot_field true")
         forms.append(_Form(fid, _match(f["page"], _PAGE, "page"), f["builder"],
-                           _int(f["steps"], "steps", 1, MAX_STEPS), tuple(fields)))
+                           _int(f["steps"], "steps", 1, MAX_STEPS), tuple(fields), tuple(hidden)))
     consent = b["consent"]
     if consent is not None:
         c = _dict(consent, "consent", _CONSENT_REQUIRED, _CONSENT_OPTIONAL)
@@ -339,6 +356,8 @@ def _plan(business: object, now: object, local_time: object, sent: object) -> Te
     for f in b.forms:
         if f.builder not in FORM_BUILDERS:
             not_tested.append((f.form_id, "unknown_builder"))
+        elif set(f.fields) & set(f.hidden):
+            not_tested.append((f.form_id, "honeypot_ambiguous"))
         elif not set(f.fields) <= FILLABLE:
             not_tested.append((f.form_id, "unknown_field"))
         elif len(subs) >= remaining:
@@ -346,8 +365,12 @@ def _plan(business: object, now: object, local_time: object, sent: object) -> Te
         else:
             seq = sent + len(subs) + 1
             tag = _tag(b.business_id, f.form_id, seq)
-            subs.append(Submission(tag, f.form_id, f.page, f.steps, tuple((x, _value(x, tag)) for x in f.fields),
-                                   True, seq))
+            filled = tuple((x, _value(x, tag)) for x in f.fields)
+            names = {x for x, _ in filled}
+            left_empty = not (names & set(f.hidden)) and names <= FILLABLE
+            if not left_empty:          # unreachable by the checks above; kept so a change cannot fill a honeypot
+                _fail("internal: a submission would fill a honeypot or a non-persona field")
+            subs.append(Submission(tag, f.form_id, f.page, f.steps, filled, left_empty, seq))
     return TestPlan(b.business_id, now, local_time, sent, None, tuple(subs), tuple(not_tested))
 
 
@@ -355,6 +378,62 @@ def _plan(business: object, now: object, local_time: object, sent: object) -> Te
 def evaluate(business: dict, plan: TestPlan, observations: list) -> Report:
     """Classify the observed test run for ``plan`` (one observation per planned submission)."""
     return _guard(_evaluate, business, plan, observations)
+
+
+def _canon_plan(p: object) -> tuple:
+    """The caller's plan as nested tuples of exact built-in values. Every container and value is checked with
+    ``type(x) is`` before it is touched, so no method of a caller's subclass ever runs."""
+    if type(p) is not TestPlan:
+        _fail("plan must be a TestPlan made by plan_tests")
+
+    def s(x):
+        if type(x) is not str:
+            _fail("plan holds a value that is not plain text")
+        return x
+
+    def i(x):
+        if type(x) is not int:
+            _fail("plan holds a value that is not a plain integer")
+        return x
+
+    def t(x):
+        if type(x) is not tuple:
+            _fail("plan holds a container that is not a plain tuple")
+        return x
+
+    def pair(x):
+        x = t(x)
+        if len(x) != 2:
+            _fail("plan holds a malformed pair")
+        return (s(x[0]), s(x[1]))
+
+    def sub(x):
+        if type(x) is not Submission:
+            _fail("plan holds a submission that is not a Submission")
+        if type(x.honeypot_left_empty) is not bool:
+            _fail("plan holds a flag that is not true or false")
+        return (s(x.test_id), s(x.form_id), s(x.page), i(x.steps), tuple(pair(f) for f in t(x.fields)),
+                x.honeypot_left_empty, i(x.sequence))
+
+    refusal = p.refusal
+    if refusal is not None:
+        s(refusal)
+    return (s(p.business_id), i(p.now), s(p.local_time), i(p.tests_already_sent), refusal,
+            tuple(sub(x) for x in t(p.submissions)), tuple(pair(x) for x in t(p.not_tested)))
+
+
+def _consent_bounds(business: _Business, plan: TestPlan, t0: int) -> None:
+    """Re-check every consent bound against the instant this test was actually submitted. A breach is a KILL."""
+    c = business.consent
+    if c is None or c["form_test"] is not True or c["recorded_at"] is None:
+        _fail("KILL: a test was observed with no recorded consent")
+    if t0 <= c["recorded_at"]:
+        _fail("KILL: a test was submitted at or before the consent was recorded")
+    if t0 < plan.now:
+        _fail("KILL: a test was submitted before the plan allowed it")
+    local = _minutes(plan.local_time, "local_time") * 60 + (t0 - plan.now)
+    if not c["start"] * 60 <= local < c["end"] * 60:
+        _fail("KILL: a test was submitted outside the consented local window")
 
 
 def _read_observation(o: object, sub: Submission) -> dict:
@@ -422,13 +501,13 @@ def _classify(o: dict, sub: Submission) -> tuple:
     return "person", "watch_too_short", f"no human reply yet after {watched // 60} minutes; the watch ended early"
 
 
-def _evaluate(business: object, plan: object, observations: object) -> Report:
-    if type(plan) is not TestPlan:
-        _fail("plan must be a TestPlan made by plan_tests")
+def _evaluate(business: object, caller_plan: object, observations: object) -> Report:
+    given = _canon_plan(caller_plan)
     b = _read_business(business)
-    again = _plan(business, plan.now, plan.local_time, plan.tests_already_sent)
-    if again != plan:
+    plan = _plan(business, given[1], given[2], given[3])      # exact ints and str, checked by _canon_plan
+    if _canon_plan(plan) != given:                              # plain tuples of plain values on both sides
         _fail("this plan was not made by this agent for this business")
+    del caller_plan                                             # from here on only the rebuilt plan is used
     obs = _list(observations, "observations", MAX_FORMS)
     if plan.refusal is not None:
         if obs:
@@ -437,7 +516,7 @@ def _evaluate(business: object, plan: object, observations: object) -> Report:
     by_tag = {s.test_id: s for s in plan.submissions}
     seen = set()
     for o in obs:
-        tid = o.get("test_id") if type(o) is dict else None
+        tid = _dict(o, "observation", _OBS_KEYS)["test_id"]
         if type(tid) is not str or tid not in by_tag:
             _fail("an observation names a test this plan does not hold")
         if tid in seen:
@@ -452,6 +531,7 @@ def _evaluate(business: object, plan: object, observations: object) -> Report:
     for sub in plan.submissions:
         raw = next(o for o in obs if o["test_id"] == sub.test_id)
         o = _read_observation(raw, sub)
+        _consent_bounds(b, plan, o["t0"])
         kind, what, evidence = _classify(o, sub)
         human = [r for r in o["replies"] if r[2]]
         auto = [r for r in o["replies"] if not r[2]]
