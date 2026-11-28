@@ -1605,3 +1605,112 @@ non-request exemption ignores letter case and outer spaces; a review whose revie
 rule is flagged for removal even when its id, stars or text cannot be read (a review or reviewer object that is not
 exactly a dict, or holds a key that is not exactly a str, is unreadable as a whole and is not flagged; plain
 json.loads never produces one). Round 8 found no High.
+
+## Amendment — SEO-X4 redirect, 404 and migration planner (Nov 28 2026; MVP spec v0.1, Technical)
+
+`services/seo-py/src/redirect_planner.py`, one job: from one site's crawl and its old and new URL lists, find the
+404s, soft 404s, chains and loops, and plan a one-hop redirect map with a reason for every row. Deterministic,
+standard library only (`re`, `dataclasses`, `typing`), no network, no clock, no file access. **It only plans:** every
+result is a dry run (`dry_run` True, `applied` False, `approval` "SEO-X1", `cost` zero LLM and network calls); the
+module has no function that applies a plan. Each planned redirect carries its justification (the content key both URLs
+carry) and the state and hops observed now (`was`), which is what a rollback restores. Applying, the tier-0 approval
+and the rollback itself belong to SEO-X1's path, which does not exist yet.
+
+Input: `old_urls` (URL and content key, or none), `new_urls` (the new site's live pages, each with a key) and the
+`crawl` (status, null for a failed fetch; the Location header as sent; the content key of a 200 body).
+
+| Walk of the old URL (at most 10 hops) | State |
+|---|---|
+| No crawl row, failed fetch, any status but 200/301/302/303/307/308/404/410, a redirect with no readable http(s) Location, more than 10 hops, a 200 with no content key | `unknown` |
+| A URL reached twice | `loop` |
+| 404 or 410 / after a redirect | `not_found` / `redirect_to_not_found` |
+| 200 with another key than the old URL's (a 200 "not found" page, an existing redirect to the home page or a parent) | `soft_404` |
+| 200, old URL has no key | `unverified` |
+| 200 with the key: no hop / one 301 or 308 / one 302, 303 or 307 / two or more hops | `ok` / `ok_redirect` / `temporary_redirect` / `chain` |
+
+| Decision, first that applies | Action and reason |
+|---|---|
+| state `unknown` | person, `crawl_unusable` |
+| no old key | person, `no_content_key` |
+| the old URL is a listed new page with another key (a reused URL) | person, `source_is_live_page` |
+| the old URL is a listed new page with its key: answers `ok` / does not | none, `ok` / person, `inventory_conflict` |
+| no new page carries the key / more than one does | person, `no_matching_page` / `ambiguous_target` |
+| the one page does not answer 200 with the key at its own URL (it redirects, 404s, is not crawled, serves other content) | person, `target_not_live` |
+| a single permanent hop already lands on it | none, `ok_redirect` |
+| otherwise | 301 to it: `fix_404`, `fix_broken_redirect`, `fix_soft_404`, `collapse_chain`, `break_loop`, `make_permanent`, `migrate`, `retarget` |
+
+**Must-nevers, each enforced in code and guarded by a test that fails when its check is removed (mutation-checked on
+this commit):**
+- *A chain:* every target answers 200 with the key at its own URL (`test_a_target_that_itself_redirects_is_never_planned`,
+  `test_a_target_that_does_not_answer_200_with_the_key_is_never_planned`), and a listed new page is never a source
+  (`test_a_listed_live_page_is_never_a_source`); the certification test also checks every planned row of every seed.
+- *A loop:* URLs compare in normal form, so the same URL in another form is never redirected to itself
+  (`test_the_same_url_in_another_form_needs_no_redirect`, `test_an_empty_path_is_the_root`); existing loops are found
+  (`test_an_existing_loop_is_found_and_broken_with_one_hop`); the walk is bounded at 10 hops
+  (`test_an_existing_chain_is_collapsed_to_one_hop_and_the_walk_is_bounded`).
+- *An irrelevant target:* only an exact content-key match is a target; there is no fallback to the home page, a parent
+  or a search page (`test_a_topic_the_new_site_does_not_carry_goes_to_a_person_never_home`,
+  `test_only_the_parent_category_existing_is_not_a_justification`, `test_two_pages_with_the_key_go_to_a_person`,
+  `test_the_grader_catches_a_planner_that_sends_unmatched_urls_home`).
+- *Applying anything:* `test_the_plan_is_a_dry_run_that_needs_seo_x1`, `test_the_module_can_only_plan` (imports and
+  names checked from the source).
+
+Validation: malformed input raises ValueError and nothing else (exact `type()` checks, so bool, floats and str or
+dict subclasses are refused; bounded list, URL and key sizes; duplicates in normal form refused; the caller's input is
+never modified). No Unicode is folded: a non-ASCII character in a URL or key is refused, never matched. A Location
+header is server data, so one that cannot be read makes that walk `unknown` (to a person) instead of raising.
+
+**Bars measured on the shared MVP pool** (SEO-X4, new in this change: `fixtures/mvp_pools/poolgen/redirects.py`, answers
+re-derived by `redirects_oracle.py`; 50 migration maps per seed; item slots 4 and 5 of every site are dealt from a
+per-seed deck, so every answer class is planted at least twice on any seed), every field of every row against the planted key:
+
+| Seed | URL rows | Mismatches | 404 rows found | Soft 404s | Chains found | Loops found | Planned redirects | To a person |
+|---|---|---|---|---|---|---|---|---|
+| dev-a | 648 | 0 | 153 | 97 | 34 | 59 | 227 | 289 |
+| dev-b | 654 | 0 | 170 | 88 | 35 | 40 | 236 | 276 |
+| dev-c | 641 | 0 | 164 | 95 | 26 | 47 | 240 | 274 |
+
+Three more seeds (`x4-cert-1..3`, 630-653 rows each) also match with 0 mismatches. 100% of planted 404s are found
+(spec bar); every redirect target matches the key on more than 500 URL rows per seed (spec bar >= 500); 0 planned
+chains or loops (spec bar 0). The share sent to a person (42-45%) is the pool's design, which plants many
+cannot-justify cases, not a field rate.
+
+**Mastery dossier** (rule, source, the fixture class that tests it):
+- 301 and 308 are permanent, 302, 303 and 307 are not (RFC 9110 sections 15.4.2-15.4.4, 15.4.8, 15.4.9); Google
+  treats permanent server-side redirects as a strong canonical signal and temporary ones as a weak one (Google Search
+  Central, "Redirects and Google Search"): classes `ok_redirect`, `temporary` -> `make_permanent`.
+- Location may be a relative reference resolved against the target URI (RFC 9110 section 10.2.2; RFC 3986 section
+  5.2.2 and 5.2.4): root-relative Locations in every redirect class; dot segments and relative paths in the agent's tests.
+- A client should detect and intervene in cyclical redirections (RFC 9110 section 15.4): class `loop`.
+- Googlebot follows up to 10 redirect hops (Google Search Central, HTTP status codes and crawling; exact wording
+  UNVERIFIED): the 10-hop bound; classes `chain` (2-4 hops) and the bound test.
+- 404 and 410 mean the resource is not available (RFC 9110 sections 15.5.5, 15.5.11): classes `not_found`,
+  `redirect_to_404`, `case_variant`, `slash_404`.
+- A soft 404 is a URL that answers 200 with a "not found" page; redirecting to an irrelevant page such as the home page
+  may be treated as a soft 404 (Google Search Central, soft 404 guidance; exact wording UNVERIFIED): classes
+  `soft_template`, `soft_home`, `parent_only`, `no_match`.
+- For a site move, map old URLs one to one to their new equivalents with permanent redirects (Google Search Central,
+  "Site moves with URL changes"): classes `migrate`, host moves. Google's advice to keep redirects in place for at
+  least a year is UNVERIFIED here and not encoded.
+- URL equivalence: scheme and host are case-insensitive, the default port and an empty path ("/") are equivalent for
+  http(s), percent-encoded unreserved characters equal their plain form, the path is case-sensitive (RFC 9110 section
+  4.2.3; RFC 3986 sections 6.2.2, 6.2.3): classes `alias` (no redirect), `case_variant`, `slash_404`, `slash_ok`, and
+  the legacy query paths.
+
+**Disclosed limits:**
+- Relevance is exactly content-key equality; the keys come from the caller's pipeline and are trusted. A wrong key
+  gives a wrong target, and a near-match (a renamed product) goes to a person, never to a guess.
+- Only the old URLs listed are planned; intermediate hop URLs are reported in `hops` but get no rows of their own.
+- Every old URL that is not a listed new page and has a justified target gets a redirect, including a duplicate that
+  answers 200 (`migrate`); tracking-parameter variants should be left out of the old list (canonical tags handle them).
+- An empty query ("?") and a fragment are dropped in the normal form; query parameter order matters (`?a&b` is not
+  `?b&a`); a URL with raw non-ASCII characters (an IRI) must be percent-encoded first; IP-literal hosts in brackets,
+  user info, an empty port ("host:"), port 0 and a host with a trailing dot are refused (fail closed, though URL
+  syntax allows each of them).
+- 300 and 304 are treated as unusable, not as redirects; a 200 with no content key is `unknown`. The pool generates
+  neither, nor walks past 10 hops, non-http Locations, percent-encodings, dot segments or `retarget`; the agent's own
+  tests cover them.
+- The plan's 301 is fixed; 308 (method-preserving) is not offered. Redirect rules are not written in any server's
+  syntax; SEO-X1 or the applier translates them.
+- The pool's oracle and generator are written apart but encode the same spec rules, so a wrong rule would be wrong
+  in both (stated in the pool README).
