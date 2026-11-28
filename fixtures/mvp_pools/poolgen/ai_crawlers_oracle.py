@@ -1,6 +1,7 @@
 """Independent re-derivation of SEO-C3's answers from the subject data alone: its own RFC 9309 reader (line ends,
 groups, longest match with ``*`` and ``$``), the gate's review rules, and the HTTP / edge rules. It shares nothing with
-the gate or the generator beyond ``common.py``.
+the gate or the generator beyond ``common.py`` and the look-alike fold (``lookalikes.py``, a byte-identical copy of
+seo-py's, so both read user-agent letters the same way; AEGIS C3 round 3).
 
 The rules it applies, per crawler (the spec's allow / block verdict plus the inverted default):
 
@@ -14,18 +15,19 @@ robots.txt
   ``#`` starts a comment. Keys: user-agent (also "useragent", "_" for "-", any case), allow, disallow; any other
   record is ignored and does not end a run of user-agent lines (2.2.4). A key that is none of these but reads as one
   once invisible characters and look-alikes are folded: review for every crawler (``robots_suspect_rule``);
-- a user-agent value is ``*`` or a token of letters, "_" and "-", optionally followed by "/version". A token that is
-  not the crawler's but has the crawler's letters (case, "-" and "_" aside), or a malformed value whose folded letters
-  contain the crawler's, or a malformed value starting with ``*`` (every crawler): review
+- a user-agent value, stripped of space, tab, VT and FF, is exactly ``*`` or a token of letters, "_" and "-",
+  optionally followed by "/version". A token that is not the crawler's but has the crawler's letters (case, "-" and
+  "_" aside), or a malformed value whose folded letters (the gate's look-alike fold, vendored as ``lookalikes.py``)
+  contain the crawler's, or a malformed value holding ``*``, a look-alike of it or "%2A" (every crawler): review
   (``robots_ambiguous_user_agent``). A malformed value addresses no crawler;
 - a rule holding a control, line-separator, invisible (format or default-ignorable) or surrogate character, U+2800,
   or any whitespace but space and tab, longer than 2,000 characters, with more
   than two ``*``, or with a percent escape of a reserved or other non-unreserved ASCII character, in a group that
   applies to the crawler: review (``robots_suspect_rule``);
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else the crawler's named groups
-  (merged), or the ``*`` groups, or none; the matching rule with the most UTF-8 octets as written wins, allow on a
-  tie, an empty disallow matches nothing (matching is octet by octet: unreserved escapes decoded, every
-  other escape and raw non-ASCII kept as escaped octets), /robots.txt is always allowed; a disallowed path is
+  (merged), or the ``*`` groups, or none; the matching rule with the most normalised octets wins (equivalent spellings
+  tie), allow on a tie, an empty disallow matches nothing (matching is octet by octet: unreserved escapes decoded,
+  every other escape and raw non-ASCII kept as escaped octets), /robots.txt is always allowed; a disallowed path is
   ``robots_disallowed``.
 HTTP (not Google-Extended, which sends no requests)
 - no baseline: ``baseline_not_fetched``; a baseline that is not 2xx: ``baseline_not_ok`` (nothing else is judged);
@@ -43,36 +45,31 @@ import base64
 import re
 import unicodedata
 
-from . import common
+from . import common, lookalikes
 
 NAMES = ("OAI-SearchBot", "PerplexityBot", "Google-Extended", "ClaudeBot", "Bingbot")
 BLOCKS = {"robots_disallowed", "robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks", "probe_denied"}
 UNRESERVED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-CONFUSE = {"\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y", "\u0445": "x",
-           "\u03bf": "o", "\u03c1": "p", "\u03b1": "a", "\u03b5": "e"}
-TOKEN = re.compile(r"(\*|[A-Za-z_-]+)(/[!-~]*)?")
+TOKEN = re.compile(r"(\*)|([A-Za-z_-]+)(/[!-~]*)?")
 ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+FOLD = lookalikes.Table()          # the gate's fold, from a byte-identical vendored copy (tests pin the bytes)
+STARS = "*\uff0a\ufe61\u2217\u204e\u066d\u2731\u2732\u2733\u273a\u2722\u22c6\u2055\u2042"
 
 
 def letters(text: str) -> str:
-    t = unicodedata.normalize("NFKC", "".join(ch for ch in text if not odd_char(ch) or ch in "\t "))
-    t = "".join(CONFUSE.get(ch, ch) for ch in t)
-    t = "".join(ch for ch in unicodedata.normalize("NFD", t) if unicodedata.category(ch) != "Mn").lower()
-    return "".join(ch for ch in t if "a" <= ch <= "z")      # accents off ("\u00e9" reads as "e"), other letters out
-
-
-# Unicode Default_Ignorable_Code_Point (DerivedCoreProperties.txt), the set the gate also treats as invisible
-IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
-             (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
-             (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
-             (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+    return re.sub(r"[^a-z]", "", FOLD.fold_cased(text))
 
 
 def odd_char(ch: str) -> bool:
     if ch in " \t":
         return False
     return unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") or ch.isspace() or ch == "\u2800" or \
-        any(lo <= ord(ch) <= hi for lo, hi in IGNORABLE)
+        lookalikes.is_invisible(ch)
+
+
+def starry(value: str) -> bool:
+    kept = [ch for ch in unicodedata.normalize("NFKC", value) if not odd_char(ch) and not ch.isspace()]
+    return any(ch in STARS for ch in kept) or "%2a" in "".join(kept).lower()
 
 
 def bad_escape(text: str) -> bool:
@@ -139,12 +136,13 @@ def read_robots(text: str):
         key, value = key.strip(" \t"), value.strip(" \t")
         k = key.lower().replace("_", "-") if key.isascii() else None
         if k in ("user-agent", "useragent"):
+            value = value.strip(" \t\x0b\x0c")
             m = TOKEN.fullmatch(value)
-            agent = m.group(1) if m else None
+            agent = (m.group(1) or m.group(2)) if m else None
             for n in NAMES:
                 if m and agent != "*" and agent.lower() != n.lower() and letters(agent) == letters(n):
                     ambiguous[n] = True
-                if not m and (letters(n) in letters(value) or value.startswith("*")):
+                if not m and (letters(n) in letters(value) or starry(value)):
                     ambiguous[n] = True
             if not in_agents:
                 groups.append([[], []])
@@ -201,7 +199,7 @@ def robots_reasons(cfg: dict, name: str) -> tuple[set, set]:
         for allow, value, _odd in (rule for g in mine for rule in g[1]):
             if (value == "" and not allow) or not glob(value, path):
                 continue
-            size = len(value.encode("utf-8", "surrogatepass"))           # the most octets (2.2.2)
+            size = len(norm(value))                       # the most octets after normalisation (2.2.2)
             if best is None or size > best[0] or (size == best[0] and allow):
                 best = (size, allow)
         if best is not None and not best[1]:

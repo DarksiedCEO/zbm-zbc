@@ -43,16 +43,19 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   readers disagree); and for every crawler when a key that is not user-agent, allow or disallow reads as one
   once invisible characters and look-alikes are folded and everything but letters is set aside ("Dis" + soft hyphen
   + "allow", "User agent");
+- a user-agent value is stripped of space, tab, VT and FF (as Google's parser strips ASCII whitespace), then is valid
+  when it is exactly ``*`` or a token of letters, "_" and "-" with an optional "/version";
 - review ``robots_ambiguous_user_agent`` when a valid token has the crawler's letters but is not its token
   ("Claude-Bot"), or a malformed value ("ClaudeBot PerplexityBot", a look-alike or invisible letter) folds to letters
-  that contain the crawler's; and for every crawler when a malformed value starts with ``*`` ("* all", "*" then a
-  tab and more), which a reader may take as the global group;
+  that contain the crawler's; and for every crawler when a malformed value holds ``*`` or a look-alike of it
+  (``STAR_LIKE``) once invisible characters and whitespace are set aside, or "%2A" ("* all", "*/1.0", NBSP or ZWSP
+  then "*", a full-width star), which a reader may take as the global group;
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else Wave 1's parser picks the
   groups (named groups merged, else ``*``) and the gate matches rules itself, never with Wave 1's regex matcher:
   rule and path become octets (``octets``: an escape of an unreserved character decoded, every other escape and raw
   non-ASCII kept as escaped octets, nothing decoded to Unicode), ``matches`` compares them with prefix / leftmost
-  find / suffix only, the rule with the most octets as written (UTF-8) wins, allow on a tie, an empty disallow
-  matches nothing, /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
+  find / suffix only, the rule with the most normalised octets wins, allow on a tie (so equivalent spellings go to
+  allow), an empty disallow matches nothing, /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
 
 HTTP (not Google-Extended): no baseline ``baseline_not_fetched``, a baseline that is not 2xx ``baseline_not_ok``
 (nothing else is judged: the site is not answering anyone); no probe ``probe_not_fetched``, no edge results
@@ -101,7 +104,10 @@ MAX_ID = 128
 MAX_REDIRECTS_FOLLOWED = 5
 
 _EOL = re.compile(r"\r\n|\r|\n")
-_AGENT = re.compile(r"(\*|[A-Za-z_-]+)(?:/[!-~]*)?")
+_AGENT = re.compile(r"\*|([A-Za-z_-]+)(?:/[!-~]*)?")      # a bare "*", or a token with an optional "/version"
+_UA_STRIP = " \t\x0b\x0c"                      # ASCII whitespace a reader strips around a user-agent value
+# "*" and the characters that look like it; a malformed value holding any of these may be read as the global group
+STAR_LIKE = frozenset("*\uff0a\ufe61\u2217\u204e\u066d\u2731\u2732\u2733\u273a\u2722\u22c6\u2055\u2042")
 _ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 _HEX2 = re.compile(r"[0-9A-Fa-f]{2}")
 _PATH = re.compile(r"/(?:[!-\"$-~]){0,%d}" % (MAX_PATH - 1))
@@ -328,6 +334,13 @@ def matches(rule: tuple, path: str) -> bool:
 _ROBOTS_TXT = "/robots.txt"
 
 
+def _star_like(value: str) -> bool:
+    """A malformed user-agent value with "*" or a look-alike of it anywhere once invisible characters and whitespace
+    are set aside, or a "%2A" escape."""
+    t = "".join(c for c in unicodedata.normalize("NFKC", value) if not (_odd(c) or c.isspace()))
+    return any(c in STAR_LIKE for c in t) or "%2a" in t.lower()
+
+
 def _letters(text: str) -> str:
     return re.sub(r"[^a-z]", "", _FOLD.fold_cased(text))
 
@@ -368,9 +381,10 @@ def _read(text: str) -> _View:
         key, value = key.strip(" \t"), value.strip(" \t")
         kind = _KEYS.get(key.lower().replace("_", "-")) if key.isascii() else None
         if kind == "user-agent":
+            value = value.strip(_UA_STRIP)
             m = _AGENT.fullmatch(value)
             if m:
-                token = m.group(1)
+                token = m.group(1) or "*"
                 for name in CRAWLERS:
                     if token != "*" and token.lower() != name.lower() and \
                             _letters(token) == _TOKEN_LETTERS[name]:
@@ -379,8 +393,8 @@ def _read(text: str) -> _View:
             else:
                 folded = _letters(value)
                 view.ambiguous.update(n for n in CRAWLERS if _TOKEN_LETTERS[n] in folded)
-                if value.startswith("*"):
-                    view.ambiguous.update(CRAWLERS)    # "* all", "*\tx": a reader may take it as the global group
+                if _star_like(value):
+                    view.ambiguous.update(CRAWLERS)    # "* all", "*/1.0", NBSP + "*": may be the global group
                 out.append("user-agent: " + _PLACEHOLDER)
             if not in_agents:
                 groups += 1
@@ -409,7 +423,8 @@ def _read(text: str) -> _View:
 
 def _decide(view: _View, rules: list, path: str) -> Optional[str]:
     """The disallow pattern that wins for ``path``, or None when the path is allowed: the longest matching rule
-    (RFC 9309 2.2.2: the most octets, counted as the pattern's UTF-8 octets as written) wins, allow on a tie; an
+    (RFC 9309 2.2.2: the most octets, counted on the same normalised octets ``octets`` builds for matching, so
+    "/%41" and "/A" are equal) wins, allow on a tie; an
     empty disallow matches nothing; /robots.txt is always allowed. Matching is ``matches`` on
     octets, never Wave 1's regex matcher."""
     p = octets(path)
@@ -424,7 +439,7 @@ def _decide(view: _View, rules: list, path: str) -> Optional[str]:
             compiled = view.compiled[pattern] = compile_rule(pattern)
         if not matches(compiled, p):
             continue
-        size = len(pattern.encode("utf-8", "surrogatepass"))      # RFC 9309 2.2.2: the most octets
+        size = len(octets(pattern))     # RFC 9309 2.2.2: the most octets, counted after the same normalisation
         if best is None or size > best[0] or (size == best[0] and allow and not best[1]):
             best = (size, allow, pattern)
     return None if best is None or best[1] else best[2]

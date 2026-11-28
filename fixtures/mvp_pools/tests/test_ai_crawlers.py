@@ -18,7 +18,9 @@ from poolgen import ai_crawlers, ai_crawlers_oracle, build, common
 
 CONFIGS, KEY = ai_crawlers.generate("dev-a")
 PLANTED_ODD = set(ai_crawlers.INVISIBLES) | set(ai_crawlers.SEPARATORS) | {"\udcff", "\ufeff", "\r"} | \
-    {ch for _i, ch in ai_crawlers.LOOKALIKE.values()}
+    {ch for _i, ch in ai_crawlers.LOOKALIKE.values()} | \
+    {ch for row in ai_crawlers.MIXED_SPELLING for ch in "".join(row[:2]) if not ch.isascii()} | \
+    {ch for form in ai_crawlers.STAR_FORMS for ch in form if not ch.isascii()}
 
 
 def body(cfg: dict) -> str:
@@ -26,6 +28,14 @@ def body(cfg: dict) -> str:
 
 
 class Corpus(unittest.TestCase):
+    def test_the_vendored_fold_is_byte_identical_to_seo_py(self):
+        """The oracle reads user-agent letters with the gate's own fold (AEGIS C3 round 3); a drifted copy would let
+        the two disagree, so the bytes are pinned to services/seo-py/src/lookalikes.py."""
+        here = Path(__file__).resolve().parents[1] / "poolgen" / "lookalikes.py"
+        seo = Path(__file__).resolve().parents[3] / "services" / "seo-py" / "src" / "lookalikes.py"
+        self.assertEqual(here.read_bytes(), seo.read_bytes())
+
+
     def test_same_seed_same_bytes_and_seeds_differ(self):
         a = build.render("dev-a")
         self.assertEqual(a["seo_c3_crawler_configs.jsonl"], build.render("dev-a")["seo_c3_crawler_configs.jsonl"])

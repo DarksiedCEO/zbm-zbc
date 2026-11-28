@@ -47,6 +47,19 @@ NEAR_MISS = {"OAI-SearchBot": ("OAISearchBot", "OAI_SearchBot"), "PerplexityBot"
 LOOKALIKE = {"OAI-SearchBot": (5, "\u0435"), "PerplexityBot": (1, "\u0435"), "Google-Extended": (1, "\u043e"),
              "ClaudeBot": (2, "\u0430"), "Bingbot": (5, "\u03bf")}
 INVISIBLES = ("\u200b", "\u2060", "\ufeff", "\u00ad")
+# (disallow, allow, path, blocked): a raw and an escaped spelling side by side; specificity is counted on the
+# normalised octets both are matched on, so equivalent spellings tie and go to allow (AEGIS C3 round 3)
+MIXED_SPELLING = (      # Spanish letters only: the shared fixture scan percent-decodes paths and allows no others
+    ("/canci\u00f3n/privado", "/canci%C3%B3n/", "/canci%C3%B3n/privado/a", True),
+    ("/a\u00f1o/privado", "/a%C3%B1o/", "/a%C3%B1o/privado/x", True),
+    ("/abc/x", "/%61%62%63/", "/abc/x", True),
+    ("/%C3%BC", "/\u00fc", "/%C3%BC", False),
+    ("/%41", "/A", "/A", False),
+    ("/\u00fc", "/%C3%BC", "/%C3%BC", False),
+)
+# malformed user-agent values a reader may take as the global group
+STAR_FORMS = ("* all", "*\tall crawlers", "*\x0bcrawlers", "*bot", "*/1.0", "\u00a0*", "\u3000*", "\u200b*",
+              "\uff0a", "\u2217", "%2A")
 SEPARATORS = ("\u2028", "\u2029", "\x85", "\x0b", "\x0c")
 
 BLOCKING = frozenset({"robots_disallowed", "robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks",
@@ -62,7 +75,8 @@ ROBOTS_SCENARIOS = (
     ("wildcard_bomb", 4), ("overlong_rule", 3), ("over_line_limit", 2), ("over_rule_limit", 2),
     ("robots_5xx", 5), ("robots_429", 4), ("robots_redirect", 5), ("robots_not_fetched", 4),
     ("rules_before_agent", 4), ("empty_disallow", 5), ("googlebot_is_not_extended", 5),
-    ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4), ("malformed_star_agent", 4),
+    ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4), ("malformed_star_agent", 6),
+    ("mixed_spelling_specificity", 8), ("ascii_ws_star", 3),
 )
 HTTP_SCENARIOS = (
     ("waf_block", 12), ("cdn_block", 8), ("bot_fight_challenge", 12), ("bot_fight_verified_exempt", 10),
@@ -238,9 +252,19 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
         for c in CRAWLERS:
             out[c]["reasons"].add("robots_suspect_rule")
     elif scenario == "malformed_star_agent":
-        lines += ["", "User-agent: " + s.pick(["* all", "*\tall crawlers", "*\x0bcrawlers", "*bot"]), "Disallow: /"]
+        lines += ["", "User-agent: " + s.pick(STAR_FORMS), "Disallow: /"]
         for c in CRAWLERS:
             out[c]["reasons"].add("robots_ambiguous_user_agent")   # a reader may take it as the global group
+    elif scenario == "mixed_spelling_specificity":
+        disallow, allow, path, blocked = s.pick(MIXED_SPELLING)
+        need(path)
+        lines += ["", f"User-agent: {t}", *s.shuffled([f"Disallow: {disallow}", f"Allow: {allow}"])]
+        if blocked:
+            block(t, path)
+    elif scenario == "ascii_ws_star":
+        lines = ["User-agent: " + s.pick(["\x0b*", "\x0c*", "\x0b* \x0c"]), "Disallow: /"]   # stripped: "*"
+        for c in CRAWLERS:
+            block(c, *paths)
     elif scenario == "invalid_agent_unrelated":
         lines += ["", s.pick(["User-agent: Some Other Bot", "User-agent: (fixture crawler)", "User-agent: /tools"]),
                   "Disallow: /"]

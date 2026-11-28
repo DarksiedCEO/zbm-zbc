@@ -305,37 +305,72 @@ def test_the_matcher_agrees_with_the_oracle_matcher_on_escape_heavy_rules():
 
 
 # AEGIS round 2: specificity is the most octets (RFC 9309 2.2.2), counted as UTF-8 octets of the pattern as written
-# the reviewer's repro (inq2-c3 specificity.py): case 1 was 5 false allows out of 15; in cases 2 and 3 the allow
-# rule has more octets as written, so reachable is right
-SPECIFICITY = [("Disallow: /\u00e9\u00e9\nAllow: /%C3\n", "/%C3%A9%C3%A9", "blocked"),   # 5 octets beat 4
-               ("Disallow: /\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC", "reachable"),      # 4 octets lose to 7
-               ("Disallow: /a\u00e9\nAllow: /a%C3\n", "/a%C3%A9x", "reachable"),        # 4 octets lose to 5
-               ("Disallow: /\u20ac\u20ac\nAllow: /%E2\n", "/%E2%82%AC%E2%82%AC", "blocked"),    # 7 beat 4
-               ("Disallow: /\u20ac\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC%E2%82%AC", "reachable")]  # 7 = 7: allow
+# AEGIS rounds 2-3: specificity is counted on the same normalised octets the rule is matched on (RFC 9309 2.2.2:
+# octets are normalised before comparison), so a raw and an escaped spelling of one octet count the same
+SPECIFICITY = [
+    ("Disallow: /\u00e9\u00e9\nAllow: /%C3\n", "/%C3%A9%C3%A9", "blocked"),            # 5 octets beat 2
+    ("Disallow: /\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC", "blocked"),                   # 4 beat 3
+    ("Disallow: /a\u00e9\nAllow: /a%C3\n", "/a%C3%A9x", "blocked"),                     # 4 beat 3
+    ("Disallow: /\u20ac\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC%E2%82%AC", "blocked"),    # 7 beat 3
+    # the five cases of inq3-c3 specificity3.py (25 false allows before the fix)
+    ("Disallow: /\u5546\u54c1/\u975e\u516c\u958b\nAllow: /%E5%95%86%E5%93%81/\n",
+     "/%E5%95%86%E5%93%81/%E9%9D%9E%E5%85%AC%E9%96%8B/a", "blocked"),
+    ("Disallow: /gr\u00f6\u00dfe/privat\nAllow: /gr%C3%B6%C3%9Fe/\n", "/gr%C3%B6%C3%9Fe/privat/x", "blocked"),
+    ("Disallow: /abc/x\nAllow: /%61%62%63/\n", "/abc/x", "blocked"),
+    # equivalent spellings: equal length, allow wins the tie (the round-3 false-block item)
+    ("Disallow: /%41\nAllow: /A\n", "/A", "reachable"),
+    ("Disallow: /A\nAllow: /%41\n", "/A", "reachable"),
+    ("Disallow: /%E3%83%84\nAllow: /\u30c4\n", "/%E3%83%84", "reachable"),
+    ("Disallow: /\u30c4\nAllow: /%E3%83%84\n", "/%E3%83%84", "reachable"),
+    ("Disallow: /\u20ac\u20ac\nAllow: /%E2%82%AC%E2%82%AC\n", "/%E2%82%AC%E2%82%AC", "reachable"),
+    ("Disallow: /%e2%82%ac\nAllow: /%E2%82%AC\n", "/%E2%82%AC", "reachable"),
+    ("Disallow: /%61*$\nAllow: /a*$\n", "/ab", "reachable"),                           # "*" and "$" count 1
+]
 
 
 @pytest.mark.parametrize("rules, path, verdict", SPECIFICITY)
-def test_the_rule_with_more_octets_wins(rules, path, verdict):
+def test_the_rule_with_more_normalised_octets_wins(rules, path, verdict):
     out = run(cfg("User-agent: *\n" + rules, paths=(path,)))
     assert {v.verdict for v in out.values()} == {verdict}
 
 
-def test_equal_octets_still_go_to_allow():
-    # "/\u00e9" is 3 octets as written, "/%C" would not match; "/ab" and "/%C3" (4) vs "/\u00e9x" (4)
-    out = run(cfg("User-agent: *\nDisallow: /\u00e9x\nAllow: /%C3\n", paths=("/%C3%A9x",)))
-    assert {v.verdict for v in out.values()} == {"reachable"}
+def test_the_inq3_repro_has_no_false_allow():
+    rows = [r for r in SPECIFICITY[4:7]] + [SPECIFICITY[1], SPECIFICITY[2]]
+    for rules, path, _v in rows:
+        assert all(v.verdict == "blocked" for v in run(cfg("User-agent: *\n" + rules, paths=(path,))).values())
 
 
-@pytest.mark.parametrize("agent", ["* all", "*\tall crawlers", "*\x0bcrawlers", "*bot", "*(any)"])
+@pytest.mark.parametrize("agent", ["* all", "*\tall crawlers", "*\x0bcrawlers", "*bot", "*(any)", "*/1.0", "*/",
+                                   "\u00a0*", "\u3000*", "\u200b*", "\ufeff*", "\u2028*", "\uff0a", "\u2217",
+                                   "\u204e", "\u066d", "\ufe61", "\u2731", "*\u0301", "Claude*", "%2A", "%2a",
+                                   "\\*", "'*'", '"*"', "*\u00a0all"])
 def test_a_malformed_star_user_agent_is_review_for_everyone(agent):
     out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
     assert {v.reasons for v in out.values()} == {("robots_ambiguous_user_agent",)}
 
 
-@pytest.mark.parametrize("agent", ["*", "*/1.0"])
-def test_a_plain_star_is_still_the_global_group(agent):
+@pytest.mark.parametrize("agent", ["*", "\x0b*", "\x0c*", "\x0b* \x0c", " *\t"])
+def test_a_star_with_only_ascii_whitespace_around_it_is_the_global_group(agent):
     out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
     assert {v.verdict for v in out.values()} == {"blocked"}
+
+
+# the reviewer's hand cases (inq3-c3 oracle_indep.out): the oracle now folds exactly as the gate does
+HAND_AGENTS = {"\u0421laudeBot": "ClaudeBot", "\u0421laudeBot x": "ClaudeBot", "Bing\u0432ot": "Bingbot",
+               "\u0412ingbot x": "Bingbot", "Perplexity\u0412ot x": "PerplexityBot", "Cl\u00e1udeBot": "ClaudeBot",
+               "ClaudeBot\u00e9": "ClaudeBot", "Cla\u0456udeBot": None}
+
+
+@pytest.mark.parametrize("agent, who", list(HAND_AGENTS.items()))
+def test_hand_cases_gate_and_oracle_fold_alike(agent, who):
+    _pool()
+    from poolgen import ai_crawlers_oracle as oracle
+    c = cfg(f"User-agent: {agent}\nDisallow: /\n")
+    out = run(c)
+    assert {n for n, v in out.items() if v.verdict == "review"} == ({who} if who else set())
+    o = dict(copy.deepcopy(c), robots={"status": 200, "redirects": 0, "body_b64_lines": [
+        base64.b64encode(c["robots"]["text"].encode("utf-8")).decode()]})
+    assert {n: v["verdict"] for n, v in oracle.derive(o).items()} == {n: v.verdict for n, v in out.items()}
 
 
 @pytest.mark.parametrize("ch", ["\u3164", "\u2800", "\u115f", "\u034f", "\ufe0f"])
@@ -367,6 +402,48 @@ def test_gate_and_oracle_agree_on_fuzzed_robots_files():
             if got != oracle.derive(o):
                 diffs.append(repr(text))
     assert n == 2400 and diffs == [], diffs[:3]
+
+
+MIXED = [("\u00e9", "%C3%A9"), ("\u20ac", "%E2%82%AC"), ("\u30c4", "%E3%83%84"), ("a", "%61"), ("A", "%41"),
+         ("~", "%7E"), ("\u5546", "%E5%95%86"), ("b", "%62"), ("/", "/")]
+
+
+def mixed_spelling_case(rnd):
+    """Two rules and a path over the same octets, each atom spelled raw or escaped at random; rules may be cut
+    partway through an escaped atom, carry a "*" or end with "$"."""
+    atoms = [rnd.choice(MIXED) for _ in range(rnd.randint(1, 6))]
+    path = "/" + "".join(esc for _raw, esc in atoms)
+    def rule():
+        k = rnd.randint(0, len(atoms))
+        text = "/" + "".join(rnd.choice(pair) for pair in atoms[:k])
+        if rnd.random() < 0.2 and atoms[k:]:
+            text += atoms[k][1][:3]                        # stops partway through a multi-byte escape
+        if rnd.random() < 0.2:
+            text = text[:1] + "*" + text[1:]
+        return text + ("$" if rnd.random() < 0.15 else "")
+    return f"User-agent: *\nDisallow: {rule()}\nAllow: {rule()}\n", path
+
+
+def test_gate_and_oracle_agree_on_mixed_spelling_rules():
+    """AEGIS round 3: a fresh end-to-end differential over random raw / escaped rule pairs (specificity and match)."""
+    _pool()
+    from poolgen import ai_crawlers_oracle as oracle
+    diffs, verdicts = [], set()
+    for seed in range(5):
+        rnd = random.Random(31000 + seed)
+        for _ in range(800):
+            text, path = mixed_spelling_case(rnd)
+            c = cfg(text, paths=(path,))
+            got = {n: (v.verdict, v.reasons, v.blocked_paths) for n, v in run(c).items()}
+            o = dict(copy.deepcopy(c), robots={"status": 200, "redirects": 0, "body_b64_lines": [
+                base64.b64encode(text.encode("utf-8")).decode()]})
+            want = {n: (v["verdict"], tuple(v["reasons"]), tuple(v["blocked_paths"]))
+                    for n, v in oracle.derive(o).items()}
+            verdicts.add(got["ClaudeBot"][0])
+            if got != want:
+                diffs.append((text, path))
+    assert diffs == [], diffs[:3]
+    assert {"blocked", "reachable"} <= verdicts
 
 
 # ---------------------------------------------------------------- HTTP and edge
