@@ -1,0 +1,545 @@
+"""SEO-C3 AI crawler access gate: RFC 9309 rules, the Wave 1 parser gaps the gate closes, the HTTP / edge rules,
+must-nevers, strict validation, hostile input, and certification against the shared MVP pool (SEO-C3, 220 configs per
+seed, 1,100 crawler verdicts). The key is the generator's planted answer; this test never imports the pool's oracle."""
+
+import ast
+import base64
+import copy
+import random
+import sys
+from pathlib import Path
+
+import pytest
+
+import ai_crawler_gate as gate
+from primitives import robots as wave1
+
+POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
+SRC = Path(__file__).resolve().parents[1] / "src" / "ai_crawler_gate.py"
+HTTP = ("OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Bingbot")
+OK = {"identity": "verified", "status": 200, "headers": {"Content-Type": "text/html"}}
+
+
+def cfg(text="User-agent: *\nDisallow: /admin/\n", paths=("/", "/blog/post-1"), status=200, redirects=0,
+        crawlers=None, baseline=None, **entries):
+    base = {name: {"want": "allow", "probe": copy.deepcopy(OK), "edge": []} for name in HTTP}
+    base["Google-Extended"] = {"want": "allow"}
+    for name, change in entries.items():
+        base[name.replace("_", "-")].update(change)
+    return {"config_id": "cfg-1", "site": "https://shop.test", "paths": list(paths),
+            "robots": {"status": status, "redirects": redirects, "text": text},
+            "baseline": baseline if baseline is not None else {"status": 200, "headers": {}},
+            "crawlers": crawlers if crawlers is not None else base}
+
+
+def run(config):
+    return {v.crawler: v for v in gate.evaluate(config).verdicts}
+
+
+def one(text, name="ClaudeBot", paths=("/", "/blog/post-1")):
+    return run(cfg(text, paths))[name]
+
+
+# ---------------------------------------------------------------- RFC 9309 through Wave 1's parser
+def test_a_clean_site_is_reachable_for_every_crawler():
+    out = run(cfg())
+    assert {v.verdict for v in out.values()} == {"reachable"} and {v.finding for v in out.values()} == {"ok"}
+    assert all(v.handoff is None for v in out.values())
+
+
+def test_named_group_beats_star_and_groups_do_not_inherit():
+    text = "User-agent: *\nDisallow: /\n\nUser-agent: ClaudeBot\nDisallow: /blog/\n"
+    out = run(cfg(text))
+    assert out["ClaudeBot"].blocked_paths == ("/blog/post-1",)        # "/" allowed: * rules do not apply
+    assert out["Bingbot"].blocked_paths == ("/", "/blog/post-1") and out["Bingbot"].verdict == "blocked"
+
+
+@pytest.mark.parametrize("rules, path, blocked", [
+    (["Disallow: /private/", "Allow: /private/public-page"], "/private/public-page", False),
+    (["Allow: /private/public-page", "Disallow: /private/"], "/private/report", True),
+    (["Allow: /blog*", "Disallow: /blog/"], "/blog/post-1", False),                 # equal length: allow wins
+    (["Disallow: /*-print$"], "/docs/guide-print", True),
+    (["Disallow: /*-print$"], "/docs/guide-print?page=2", False),
+    (["Disallow: /*?sort="], "/products?sort=price", True),
+    (["Disallow: /*?sort="], "/products", False),
+    (["Disallow:"], "/anything", False),                                           # empty disallow
+    (["Disallow: /"], "/robots.txt", False),                                       # always allowed
+    (["Disallow: /%7Euser/"], "/~user/home", True),                                # unreserved escape decoded
+    (["Disallow: /%7euser/"], "/~user/home", True),
+    (["Disallow: /blog$"], "/blog/x", False),
+])
+def test_longest_match_wildcards_and_anchors(rules, path, blocked):
+    v = one("User-agent: ClaudeBot\n" + "\n".join(rules) + "\n", paths=(path,))
+    assert (path in v.blocked_paths) is blocked and v.verdict == ("blocked" if blocked else "reachable")
+
+
+def test_groups_for_one_crawler_merge_and_several_agents_share_a_group():
+    text = ("User-agent: ClaudeBot\nDisallow: /blog/\n\nUser-agent: *\nDisallow: /tmp/\n\nUser-agent: claudebot\n"
+            "Disallow: /about\n\nUser-agent: Bingbot\nUser-agent: PerplexityBot\nDisallow: /about\n")
+    out = run(cfg(text, paths=("/blog/post-1", "/about", "/")))
+    assert out["ClaudeBot"].blocked_paths == ("/about", "/blog/post-1")
+    assert out["Bingbot"].blocked_paths == out["PerplexityBot"].blocked_paths == ("/about",)
+
+
+def test_rules_before_any_user_agent_are_ignored():
+    assert one("Disallow: /\nUser-agent: *\nDisallow: /admin/\n").verdict == "reachable"
+
+
+def test_case_and_version_in_a_user_agent_still_apply():
+    assert one("User-agent: claudebot/1.2\nDisallow: /blog/\n").blocked_paths == ("/blog/post-1",)
+
+
+def test_googlebot_rules_do_not_bind_google_extended():
+    out = run(cfg("User-agent: Googlebot\nDisallow: /\n\nUser-agent: Google-Extended\nDisallow: /blog/\n"))
+    assert out["Google-Extended"].blocked_paths == ("/blog/post-1",)
+    assert run(cfg("User-agent: Googlebot\nDisallow: /\n"))["Google-Extended"].verdict == "reachable"
+
+
+@pytest.mark.parametrize("status, reason, verdict", [(404, None, "reachable"), (410, None, "reachable"),
+                                                     (403, None, "reachable"), (401, None, "reachable"),
+                                                     (429, "robots_rate_limited", "review"),
+                                                     (500, "robots_unreachable", "blocked"),
+                                                     (503, "robots_unreachable", "blocked"),
+                                                     (301, "robots_redirect_unresolved", "review"),
+                                                     (308, "robots_redirect_unresolved", "review")])
+def test_robots_status_rules(status, reason, verdict):
+    v = run(cfg("User-agent: *\nDisallow: /\n", status=status))["Google-Extended"]
+    assert v.verdict == verdict and v.reasons == ((reason,) if reason else ())
+    if verdict == "blocked":
+        assert v.blocked_paths == ("/", "/blog/post-1")
+
+
+def test_five_redirects_are_followed_six_are_not():
+    assert run(cfg(redirects=5))["ClaudeBot"].verdict == "reachable"
+    assert run(cfg(redirects=6))["ClaudeBot"].reasons == ("robots_redirect_unresolved",)
+
+
+def test_robots_not_fetched_is_review_never_a_guess():
+    c = cfg()
+    c["robots"] = None
+    assert {v.reasons for v in run(c).values()} == {("robots_not_fetched",)}
+
+
+# ---------------------------------------------------------------- the Wave 1 gaps the gate closes
+def test_another_record_between_user_agent_lines_does_not_split_the_group():
+    for record in ("Crawl-delay: 10", "Sitemap: https://www.example.com/s.xml", "Host: www.example.com"):
+        text = f"User-agent: ClaudeBot\n{record}\nUser-agent: Bingbot\nDisallow: /blog/\n"
+        assert wave1.parse(text).allowed("ClaudeBot", "/blog/post-1")      # Wave 1 alone: allowed
+        assert one(text).blocked_paths == ("/blog/post-1",)                  # RFC 9309 2.2.4
+
+
+def test_a_leading_bom_and_cr_or_crlf_line_ends():
+    body = "User-agent: ClaudeBot\nDisallow: /blog/\n"
+    assert wave1.parse("\ufeffUser-agent: *\nDisallow: /\n").allowed("x", "/")   # Wave 1 alone: BOM hides the line
+    for text in ("\ufeff" + body, body.replace("\n", "\r\n"), body.replace("\n", "\r"),
+                 "\ufeff" + body.replace("\n", "\r\n")):
+        assert one(text).blocked_paths == ("/blog/post-1",), repr(text)
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\x1e"])
+def test_a_line_separator_inside_a_rule_is_review(sep):
+    text = f"User-agent: ClaudeBot\nDisallow: /blog/{sep}Allow: /\n"
+    v = one(text)
+    assert v.verdict == "review" and v.reasons == ("robots_suspect_rule",)
+    assert run(cfg(text))["Bingbot"].verdict == "reachable"               # another group: unaffected
+
+
+@pytest.mark.parametrize("ch", ["\u200b", "\u2060", "\ufeff", "\u00ad", "\u00a0", "\u3000", "\udcff", "\x00", "\x7f"])
+def test_an_odd_character_in_a_rule_is_review_but_not_in_a_comment(ch):
+    assert one(f"User-agent: ClaudeBot\nDisallow: /bl{ch}og/\n").reasons == ("robots_suspect_rule",)
+    assert one(f"User-agent: ClaudeBot\nDisallow: /blog/ # note{ch}\n").blocked_paths == ("/blog/post-1",)
+
+
+@pytest.mark.parametrize("rule", ["Disallow: /files/a%2Fb", "Disallow: /files/a%2fb", "Disallow: /files/%2A",
+                                  "Disallow: /a%25", "Disallow: /a%3Fb", "Disallow: /a%20b"])
+def test_a_reserved_percent_escape_in_a_rule_is_review(rule):
+    assert one(f"User-agent: ClaudeBot\n{rule}\n", paths=("/files/a/b",)).reasons == ("robots_suspect_rule",)
+
+
+def test_wave1_alone_splits_at_separators_and_cuts_long_rules():
+    assert len(wave1.parse("User-agent: *\nDisallow: /blog/\u2028Allow: /\n").groups[0].rules) == 2
+    assert len(wave1.parse("User-agent: *\nDisallow: /" + "x" * 2500 + "\n").groups[0].rules[0][1]) == wave1.MAX_RULE
+
+
+def test_wave1_alone_decodes_reserved_escapes():
+    """RFC 9309 2.2.2 keeps "%2F" and "%2A" encoded; Wave 1 decodes them, so it blocks /files/a/b for both."""
+    assert not wave1.parse("User-agent: *\nDisallow: /files/a%2Fb\n").allowed("x", "/files/a/b")
+    assert not wave1.parse("User-agent: *\nDisallow: /files/%2A\n").allowed("x", "/files/a/b")
+
+
+def test_a_reserved_percent_escape_in_a_path_is_review_for_that_path_only():
+    v = one("User-agent: ClaudeBot\nDisallow: /blog/\n", paths=("/files/a%2Fb", "/blog/post-1"))
+    assert v.verdict == "blocked" and v.reasons == ("path_ambiguous_encoding", "robots_disallowed")
+    v = one("User-agent: *\nDisallow: /admin/\n", paths=("/files/a%2Fb", "/"))
+    assert v.verdict == "review" and v.reasons == ("path_ambiguous_encoding",)
+
+
+def test_wildcard_and_length_bounds():
+    assert one("User-agent: ClaudeBot\nDisallow: /*a*b\n", paths=("/xaxb",)).blocked_paths == ("/xaxb",)
+    assert one("User-agent: ClaudeBot\nDisallow: /*a*b*c\n").reasons == ("robots_suspect_rule",)
+    rule = "/" + "x" * (gate.MAX_RULE - 1)
+    assert one(f"User-agent: ClaudeBot\nDisallow: {rule}\n", paths=(rule[:255],)).verdict == "reachable"
+    assert one(f"User-agent: ClaudeBot\nDisallow: {rule}x\n").reasons == ("robots_suspect_rule",)
+
+
+def test_size_line_and_rule_limits_exactly_at_the_line():
+    head = "User-agent: *\nDisallow: /admin/\n"
+    pad = gate.MAX_BYTES - len(head)
+    assert one(head + "#" * (pad - 1) + "\n").verdict == "reachable"
+    assert one(head + "#" * pad + "\n").reasons == ("robots_over_limits",)
+    assert one(head + "#\n" * (gate.MAX_LINES - 2)).verdict == "reachable"
+    assert one(head + "#\n" * (gate.MAX_LINES - 1)).reasons == ("robots_over_limits",)
+    rules = "".join(f"Disallow: /z{i}\n" for i in range(gate.MAX_RULE_LINES - 1))
+    assert one(head + rules).verdict == "reachable"
+    assert one(head + rules + "Disallow: /last\n").reasons == ("robots_over_limits",)
+    assert one("\u00e9" * (gate.MAX_BYTES // 2 + 1)).reasons == ("robots_over_limits",)      # counted in bytes
+
+
+@pytest.mark.parametrize("agent, who", [
+    ("Claude-Bot", {"ClaudeBot"}), ("Claude_Bot", {"ClaudeBot"}), ("OAISearchBot", {"OAI-SearchBot"}),
+    ("GoogleExtended", {"Google-Extended"}), ("Bing-bot", {"Bingbot"}),
+    ("ClaudeBot PerplexityBot", {"ClaudeBot", "PerplexityBot"}), ("Cl\u0430udeBot", {"ClaudeBot"}),
+    ("Clau\u200bdeBot", {"ClaudeBot"}), ("Claude\udcffBot", {"ClaudeBot"}), ("\uff23laudeBot", {"ClaudeBot"}),
+    ("B\u0456ngbot", {"Bingbot"}), ("ClaudeBot/1.0 (+https://x.test/bot)", {"ClaudeBot"}),
+])
+def test_an_ambiguous_user_agent_line_is_review_for_the_crawler_it_may_mean(agent, who):
+    out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
+    for name, v in out.items():
+        assert (v.reasons == ("robots_ambiguous_user_agent",)) is (name in who), (name, v.reasons)
+
+
+@pytest.mark.parametrize("agent", ["Some Other Bot", "/tools", "(fixture crawler)", "", "Googlebot-Image x"])
+def test_a_malformed_user_agent_naming_none_of_ours_addresses_nobody(agent):
+    text = f"User-agent: {agent}\nDisallow: /\n"
+    assert {v.verdict for v in run(cfg(text)).values()} == {"reachable"}
+    if agent == "/tools":
+        assert not wave1.parse(text).allowed("ClaudeBot", "/")       # Wave 1 alone read "/tools" as "*"
+
+
+@pytest.mark.parametrize("key", ["Dis\u200ballow", "Dis\u00adallow", "User agent", "\uff24isallow", "Allow\u00a0"])
+def test_a_key_that_hides_a_directive_is_review_for_everyone(key):
+    out = run(cfg(f"User-agent: ClaudeBot\n{key}: /\n"))
+    assert {v.reasons for v in out.values()} == {("robots_suspect_rule",)}
+
+
+def test_an_unknown_ordinary_record_is_ignored():
+    assert one("User-agent: *\nCrawl-delay: 5\nDisalow: /\nNoindex: /\n").verdict == "reachable"
+
+
+def test_wave1_matcher_cost_is_bounded(monkeypatch):
+    """Wave 1 builds a backtracking regex per rule (three '*' on a 2,048-character path took about 9 s when measured);
+    the gate reads at most two '*' per rule, 4,096 rules and 8 paths of at most 256 characters, and asks Wave 1 once
+    per (group set, path): here every crawler shares the '*' group, so 8 decisions for 5 crawlers."""
+    calls = []
+    real = wave1.Robots.decide
+    monkeypatch.setattr(wave1.Robots, "decide", lambda self, t, p: calls.append(p) or real(self, t, p))
+    rules = "".join(f"Disallow: /*a*{i}b\n" for i in range(gate.MAX_RULE_LINES - 1))
+    paths = tuple("/" + "a" * 254 + str(i) for i in range(gate.MAX_PATHS))
+    out = run(cfg("User-agent: *\n" + rules, paths=paths))
+    assert out["ClaudeBot"].verdict == "reachable" and len(calls) == gate.MAX_PATHS
+
+
+# ---------------------------------------------------------------- HTTP and edge
+def waf(action="block", layer="waf"):
+    return [{"layer": layer, "rule_id": f"{layer}-7", "action": action}]
+
+
+@pytest.mark.parametrize("edge, probe, reasons, verdict", [
+    (waf(), {"status": 403}, ("waf_blocks",), "blocked"),
+    (waf("block", "cdn"), {"status": 403}, ("cdn_blocks",), "blocked"),
+    (waf("managed_challenge", "bot_fight"), {"status": 403, "headers": {"cf-mitigated": "challenge"}},
+     ("bot_fight_blocks",), "blocked"),
+    (waf("js_challenge", "bot_fight"), {"status": 200, "headers": {"CF-Mitigated": " Challenge "}},
+     ("bot_fight_blocks",), "blocked"),
+    (waf("skip", "bot_fight"), {}, (), "reachable"),                                 # verified bots exempt
+    (waf("log") + waf("allow", "cdn"), {}, (), "reachable"),
+    ([], {"status": 401}, ("probe_denied",), "blocked"),
+    ([], {"status": 200, "headers": {"cf-mitigated": "challenge"}}, ("probe_denied",), "blocked"),
+    ([], {"identity": "spoofed", "status": 403}, ("spoofed_probe_denied",), "review"),
+    (waf(), {"status": 200}, ("probe_conflict",), "review"),
+    (waf(), {"status": 503}, ("probe_inconclusive",), "review"),
+    ([], {"status": 404}, ("probe_inconclusive",), "review"),
+    ([], {"status": 429}, ("probe_inconclusive",), "review"),
+    ([], {"status": 302}, ("probe_inconclusive",), "review"),
+    ([], {"status": 403, "headers": {"cf-mitigated": "block"}}, ("probe_inconclusive",), "review"),
+    (waf() + waf("challenge", "bot_fight"), {"status": 403}, ("bot_fight_blocks", "waf_blocks"), "blocked"),
+])
+def test_http_and_edge_rules(edge, probe, reasons, verdict):
+    p = dict(OK, **probe)
+    v = run(cfg(ClaudeBot={"edge": edge, "probe": p}))["ClaudeBot"]
+    assert (v.reasons, v.verdict) == (reasons, verdict)
+    assert run(cfg(ClaudeBot={"edge": edge, "probe": p}))["Bingbot"].verdict == "reachable"
+
+
+def test_missing_dependencies_are_review():
+    assert run(cfg(ClaudeBot={"probe": None}))["ClaudeBot"].reasons == ("probe_not_fetched",)
+    assert run(cfg(ClaudeBot={"edge": None}))["ClaudeBot"].reasons == ("edge_not_reported",)
+    assert run(cfg(ClaudeBot={"edge": None, "probe": None}))["ClaudeBot"].reasons == \
+        ("edge_not_reported", "probe_not_fetched")
+    c = cfg()
+    c["baseline"] = None
+    out = run(c)
+    assert all(out[n].reasons == ("baseline_not_fetched",) for n in HTTP)
+    assert out["Google-Extended"].verdict == "reachable"
+
+
+@pytest.mark.parametrize("status", [403, 500, 503, 301])
+def test_a_site_down_for_everyone_is_not_a_crawler_block(status):
+    out = run(cfg(baseline={"status": status, "headers": {}}, ClaudeBot={"edge": waf(), "probe": dict(OK, status=403)}))
+    assert all(out[n].reasons == ("baseline_not_ok",) and out[n].verdict == "review" for n in HTTP)
+
+
+def test_robots_block_wins_over_an_http_review_and_reasons_add_up():
+    v = run(cfg("User-agent: ClaudeBot\nDisallow: /blog/\n", ClaudeBot={"probe": None}))["ClaudeBot"]
+    assert v.verdict == "blocked" and v.reasons == ("probe_not_fetched", "robots_disallowed")
+
+
+# ---------------------------------------------------------------- findings and the must-nevers
+def test_findings_and_handoffs():
+    c = cfg("User-agent: ClaudeBot\nDisallow: /blog/\n", ClaudeBot={"edge": waf(), "probe": dict(OK, status=403)},
+            Google_Extended={"want": "block"}, Bingbot={"want": "block"})
+    rep = gate.evaluate(c)
+    out = {v.crawler: v for v in rep.verdicts}
+    assert out["ClaudeBot"].finding == "blocked_but_wanted"
+    assert out["ClaudeBot"].handoff.layers == ("robots", "waf") and out["ClaudeBot"].handoff.change == "allow"
+    assert out["Google-Extended"].finding == out["Bingbot"].finding == "reachable_but_unwanted"
+    assert out["Bingbot"].handoff.change == "block" and out["Bingbot"].handoff.layers == ("robots",)
+    assert out["PerplexityBot"].finding == "ok" and out["PerplexityBot"].handoff is None
+    assert len(rep.handoffs) == 3 and (rep.network_calls, rep.llm_calls) == (0, 0)
+
+
+def test_must_never_change_rules_itself_every_fix_is_an_approval_gated_proposal():
+    for h in _all_pool_handoffs():
+        assert (h.to, h.requires_approval, h.applied) == ("SEO-X1", True, False)
+    with pytest.raises(TypeError):
+        gate.Handoff("ClaudeBot", "allow", ("robots",), applied=True)       # not settable by any caller
+    with pytest.raises(TypeError):
+        gate.Handoff("ClaudeBot", "allow", ("robots",), requires_approval=False)
+
+
+ALLOWED_IMPORTS = {"__future__", "re", "unicodedata", "dataclasses", "typing", "lookalikes", "primitives"}
+
+
+def test_must_never_fetch_or_write_the_module_has_no_io():
+    tree = ast.parse(SRC.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert {a.name.split(".")[0] for a in node.names} <= ALLOWED_IMPORTS, ast.dump(node)
+        elif isinstance(node, ast.ImportFrom):
+            assert node.module.split(".")[0] in ALLOWED_IMPORTS and node.module != "primitives.fetch", node.module
+            assert all(a.name == "robots" for a in node.names) or node.module != "primitives"
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            assert node.func.id not in {"open", "exec", "eval", "compile", "__import__", "input"}, node.func.id
+        elif isinstance(node, ast.Attribute):
+            assert node.attr not in {"urlopen", "request", "connect", "write_text", "write_bytes", "system"}
+
+
+def test_no_socket_is_touched(monkeypatch):
+    import socket
+
+    def boom(*a, **k):
+        raise AssertionError("network")
+    monkeypatch.setattr(socket, "socket", boom)
+    monkeypatch.setattr(socket, "create_connection", boom)
+    monkeypatch.setattr(socket, "getaddrinfo", boom)
+    for c in _pool_inputs("dev-a")[:40]:
+        gate.evaluate(c)
+
+
+def test_the_input_is_never_changed_and_the_answer_is_deterministic():
+    for c in _pool_inputs("dev-b"):
+        before = copy.deepcopy(c)
+        first = gate.evaluate(c)
+        assert c == before
+        assert gate.evaluate(c) == first
+
+
+# ---------------------------------------------------------------- validation and hostile input
+class Str(str):
+    pass
+
+
+def _bad_configs():
+    good = cfg()
+    def edit(fn):
+        c = copy.deepcopy(good)
+        fn(c)
+        return c
+    yield None
+    yield []
+    yield "x"
+    yield dict(good, extra=1)
+    yield {k: v for k, v in good.items() if k != "paths"}
+    yield edit(lambda c: c.update(config_id=""))
+    yield edit(lambda c: c.update(config_id=Str("x")))
+    yield edit(lambda c: c.update(config_id="x\n"))
+    yield edit(lambda c: c.update(site=5))
+    yield edit(lambda c: c.update(paths=[]))
+    yield edit(lambda c: c.update(paths="/"))
+    yield edit(lambda c: c.update(paths=["/"] * 2))
+    yield edit(lambda c: c.update(paths=[f"/{i}" for i in range(9)]))
+    yield edit(lambda c: c.update(paths=["blog"]))
+    yield edit(lambda c: c.update(paths=["/a#b"]))
+    yield edit(lambda c: c.update(paths=["/a%2"]))
+    yield edit(lambda c: c.update(paths=["/a%zz"]))
+    yield edit(lambda c: c.update(paths=["/caf\u00e9"]))
+    yield edit(lambda c: c.update(paths=["/a b"]))
+    yield edit(lambda c: c.update(paths=["/" + "a" * 256]))
+    yield edit(lambda c: c.update(paths=[Str("/")]))
+    yield edit(lambda c: c["robots"].update(status=True))
+    yield edit(lambda c: c["robots"].update(status=200.0))
+    yield edit(lambda c: c["robots"].update(status=199))
+    yield edit(lambda c: c["robots"].update(status=600))
+    yield edit(lambda c: c["robots"].update(redirects=-1))
+    yield edit(lambda c: c["robots"].update(redirects=21))
+    yield edit(lambda c: c["robots"].update(redirects=False))
+    yield edit(lambda c: c["robots"].update(text=None))
+    yield edit(lambda c: c["robots"].update(text=b"User-agent: *"))
+    yield edit(lambda c: c["robots"].update(text=Str("x")))
+    yield edit(lambda c: c["robots"].pop("redirects"))
+    yield edit(lambda c: c.update(robots="200"))
+    yield edit(lambda c: c.update(baseline={"status": 200}))
+    yield edit(lambda c: c.update(baseline={"status": 200, "headers": []}))
+    yield edit(lambda c: c.update(crawlers={}))
+    yield edit(lambda c: c.update(crawlers=[]))
+    yield edit(lambda c: c["crawlers"].update(GPTBot={"want": "allow"}))
+    yield edit(lambda c: c["crawlers"].update({"claudebot": c["crawlers"].pop("ClaudeBot")}))
+    yield edit(lambda c: c["crawlers"]["Google-Extended"].update(probe=None))
+    yield edit(lambda c: c["crawlers"]["Google-Extended"].update(probe=OK))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].pop("edge"))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(want="yes"))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(want=Str("allow")))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(want=["allow"]))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(identity="real"))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(identity=["verified"]))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(status="200"))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(headers={"A": "1", "a": "2"}))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(headers={"A": "1\r\nSet-Cookie: x"}))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(headers={"A B": "1"}))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(headers={"A": 1}))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(headers={1: "x"}))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"]["probe"].update(headers={f"h{i}": "x" for i in range(65)}))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(edge={"layer": "waf"}))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(edge=waf("deny")))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(edge=waf("block", "firewall")))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(edge=[{"layer": "waf", "action": "block"}]))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(edge=[{"layer": "waf", "rule_id": "", "action": "log"}]))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(edge=waf("log") * 65))
+    yield edit(lambda c: c["crawlers"]["ClaudeBot"].update(edge=[[]]))
+
+
+@pytest.mark.parametrize("bad", list(_bad_configs()))
+def test_malformed_input_raises_value_error_only(bad):
+    with pytest.raises(ValueError):
+        gate.evaluate(bad)
+
+
+class Hostile(dict):
+    def __getitem__(self, k):
+        raise RuntimeError("hostile")
+
+
+class Weird:
+    def __eq__(self, other):
+        raise RuntimeError("eq")
+
+    def __hash__(self):
+        raise RuntimeError("hash")
+
+
+def test_hostile_objects_raise_value_error_only():
+    for bad in (Hostile(cfg()), cfg(crawlers=Hostile({"ClaudeBot": {"want": "allow"}})),
+                dict(cfg(), paths=[Weird()]), dict(cfg(), crawlers={"ClaudeBot": Weird()}),
+                cfg(ClaudeBot={"want": Weird()}), cfg(ClaudeBot={"edge": [{"layer": Weird(), "rule_id": "x",
+                                                                            "action": "log"}]})):
+        with pytest.raises(ValueError):
+            gate.evaluate(bad)
+
+
+def test_fuzzed_configs_return_or_raise_value_error_only():
+    rnd = random.Random(20261128)
+    junk = [None, True, 0, -1, 10**30, 1.5, "", "x", "/", "\udcff", [], {}, [None], {"x": 1}, b"x", Weird(), Str("/")]
+    base = _pool_inputs("dev-a")[:60]
+    for n in range(2000):
+        c = copy.deepcopy(base[n % len(base)])
+        node, parents = c, []
+        while isinstance(node, (dict, list)) and node and rnd.random() < 0.8:
+            k = rnd.choice(list(node) if isinstance(node, dict) else range(len(node)))
+            parents.append((node, k))
+            node = node[k]
+        if parents:
+            holder, k = parents[-1]
+            holder[k] = rnd.choice(junk)
+        try:
+            gate.evaluate(c)
+        except ValueError:
+            pass
+
+
+def test_hostile_robots_text_never_raises():
+    rnd = random.Random(7)
+    alphabet = "User-agent:Disallow:Allow:*$#%2F%7E/ \t\r\n\u2028\x85\ufeff\u200b\udcff\u0430ClaudeBot-_"
+    for _ in range(400):
+        text = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 400)))
+        run(cfg(text))
+
+
+# ---------------------------------------------------------------- certification on the shared pool
+def _pool():
+    if str(POOLS) not in sys.path:
+        sys.path.insert(0, str(POOLS))
+    from poolgen import ai_crawlers
+    return ai_crawlers
+
+
+def _to_input(c):
+    """The fetch layer's contract: robots.txt bytes decoded from UTF-8 with invalid bytes kept as lone surrogates."""
+    r = c["robots"]
+    robots = None if r is None else {"status": r["status"], "redirects": r["redirects"],
+                                     "text": base64.b64decode("".join(r["body_b64_lines"])).decode("utf-8", "surrogateescape")}
+    return {"config_id": c["config_id"], "site": c["site"], "paths": c["paths"], "robots": robots,
+            "baseline": c["baseline"], "crawlers": c["crawlers"]}
+
+
+def _pool_inputs(seed):
+    return [_to_input(c) for c in _pool().generate(seed)[0]]
+
+
+def _all_pool_handoffs():
+    return [h for seed in ("dev-a", "dev-b", "dev-c") for c in _pool_inputs(seed) for h in gate.evaluate(c).handoffs]
+
+
+def _grade(seed, evaluate=gate.evaluate):
+    configs, key = _pool().generate(seed)
+    by_id = {k["config_id"]: k for k in key}
+    assert len(by_id) == len(configs) == len(key)
+    wrong, n = [], 0
+    for c in configs:
+        want = by_id[c["config_id"]]["crawlers"]
+        got = {v.crawler: {"verdict": v.verdict, "finding": v.finding, "reasons": list(v.reasons),
+                           "blocked_paths": list(v.blocked_paths)} for v in evaluate(_to_input(c)).verdicts}
+        assert sorted(got) == sorted(want)
+        for name in want:
+            n += 1
+            if got[name] != want[name]:
+                wrong.append((c["config_id"], name, want[name], got[name]))
+    return len(configs), n, wrong
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c", "c3-cert-1", "c3-cert-2", "c3-cert-3"])
+def test_certification_on_the_shared_c3_pool(seed):
+    configs, n, wrong = _grade(seed)
+    assert configs >= 200 and n == configs * 5
+    assert wrong == [], wrong[:3]
+
+
+def test_the_certification_grader_catches_one_wrong_verdict():
+    def leaky(c):
+        rep = gate.evaluate(c)
+        out = list(rep.verdicts)
+        for i, v in enumerate(out):
+            if v.verdict == "blocked" and not getattr(leaky, "done", False):
+                leaky.done = True
+                out[i] = gate.CrawlerVerdict(v.crawler, v.want, "reachable", "ok", (), (), (), None)
+        return gate.GateReport(rep.config_id, tuple(out), rep.handoffs)
+    assert len(_grade("dev-a", leaky)[2]) == 1

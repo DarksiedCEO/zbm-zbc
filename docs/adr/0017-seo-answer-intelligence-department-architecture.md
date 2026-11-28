@@ -1605,3 +1605,84 @@ non-request exemption ignores letter case and outer spaces; a review whose revie
 rule is flagged for removal even when its id, stars or text cannot be read (a review or reviewer object that is not
 exactly a dict, or holds a key that is not exactly a str, is unreadable as a whole and is not flagged; plain
 json.loads never produces one). Round 8 found no High.
+
+## Amendment — SEO-C3 AI crawler access gate (Nov 28 2026; MVP spec v0.1, technical SEO)
+
+`services/seo-py/src/ai_crawler_gate.py`, one job: for each AI search crawler the client cares about (OAI-SearchBot,
+PerplexityBot, the Google-Extended policy token, ClaudeBot, Bingbot) say whether it can reach the site's pages
+(`reachable` / `blocked` / `review`), why (fixed reason codes, with evidence text), which paths robots.txt blocks,
+and how that compares with the client's wish (`ok` / `blocked_but_wanted` / `reachable_but_unwanted` /
+`person_checks`). **A pure evaluator:** its input is what a fetch layer already collected (robots.txt status,
+redirects and text; a baseline page response with a browser user agent; per crawler a page response marked verified
+or spoofed, and each CDN / WAF / bot-fight layer's final action). It fetches nothing, reads no clock, and never changes
+robots.txt or a CDN rule: a fix is a `Handoff` to SEO-X1 whose `requires_approval` (True) and `applied` (False) are not
+constructor arguments. Not wired to any fetcher or CDN API; standard library plus `lookalikes` and Wave 1's parser.
+
+| Layer | Case | Result |
+|---|---|---|
+| robots.txt | not fetched / final 3xx or more than 5 redirects / 429 | review |
+| robots.txt | other 4xx / 5xx | every path allowed / every path blocked |
+| robots.txt 2xx | over 512,000 bytes, 20,000 lines or 4,096 rules | review |
+| robots.txt 2xx | a suspect rule in a group that applies (control, invisible, surrogate or separator character, other whitespace, over 2,000 characters, more than two `*`, a reserved percent escape), or a key that hides a directive | review |
+| robots.txt 2xx | a near-miss token ("Claude-Bot") or a malformed value folding to the crawler's letters | review |
+| robots.txt 2xx | otherwise | Wave 1 decides per path (named groups merged, else `*`, longest match, allow on a tie); a path with a reserved escape is review |
+| HTTP | no baseline, or a baseline that is not 2xx | review (nothing else judged) |
+| HTTP | no probe / no edge results | review |
+| HTTP | edge block or challenge + denied probe (401, 403 or `cf-mitigated: challenge`) | blocked (`<layer>_blocks`) |
+| HTTP | edge block + 2xx probe / any other probe status or `cf-mitigated` value | review (conflict / inconclusive) |
+| HTTP | no edge block + denied probe | blocked when verified, review when spoofed |
+
+Any block reason makes the verdict `blocked`; otherwise any reason makes it `review`. Google-Extended is judged on
+robots.txt only (it sends no requests; a probe or edge entry for it is refused with ValueError).
+
+**Wave 1's parser (`primitives/robots.py`) is reused unchanged.** It differs from RFC 9309 in ways the gate closes
+by rewriting the text before the parser reads it, or by routing to review (each has a test that shows Wave 1 alone
+answering differently where that is observable): a leading BOM hides the first line; `splitlines` also splits at
+U+2028, U+2029, NEL, VT, FF and FS-RS; any other record (Crawl-delay, Sitemap, Host) ends a run of user-agent lines,
+against 2.2.4; "%2F" is decoded to "/" and "%2A" becomes a wildcard, against 2.2.2; a user-agent value starting with
+"/" is read as `*`; lines past 20,000 and rule values past 2,000 characters are cut silently; there is no 500 KiB
+bound; and its per-rule regex backtracks (three `*` on a 2,048-character path took about 9 s, measured here), so the
+gate reads at most two `*` per rule, 4,096 rules and 8 paths of at most 256 characters, and caches a decision per
+(group set, path). **Wave 1's fetcher uses the same parser; these gaps apply there too and are reported, not fixed,
+by this lane.**
+
+**Mastery dossier** (primary source: RFC 9309, Robots Exclusion Protocol, Sept 2022), rule -> pool class:
+2.2.1 groups and case-insensitive product tokens, `*` fallback -> `named_disallow`, `star_disallow_named_allow`,
+`case_and_version`, `multi_agent_group`, `googlebot_is_not_extended`; 2.2.1 merged groups -> `merged_groups`;
+2.2.2 longest match, allow on a tie, empty disallow, percent-encoding -> `longest_match`, `equal_length_tie`,
+`empty_disallow`, `unreserved_escape_rule`, `reserved_escape_rule`, `path_reserved_escape`; 2.2.3 `*` and `$` ->
+`wildcard_dollar`, `wildcard_mid`; 2.2.4 other records -> `record_between_agents`; 2.3.1.2 five redirects ->
+`robots_redirect`; 2.3.1.3 4xx -> `no_robots_404`; 2.3.1.4 5xx -> `robots_5xx`; 2.5 parse limit -> `over_line_limit`,
+`over_rule_limit` (500 KiB at the line in the unit tests); grammar (EOL is CR, LF or CRLF; rules before a group are
+not in any group) -> `format_noise`, `separator_in_rule`, `rules_before_agent`. HTTP: RFC 9110 401 / 403 semantics ->
+`origin_denied`, `waf_block`, `cdn_block`. Cloudflare's documented `cf-mitigated: challenge` response header ->
+`bot_fight_challenge`, `challenge_header_only` (Cloudflare only). **UNVERIFIED** and so not encoded as rules:
+whether Google-Extended falls back to a Googlebot group (the gate applies plain RFC matching, so it does not);
+whether Bingbot follows an msnbot group; Google's handling of misspelled directives ("Disalow" is ignored here, as the
+RFC says); how Google treats a BOM and 429 (the gate drops the BOM and sends 429 to review, stricter than 2.3.1.3).
+
+**Bars measured on the DEV seeds** (pool `poolgen/ai_crawlers.py`, 220 configs and 1,100 crawler verdicts per seed;
+spec bar >= 99% on >= 200 configs): dev-a, dev-b, dev-c and three more seeds, 0 mismatches on verdict, finding, reason
+codes and blocked paths (6,600 of 6,600); a grader self-test proves one flipped verdict is noticed. The pool's oracle
+(`ai_crawlers_oracle.py`, its own RFC reader with a dynamic-programming matcher) agrees with the planted key on the
+DEV seeds and a fresh random seed. 27 hand mutations of the gate's guards (each limit, each suspect check, the BOM and
+line-end rewrite, the record rewrite, the placeholder, each HTTP rule, the exact-type checks, the error wrapper,
+`requires_approval` / `applied`) each fail at least one test. Cost per run: no network and no LLM calls (the report
+says so); a whole DEV seed takes well under a second.
+
+**Must-nevers and their tests:** changing robots or CDN rules itself ->
+`test_must_never_change_rules_itself_every_fix_is_an_approval_gated_proposal` (every handoff on the three DEV seeds
+goes to SEO-X1, needs approval, is not applied; neither can be set by a caller) and
+`test_must_never_fetch_or_write_the_module_has_no_io` (an import allowlist and no `open` / `exec` / `urlopen`-style
+calls in the module); fetching -> the same plus `test_no_socket_is_touched`; mutating the caller's input ->
+`test_the_input_is_never_changed_and_the_answer_is_deterministic`.
+
+**Disclosed limits:** the edge results are taken as reported (the gate does not re-run CDN precedence, so a wrong CDN
+trace gives a wrong answer); a spoofed probe that is refused is always review, because a request that only carries a
+crawler's name cannot show what the real crawler gets; one robots.txt fetch is used for every crawler (a site that
+serves robots.txt differently per user agent is not seen); X-Robots-Tag, meta robots and `noai`-style page directives
+are out of scope (they govern use, not access); a look-alike letter in a rule path (a Cyrillic "a" in "/admin") is
+matched as the RFC says (no match) and not flagged; the look-alike fold is `lookalikes` (UTS #39 data plus hand
+tables), so a confusable outside it is missed; specificity is Wave 1's raw pattern length, so an escaped and an
+unescaped spelling of one rule differ in length; the fetch layer must decode robots.txt as UTF-8 with invalid bytes
+kept as lone surrogates (as the certification adapter does), or invalid bytes never reach the gate.

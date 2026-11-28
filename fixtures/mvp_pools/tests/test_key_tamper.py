@@ -15,6 +15,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from poolgen import (
+    ai_crawlers,
+    ai_crawlers_oracle,
     call_bank,
     ci_watch,
     ci_watch_oracle,
@@ -45,6 +47,7 @@ SETS = {
     "seo_l1": (*local_ops.generate_l1(SEED), local_ops_oracle.check_l1, set()),
     "seo_l6": (*local_ops.generate_l6(SEED), local_ops_oracle.check_l6, set()),
     "seo_l7": (*review_replies.generate(SEED), review_replies_oracle.check, set()),
+    "seo_c3": (*ai_crawlers.generate(SEED), ai_crawlers_oracle.check, set()),
 }
 
 
