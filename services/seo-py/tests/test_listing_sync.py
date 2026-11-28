@@ -457,3 +457,65 @@ def test_the_certification_grader_catches_wrong_planners(mutant, monkeypatch):
 
     monkeypatch.setattr(ls, "_plan_platform", patched)
     assert _grade("dev-a")[1]
+
+
+class _Shifty(str):
+    """Hashes as one value, deep-copies as another (AEGIS SEO-L1 round 1)."""
+    def __deepcopy__(self, memo):
+        return "+17025550000"
+
+
+class _Boom(str):
+    def __deepcopy__(self, memo):
+        raise TypeError("boom")
+
+
+def _tampered(sp, platform_index, **changes):
+    import dataclasses
+    ps = list(sp.platforms)
+    ps[platform_index] = dataclasses.replace(ps[platform_index], **changes)
+    return dataclasses.replace(sp, platforms=tuple(ps))
+
+
+def test_a_write_that_copies_to_another_value_releases_only_the_hashed_value():
+    sp = ls.plan(business(listing(phone="(602) 555-0999")))
+    p = sp.platforms[0]
+    assert p.action == "update_with_approval" and "phone" in p.writes
+    approved = p.writes["phone"]
+    t = _tampered(sp, 0, writes={**p.writes, "phone": _Shifty(approved)})
+    assert t.digest == sp.digest
+    released = ls.release_writes(t, _approval(t))
+    assert released["google_business_profile"]["phone"] == approved
+    assert type(released["google_business_profile"]["phone"]) is str
+
+
+def test_a_str_subclass_action_that_hashes_as_a_conflict_releases_nothing():
+    b = business(listing("facebook", log=[edit("name", days=1)], name="X Inc"))
+    sp = ls.plan(b)
+    assert sp.platforms[0].action == "surface_conflict"
+
+    class Sly(str):
+        def __eq__(self, other):
+            return True
+        __hash__ = str.__hash__
+
+    t = _tampered(sp, 0, action=Sly("surface_conflict"), needs_approval=True, writes={"name": RECORD["name"]})
+    with pytest.raises(ValueError):
+        ls.release_writes(t, _approval(t))           # the digest no longer matches: writes were added
+
+
+def test_a_hostile_object_in_a_plan_raises_only_value_error():
+    sp = ls.plan(business(listing(phone="(602) 555-0999")))
+    p = sp.platforms[0]
+    t = _tampered(sp, 0, writes={**p.writes, "phone": _Boom(p.writes["phone"])})
+    released = ls.release_writes(t, _approval(t))    # never deep-copied: the release comes from the hashed JSON
+    assert type(released["google_business_profile"]["phone"]) is str
+    t2 = _tampered(sp, 0, writes={**p.writes, "phone": object()})
+    with pytest.raises(ValueError):
+        ls.release_writes(t2, _approval(sp))
+
+
+@pytest.mark.parametrize("bad", [None, 0, "x", {}, []])
+def test_answer_rows_refuses_anything_but_a_plan(bad):
+    with pytest.raises(ValueError):
+        ls.answer_rows(bad)

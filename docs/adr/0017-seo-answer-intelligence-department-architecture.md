@@ -1648,3 +1648,9 @@ deciding from the sync age, or marking errors synced each disagree with the key 
 refused. The digest proves a plan is unchanged since approval, not that `plan()` produced it (a hash, not a
 signature). Resolving a surfaced conflict (asking the owner, then a new approved record) is outside this module, and
 so is confirming an approved write before marking it synced; GBP and the other platform APIs are not wired.
+
+**SEO-L1, AEGIS round 1 (Nov 28 2026).** There were two High findings, both in `release_writes`:
+- **A tampered value could be released.** A write value that was a str subclass with its own `__deepcopy__` hashed to the approved digest but was released as a different value. A str-subclass action that hashed as a conflict could also release writes.
+- **A TypeError could escape.**
+
+Both are fixed. The released writes are now rebuilt from the exact canonical JSON that hashes to the approved digest, so no object inside the plan is ever copied or compared. The rebuild refuses any unknown platform or field with ValueError. `answer_rows` now refuses anything that is not a plan.

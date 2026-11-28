@@ -283,10 +283,13 @@ def _as_json(p: PlatformPlan) -> dict:
             "writes": p.writes, "rollback": p.rollback, "observed": p.observed}
 
 
-def _digest(business_id: str, platforms: tuple) -> str:
+def _canonical(business_id: str, platforms: tuple) -> str:
     body = {"business_id": business_id, "platforms": [_as_json(p) for p in platforms]}
-    text = json.dumps(body, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode("ascii")).hexdigest()
+    return json.dumps(body, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+
+
+def _digest(business_id: str, platforms: tuple) -> str:
+    return hashlib.sha256(_canonical(business_id, platforms).encode("ascii")).hexdigest()
 
 
 def plan(business: object) -> SyncPlan:
@@ -326,17 +329,32 @@ def release_writes(sync_plan: object, approval: object) -> dict:
     _text(approval["approved_by"], "approved_by", clean=True)
     if type(approval["plan_digest"]) is not str or approval["plan_digest"] != sync_plan.digest:
         raise ValueError("the approval names another plan")
+    # The released writes are rebuilt from the exact canonical JSON that hashes to the approved digest, never read
+    # from the plan's own objects: a str subclass or an object with its own __deepcopy__ inside the plan cannot make
+    # the release differ from what was hashed (AEGIS SEO-L1 round 1).
     try:
-        same = _digest(sync_plan.business_id, sync_plan.platforms) == sync_plan.digest
+        text = _canonical(sync_plan.business_id, sync_plan.platforms)
+        same = hashlib.sha256(text.encode("ascii")).hexdigest() == sync_plan.digest
+        body = json.loads(text) if same else None
     except Exception as exc:
         raise ValueError("the plan cannot be read") from exc
     if not same:
         raise ValueError("the plan changed after it was approved")
-    return {p.platform: copy.deepcopy(p.writes) for p in sync_plan.platforms
-            if p.action == "update_with_approval" and p.needs_approval and p.writes}
+    out: dict = {}
+    for p in body["platforms"]:
+        if p["action"] == "update_with_approval" and p["needs_approval"] is True and p["writes"]:
+            if type(p["platform"]) is not str or p["platform"] not in PLATFORMS or p["platform"] in out:
+                raise ValueError("the plan names a platform it cannot release")
+            if type(p["writes"]) is not dict or not set(p["writes"]) <= set(SYNC_FIELDS):
+                raise ValueError("the plan holds a write it cannot release")
+            out[p["platform"]] = p["writes"]
+    return out
 
 
-def answer_rows(sync_plan: SyncPlan) -> list[dict[str, Any]]:
-    """The plan in the pool's answer shape: ``{"platform", "action", "fields", "mark_synced"}`` per platform."""
+def answer_rows(sync_plan: object) -> list[dict[str, Any]]:
+    """The plan in the pool's answer shape: ``{"platform", "action", "fields", "mark_synced"}`` per platform.
+    Anything but a SyncPlan raises ValueError."""
+    if type(sync_plan) is not SyncPlan:
+        raise ValueError("answer_rows needs a SyncPlan from plan()")
     return [{"platform": p.platform, "action": p.action, "fields": list(p.fields), "mark_synced": p.mark_synced}
             for p in sync_plan.platforms]
