@@ -137,7 +137,7 @@ def _age(value: object, what: str) -> int:
 
 
 def _record_hours(value: object) -> dict:
-    if type(value) is not dict or set(value) != HOURS_KEYS:
+    if type(value) is not dict or any(type(k) is not str for k in value) or set(value) != HOURS_KEYS:
         raise ValueError("the approved hours must have exactly the keys mon_fri, sat and sun")
     for day in sorted(HOURS_KEYS):
         span = value[day]
@@ -150,7 +150,7 @@ def _record_hours(value: object) -> dict:
 
 
 def _record(rec: object) -> dict:
-    if type(rec) is not dict:
+    if type(rec) is not dict or any(type(k) is not str for k in rec):
         raise ValueError("the approved record must be an object")
     if set(rec) != set(SYNC_FIELDS):
         raise ValueError("the approved record must hold exactly name, phone, hours, website and primary_category")
@@ -168,10 +168,12 @@ def _record(rec: object) -> dict:
 
 # ---------------------------------------------------------------- comparison
 def _check_value(value: object, what: str, depth: int = 0) -> None:
-    """A listing value must be plain JSON data: None, bool, int, float, str, or lists and dicts (text keys) of them,
+    """A listing value must be plain JSON data: None, bool, int, finite float, str, or lists and dicts (text keys) of them,
     at most 3 levels deep, at most 16 items per list or dict and 2048 characters per text. Anything else raises
     ValueError, so no foreign ``__eq__`` is ever called and every value can be copied for the rollback."""
     t = type(value)
+    if t is float and (value != value or value in (float("inf"), float("-inf"))):
+        raise ValueError(f"{what} holds a number JSON cannot carry")
     if value is None or t in (bool, int, float):
         return
     if t is str:
@@ -219,7 +221,7 @@ def _matches(field: str, listing_value: object, record_value: object) -> bool:
 
 # ---------------------------------------------------------------- planning
 def _plan_platform(rec: dict, x: object, seen: set) -> PlatformPlan:
-    if type(x) is not dict:
+    if type(x) is not dict or any(type(k) is not str for k in x):
         raise ValueError("each listing must be an object")
     platform = x.get("platform")
     if type(platform) is not str or platform not in PLATFORMS:
@@ -240,7 +242,7 @@ def _plan_platform(rec: dict, x: object, seen: set) -> PlatformPlan:
         raise ValueError(f"{platform} edit_log must be a list of at most {MAX_LOG} entries")
     entries = []
     for e in log:
-        if type(e) is not dict:
+        if type(e) is not dict or any(type(k) is not str for k in e):
             raise ValueError(f"{platform} edit_log entries must be objects")
         entries.append((_text(e.get("field"), f"{platform} edit field", clean=False),
                         _text(e.get("edited_by"), f"{platform} edit editor", clean=False),
@@ -304,7 +306,7 @@ def plan(business: object) -> SyncPlan:
 
 
 def _plan(business: object) -> SyncPlan:
-    if type(business) is not dict:
+    if type(business) is not dict or any(type(k) is not str for k in business):
         raise ValueError("a business must be an object")
     bid = _text(business.get("business_id"), "business_id", clean=True)
     rec = _record(business.get("approved_record"))
@@ -354,16 +356,31 @@ def _plain(value: object, depth: int = 0) -> None:
     raise ValueError("the plan holds a value plan() never makes")
 
 
+_SYNCPLAN_ATTRS = frozenset({"business_id", "platforms", "dry_run", "digest"})
+_PLATFORMPLAN_ATTRS = frozenset({"platform", "action", "fields", "mark_synced", "needs_approval", "reason",
+                                 "conflict_fields", "writes", "rollback", "observed"})
+
+
+def _attrs(obj: object, names: frozenset) -> None:
+    """The instance dict holds exactly the dataclass's own names, as exact str keys: a planted key object that collides
+    with a field name cannot answer an attribute lookup (AEGIS SEO-L1 round 5)."""
+    d = object.__getattribute__(obj, "__dict__")
+    if type(d) is not dict or any(type(k) is not str for k in d) or set(d) != names:
+        raise ValueError("the plan is not in the form plan() makes")
+
+
 def _plan_text(sync_plan: object) -> str:
     """The plan's one canonical text, after checking that the plan is exactly in the form plan() makes and still hashes
     to its own digest. Both public readers use only this text (checked once, read once: AEGIS SEO-L1 round 4)."""
     if type(sync_plan) is not SyncPlan:
         raise ValueError("this needs a SyncPlan from plan()")
+    _attrs(sync_plan, _SYNCPLAN_ATTRS)
     if type(sync_plan.business_id) is not str or type(sync_plan.digest) is not str or \
             type(sync_plan.platforms) is not tuple or not all(type(p) is PlatformPlan for p in sync_plan.platforms):
         raise ValueError("the plan is not in the form plan() makes")
     known = set(SYNC_FIELDS)
     for p in sync_plan.platforms:
+        _attrs(p, _PLATFORMPLAN_ATTRS)
         if (type(p.platform) is not str or p.platform not in PLATFORMS or type(p.action) is not str
                 or p.action not in ACTIONS or type(p.fields) is not tuple
                 or not all(type(f) is str and f in known for f in p.fields)
@@ -385,7 +402,8 @@ def _plan_text(sync_plan: object) -> str:
 
 def _release(sync_plan: object, approval: object) -> dict:
     text = _plan_text(sync_plan)
-    if type(approval) is not dict or set(approval) != {"tier", "approved_by", "plan_digest"}:
+    if type(approval) is not dict or any(type(k) is not str for k in approval) or \
+            set(approval) != {"tier", "approved_by", "plan_digest"}:
         raise ValueError("an approval must hold exactly tier, approved_by and plan_digest")
     if type(approval["tier"]) is not int or approval["tier"] != 0:
         raise ValueError("listing writes need a tier-0 approval")

@@ -640,3 +640,78 @@ def test_an_unknown_field_name_anywhere_in_a_plan_is_refused():
     for change in ({"conflict_fields": ("address",)}, {"rollback": {"address": "x"}}, {"observed": {"address": {}}}):
         with pytest.raises(ValueError):
             ls.answer_rows(_tampered(sp, 0, **change))
+
+
+class _Collide:
+    """A key object that hashes like a field name and answers equality as it likes (AEGIS SEO-L1 round 5)."""
+    def __init__(self, name, raise_exc=None):
+        self.name, self.raise_exc = name, raise_exc
+
+    def __hash__(self):
+        return hash(self.name)
+
+    armed = False                  # off while the test plants the key (a dict insert compares colliding keys too)
+
+    def __eq__(self, other):
+        if not _Collide.armed:
+            return False
+        if self.raise_exc:
+            raise self.raise_exc
+        return other == self.name
+
+
+@pytest.fixture(autouse=True)
+def _disarm():
+    _Collide.armed = False
+    yield
+    _Collide.armed = False
+
+
+@pytest.mark.parametrize("exc", [None, SystemExit("x"), KeyboardInterrupt()])
+def test_a_colliding_key_anywhere_in_the_input_is_refused_before_any_lookup(exc):
+    b = business(listing(phone="(602) 555-0999"))
+    for target in (b, b["approved_record"], b["listings"][0]):
+        bad = copy.deepcopy(b)
+        t = bad if target is b else (bad["approved_record"] if target is b["approved_record"] else bad["listings"][0])
+        t[_Collide("platform" if t is bad["listings"][0] else "business_id", exc)] = "x"
+        _Collide.armed = True
+        with pytest.raises(ValueError):
+            ls.plan(bad)
+        _Collide.armed = False
+
+
+@pytest.mark.parametrize("exc", [None, SystemExit("x"), KeyboardInterrupt()])
+def test_a_colliding_key_in_an_approval_is_refused(exc):
+    sp = ls.plan(business(listing(phone="(602) 555-0999")))
+    a = _approval(sp)
+    a[_Collide("tier", exc)] = 5
+    _Collide.armed = True
+    with pytest.raises(ValueError):
+        ls.release_writes(sp, a)
+
+
+@pytest.mark.parametrize("exc", [None, SystemExit("x"), KeyboardInterrupt()])
+def test_a_colliding_key_planted_in_a_plans_own_attributes_is_refused(exc):
+    sp = ls.plan(business(listing(phone="(602) 555-0999"), listing("yelp", status="timeout")))
+    p = sp.platforms[1]
+    object.__getattribute__(p, "__dict__")[_Collide("mark_synced", exc)] = True
+    _Collide.armed = True
+    with pytest.raises(ValueError):
+        ls.answer_rows(sp)
+    with pytest.raises(ValueError):
+        ls.release_writes(sp, _approval(sp))
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_listing_value_is_refused_by_plan(value):
+    with pytest.raises(ValueError):
+        ls.plan(business(listing(name=value)))
+
+
+def test_every_plan_that_plan_makes_is_readable_by_its_own_readers():
+    for seed in ("dev-a", "dev-b", "dev-c"):
+        subjects, _ = _pool().generate_l1(seed)
+        for b in subjects:
+            sp = ls.plan({k: copy.deepcopy(b[k]) for k in VISIBLE})
+            assert len(ls.answer_rows(sp)) == len(sp.platforms)
+            ls.release_writes(sp, _approval(sp))

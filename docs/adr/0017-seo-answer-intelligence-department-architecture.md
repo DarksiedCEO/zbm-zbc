@@ -1686,3 +1686,16 @@ The rows are rebuilt from the plan's canonical JSON, so they hold plain values o
 - Before anything is serialised, every nested value is now walked with exact JSON types: dict with str keys, list, tuple, str, int, finite float, bool, None. Depth is bounded. A subclass anywhere is refused, so no caller code runs while a plan is read.
 - Field names in `conflict_fields`, `writes`, `rollback` and `observed` must be known.
 - The plan is serialised exactly once. That one text is what is hashed, compared against the digest, and parsed for the rows or the release.
+
+**SEO-L1, AEGIS round 5 (Nov 28 2026).** Round 5 found four High issues with two root causes.
+- **Root cause 1: a lookup by name could run the caller's code.** When a key object hashes like a field name, Python calls that key's `__eq__` during the lookup. This affected the business, listing, record, edit and approval dicts, and each plan object's own instance dict. Through it, a key could do three things:
+  - answer differently to the check and to the serialiser;
+  - raise SystemExit or KeyboardInterrupt, which `except Exception` does not catch;
+  - smuggle a fourth approval key.
+- **Root cause 2: non-finite numbers.** `plan()` accepted NaN and ±inf listing values, then its own readers refused the plan it had just made.
+
+**Fixed:**
+- Every dict is checked for exact str keys by iterating its keys, before any lookup by name. Iterating never calls a key's `__eq__`.
+- Each plan object's instance dict must hold exactly its own field names, as exact str keys.
+- `plan()` refuses non-finite numbers.
+- A test confirms that every plan `plan()` makes on the dev seeds can be read by `answer_rows` and `release_writes`.
