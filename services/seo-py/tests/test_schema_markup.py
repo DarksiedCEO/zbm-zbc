@@ -1,0 +1,685 @@
+"""SEO-X3 schema generator + validator: certification against the shared MVP pool (SEO-X3, 320 pages per seed) and the
+rules one by one. The key is the generator's planted answer; this test never imports the pool's oracle."""
+
+import copy
+import json
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+import schema_markup as sm
+
+POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
+CTX = "https://schema.org"
+
+BIZ = {"type": "Dentist", "name": "Desert Sky Dental 12", "street": "4533 Testwell Drive", "locality": "Las Vegas",
+       "region": "NV", "postal_code": "89101", "country": "US", "telephone": "+17025550102",
+       "url": "https://desert-sky.test/", "logo": "https://desert-sky.test/img/logo", "price_range": "$$",
+       "same_as": ["https://social.example.com/desert-sky"], "rating": None, "reviews": None}
+PRODUCT = {"name": "Gentle Pet Shampoo", "description": "Soft and kind.", "image": "https://desert-sky.test/img/sh",
+           "sku": "GPS-10", "brand": "Harborline", "price": "19.90", "currency": "USD",
+           "rating": {"ratingValue": "4.5", "reviewCount": 10, "source": "customers"},
+           "reviews": [{"author": "Ana L", "ratingValue": "5", "body": "Great.", "datePublished": "2026-03-01",
+                        "source": "customer"},
+                       {"author": "Ray C", "ratingValue": "4", "body": "Good.", "datePublished": "2026-03-02",
+                        "source": "customer"}]}
+FAQ = [{"question": "Do you take walk-ins?", "answer": "Yes."}, {"question": "Parking?", "answer": "Behind us."}]
+TRAIL = [{"name": "Home", "url": "https://desert-sky.test/"}, {"name": "FAQ", "url": None}]
+
+
+def visible(**kw):
+    v = {"text": ["Desert Sky Dental 12", "4533 Testwell Drive", "Las Vegas", "NV", "89101", "US", "(702) 555-0102",
+                  "$$", "Gentle Pet Shampoo", "Soft and kind.", "GPS-10", "Harborline"],
+         "images": ["https://desert-sky.test/img/logo", "https://desert-sky.test/img/sh"],
+         "links": ["https://desert-sky.test/", "https://social.example.com/desert-sky"],
+         "prices": [{"amount": "19.9", "currency": "USD"}],
+         "reviews": [{k: r[k] for k in ("author", "ratingValue", "body", "datePublished")} for r in PRODUCT["reviews"]],
+         "rating_summary": {"ratingValue": "4.5", "reviewCount": 10},
+         "faq": copy.deepcopy(FAQ), "breadcrumb": [{"name": "Home", "href": "https://desert-sky.test/"},
+                                                  {"name": "FAQ", "href": None}]}
+    v.update(kw)
+    return v
+
+
+def page(types=("Dentist",), vis=None, client=None, scripts=(), content="ok", client_status="ok"):
+    c = {"business": copy.deepcopy(BIZ), "product": copy.deepcopy(PRODUCT), "faq": copy.deepcopy(FAQ),
+         "breadcrumb": copy.deepcopy(TRAIL)}
+    c.update(client or {})
+    return {"page_id": "p1", "url": "https://desert-sky.test/", "requested_types": list(types),
+            "content_status": content, "client_status": client_status, "client": c,
+            "visible": visible() if vis is None else vis, "existing_jsonld": list(scripts)}
+
+
+def refusals(result):
+    return {(r.type, r.property, r.reason, r.ref) for r in result.refusals}
+
+
+def one(**kw):
+    return sm.run(page(**kw))
+
+
+def biz(**kw):
+    return dict(copy.deepcopy(BIZ), **kw)
+
+
+def product(**kw):
+    return dict(copy.deepcopy(PRODUCT), **kw)
+
+
+def check(obj, vis=None, ctx=CTX):
+    doc = dict(obj)
+    if ctx is not None:
+        doc = {"@context": ctx, **doc}
+    v = sm.validate([json.dumps(doc)], visible() if vis is None else vis)[0]
+    return v.verdict, {(f.code, f.path) for f in v.findings}
+
+
+# ---------------------------------------------------------------------------------------------- certification
+def _pool():
+    if str(POOLS) not in sys.path:
+        sys.path.insert(0, str(POOLS))
+    from poolgen import schema_pages
+    return schema_pages
+
+
+def as_agent_input(rec):
+    """What a real run sees: the page without the fixture labels, the context placeholder filled in."""
+    out = {k: copy.deepcopy(v) for k, v in rec.items() if k not in ("fixture", "pool")}
+    out["existing_jsonld"] = [t.replace("{SCHEMA_ORG_HTTPS}", CTX).replace("{SCHEMA_ORG_HTTP}", "http://schema.org")
+                              for t in rec["existing_jsonld"]]
+    return out
+
+
+def answer(result):
+    for b in result.blocks:
+        assert b["@context"] == CTX
+    return {"blocks": [{k: v for k, v in b.items() if k != "@context"} for b in result.blocks],
+            "refusals": [{"type": r.type, "property": r.property, "reason": r.reason, "ref": r.ref}
+                         for r in result.refusals],
+            "validation": [{"index": v.index, "verdict": v.verdict,
+                            "findings": [{"code": f.code, "path": list(f.path)} for f in v.findings]}
+                           for v in result.validation]}
+
+
+def _grade(seed, run=sm.run):
+    pages, key = _pool().generate(seed)
+    assert len(pages) == len(key) >= 300
+    wrong, counts = [], {"pages": 0, "blocks": 0, "refusals": 0, "scripts": 0}
+    for p, k in zip(pages, key):
+        got = answer(run(as_agent_input(p)))
+        want = {f: k[f] for f in got}
+        counts["pages"] += 1
+        counts["blocks"] += len(k["blocks"])
+        counts["refusals"] += len(k["refusals"])
+        counts["scripts"] += len(k["validation"])
+        if json.dumps(got, sort_keys=True) != json.dumps(want, sort_keys=True):
+            wrong.append(k["case"])
+    return counts, wrong
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c", "x3-cert-1", "x3-cert-2", "x3-cert-3"])
+def test_certification_on_the_shared_x3_pool(seed):
+    counts, wrong = _grade(seed)
+    assert counts["pages"] >= 300 and counts["scripts"] >= 80
+    assert wrong == [], wrong[:5]
+
+
+def test_the_grader_catches_a_leaky_agent():
+    """A generator that writes the business's own rating would pass nothing that the key refuses."""
+    def leaky(p):
+        r = sm.run(p)
+        blocks = tuple(dict(b, aggregateRating={"@type": "AggregateRating", "ratingValue": "5", "reviewCount": 1})
+                       if b["@type"] in sm.ORGANIZATION_TYPES else b for b in r.blocks)
+        return sm.PageResult(r.page_id, blocks, r.refusals, r.validation, r.advisories)
+    _, wrong = _grade("dev-a", leaky)
+    assert wrong
+
+
+def _leaves(obj, path=()):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _leaves(v, path + (k,))
+    elif isinstance(obj, list):
+        for k, v in enumerate(obj):
+            yield from _leaves(v, path + (k,))
+    else:
+        yield path, obj
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
+def test_must_never_every_written_value_is_on_the_page(seed):
+    """Independent of the agent's own matching: each leaf it writes is found in the visible model."""
+    pages, _ = _pool().generate(seed)
+    n = 0
+    for p in pages:
+        r = sm.run(as_agent_input(p))
+        vis = p["visible"]
+        if r.blocks:
+            assert vis is not None
+        runs = {" ".join(t.split()) for t in vis["text"]} if vis else set()
+        shown = set()
+        if vis:
+            shown |= set(vis["images"]) | set(vis["links"])
+            shown |= {" ".join(x.split()) for q in vis["faq"] for x in q.values()}
+            shown |= {" ".join(str(x).split()) for rv in vis["reviews"] for x in rv.values()}
+            shown |= {str(x["name"]) for x in vis["breadcrumb"]} | {x["href"] for x in vis["breadcrumb"] if x["href"]}
+        for b in r.blocks:
+            for path, value in _leaves(b):
+                key = path[-1]
+                n += 1
+                if key in ("@context", "@type", "position"):
+                    continue
+                if key == "telephone":
+                    assert any("".join(c for c in t if c.isdigit()).endswith(value[2:]) for t in vis["text"])
+                elif key == "price":
+                    assert any(Decimal(x["amount"]) == Decimal(value) for x in vis["prices"])
+                elif key == "priceCurrency":
+                    assert value in {x["currency"] for x in vis["prices"]}
+                elif path[0] == "aggregateRating":
+                    assert vis["rating_summary"][key] == value
+                else:
+                    assert value in runs or value in shown, (path, value)
+    assert n > 5000
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
+def test_must_never_no_rating_or_review_on_a_business_block(seed):
+    pages, _ = _pool().generate(seed)
+    for p in pages:
+        for b in sm.run(as_agent_input(p)).blocks:
+            if b["@type"] in sm.ORGANIZATION_TYPES:
+                assert "aggregateRating" not in b and "review" not in b
+
+
+# ---------------------------------------------------------------------------------------------- generation rules
+def test_a_complete_local_business_page():
+    r = one()
+    assert r.refusals == () and len(r.blocks) == 1
+    b = r.blocks[0]
+    assert b == {"@context": CTX, "@type": "Dentist", "name": BIZ["name"],
+                 "address": {"@type": "PostalAddress", "streetAddress": BIZ["street"], "addressLocality": "Las Vegas",
+                             "addressRegion": "NV", "postalCode": "89101", "addressCountry": "US"},
+                 "telephone": BIZ["telephone"], "url": BIZ["url"], "logo": BIZ["logo"], "priceRange": "$$",
+                 "sameAs": BIZ["same_as"]}
+
+
+def test_a_complete_product_page_with_offer_rating_and_reviews():
+    r = one(types=("Product", "FAQPage", "BreadcrumbList"))
+    assert r.refusals == ()
+    p = r.blocks[0]
+    assert p["offers"] == {"@type": "Offer", "price": "19.90", "priceCurrency": "USD"}    # "19.9" shown: formatting
+    assert p["aggregateRating"] == {"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10}
+    assert [x["author"]["name"] for x in p["review"]] == ["Ana L", "Ray C"]
+    assert [b["@type"] for b in r.blocks] == ["Product", "FAQPage", "BreadcrumbList"]
+    assert r.blocks[2]["itemListElement"][1] == {"@type": "ListItem", "position": 2, "name": "FAQ"}  # no link: valid
+    assert r.advisories == (sm.FAQ_ADVISORY,)
+
+
+@pytest.mark.parametrize("hide, prop", [("(702) 555-0102", "telephone"), ("$$", "priceRange"), ("US", "addressCountry")])
+def test_an_optional_value_not_shown_is_refused_and_left_out(hide, prop):
+    vis = visible(text=[t for t in visible()["text"] if t != hide])
+    r = one(vis=vis)
+    assert refusals(r) == {("Dentist", prop, "not_on_page", None)}
+    assert prop not in r.blocks[0] and prop not in r.blocks[0]["address"]
+
+
+@pytest.mark.parametrize("hide", ["4533 Testwell Drive", "Las Vegas", "NV", "89101"])
+def test_a_local_business_without_its_full_address_on_the_page_is_not_written(hide):
+    r = one(vis=visible(text=[t for t in visible()["text"] if t != hide]))
+    assert r.blocks == ()
+    assert refusals(r) == {("Dentist", "address", "not_on_page", None), ("Dentist", "*", "missing_required", None)}
+
+
+def test_an_organization_without_its_address_on_the_page_is_still_written():
+    r = one(types=("Organization",), vis=visible(text=[t for t in visible()["text"] if t != "NV"]))
+    assert r.blocks[0]["@type"] == "Organization" and "address" not in r.blocks[0]
+    assert "priceRange" not in r.blocks[0]
+    assert refusals(r) == {("Organization", "address", "not_on_page", None)}
+
+
+def test_a_name_shown_only_in_capitals_is_case_differs_and_a_person_checks():
+    vis = visible(text=["DESERT SKY DENTAL 12"] + visible()["text"][1:])
+    r = one(vis=vis)
+    assert r.blocks == ()
+    assert ("Dentist", "name", "case_differs", None) in refusals(r)
+
+
+def test_a_value_shown_only_inside_a_longer_run_is_not_on_the_page():
+    vis = visible(text=["Welcome to Desert Sky Dental 12 today"] + visible()["text"][1:])
+    assert ("Dentist", "name", "not_on_page", None) in refusals(one(vis=vis))
+
+
+def test_extra_spaces_are_formatting():
+    vis = visible(text=["  Desert  Sky   Dental 12 "] + visible()["text"][1:])
+    assert one(vis=vis).blocks[0]["name"] == BIZ["name"]
+
+
+@pytest.mark.parametrize("shown", ["702.555.0102", "+1 702 555 0102", "702-555-0102", "1 (702) 555-0102"])
+def test_a_phone_in_another_format_is_written(shown):
+    vis = visible(text=[shown if t == "(702) 555-0102" else t for t in visible()["text"]])
+    assert one(vis=vis).blocks[0]["telephone"] == BIZ["telephone"]
+
+
+def test_an_image_or_link_must_match_exactly():
+    vis = visible(images=["https://desert-sky.test/img/logo/"], links=["http://desert-sky.test/"])
+    assert {("Dentist", "logo", "not_on_page", None), ("Dentist", "url", "not_on_page", None),
+            ("Dentist", "sameAs", "not_on_page", 0)} <= refusals(one(vis=vis))
+
+
+# ------------------------------------------------------------------------------------- must-never: self-serving
+def test_must_never_a_business_rating_or_reviews_even_when_shown():
+    own = {"ratingValue": "4.9", "reviewCount": 30, "source": "customers"}
+    own_reviews = [dict(PRODUCT["reviews"][0])]
+    for t in ("Dentist", "Organization", "LocalBusiness"):
+        r = one(types=(t,), client={"business": biz(type=None, rating=own, reviews=own_reviews)})
+        assert r.blocks and "aggregateRating" not in r.blocks[0] and "review" not in r.blocks[0]
+        assert {(t, "aggregateRating", "self_serving_review", None), (t, "review", "self_serving_review", None)} \
+            <= refusals(r)
+
+
+def test_product_reviews_are_not_self_serving():
+    r = one(types=("Product",))
+    assert "review" in r.blocks[0] and not any(x.reason == "self_serving_review" for x in r.refusals)
+
+
+# ------------------------------------------------------------------------------------- must-never: fake ratings
+@pytest.mark.parametrize("rating, extra_vis", [
+    ({"ratingValue": "5.5"}, {}), ({"ratingValue": "0.5"}, {}), ({"reviewCount": 0}, {}),
+    ({"source": "owner_estimate"}, {}), ({"source": None}, {}),
+    ({"reviewCount": 1}, {}),                                          # two reviews shown, one counted
+    ({"reviewCount": 2, "ratingValue": "4.0"}, {})])                   # all shown: mean 4.5, claims 4.0
+def test_must_never_a_fake_rating(rating, extra_vis):
+    rr = dict(PRODUCT["rating"], **rating)
+    vis = visible(rating_summary={"ratingValue": rr["ratingValue"], "reviewCount": rr["reviewCount"]}, **extra_vis)
+    r = one(types=("Product",), client={"product": product(rating=rr)}, vis=vis)
+    assert "aggregateRating" not in r.blocks[0]
+    assert ("Product", "aggregateRating", "fake_rating", None) in refusals(r)
+
+
+def test_all_reviews_shown_with_their_mean_is_honest():
+    rr = dict(PRODUCT["rating"], reviewCount=2, ratingValue="4.5")
+    r = one(types=("Product",), client={"product": product(rating=rr)},
+            vis=visible(rating_summary={"ratingValue": "4.5", "reviewCount": 2}))
+    assert r.blocks[0]["aggregateRating"]["ratingValue"] == "4.5"
+
+
+def test_a_rating_not_shown_is_not_written():
+    r = one(types=("Product",), vis=visible(rating_summary=None))
+    assert ("Product", "aggregateRating", "not_on_page", None) in refusals(r)
+    r = one(types=("Product",), vis=visible(rating_summary={"ratingValue": "4.6", "reviewCount": 10}))
+    assert ("Product", "aggregateRating", "not_on_page", None) in refusals(r)
+
+
+def test_a_rating_whose_shown_stars_cannot_be_read_is_not_verified():
+    vis = visible()
+    vis["reviews"][0]["ratingValue"] = "five"
+    r = one(types=("Product",), vis=vis)
+    assert ("Product", "aggregateRating", "cannot_verify", None) in refusals(r)
+
+
+@pytest.mark.parametrize("change", [{"source": "staff"}, {"source": None}, {"ratingValue": "6"},
+                                    {"ratingValue": "0"}])
+def test_must_never_a_fake_review(change):
+    revs = copy.deepcopy(PRODUCT["reviews"])
+    revs[0].update(change)
+    vis = visible()
+    vis["reviews"][0]["ratingValue"] = revs[0]["ratingValue"]
+    r = one(types=("Product",), client={"product": product(reviews=revs)}, vis=vis)
+    assert [x["author"]["name"] for x in r.blocks[0]["review"]] == ["Ray C"]
+    assert ("Product", "review", "fake_review", 0) in refusals(r)
+
+
+def test_a_review_not_shown_whole_is_not_written_and_a_shown_unknown_review_is_ignored():
+    vis = visible()
+    vis["reviews"][1]["body"] = "Good!"
+    vis["reviews"].append({"author": "Zed Q", "ratingValue": "1", "body": "Bad.", "datePublished": "2026-01-01"})
+    r = one(types=("Product",), vis=vis)
+    assert [x["author"]["name"] for x in r.blocks[0]["review"]] == ["Ana L"]
+    assert ("Product", "review", "not_on_page", 1) in refusals(r)
+
+
+# ------------------------------------------------------------------------------------- product / faq / breadcrumb
+def test_a_stale_price_is_not_written_and_a_product_needs_one_of_offer_rating_review():
+    vis = visible(prices=[{"amount": "24.90", "currency": "USD"}])
+    r = one(types=("Product",), vis=vis)
+    assert "offers" not in r.blocks[0] and ("Product", "offers", "not_on_page", None) in refusals(r)
+    r = one(types=("Product",), vis=vis, client={"product": product(rating=None, reviews=[])})
+    assert r.blocks == () and ("Product", "*", "missing_required", None) in refusals(r)
+
+
+def test_a_price_in_another_currency_is_not_on_the_page():
+    r = one(types=("Product",), vis=visible(prices=[{"amount": "19.90", "currency": "CAD"}]))
+    assert ("Product", "offers", "not_on_page", None) in refusals(r)
+
+
+@pytest.mark.parametrize("price, currency", [("$19.90", "USD"), ("19,90", "USD"), ("19.90", "usd"), ("19.90", None),
+                                             ("1e3", "USD"), ("١٩", "USD")])
+def test_a_malformed_client_price_is_refused(price, currency):
+    r = one(types=("Product",), client={"product": product(price=price, currency=currency)})
+    assert ("Product", "offers", "invalid_client_value", None) in refusals(r)
+
+
+def test_faq_pairs_must_be_shown_whole():
+    vis = visible(faq=[{"question": "Do you take walk-ins?", "answer": "Yes!"}, FAQ[1]])
+    r = one(types=("FAQPage",), vis=vis)
+    assert [q["name"] for q in r.blocks[0]["mainEntity"]] == ["Parking?"]
+    assert refusals(r) == {("FAQPage", "mainEntity", "not_on_page", 0)}
+    r = one(types=("FAQPage",), vis=visible(faq=[]))
+    assert r.blocks == () and ("FAQPage", "*", "missing_required", None) in refusals(r)
+
+
+def test_a_breadcrumb_must_match_the_shown_trail():
+    r = one(types=("BreadcrumbList",), vis=visible(breadcrumb=[{"name": "Home", "href": "https://desert-sky.test/"}]))
+    assert refusals(r) == {("BreadcrumbList", "itemListElement", "not_on_page", None),
+                           ("BreadcrumbList", "*", "missing_required", None)}
+
+
+def test_a_breadcrumb_shown_without_client_data_is_never_written():
+    r = one(types=("BreadcrumbList",), client={"breadcrumb": None})
+    assert r.blocks == () and refusals(r) == {("BreadcrumbList", "*", "no_client_data", None)}
+
+
+def test_unsupported_and_mismatched_types_are_refused_whole():
+    r = one(types=("Recipe", "Dentist"))
+    assert ("Recipe", "*", "unsupported_type", None) in refusals(r) and len(r.blocks) == 1
+    r = one(types=("Plumber",))
+    assert r.blocks == () and refusals(r) == {("Plumber", "*", "type_mismatch", None)}
+
+
+def test_nothing_requested_writes_nothing():
+    r = one(types=())
+    assert r.blocks == () and r.refusals == ()
+
+
+# ------------------------------------------------------------------------------------- dependency failures
+def test_unreadable_page_content_refuses_everything_and_is_not_read():
+    p = page(types=("Dentist", "Product"), content="fetch_failed")
+    p["visible"] = "garbage that is never read"
+    r = sm.run(p)
+    assert r.blocks == ()
+    assert refusals(r) == {("Dentist", "*", "page_content_unavailable", None),
+                           ("Product", "*", "page_content_unavailable", None)}
+
+
+def test_unloadable_client_data_refuses_everything():
+    p = page(types=("Dentist",), client_status="unavailable")
+    p["client"] = None
+    r = sm.run(p)
+    assert r.blocks == () and refusals(r) == {("Dentist", "*", "client_data_unavailable", None)}
+
+
+def test_existing_markup_is_still_checked_without_client_data_and_needs_review_without_the_page():
+    good = json.dumps({"@context": CTX, "@type": "Organization", "name": BIZ["name"]})
+    p = page(client_status="unavailable", scripts=[good])
+    p["client"] = None
+    assert sm.run(p).validation[0].verdict == "valid"
+    p = page(content="render_timeout", scripts=[good])
+    p["visible"] = None
+    v = sm.run(p).validation[0]
+    assert v.verdict == "needs_review" and v.findings == (sm.Finding("page_content_unavailable", ()),)
+
+
+# ------------------------------------------------------------------------------------- validation rules
+ORG_OK = {"@type": "Dentist", "name": BIZ["name"],
+          "address": {"@type": "PostalAddress", "streetAddress": BIZ["street"], "addressLocality": "Las Vegas",
+                      "addressRegion": "NV", "postalCode": "89101"}, "telephone": "702-555-0102"}
+PRODUCT_OK = {"@type": "Product", "name": "Gentle Pet Shampoo",
+              "offers": {"@type": "Offer", "price": "19.90", "priceCurrency": "USD"},
+              "aggregateRating": {"@type": "AggregateRating", "ratingValue": 4.5, "reviewCount": "10"},
+              "review": {"@type": "Review", "author": {"@type": "Person", "name": "Ana L"},
+                         "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": "Great."}}
+
+
+@pytest.mark.parametrize("ctx", [CTX, CTX + "/", "http://schema.org", "http://schema.org/"])
+def test_valid_markup_and_every_accepted_context(ctx):
+    assert check(ORG_OK, ctx=ctx) == ("valid", set())
+    assert check(PRODUCT_OK, ctx=ctx) == ("valid", set())
+
+
+def test_a_price_written_as_a_number_is_valid():
+    assert check(dict(PRODUCT_OK, offers={"@type": "Offer", "price": 19.9, "priceCurrency": "USD"}))[0] == "valid"
+
+
+@pytest.mark.parametrize("ctx", [None, "https://schema.example.com", "https://schema.org/extra", ["https://schema.org"]])
+def test_a_bad_context_is_invalid(ctx):
+    assert check(ORG_OK, ctx=ctx) == ("invalid", {("bad_context", ("@context",))})
+
+
+@pytest.mark.parametrize("text", ['{"@context": "https://schema.org", "@type": "Product"', "not json",
+                                  '{"@type": "X", "@type": "Y"}', '{"a": NaN}', '{"a": Infinity}', "[" * 100_000,
+                                  '{"a": ' + "9" * 5000 + "}"])
+def test_unparseable_scripts(text):
+    v = sm.validate([text], visible())[0]
+    assert (v.verdict, v.findings) == ("invalid", (sm.Finding("unparseable_json", ()),))
+
+
+@pytest.mark.parametrize("obj, finding", [
+    ({k: v for k, v in ORG_OK.items() if k != "name"}, ("missing_required", ("name",))),
+    ({k: v for k, v in ORG_OK.items() if k != "address"}, ("missing_required", ("address",))),
+    (dict(PRODUCT_OK, offers={"@type": "Offer", "price": "19.90"}), ("missing_required", ("offers", "priceCurrency"))),
+    ({"@type": "Product", "name": "Gentle Pet Shampoo"}, ("missing_required", ("offers|review|aggregateRating",))),
+    (dict(PRODUCT_OK, offers={"@type": "Offer", "price": "$19.90", "priceCurrency": "USD"}),
+     ("invalid_value", ("offers", "price"))),
+    (dict(PRODUCT_OK, offers={"@type": "Offer", "price": "19,90", "priceCurrency": "USD"}),
+     ("invalid_value", ("offers", "price"))),
+    (dict(PRODUCT_OK, offers={"@type": "Offer", "price": "19.90", "priceCurrency": "usd"}),
+     ("invalid_value", ("offers", "priceCurrency"))),
+    (dict(PRODUCT_OK, offers={"@type": "Offer", "price": "29.90", "priceCurrency": "USD"}),
+     ("not_on_page", ("offers", "price"))),
+    (dict(ORG_OK, name="Desert Sky Dental 12 Plus"), ("not_on_page", ("name",))),
+    (dict(ORG_OK, telephone="702-555-0119"), ("not_on_page", ("telephone",))),
+    (dict(PRODUCT_OK, aggregateRating={"@type": "AggregateRating", "ratingValue": "6", "reviewCount": 10}),
+     ("fake_rating", ("aggregateRating",))),
+    (dict(PRODUCT_OK, aggregateRating={"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 0}),
+     ("fake_rating", ("aggregateRating",))),
+    (dict(PRODUCT_OK, aggregateRating={"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 1}),
+     ("fake_rating", ("aggregateRating",))),                          # two reviews shown
+    (dict(PRODUCT_OK, aggregateRating={"@type": "AggregateRating", "ratingValue": "4.4", "reviewCount": 10}),
+     ("not_on_page", ("aggregateRating",))),
+    (dict(PRODUCT_OK, aggregateRating={"@type": "AggregateRating", "ratingValue": "4.5"}),
+     ("missing_required", ("aggregateRating", "reviewCount"))),
+    (dict(PRODUCT_OK, review={"@type": "Review", "author": {"@type": "Person", "name": "Ana L"},
+                              "reviewRating": {"@type": "Rating", "ratingValue": "7"}}),
+     ("invalid_value", ("review", "reviewRating", "ratingValue"))),
+    (dict(PRODUCT_OK, review={"@type": "Review", "author": {"@type": "Person", "name": "Ana L"},
+                              "reviewRating": {"@type": "Rating", "ratingValue": "4"}}),
+     ("not_on_page", ("review",))),
+    (dict(PRODUCT_OK, review={"@type": "Review", "reviewRating": {"@type": "Rating", "ratingValue": "5"}}),
+     ("missing_required", ("review", "author"))),
+    (dict(ORG_OK, aggregateRating={"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10}),
+     ("self_serving_review", ("aggregateRating",))),
+    (dict(ORG_OK, review=[PRODUCT_OK["review"]]), ("self_serving_review", ("review",))),
+    ({"@type": "Review", "itemReviewed": {"@type": "Dentist", "name": BIZ["name"]},
+      "author": {"@type": "Person", "name": "Ana L"}, "reviewRating": {"@type": "Rating", "ratingValue": "5"}},
+     ("self_serving_review", ("itemReviewed",))),
+    ({"@type": "AggregateRating", "itemReviewed": {"@type": "Organization", "name": BIZ["name"]},
+      "ratingValue": "5", "reviewCount": 3}, ("self_serving_review", ("itemReviewed",))),
+    ({"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Parking?"}]},
+     ("missing_required", ("mainEntity", 0, "acceptedAnswer"))),
+    ({"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Parking?",
+                                          "acceptedAnswer": {"@type": "Answer", "text": "Out front."}}]},
+     ("not_on_page", ("mainEntity", 0))),
+    ({"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home"},
+                                                     {"@type": "ListItem", "position": 2, "name": "FAQ"}]},
+     ("missing_required", ("itemListElement", 0, "item"))),
+    ({"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 2, "name": "Home",
+                                                      "item": "https://desert-sky.test/"}]},
+     ("invalid_value", ("itemListElement", 0, "position"))),
+    ({"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": True, "name": "Home",
+                                                      "item": "https://desert-sky.test/"}]},
+     ("invalid_value", ("itemListElement", 0, "position"))),
+])
+def test_each_hard_finding(obj, finding):
+    verdict, found = check(obj)
+    assert verdict == "invalid" and finding in found, found
+
+
+@pytest.mark.parametrize("obj, finding", [
+    (dict(ORG_OK, slogan="Smiles"), ("unknown_property", ("slogan",))),
+    (dict(PRODUCT_OK, offers={"@type": "Offer", "price": "19.90", "priceCurrency": "USD", "availability": "x"}),
+     ("unknown_property", ("offers", "availability"))),
+    ({"@type": "Recipe", "name": "x"}, ("unknown_type", ("@type",))),
+    ({"@type": ["Product", "Thing"], "name": "x"}, ("unknown_type", ("@type",))),
+    ({"@type": "Corporation", "name": "x", "aggregateRating": {}}, ("unknown_type", ("@type",))),
+    ({"@type": "Review", "itemReviewed": {"@id": "#org"}, "author": {"@type": "Person", "name": "Ana L"},
+      "reviewRating": {"@type": "Rating", "ratingValue": "5"}}, ("unknown_type", ("itemReviewed", "@type"))),
+    ({"@type": "Review", "itemReviewed": {"@type": "Corporation", "name": "x"},
+      "author": {"@type": "Person", "name": "Ana L"}, "reviewRating": {"@type": "Rating", "ratingValue": "5"}},
+     ("unknown_type", ("itemReviewed", "@type"))),
+    (dict(ORG_OK, name="DESERT SKY DENTAL 12"), ("case_differs", ("name",))),
+    (dict(ORG_OK, name="Desert Sky​ Dental 12"), ("unsafe_text", ("name",))),
+    ({"@graph": [ORG_OK]}, ("unsupported_shape", ())),
+])
+def test_each_review_finding_is_needs_review_never_valid(obj, finding):
+    verdict, found = check(obj)
+    assert verdict == "needs_review" and finding in found, found
+
+
+def test_a_self_serving_rating_under_an_unknown_business_type_is_never_valid():
+    for t in ("Corporation", "MedicalClinic", "ProfessionalService"):
+        assert check({"@type": t, "name": BIZ["name"], "aggregateRating": {"ratingValue": "5"}})[0] != "valid"
+
+
+def test_a_too_deep_script_needs_review():
+    doc = {"@context": CTX, "@type": "Product", "name": "x", "description": {}}
+    node = doc["description"]
+    for _ in range(sm.MAX_DEPTH + 2):
+        node["x"] = {}
+        node = node["x"]
+    v = sm.validate([json.dumps(doc)], visible())[0]
+    assert v.verdict == "needs_review" and sm.Finding("unsupported_shape", ()) in v.findings
+
+
+# ------------------------------------------------------------------------------------- hostile input
+def _bad_pages():
+    p = page()
+    out = [None, [], "page", 3, {}, dict(p, extra=1), {k: v for k, v in p.items() if k != "url"}]
+    for k, v in (("page_id", 5), ("requested_types", "Dentist"), ("requested_types", ["Dentist", "Dentist"]),
+                 ("requested_types", [1]), ("requested_types", ["X"] * 17), ("content_status", None),
+                 ("client_status", True), ("existing_jsonld", [1]), ("existing_jsonld", ["{}"] * 21),
+                 ("existing_jsonld", ["x" * (sm.MAX_SCRIPT + 1)]), ("client", None), ("client", {"other": 1}),
+                 ("visible", None), ("visible", {"text": "abc"}), ("visible", {"text": [1]})):
+        out.append(dict(copy.deepcopy(p), **{k: v}))
+    for field, v in (("name", 3), ("same_as", "x"), ("rating", {"ratingValue": "4", "reviewCount": True}),
+                     ("rating", {"ratingValue": "4", "reviewCount": 1.0}), ("reviews", [{"author": "a"}]),
+                     ("telephone", ["+17025550102"])):
+        out.append(page(client={"business": biz(**{field: v})}))
+    out.append(page(client={"product": product(rating={"ratingValue": 4.5, "reviewCount": 1, "source": "x"})}))
+    out.append(page(client={"faq": [{"question": "q"}]}))
+    out.append(page(client={"breadcrumb": [{"name": "Home", "url": 3}]}))
+    out.append(page(vis=visible(prices=[{"amount": 19.9, "currency": "USD"}])))
+    out.append(page(vis=visible(rating_summary={"ratingValue": "4.5", "reviewCount": "10"})))
+
+    class S(str):
+        pass
+
+    class D(dict):
+        pass
+    out.append(dict(copy.deepcopy(p), page_id=S("p1")))
+    out.append(D(p))
+    out.append(page(vis=dict(visible(), text=[S("Desert Sky Dental 12")])))
+    return out
+
+
+@pytest.mark.parametrize("bad", _bad_pages())
+def test_malformed_input_raises_value_error_and_nothing_else(bad):
+    with pytest.raises(ValueError):
+        sm.run(bad)
+    with pytest.raises(ValueError):
+        sm.generate(bad)
+
+
+def test_a_hostile_object_raises_value_error():
+    class Boom(dict):
+        def get(self, *a):
+            raise RuntimeError("boom")
+
+        def __iter__(self):
+            raise RuntimeError("boom")
+    with pytest.raises(ValueError):
+        sm.run(Boom(page()))
+    with pytest.raises(ValueError):
+        sm.validate("not a list", None)
+    with pytest.raises(ValueError):
+        sm.validate([1], None)
+
+
+@pytest.mark.parametrize("name", ["Desert Sky​ Dental 12", "Desert Sky‮ Dental 12", "Desert Sky\ud800",
+                                  "Desert Sky Dental １２", "Desert Sky\x07 Dental 12"])
+def test_must_never_write_invisible_or_unstable_text(name):
+    vis = visible(text=[name] + visible()["text"][1:])
+    r = one(client={"business": biz(name=name)}, vis=vis)
+    assert r.blocks == () and ("Dentist", "name", "unsafe_text", None) in refusals(r)
+
+
+def test_a_look_alike_letter_on_the_page_is_not_the_clients_name():
+    vis = visible(text=["Dеsert Sky Dental 12"] + visible()["text"][1:])          # Cyrillic "е"
+    assert ("Dentist", "name", "not_on_page", None) in refusals(one(vis=vis))
+
+
+def test_a_shown_run_with_an_invisible_character_is_not_evidence():
+    vis = visible(text=["Desert Sky Dental 12​"] + visible()["text"][1:])
+    assert ("Dentist", "name", "not_on_page", None) in refusals(one(vis=vis))
+
+
+def test_the_callers_input_is_never_changed_and_results_are_new_objects():
+    p = page(types=("Dentist", "Product", "FAQPage", "BreadcrumbList"),
+             scripts=[json.dumps(dict(PRODUCT_OK, **{"@context": CTX}))])
+    before = copy.deepcopy(p)
+    a, b = sm.run(p), sm.run(p)
+    assert p == before
+    assert a == b                                                         # deterministic
+    a.blocks[0]["name"] = "changed"
+    a.blocks[0]["sameAs"].append("x")
+    assert sm.run(p) == b and p == before
+
+
+def test_the_public_lists_are_what_the_docstring_names():
+    assert sm.HARD_FINDINGS.isdisjoint(sm.REVIEW_FINDINGS)
+    assert "LocalBusiness" in sm.LOCAL_BUSINESS_TYPES and "Organization" not in sm.LOCAL_BUSINESS_TYPES
+    assert sm.SUPPORTED_TYPES == sm.ORGANIZATION_TYPES | {"Product", "FAQPage", "BreadcrumbList"}
+
+
+@pytest.mark.parametrize("t", ["Review", "AggregateRating"])
+def test_a_standalone_rating_of_a_bare_reference_is_never_valid(t):
+    """A string itemReviewed could name the business itself: invalid, never valid."""
+    obj = {"@type": t, "itemReviewed": "https://desert-sky.test/#org", "ratingValue": "5", "reviewCount": 3,
+           "author": {"@type": "Person", "name": "Ana L"}, "reviewRating": {"@type": "Rating", "ratingValue": "5"}}
+    verdict, found = check(obj)
+    assert verdict == "invalid" and ("invalid_value", ("itemReviewed",)) in found
+
+
+def test_a_standalone_product_review_is_checked_like_a_nested_one():
+    obj = {"@type": "Review", "itemReviewed": {"@type": "Product", "name": "Gentle Pet Shampoo"},
+           "author": {"@type": "Person", "name": "Ana L"}, "reviewRating": {"@type": "Rating", "ratingValue": "5"},
+           "reviewBody": "Great.", "datePublished": "2026-03-01"}
+    assert check(obj) == ("valid", set())
+    assert check(dict(obj, reviewBody="Fine."))[1] == {("not_on_page", ())}
+
+
+def test_the_generic_local_business_type_fits_any_subtype():
+    r = one(types=("LocalBusiness",))
+    assert r.blocks[0]["@type"] == "LocalBusiness" and r.refusals == ()
+
+
+def test_other_malformed_client_values_are_refused_not_guessed():
+    r = one(types=("BreadcrumbList",), client={"breadcrumb": [{"name": "Home", "url": None}, {"name": "FAQ", "url": None}]})
+    assert refusals(r) == {("BreadcrumbList", "itemListElement", "invalid_client_value", None),
+                           ("BreadcrumbList", "*", "missing_required", None)}
+    revs = copy.deepcopy(PRODUCT["reviews"])
+    revs[0]["datePublished"] = "March 1"
+    assert ("Product", "review", "invalid_client_value", 0) in refusals(
+        one(types=("Product",), client={"product": product(reviews=revs)}))
+    rr = dict(PRODUCT["rating"], ratingValue="4,5")
+    assert ("Product", "aggregateRating", "invalid_client_value", None) in refusals(
+        one(types=("Product",), client={"product": product(rating=rr)}))
+    assert ("Product", "description", "unsafe_text", None) in refusals(
+        one(types=("Product",), client={"product": product(description="   ")}))
+
+
+def test_a_page_with_unreadable_content_still_names_an_unsupported_type():
+    p = page(types=("Recipe", "Dentist"), content="fetch_failed")
+    assert refusals(sm.run(p)) == {("Recipe", "*", "unsupported_type", None),
+                                   ("Dentist", "*", "page_content_unavailable", None)}

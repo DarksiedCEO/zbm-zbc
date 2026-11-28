@@ -1,0 +1,661 @@
+"""SEO-X3 schema pages: 320 fictional pages to write and check JSON-LD for (MVP spec v0.1, SEO-X3).
+
+Each page carries the client's structured data (the business, a product, the FAQ, the breadcrumb trail), the page's
+visible content model (text runs, image and link addresses, prices, reviews, the rating summary, the FAQ and the
+breadcrumb as shown), the schema types the page template asks for, and sometimes the JSON-LD the page already has.
+
+The answer key is PLANTED: the generator builds the correct block from the client data, then hides, alters or adds
+one thing and records the exact effect. Rules the key follows (the agent's spec):
+- A property is written only when its value is visibly on the page. A text value must equal one visible text run
+  after NFKC and whitespace collapsing; a run equal only when letter case is ignored is ``case_differs`` (a person
+  checks). A phone is on the page when a run holds the same ten digits. A price is on the page when a shown price has
+  the same amount (as a decimal) and currency. A review, FAQ pair or breadcrumb trail must be shown whole.
+- Review and rating markup is never written for a LocalBusiness or Organization (Google's self-serving review rule).
+- A product rating is fake when its value is outside 1..5, its count is below 1, its source is not the client's own
+  customers, the page shows more reviews than it counts, or the page shows exactly its count of reviews and their mean
+  (rounded half up to the rating's decimals) is another value. A client review is fake when its source is not a
+  customer or its stars are outside 1..5.
+- Types the agent has no rules for, a page whose content could not be read and client data that could not be loaded
+  are refused whole.
+Existing markup is checked with the same rules; each script gets a verdict (valid, invalid, needs_review) and the exact
+findings. The schema.org context URL is written as a placeholder (``{SCHEMA_ORG_HTTPS}`` / ``{SCHEMA_ORG_HTTP}``) in
+these files because the fixture-safety scan allows only reserved hosts; graders replace it before the agent reads it.
+
+Traps (not faults): a phone shown in another format, double spaces in a shown run, a price shown as "49.9" for
+"49.90", review markup on a Product (not self-serving), a visible review the client data does not hold (ignored), all
+reviews shown with a consistent mean, the last breadcrumb item without a link, and in existing markup the http
+context, a trailing slash on the context, and a price written as a JSON number.
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import ROUND_HALF_UP, Decimal
+
+from . import common
+from .common import Stream
+
+POOL_ID = "seo-x3-schema-pages"
+PAGES = 320
+CTX_HTTPS, CTX_HTTP = "{SCHEMA_ORG_HTTPS}", "{SCHEMA_ORG_HTTP}"
+LB_TYPES = ("Dentist", "Plumber", "HVACBusiness", "AutoRepair", "Restaurant", "InsuranceAgency", "LegalService",
+            "HealthAndBeautyBusiness", "LocalBusiness")
+UNSUPPORTED = ("Recipe", "Event", "JobPosting", "Course")
+CITIES = (("Phoenix", "AZ", "85004", "602"), ("Mesa", "AZ", "85201", "480"), ("Las Vegas", "NV", "89101", "702"),
+          ("Portland", "OR", "97204", "503"), ("Seattle", "WA", "98101", "206"), ("Los Angeles", "CA", "90012", "213"),
+          ("Long Beach", "CA", "90802", "562"), ("San Diego", "CA", "92101", "619"))
+STREETS = ("Testwell", "Mesquite", "Harbor", "Juniper", "Canyon", "Saguaro", "Cedar", "Ridgeline")
+STREET_TYPES = ("Drive", "Street", "Avenue", "Boulevard", "Road", "Way")
+NAME_A = ("Desert Sky", "Blue Harbor", "Cedar Ridge", "Sunset Mesa", "Pacific Line", "Copper Canyon", "Silver Pine",
+          "North Star")
+TRADE = {"Dentist": "Dental", "Plumber": "Plumbing", "HVACBusiness": "Heating and Air", "AutoRepair": "Auto Service",
+         "Restaurant": "Kitchen", "InsuranceAgency": "Insurance", "LegalService": "Law Group",
+         "HealthAndBeautyBusiness": "Skin Studio", "LocalBusiness": "Services"}
+PRODUCTS = ("Gentle Pet Shampoo", "Fleece Cat Hoodie", "Water Heater Flush Kit", "Whitening Toothpaste",
+            "Brake Cleaner Spray", "Cooling Face Mist", "Air Filter Pack", "Cast Iron Skillet")
+ADJ = ("Classic", "Deluxe", "Travel", "Everyday", "Pro", "Mini")
+BRANDS = ("Harborline", "Sunmesa", "Cedarworks", "Northlight", "Pinecrest")
+DESCS = ("Made for daily use and easy to clean.", "Soft, light and built to last.", "Our best seller for three years.",
+         "Gentle formula with no added scent.", "Fits most standard sizes.")
+AUTHORS = ("Maria G", "Dan P", "Lena K", "Omar R", "Jess T", "Sam W", "Priya N", "Tom B", "Ana L", "Ray C")
+BODIES = ("Works great and arrived fast.", "Good value for the price.", "My cat loves it.", "Does what it says.",
+          "Would buy again.", "A bit small but nice.", "Exactly as pictured.", "Solid quality.")
+FAQS = (("Do you offer free estimates?", "Yes, every estimate is free."),
+        ("What are your hours?", "We are open Monday to Saturday."),
+        ("Do you take walk-ins?", "Walk-ins are welcome when a slot is open."),
+        ("Is parking available?", "Free parking is behind the building."),
+        ("Do you offer payment plans?", "Ask our front desk about payment plans."),
+        ("Which areas do you serve?", "We serve the whole metro area."))
+FILLER = ("Call today", "Book online", "Licensed and insured", "Family owned", "Free shipping on orders over $50",
+          "Add to cart", "Read more")
+
+GEN_COMMON = ("page_unavailable", "client_unavailable", "unsupported_type", "no_request")
+GEN = {
+    "home": ("clean", "clean", "space_trap", "phone_format_trap", "optional_hidden", "address_part_hidden",
+             "name_case", "self_serving", "country_hidden"),
+    "about": ("clean", "clean", "space_trap", "optional_hidden", "address_part_hidden", "self_serving", "name_hidden"),
+    "product": ("clean", "clean", "space_trap", "price_format_trap", "optional_hidden", "name_hidden", "stale_price",
+                "stale_price_only", "rating_out_of_range", "rating_count_zero", "rating_source", "rating_mean",
+                "rating_more_visible", "rating_hidden", "review_hidden", "fake_review_source", "fake_review_range",
+                "extra_visible_review", "all_reviews_consistent", "no_client_product"),
+    "faq": ("clean", "clean", "space_trap", "answer_differs", "all_answers_differ", "question_hidden", "no_client_faq"),
+}
+KIND_COUNTS = (("product", 128), ("faq", 64), ("home", 64), ("about", 64))
+BREADCRUMB = ("match", "match", "last_no_url", "name_differs", "href_differs", "no_client_breadcrumb")
+# conditions whose generated block is complete, so existing markup can be built from it with one planted fault
+CLEANISH = {"clean", "space_trap", "phone_format_trap", "price_format_trap", "all_reviews_consistent",
+            "extra_visible_review", "client_unavailable", "page_unavailable"}
+MARKUP_COMMON = ("valid", "valid", "ctx_http", "ctx_slash", "ctx_missing", "ctx_other", "unknown_property",
+                 "unknown_type", "unparseable", "dup_key")
+MARKUP = {
+    "home": MARKUP_COMMON + ("name_changed", "drop_name", "drop_address", "self_serving_added", "standalone_self_review"),
+    "about": MARKUP_COMMON + ("name_changed", "drop_name", "self_serving_added", "standalone_self_review"),
+    "product": MARKUP_COMMON + ("name_changed", "drop_name", "price_symbol", "currency_lower", "price_number",
+                                "price_changed", "drop_currency", "rating_range", "review_range"),
+    "faq": MARKUP_COMMON + ("drop_answer", "answer_changed"),
+}
+MARKUP_BREADCRUMB = ("valid", "zero_based", "drop_position", "name_changed")
+UNKNOWN_PROPERTY = {"home": "slogan", "about": "slogan", "product": "color", "faq": "about"}
+
+
+def _refusal(t: str, prop: str, reason: str, ref=None) -> dict:
+    return {"type": t, "property": prop, "reason": reason, "ref": ref}
+
+
+def _sorted_refusals(rows: list[dict]) -> list[dict]:
+    return sorted(rows, key=lambda r: (r["type"], r["property"], -1 if r["ref"] is None else r["ref"], r["reason"]))
+
+
+def _phone_formats(e164: str) -> tuple[str, ...]:
+    a, x, line = e164[2:5], e164[5:8], e164[8:]
+    return (f"({a}) {x}-{line}", f"{a}-{x}-{line}", f"{a}.{x}.{line}", f"+1 {a} {x} {line}")
+
+
+def _spaced(text: str) -> str:
+    """The same run as the page shows it with extra spaces (formatting only)."""
+    return "  " + text.replace(" ", "  ") + " "
+
+
+def _price(cents: int) -> str:
+    return f"{cents // 100}.{cents % 100:02d}"
+
+
+def _mean(stars: list[int]) -> str:
+    return str((Decimal(sum(stars)) / Decimal(len(stars))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+# ------------------------------------------------------------------------------------------------ the client data
+def _business(s: Stream) -> dict:
+    t = s.pick(LB_TYPES)
+    city, region, postal, area = s.pick(CITIES)
+    name = f"{s.pick(NAME_A)} {TRADE[t]} {s.between(10, 99)}"
+    slug = common.slugify(name)
+    host = f"{slug}.test"
+    return {"type": t, "name": name, "street": f"{s.between(100, 9899)} {s.pick(STREETS)} {s.pick(STREET_TYPES)}",
+            "locality": city, "region": region, "postal_code": postal, "country": "US",
+            "telephone": common.fixture_phone(area, s.below(100)), "url": f"https://{host}/",
+            "logo": f"https://{host}/img/logo", "price_range": s.pick(("$", "$$", "$$$")),
+            "same_as": [f"https://social.example.com/{slug}", f"https://video.example.com/{slug}"],
+            "rating": None, "reviews": None}
+
+
+def _reviews(s: Stream, n: int) -> list[dict]:
+    authors = s.shuffled(AUTHORS)
+    return [{"author": authors[k], "ratingValue": str(s.between(3, 5)), "body": s.pick(BODIES),
+             "datePublished": f"2026-{s.between(1, 10):02d}-{s.between(1, 28):02d}", "source": "customer"}
+            for k in range(n)]
+
+
+def _shown(review: dict) -> dict:
+    return {k: review[k] for k in ("author", "ratingValue", "body", "datePublished")}
+
+
+def _product(s: Stream, biz: dict) -> dict:
+    name = f"{s.pick(ADJ)} {s.pick(PRODUCTS)}"
+    slug = common.slugify(name)
+    host = biz["url"].split("/")[2]
+    reviews = _reviews(s.child("reviews"), s.between(2, 4))
+    return {"name": name, "description": s.pick(DESCS), "image": f"https://{host}/img/{slug}",
+            "sku": f"{''.join(s.pick('ABCDEFGHJKLMNPRSTUVWXYZ') for _ in range(3))}-{s.between(10, 99)}",
+            "brand": s.pick(BRANDS), "price": _price(s.between(900, 19999)), "currency": "USD",
+            "rating": {"ratingValue": f"{s.between(35, 49) / 10:.1f}", "reviewCount": len(reviews) + s.between(3, 80),
+                       "source": "customers"},
+            "reviews": reviews}
+
+
+def _breadcrumb(s: Stream, biz: dict, page_url: str, leaf: str) -> list[dict]:
+    trail = [{"name": "Home", "url": biz["url"]}]
+    if s.chance(1, 2):
+        trail.append({"name": s.pick(("Shop", "Help", "Company", "Services")), "url": biz["url"] + "section"})
+    trail.append({"name": leaf, "url": page_url})
+    return trail
+
+
+# ------------------------------------------------------------------------------------------------ the blocks
+def _address(biz: dict, country: bool) -> dict:
+    out = {"@type": "PostalAddress", "streetAddress": biz["street"], "addressLocality": biz["locality"],
+           "addressRegion": biz["region"], "postalCode": biz["postal_code"]}
+    if country:
+        out["addressCountry"] = biz["country"]
+    return out
+
+
+def _org_block(t: str, biz: dict, hidden: set) -> dict:
+    """The business block with every property the page shows (``hidden`` names what it does not)."""
+    b = {"@type": t, "name": biz["name"]}
+    if "address" not in hidden:
+        b["address"] = _address(biz, "addressCountry" not in hidden)
+    for prop, field in (("telephone", "telephone"), ("url", "url"), ("logo", "logo")):
+        if prop not in hidden:
+            b[prop] = biz[field]
+    if t != "Organization" and "priceRange" not in hidden:
+        b["priceRange"] = biz["price_range"]
+    same = [u for k, u in enumerate(biz["same_as"]) if f"sameAs{k}" not in hidden]
+    if same:
+        b["sameAs"] = same
+    return b
+
+
+def _review_block(r: dict) -> dict:
+    return {"@type": "Review", "author": {"@type": "Person", "name": r["author"]},
+            "reviewRating": {"@type": "Rating", "ratingValue": r["ratingValue"]}, "reviewBody": r["body"],
+            "datePublished": r["datePublished"]}
+
+
+def _product_block(p: dict, hidden: set, review_idx: list[int]) -> dict:
+    b = {"@type": "Product", "name": p["name"]}
+    for prop in ("description", "image", "sku"):
+        if prop not in hidden:
+            b[prop] = p[prop]
+    if "brand" not in hidden:
+        b["brand"] = {"@type": "Brand", "name": p["brand"]}
+    if "offers" not in hidden:
+        b["offers"] = {"@type": "Offer", "price": p["price"], "priceCurrency": p["currency"]}
+    if p["rating"] is not None and "aggregateRating" not in hidden:
+        b["aggregateRating"] = {"@type": "AggregateRating", "ratingValue": p["rating"]["ratingValue"],
+                                "reviewCount": p["rating"]["reviewCount"]}
+    if review_idx:
+        b["review"] = [_review_block(p["reviews"][k]) for k in review_idx]
+    return b
+
+
+def _faq_block(pairs: list[tuple[str, str]]) -> dict:
+    return {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": q,
+                                                "acceptedAnswer": {"@type": "Answer", "text": a}} for q, a in pairs]}
+
+
+def _breadcrumb_block(trail: list[dict]) -> dict:
+    items = []
+    for k, it in enumerate(trail, 1):
+        li = {"@type": "ListItem", "position": k, "name": it["name"]}
+        if it["url"] is not None:
+            li["item"] = it["url"]
+        items.append(li)
+    return {"@type": "BreadcrumbList", "itemListElement": items}
+
+
+# ------------------------------------------------------------------------------------------------ one page
+def _visible_base() -> dict:
+    return {"text": [], "images": [], "links": [], "prices": [], "reviews": [], "rating_summary": None, "faq": [],
+            "breadcrumb": []}
+
+
+def _biz_runs(biz: dict, s: Stream, phone_format: int) -> list[str]:
+    return [biz["name"], biz["street"], biz["locality"], biz["region"], biz["postal_code"], biz["country"],
+            _phone_formats(biz["telephone"])[phone_format], biz["price_range"]]
+
+
+def _page_business(kind: str, cond: str, s: Stream, biz: dict, vis: dict) -> tuple[dict, list[dict], str]:
+    t = biz["type"] if kind == "home" else "Organization"
+    hidden: set = set()
+    refusals: list[dict] = []
+    runs = _biz_runs(biz, s, s.below(4) if cond == "phone_format_trap" else 0)
+    links = [biz["url"]] + list(biz["same_as"])
+    images = [biz["logo"]]
+    emitted = True
+    if cond == "optional_hidden":
+        choices = ["telephone", "url", "logo", "sameAs0", "sameAs1"] + (["priceRange"] if kind == "home" else [])
+        h = s.pick(choices)
+        hidden.add(h)
+        if h == "telephone":
+            runs[6] = s.pick(FILLER)
+        elif h == "priceRange":
+            runs[7] = s.pick(FILLER)
+        elif h == "url":
+            links.remove(biz["url"])
+        elif h == "logo":
+            images.remove(biz["logo"])
+        else:
+            links.remove(biz["same_as"][int(h[-1])])
+        prop = "sameAs" if h.startswith("sameAs") else h
+        refusals.append(_refusal(t, prop, "not_on_page", int(h[-1]) if h.startswith("sameAs") else None))
+    elif cond == "address_part_hidden":
+        runs[s.between(1, 4)] = s.pick(FILLER)
+        hidden.add("address")
+        refusals.append(_refusal(t, "address", "not_on_page"))
+        if kind == "home":                       # address is required for a LocalBusiness
+            refusals.append(_refusal(t, "*", "missing_required"))
+            emitted = False
+    elif cond == "country_hidden":
+        runs[5] = s.pick(FILLER)
+        hidden.add("addressCountry")
+        refusals.append(_refusal(t, "addressCountry", "not_on_page"))
+    elif cond == "name_case":
+        runs[0] = biz["name"].upper()
+        refusals += [_refusal(t, "name", "case_differs"), _refusal(t, "*", "missing_required")]
+        emitted = False
+    elif cond == "name_hidden":
+        runs[0] = s.pick(FILLER)
+        refusals += [_refusal(t, "name", "not_on_page"), _refusal(t, "*", "missing_required")]
+        emitted = False
+    elif cond == "self_serving":
+        revs = _reviews(s.child("own-reviews"), s.between(1, 3))
+        biz["rating"] = {"ratingValue": "4.8", "reviewCount": len(revs) + 20, "source": "customers"}
+        biz["reviews"] = revs
+        vis["reviews"] = [_shown(r) for r in revs]
+        vis["rating_summary"] = {"ratingValue": "4.8", "reviewCount": len(revs) + 20}
+        refusals += [_refusal(t, "aggregateRating", "self_serving_review"), _refusal(t, "review", "self_serving_review")]
+    if t == "Organization":
+        runs.pop(7)                              # an Organization has no price range to show
+    if cond == "space_trap":
+        runs = [_spaced(r) for r in runs]
+    vis["text"] += runs
+    vis["links"] += links
+    vis["images"] += images
+    return (_org_block(t, biz, hidden) if emitted else None), refusals, t
+
+
+def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[dict]]:
+    hidden: set = set()
+    refusals: list[dict] = []
+    T = "Product"
+    runs = [p["name"], p["description"], p["sku"], p["brand"]]
+    images = [p["image"]]
+    shown_price = p["price"]
+    shown = list(range(len(p["reviews"])))
+    extra_visible: list[dict] = []
+    summary = True
+    if cond == "optional_hidden":
+        h = s.pick(["description", "image", "sku", "brand"])
+        hidden.add(h)
+        if h == "image":
+            images = []
+        else:
+            runs[{"description": 1, "sku": 2, "brand": 3}[h]] = s.pick(FILLER)
+        refusals.append(_refusal(T, h, "not_on_page"))
+    elif cond == "name_hidden":
+        runs[0] = s.pick(FILLER)
+        refusals += [_refusal(T, "name", "not_on_page"), _refusal(T, "*", "missing_required")]
+    elif cond in ("stale_price", "stale_price_only"):
+        shown_price = _price(int(Decimal(p["price"]) * 100) + s.pick([-500, -100, 100, 300, 1000]))
+        hidden.add("offers")
+        refusals.append(_refusal(T, "offers", "not_on_page"))
+        if cond == "stale_price_only":
+            p["rating"], p["reviews"], shown, summary = None, [], [], False
+            refusals.append(_refusal(T, "*", "missing_required"))
+    elif cond == "price_format_trap":
+        cents = (int(Decimal(p["price"]) * 100) // 10) * 10
+        p["price"] = _price(cents)
+        shown_price = p["price"].rstrip("0").rstrip(".") if cents % 100 else p["price"].split(".")[0]
+    elif cond == "rating_out_of_range":
+        p["rating"]["ratingValue"] = s.pick(("5.5", "6.0", "0.5"))
+        hidden.add("aggregateRating")
+        refusals.append(_refusal(T, "aggregateRating", "fake_rating"))
+    elif cond == "rating_count_zero":
+        p["rating"]["reviewCount"] = 0
+        p["reviews"], shown = [], []
+        hidden.add("aggregateRating")
+        refusals.append(_refusal(T, "aggregateRating", "fake_rating"))
+    elif cond == "rating_source":
+        p["rating"]["source"] = s.pick(("owner_estimate", "imported", "editorial"))
+        hidden.add("aggregateRating")
+        refusals.append(_refusal(T, "aggregateRating", "fake_rating"))
+    elif cond in ("rating_mean", "all_reviews_consistent"):
+        p["rating"]["reviewCount"] = len(p["reviews"])
+        mean = Decimal(_mean([int(r["ratingValue"]) for r in p["reviews"]]))
+        if cond == "rating_mean":
+            p["rating"]["ratingValue"] = str(mean + Decimal("0.5") if mean <= Decimal("4.5") else mean - Decimal("1.0"))
+            hidden.add("aggregateRating")
+            refusals.append(_refusal(T, "aggregateRating", "fake_rating"))
+        else:
+            p["rating"]["ratingValue"] = str(mean)
+    elif cond == "rating_more_visible":
+        p["rating"]["reviewCount"] = len(p["reviews"]) - 1
+        hidden.add("aggregateRating")
+        refusals.append(_refusal(T, "aggregateRating", "fake_rating"))
+    elif cond == "rating_hidden":
+        summary = False
+        hidden.add("aggregateRating")
+        refusals.append(_refusal(T, "aggregateRating", "not_on_page"))
+    elif cond == "review_hidden":
+        k = s.below(len(p["reviews"]))
+        shown.remove(k)
+        refusals.append(_refusal(T, "review", "not_on_page", k))
+    elif cond in ("fake_review_source", "fake_review_range"):
+        k = s.below(len(p["reviews"]))
+        if cond == "fake_review_source":
+            p["reviews"][k]["source"] = s.pick(("staff", "imported", "owner"))
+        else:
+            p["reviews"][k]["ratingValue"] = s.pick(("0", "6", "10"))
+        refusals.append(_refusal(T, "review", "fake_review", k))
+    elif cond == "extra_visible_review":
+        extra_visible = [_shown(r) for r in _reviews(s.child("extra"), 1)]
+    if cond == "space_trap":
+        runs = [_spaced(r) for r in runs]
+    vis["text"] += runs
+    vis["images"] += images
+    vis["prices"].append({"amount": shown_price, "currency": p["currency"]})
+    vis["reviews"] += [_shown(p["reviews"][k]) for k in shown] + extra_visible
+    if summary and p["rating"] is not None:
+        vis["rating_summary"] = {"ratingValue": p["rating"]["ratingValue"], "reviewCount": p["rating"]["reviewCount"]}
+    fake = {r["ref"] for r in refusals if r["reason"] == "fake_review"}
+    emit_reviews = [k for k in shown if k not in fake]
+    block = _product_block(p, hidden, emit_reviews)
+    if "*" in {r["property"] for r in refusals}:
+        block = None
+    return block, refusals
+
+
+def _page_faq(cond: str, s: Stream, faq: list[tuple[str, str]], vis: dict) -> tuple[dict, list[dict]]:
+    refusals: list[dict] = []
+    shown = list(faq)
+    bad: set = set()
+    if cond == "answer_differs":
+        bad = {s.below(len(faq))}
+    elif cond == "all_answers_differ":
+        bad = set(range(len(faq)))
+    elif cond == "question_hidden":
+        k = s.below(len(faq))
+        shown = [x for j, x in enumerate(faq) if j != k]
+        refusals.append(_refusal("FAQPage", "mainEntity", "not_on_page", k))
+    for k in sorted(bad):
+        q, a = shown[k]
+        shown[k] = (q, a + " Call us to confirm.")
+        refusals.append(_refusal("FAQPage", "mainEntity", "not_on_page", k))
+    if cond == "space_trap":
+        shown = [(_spaced(q), _spaced(a)) for q, a in shown]
+    vis["faq"] += [{"question": q, "answer": a} for q, a in shown]
+    kept = [x for k, x in enumerate(faq) if not any(r["ref"] == k for r in refusals)]
+    if not kept:
+        refusals.append(_refusal("FAQPage", "*", "missing_required"))
+        return None, refusals
+    return _faq_block(kept), refusals
+
+
+def _page_breadcrumb(cond: str, s: Stream, trail: list[dict], vis: dict) -> tuple[dict, list[dict], list]:
+    shown = [{"name": it["name"], "href": it["url"]} for it in trail]
+    if cond == "last_no_url":
+        trail[-1]["url"] = None
+        shown[-1]["href"] = None
+    elif cond == "name_differs":
+        k = s.below(len(shown))
+        shown[k]["name"] = shown[k]["name"] + " Page"
+    elif cond == "href_differs":
+        k = s.below(len(shown) - 1)
+        shown[k]["href"] = shown[k]["href"] + "old"
+    vis["breadcrumb"] = shown
+    if cond in ("name_differs", "href_differs"):
+        return None, [_refusal("BreadcrumbList", "itemListElement", "not_on_page"),
+                      _refusal("BreadcrumbList", "*", "missing_required")], trail
+    if cond == "no_client_breadcrumb":
+        return None, [_refusal("BreadcrumbList", "*", "no_client_data")], None
+    return _breadcrumb_block(trail), [], trail
+
+
+# ------------------------------------------------------------------------------------------------ existing markup
+def _script(ctx, block: dict) -> str:
+    obj = {} if ctx is None else {"@context": ctx}
+    obj.update(json.loads(json.dumps(block)))
+    return json.dumps(obj)
+
+
+def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict) -> tuple[str, list[tuple]]:
+    """One script built from the correct block with one planted change, and the exact findings it must get."""
+    b = json.loads(json.dumps(block))
+    ctx = CTX_HTTPS
+    find: list[tuple] = []
+    if mut == "ctx_http":
+        ctx = CTX_HTTP
+    elif mut == "ctx_slash":
+        ctx = CTX_HTTPS + "/"
+    elif mut == "ctx_missing":
+        ctx, find = None, [("bad_context", ["@context"])]
+    elif mut == "ctx_other":
+        ctx, find = "https://schema.example.com", [("bad_context", ["@context"])]
+    elif mut == "unknown_property":
+        prop = UNKNOWN_PROPERTY[kind]
+        b[prop] = "Fixture value"
+        find = [("unknown_property", [prop])]
+    elif mut == "unknown_type":
+        b["@type"] = s.pick(UNSUPPORTED)
+        find = [("unknown_type", ["@type"])]
+    elif mut == "unparseable":
+        return _script(ctx, b)[:-1], [("unparseable_json", [])]
+    elif mut == "dup_key":
+        return '{"@type": "Thing", ' + _script(ctx, b)[1:], [("unparseable_json", [])]
+    elif mut == "name_changed":
+        b["name"] = b["name"] + " Plus"
+        find = [("not_on_page", ["name"])]
+    elif mut == "drop_name":
+        del b["name"]
+        find = [("missing_required", ["name"])]
+    elif mut == "drop_address":
+        del b["address"]
+        find = [("missing_required", ["address"])]
+    elif mut == "self_serving_added":
+        b["aggregateRating"] = {"@type": "AggregateRating", "ratingValue": "4.9", "reviewCount": s.between(10, 90)}
+        find = [("self_serving_review", ["aggregateRating"])]
+    elif mut == "standalone_self_review":
+        b = {"@type": "Review", "itemReviewed": {"@type": block["@type"], "name": biz["name"]},
+             "author": {"@type": "Person", "name": s.pick(AUTHORS)},
+             "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
+        find = [("self_serving_review", ["itemReviewed"])]
+    elif mut == "price_symbol":
+        b["offers"]["price"] = "$" + b["offers"]["price"]
+        find = [("invalid_value", ["offers", "price"])]
+    elif mut == "currency_lower":
+        b["offers"]["priceCurrency"] = s.pick(("usd", "US$", "Dollars"))
+        find = [("invalid_value", ["offers", "priceCurrency"])]
+    elif mut == "price_number":
+        b["offers"]["price"] = float(b["offers"]["price"])
+    elif mut == "price_changed":
+        b["offers"]["price"] = _price(int(Decimal(b["offers"]["price"]) * 100) + 500)
+        find = [("not_on_page", ["offers", "price"])]
+    elif mut == "drop_currency":
+        del b["offers"]["priceCurrency"]
+        find = [("missing_required", ["offers", "priceCurrency"])]
+    elif mut == "rating_range":
+        b["aggregateRating"]["ratingValue"] = s.pick(("6", "5.5", "0"))
+        find = [("fake_rating", ["aggregateRating"])]
+    elif mut == "review_range":
+        b["review"][0]["reviewRating"]["ratingValue"] = s.pick(("7", "0", "5.5"))
+        find = [("invalid_value", ["review", 0, "reviewRating", "ratingValue"])]
+    elif mut == "drop_answer":
+        del b["mainEntity"][0]["acceptedAnswer"]
+        find = [("missing_required", ["mainEntity", 0, "acceptedAnswer"])]
+    elif mut == "answer_changed":
+        b["mainEntity"][0]["acceptedAnswer"]["text"] += " Call us."
+        find = [("not_on_page", ["mainEntity", 0])]
+    return _script(ctx, b), find
+
+
+def _breadcrumb_markup(mut: str, block: dict) -> tuple[str, list[tuple]]:
+    b = json.loads(json.dumps(block))
+    find: list[tuple] = []
+    if mut == "zero_based":
+        for k, li in enumerate(b["itemListElement"]):
+            li["position"] = k
+            find.append(("invalid_value", ["itemListElement", k, "position"]))
+    elif mut == "drop_position":
+        del b["itemListElement"][0]["position"]
+        find = [("missing_required", ["itemListElement", 0, "position"])]
+    elif mut == "name_changed":
+        b["itemListElement"][0]["name"] += " Page"
+        find = [("not_on_page", ["itemListElement", 0])]
+    return _script(CTX_HTTPS, b), find
+
+
+REVIEW_CODES = {"unknown_type", "unknown_property", "page_content_unavailable"}
+
+
+def _row(index: int, find: list[tuple]) -> dict:
+    """One script's answer: the verdict and the findings sorted by code, then path."""
+    codes = {c for c, _ in find}
+    verdict = "invalid" if codes - REVIEW_CODES else "needs_review" if codes else "valid"
+    rows = sorted(({"code": c, "path": list(p)} for c, p in find), key=lambda f: (f["code"], common.canonical_json(f["path"])))
+    return {"index": index, "verdict": verdict, "findings": rows}
+
+
+# ------------------------------------------------------------------------------------------------ the set
+def _conditions(root: Stream) -> list[tuple[str, str]]:
+    slots = []
+    for kind, n in KIND_COUNTS:
+        cycle = GEN[kind] + GEN_COMMON
+        slots += [(kind, cycle[k % len(cycle)]) for k in range(n)]
+    return root.child("order").shuffled(slots)
+
+
+def generate(seed: str) -> tuple[list[dict], list[dict]]:
+    root = Stream(f"{POOL_ID}|{seed}")
+    pages, key = [], []
+    for i, (kind, cond) in enumerate(_conditions(root)):
+        s = root.child(f"page{i}")
+        biz = _business(s.child("biz"))
+        path = {"home": "", "about": "about", "product": "products/item", "faq": "faq"}[kind]
+        page_url = biz["url"] + path
+        vis = _visible_base()
+        vis["text"] += list(s.child("filler").shuffled(FILLER)[:2])
+        requested: list[str] = []
+        blocks: list[dict] = []
+        refusals: list[dict] = []
+        client = {"business": biz, "product": None, "faq": None, "breadcrumb": None}
+        primary = None                 # the complete primary block, for existing markup
+        gs = s.child("gen")
+        if kind in ("home", "about"):
+            block, refs, t = _page_business(kind, "clean" if cond in GEN_COMMON else cond, gs, biz, vis)
+            requested.append(t)
+            primary = block
+        elif kind == "product":
+            p = _product(s.child("product"), biz)
+            client["product"] = p
+            requested.append("Product")
+            if cond == "no_client_product":
+                client["product"], block, refs = None, None, [_refusal("Product", "*", "no_client_data")]
+            else:
+                block, refs = _page_product("clean" if cond in GEN_COMMON else cond, gs, p, vis)
+            primary = block
+        else:
+            faq = [FAQS[k] for k in s.child("faq").shuffled(range(len(FAQS)))[:s.between(3, 5)]]
+            client["faq"] = [{"question": q, "answer": a} for q, a in faq]
+            requested.append("FAQPage")
+            if cond == "no_client_faq":
+                client["faq"], block, refs = None, None, [_refusal("FAQPage", "*", "no_client_data")]
+            else:
+                block, refs = _page_faq("clean" if cond in GEN_COMMON else cond, gs, faq, vis)
+            primary = block
+        if block is not None:
+            blocks.append(block)
+        refusals += refs
+        bc_cond = None
+        bc_block = None
+        if kind != "home":
+            requested.append("BreadcrumbList")
+            bc_cond = s.child("bc").pick(BREADCRUMB)
+            trail = _breadcrumb(s.child("trail"), biz, page_url,
+                                {"about": "About us", "product": "Product", "faq": "FAQ"}[kind])
+            bc_block, refs, trail = _page_breadcrumb(bc_cond, s.child("bcgen"), trail, vis)
+            client["breadcrumb"] = trail
+            if bc_block is not None:
+                blocks.append(bc_block)
+            refusals += refs
+        content_status, client_status = "ok", "ok"
+        if cond == "unsupported_type":
+            t = s.pick(UNSUPPORTED)
+            requested.insert(s.below(len(requested) + 1), t)
+            refusals.append(_refusal(t, "*", "unsupported_type"))
+        elif cond == "no_request":
+            requested, blocks, refusals = [], [], []
+        elif cond == "page_unavailable":
+            content_status = s.pick(("fetch_failed", "render_timeout"))
+            blocks, refusals = [], [_refusal(t, "*", "page_content_unavailable") for t in requested]
+        elif cond == "client_unavailable":
+            client_status = "unavailable"
+            blocks, refusals = [], [_refusal(t, "*", "client_data_unavailable") for t in requested]
+        # existing markup on most complete pages
+        scripts: list[str] = []
+        validation: list[dict] = []
+        marks = []
+        ms = s.child("markup")
+        if cond in CLEANISH and primary is not None and ms.chance(3, 4):
+            mut = ms.pick(("valid", "ctx_missing")) if cond == "page_unavailable" else ms.pick(MARKUP[kind])
+            if mut == "rating_range" and "aggregateRating" not in primary:
+                mut = "valid"
+            if mut == "review_range" and "review" not in primary:
+                mut = "valid"
+            text, find = _markup(kind, mut, ms.child("m0"), primary, biz)
+            if cond == "page_unavailable" and not find[:1] == [("unparseable_json", [])]:
+                find = find + [("page_content_unavailable", [])]
+            scripts.append(text)
+            marks.append(mut)
+            validation.append(_row(0, find))
+            if bc_block is not None and cond != "page_unavailable" and ms.chance(1, 2):
+                bmut = ms.pick(MARKUP_BREADCRUMB)
+                btext, bfind = _breadcrumb_markup(bmut, bc_block)
+                scripts.append(btext)
+                marks.append("bc_" + bmut)
+                validation.append(_row(1, bfind))
+        page_id = common.opaque_id("page", seed, POOL_ID, i)
+        pages.append({
+            "fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "page_id": page_id, "url": page_url,
+            "requested_types": requested, "content_status": content_status, "client_status": client_status,
+            "client": None if client_status != "ok" else _client_view(client),
+            "visible": None if content_status != "ok" else vis,
+            "existing_jsonld": scripts})
+        key.append({"page_id": page_id, "case": f"{kind}/{cond}/bc:{bc_cond}/markup:{'+'.join(marks) or '-'}",
+                    "blocks": blocks, "refusals": _sorted_refusals(refusals), "validation": validation})
+    return pages, key
+
+
+def _client_view(client: dict) -> dict:
+    """The client data as the agent receives it (a copy: later planting never reaches an emitted subject)."""
+    return json.loads(json.dumps(client))

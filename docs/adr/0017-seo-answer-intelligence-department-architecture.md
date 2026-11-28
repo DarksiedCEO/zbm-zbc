@@ -1605,3 +1605,71 @@ non-request exemption ignores letter case and outer spaces; a review whose revie
 rule is flagged for removal even when its id, stars or text cannot be read (a review or reviewer object that is not
 exactly a dict, or holds a key that is not exactly a str, is unreadable as a whole and is not flagged; plain
 json.loads never produces one). Round 8 found no High.
+
+## Amendment — SEO-X3 schema generator and validator (Nov 28 2026; MVP spec v0.1, SEO-X3)
+
+`services/seo-py/src/schema_markup.py`, one job: write the JSON-LD a page supports from the client's own structured
+data, and check JSON-LD a page already carries. Deterministic, standard library only (plus the shared `nap.phone_key`),
+no network, no clock, no LLM. Fixture-only: nothing is fetched or published from here; generated blocks are a proposal
+that goes through SEO-X1's approval path. Input: the client data (business, product, FAQ, breadcrumb trail), the
+page's visible content model (text runs, image and link addresses, shown prices, reviews, rating summary, FAQ pairs,
+breadcrumb), the types the template asks for, the content and client-data statuses, and the existing scripts.
+Output (`run`): the blocks, every refusal (type, property, reason, list index), a verdict and exact findings per
+script, and an advisory when FAQPage is written.
+
+| Rule | Behaviour |
+|---|---|
+| Types with rules | LocalBusiness and 8 listed subtypes, Organization, Product (+ Offer, AggregateRating, Review), FAQPage, BreadcrumbList; any other requested type: `unsupported_type`, never guessed |
+| Only what is on the page | text = one visible run after NFKC + whitespace collapsing (a case-only match is `case_differs`, a person checks; a value inside a longer run is not on the page); phone = same ten digits; image/logo/url/sameAs = exact address; Offer = same decimal amount and currency; review, FAQ pair and breadcrumb trail shown whole. Each value not shown: `not_on_page` |
+| Required (our floor) | LocalBusiness name + address (street, locality, region, postal code shown); Organization name; Product name + one of offers/review/aggregateRating; FAQPage one shown pair; BreadcrumbList the whole trail. Missing: `*` / `missing_required`, block not written |
+| Self-serving reviews | a business's rating or reviews are never written on LocalBusiness/Organization, even when shown: `self_serving_review` |
+| Fake ratings / reviews | rating refused (`fake_rating`) when outside 1..5, count below 1, source not exactly "customers", more reviews shown than counted, or every counted review shown and their mean (half up, to the rating's written decimals) differs; review refused (`fake_review`) when source is not exactly "customer" or stars outside 1..5; unreadable shown stars: `cannot_verify` |
+| Unsafe client text | a control, invisible (format), surrogate, private-use or unassigned character, or a value NFKC would change: `unsafe_text`, never written; a shown run holding such a character is not evidence |
+| Dependencies | unreadable page content: every type `page_content_unavailable` (the visible input is not read); unloadable client data: `client_data_unavailable`; absent client data for a type: `no_client_data`; a LocalBusiness subtype (not LocalBusiness itself) other than the client's business type: `type_mismatch` |
+| Validation | unparseable JSON (duplicate keys, NaN/Infinity, too-long integers) is `invalid`; context exactly https/http schema.org (trailing slash allowed); the same required, value-shape, self-serving (nested, or a top-level Review/AggregateRating whose itemReviewed is a business), fake-rating and on-the-page rules; unknown types and properties, a case-only match, unsafe text, `@graph`, a non-object top level and scripts nested deeper than 24 levels or holding more than 20,000 values are `needs_review`, never `valid` (nesting too deep for the JSON parser is unparseable); a top-level Review/AggregateRating whose itemReviewed object is anything but a Product (an `@id`, an unlisted Organization subtype) is `needs_review`, and a non-object itemReviewed is `invalid` |
+
+Malformed input (wrong type, `bool` for an int, `str`/`dict` subclasses, unknown keys, over the size bounds) raises
+ValueError and nothing else; the caller's input is never changed and every returned block is a new object.
+
+**Pool and bars on the DEV seeds.** New set SEO-X3 (`fixtures/mvp_pools/poolgen/schema_pages.py` + `_oracle.py`):
+320 pages per seed. On dev-a, dev-b and dev-c together: 960 pages, 932 blocks, 1,454 refusals and 358 existing scripts;
+the agent matches the planted key on every page (blocks, refusals and verdicts with findings, compared exactly):
+**0 mismatches**, and 0 on three further cert seeds. Independently of the agent's own matching, the tests walk every
+value the agent writes on the DEV seeds and find it in the visible model (spec bar: 0 markup of content not on the
+page), and no LocalBusiness or Organization block carries a rating or review. Spec bar "100% pass schema.org
+validation and Google's rich-result rules" is measured only as agreement with this module's encoding of those rules;
+Google's Rich Results Test was not run (no network; listed as a limit).
+
+**Mastery dossier** (primary sources; each rule mapped to the pool class that tests it):
+
+| Rule | Source | Pool class |
+|---|---|---|
+| Do not mark up content that is not visible to readers of the page | Google Search Central, general structured data guidelines | `optional_hidden`, `name_hidden`, `stale_price`, `rating_hidden`, `review_hidden`, `question_hidden`, `answer_differs`, breadcrumb `name_differs`/`href_differs`; markup `name_changed`, `price_changed`, `answer_changed` |
+| LocalBusiness or any other Organization is ineligible for review stars when the entity controls the reviews about itself (self-serving) | Google, review snippet guidelines (2019 change) | `self_serving`; markup `self_serving_added`, `standalone_self_review` |
+| Review needs author and reviewRating.ratingValue, and itemReviewed when not nested; AggregateRating needs ratingValue and ratingCount or reviewCount, and itemReviewed when not nested | Google, review snippet structured data | markup `rating_range`, `review_range`; unit tests for the missing cases |
+| Product snippet needs name plus one of review, aggregateRating or offers | Google, product snippet structured data | `name_hidden`, `stale_price_only` |
+| LocalBusiness needs name and address | Google, local business structured data | `address_part_hidden`, `name_case`; markup `drop_name`, `drop_address` |
+| FAQPage: mainEntity Question with name and acceptedAnswer Answer text; FAQ rich results limited to well-known authoritative government and health sites since Aug 2023 (advisory only) | Google, FAQ structured data | `answer_differs`, `all_answers_differ`; markup `drop_answer` |
+| BreadcrumbList: ListItem position, name, item; item not required on the last item | Google, breadcrumb structured data | breadcrumb `last_no_url` (trap), markup `zero_based`, `drop_position` |
+| price uses "." as the decimal separator and no currency symbol; priceCurrency is ISO 4217 three-letter | schema.org `price`, `priceCurrency` | markup `price_symbol`, `currency_lower`, `price_number` (trap), `price_format_trap` |
+| Rating bestRating defaults to 5 and worstRating to 1 | schema.org `Rating` | `rating_out_of_range`; markup `rating_range` |
+| LocalBusiness subtypes used (Dentist, Plumber, HVACBusiness, AutoRepair, Restaurant, InsuranceAgency, LegalService, HealthAndBeautyBusiness); priceRange is a LocalBusiness property | schema.org type hierarchy | home pages; markup `unknown_property` on Organization |
+| Fake reviews and testimonials are prohibited (background for the must-never) | FTC 16 CFR Part 465 | `fake_review_source`, `fake_review_range` |
+| The five fake-rating tests and the "customers" / "customer" source fields | **ZBM's own deterministic rules**, not a Google rule | `rating_count_zero`, `rating_source`, `rating_mean`, `rating_more_visible`, `rating_out_of_range`, `all_reviews_consistent` (trap) |
+
+UNVERIFIED (not encoded as Google rules, or encoded conservatively): that Google's Organization type has no required
+properties (we require name as our own floor); that a trailing slash on the context is equivalent (accepted); Google's
+exact wording that ratings must come directly from users; whether Google accepts a plain-string author or brand (we
+answer `needs_review`); a minimum breadcrumb length; a positive-price rule; author-name length limits; the per-feature
+split of Offer requirements between product snippets and merchant listings (we require price and priceCurrency for
+every Offer).
+
+**Disclosed limits.** Only the types above are generated; Offer `availability`, opening hours, geo, GTIN and images
+beyond one are not. An Offer/Rating/Review property outside the small known sets is `needs_review` even when it is valid
+schema.org. Text matching is exact after NFKC and whitespace collapsing: a value the page shows inside a longer run, or
+with other punctuation, is refused (a person checks), and a compatibility-equal run (full-width letters) counts as the
+same text. URLs are compared exactly (no scheme, case or slash folding). A run whose digits are the client's phone
+counts as showing it, whatever the run's words. Review authors are written as Person. A self-serving rating on an
+Organization subtype not in the list is `needs_review`, not `invalid`; a business marked up as a Product to get stars is
+not detected. The pool plants one fault per existing script, on complete pages only; the context URL is a placeholder
+in the fixture files (the fixture-safety scan admits only reserved hosts) and graders fill it in.

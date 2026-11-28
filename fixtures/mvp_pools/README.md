@@ -20,13 +20,14 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
+| SEO schema pages | SEO-X3 | 320 pages (128 product, 64 FAQ, 64 home, 64 about) with the client's structured data, the page's visible content model, the requested types and, on about 100 pages (about 120 scripts per seed), the JSON-LD already there. Planted: a value not shown, a stale price, a name shown in capitals, a missing address part, self-serving business reviews (shown on the page), five kinds of fake rating, fake reviews, unsupported types, unreadable page content, unloadable client data, and in existing markup bad or missing contexts, missing required properties, a "$" price, a lower-case currency, out-of-range ratings, self-serving review markup (nested or a standalone Review of the business), unknown types and properties, broken JSON and duplicate keys. Traps: a phone in another format, double spaces, "49.9" for "49.90", product reviews, a shown review the client does not hold, all reviews shown with their mean, the last breadcrumb without a link, the http context, a context with a trailing slash, a price as a JSON number | Per page: the exact JSON-LD blocks, every refusal (type, property, reason, list index), and per existing script the verdict (valid / invalid / needs_review) and the exact findings (code and path) |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
 `poolgen/oracle.py` (pool B, call bank), `poolgen/frontdesk_oracle.py` (F2, F3, F4, F5), `poolgen/seo_local_oracle.py`
 (L4, L5, using its own address, city/state/ZIP, website and phone normalisation), `poolgen/local_ops_oracle.py` (L1 by
 diffing each listing against the record and reading the edit log; L6 from the scenario, with its own message patterns,
-English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) and `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions). The oracles rebuild **every
+English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions) and `poolgen/schema_pages_oracle.py` (X3: rebuilds every block, refusal and script verdict from the page with its own matching, rating and validation rules). The oracles rebuild **every
 field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`; pool-B
 classes are re-derived too; F3's `need` is the caller's purpose, a label the oracle only bounds to the allowed
 vocabulary), and require the rows to match the subjects one to one.
@@ -145,6 +146,23 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   digits inside a correctly shaped generated id (hash output).
 - **`build verify`** now fails when no dev seed is pinned, or when a seed's pins do not name exactly the generated
   files. It still proves the output has not drifted from the pins, not that the pins are right; the oracles do that.
+
+## SEO-X3 schema pages: how the answers are proven (Nov 28 2026)
+- The generator builds each page's correct block from the client data, then plants one change (a value hidden, altered
+  or added; a rating made fake; a dependency failed) and records its exact effect; existing markup is the correct block
+  with one planted fault. `poolgen/schema_pages_oracle.py` re-derives every block, refusal and script verdict from the
+  page alone (its own text, phone, price, review, rating and JSON-LD rules) and must agree row for row; it shares only
+  `common` with the generator, and the agent imports neither.
+- `tests/test_schema_pages.py` changes every key field (and, row by row, every block property, refusal reason and ref,
+  verdict and finding), adds and drops rows, corrupts the page (negative controls), and checks a fresh seed shares no
+  ids or seed text. 60 sweep seeds agreed with zero disagreements on Nov 28 2026.
+- **The schema.org context is a placeholder** in these files (`{SCHEMA_ORG_HTTPS}`, `{SCHEMA_ORG_HTTP}`): the
+  fixture-safety scan admits only reserved hosts, so "schema.org" cannot appear. Graders replace the placeholder before
+  the agent reads a script (`schema_pages_oracle.expand`). Image addresses carry no file extension for the same reason.
+- **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
+  exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
+  appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count
+  edges). Only one fault is planted per script, and existing markup is planted on complete pages only.
 
 ## Use
 

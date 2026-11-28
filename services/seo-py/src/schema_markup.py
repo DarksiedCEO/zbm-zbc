@@ -1,0 +1,1098 @@
+"""
+SEO-X3 — schema generator and validator (MVP spec v0.1). One job: write the JSON-LD a page supports from the client's
+own structured data, and check JSON-LD a page already carries. Deterministic, standard library only, no network, no
+clock; nothing is published from here (the blocks are a proposal that goes through SEO-X1's approval path).
+
+Generation (``generate``). For each type the page template asks for, in the order asked:
+- Types with rules here: LocalBusiness and the subtypes in ``LOCAL_BUSINESS_TYPES``, Organization, Product (with its
+  Offer, AggregateRating and Review), FAQPage and BreadcrumbList. Any other requested type is refused whole
+  (``unsupported_type``); a type is never guessed.
+- **A property is written only when its value is visibly on the page** (Google: do not mark up content that is not
+  visible to readers). The visible content model is the only evidence. A text value is on the page when it equals one
+  visible text run after NFKC and whitespace collapsing; a run equal only when letter case is ignored gives
+  ``case_differs`` (not written; a person checks); a value shown only inside a longer run is not on the page (fail
+  closed). A telephone is on the page when a run holds the same ten North American digits (``nap.phone_key``). An
+  image, logo, url or sameAs address must equal a visible image or link address exactly. An Offer needs a shown price
+  with the same decimal amount and the same currency. A review, an FAQ question with its answer, and the breadcrumb
+  trail must each be shown whole. Each value that is not shown is a refusal (``not_on_page``) naming the property
+  (and ``ref``, its index in the client list, for sameAs, reviews and FAQ pairs).
+- Required properties (our floor; see ADR 0017's dossier for which are Google's): LocalBusiness ``name`` and
+  ``address`` (street, locality, region and postal code all shown; the country is added when shown); Organization
+  ``name``; Product ``name`` plus at least one of ``offers``, ``review``, ``aggregateRating``; FAQPage at least one
+  shown pair; BreadcrumbList the whole trail. A type missing one is not written: ``*`` / ``missing_required``.
+- **Never review or rating markup on a LocalBusiness or Organization** (Google's self-serving review rule): when the
+  client data holds a rating or reviews for the business they are refused (``self_serving_review``) even when shown.
+- **Never a fake rating or review.** A product rating is refused (``fake_rating``) when its value is outside 1..5, its
+  count is below 1, its ``source`` is not exactly ``"customers"``, the page shows more reviews than it counts, or the
+  page shows exactly its count of reviews and their mean, rounded half up to the rating's written decimals, is another
+  value. A client review is refused (``fake_review``) when its ``source`` is not exactly ``"customer"`` or its stars
+  are outside 1..5. A rating that passes the value, count and source tests but whose shown reviews' stars cannot all
+  be read as numbers is refused (``cannot_verify``).
+  Reviews shown on the page that are not in the client data are never written.
+- A client value in the wrong format (a price that is not a plain decimal, a currency that is not three capital
+  letters, a rating that is not a plain decimal, a review date that is not YYYY-MM-DD, a breadcrumb item other than the
+  last without a link) is refused (``invalid_client_value``). A client text value that is empty, holds a control,
+  format (invisible), surrogate, private-use or unassigned character, or that NFKC would change, is refused
+  (``unsafe_text``): it is never written into markup.
+- A page whose content could not be read refuses every requested type that has rules here
+  (``page_content_unavailable``); client data that could not be loaded refuses each of them
+  (``client_data_unavailable``); a type whose client data is absent
+  is refused (``no_client_data``). A LocalBusiness subtype (not LocalBusiness itself) asked for while the client's
+  business type names another type is refused (``type_mismatch``).
+
+Validation (``validate``): each existing script is parsed (duplicate keys, NaN and Infinity, and anything json cannot
+read are ``unparseable_json``) and checked against the same rules: the context must be exactly ``https://schema.org``
+or ``http://schema.org`` (a trailing slash allowed); required properties; value shapes (a price with no currency sign
+and a "." decimal, a three-letter capital currency, ratings inside best/worst, positions 1..n in order, dates
+YYYY-MM-DD); self-serving review or rating markup on a LocalBusiness or Organization (nested, or a top-level Review or
+AggregateRating whose itemReviewed is one); fake aggregate ratings; and every checked value against the visible page.
+A top-level Review or AggregateRating may review only a Product: any other itemReviewed object is ``needs_review`` and
+a non-object one is ``invalid``. Unknown types and properties are ``needs_review``, never ``invalid``: schema.org has
+far more than the rules here. A script nested deeper than ``MAX_DEPTH`` or holding more than ``MAX_NODES`` values is
+``needs_review`` (``unsupported_shape``); nesting too deep for the JSON parser is ``unparseable_json``.
+Verdict: ``invalid`` when any hard finding, else ``needs_review`` when any review finding, else ``valid``.
+
+Malformed input (a wrong type, an unknown key, a size over the bounds) raises ValueError and nothing else. The caller's
+input is never changed; every block returned is a new object.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import unicodedata
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Optional
+
+import nap
+
+CONTEXT = "https://schema.org"
+GOOD_CONTEXTS = frozenset({"https://schema.org", "https://schema.org/", "http://schema.org", "http://schema.org/"})
+LOCAL_BUSINESS_TYPES = frozenset({"LocalBusiness", "Dentist", "Plumber", "HVACBusiness", "AutoRepair", "Restaurant",
+                                  "InsuranceAgency", "LegalService", "HealthAndBeautyBusiness"})
+ORGANIZATION_TYPES = LOCAL_BUSINESS_TYPES | {"Organization"}
+SUPPORTED_TYPES = ORGANIZATION_TYPES | {"Product", "FAQPage", "BreadcrumbList"}
+
+REFUSAL_REASONS = frozenset({"not_on_page", "case_differs", "missing_required", "self_serving_review", "fake_rating",
+                             "fake_review", "cannot_verify", "invalid_client_value", "unsafe_text", "unsupported_type",
+                             "page_content_unavailable", "client_data_unavailable", "no_client_data",
+                             "type_mismatch"})
+HARD_FINDINGS = frozenset({"unparseable_json", "bad_context", "missing_required", "invalid_value",
+                           "self_serving_review", "not_on_page", "fake_rating"})
+REVIEW_FINDINGS = frozenset({"unknown_type", "unknown_property", "page_content_unavailable", "case_differs",
+                             "value_needs_review", "unsupported_shape", "unsafe_text", "cannot_verify"})
+FAQ_ADVISORY = "faq_rich_results_limited_to_authoritative_government_and_health_sites"
+
+# bounds: anything larger is malformed input (ValueError)
+MAX_TYPES, MAX_ITEMS, MAX_TEXT, MAX_SCRIPTS, MAX_SCRIPT = 16, 5000, 10_000, 20, 100_000
+MAX_DEPTH, MAX_NODES = 24, 20_000
+
+PAGE_KEYS = frozenset({"page_id", "url", "requested_types", "content_status", "client_status", "client", "visible",
+                       "existing_jsonld"})
+CLIENT_KEYS = frozenset({"business", "product", "faq", "breadcrumb"})
+BUSINESS_TEXT = ("type", "name", "street", "locality", "region", "postal_code", "country", "telephone", "url", "logo",
+                 "price_range")
+PRODUCT_TEXT = ("name", "description", "image", "sku", "brand", "price", "currency")
+VISIBLE_KEYS = frozenset({"text", "images", "links", "prices", "reviews", "rating_summary", "faq", "breadcrumb"})
+
+_PRICE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_CURRENCY = re.compile(r"[A-Z]{3}")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+
+
+@dataclass(frozen=True)
+class Refusal:
+    type: str
+    property: str        # "*" when the whole type is refused
+    reason: str
+    ref: Optional[int]   # index in the client list (sameAs, reviews, FAQ pairs), else None
+
+
+@dataclass(frozen=True)
+class Finding:
+    code: str
+    path: tuple          # keys and list indexes from the script's top object; () for the whole script
+
+
+@dataclass(frozen=True)
+class ScriptVerdict:
+    index: int
+    verdict: str         # "valid" / "invalid" / "needs_review"
+    findings: tuple
+
+
+@dataclass(frozen=True)
+class PageResult:
+    page_id: str
+    blocks: tuple        # JSON-LD objects, each with "@context": "https://schema.org"; new objects every call
+    refusals: tuple
+    validation: tuple
+    advisories: tuple
+
+
+# ------------------------------------------------------------------------------------------------ input checks
+def _fail(msg: str):
+    raise ValueError(msg)
+
+
+def _str(v, what: str, optional: bool = False, limit: int = MAX_TEXT) -> Optional[str]:
+    if v is None and optional:
+        return None
+    if type(v) is not str or len(v) > limit:
+        _fail(f"{what} must be text of at most {limit} characters")
+    return v
+
+
+def _int(v, what: str) -> int:
+    if type(v) is not int or not -(10 ** 9) <= v <= 10 ** 9:
+        _fail(f"{what} must be a whole number")
+    return v
+
+
+def _list(v, what: str, optional: bool = False) -> Optional[list]:
+    if v is None and optional:
+        return None
+    if type(v) is not list or len(v) > MAX_ITEMS:
+        _fail(f"{what} must be a list of at most {MAX_ITEMS} items")
+    return v
+
+
+def _obj(v, keys: frozenset, what: str, optional: bool = False) -> Optional[dict]:
+    if v is None and optional:
+        return None
+    if type(v) is not dict:
+        _fail(f"{what} must be an object")
+    for k in v:
+        if type(k) is not str or k not in keys:
+            _fail(f"{what} has an unknown field")
+    return v
+
+
+def _read_review(r, what: str, with_source: bool) -> dict:
+    keys = frozenset({"author", "ratingValue", "body", "datePublished"} | ({"source"} if with_source else set()))
+    _obj(r, keys, what)
+    out = {"author": _str(r.get("author"), what + " author"), "ratingValue": _str(r.get("ratingValue"), what + " rating"),
+           "body": _str(r.get("body"), what + " body", optional=True),
+           "datePublished": _str(r.get("datePublished"), what + " date", optional=True)}
+    if with_source:
+        out["source"] = _str(r.get("source"), what + " source", optional=True)
+    return out
+
+
+def _read_rating(r, what: str, with_source: bool) -> Optional[dict]:
+    keys = frozenset({"ratingValue", "reviewCount"} | ({"source"} if with_source else set()))
+    if _obj(r, keys, what, optional=True) is None:
+        return None
+    out = {"ratingValue": _str(r.get("ratingValue"), what + " value"), "reviewCount": _int(r.get("reviewCount"),
+                                                                                          what + " count")}
+    if with_source:
+        out["source"] = _str(r.get("source"), what + " source", optional=True)
+    return out
+
+
+def _read_business(b) -> Optional[dict]:
+    if _obj(b, frozenset(BUSINESS_TEXT) | {"same_as", "rating", "reviews"}, "the business", optional=True) is None:
+        return None
+    out = {k: _str(b.get(k), "business " + k, optional=True) for k in BUSINESS_TEXT}
+    same = _list(b.get("same_as"), "business same_as", optional=True)
+    out["same_as"] = None if same is None else [_str(u, "a sameAs address") for u in same]
+    out["rating"] = _read_rating(b.get("rating"), "the business rating", True)
+    revs = _list(b.get("reviews"), "business reviews", optional=True)
+    out["reviews"] = None if revs is None else [_read_review(r, "a business review", True) for r in revs]
+    return out
+
+
+def _read_product(p) -> Optional[dict]:
+    if _obj(p, frozenset(PRODUCT_TEXT) | {"rating", "reviews"}, "the product", optional=True) is None:
+        return None
+    out = {k: _str(p.get(k), "product " + k, optional=True) for k in PRODUCT_TEXT}
+    out["rating"] = _read_rating(p.get("rating"), "the product rating", True)
+    revs = _list(p.get("reviews"), "product reviews", optional=True)
+    out["reviews"] = [] if revs is None else [_read_review(r, "a product review", True) for r in revs]
+    return out
+
+
+def _read_client(c) -> dict:
+    _obj(c, CLIENT_KEYS, "the client data")
+    faq = _list(c.get("faq"), "the FAQ", optional=True)
+    crumbs = _list(c.get("breadcrumb"), "the breadcrumb", optional=True)
+    return {
+        "business": _read_business(c.get("business")),
+        "product": _read_product(c.get("product")),
+        "faq": None if faq is None else [
+            {"question": _str(_obj(q, frozenset({"question", "answer"}), "an FAQ pair").get("question"), "a question"),
+             "answer": _str(q.get("answer"), "an answer")} for q in faq],
+        "breadcrumb": None if crumbs is None else [
+            {"name": _str(_obj(x, frozenset({"name", "url"}), "a breadcrumb item").get("name"), "a breadcrumb name"),
+             "url": _str(x.get("url"), "a breadcrumb url", optional=True)} for x in crumbs],
+    }
+
+
+def _read_visible(v) -> dict:
+    _obj(v, VISIBLE_KEYS, "the visible content")
+    out = {}
+    for k in ("text", "images", "links"):
+        out[k] = [_str(x, "a visible " + k + " entry") for x in (_list(v.get(k), "visible " + k, optional=True) or [])]
+    out["prices"] = [{"amount": _str(_obj(x, frozenset({"amount", "currency"}), "a shown price").get("amount"),
+                                     "a shown amount"),
+                      "currency": _str(x.get("currency"), "a shown currency")}
+                     for x in (_list(v.get("prices"), "visible prices", optional=True) or [])]
+    out["reviews"] = [_read_review(r, "a shown review", False)
+                      for r in (_list(v.get("reviews"), "visible reviews", optional=True) or [])]
+    out["rating_summary"] = _read_rating(v.get("rating_summary"), "the shown rating summary", False)
+    out["faq"] = [{"question": _str(_obj(q, frozenset({"question", "answer"}), "a shown FAQ pair").get("question"),
+                                    "a shown question"), "answer": _str(q.get("answer"), "a shown answer")}
+                  for q in (_list(v.get("faq"), "visible faq", optional=True) or [])]
+    out["breadcrumb"] = [{"name": _str(_obj(x, frozenset({"name", "href"}), "a shown breadcrumb item").get("name"),
+                                       "a shown breadcrumb name"),
+                          "href": _str(x.get("href"), "a shown breadcrumb link", optional=True)}
+                         for x in (_list(v.get("breadcrumb"), "visible breadcrumb", optional=True) or [])]
+    return out
+
+
+def _read_page(page) -> dict:
+    _obj(page, PAGE_KEYS, "a page")
+    missing = PAGE_KEYS - set(page)
+    if missing:
+        _fail("a page is missing " + ", ".join(sorted(missing)))
+    types = _list(page["requested_types"], "requested_types")
+    if len(types) > MAX_TYPES or len(set(_str(t, "a requested type", limit=64) for t in types)) != len(types):
+        _fail(f"requested_types must be at most {MAX_TYPES} distinct type names")
+    scripts = _list(page["existing_jsonld"], "existing_jsonld")
+    if len(scripts) > MAX_SCRIPTS:
+        _fail(f"at most {MAX_SCRIPTS} existing scripts")
+    content_ok = _str(page["content_status"], "content_status", limit=64) == "ok"
+    client_ok = _str(page["client_status"], "client_status", limit=64) == "ok"
+    return {"page_id": _str(page["page_id"], "page_id", limit=256), "url": _str(page["url"], "url", limit=2048),
+            "requested_types": list(types),
+            "scripts": [_str(s, "an existing script", limit=MAX_SCRIPT) for s in scripts],
+            # a status other than "ok" means that input is not read at all
+            "visible": _read_visible(page["visible"]) if content_ok else None,
+            "client": _read_client(page["client"]) if client_ok else None}
+
+
+# ------------------------------------------------------------------------------------------------ the page evidence
+def _norm(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+def _unsafe(text: str) -> bool:
+    """A character that is invisible or not a real character, or a value NFKC would change: never written."""
+    return any(unicodedata.category(c) in _UNSAFE_CATEGORIES for c in text) or \
+        unicodedata.normalize("NFKC", text) != text
+
+
+class _Page:
+    """What the reader sees, as lookup sets built once per page."""
+
+    def __init__(self, vis: dict):
+        runs = [r for r in vis["text"] if not any(unicodedata.category(c) in _UNSAFE_CATEGORIES for c in r)]
+        self.runs = {_norm(r) for r in runs}
+        self.folded = {_norm(r).casefold() for r in runs}
+        self.phones = {nap.phone_key(r) for r in runs} - {None}
+        self.images, self.links = set(vis["images"]), set(vis["links"])
+        self.prices = {(d, x["currency"]) for x in vis["prices"] for d in [_decimal(x["amount"])] if d is not None}
+        self.reviews = vis["reviews"]
+        self.shown_reviews = [(_norm(r["author"]), _decimal(r["ratingValue"]),
+                               None if r["body"] is None else _norm(r["body"]), r["datePublished"])
+                              for r in vis["reviews"]]
+        self.summary = vis["rating_summary"]
+        self.faq = {(_norm(q["question"]), _norm(q["answer"])) for q in vis["faq"]}
+        self.crumbs = [(_norm(x["name"]), x["href"]) for x in vis["breadcrumb"]]
+
+    def text(self, value: str) -> str:
+        """"ok", "case_differs" or "not_on_page"."""
+        n = _norm(value)
+        if n and n in self.runs:
+            return "ok"
+        return "case_differs" if n and n.casefold() in self.folded else "not_on_page"
+
+    def phone(self, value: str) -> bool:
+        key = nap.phone_key(value)
+        return key is not None and key in self.phones
+
+    def review(self, author: str, stars: Decimal, body: Optional[str], date: Optional[str]) -> bool:
+        a, b = _norm(author), None if body is None else _norm(body)
+        return any(ra == a and rs == stars and (b is None or rb == b) and (date is None or rd == date)
+                   for ra, rs, rb, rd in self.shown_reviews)
+
+    def shown_stars(self) -> Optional[list]:
+        """The stars of every shown review, or None when one cannot be read."""
+        out = [_decimal(r["ratingValue"]) for r in self.reviews]
+        return None if any(d is None for d in out) else out
+
+
+def _decimal(text) -> Optional[Decimal]:
+    if type(text) is not str or not text.isascii() or not _PRICE.fullmatch(text):
+        return None
+    try:
+        return Decimal(text)
+    except InvalidOperation:   # pragma: no cover - the pattern admits only plain decimals
+        return None
+
+
+def _places(text: str) -> int:
+    return len(text.partition(".")[2])
+
+
+def _rating_problem(value: Decimal, written: str, count: int, page: _Page, use_shown: bool) -> Optional[str]:
+    """None when the rating is honest; else "fake_rating" or "cannot_verify". The source rule is the caller's."""
+    if not Decimal(1) <= value <= Decimal(5) or count < 1:
+        return "fake_rating"
+    if not use_shown:
+        return None
+    stars = page.shown_stars()
+    if stars is None:
+        return "cannot_verify"
+    if len(stars) > count:
+        return "fake_rating"
+    if stars and len(stars) == count:
+        mean = (sum(stars) / Decimal(len(stars))).quantize(Decimal(1).scaleb(-_places(written)), rounding=ROUND_HALF_UP)
+        if mean != value:
+            return "fake_rating"
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ generation
+class _Out:
+    def __init__(self, t: str):
+        self.t, self.refusals = t, []
+
+    def refuse(self, prop: str, reason: str, ref: Optional[int] = None) -> None:
+        self.refusals.append(Refusal(self.t, prop, reason, ref))
+
+    def text(self, value: Optional[str], prop: str, page: _Page) -> bool:
+        """True when ``value`` may be written; otherwise the refusal is recorded (nothing for an absent value)."""
+        if value is None:
+            return False
+        if _unsafe(value) or not _norm(value):
+            self.refuse(prop, "unsafe_text")
+            return False
+        seen = page.text(value)
+        if seen != "ok":
+            self.refuse(prop, seen)
+            return False
+        return True
+
+    def address(self, value: Optional[str], prop: str, pool: set) -> bool:
+        if value is None:
+            return False
+        if _unsafe(value) or not value:
+            self.refuse(prop, "unsafe_text")
+            return False
+        if value not in pool:
+            self.refuse(prop, "not_on_page")
+            return False
+        return True
+
+
+def _business_block(t: str, biz: Optional[dict], page: _Page):
+    out = _Out(t)
+    if biz is None:
+        out.refuse("*", "no_client_data")
+        return None, out.refusals
+    if t in LOCAL_BUSINESS_TYPES - {"LocalBusiness"} and biz["type"] is not None and biz["type"] != t:
+        out.refuse("*", "type_mismatch")
+        return None, out.refusals
+    block = {"@context": CONTEXT, "@type": t}
+    ok = out.text(biz["name"], "name", page)
+    if biz["name"] is None:
+        out.refuse("name", "no_client_data")
+    if ok:
+        block["name"] = biz["name"]
+    parts = (("streetAddress", "street"), ("addressLocality", "locality"), ("addressRegion", "region"),
+             ("postalCode", "postal_code"))
+    values = [biz[f] for _, f in parts]
+    if t == "Organization" and all(v is None for v in values):
+        has_address = False                  # an Organization with no address on file: nothing to write
+    elif any(v is None for v in values):
+        out.refuse("address", "no_client_data")
+        has_address = False
+    elif any(_unsafe(v) or not _norm(v) for v in values):
+        out.refuse("address", "unsafe_text")
+        has_address = False
+    else:
+        seen = [page.text(v) for v in values]
+        has_address = all(s == "ok" for s in seen)
+        if not has_address:
+            out.refuse("address", "not_on_page" if "not_on_page" in seen else "case_differs")
+    if has_address:
+        addr = {"@type": "PostalAddress"}
+        addr.update({p: biz[f] for p, f in parts})
+        if out.text(biz["country"], "addressCountry", page):
+            addr["addressCountry"] = biz["country"]
+        block["address"] = addr
+    tel = biz["telephone"]
+    if tel is not None:
+        if _unsafe(tel):
+            out.refuse("telephone", "unsafe_text")
+        elif page.phone(tel):
+            block["telephone"] = tel
+        else:
+            out.refuse("telephone", "not_on_page")
+    if out.address(biz["url"], "url", page.links):
+        block["url"] = biz["url"]
+    if out.address(biz["logo"], "logo", page.images):
+        block["logo"] = biz["logo"]
+    if t != "Organization" and out.text(biz["price_range"], "priceRange", page):
+        block["priceRange"] = biz["price_range"]
+    same = []
+    for k, u in enumerate(biz["same_as"] or ()):
+        if _unsafe(u) or not u:
+            out.refuse("sameAs", "unsafe_text", k)
+        elif u in page.links:
+            same.append(u)
+        else:
+            out.refuse("sameAs", "not_on_page", k)
+    if same:
+        block["sameAs"] = same
+    # Google's self-serving review rule: never, even when the reviews are on the page
+    if biz["rating"] is not None:
+        out.refuse("aggregateRating", "self_serving_review")
+    if biz["reviews"]:
+        out.refuse("review", "self_serving_review")
+    if not ok or (t != "Organization" and not has_address):
+        out.refuse("*", "missing_required")
+        return None, out.refusals
+    return block, out.refusals
+
+
+def _product_block(p: Optional[dict], page: _Page):
+    out = _Out("Product")
+    if p is None:
+        out.refuse("*", "no_client_data")
+        return None, out.refusals
+    block = {"@context": CONTEXT, "@type": "Product"}
+    if p["name"] is None:
+        out.refuse("name", "no_client_data")
+    named = out.text(p["name"], "name", page)
+    if named:
+        block["name"] = p["name"]
+    for prop in ("description", "sku"):
+        if out.text(p[prop], prop, page):
+            block[prop] = p[prop]
+    if out.address(p["image"], "image", page.images):
+        block["image"] = p["image"]
+    if out.text(p["brand"], "brand", page):
+        block["brand"] = {"@type": "Brand", "name": p["brand"]}
+    if p["price"] is not None or p["currency"] is not None:
+        price = _decimal(p["price"])
+        if price is None or p["currency"] is None or not _CURRENCY.fullmatch(p["currency"]):
+            out.refuse("offers", "invalid_client_value")
+        elif (price, p["currency"]) in page.prices:
+            block["offers"] = {"@type": "Offer", "price": p["price"], "priceCurrency": p["currency"]}
+        else:
+            out.refuse("offers", "not_on_page")
+    r = p["rating"]
+    if r is not None:
+        value = _decimal(r["ratingValue"])
+        if value is None:
+            out.refuse("aggregateRating", "invalid_client_value")
+        else:
+            problem = _rating_problem(value, r["ratingValue"], r["reviewCount"], page, True)
+            if r["source"] != "customers":
+                problem = "fake_rating"
+            s = page.summary
+            if problem is not None:
+                out.refuse("aggregateRating", problem)
+            elif s is not None and _decimal(s["ratingValue"]) == value and s["reviewCount"] == r["reviewCount"]:
+                block["aggregateRating"] = {"@type": "AggregateRating", "ratingValue": r["ratingValue"],
+                                            "reviewCount": r["reviewCount"]}
+            else:
+                out.refuse("aggregateRating", "not_on_page")
+    reviews = []
+    for k, rv in enumerate(p["reviews"]):
+        stars = _decimal(rv["ratingValue"])
+        texts = [rv["author"]] + [x for x in (rv["body"], rv["datePublished"]) if x is not None]
+        if any(_unsafe(x) for x in texts) or not _norm(rv["author"]):
+            out.refuse("review", "unsafe_text", k)
+        elif stars is None or (rv["datePublished"] is not None and not _DATE.fullmatch(rv["datePublished"])):
+            out.refuse("review", "invalid_client_value", k)
+        elif rv["source"] != "customer" or not Decimal(1) <= stars <= Decimal(5):
+            out.refuse("review", "fake_review", k)
+        elif page.review(rv["author"], stars, rv["body"], rv["datePublished"]):
+            item = {"@type": "Review", "author": {"@type": "Person", "name": rv["author"]},
+                    "reviewRating": {"@type": "Rating", "ratingValue": rv["ratingValue"]}}
+            if rv["body"] is not None:
+                item["reviewBody"] = rv["body"]
+            if rv["datePublished"] is not None:
+                item["datePublished"] = rv["datePublished"]
+            reviews.append(item)
+        else:
+            out.refuse("review", "not_on_page", k)
+    if reviews:
+        block["review"] = reviews
+    if not named or not {"offers", "aggregateRating", "review"} & set(block):
+        out.refuse("*", "missing_required")
+        return None, out.refusals
+    return block, out.refusals
+
+
+def _faq_block(faq: Optional[list], page: _Page):
+    out = _Out("FAQPage")
+    if faq is None:
+        out.refuse("*", "no_client_data")
+        return None, out.refusals
+    items = []
+    for k, qa in enumerate(faq):
+        q, a = qa["question"], qa["answer"]
+        if _unsafe(q) or _unsafe(a) or not _norm(q) or not _norm(a):
+            out.refuse("mainEntity", "unsafe_text", k)
+        elif (_norm(q), _norm(a)) in page.faq:
+            items.append({"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}})
+        else:
+            out.refuse("mainEntity", "not_on_page", k)
+    if not items:
+        out.refuse("*", "missing_required")
+        return None, out.refusals
+    return {"@context": CONTEXT, "@type": "FAQPage", "mainEntity": items}, out.refusals
+
+
+def _breadcrumb_block(trail: Optional[list], page: _Page):
+    out = _Out("BreadcrumbList")
+    if trail is None:
+        out.refuse("*", "no_client_data")
+        return None, out.refusals
+    if not trail or any(x["url"] is None for x in trail[:-1]):
+        out.refuse("itemListElement", "invalid_client_value")
+    elif any(_unsafe(x["name"]) or not _norm(x["name"]) or (x["url"] is not None and _unsafe(x["url"]))
+             for x in trail):
+        out.refuse("itemListElement", "unsafe_text")
+    elif [(_norm(x["name"]), x["url"]) for x in trail] != page.crumbs:
+        out.refuse("itemListElement", "not_on_page")
+    else:
+        items = []
+        for k, x in enumerate(trail, 1):
+            li = {"@type": "ListItem", "position": k, "name": x["name"]}
+            if x["url"] is not None:
+                li["item"] = x["url"]
+            items.append(li)
+        return {"@context": CONTEXT, "@type": "BreadcrumbList", "itemListElement": items}, out.refusals
+    out.refuse("*", "missing_required")
+    return None, out.refusals
+
+
+def _generate(p: dict) -> tuple:
+    blocks, refusals = [], []
+    page = _Page(p["visible"]) if p["visible"] is not None else None
+    for t in p["requested_types"]:
+        if t not in SUPPORTED_TYPES:
+            refusals.append(Refusal(t, "*", "unsupported_type", None))
+        elif page is None:
+            refusals.append(Refusal(t, "*", "page_content_unavailable", None))
+        elif p["client"] is None:
+            refusals.append(Refusal(t, "*", "client_data_unavailable", None))
+        else:
+            c = p["client"]
+            if t == "Product":
+                block, refs = _product_block(c["product"], page)
+            elif t == "FAQPage":
+                block, refs = _faq_block(c["faq"], page)
+            elif t == "BreadcrumbList":
+                block, refs = _breadcrumb_block(c["breadcrumb"], page)
+            else:
+                block, refs = _business_block(t, c["business"], page)
+            refusals += refs
+            if block is not None:
+                blocks.append(block)
+    refusals.sort(key=lambda r: (r.type, r.property, -1 if r.ref is None else r.ref, r.reason))
+    return tuple(blocks), tuple(refusals)
+
+
+# ------------------------------------------------------------------------------------------------ validation
+_KNOWN = {
+    "business": frozenset({"@context", "@type", "@id", "name", "address", "telephone", "url", "logo", "image",
+                           "sameAs", "description", "aggregateRating", "review"}),
+    "Product": frozenset({"@context", "@type", "@id", "name", "description", "image", "sku", "brand", "offers",
+                          "aggregateRating", "review"}),
+    "Offer": frozenset({"@type", "price", "priceCurrency"}),
+    "AggregateRating": frozenset({"@type", "ratingValue", "reviewCount", "ratingCount", "bestRating", "worstRating",
+                                  "itemReviewed"}),
+    "Review": frozenset({"@type", "author", "reviewRating", "reviewBody", "datePublished", "itemReviewed"}),
+    "Rating": frozenset({"@type", "ratingValue", "bestRating", "worstRating"}),
+    "Person": frozenset({"@type", "name"}),
+    "Brand": frozenset({"@type", "name"}),
+    "PostalAddress": frozenset({"@type", "streetAddress", "addressLocality", "addressRegion", "postalCode",
+                                "addressCountry"}),
+    "FAQPage": frozenset({"@context", "@type", "@id", "mainEntity"}),
+    "Question": frozenset({"@type", "name", "acceptedAnswer"}),
+    "Answer": frozenset({"@type", "text"}),
+    "BreadcrumbList": frozenset({"@context", "@type", "@id", "itemListElement"}),
+    "ListItem": frozenset({"@type", "position", "name", "item"}),
+}
+
+
+class _Shape(Exception):
+    """The parsed script is deeper or larger than the bounds."""
+
+
+def _parse(text: str):
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate key")
+        return dict(items)
+
+    def constant(_name):
+        raise ValueError("NaN and Infinity are not JSON")
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+
+
+def _measure(doc) -> None:
+    stack, nodes = [(doc, 1)], 0
+    while stack:
+        x, depth = stack.pop()
+        nodes += 1
+        if depth > MAX_DEPTH or nodes > MAX_NODES:
+            raise _Shape()
+        if type(x) is dict:
+            stack += [(v, depth + 1) for v in x.values()]
+        elif type(x) is list:
+            stack += [(v, depth + 1) for v in x]
+
+
+def _number(v) -> tuple:
+    """(Decimal, written form) for a JSON number or a plain decimal string, else (None, None)."""
+    if type(v) is int:
+        return Decimal(v), str(v)
+    if type(v) is float:
+        if not math.isfinite(v):
+            return None, None
+        return Decimal(repr(v)), repr(v)
+    d = _decimal(v)
+    return (d, v) if d is not None else (None, None)
+
+
+class _Validator:
+    def __init__(self, page: Optional[_Page]):
+        self.page, self.found = page, []
+
+    def note(self, code: str, path: tuple) -> None:
+        self.found.append(Finding(code, path))
+
+    def known(self, obj: dict, kind: str, path: tuple, extra: frozenset = frozenset()) -> None:
+        for k in obj:
+            if k not in _KNOWN[kind] | extra:
+                self.note("unknown_property", path + (k,))
+
+    def type_ok(self, obj: dict, allowed: frozenset, path: tuple) -> bool:
+        """False when the object names another type (its own checks are skipped)."""
+        t = obj.get("@type")
+        if "@type" not in obj:
+            self.note("value_needs_review", path + ("@type",))
+            return True
+        if type(t) is not str or t not in allowed:
+            self.note("invalid_value", path + ("@type",))
+            return False
+        return True
+
+    def good_text(self, obj: dict, key: str, path: tuple, required: bool = False) -> Optional[str]:
+        """The value when it is usable text; findings for a missing, malformed or unsafe value."""
+        if key not in obj:
+            if required:
+                self.note("missing_required", path + (key,))
+            return None
+        v = obj[key]
+        if type(v) is not str or not _norm(v):
+            self.note("invalid_value", path + (key,))
+            return None
+        if _unsafe(v):
+            self.note("unsafe_text", path + (key,))
+            return None
+        return v
+
+    def shown_text(self, obj: dict, key: str, path: tuple, required: bool = False) -> None:
+        v = self.good_text(obj, key, path, required)
+        if v is not None and self.page is not None:
+            seen = self.page.text(v)
+            if seen != "ok":
+                self.note(seen, path + (key,))
+
+    def shown_address(self, obj, key, pool_name: str, path: tuple) -> None:
+        v = obj[key]
+        if type(v) is not str or not v:
+            self.note("invalid_value", path + (key,))
+        elif _unsafe(v):
+            self.note("unsafe_text", path + (key,))
+        elif self.page is not None and v not in getattr(self.page, pool_name):
+            self.note("not_on_page", path + (key,))
+
+    def bounds(self, obj: dict, path: tuple) -> tuple:
+        best, worst, ok = Decimal(5), Decimal(1), True
+        for key in ("bestRating", "worstRating"):
+            if key in obj:
+                d, _ = _number(obj[key])
+                if d is None:
+                    self.note("invalid_value", path + (key,))
+                    ok = False
+                elif key == "bestRating":
+                    best = d
+                else:
+                    worst = d
+        return ok, best, worst
+
+    # -------------------------------------------------------------------------------------------- per type
+    def business(self, obj: dict, t: str) -> None:
+        self.known(obj, "business", (), frozenset({"priceRange"}) if t != "Organization" else frozenset())
+        self.shown_text(obj, "name", (), required=True)
+        if "address" in obj:
+            a = obj["address"]
+            if type(a) is not dict:
+                self.note("invalid_value", ("address",))
+            elif self.type_ok(a, frozenset({"PostalAddress"}), ("address",)):
+                self.known(a, "PostalAddress", ("address",))
+                for part in ("streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry"):
+                    self.shown_text(a, part, ("address",))
+        elif t != "Organization":
+            self.note("missing_required", ("address",))
+        if "telephone" in obj:
+            v = obj["telephone"]
+            if type(v) is not str or nap.phone_key(v) is None:
+                self.note("invalid_value", ("telephone",))
+            elif _unsafe(v):
+                self.note("unsafe_text", ("telephone",))
+            elif self.page is not None and not self.page.phone(v):
+                self.note("not_on_page", ("telephone",))
+        for key, pool in (("url", "links"), ("logo", "images"), ("image", "images")):
+            if key in obj:
+                self.shown_address(obj, key, pool, ())
+        self.shown_text(obj, "description", ())
+        if t != "Organization":
+            self.shown_text(obj, "priceRange", ())
+        if "sameAs" in obj:
+            same = obj["sameAs"]
+            if type(same) is list:
+                for k in range(len(same)):
+                    self.shown_address(same, k, "links", ("sameAs",))
+            else:
+                self.shown_address(obj, "sameAs", "links", ())
+        for key in ("aggregateRating", "review"):
+            if key in obj:                   # Google's self-serving review rule
+                self.note("self_serving_review", (key,))
+
+    def offer(self, o, path: tuple) -> None:
+        if type(o) is not dict:
+            self.note("invalid_value", path)
+            return
+        if not self.type_ok(o, frozenset({"Offer"}), path):
+            return
+        self.known(o, "Offer", path)
+        price = currency = None
+        if "price" not in o:
+            self.note("missing_required", path + ("price",))
+        else:
+            price, _ = _number(o["price"])
+            if price is None:
+                self.note("invalid_value", path + ("price",))
+        if "priceCurrency" not in o:
+            self.note("missing_required", path + ("priceCurrency",))
+        elif type(o["priceCurrency"]) is not str or not _CURRENCY.fullmatch(o["priceCurrency"]):
+            self.note("invalid_value", path + ("priceCurrency",))
+        else:
+            currency = o["priceCurrency"]
+        if price is not None and currency is not None and self.page is not None \
+                and (price, currency) not in self.page.prices:
+            self.note("not_on_page", path + ("price",))
+
+    def aggregate(self, o, path: tuple, top: bool = False) -> None:
+        if type(o) is not dict:
+            self.note("invalid_value", path)
+            return
+        if not self.type_ok(o, frozenset({"AggregateRating"}), path):
+            return
+        self.known(o, "AggregateRating", path, frozenset({"@context"}) if top else frozenset())
+        ok, best, worst = self.bounds(o, path)
+        value = written = None
+        if "ratingValue" not in o:
+            self.note("missing_required", path + ("ratingValue",))
+            ok = False
+        else:
+            value, written = _number(o["ratingValue"])
+            if value is None:
+                self.note("invalid_value", path + ("ratingValue",))
+                ok = False
+        counts = {}
+        for key in ("reviewCount", "ratingCount"):
+            if key in o:
+                v = o[key]
+                if type(v) is int and v >= 0:
+                    counts[key] = v
+                elif type(v) is str and v.isascii() and v.isdigit() and len(v) <= 12:
+                    counts[key] = int(v)
+                else:
+                    self.note("invalid_value", path + (key,))
+                    ok = False
+        if "reviewCount" not in o and "ratingCount" not in o:
+            self.note("missing_required", path + ("reviewCount",))
+            ok = False
+        if top and "itemReviewed" not in o:
+            self.note("missing_required", path + ("itemReviewed",))
+        if not ok:
+            return
+        count = counts["reviewCount"] if "reviewCount" in counts else counts["ratingCount"]
+        if not worst <= value <= best or count < 1:
+            self.note("fake_rating", path)
+            return
+        if self.page is None:
+            return
+        if "reviewCount" in counts:
+            problem = _rating_problem(value, written, count, self.page, True)
+            if problem is not None:
+                self.note(problem, path)
+                return
+        s = self.page.summary
+        if s is None or _decimal(s["ratingValue"]) != value or s["reviewCount"] != count:
+            self.note("not_on_page", path)
+
+    def review(self, o, path: tuple, top: bool = False) -> None:
+        if type(o) is not dict:
+            self.note("invalid_value", path)
+            return
+        if not self.type_ok(o, frozenset({"Review"}), path):
+            return
+        self.known(o, "Review", path, frozenset({"@context"}) if top else frozenset())
+        author = stars = None
+        if "author" not in o:
+            self.note("missing_required", path + ("author",))
+        elif type(o["author"]) is not dict:
+            self.note("value_needs_review", path + ("author",))
+        elif self.type_ok(o["author"], frozenset({"Person", "Organization"}), path + ("author",)):
+            self.known(o["author"], "Person", path + ("author",))
+            author = self.good_text(o["author"], "name", path + ("author",), required=True)
+        rp = path + ("reviewRating",)
+        if "reviewRating" not in o:
+            self.note("missing_required", rp)
+        elif type(o["reviewRating"]) is not dict:
+            self.note("invalid_value", rp)
+        elif self.type_ok(o["reviewRating"], frozenset({"Rating"}), rp):
+            rating = o["reviewRating"]
+            self.known(rating, "Rating", rp)
+            ok, best, worst = self.bounds(rating, rp)
+            if "ratingValue" not in rating:
+                self.note("missing_required", rp + ("ratingValue",))
+            else:
+                d, _ = _number(rating["ratingValue"])
+                if d is None or (ok and not worst <= d <= best):
+                    self.note("invalid_value", rp + ("ratingValue",))
+                elif ok:
+                    stars = d
+        body = date = None
+        body_ok = date_ok = True
+        if "reviewBody" in o:
+            body = self.good_text(o, "reviewBody", path)
+            body_ok = body is not None
+        if "datePublished" in o:
+            date = o["datePublished"]
+            if type(date) is not str or not _DATE.fullmatch(date):
+                self.note("invalid_value", path + ("datePublished",))
+                date_ok = False
+        if top:
+            item = o.get("itemReviewed")
+            if "itemReviewed" not in o:
+                self.note("missing_required", path + ("itemReviewed",))
+            elif type(item) is not dict or type(item.get("@type")) is not str or type(item.get("name")) is not str:
+                self.note("invalid_value", path + ("itemReviewed",))
+        if author is not None and stars is not None and body_ok and date_ok and self.page is not None \
+                and not self.page.review(author, stars, body, date):
+            self.note("not_on_page", path)
+
+    def product(self, obj: dict) -> None:
+        self.known(obj, "Product", ())
+        self.shown_text(obj, "name", (), required=True)
+        self.shown_text(obj, "description", ())
+        self.shown_text(obj, "sku", ())
+        if "image" in obj:
+            self.shown_address(obj, "image", "images", ())
+        if "brand" in obj:
+            b = obj["brand"]
+            if type(b) is not dict:
+                self.note("value_needs_review", ("brand",))
+            elif self.type_ok(b, frozenset({"Brand", "Organization"}), ("brand",)):
+                self.known(b, "Brand", ("brand",))
+                self.shown_text(b, "name", ("brand",), required=True)
+        for key, check in (("offers", self.offer), ("review", self.review)):
+            if key in obj:
+                v = obj[key]
+                if type(v) is list:
+                    for k, x in enumerate(v):
+                        check(x, (key, k))
+                else:
+                    check(v, (key,))
+        if "aggregateRating" in obj:
+            self.aggregate(obj["aggregateRating"], ("aggregateRating",))
+        if not {"offers", "review", "aggregateRating"} & set(obj):
+            self.note("missing_required", ("offers|review|aggregateRating",))
+
+    def faq(self, obj: dict) -> None:
+        self.known(obj, "FAQPage", ())
+        if "mainEntity" not in obj:
+            self.note("missing_required", ("mainEntity",))
+            return
+        me = obj["mainEntity"]
+        if type(me) is list:
+            if not me:
+                self.note("invalid_value", ("mainEntity",))
+            entries = [(("mainEntity", k), q) for k, q in enumerate(me)]
+        else:
+            entries = [(("mainEntity",), me)]
+        for path, q in entries:
+            if type(q) is not dict:
+                self.note("invalid_value", path)
+                continue
+            if not self.type_ok(q, frozenset({"Question"}), path):
+                continue
+            self.known(q, "Question", path)
+            question = self.good_text(q, "name", path, required=True)
+            answer = None
+            ap = path + ("acceptedAnswer",)
+            if "acceptedAnswer" not in q:
+                self.note("missing_required", ap)
+            elif type(q["acceptedAnswer"]) is not dict:
+                self.note("invalid_value", ap)
+            elif self.type_ok(q["acceptedAnswer"], frozenset({"Answer"}), ap):
+                self.known(q["acceptedAnswer"], "Answer", ap)
+                answer = self.good_text(q["acceptedAnswer"], "text", ap, required=True)
+            if question is not None and answer is not None and self.page is not None \
+                    and (_norm(question), _norm(answer)) not in self.page.faq:
+                self.note("not_on_page", path)
+
+    def breadcrumb(self, obj: dict) -> None:
+        self.known(obj, "BreadcrumbList", ())
+        if "itemListElement" not in obj:
+            self.note("missing_required", ("itemListElement",))
+            return
+        items = obj["itemListElement"]
+        if type(items) is not list or not items:
+            self.note("invalid_value", ("itemListElement",))
+            return
+        for k, li in enumerate(items):
+            path = ("itemListElement", k)
+            if type(li) is not dict:
+                self.note("invalid_value", path)
+                continue
+            if not self.type_ok(li, frozenset({"ListItem"}), path):
+                continue
+            self.known(li, "ListItem", path)
+            if "position" not in li:
+                self.note("missing_required", path + ("position",))
+            elif type(li["position"]) is not int or li["position"] != k + 1:
+                self.note("invalid_value", path + ("position",))
+            name = self.good_text(li, "name", path, required=True)
+            item, item_ok = None, True
+            if "item" in li:
+                item = li["item"]
+                if type(item) is not str or not item:
+                    self.note("invalid_value", path + ("item",))
+                    item_ok = False
+                elif _unsafe(item):
+                    self.note("unsafe_text", path + ("item",))
+                    item_ok = False
+            elif k != len(items) - 1:
+                self.note("missing_required", path + ("item",))
+                item_ok = False
+            if name is not None and item_ok and self.page is not None:
+                shown = self.page.crumbs
+                if k >= len(shown) or shown[k] != (_norm(name), item):
+                    self.note("not_on_page", path)
+
+
+def _check_script(text: str, page: Optional[_Page]) -> tuple:
+    try:
+        doc = _parse(text)
+    except (ValueError, RecursionError):
+        return (Finding("unparseable_json", ()),)
+    v = _Validator(page)
+    if page is None:
+        v.note("page_content_unavailable", ())
+    try:
+        _measure(doc)
+    except _Shape:
+        v.note("unsupported_shape", ())
+        return tuple(v.found)
+    if type(doc) is not dict or "@graph" in doc:
+        v.note("unsupported_shape", ())
+        return tuple(v.found)
+    ctx = doc.get("@context")
+    if type(ctx) is not str or ctx not in GOOD_CONTEXTS:
+        v.note("bad_context", ("@context",))
+    t = doc.get("@type")
+    if type(t) is not str:
+        v.note("unknown_type", ("@type",))
+    elif t in ORGANIZATION_TYPES:
+        v.business(doc, t)
+    elif t == "Product":
+        v.product(doc)
+    elif t == "FAQPage":
+        v.faq(doc)
+    elif t == "BreadcrumbList":
+        v.breadcrumb(doc)
+    elif t in ("Review", "AggregateRating"):
+        item = doc.get("itemReviewed")
+        if type(item) is dict and item.get("@type") in ORGANIZATION_TYPES:
+            v.note("self_serving_review", ("itemReviewed",))      # a business's reviews about itself
+        elif type(item) is dict and item.get("@type") != "Product":
+            # anything but a Product could be the business under another name (an @id, an Organization subtype
+            # the rules here do not list): a person checks, it is never "valid"
+            v.note("unknown_type", ("itemReviewed", "@type"))
+        elif "itemReviewed" in doc and type(item) is not dict:
+            v.note("invalid_value", ("itemReviewed",))         # a bare reference: what is reviewed is unknown
+        elif t == "Review":
+            v.review(doc, (), top=True)
+        else:
+            v.aggregate(doc, (), top=True)
+    else:
+        v.note("unknown_type", ("@type",))
+    return tuple(v.found)
+
+
+def _verdicts(scripts: list, page: Optional[_Page]) -> tuple:
+    out = []
+    for k, text in enumerate(scripts):
+        found = sorted(_check_script(text, page), key=lambda f: (f.code, json.dumps(list(f.path), sort_keys=True,
+                                                                                    ensure_ascii=False,
+                                                                                    separators=(",", ":"))))
+        codes = {f.code for f in found}
+        verdict = "invalid" if codes & HARD_FINDINGS else "needs_review" if codes else "valid"
+        out.append(ScriptVerdict(k, verdict, tuple(found)))
+    return tuple(out)
+
+
+# ------------------------------------------------------------------------------------------------ public
+def _guard(fn, *args):
+    try:
+        return fn(*args)
+    except ValueError:
+        raise
+    except Exception as exc:       # anything hostile in the input is malformed input, and only that
+        raise ValueError("the input cannot be read") from exc
+
+
+def generate(page: dict) -> tuple:
+    """(blocks, refusals) for one page. See the module docstring for the rules."""
+    return _guard(lambda: _generate(_read_page(page)))
+
+
+def validate(scripts: list, visible: Optional[dict]) -> tuple:
+    """A ScriptVerdict per script, checked against ``visible`` (None: the page content could not be read)."""
+    def go():
+        if type(_list(scripts, "scripts")) is not list or len(scripts) > MAX_SCRIPTS:
+            _fail(f"at most {MAX_SCRIPTS} scripts")
+        texts = [_str(s, "a script", limit=MAX_SCRIPT) for s in scripts]
+        page = None if visible is None else _Page(_read_visible(visible))
+        return _verdicts(texts, page)
+    return _guard(go)
+
+
+def run(page: dict) -> PageResult:
+    """Generation and validation for one page."""
+    def go():
+        p = _read_page(page)
+        blocks, refusals = _generate(p)
+        validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]))
+        advisories = (FAQ_ADVISORY,) if any(b["@type"] == "FAQPage" for b in blocks) else ()
+        return PageResult(p["page_id"], blocks, refusals, validation, advisories)
+    return _guard(go)
