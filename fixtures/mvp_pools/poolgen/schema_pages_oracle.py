@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+from urllib.parse import urljoin
 import re
 import unicodedata
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -202,8 +203,9 @@ def _business(t, biz, vis):
     return out, refs
 
 
-def _product(p, vis):
+def _product(p, vis, biz_name=None):
     T, out, refs = "Product", {"@type": "Product"}, []
+    own = biz_name is not None and _ikey(p["name"]) == _ikey(biz_name)
     seen = _client_seen(p["name"], vis)
     if seen == "ok":
         out["name"] = p["name"]
@@ -232,7 +234,9 @@ def _product(p, vis):
     else:
         refs.append(_ref(T, "offers", "not_on_page"))
     r = p["rating"]
-    if r is not None:
+    if r is not None and own:
+        refs.append(_ref(T, "aggregateRating", "self_serving_review"))
+    elif r is not None:
         sm = vis["rating_summary"]
         if _rating_fake(r["ratingValue"], r["reviewCount"], r["source"], vis, True):
             refs.append(_ref(T, "aggregateRating", "fake_rating"))
@@ -243,7 +247,9 @@ def _product(p, vis):
         else:
             refs.append(_ref(T, "aggregateRating", "not_on_page"))
     revs = []
-    for k, rv in enumerate(p["reviews"] or []):
+    if own and p["reviews"]:
+        refs.append(_ref(T, "review", "self_serving_review"))
+    for k, rv in enumerate([] if own else p["reviews"] or []):
         if rv["source"] != "customer" or not (Decimal(1) <= Decimal(rv["ratingValue"]) <= Decimal(5)):
             refs.append(_ref(T, "review", "fake_review", k))
         elif _review_seen(rv["author"], rv["ratingValue"], rv["body"], rv["datePublished"], vis):
@@ -305,7 +311,7 @@ def derive_generation(page: dict) -> tuple[list, list]:
             refs.append(_ref(t, "*", "no_client_data"))
             continue
         if t == "Product":
-            b, r = _product(src, vis)
+            b, r = _product(src, vis, (c["business"] or {}).get("name"))
         elif t == "FAQPage":
             b, r = _faq(src, vis)
         elif t == "BreadcrumbList":
@@ -333,8 +339,8 @@ def _ikey(v):
 
 
 class _Checker:
-    def __init__(self, vis, names, ids):
-        self.vis, self.out, self.names, self.ids = vis, [], names, ids
+    def __init__(self, vis, names, ids, base=None):
+        self.vis, self.out, self.names, self.ids, self.base = vis, [], names, ids, base
 
     def add(self, code, path):
         self.out.append((code, list(path)))
@@ -355,7 +361,8 @@ class _Checker:
 
     def is_biz(self, obj) -> bool:
         return bool(set(_tlist(obj.get("@type"))) & (ORG | {"Organization"})) or \
-            (type(obj.get("@id")) is str and obj["@id"] in self.ids) or _ikey(obj.get("name")) in self.names
+            (type(obj.get("@id")) is str and obj["@id"] and _resolve(self.base, obj["@id"]) in self.ids) or \
+            _ikey(obj.get("name")) in self.names
 
     def text(self, obj, key, path, required=False, seen=True):
         """True when the value is good text that is on the page (or the page cannot be read)."""
@@ -529,11 +536,11 @@ class _Checker:
         rc, tc = counts.get("reviewCount"), counts.get("ratingCount")
         count = rc if rc is not None else tc
         fake = not (worst <= value <= best) or count < 1 or (rc is not None and tc is not None and rc > tc)
-        if not fake and self.vis is not None and rc is not None:
+        if not fake and self.vis is not None:          # either count: the shown reviews must fit it
             shown = [Decimal(r["ratingValue"]) for r in self.vis["reviews"]]
-            if len(shown) > rc:
+            if len(shown) > count:
                 fake = True
-            elif shown and len(shown) == rc:
+            elif shown and len(shown) == count:
                 q = Decimal(1).scaleb(-_places(text))
                 fake = (sum(shown) / len(shown)).quantize(q, rounding=ROUND_HALF_UP) != value
         if fake:
@@ -739,15 +746,20 @@ def _all_strings(x):
     return [x] if type(x) is str else []
 
 
-def check_script(text: str, vis, names=frozenset(), ids=frozenset()) -> list[tuple]:
-    if _breaks(expand(text)):
+def _resolve(base, ident):
+    return urljoin(base, ident) if base else ident
+
+
+def check_script(text: str, vis, names=frozenset(), ids=frozenset(), base=None) -> list[tuple]:
+    raw = expand(text)
+    if _breaks(raw) or _breaks(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), raw)):
         return [("script_breakout", [])]
     doc = _load(text)
     if doc is None:
         return [("unparseable_json", [])]
     if any(_breaks(s) for s in _all_strings(doc)):
         return [("script_breakout", [])]
-    c = _Checker(vis, set(names), set(ids))
+    c = _Checker(vis, set(names), set(ids), base)
     if vis is None:
         c.add("page_content_unavailable", [])
     if type(doc) is not dict or "@graph" in doc:
@@ -779,16 +791,24 @@ def derive_validation(page: dict) -> list[dict]:
     client = page["client"]
     if page["client_status"] == "ok" and client and client["business"] and _ikey(client["business"].get("name")):
         names.add(_ikey(client["business"]["name"]))
+    def visit(x):                    # every business node, at any depth, but not a brand or an author
+        if type(x) is list:
+            for v in x:
+                visit(v)
+        elif type(x) is dict:
+            if set(_tlist(x.get("@type"))) & (ORG | {"Organization"}):
+                if _ikey(x.get("name")):
+                    names.add(_ikey(x["name"]))
+                if type(x.get("@id")) is str and x["@id"]:
+                    ids.add(_resolve(page["url"], x["@id"]))
+            for k, v in x.items():
+                if k not in ("brand", "author"):
+                    visit(v)
     for text in page["existing_jsonld"]:
-        doc = _load(text)
-        if type(doc) is dict and set(_tlist(doc.get("@type"))) & (ORG | {"Organization"}):
-            if _ikey(doc.get("name")):
-                names.add(_ikey(doc["name"]))
-            if type(doc.get("@id")) is str and doc["@id"]:
-                ids.add(doc["@id"])
+        visit(_load(text))
     rows = []
     for k, text in enumerate(page["existing_jsonld"]):
-        f = check_script(text, page["visible"], names, ids)
+        f = check_script(text, page["visible"], names, ids, page["url"])
         codes = {x for x, _ in f}
         rows.append({"index": k, "verdict": "invalid" if codes - SOFT else "needs_review" if codes else "valid",
                      "findings": sorted(({"code": x, "path": p} for x, p in f),

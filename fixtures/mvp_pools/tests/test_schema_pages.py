@@ -55,7 +55,7 @@ class Shape(unittest.TestCase):
         codes = {f["code"] for k in rows for v in k["validation"] for f in v["findings"]}
         self.assertEqual(codes, {"unparseable_json", "bad_context", "missing_required", "invalid_value",
                                  "self_serving_review", "not_on_page", "fake_rating", "unknown_type",
-                                 "unknown_property", "page_content_unavailable", "script_breakout"})
+                                 "unknown_property", "page_content_unavailable", "script_breakout", "unsupported_shape"})
         self.assertEqual({v["verdict"] for k in rows for v in k["validation"]}, {"valid", "invalid", "needs_review"})
         marks = {m for k in rows for m in k["case"].split("markup:")[1].split("+")} - {"-"}
         want = {m for ms in schema_pages.MARKUP.values() for m in ms} | \
@@ -105,8 +105,24 @@ class Traps(unittest.TestCase):
                      ("not_on_page", ("aggregateRating", "bestRating")), ("not_on_page", ("aggregateRating", "ratingCount")),
                      ("not_on_page", ("review", 0)), ("self_serving_review", ("aggregateRating", "itemReviewed")),
                      ("self_serving_review", ("aggregateRating",)), ("script_breakout", ()),
-                     ("unknown_type", ("offers", "@type")), ("not_on_page", ("itemListElement",))):
+                     ("unknown_type", ("offers", "@type")), ("not_on_page", ("itemListElement",)),
+                     ("unsupported_shape", ()), ("self_serving_review", ("itemReviewed",)),
+                     ("fake_rating", ("aggregateRating",))):
             self.assertIn(want, found)
+        cases = {k["case"] for k in rows}
+        for mark in ("self_by_absolute_id", "self_in_graph", "rating_count_only_more_shown"):     # round 2
+            self.assertTrue(any(mark in c for c in cases), mark)
+
+    def test_a_product_named_as_the_business_is_written_without_stars(self):
+        """AEGIS X3 round 2: generation runs the same identity rule as validation."""
+        rows = self._rows("product_named_as_business")
+        self.assertTrue(rows)
+        for page, k in rows:
+            self.assertEqual(page["client"]["product"]["name"], page["client"]["business"]["name"])
+            self.assertNotIn("aggregateRating", k["blocks"][0])
+            self.assertNotIn("review", k["blocks"][0])
+            self.assertEqual({r["property"] for r in k["refusals"] if r["reason"] == "self_serving_review"},
+                             {"aggregateRating", "review"})
 
     def test_price_shown_without_trailing_zero_is_written(self):
         rows = self._rows("price_format_trap")

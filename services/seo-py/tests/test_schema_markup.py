@@ -863,3 +863,105 @@ def test_r3_a_truncated_breadcrumb_is_not_the_shown_trail():
     whole = {"@type": "BreadcrumbList", "itemListElement": one_item["itemListElement"] +
              [{"@type": "ListItem", "position": 2, "name": "Item"}]}
     assert r1(whole) == ("valid", set())
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 2
+R2_BIZ = {"@context": CTX, "@type": "Dentist", "@id": "#org", "name": "Desert Sky Dental 12",
+          "address": {"@type": "PostalAddress", "streetAddress": "4533 Testwell Drive", "addressLocality": "Las Vegas",
+                      "addressRegion": "NV", "postalCode": "89101"}}
+R2_STARRED = {"@context": CTX, "@type": "Product", "name": "Gentle Pet Shampoo",
+              "aggregateRating": {"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10}}
+
+
+def r2(objs, url="https://desert-sky.test/", names=None, vis=None):
+    return sm.validate([json.dumps(o) for o in objs], copy.deepcopy(vis or VIS_R1), names, url)
+
+
+def test_b2_generation_writes_no_stars_on_a_product_that_is_the_business():
+    p = page(types=("Product",), client={"product": product(name=BIZ["name"])},
+             vis=visible(text=visible()["text"] + [BIZ["name"]]))
+    r = sm.run(p)
+    assert r.blocks and "aggregateRating" not in r.blocks[0] and "review" not in r.blocks[0]
+    assert {("Product", "aggregateRating", "self_serving_review", None),
+            ("Product", "review", "self_serving_review", None)} <= refusals(r)
+    assert sm.validate([sm.serialize(b) for b in r.blocks], p["visible"], [BIZ["name"]], p["url"])[0].verdict == "valid"
+
+
+def test_b2_every_generated_block_must_pass_the_validator_or_it_is_not_written(monkeypatch):
+    real = sm._verdicts
+
+    def strict(scripts, page, names=(), url=None):
+        out = real(scripts, page, names, url)
+        return tuple(sm.ScriptVerdict(v.index, "invalid", v.findings) if '"Product"' in scripts[v.index] else v
+                     for v in out)
+    monkeypatch.setattr(sm, "_verdicts", strict)
+    r = one(types=("Dentist", "Product"))
+    assert [b["@type"] for b in r.blocks] == ["Dentist"]
+    assert ("Product", "*", "failed_self_check", None) in refusals(r)
+
+
+@pytest.mark.parametrize("ident", ["https://desert-sky.test/#org", "#org", "/#org"])
+def test_b1_an_id_is_resolved_against_the_page_url(ident):
+    starred = dict(R2_STARRED, **{"@id": ident})
+    v = r2([R2_BIZ, starred])[1]
+    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+    review = dict(R1_REVIEW, **{"@context": CTX, "itemReviewed": {"@id": ident}})
+    assert sm.Finding("self_serving_review", ("itemReviewed",)) in r2([R2_BIZ, review])[1].findings
+
+
+def test_b1_another_page_or_node_is_not_the_business():
+    assert r2([R2_BIZ, dict(R2_STARRED, **{"@id": "https://desert-sky.test/#product"})])[1].verdict == "valid"
+    assert r2([R2_BIZ, dict(R2_STARRED, **{"@id": "https://other.test/#org"})])[1].verdict == "valid"
+
+
+def test_b1_without_a_page_url_a_matching_fragment_fails_toward_self_serving():
+    v = r2([R2_BIZ, dict(R2_STARRED, **{"@id": "https://desert-sky.test/#org"})], url=None)[1]
+    assert sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+
+
+@pytest.mark.parametrize("where", ["graph", "nested"])
+def test_b1_a_business_declared_in_a_graph_or_nested_counts(where):
+    inner = {k: v for k, v in R2_BIZ.items() if k != "@context"}
+    holder = {"@context": CTX, "@graph": [inner]} if where == "graph" else \
+        {"@context": CTX, "@type": "WebPage", "publisher": inner}
+    v = r2([holder, dict(R2_STARRED, **{"@id": "#org"})])[1]
+    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+
+
+def test_b1_a_brand_or_author_organization_is_not_the_business():
+    starred = dict(R2_STARRED, name="Harborline Shampoo",
+                   brand={"@type": "Organization", "name": "Gentle Pet Shampoo"})
+    vis = copy.deepcopy(VIS_R1)
+    vis["text"] += ["Harborline Shampoo"]
+    assert r2([starred, dict(R2_STARRED)], vis=vis)[1].verdict == "valid"
+
+
+@pytest.mark.parametrize("count_key", ["reviewCount", "ratingCount"])
+def test_b3_the_shown_mean_is_checked_for_either_count(count_key):
+    vis = copy.deepcopy(VIS_R1)
+    vis["reviews"] = [{"author": f"R{i}", "ratingValue": "1", "body": None, "datePublished": None} for i in range(10)]
+    obj = dict(R2_STARRED, aggregateRating={"@type": "AggregateRating", "ratingValue": "4.5", count_key: 10})
+    v = r2([obj], vis=vis)[0]
+    assert (v.verdict, v.findings) == ("invalid", (sm.Finding("fake_rating", ("aggregateRating",)),))
+    obj["aggregateRating"][count_key] = 9               # more reviews shown than counted
+    assert r2([obj], vis=vis)[0].findings == (sm.Finding("fake_rating", ("aggregateRating",)),)
+
+
+@pytest.mark.parametrize("depth", [30, sm.MAX_DEPTH + 5, 5000])
+def test_r_an_escaped_breakout_always_wins_over_depth(depth):
+    s = '{"@context":"https://schema.org","@type":"Product","name":"x","x":' + "[" * depth + \
+        '"\\u003c/script>"' + "]" * depth + "}"
+    assert sm.validate([s], visible())[0].findings == (sm.Finding("script_breakout", ()),)
+
+
+@pytest.mark.parametrize("bad", [{1: "a"}, {"a": (1, 2)}, {"a": {"b": {3}}}, {"a": b"x"}, {"a": Decimal("1")},
+                                 {"a": float("inf")}])
+def test_serialize_refuses_what_does_not_round_trip(bad):
+    with pytest.raises(ValueError):
+        sm.serialize(bad)
+
+
+@pytest.mark.parametrize("text", ['{"@context":"https://schema.org","@type":"Product","name":"\\u003c/script>"',
+                                  '{"x":' + "[" * 90_000 + '"\\u003C!--"', '{"x": "\\u002d\\u002d>"}'])
+def test_r_an_escaped_breakout_wins_even_where_json_cannot_be_read(text):
+    assert sm.validate([text], visible())[0].findings == (sm.Finding("script_breakout", ()),)

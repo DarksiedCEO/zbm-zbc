@@ -1713,3 +1713,22 @@ three cert seeds); the oracle agrees with the key on 60 sweep seeds. **Not plant
 H5 and the U+2028/2029 part of H6, because the fixture-safety scan admits only printable ASCII (and the Spanish letters)
 in fixture files; they are covered by unit tests only. The validator still compares telephones by digits (a markup
 phone in another pure format is accepted), and business identity is the exact name after NFKC and case folding.
+
+AEGIS round 2 for SEO-X3 (Nov 28 2026, Inquisitor on 347ffda4): every round-1 fix held and 16 fresh seeds matched;
+three new Highs and two review items, each fixed, planted (X3 pins re-made) and unit-tested; every repro holds:
+- **Generation wrote a self-serving Product.** A client product whose name is the business's name now gets no rating or
+  review (`self_serving_review`; pool class `product_named_as_business`). Stronger: every generated block is run
+  through `validate` with the page's other blocks, the client's business name and the page URL, and a block it does not
+  call `valid` is not written (`*` / `failed_self_check`); generation and validation can no longer disagree.
+- **Self-serving by @id.** Every `@id` is resolved against the page URL (`validate(..., page_url=)`, passed by `run`), so
+  "#org" and "https://site.test/#org" are one node; with no page URL a fragment-only `@id` also matches an absolute one
+  with the same fragment (fails toward self-serving). Business identities are collected from every node at any depth,
+  `@graph` members included, except under `brand` and `author` (pool: `self_by_absolute_id`, `self_in_graph`).
+- **Fake rating via ratingCount.** The shown-review count and mean checks run with whichever count is present
+  (pool: `rating_count_only_more_shown`).
+- Review items: the breakout scan runs first, on the raw text with its `\uXXXX` escapes decoded, so `script_breakout`
+  wins over unparseable, too-deep and too-large scripts; `serialize` refuses (ValueError) anything that would not read
+  back as itself (non-str keys, tuples, sets, bytes, Decimals, NaN, Infinity).
+Still disclosed: business identity is the exact name after NFKC and case folding (a reworded name is not caught), and
+the validator compares a markup telephone to the page by digits. A price shown as "49.9" is written as the client's
+"49.90" (the same decimal amount; the formatting trap).

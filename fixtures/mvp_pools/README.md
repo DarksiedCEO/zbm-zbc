@@ -163,6 +163,9 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   page kind, so each is planted at least once across the DEV seeds. The Unicode separator and invisible cases cannot be
   planted (the fixture-safety scan admits only printable ASCII and the Spanish letters) and are unit-tested in seo-py.
   The telephone in the key is the text the page shows.
+- **AEGIS round 2 (Nov 28 2026):** also planted: a client product carrying the business's name (no stars written), a
+  review of the business by an absolute `@id` and by an `@id` declared inside `@graph`, and a rating whose `ratingCount`
+  is below the shown reviews. The oracle resolves `@id` against the page URL and reads business nodes at any depth.
 - **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
   exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
   appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count

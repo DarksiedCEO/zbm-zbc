@@ -25,7 +25,11 @@ Generation (``generate``). For each type the page template asks for, in the orde
   ``name``; Product ``name`` plus at least one of ``offers``, ``review``, ``aggregateRating``; FAQPage at least one
   shown pair; BreadcrumbList the whole trail. A type missing one is not written: ``*`` / ``missing_required``.
 - **Never review or rating markup on a LocalBusiness or Organization** (Google's self-serving review rule): when the
-  client data holds a rating or reviews for the business they are refused (``self_serving_review``) even when shown.
+  client data holds a rating or reviews for the business they are refused (``self_serving_review``) even when shown,
+  and a product whose name is the business's name (after NFKC and case folding) gets no rating or review either
+  (``self_serving_review``).
+- **Every block is checked by ``validate`` before it is returned**, with the other blocks of the page, the client's
+  business name and the page URL; a block it does not call ``valid`` is not written (``*`` / ``failed_self_check``).
 - **Never a fake rating or review.** A product rating is refused (``fake_rating``) when its value is outside 1..5, its
   count is below 1, its ``source`` is not exactly ``"customers"``, the page shows more reviews than it counts, or the
   page shows exactly its count of reviews and their mean, rounded half up to the rating's written decimals, is another
@@ -53,16 +57,21 @@ or ``http://schema.org`` (a trailing slash allowed); required properties; value 
 and a "." decimal, a three-letter capital currency, ratings inside best/worst, positions 1..n in order, dates
 YYYY-MM-DD); fake aggregate ratings; and every checked value against the visible page, recursively (what a rating
 rates is checked like any Product). A script holding ``</script``, ``<!--``, ``-->``, U+2028 or U+2029 anywhere, raw
-or escaped, is ``invalid`` (``script_breakout``) and nothing else is reported. Self-serving (``invalid``, zero
+or escaped, is ``invalid`` (``script_breakout``) and nothing else is reported: the scan runs first, on the raw text
+and its ``\\uXXXX`` escapes decoded, so it wins even when the script cannot be parsed or is too deep. Self-serving (``invalid``, zero
 tolerance): review or rating markup on a LocalBusiness or Organization; and any Review or AggregateRating, top-level
 or nested, whose itemReviewed is the business: a listed business type (a list ``@type`` counts when any element is
 one), the ``@id`` of a business object on the page, or the business's name (the client's business name passed to
-``validate``, and the name of every top-level business object on the page, case aside); a Product carrying the
-business's name or ``@id`` with a review or rating is the business marked up as a Product and is self-serving too.
+``validate``, and the name of every business object anywhere on the page, top level, inside ``@graph`` or nested,
+except under ``brand`` or ``author``, case aside); a Product carrying the business's name or ``@id`` with a review or
+rating is the business marked up as a Product and is self-serving too. Every ``@id`` is resolved against the
+``page_url`` given to ``validate`` (``run`` passes the page's URL); with no page URL, a fragment-only ``@id`` also
+matches an absolute one with the same fragment.
 What a Review or AggregateRating rates must be a Product or the business: any other itemReviewed object is
 ``needs_review`` and a non-object one is ``invalid``. A Product needs at least one non-empty offers, review or
 aggregateRating; an empty list there is ``invalid_value``. Rating consistency (AggregateRating): a review count above the rating
-count is ``fake_rating``; the review count must be the shown review count, the rating count the shown rating count (the
+count is ``fake_rating``; the shown reviews must fit the review count, or the rating count when there is none (more
+shown than counted, or all counted shown with another mean, is ``fake_rating``); the review count must be the shown review count, the rating count the shown rating count (the
 shown review count when the page shows none), the bestRating the shown scale (5 when the page names none) and the
 worstRating 1. Breadcrumbs must be the whole shown trail. Unknown types and properties, nested or not (an
 AggregateOffer, say), are ``needs_review``, never ``invalid``: schema.org has far more than the rules here. A script
@@ -84,6 +93,8 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Optional
 
+from urllib.parse import urljoin
+
 import nap
 
 CONTEXT = "https://schema.org"
@@ -96,7 +107,7 @@ SUPPORTED_TYPES = ORGANIZATION_TYPES | {"Product", "FAQPage", "BreadcrumbList"}
 REFUSAL_REASONS = frozenset({"not_on_page", "case_differs", "missing_required", "self_serving_review", "fake_rating",
                              "fake_review", "cannot_verify", "invalid_client_value", "unsafe_text", "unsupported_type",
                              "page_content_unavailable", "client_data_unavailable", "no_client_data",
-                             "type_mismatch"})
+                             "type_mismatch", "failed_self_check"})
 HARD_FINDINGS = frozenset({"unparseable_json", "bad_context", "missing_required", "invalid_value",
                            "self_serving_review", "not_on_page", "fake_rating", "script_breakout"})
 REVIEW_FINDINGS = frozenset({"unknown_type", "unknown_property", "page_content_unavailable", "case_differs",
@@ -529,7 +540,7 @@ def _business_block(t: str, biz: Optional[dict], page: _Page):
     return block, out.refusals
 
 
-def _product_block(p: Optional[dict], page: _Page):
+def _product_block(p: Optional[dict], page: _Page, business_name: Optional[str] = None):
     out = _Out("Product")
     if p is None:
         out.refuse("*", "no_client_data")
@@ -555,8 +566,12 @@ def _product_block(p: Optional[dict], page: _Page):
             block["offers"] = {"@type": "Offer", "price": p["price"], "priceCurrency": p["currency"]}
         else:
             out.refuse("offers", "not_on_page")
+    # a product carrying the business's own name is the business: its stars are self-serving (AEGIS X3 round 2)
+    own = _name_key(p["name"]) is not None and _name_key(p["name"]) == _name_key(business_name)
     r = p["rating"]
-    if r is not None:
+    if r is not None and own:
+        out.refuse("aggregateRating", "self_serving_review")
+    elif r is not None:
         value = _decimal(r["ratingValue"])
         if value is None:
             out.refuse("aggregateRating", "invalid_client_value")
@@ -574,7 +589,9 @@ def _product_block(p: Optional[dict], page: _Page):
             else:
                 out.refuse("aggregateRating", "not_on_page")
     reviews = []
-    for k, rv in enumerate(p["reviews"]):
+    if own and p["reviews"]:
+        out.refuse("review", "self_serving_review")
+    for k, rv in enumerate([] if own else p["reviews"]):
         stars = _decimal(rv["ratingValue"])
         texts = [rv["author"]] + [x for x in (rv["body"], rv["datePublished"]) if x is not None]
         if any(_unsafe(x) for x in texts) or not _norm(rv["author"]):
@@ -658,7 +675,8 @@ def _generate(p: dict) -> tuple:
         else:
             c = p["client"]
             if t == "Product":
-                block, refs = _product_block(c["product"], page)
+                biz = c["business"]
+                block, refs = _product_block(c["product"], page, None if biz is None else biz["name"])
             elif t == "FAQPage":
                 block, refs = _faq_block(c["faq"], page)
             elif t == "BreadcrumbList":
@@ -668,6 +686,16 @@ def _generate(p: dict) -> tuple:
             refusals += refs
             if block is not None:
                 blocks.append(block)
+    if blocks:
+        # every block is checked by this module's own validator, together, as the page will carry them; a block it
+        # does not call valid is never written (AEGIS X3 round 2: generation and validation can never disagree)
+        biz = (p["client"] or {}).get("business")
+        names = [biz["name"]] if biz is not None and biz["name"] is not None else []
+        verdicts = _verdicts([json.dumps(b) for b in blocks], page, names, p["url"])
+        for b, v in zip(list(blocks), verdicts):
+            if v.verdict != "valid":
+                blocks.remove(b)
+                refusals.append(Refusal(b["@type"], "*", "failed_self_check", None))
     refusals.sort(key=lambda r: (r.type, r.property, -1 if r.ref is None else r.ref, r.reason))
     return tuple(blocks), tuple(refusals)
 
@@ -752,24 +780,63 @@ def _name_key(name) -> Optional[str]:
     return _norm(name).casefold()
 
 
-class _Identity:
-    """Who the business is on this page: the client's business name, and the name and @id of every top-level
-    LocalBusiness or Organization object in the page's scripts. Anything rated under one of these is self-serving."""
+_NOT_THE_BUSINESS = frozenset({"brand", "author"})     # these name a maker or a reviewer, not the page's business
 
-    def __init__(self, names, docs):
+
+class _Identity:
+    """Who the business is on this page: the client's business name, and the name and @id of every LocalBusiness or
+    Organization object anywhere in the page's scripts (top level, inside ``@graph``, or nested; not under ``brand`` or
+    ``author``). Every @id is resolved against the page URL, so "#org" and "https://site.test/#org" on that page are
+    one node; with no page URL, a fragment-only @id also matches an absolute one with the same fragment. Anything
+    rated under one of these is self-serving."""
+
+    def __init__(self, names, docs, base_url: Optional[str] = None):
+        self.base = base_url
         self.names = {k for k in (_name_key(n) for n in names) if k is not None}
         self.ids = set()
-        for doc in docs:
-            if type(doc) is dict and set(_types(doc.get("@type")) or ()) & ORGANIZATION_TYPES:
-                k = _name_key(doc.get("name"))
+        self.fragments = set()
+        stack = [d for d in docs if d is not None]
+        while stack:
+            x = stack.pop()
+            if type(x) is list:
+                stack += x
+                continue
+            if type(x) is not dict:
+                continue
+            if set(_types(x.get("@type")) or ()) & ORGANIZATION_TYPES:
+                k = _name_key(x.get("name"))
                 if k is not None:
                     self.names.add(k)
-                if type(doc.get("@id")) is str and doc["@id"]:
-                    self.ids.add(doc["@id"])
+                if type(x.get("@id")) is str and x["@id"]:
+                    self.ids.add(self.resolve(x["@id"]))
+                    self.fragments.add(self.fragment(x["@id"]))
+            stack += [v for key, v in x.items() if key not in _NOT_THE_BUSINESS]
+        self.fragments.discard(None)
+
+    def resolve(self, ident: str) -> str:
+        if self.base is None:
+            return ident
+        try:
+            return urljoin(self.base, ident)
+        except ValueError:
+            return ident
+
+    @staticmethod
+    def fragment(ident: str) -> Optional[str]:
+        return ident.partition("#")[2] or None if "#" in ident else None
+
+    def same_node(self, ident) -> bool:
+        if type(ident) is not str or not ident:
+            return False
+        if self.resolve(ident) in self.ids:
+            return True
+        # no page URL to resolve against: "#org" and ".../#org" are taken as one node (fails toward self-serving)
+        return self.base is None and self.fragment(ident) in self.fragments and (
+            ident.startswith("#") or any(i.startswith("#") for i in self.ids))
 
     def is_business(self, obj: dict) -> bool:
         return bool(set(_types(obj.get("@type")) or ()) & ORGANIZATION_TYPES) \
-            or (type(obj.get("@id")) is str and obj["@id"] in self.ids) or _name_key(obj.get("name")) in self.names
+            or self.same_node(obj.get("@id")) or _name_key(obj.get("name")) in self.names
 
 
 class _Validator:
@@ -965,8 +1032,8 @@ class _Validator:
             return
         if self.page is None:
             return
-        if rc is not None:
-            problem = _rating_problem(value, written, rc, self.page, True, worst, best)
+        if count is not None:               # either count: the shown reviews must fit it (AEGIS X3 round 2)
+            problem = _rating_problem(value, written, count, self.page, True, worst, best)
             if problem is not None:
                 self.note(problem, path)
                 return
@@ -1170,13 +1237,20 @@ def _try_parse(text: str):
         return None
 
 
+_U_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
 def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tuple:
-    if _breakout(text):
+    # the breakout scan comes first, on the raw text and on its \u escapes decoded, so it wins over every other
+    # finding (a script too deep to measure or to parse included)
+    if _breakout(text) or _breakout(_U_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)):
         return (Finding("script_breakout", ()),)
     try:
         doc = _parse(text)
     except (ValueError, RecursionError):
         return (Finding("unparseable_json", ()),)
+    if any(_breakout(s) for s in _strings(doc)):     # any other escape form, read as JSON
+        return (Finding("script_breakout", ()),)
     v = _Validator(page, identity)
     if page is None:
         v.note("page_content_unavailable", ())
@@ -1185,8 +1259,6 @@ def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tupl
     except _Shape:
         v.note("unsupported_shape", ())
         return tuple(v.found)
-    if any(_breakout(s) for s in _strings(doc)):     # "\u003c/script" decodes to "</script"
-        return (Finding("script_breakout", ()),)
     if type(doc) is not dict or "@graph" in doc:
         v.note("unsupported_shape", ())
         return tuple(v.found)
@@ -1212,14 +1284,17 @@ def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tupl
     return tuple(v.found)
 
 
-def _verdicts(scripts: list, page: Optional[_Page], business_names=()) -> tuple:
+def _verdicts(scripts: list, page: Optional[_Page], business_names=(), page_url: Optional[str] = None) -> tuple:
     docs = []
     for text in scripts:
         try:
             docs.append(_try_parse(text))
         except Exception:                # never abort the page for one hostile script
             docs.append(None)
-    identity = _Identity(business_names, docs)
+    try:
+        identity = _Identity(business_names, docs, page_url)
+    except Exception:                    # a hostile document cannot stop the page: names only
+        identity = _Identity(business_names, [], page_url)
     out = []
     for k, text in enumerate(scripts):
         try:
@@ -1249,29 +1324,68 @@ def generate(page: dict) -> tuple:
     return _guard(lambda: _generate(_read_page(page)))
 
 
-def validate(scripts: list, visible: Optional[dict], business_names: Optional[list] = None) -> tuple:
+def validate(scripts: list, visible: Optional[dict], business_names: Optional[list] = None,
+             page_url: Optional[str] = None) -> tuple:
     """A ScriptVerdict per script, checked against ``visible`` (None: the page content could not be read).
-    ``business_names``: the client business's names, so a rating of the business under any type is self-serving."""
+    ``business_names``: the client business's names, so a rating of the business under any type is self-serving.
+    ``page_url``: the page's address, against which every @id is resolved."""
     def go():
         if type(_list(scripts, "scripts")) is not list or len(scripts) > MAX_SCRIPTS:
             _fail(f"at most {MAX_SCRIPTS} scripts")
         texts = [_str(s, "a script", limit=MAX_SCRIPT) for s in scripts]
         names = [_str(n, "a business name") for n in (_list(business_names, "business_names", optional=True) or [])]
+        url = _str(page_url, "page_url", optional=True, limit=2048)
         page = None if visible is None else _Page(_read_visible(visible))
-        return _verdicts(texts, page, names)
+        return _verdicts(texts, page, names, url)
     return _guard(go)
+
+
+def _plain_json(x) -> None:
+    """Only what JSON writes back as itself: dicts with str keys, lists, str, int, finite float, bool and None."""
+    stack, nodes = [(x, 1)], 0
+    while stack:
+        v, depth = stack.pop()
+        nodes += 1
+        if depth > MAX_DEPTH or nodes > MAX_NODES:
+            _fail("the block is too deep or too large")
+        if type(v) is dict:
+            if any(type(k) is not str for k in v):
+                _fail("every key must be text")
+            stack += [(y, depth + 1) for y in v.values()]
+        elif type(v) is list:
+            stack += [(y, depth + 1) for y in v]
+        elif type(v) is float:
+            if not math.isfinite(v):
+                _fail("NaN and Infinity are not JSON")
+        elif type(v) not in (str, int, bool) and v is not None:
+            _fail("a value JSON cannot write back as itself")
+
+
+def _same_json(a, b) -> bool:
+    if type(a) is not type(b):
+        return False
+    if type(a) is dict:
+        return a.keys() == b.keys() and all(_same_json(a[k], b[k]) for k in a)
+    if type(a) is list:
+        return len(a) == len(b) and all(_same_json(x, y) for x, y in zip(a, b))
+    return a == b
 
 
 def serialize(block: dict) -> str:
     """The one safe way to put a block inside ``<script type="application/ld+json">``: JSON with every "<", ">",
     "&", U+2028, U+2029 and lone surrogate written as a \\u escape, so no value can end or comment out the script
-    tag. Callers must embed blocks only through this function. Round-trips through ``json.loads``."""
+    tag. Callers must embed blocks only through this function. Refuses (ValueError) anything that would not read back
+    as itself through ``json.loads``: non-str keys, tuples, sets, bytes, Decimals, NaN and Infinity."""
     def go():
         if type(block) is not dict:
             _fail("a block must be an object")
+        _plain_json(block)
         text = json.dumps(block, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        return "".join(f"\\u{ord(c):04x}" if c in "<>&\u2028\u2029" or unicodedata.category(c) == "Cs" else c
+        text = "".join(f"\\u{ord(c):04x}" if c in "<>&\u2028\u2029" or unicodedata.category(c) == "Cs" else c
                        for c in text)
+        if not _same_json(json.loads(text), block):
+            _fail("the block does not round-trip through JSON")
+        return text
     return _guard(go)
 
 
@@ -1282,7 +1396,7 @@ def run(page: dict) -> PageResult:
         blocks, refusals = _generate(p)
         biz = (p["client"] or {}).get("business")
         names = [biz["name"]] if biz is not None and biz["name"] is not None else []
-        validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]), names)
+        validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]), names, p["url"])
         advisories = (FAQ_ADVISORY,) if any(b["@type"] == "FAQPage" for b in blocks) else ()
         return PageResult(p["page_id"], blocks, refusals, validation, advisories)
     return _guard(go)

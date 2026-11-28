@@ -78,7 +78,7 @@ GEN = {
                 "stale_price_only", "rating_out_of_range", "rating_count_zero", "rating_source", "rating_mean",
                 "rating_more_visible", "rating_hidden", "review_hidden", "fake_review_source", "fake_review_range",
                 "extra_visible_review", "all_reviews_consistent", "no_client_product", "summary_scale_10",
-                "summary_scale_5_trap", "review_scale_10", "description_breakout"),
+                "summary_scale_5_trap", "review_scale_10", "description_breakout", "product_named_as_business"),
     "faq": ("clean", "clean", "space_trap", "answer_differs", "all_answers_differ", "question_hidden", "no_client_faq"),
 }
 KIND_COUNTS = (("product", 128), ("faq", 64), ("home", 64), ("about", 64))
@@ -89,7 +89,7 @@ CLEANISH = {"clean", "space_trap", "phone_format_trap", "price_format_trap", "al
 MARKUP_COMMON = ("valid", "valid", "ctx_http", "ctx_slash", "ctx_missing", "ctx_other", "unknown_property",
                  "unknown_type", "unparseable", "dup_key", "breakout")
 BUSINESS_MARKUP = ("name_changed", "drop_name", "self_serving_added", "standalone_self_review", "list_type_self",
-                   "self_by_id")
+                   "self_by_id", "self_by_absolute_id", "self_in_graph")
 MARKUP = {
     "home": MARKUP_COMMON + BUSINESS_MARKUP + ("drop_address",),
     "about": MARKUP_COMMON + BUSINESS_MARKUP,
@@ -98,7 +98,9 @@ MARKUP = {
                                 # AEGIS X3 round 1
                                 "standalone_product_review", "standalone_offpage_product", "empty_offers",
                                 "best_equals_value", "rating_count_mismatch", "review_count_above_rating_count",
-                                "review_scale", "nested_self_rating", "product_named_as_business", "aggregate_offer"),
+                                "review_scale", "nested_self_rating", "product_named_as_business", "aggregate_offer",
+                                # AEGIS X3 round 2
+                                "rating_count_only_more_shown"),
     "faq": MARKUP_COMMON + ("drop_answer", "answer_changed"),
 }
 MARKUP_BREADCRUMB = ("valid", "zero_based", "drop_position", "name_changed", "truncated")
@@ -405,6 +407,9 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[
     elif cond == "review_scale_10":
         scale_k = s.below(len(p["reviews"]))
         refusals.append(_refusal(T, "review", "not_on_page", scale_k))
+    elif cond == "product_named_as_business":   # the client's product carries the business's own name
+        hidden.add("aggregateRating")
+        refusals += [_refusal(T, "aggregateRating", "self_serving_review"), _refusal(T, "review", "self_serving_review")]
     elif cond == "description_breakout":
         p["description"] = p["description"] + " </script><!--"
         runs[1] = p["description"]
@@ -424,7 +429,7 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[
         elif cond == "summary_scale_5_trap":     # an explicit 5-point scale and a ratings count: still written
             vis["rating_summary"].update(bestRating="5", ratingCount=p["rating"]["reviewCount"] + 7)
     fake = {r["ref"] for r in refusals if r["reason"] in ("fake_review", "not_on_page") and r["property"] == "review"}
-    emit_reviews = [k for k in shown if k not in fake]
+    emit_reviews = [] if cond == "product_named_as_business" else [k for k in shown if k not in fake]
     block = _product_block(p, hidden, emit_reviews)
     if "*" in {r["property"] for r in refusals}:
         block = None
@@ -484,7 +489,8 @@ def _script(ctx, block: dict) -> str:
     return json.dumps(obj)
 
 
-def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict) -> list[tuple[str, list[tuple]]]:
+def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: str = "",
+            shown_reviews: int = 0) -> list[tuple[str, list[tuple]]]:
     """The scripts built from the correct block with one planted change, each with the exact findings it must get
     (one script, or two for ``self_by_id``)."""
     b = json.loads(json.dumps(block))
@@ -569,6 +575,19 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict) -> list[tupl
                   "author": {"@type": "Person", "name": s.pick(AUTHORS)},
                   "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
         return [(_script(ctx, b), []), (_script(ctx, review), [("self_serving_review", ["itemReviewed"])])]
+    elif mut in ("self_by_absolute_id", "self_in_graph"):    # AEGIS X3 round 2: one node, written two ways
+        b["@id"] = "#org"
+        review = {"@type": "Review",
+                  "itemReviewed": {"@id": page_url + "#org" if mut == "self_by_absolute_id" else "#org"},
+                  "author": {"@type": "Person", "name": s.pick(AUTHORS)},
+                  "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
+        first = (_script(ctx, b), []) if mut == "self_by_absolute_id" else \
+            (json.dumps({"@context": ctx, "@graph": [b]}), [("unsupported_shape", [])])
+        return [first, (_script(ctx, review), [("self_serving_review", ["itemReviewed"])])]
+    elif mut == "rating_count_only_more_shown":     # the shown reviews must fit a ratingCount too
+        del b["aggregateRating"]["reviewCount"]
+        b["aggregateRating"]["ratingCount"] = shown_reviews - 1
+        find = [("fake_rating", ["aggregateRating"])]
     elif mut in ("standalone_product_review", "standalone_offpage_product"):
         r = block["review"][0]
         name = block["name"] + (" Max" if mut == "standalone_offpage_product" else "")
@@ -626,7 +645,7 @@ def _breadcrumb_markup(mut: str, block: dict) -> tuple[str, list[tuple]]:
     return _script(CTX_HTTPS, b), find
 
 
-REVIEW_CODES = {"unknown_type", "unknown_property", "page_content_unavailable"}
+REVIEW_CODES = {"unknown_type", "unknown_property", "page_content_unavailable", "unsupported_shape"}
 NEEDS = {"rating_range": "aggregateRating", "best_equals_value": "aggregateRating", "rating_count_mismatch":
          "aggregateRating", "review_count_above_rating_count": "aggregateRating", "nested_self_rating": "aggregateRating",
          "review_range": "review", "review_scale": "review", "standalone_product_review": "review",
@@ -675,6 +694,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             primary = block
         elif kind == "product":
             p = _product(s.child("product"), biz)
+            if cond == "product_named_as_business":
+                p["name"] = biz["name"]
             client["product"] = p
             requested.append("Product")
             if cond == "no_client_product":
@@ -734,7 +755,9 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 mut = "valid"
             if mut == "product_named_as_business" and cond == "client_unavailable":
                 mut = "valid"                    # the business's name comes from its client data
-            for text, find in _markup(kind, mut, ms.child("m0"), primary, biz):
+            if mut == "rating_count_only_more_shown" and (len(vis["reviews"]) < 2 or "aggregateRating" not in primary):
+                mut = "valid"
+            for text, find in _markup(kind, mut, ms.child("m0"), primary, biz, page_url, len(vis["reviews"])):
                 if cond == "page_unavailable" and not find[:1] == [("unparseable_json", [])]:
                     find = find + [("page_content_unavailable", [])]
                 validation.append(_row(len(scripts), find))
