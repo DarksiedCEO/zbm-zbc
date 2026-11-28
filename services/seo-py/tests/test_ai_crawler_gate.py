@@ -304,6 +304,71 @@ def test_the_matcher_agrees_with_the_oracle_matcher_on_escape_heavy_rules():
     assert compared == 9000 and differences == [], differences[:5]
 
 
+# AEGIS round 2: specificity is the most octets (RFC 9309 2.2.2), counted as UTF-8 octets of the pattern as written
+# the reviewer's repro (inq2-c3 specificity.py): case 1 was 5 false allows out of 15; in cases 2 and 3 the allow
+# rule has more octets as written, so reachable is right
+SPECIFICITY = [("Disallow: /\u00e9\u00e9\nAllow: /%C3\n", "/%C3%A9%C3%A9", "blocked"),   # 5 octets beat 4
+               ("Disallow: /\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC", "reachable"),      # 4 octets lose to 7
+               ("Disallow: /a\u00e9\nAllow: /a%C3\n", "/a%C3%A9x", "reachable"),        # 4 octets lose to 5
+               ("Disallow: /\u20ac\u20ac\nAllow: /%E2\n", "/%E2%82%AC%E2%82%AC", "blocked"),    # 7 beat 4
+               ("Disallow: /\u20ac\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC%E2%82%AC", "reachable")]  # 7 = 7: allow
+
+
+@pytest.mark.parametrize("rules, path, verdict", SPECIFICITY)
+def test_the_rule_with_more_octets_wins(rules, path, verdict):
+    out = run(cfg("User-agent: *\n" + rules, paths=(path,)))
+    assert {v.verdict for v in out.values()} == {verdict}
+
+
+def test_equal_octets_still_go_to_allow():
+    # "/\u00e9" is 3 octets as written, "/%C" would not match; "/ab" and "/%C3" (4) vs "/\u00e9x" (4)
+    out = run(cfg("User-agent: *\nDisallow: /\u00e9x\nAllow: /%C3\n", paths=("/%C3%A9x",)))
+    assert {v.verdict for v in out.values()} == {"reachable"}
+
+
+@pytest.mark.parametrize("agent", ["* all", "*\tall crawlers", "*\x0bcrawlers", "*bot", "*(any)"])
+def test_a_malformed_star_user_agent_is_review_for_everyone(agent):
+    out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
+    assert {v.reasons for v in out.values()} == {("robots_ambiguous_user_agent",)}
+
+
+@pytest.mark.parametrize("agent", ["*", "*/1.0"])
+def test_a_plain_star_is_still_the_global_group(agent):
+    out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
+    assert {v.verdict for v in out.values()} == {"blocked"}
+
+
+@pytest.mark.parametrize("ch", ["\u3164", "\u2800", "\u115f", "\u034f", "\ufe0f"])
+def test_blank_rendering_characters_in_a_rule_are_review(ch):
+    assert one(f"User-agent: ClaudeBot\nDisallow: /bl{ch}og/\n").reasons == ("robots_suspect_rule",)
+
+
+def test_gate_and_oracle_agree_on_fuzzed_robots_files():
+    """Re-fuzz after round 2: random robots.txt texts heavy in invisible, blank, separator, look-alike, escape and
+    star-agent forms; the gate's verdicts must equal the pool oracle's (only its derive is imported)."""
+    _pool()
+    from poolgen import ai_crawlers_oracle as oracle
+    atoms = ["User-agent: ", "Disallow: ", "Allow: ", "\n", "\r\n", "*", "* all", "$", "/", "a", "%C3", "%A9",
+             "\u00e9", "%2F", "%7E", "ClaudeBot", "Claude-Bot", "Bingbot", "Google-Extended", "#c", " ", "\t",
+             "\u3164", "\u2800", "\u200b", "\u00ad", "\u2028", "\x85", "\x0b", "Crawl-delay: 1", "Dis\u00adallow: ",
+             "Cl\u0430udeBot", "\udcff", ":", "\ufeff"]
+    paths = ["/", "/a", "/%C3%A9", "/a/b", "/%C3%A9a"]
+    diffs, n = [], 0
+    for seed in range(4):
+        rnd = random.Random(1000 + seed)
+        for _ in range(600):
+            text = "".join(rnd.choice(atoms) for _ in range(rnd.randint(1, 40)))
+            c = cfg(text, paths=tuple(rnd.sample(paths, 2)))
+            got = {v.crawler: {"verdict": v.verdict, "finding": v.finding, "reasons": list(v.reasons),
+                               "blocked_paths": list(v.blocked_paths)} for v in gate.evaluate(c).verdicts}
+            body = base64.b64encode(text.encode("utf-8", "surrogateescape")).decode()
+            o = dict(copy.deepcopy(c), robots={"status": 200, "redirects": 0, "body_b64_lines": [body]})
+            n += 1
+            if got != oracle.derive(o):
+                diffs.append(repr(text))
+    assert n == 2400 and diffs == [], diffs[:3]
+
+
 # ---------------------------------------------------------------- HTTP and edge
 def waf(action="block", layer="waf"):
     return [{"layer": layer, "rule_id": f"{layer}-7", "action": action}]

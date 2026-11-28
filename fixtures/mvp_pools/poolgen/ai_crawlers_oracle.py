@@ -16,15 +16,17 @@ robots.txt
   once invisible characters and look-alikes are folded: review for every crawler (``robots_suspect_rule``);
 - a user-agent value is ``*`` or a token of letters, "_" and "-", optionally followed by "/version". A token that is
   not the crawler's but has the crawler's letters (case, "-" and "_" aside), or a malformed value whose folded letters
-  contain the crawler's: review (``robots_ambiguous_user_agent``). A malformed value addresses no crawler;
-- a rule holding a control, line-separator, invisible or surrogate character or any whitespace but space
-  and tab, longer than 2,000 characters, with more
+  contain the crawler's, or a malformed value starting with ``*`` (every crawler): review
+  (``robots_ambiguous_user_agent``). A malformed value addresses no crawler;
+- a rule holding a control, line-separator, invisible (format or default-ignorable) or surrogate character, U+2800,
+  or any whitespace but space and tab, longer than 2,000 characters, with more
   than two ``*``, or with a percent escape of a reserved or other non-unreserved ASCII character, in a group that
   applies to the crawler: review (``robots_suspect_rule``);
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else the crawler's named groups
-  (merged), or the ``*`` groups, or none; the longest matching rule wins, allow on a tie, an empty disallow matches
-  nothing (matching is octet by octet: unreserved escapes decoded, every other escape and raw non-ASCII kept as
-  escaped octets), /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
+  (merged), or the ``*`` groups, or none; the matching rule with the most UTF-8 octets as written wins, allow on a
+  tie, an empty disallow matches nothing (matching is octet by octet: unreserved escapes decoded, every
+  other escape and raw non-ASCII kept as escaped octets), /robots.txt is always allowed; a disallowed path is
+  ``robots_disallowed``.
 HTTP (not Google-Extended, which sends no requests)
 - no baseline: ``baseline_not_fetched``; a baseline that is not 2xx: ``baseline_not_ok`` (nothing else is judged);
 - no probe: ``probe_not_fetched``; no edge results: ``edge_not_reported`` (nothing else is judged);
@@ -53,13 +55,24 @@ ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 
 
 def letters(text: str) -> str:
-    t = unicodedata.normalize("NFKC", "".join(ch for ch in text if unicodedata.category(ch) != "Cf"))
-    t = "".join(CONFUSE.get(ch, ch) for ch in t).lower()
-    return "".join(ch for ch in t if "a" <= ch <= "z")
+    t = unicodedata.normalize("NFKC", "".join(ch for ch in text if not odd_char(ch) or ch in "\t "))
+    t = "".join(CONFUSE.get(ch, ch) for ch in t)
+    t = "".join(ch for ch in unicodedata.normalize("NFD", t) if unicodedata.category(ch) != "Mn").lower()
+    return "".join(ch for ch in t if "a" <= ch <= "z")      # accents off ("\u00e9" reads as "e"), other letters out
+
+
+# Unicode Default_Ignorable_Code_Point (DerivedCoreProperties.txt), the set the gate also treats as invisible
+IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+             (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+             (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+             (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
 
 
 def odd_char(ch: str) -> bool:
-    return ch not in " \t" and (unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") or ch.isspace())
+    if ch in " \t":
+        return False
+    return unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") or ch.isspace() or ch == "\u2800" or \
+        any(lo <= ord(ch) <= hi for lo, hi in IGNORABLE)
 
 
 def bad_escape(text: str) -> bool:
@@ -131,7 +144,7 @@ def read_robots(text: str):
             for n in NAMES:
                 if m and agent != "*" and agent.lower() != n.lower() and letters(agent) == letters(n):
                     ambiguous[n] = True
-                if not m and letters(n) in letters(value):
+                if not m and (letters(n) in letters(value) or value.startswith("*")):
                     ambiguous[n] = True
             if not in_agents:
                 groups.append([[], []])
@@ -188,8 +201,9 @@ def robots_reasons(cfg: dict, name: str) -> tuple[set, set]:
         for allow, value, _odd in (rule for g in mine for rule in g[1]):
             if (value == "" and not allow) or not glob(value, path):
                 continue
-            if best is None or len(value) > best[0] or (len(value) == best[0] and allow):
-                best = (len(value), allow)
+            size = len(value.encode("utf-8", "surrogatepass"))           # the most octets (2.2.2)
+            if best is None or size > best[0] or (size == best[0] and allow):
+                best = (size, allow)
         if best is not None and not best[1]:
             blocked.add(path)
     if blocked:

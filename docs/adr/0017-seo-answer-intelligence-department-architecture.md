@@ -1624,8 +1624,8 @@ constructor arguments. Not wired to any fetcher or CDN API; standard library plu
 | robots.txt | other 4xx / 5xx | every path allowed / every path blocked |
 | robots.txt 2xx | over 512,000 bytes, 20,000 lines or 4,096 rules | review |
 | robots.txt 2xx | a suspect rule in a group that applies (control, invisible, surrogate or separator character, other whitespace, over 2,000 characters, more than two `*`, a reserved percent escape), or a key that hides a directive | review |
-| robots.txt 2xx | a near-miss token ("Claude-Bot") or a malformed value folding to the crawler's letters | review |
-| robots.txt 2xx | otherwise | Wave 1 picks the groups (named merged, else `*`); the gate's octet matcher decides per path (longest match, allow on a tie); a path with a reserved escape is review |
+| robots.txt 2xx | a near-miss token ("Claude-Bot") or a malformed value folding to the crawler's letters; a malformed value starting with `*` ("* all") for every crawler | review |
+| robots.txt 2xx | otherwise | Wave 1 picks the groups (named merged, else `*`); the gate's octet matcher decides per path (most UTF-8 octets as written, allow on a tie); a path with a reserved escape is review |
 | HTTP | no baseline, or a baseline that is not 2xx | review (nothing else judged) |
 | HTTP | no probe / no edge results | review |
 | HTTP | edge block or challenge + denied probe (401, 403 or `cf-mitigated: challenge`) | blocked (`<layer>_blocks`) |
@@ -1684,8 +1684,9 @@ crawler's name cannot show what the real crawler gets; one robots.txt fetch is u
 serves robots.txt differently per user agent is not seen); X-Robots-Tag, meta robots and `noai`-style page directives
 are out of scope (they govern use, not access); a look-alike letter in a rule path (a Cyrillic "a" in "/admin") is
 matched as the RFC says (no match) and not flagged; the look-alike fold is `lookalikes` (UTS #39 data plus hand
-tables), so a confusable outside it is missed; specificity is Wave 1's raw pattern length, so an escaped and an
-unescaped spelling of one rule differ in length; the fetch layer must decode robots.txt as UTF-8 with invalid bytes
+tables), so a confusable outside it is missed; specificity is the rule's UTF-8 octet count as written (RFC 9309 2.2.2
+says the most octets but not whether before or after escapes are decoded), so "/%41" (4 octets) is more specific
+than its decoded spelling "/A" (2); the fetch layer must decode robots.txt as UTF-8 with invalid bytes
 kept as lone surrogates (as the certification adapter does), or invalid bytes never reach the gate.
 
 AEGIS round 1 for SEO-C3 (Nov 28 2026, on ee373930), two Highs fixed. **High 1, wrong verdicts from Wave 1's
@@ -1706,3 +1707,19 @@ case, and an AST check that the matcher uses no regex. The oracle's matcher was 
 `%XX` as text, so `*2F` could match inside `%2F`), and its `cf-mitigated` reading now strips only space and tab, as
 the gate does (RFC 9110 OWS). The planted key did not change: the C3 pins were regenerated and are identical, and
 the DEV seeds give 0 mismatches. Wave 1's `robots.py` is unchanged; its own fix is a separate lane.
+
+AEGIS round 2 for SEO-C3 (Nov 28 2026, on 1b77f058): passed with no High (the matcher agreed with an independent RFC
+reader on 24.6M pairs). Two review-level silent false allows fixed. **Specificity counted characters, not octets:**
+`Allow: /%C3` (4 characters) beat `Disallow: /\u00e9\u00e9` (3 characters, 5 octets) on `/%C3%A9%C3%A9`, reachable for
+all five crawlers; the gate and the oracle now count each rule's UTF-8 octets as written (allow still wins a tie), and
+the reviewer's repro is a test (its case 1 now blocks; in its cases 2 and 3 the allow rule has more octets, so
+reachable is right). **A malformed `*` user-agent was dropped silently:** `User-agent: * all`, or `*` then a tab, VT or
+other characters, gave reachable with no review, though a reader may take it as the global group; any malformed value
+starting with `*` is now `robots_ambiguous_user_agent` for every crawler, planted in the pool as
+`malformed_star_agent` (4 configs per seed), with tests; `*` and `*/1.0` stay the global group. **Info:** the
+oracle's invisible set now equals the gate's (format characters, the Default_Ignorable_Code_Point table, and U+2800
+BRAILLE PATTERN BLANK, which the gate now also flags since it renders blank), and the oracle's letter fold drops
+accents as the gate's fold does ("\u00e9Disallow" is not a hidden "Disallow"). Re-fuzzed: a test compares the gate's
+verdicts with the oracle's on 2,400 random escape-, invisible- and star-heavy robots files, and a one-off run of
+50,000 more found 0 differences. Three hand mutations (octet count, the `*` rule, U+2800) each fail a test. The C3
+pins were regenerated (both C3 files change with the new scenario; no other set changed); DEV seeds: 0 mismatches.

@@ -1,28 +1,29 @@
 """AI crawler access corpus for SEO-C3 (AI crawler access gate): 220 fictional site configs per seed.
 
 Each config is what a real run hands the gate, and nothing more: the site's robots.txt as fetched (HTTP status,
-redirects followed, and the body as bytes, base64 in 76-character lines in the file because a body may hold CR, a BOM, invisible characters
-or invalid UTF-8 that a JSON fixture line must not carry raw), a baseline response to a page request with a browser
-user agent, and for each crawler the client's wish (allow or block), the response to a page request carrying that
-crawler's user agent (``probe``: status, headers, and whether the request really came from the crawler's network
-(``verified``) or only carried its name (``spoofed``)) and the CDN / WAF / bot-fight results for that request
-(``edge``: the final action of each layer, as the CDN's own rule evaluation reports it). Google-Extended is a robots.txt
-token only (it sends no requests), so it has no probe and no edge results.
+redirects followed, and the body as bytes, base64 in 76-character lines in the file because a body may hold CR, a BOM,
+invisible characters or invalid UTF-8 that a JSON fixture line must not carry raw), a baseline response to a page
+request with a browser user agent, and for each crawler the client's wish (allow or block), the response to a page
+request carrying that crawler's user agent (``probe``: status, headers, and whether the request really came from the
+crawler's network (``verified``) or only carried its name (``spoofed``)) and the CDN / WAF / bot-fight results for
+that request (``edge``: the final action of each layer, as the CDN's own rule evaluation reports it). Google-Extended
+is a robots.txt token only (it sends no requests), so it has no probe and no edge results.
 
-Ground truth is PLANTED: every config is built from one robots scenario and one HTTP scenario, and the generator writes
-down, from the way it built them, each crawler's verdict (reachable / blocked / review), the reasons, the robots-blocked
-paths and the finding against the client's wish. ``ai_crawlers_oracle.py`` re-derives all of it from the subject data
-alone (its own RFC 9309 reader) and must agree row for row.
+Ground truth is PLANTED: every config is built from one robots scenario and one HTTP scenario, and the generator
+writes down, from the way it built them, each crawler's verdict (reachable / blocked / review), the reasons, the
+robots-blocked paths and the finding against the client's wish. ``ai_crawlers_oracle.py`` re-derives all of it from
+the subject data alone (its own RFC 9309 reader) and must agree row for row.
 
 Scenarios: null cases (a clean site, a 404 robots.txt), RFC 9309 precedence (named group over ``*``, longest match,
 allow wins a tie, merged groups, several agents in one group, rules before any user-agent, an empty disallow), the
 ``*`` and ``$`` wildcards, records between user-agent lines (RFC 9309 2.2.4), BOM and CR / CRLF line ends, case and
 "/version" in a user-agent, robots.txt 5xx (complete disallow), 429, unresolved redirects and a missing fetch, size
-limits; adversarial: look-alike, invisible, near-miss and multi-token user-agent lines, a line separator inside a rule
-(splits the line for a naive reader), reserved percent escapes, wildcard bombs, over-long rules, an invisible
-character in a key; HTTP: a WAF 403, a CDN block, bot-fight challenges (with and without the ``cf-mitigated`` header),
-bot-fight off for verified bots, the origin refusing a verified crawler, a spoofed probe refused, an edge / probe
-conflict, inconclusive statuses, a site down for everyone and missing dependencies.
+limits; adversarial: look-alike, invisible, near-miss, multi-token and malformed ``*`` user-agent lines, a line
+separator inside a rule (splits the line for a naive reader), reserved percent escapes, wildcard bombs, over-long
+rules, an invisible character in a key; HTTP: a WAF 403, a CDN block, bot-fight challenges (with and without the
+``cf-mitigated`` header), bot-fight off for verified bots, the origin refusing a verified crawler, a spoofed probe
+refused,
+an edge / probe conflict, inconclusive statuses, a site down for everyone and missing dependencies.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ ROBOTS_SCENARIOS = (
     ("wildcard_bomb", 4), ("overlong_rule", 3), ("over_line_limit", 2), ("over_rule_limit", 2),
     ("robots_5xx", 5), ("robots_429", 4), ("robots_redirect", 5), ("robots_not_fetched", 4),
     ("rules_before_agent", 4), ("empty_disallow", 5), ("googlebot_is_not_extended", 5),
-    ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4),
+    ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4), ("malformed_star_agent", 4),
 )
 HTTP_SCENARIOS = (
     ("waf_block", 12), ("cdn_block", 8), ("bot_fight_challenge", 12), ("bot_fight_verified_exempt", 10),
@@ -236,6 +237,10 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
         lines += ["", f"User-agent: {t}", f"Dis{s.pick(INVISIBLES)}allow: /"]
         for c in CRAWLERS:
             out[c]["reasons"].add("robots_suspect_rule")
+    elif scenario == "malformed_star_agent":
+        lines += ["", "User-agent: " + s.pick(["* all", "*\tall crawlers", "*\x0bcrawlers", "*bot"]), "Disallow: /"]
+        for c in CRAWLERS:
+            out[c]["reasons"].add("robots_ambiguous_user_agent")   # a reader may take it as the global group
     elif scenario == "invalid_agent_unrelated":
         lines += ["", s.pick(["User-agent: Some Other Bot", "User-agent: (fixture crawler)", "User-agent: /tools"]),
                   "Disallow: /"]

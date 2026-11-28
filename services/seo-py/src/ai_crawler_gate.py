@@ -35,7 +35,8 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   user-agent lines no longer splits the group (2.2.4); a malformed user-agent value is replaced by a token no crawler
   has (the parser read "/tools" as ``*``);
 - review ``robots_suspect_rule`` for a crawler when a rule in a group that applies to it holds a control, format or
-  other default-ignorable (invisible), surrogate or line-separator character or any whitespace but space and tab, is
+  other default-ignorable (invisible), surrogate or line-separator character, U+2800 (renders blank), or any
+  whitespace but space and tab, is
   longer than 2,000 characters (the parser cuts it), has more than two ``*`` (a fail-closed cap; matching itself is
   linear), or has a percent escape of a reserved or other non-unreserved ASCII character (a fail-closed policy: the
   gate matches these octet by octet as 2.2.2 says, but Wave 1 decodes "%2F" to "/" and "%2A" to a wildcard, so
@@ -44,13 +45,14 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   + "allow", "User agent");
 - review ``robots_ambiguous_user_agent`` when a valid token has the crawler's letters but is not its token
   ("Claude-Bot"), or a malformed value ("ClaudeBot PerplexityBot", a look-alike or invisible letter) folds to letters
-  that contain the crawler's;
+  that contain the crawler's; and for every crawler when a malformed value starts with ``*`` ("* all", "*" then a
+  tab and more), which a reader may take as the global group;
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else Wave 1's parser picks the
   groups (named groups merged, else ``*``) and the gate matches rules itself, never with Wave 1's regex matcher:
   rule and path become octets (``octets``: an escape of an unreserved character decoded, every other escape and raw
   non-ASCII kept as escaped octets, nothing decoded to Unicode), ``matches`` compares them with prefix / leftmost
-  find / suffix only, the longest rule as written wins, allow on a tie, an empty disallow matches nothing,
-  /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
+  find / suffix only, the rule with the most octets as written (UTF-8) wins, allow on a tie, an empty disallow
+  matches nothing, /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
 
 HTTP (not Google-Extended): no baseline ``baseline_not_fetched``, a baseline that is not 2xx ``baseline_not_ok``
 (nothing else is judged: the site is not answering anyone); no probe ``probe_not_fetched``, no edge results
@@ -260,7 +262,8 @@ def _odd(ch: str) -> bool:
     """A character that may read differently to Wave 1's parser and to a crawler, or hide a difference."""
     if ch == " " or ch == "\t":
         return False
-    return unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") or ch.isspace() or lookalikes.is_invisible(ch)
+    return unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") or ch.isspace() or lookalikes.is_invisible(ch) \
+        or ch == "\u2800"                     # BRAILLE PATTERN BLANK: renders blank, not default-ignorable
 
 
 def _bad_escape(text: str) -> bool:
@@ -376,6 +379,8 @@ def _read(text: str) -> _View:
             else:
                 folded = _letters(value)
                 view.ambiguous.update(n for n in CRAWLERS if _TOKEN_LETTERS[n] in folded)
+                if value.startswith("*"):
+                    view.ambiguous.update(CRAWLERS)    # "* all", "*\tx": a reader may take it as the global group
                 out.append("user-agent: " + _PLACEHOLDER)
             if not in_agents:
                 groups += 1
@@ -404,8 +409,9 @@ def _read(text: str) -> _View:
 
 def _decide(view: _View, rules: list, path: str) -> Optional[str]:
     """The disallow pattern that wins for ``path``, or None when the path is allowed: the longest matching rule
-    (Wave 1's measure, the pattern's length as written) wins, allow on a tie; an empty disallow matches nothing;
-    /robots.txt is always allowed. Matching is ``matches`` on octets, never Wave 1's regex matcher."""
+    (RFC 9309 2.2.2: the most octets, counted as the pattern's UTF-8 octets as written) wins, allow on a tie; an
+    empty disallow matches nothing; /robots.txt is always allowed. Matching is ``matches`` on
+    octets, never Wave 1's regex matcher."""
     p = octets(path)
     if p == _ROBOTS_TXT:
         return None
@@ -418,8 +424,9 @@ def _decide(view: _View, rules: list, path: str) -> Optional[str]:
             compiled = view.compiled[pattern] = compile_rule(pattern)
         if not matches(compiled, p):
             continue
-        if best is None or len(pattern) > best[0] or (len(pattern) == best[0] and allow and not best[1]):
-            best = (len(pattern), allow, pattern)
+        size = len(pattern.encode("utf-8", "surrogatepass"))      # RFC 9309 2.2.2: the most octets
+        if best is None or size > best[0] or (size == best[0] and allow and not best[1]):
+            best = (size, allow, pattern)
     return None if best is None or best[1] else best[2]
 
 
