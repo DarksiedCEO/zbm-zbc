@@ -59,7 +59,7 @@ class Shape(unittest.TestCase):
         self.assertEqual({v["verdict"] for k in rows for v in k["validation"]}, {"valid", "invalid", "needs_review"})
         marks = {m for k in rows for m in k["case"].split("markup:")[1].split("+")} - {"-"}
         want = {m for ms in schema_pages.MARKUP.values() for m in ms} | \
-            {"bc_" + m for m in schema_pages.MARKUP_BREADCRUMB}
+            {"bc_" + m for m in schema_pages.MARKUP_BREADCRUMB} | {"legal_name_org"}
         self.assertEqual(marks, want)
 
     def test_no_schema_org_host_in_any_rendered_file(self):
@@ -124,12 +124,30 @@ class Traps(unittest.TestCase):
             self.assertEqual({r["property"] for r in k["refusals"] if r["reason"] == "self_serving_review"},
                              {"aggregateRating", "review"})
 
-    def test_price_shown_without_trailing_zero_is_written(self):
+    def test_price_shown_without_trailing_zero_is_written_as_shown(self):
+        """AEGIS X3 round 3: "49.9" on the page is written "49.9", not the client's "49.90"."""
         rows = self._rows("price_format_trap")
         self.assertTrue(rows)
         for page, k in rows:
-            self.assertIn("offers", k["blocks"][0])
-            self.assertNotEqual(page["visible"]["prices"][0]["amount"], k["blocks"][0]["offers"]["price"])
+            self.assertEqual(page["visible"]["prices"][0]["amount"], k["blocks"][0]["offers"]["price"])
+            self.assertNotEqual(page["client"]["product"]["price"], k["blocks"][0]["offers"]["price"])
+
+    def test_round_3_identity_cases_are_planted(self):
+        rows = [(p, k) for seed in ("dev-a", "dev-b", "dev-c") for p, k in zip(*schema_pages.generate(seed))]
+        legal = [(p, k) for p, k in rows if k["case"].split("/")[1] == "product_named_as_legal_name"]
+        self.assertTrue(legal)
+        for p, k in legal:              # c1: the legal name comes only from the page's existing markup
+            self.assertNotEqual(p["client"]["product"]["name"], p["client"]["business"]["name"])
+            self.assertIn(p["client"]["product"]["name"], p["existing_jsonld"][0])
+            self.assertNotIn("aggregateRating", k["blocks"][0])
+        variant = [k for p, k in rows if "self_by_variant_id" in k["case"]]
+        self.assertTrue(variant)        # c2
+        for k in variant:
+            self.assertEqual(k["validation"][1]["findings"], [{"code": "self_serving_review", "path": ["itemReviewed"]}])
+        brand = [k for p, k in rows if "self_under_brand" in k["case"]]
+        self.assertTrue(brand)          # c3: the brand may rate (valid), the business may not
+        for k in brand:
+            self.assertEqual([v["verdict"] for v in k["validation"][:2]], ["valid", "invalid"])
 
     def test_consistent_reviews_and_product_reviews_are_not_refused(self):
         for page, k in self._rows("all_reviews_consistent"):

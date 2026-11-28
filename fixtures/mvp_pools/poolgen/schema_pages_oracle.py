@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import math
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 import re
 import unicodedata
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -19,9 +19,33 @@ from . import common
 ORG = {"Dentist", "Plumber", "HVACBusiness", "AutoRepair", "Restaurant", "InsuranceAgency", "LegalService",
        "HealthAndBeautyBusiness", "LocalBusiness"}
 TYPES = ORG | {"Organization", "Product", "FAQPage", "BreadcrumbList"}
+# the business families the validator and the identity rule recognise (this module's own copy of the list)
+LOCAL_FAMILY = set("""LocalBusiness AnimalShelter ArchiveOrganization AutomotiveBusiness AutoBodyShop AutoDealer
+AutoPartsStore AutoRental AutoRepair AutoWash GasStation MotorcycleDealer MotorcycleRepair ChildCare Dentist
+DryCleaningOrLaundry EmergencyService FireStation Hospital PoliceStation EmploymentAgency EntertainmentBusiness
+AdultEntertainment AmusementPark ArtGallery Casino ComedyClub MovieTheater NightClub FinancialService AccountingService
+AutomatedTeller BankOrCreditUnion InsuranceAgency FoodEstablishment Bakery BarOrPub Brewery CafeOrCoffeeShop Distillery
+FastFoodRestaurant IceCreamShop Restaurant Winery GovernmentOffice PostOffice HealthAndBeautyBusiness BeautySalon DaySpa
+HairSalon HealthClub NailSalon TattooParlor HomeAndConstructionBusiness Electrician GeneralContractor HVACBusiness
+HousePainter Locksmith MovingCompany Plumber RoofingContractor InternetCafe LegalService Attorney Notary Library
+LodgingBusiness BedAndBreakfast Campground Hostel Hotel Motel Resort VacationRental MedicalBusiness MedicalClinic Optician
+Pharmacy Physician ProfessionalService RadioStation RealEstateAgent RecyclingCenter SelfStorage ShoppingCenter
+SportsActivityLocation BowlingAlley ExerciseGym GolfCourse PublicSwimmingPool SkiResort SportsClub StadiumOrArena
+TennisComplex Store BikeStore BookStore ClothingStore ComputerStore ConvenienceStore DepartmentStore ElectronicsStore
+Florist FurnitureStore GardenStore GroceryStore HardwareStore HobbyShop HomeGoodsStore JewelryStore LiquorStore
+MensClothingStore MobilePhoneStore MovieRentalStore MusicStore OfficeEquipmentStore OutletStore PawnShop PetStore
+ShoeStore SportingGoodsStore TireShop ToyStore WholesaleStore TelevisionStation TouristInformationCenter
+TravelAgency""".split())
+BUSINESS = LOCAL_FAMILY | set("""Organization Airline Consortium Cooperative Corporation EducationalOrganization
+CollegeOrUniversity ElementarySchool HighSchool MiddleSchool Preschool School FundingScheme GovernmentOrganization
+LibrarySystem MedicalOrganization DiagnosticLab VeterinaryCare NGO NewsMediaOrganization OnlineBusiness OnlineStore
+PerformingGroup DanceGroup MusicGroup TheaterGroup PoliticalParty Project FundingAgency ResearchProject
+ResearchOrganization SearchRescueOrganization SportsOrganization SportsTeam WorkersUnion""".split())
+OTHER_KNOWN = set("""Product Offer AggregateOffer Review AggregateRating Rating Person Brand PostalAddress FAQPage Question
+Answer BreadcrumbList ListItem WebPage WebSite ImageObject""".split())
 CONTEXTS = {"https://schema.org", "https://schema.org/", "http://schema.org", "http://schema.org/"}
 SOFT = {"unknown_type", "unknown_property", "page_content_unavailable", "case_differs", "value_needs_review",
-        "unsupported_shape"}
+        "unsupported_shape", "unsafe_text", "business_unverified"}
 NUM = re.compile(r"\d+(\.\d+)?")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 PROPS = {
@@ -33,7 +57,7 @@ PROPS = {
                         "itemReviewed"},
     "Review": {"@type", "author", "reviewRating", "reviewBody", "datePublished", "itemReviewed"},
     "Rating": {"@type", "ratingValue", "bestRating", "worstRating"},
-    "author": {"@type", "name"}, "Brand": {"@type", "name"},
+    "author": {"@type", "@id", "name"}, "Brand": {"@type", "@id", "name"},
     "PostalAddress": {"@type", "streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry"},
     "FAQPage": {"@type", "@id", "mainEntity"}, "Question": {"@type", "name", "acceptedAnswer"},
     "Answer": {"@type", "text"}, "BreadcrumbList": {"@type", "@id", "itemListElement"},
@@ -203,9 +227,11 @@ def _business(t, biz, vis):
     return out, refs
 
 
-def _product(p, vis, biz_name=None):
+def _product(p, vis, ident=None):
     T, out, refs = "Product", {"@type": "Product"}, []
-    own = biz_name is not None and _ikey(p["name"]) == _ikey(biz_name)
+    who = ident.who({"@type": "Product", "name": p["name"]}) if ident is not None else "other"
+    own = who != "other"
+    why = "self_serving_review" if who == "self" else "business_unverified"
     seen = _client_seen(p["name"], vis)
     if seen == "ok":
         out["name"] = p["name"]
@@ -229,13 +255,15 @@ def _product(p, vis, biz_name=None):
             out["brand"] = {"@type": "Brand", "name": p["brand"]}
         else:
             refs.append(_ref(T, "brand", s))
-    if any(_dec(x["amount"]) == Decimal(p["price"]) and x["currency"] == p["currency"] for x in vis["prices"]):
-        out["offers"] = {"@type": "Offer", "price": p["price"], "priceCurrency": p["currency"]}
+    shown = [x["amount"] for x in vis["prices"] if _dec(x["amount"]) == Decimal(p["price"])
+             and x["currency"] == p["currency"]]
+    if shown:
+        out["offers"] = {"@type": "Offer", "price": shown[0], "priceCurrency": p["currency"]}   # as shown
     else:
         refs.append(_ref(T, "offers", "not_on_page"))
     r = p["rating"]
     if r is not None and own:
-        refs.append(_ref(T, "aggregateRating", "self_serving_review"))
+        refs.append(_ref(T, "aggregateRating", why))
     elif r is not None:
         sm = vis["rating_summary"]
         if _rating_fake(r["ratingValue"], r["reviewCount"], r["source"], vis, True):
@@ -248,7 +276,7 @@ def _product(p, vis, biz_name=None):
             refs.append(_ref(T, "aggregateRating", "not_on_page"))
     revs = []
     if own and p["reviews"]:
-        refs.append(_ref(T, "review", "self_serving_review"))
+        refs.append(_ref(T, "review", why))
     for k, rv in enumerate([] if own else p["reviews"] or []):
         if rv["source"] != "customer" or not (Decimal(1) <= Decimal(rv["ratingValue"]) <= Decimal(5)):
             refs.append(_ref(T, "review", "fake_review", k))
@@ -295,6 +323,7 @@ def _crumbs(trail, vis):
 
 def derive_generation(page: dict) -> tuple[list, list]:
     blocks, refs = [], []
+    ident = _ident(page, page["existing_jsonld"])
     for t in page["requested_types"]:
         if t not in TYPES:
             refs.append(_ref(t, "*", "unsupported_type"))
@@ -311,7 +340,7 @@ def derive_generation(page: dict) -> tuple[list, list]:
             refs.append(_ref(t, "*", "no_client_data"))
             continue
         if t == "Product":
-            b, r = _product(src, vis, (c["business"] or {}).get("name"))
+            b, r = _product(src, vis, ident)
         elif t == "FAQPage":
             b, r = _faq(src, vis)
         elif t == "BreadcrumbList":
@@ -321,6 +350,16 @@ def derive_generation(page: dict) -> tuple[list, list]:
         refs += r
         if b is not None:
             blocks.append(b)
+    if blocks:                       # the self-check: the page's scripts plus the new blocks, judged together
+        texts = list(page["existing_jsonld"]) + [json.dumps({"@context": "https://schema.org", **b}) for b in blocks]
+        both = _ident(page, texts)
+        kept = []
+        for b, text in zip(blocks, texts[len(page["existing_jsonld"]):]):
+            if check_script(text, page["visible"], both):
+                refs.append(_ref(b["@type"], "*", "failed_self_check"))
+            else:
+                kept.append(b)
+        blocks = kept
     refs.sort(key=lambda x: (x["type"], x["property"], -1 if x["ref"] is None else x["ref"], x["reason"]))
     return blocks, refs
 
@@ -338,9 +377,81 @@ def _ikey(v):
     return _n(v).casefold() if type(v) is str and _n(v) else None
 
 
+def _url(u):
+    """Lower-case scheme and host, drop :443 / :80, empty path is "/"."""
+    try:
+        s = urlsplit(u)
+        if not s.scheme or not s.netloc:
+            return u
+        host, port = (s.hostname or ""), s.port
+    except ValueError:
+        return u
+    scheme = s.scheme.lower()
+    keep = port is not None and (scheme, port) not in (("https", 443), ("http", 80))
+    user = s.netloc.rpartition("@")[0] + "@" if "@" in s.netloc else ""
+    return urlunsplit((scheme, user + host + (f":{port}" if keep else ""), s.path or "/", s.query, s.fragment))
+
+
+class Ident:
+    """Business names and @ids from every node of every script (brand and author included), plus unknown-typed ones."""
+
+    def __init__(self, names, docs, base):
+        self.base = _url(base) if base else None
+        self.names, self.ids, self.frags, self.unames, self.uids = set(names), set(), set(), set(), set()
+        todo = list(docs)
+        while todo:
+            x = todo.pop()
+            if type(x) is list:
+                todo += x
+            elif type(x) is dict:
+                ts = set(_tlist(x.get("@type")))
+                i = x["@id"] if type(x.get("@id")) is str and x["@id"] else None
+                if ts & BUSINESS:
+                    if _ikey(x.get("name")):
+                        self.names.add(_ikey(x["name"]))
+                    if i:
+                        self.ids.add(self.res(i))
+                        if "#" in i and i.split("#", 1)[1]:
+                            self.frags.add(i.split("#", 1)[1])
+                elif ts and not ts & OTHER_KNOWN:
+                    if _ikey(x.get("name")):
+                        self.unames.add(_ikey(x["name"]))
+                    if i:
+                        self.uids.add(self.res(i))
+                todo += list(x.values())
+
+    def res(self, i):
+        return _url(urljoin(self.base, i)) if self.base else _url(i)
+
+    def hit(self, i, pool, frag_ok):
+        if type(i) is not str or not i:
+            return False
+        if self.res(i) in pool:
+            return True
+        f = i.split("#", 1)[1] if "#" in i else ""
+        return frag_ok and self.base is None and bool(f) and f in self.frags and (
+            i.startswith("#") or any(x.startswith("#") for x in self.ids))
+
+    def who(self, obj):
+        if set(_tlist(obj.get("@type"))) & BUSINESS or self.hit(obj.get("@id"), self.ids, True) or \
+                _ikey(obj.get("name")) in self.names:
+            return "self"
+        if self.hit(obj.get("@id"), self.uids, False) or _ikey(obj.get("name")) in self.unames:
+            return "unverified"
+        return "other"
+
+
+def _ident(page, texts):
+    names = set()
+    client = page["client"]
+    if page["client_status"] == "ok" and client and client["business"] and _ikey(client["business"].get("name")):
+        names.add(_ikey(client["business"]["name"]))
+    return Ident(names, [_load(t) for t in texts], page["url"] or None)
+
+
 class _Checker:
-    def __init__(self, vis, names, ids, base=None):
-        self.vis, self.out, self.names, self.ids, self.base = vis, [], names, ids, base
+    def __init__(self, vis, ident):
+        self.vis, self.out, self.ident = vis, [], ident
 
     def add(self, code, path):
         self.out.append((code, list(path)))
@@ -359,10 +470,6 @@ class _Checker:
             return False
         return True
 
-    def is_biz(self, obj) -> bool:
-        return bool(set(_tlist(obj.get("@type"))) & (ORG | {"Organization"})) or \
-            (type(obj.get("@id")) is str and obj["@id"] and _resolve(self.base, obj["@id"]) in self.ids) or \
-            _ikey(obj.get("name")) in self.names
 
     def text(self, obj, key, path, required=False, seen=True):
         """True when the value is good text that is on the page (or the page cannot be read)."""
@@ -407,8 +514,9 @@ class _Checker:
         if type(item) is not dict:
             self.add("invalid_value", path)
             return "other"
-        if self.is_biz(item):
-            self.add("self_serving_review", path)
+        w = self.ident.who(item)
+        if w != "other":
+            self.add("self_serving_review" if w == "self" else "business_unverified", path)
             return "self"
         if "Product" in _tlist(item.get("@type")):
             self.product(item, path, as_item=True)
@@ -417,7 +525,8 @@ class _Checker:
         return "other"
 
     def org(self, obj, path, top_type):
-        self.props(obj, PROPS["org"] | {"@context"} | ({"priceRange"} if top_type != "Organization" else set()), path)
+        local = top_type in LOCAL_FAMILY
+        self.props(obj, PROPS["org"] | {"@context"} | ({"priceRange"} if local else set()), path)
         self.text(obj, "name", path, required=True)
         if "address" in obj:
             a = obj["address"]
@@ -427,7 +536,7 @@ class _Checker:
                 self.props(a, PROPS["PostalAddress"], path + ["address"])
                 for part in ("streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry"):
                     self.text(a, part, path + ["address"])
-        elif top_type != "Organization":
+        elif local:
             self.add("missing_required", path + ["address"])
         if "telephone" in obj:
             v = obj["telephone"]
@@ -440,7 +549,7 @@ class _Checker:
         self.link(obj, "logo", "images", path)
         self.link(obj, "image", "images", path)
         self.text(obj, "description", path)
-        if top_type != "Organization":
+        if local:
             self.text(obj, "priceRange", path)
         if "sameAs" in obj:
             v = obj["sameAs"]
@@ -621,14 +730,14 @@ class _Checker:
             elif self.typed(b, {"Brand", "Organization"}, path + ["brand"]):
                 self.props(b, PROPS["Brand"], path + ["brand"])
                 self.text(b, "name", path + ["brand"], required=True)
-        own = self.is_biz(obj)
+        w = self.ident.who(obj)
         counted = False
         for key in ("offers", "review", "aggregateRating"):
             if key not in obj:
                 continue
             v = obj[key]
-            if own and key != "offers":
-                self.add("self_serving_review", path + [key])
+            if w != "other" and key != "offers":
+                self.add("self_serving_review" if w == "self" else "business_unverified", path + [key])
                 counted = True
                 continue
             if key == "aggregateRating":
@@ -746,20 +855,17 @@ def _all_strings(x):
     return [x] if type(x) is str else []
 
 
-def _resolve(base, ident):
-    return urljoin(base, ident) if base else ident
-
-
-def check_script(text: str, vis, names=frozenset(), ids=frozenset(), base=None) -> list[tuple]:
+def check_script(text: str, vis, ident=None) -> list[tuple]:
     raw = expand(text)
-    if _breaks(raw) or _breaks(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), raw)):
+    if _breaks(raw) or _breaks(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)),
+                                      raw.replace("\\/", "/"))):
         return [("script_breakout", [])]
     doc = _load(text)
     if doc is None:
         return [("unparseable_json", [])]
     if any(_breaks(s) for s in _all_strings(doc)):
         return [("script_breakout", [])]
-    c = _Checker(vis, set(names), set(ids), base)
+    c = _Checker(vis, ident if ident is not None else Ident(set(), [], None))
     if vis is None:
         c.add("page_content_unavailable", [])
     if type(doc) is not dict or "@graph" in doc:
@@ -768,7 +874,7 @@ def check_script(text: str, vis, names=frozenset(), ids=frozenset(), base=None) 
     if doc.get("@context") not in CONTEXTS:
         c.add("bad_context", ["@context"])
     ts = _tlist(doc.get("@type"))
-    orgs = [t for t in ts if t in ORG | {"Organization"}]
+    orgs = [t for t in ts if t in BUSINESS]
     if orgs:
         c.org(doc, [], orgs[0])
     elif ts == ["Product"]:
@@ -787,28 +893,10 @@ def check_script(text: str, vis, names=frozenset(), ids=frozenset(), base=None) 
 
 
 def derive_validation(page: dict) -> list[dict]:
-    names, ids = set(), set()
-    client = page["client"]
-    if page["client_status"] == "ok" and client and client["business"] and _ikey(client["business"].get("name")):
-        names.add(_ikey(client["business"]["name"]))
-    def visit(x):                    # every business node, at any depth, but not a brand or an author
-        if type(x) is list:
-            for v in x:
-                visit(v)
-        elif type(x) is dict:
-            if set(_tlist(x.get("@type"))) & (ORG | {"Organization"}):
-                if _ikey(x.get("name")):
-                    names.add(_ikey(x["name"]))
-                if type(x.get("@id")) is str and x["@id"]:
-                    ids.add(_resolve(page["url"], x["@id"]))
-            for k, v in x.items():
-                if k not in ("brand", "author"):
-                    visit(v)
-    for text in page["existing_jsonld"]:
-        visit(_load(text))
+    ident = _ident(page, page["existing_jsonld"])
     rows = []
     for k, text in enumerate(page["existing_jsonld"]):
-        f = check_script(text, page["visible"], names, ids, page["url"])
+        f = check_script(text, page["visible"], ident)
         codes = {x for x, _ in f}
         rows.append({"index": k, "verdict": "invalid" if codes - SOFT else "needs_review" if codes else "valid",
                      "findings": sorted(({"code": x, "path": p} for x, p in f),

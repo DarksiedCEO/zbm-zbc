@@ -209,7 +209,7 @@ def test_a_complete_product_page_with_offer_rating_and_reviews():
     r = one(types=("Product", "FAQPage", "BreadcrumbList"))
     assert r.refusals == ()
     p = r.blocks[0]
-    assert p["offers"] == {"@type": "Offer", "price": "19.90", "priceCurrency": "USD"}    # "19.9" shown: formatting
+    assert p["offers"] == {"@type": "Offer", "price": "19.9", "priceCurrency": "USD"}     # written as shown
     assert p["aggregateRating"] == {"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10}
     assert [x["author"]["name"] for x in p["review"]] == ["Ana L", "Ray C"]
     assert [b["@type"] for b in r.blocks] == ["Product", "FAQPage", "BreadcrumbList"]
@@ -522,12 +522,12 @@ def test_each_hard_finding(obj, finding):
      ("unknown_property", ("offers", "availability"))),
     ({"@type": "Recipe", "name": "x"}, ("unknown_type", ("@type",))),
     ({"@type": ["Product", "Thing"], "name": "x"}, ("unknown_type", ("@type",))),
-    ({"@type": "Corporation", "name": "x", "aggregateRating": {}}, ("unknown_type", ("@type",))),
+    ({"@type": "SpaceAgency", "name": "x", "aggregateRating": {}}, ("unknown_type", ("@type",))),
     ({"@type": "Review", "itemReviewed": {"@id": "#org"}, "author": {"@type": "Person", "name": "Ana L"},
       "reviewRating": {"@type": "Rating", "ratingValue": "5"}}, ("unknown_type", ("itemReviewed", "@type"))),
-    ({"@type": "Review", "itemReviewed": {"@type": "Corporation", "name": "x"},
+    ({"@type": "Review", "itemReviewed": {"@type": "SpaceAgency", "name": "x"},
       "author": {"@type": "Person", "name": "Ana L"}, "reviewRating": {"@type": "Rating", "ratingValue": "5"}},
-     ("unknown_type", ("itemReviewed", "@type"))),
+     ("business_unverified", ("itemReviewed",))),       # a node of a type the rules do not know (round 3)
     (dict(ORG_OK, name="DESERT SKY DENTAL 12"), ("case_differs", ("name",))),
     (dict(ORG_OK, name="Desert Sky​ Dental 12"), ("unsafe_text", ("name",))),
     ({"@graph": [ORG_OK]}, ("unsupported_shape", ())),
@@ -928,12 +928,26 @@ def test_b1_a_business_declared_in_a_graph_or_nested_counts(where):
     assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
 
 
-def test_b1_a_brand_or_author_organization_is_not_the_business():
-    starred = dict(R2_STARRED, name="Harborline Shampoo",
-                   brand={"@type": "Organization", "name": "Gentle Pet Shampoo"})
+def test_c3_a_business_declared_under_brand_or_author_is_still_the_business():
+    """AEGIS X3 round 3: identity reads every node, brand and author included (it used to skip them)."""
+    node = {"@type": "Organization", "@id": "#org", "name": "Desert Sky Dental 12"}
+    offer = {"@type": "Offer", "price": "19.90", "priceCurrency": "USD"}
+    under_brand = {"@context": CTX, "@type": "Product", "name": "Gentle Pet Shampoo", "brand": node, "offers": offer}
+    under_author = dict(R1_REVIEW, **{"@context": CTX, "author": node,
+                                      "itemReviewed": {"@type": "Product", "name": "Gentle Pet Shampoo", "offers": offer}})
+    for holder in (under_brand, under_author):
+        v = r2([holder, dict(R2_STARRED, **{"@id": "#org"})], names=["Desert Sky Dental 12"])[1]
+        assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+
+
+def test_c3_a_product_whose_brand_is_the_business_may_carry_stars():
+    """Own-brand products may be rated: only the rated item itself being the business is self-serving."""
     vis = copy.deepcopy(VIS_R1)
-    vis["text"] += ["Harborline Shampoo"]
-    assert r2([starred, dict(R2_STARRED)], vis=vis)[1].verdict == "valid"
+    vis["text"] += ["Desert Sky Dental 12"]
+    own_brand = dict(R2_STARRED, brand={"@type": "Organization", "@id": "#org", "name": "Desert Sky Dental 12"},
+                     offers={"@type": "Offer", "price": "19.90", "priceCurrency": "USD"})
+    v = r2([R2_BIZ, own_brand], names=["Desert Sky Dental 12"], vis=vis)[1]
+    assert (v.verdict, v.findings) == ("valid", ())
 
 
 @pytest.mark.parametrize("count_key", ["reviewCount", "ratingCount"])
@@ -965,3 +979,117 @@ def test_serialize_refuses_what_does_not_round_trip(bad):
                                   '{"x":' + "[" * 90_000 + '"\\u003C!--"', '{"x": "\\u002d\\u002d>"}'])
 def test_r_an_escaped_breakout_wins_even_where_json_cannot_be_read(text):
     assert sm.validate([text], visible())[0].findings == (sm.Finding("script_breakout", ()),)
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 3
+LEGAL = "Desert Sky Dental Group LLC"
+
+
+def _legal_page(existing):
+    vis = copy.deepcopy(VIS_R1)
+    vis["text"] += [LEGAL]
+    vis["reviews"] = []
+    return {"page_id": "p1", "url": "https://desert-sky.test/", "requested_types": ["Product"],
+            "content_status": "ok", "client_status": "ok",
+            "client": {"business": {"type": "Dentist", "name": "Desert Sky Dental 12"},
+                       "product": {"name": LEGAL, "price": "19.90", "currency": "USD",
+                                   "rating": {"ratingValue": "4.5", "reviewCount": 10, "source": "customers"}}},
+            "visible": vis, "existing_jsonld": existing}
+
+
+def test_c1_generation_reads_business_names_from_the_pages_existing_markup():
+    existing = [json.dumps({"@context": CTX, "@type": "Organization", "@id": "#org", "name": LEGAL})]
+    p = _legal_page(existing)
+    blocks, refs = sm.generate(copy.deepcopy(p))
+    assert blocks and "aggregateRating" not in blocks[0]
+    assert ("Product", "aggregateRating", "self_serving_review", None) in {(r.type, r.property, r.reason, r.ref)
+                                                                          for r in refs}
+    after = sm.validate(existing + [sm.serialize(b) for b in blocks], p["visible"], ["Desert Sky Dental 12"], p["url"])
+    assert after[-1].verdict == "valid"
+    clean = _legal_page([])                           # no business markup with that name: stars are honest
+    assert "aggregateRating" in sm.generate(clean)[0][0]
+
+
+def test_c1_the_self_check_judges_new_blocks_together_with_the_existing_scripts(monkeypatch):
+    """Even when the identity step misses a case, the self-check (existing + new) drops the block."""
+    existing = [json.dumps({"@context": CTX, "@type": "Organization", "@id": "#org", "name": LEGAL})]
+    monkeypatch.setattr(sm._Identity, "classify", lambda self, obj: "other")
+    real = sm._verdicts
+
+    def judge(scripts, page, names=(), url=None):
+        out = real(scripts, page, names, url)
+        # the validator still knows the legal name: put the real rule back for the check only
+        return tuple(sm.ScriptVerdict(v.index, "invalid", v.findings) if LEGAL in scripts[v.index]
+                     and "aggregateRating" in scripts[v.index] else v for v in out)
+    monkeypatch.setattr(sm, "_verdicts", judge)
+    blocks, refs = sm.generate(_legal_page(existing))
+    assert blocks == () and ("Product", "*", "failed_self_check") in {(r.type, r.property, r.reason) for r in refs}
+
+
+@pytest.mark.parametrize("page_url", ["https://desert-sky.test", "https://DESERT-SKY.test/",
+                                      "https://desert-sky.test:443/", "HTTPS://desert-sky.test/", "", None])
+def test_c2_page_url_forms_are_one_address(page_url):
+    starred = dict(R2_STARRED, **{"@id": "https://desert-sky.test/#org"})
+    v = r2([R2_BIZ, starred], url=page_url)[1]
+    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+
+
+@pytest.mark.parametrize("ident", ["https://DESERT-SKY.TEST:443/#org", "https://desert-sky.test#org"])
+def test_c2_id_forms_are_normalised_too(ident):
+    v = r2([R2_BIZ, dict(R2_STARRED, **{"@id": ident})])[1]
+    assert sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+
+
+def test_c2_another_port_or_scheme_is_another_address():
+    for ident in ("https://desert-sky.test:8443/#org", "http://desert-sky.test/#org"):
+        assert r2([R2_BIZ, dict(R2_STARRED, **{"@id": ident})])[1].verdict == "valid"
+
+
+def test_c2_url_normaliser():
+    n = sm._norm_url
+    assert n("HTTPS://Desert-Sky.TEST:443") == "https://desert-sky.test/"
+    assert n("http://a.test:80/x?q=1#f") == "http://a.test/x?q=1#f"
+    assert n("https://a.test:8443/X") == "https://a.test:8443/X"
+    assert n("#org") == "#org" and n("https://[bad") == "https://[bad"
+
+
+def test_c4_an_escaped_slash_breakout_in_an_unparseable_script():
+    for text in ('{"a":1,"a":"<\\/script>"}', '{"a":"<\\/script>"}', '{"a": "<\\/SCRIPT"'):
+        assert sm.validate([text], visible())[0].findings == (sm.Finding("script_breakout", ()),)
+
+
+@pytest.mark.parametrize("t", ["Store", "PetStore", "MedicalBusiness", "ProfessionalService", "Hotel", "Corporation",
+                               "OnlineStore", "SportsTeam", "Attorney"])
+def test_r3_common_business_subtypes_are_recognised(t):
+    node = {"@context": CTX, "@type": t, "@id": "#org", "name": "Desert Sky Dental 12"}
+    v = r2([node, dict(R2_STARRED, **{"@id": "#org"})])[1]
+    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+    own = sm.validate([json.dumps(dict(node, aggregateRating={"ratingValue": "5", "reviewCount": 3}))],
+                      copy.deepcopy(VIS_R1))[0]
+    assert sm.Finding("self_serving_review", ("aggregateRating",)) in own.findings
+
+
+@pytest.mark.parametrize("match", [{"@id": "#x"}, {"name": "Space Corp 9"}])
+def test_r3_a_rated_item_matching_a_node_of_an_unknown_type_needs_review(match):
+    unknown = {"@context": CTX, "@type": "SpaceAgency", "@id": "#x", "name": "Space Corp 9"}
+    starred = dict(R2_STARRED, **match)
+    vis = copy.deepcopy(VIS_R1)
+    vis["text"] += ["Space Corp 9"]
+    v = r2([unknown, starred], vis=vis)[1]
+    assert v.verdict == "needs_review" and sm.Finding("business_unverified", ("aggregateRating",)) in v.findings
+    review = dict(R1_REVIEW, **{"@context": CTX, "itemReviewed": dict({"@type": "Product"}, **match)})
+    assert r2([unknown, review], vis=vis)[1].verdict == "needs_review"
+
+
+def test_r3_generation_refuses_stars_on_a_product_matching_an_unknown_node():
+    p = page(types=("Product",), scripts=[json.dumps({"@context": CTX, "@type": "SpaceAgency",
+                                                      "name": PRODUCT["name"]})])
+    r = sm.run(p)
+    assert "aggregateRating" not in r.blocks[0]
+    assert ("Product", "aggregateRating", "business_unverified", None) in refusals(r)
+
+
+def test_r6_the_price_is_written_exactly_as_shown():
+    for shown in ("19.9", "19.90", "19.900"):
+        r = one(types=("Product",), vis=visible(prices=[{"amount": shown, "currency": "USD"}]))
+        assert r.blocks[0]["offers"]["price"] == shown

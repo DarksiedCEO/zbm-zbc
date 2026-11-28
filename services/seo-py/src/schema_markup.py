@@ -16,7 +16,8 @@ Generation (``generate``). For each type the page template asks for, in the orde
   ASCII digits, spaces and + ( ) . - holds the same ten North American digits, and what is written is that run's
   text exactly as shown, never the client's form; a client telephone with letters or other-script digits is
   ``invalid_client_value``. An image, logo, url or sameAs address must equal a visible image or link address exactly.
-  An Offer needs a shown price with the same decimal amount and the same currency. A review (its stars on the scale
+  An Offer needs a shown price with the same decimal amount and the same currency, and the price is written exactly
+  as the page shows it ("49.9" stays "49.9"). A review (its stars on the scale
   the page shows: 5 unless the shown review names another ``bestRating``), an FAQ question with its answer, and the
   breadcrumb trail must each be shown whole; an AggregateRating is written only when the shown summary's scale is 5. Each value that is not shown is a refusal (``not_on_page``) naming the property
   (and ``ref``, its index in the client list, for sameAs, reviews and FAQ pairs).
@@ -26,10 +27,12 @@ Generation (``generate``). For each type the page template asks for, in the orde
   shown pair; BreadcrumbList the whole trail. A type missing one is not written: ``*`` / ``missing_required``.
 - **Never review or rating markup on a LocalBusiness or Organization** (Google's self-serving review rule): when the
   client data holds a rating or reviews for the business they are refused (``self_serving_review``) even when shown,
-  and a product whose name is the business's name (after NFKC and case folding) gets no rating or review either
-  (``self_serving_review``).
-- **Every block is checked by ``validate`` before it is returned**, with the other blocks of the page, the client's
-  business name and the page URL; a block it does not call ``valid`` is not written (``*`` / ``failed_self_check``).
+  and a product that ``_Identity.classify`` calls the business (by the client's business name or any business name
+  in the page's existing markup) gets no rating or review either (``self_serving_review``; ``business_unverified``
+  when it matches a node of an unknown type).
+- **Every block is checked by ``validate`` before it is returned**, together with the page's existing scripts and the
+  other new blocks, with the client's business name and the page URL; a block it does not call ``valid`` is not
+  written (``*`` / ``failed_self_check``).
 - **Never a fake rating or review.** A product rating is refused (``fake_rating``) when its value is outside 1..5, its
   count is below 1, its ``source`` is not exactly ``"customers"``, the page shows more reviews than it counts, or the
   page shows exactly its count of reviews and their mean, rounded half up to the rating's written decimals, is another
@@ -58,15 +61,21 @@ and a "." decimal, a three-letter capital currency, ratings inside best/worst, p
 YYYY-MM-DD); fake aggregate ratings; and every checked value against the visible page, recursively (what a rating
 rates is checked like any Product). A script holding ``</script``, ``<!--``, ``-->``, U+2028 or U+2029 anywhere, raw
 or escaped, is ``invalid`` (``script_breakout``) and nothing else is reported: the scan runs first, on the raw text
-and its ``\\uXXXX`` escapes decoded, so it wins even when the script cannot be parsed or is too deep. Self-serving (``invalid``, zero
+and on it with ``\\/`` and ``\\uXXXX`` escapes decoded, so it wins even when the script cannot be parsed or is too
+deep. Self-serving (``invalid``, zero
 tolerance): review or rating markup on a LocalBusiness or Organization; and any Review or AggregateRating, top-level
 or nested, whose itemReviewed is the business: a listed business type (a list ``@type`` counts when any element is
-one), the ``@id`` of a business object on the page, or the business's name (the client's business name passed to
-``validate``, and the name of every business object anywhere on the page, top level, inside ``@graph`` or nested,
-except under ``brand`` or ``author``, case aside); a Product carrying the business's name or ``@id`` with a review or
-rating is the business marked up as a Product and is self-serving too. Every ``@id`` is resolved against the
-``page_url`` given to ``validate`` (``run`` passes the page's URL); with no page URL, a fragment-only ``@id`` also
-matches an absolute one with the same fragment.
+one), the ``@id`` of a business object on the page, or the business's name. Identity is one function,
+``_Identity`` (see its docstring), that generation and validation both call: business names and @ids come from the
+client's business name and from every node of a ``BUSINESS_TYPES`` type at any depth (``@graph``, nested, ``brand``
+and ``author`` included); @ids are resolved against the page URL and normalised (scheme and host lower-cased, default
+port dropped, empty path "/"); a page URL of None or "" means a fragment-only @id also matches an absolute one with
+the same fragment. The rated item ITSELF must not be the business: a Product carrying the business's name or @id
+with a review or rating is self-serving, while a Product whose ``brand`` is the business may be rated. A rated item
+whose own name or @id matches a node of a type in neither ``BUSINESS_TYPES`` nor ``KNOWN_OTHER_TYPES`` is
+``business_unverified`` (``needs_review``, never ``valid``). ``BUSINESS_TYPES`` covers the schema.org LocalBusiness
+families and Organization's other subtypes listed in the code; a business type outside that list is not recognised as
+a business (its node is unknown, so a rated match is ``business_unverified``).
 What a Review or AggregateRating rates must be a Product or the business: any other itemReviewed object is
 ``needs_review`` and a non-object one is ``invalid``. A Product needs at least one non-empty offers, review or
 aggregateRating; an empty list there is ``invalid_value``. Rating consistency (AggregateRating): a review count above the rating
@@ -93,7 +102,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Optional
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import nap
 
@@ -101,17 +110,52 @@ CONTEXT = "https://schema.org"
 GOOD_CONTEXTS = frozenset({"https://schema.org", "https://schema.org/", "http://schema.org", "http://schema.org/"})
 LOCAL_BUSINESS_TYPES = frozenset({"LocalBusiness", "Dentist", "Plumber", "HVACBusiness", "AutoRepair", "Restaurant",
                                   "InsuranceAgency", "LegalService", "HealthAndBeautyBusiness"})
-ORGANIZATION_TYPES = LOCAL_BUSINESS_TYPES | {"Organization"}
+ORGANIZATION_TYPES = LOCAL_BUSINESS_TYPES | {"Organization"}          # the business types generation writes
 SUPPORTED_TYPES = ORGANIZATION_TYPES | {"Product", "FAQPage", "BreadcrumbList"}
+# Every schema.org LocalBusiness and Organization subtype the validator and the identity rule recognise as a business
+# (AEGIS X3 round 3): LocalBusiness and its subtype families (automotive, food, health and beauty, home and
+# construction, legal, lodging, medical, sports, stores, ...), and Organization's other subtypes. A node of any type
+# outside these and ``KNOWN_OTHER_TYPES`` is unknown: a rated item that matches one is ``business_unverified``.
+LOCAL_BUSINESS_FAMILY = frozenset({
+    "LocalBusiness", "AnimalShelter", "ArchiveOrganization", "AutomotiveBusiness", "AutoBodyShop", "AutoDealer",
+    "AutoPartsStore", "AutoRental", "AutoRepair", "AutoWash", "GasStation", "MotorcycleDealer", "MotorcycleRepair",
+    "ChildCare", "Dentist", "DryCleaningOrLaundry", "EmergencyService", "FireStation", "Hospital", "PoliceStation",
+    "EmploymentAgency", "EntertainmentBusiness", "AdultEntertainment", "AmusementPark", "ArtGallery", "Casino",
+    "ComedyClub", "MovieTheater", "NightClub", "FinancialService", "AccountingService", "AutomatedTeller",
+    "BankOrCreditUnion", "InsuranceAgency", "FoodEstablishment", "Bakery", "BarOrPub", "Brewery", "CafeOrCoffeeShop",
+    "Distillery", "FastFoodRestaurant", "IceCreamShop", "Restaurant", "Winery", "GovernmentOffice", "PostOffice",
+    "HealthAndBeautyBusiness", "BeautySalon", "DaySpa", "HairSalon", "HealthClub", "NailSalon", "TattooParlor",
+    "HomeAndConstructionBusiness", "Electrician", "GeneralContractor", "HVACBusiness", "HousePainter", "Locksmith",
+    "MovingCompany", "Plumber", "RoofingContractor", "InternetCafe", "LegalService", "Attorney", "Notary", "Library",
+    "LodgingBusiness", "BedAndBreakfast", "Campground", "Hostel", "Hotel", "Motel", "Resort", "VacationRental",
+    "MedicalBusiness", "MedicalClinic", "Optician", "Pharmacy", "Physician", "ProfessionalService", "RadioStation",
+    "RealEstateAgent", "RecyclingCenter", "SelfStorage", "ShoppingCenter", "SportsActivityLocation", "BowlingAlley",
+    "ExerciseGym", "GolfCourse", "PublicSwimmingPool", "SkiResort", "SportsClub", "StadiumOrArena", "TennisComplex",
+    "Store", "BikeStore", "BookStore", "ClothingStore", "ComputerStore", "ConvenienceStore", "DepartmentStore",
+    "ElectronicsStore", "Florist", "FurnitureStore", "GardenStore", "GroceryStore", "HardwareStore", "HobbyShop",
+    "HomeGoodsStore", "JewelryStore", "LiquorStore", "MensClothingStore", "MobilePhoneStore", "MovieRentalStore",
+    "MusicStore", "OfficeEquipmentStore", "OutletStore", "PawnShop", "PetStore", "ShoeStore", "SportingGoodsStore",
+    "TireShop", "ToyStore", "WholesaleStore", "TelevisionStation", "TouristInformationCenter", "TravelAgency"})
+BUSINESS_TYPES = LOCAL_BUSINESS_FAMILY | frozenset({
+    "Organization", "Airline", "Consortium", "Cooperative", "Corporation", "EducationalOrganization",
+    "CollegeOrUniversity", "ElementarySchool", "HighSchool", "MiddleSchool", "Preschool", "School", "FundingScheme",
+    "GovernmentOrganization", "LibrarySystem", "MedicalOrganization", "DiagnosticLab", "VeterinaryCare", "NGO",
+    "NewsMediaOrganization", "OnlineBusiness", "OnlineStore", "PerformingGroup", "DanceGroup", "MusicGroup",
+    "TheaterGroup", "PoliticalParty", "Project", "FundingAgency", "ResearchProject", "ResearchOrganization",
+    "SearchRescueOrganization", "SportsOrganization", "SportsTeam", "WorkersUnion"})
+KNOWN_OTHER_TYPES = frozenset({"Product", "Offer", "AggregateOffer", "Review", "AggregateRating", "Rating", "Person",
+                               "Brand", "PostalAddress", "FAQPage", "Question", "Answer", "BreadcrumbList", "ListItem",
+                               "WebPage", "WebSite", "ImageObject"})
 
 REFUSAL_REASONS = frozenset({"not_on_page", "case_differs", "missing_required", "self_serving_review", "fake_rating",
                              "fake_review", "cannot_verify", "invalid_client_value", "unsafe_text", "unsupported_type",
                              "page_content_unavailable", "client_data_unavailable", "no_client_data",
-                             "type_mismatch", "failed_self_check"})
+                             "type_mismatch", "failed_self_check", "business_unverified"})
 HARD_FINDINGS = frozenset({"unparseable_json", "bad_context", "missing_required", "invalid_value",
                            "self_serving_review", "not_on_page", "fake_rating", "script_breakout"})
 REVIEW_FINDINGS = frozenset({"unknown_type", "unknown_property", "page_content_unavailable", "case_differs",
-                             "value_needs_review", "unsupported_shape", "unsafe_text", "cannot_verify"})
+                             "value_needs_review", "unsupported_shape", "unsafe_text", "cannot_verify",
+                             "business_unverified"})
 FAQ_ADVISORY = "faq_rich_results_limited_to_authoritative_government_and_health_sites"
 
 # bounds: anything larger is malformed input (ValueError)
@@ -368,6 +412,11 @@ class _Page:
                 self.phone_runs.setdefault(d, _norm(r))
         self.images, self.links = set(vis["images"]), set(vis["links"])
         self.prices = {(d, x["currency"]) for x in vis["prices"] for d in [_decimal(x["amount"])] if d is not None}
+        self.price_text = {}             # (amount, currency) -> the first shown amount, exactly as shown
+        for x in vis["prices"]:
+            d = _decimal(x["amount"])
+            if d is not None:
+                self.price_text.setdefault((d, x["currency"]), x["amount"])
         self.reviews = vis["reviews"]
         self.shown_reviews = [(_norm(r["author"]), _decimal(r["ratingValue"]),
                                None if r["body"] is None else _norm(r["body"]), r["datePublished"],
@@ -540,7 +589,7 @@ def _business_block(t: str, biz: Optional[dict], page: _Page):
     return block, out.refusals
 
 
-def _product_block(p: Optional[dict], page: _Page, business_name: Optional[str] = None):
+def _product_block(p: Optional[dict], page: _Page, identity: Optional["_Identity"] = None):
     out = _Out("Product")
     if p is None:
         out.refuse("*", "no_client_data")
@@ -563,14 +612,18 @@ def _product_block(p: Optional[dict], page: _Page, business_name: Optional[str] 
         if price is None or p["currency"] is None or not _CURRENCY.fullmatch(p["currency"]):
             out.refuse("offers", "invalid_client_value")
         elif (price, p["currency"]) in page.prices:
-            block["offers"] = {"@type": "Offer", "price": p["price"], "priceCurrency": p["currency"]}
+            # the amount decides it is the same price; what is written is the amount exactly as the page shows it
+            block["offers"] = {"@type": "Offer", "price": page.price_text[(price, p["currency"])],
+                               "priceCurrency": p["currency"]}
         else:
             out.refuse("offers", "not_on_page")
-    # a product carrying the business's own name is the business: its stars are self-serving (AEGIS X3 round 2)
-    own = _name_key(p["name"]) is not None and _name_key(p["name"]) == _name_key(business_name)
+    # the same identity rule as validation: a product that is the business gets no stars (AEGIS X3 rounds 2-3)
+    who = "other" if identity is None else identity.classify({"@type": "Product", "name": p["name"]})
+    own = who != "other"
+    own_reason = "self_serving_review" if who == "self" else "business_unverified"
     r = p["rating"]
     if r is not None and own:
-        out.refuse("aggregateRating", "self_serving_review")
+        out.refuse("aggregateRating", own_reason)
     elif r is not None:
         value = _decimal(r["ratingValue"])
         if value is None:
@@ -590,7 +643,7 @@ def _product_block(p: Optional[dict], page: _Page, business_name: Optional[str] 
                 out.refuse("aggregateRating", "not_on_page")
     reviews = []
     if own and p["reviews"]:
-        out.refuse("review", "self_serving_review")
+        out.refuse("review", own_reason)
     for k, rv in enumerate([] if own else p["reviews"]):
         stars = _decimal(rv["ratingValue"])
         texts = [rv["author"]] + [x for x in (rv["body"], rv["datePublished"]) if x is not None]
@@ -662,9 +715,28 @@ def _breadcrumb_block(trail: Optional[list], page: _Page):
     return None, out.refusals
 
 
+def _existing_docs(scripts: list) -> list:
+    docs = []
+    for text in scripts:
+        try:
+            docs.append(_try_parse(text))
+        except Exception:                # never abort the page for one hostile script
+            docs.append(None)
+    return docs
+
+
+def _client_names(p: dict) -> list:
+    biz = (p["client"] or {}).get("business")
+    return [biz["name"]] if biz is not None and biz["name"] is not None else []
+
+
 def _generate(p: dict) -> tuple:
     blocks, refusals = [], []
     page = _Page(p["visible"]) if p["visible"] is not None else None
+    try:
+        identity = _Identity(_client_names(p), _existing_docs(p["scripts"]), p["url"] or None)
+    except Exception:
+        identity = _Identity(_client_names(p), [], p["url"] or None)
     for t in p["requested_types"]:
         if t not in SUPPORTED_TYPES:
             refusals.append(Refusal(t, "*", "unsupported_type", None))
@@ -675,8 +747,7 @@ def _generate(p: dict) -> tuple:
         else:
             c = p["client"]
             if t == "Product":
-                biz = c["business"]
-                block, refs = _product_block(c["product"], page, None if biz is None else biz["name"])
+                block, refs = _product_block(c["product"], page, identity)
             elif t == "FAQPage":
                 block, refs = _faq_block(c["faq"], page)
             elif t == "BreadcrumbList":
@@ -687,12 +758,11 @@ def _generate(p: dict) -> tuple:
             if block is not None:
                 blocks.append(block)
     if blocks:
-        # every block is checked by this module's own validator, together, as the page will carry them; a block it
-        # does not call valid is never written (AEGIS X3 round 2: generation and validation can never disagree)
-        biz = (p["client"] or {}).get("business")
-        names = [biz["name"]] if biz is not None and biz["name"] is not None else []
-        verdicts = _verdicts([json.dumps(b) for b in blocks], page, names, p["url"])
-        for b, v in zip(list(blocks), verdicts):
+        # every block is checked by this module's own validator together with the page's existing scripts, as the
+        # page will carry them, with the same names and page URL; a block it does not call valid is never written
+        # (AEGIS X3 rounds 2-3)
+        verdicts = _verdicts(list(p["scripts"]) + [json.dumps(b) for b in blocks], page, _client_names(p), p["url"])
+        for b, v in zip(list(blocks), verdicts[len(p["scripts"]):]):
             if v.verdict != "valid":
                 blocks.remove(b)
                 refusals.append(Refusal(b["@type"], "*", "failed_self_check", None))
@@ -711,8 +781,8 @@ _KNOWN = {
                                   "itemReviewed"}),
     "Review": frozenset({"@type", "author", "reviewRating", "reviewBody", "datePublished", "itemReviewed"}),
     "Rating": frozenset({"@type", "ratingValue", "bestRating", "worstRating"}),
-    "Person": frozenset({"@type", "name"}),
-    "Brand": frozenset({"@type", "name"}),
+    "Person": frozenset({"@type", "@id", "name"}),
+    "Brand": frozenset({"@type", "@id", "name"}),
     "PostalAddress": frozenset({"@type", "streetAddress", "addressLocality", "addressRegion", "postalCode",
                                 "addressCountry"}),
     "FAQPage": frozenset({"@context", "@type", "@id", "mainEntity"}),
@@ -780,21 +850,41 @@ def _name_key(name) -> Optional[str]:
     return _norm(name).casefold()
 
 
-_NOT_THE_BUSINESS = frozenset({"brand", "author"})     # these name a maker or a reviewer, not the page's business
+def _norm_url(url: str) -> str:
+    """One form for one address: scheme and host lower-cased, the default port (:443 for https, :80 for http)
+    dropped, an empty path made "/"; path, query and fragment kept as written. Unreadable addresses stay as written."""
+    try:
+        parts = urlsplit(url)
+        if not parts.scheme or not parts.netloc:
+            return url
+        scheme, host = parts.scheme.lower(), (parts.hostname or "")
+        port = parts.port
+    except ValueError:
+        return url
+    netloc = host + ("" if port is None or (scheme, port) in (("https", 443), ("http", 80)) else f":{port}")
+    if "@" in parts.netloc:
+        netloc = parts.netloc.rpartition("@")[0] + "@" + netloc
+    return urlunsplit((scheme, netloc, parts.path or "/", parts.query, parts.fragment))
 
 
 class _Identity:
-    """Who the business is on this page: the client's business name, and the name and @id of every LocalBusiness or
-    Organization object anywhere in the page's scripts (top level, inside ``@graph``, or nested; not under ``brand`` or
-    ``author``). Every @id is resolved against the page URL, so "#org" and "https://site.test/#org" on that page are
-    one node; with no page URL, a fragment-only @id also matches an absolute one with the same fragment. Anything
-    rated under one of these is self-serving."""
+    """THE identity rule, the one function generation and validation both call (AEGIS X3 round 3).
+
+    Who the business is on a page: the client's business name, and the name and @id of every node of a business type
+    (``BUSINESS_TYPES``) at any depth of any script on the page: top level, inside ``@graph``, nested, under
+    ``brand`` and ``author`` too. Every @id is resolved against the page URL and both are normalised (``_norm_url``);
+    with no page URL (None or ""), a fragment-only @id also matches an absolute one with the same fragment. Nodes of a
+    type that is neither a business type nor in ``KNOWN_OTHER_TYPES`` are remembered as unknown.
+
+    ``classify`` judges a rated item by ITSELF: "self" when it has a business type, or its own @id resolves to a
+    business @id, or its own name equals a business name (NFKC, case folded); "unverified" when its own @id or name
+    matches an unknown node (fail closed: a person checks); otherwise "other". A Product whose brand is the business
+    is not the business: own-brand products may carry ratings."""
 
     def __init__(self, names, docs, base_url: Optional[str] = None):
-        self.base = base_url
+        self.base = _norm_url(base_url) if base_url else None
         self.names = {k for k in (_name_key(n) for n in names) if k is not None}
-        self.ids = set()
-        self.fragments = set()
+        self.ids, self.fragments, self.unknown_names, self.unknown_ids = set(), set(), set(), set()
         stack = [d for d in docs if d is not None]
         while stack:
             x = stack.pop()
@@ -803,21 +893,27 @@ class _Identity:
                 continue
             if type(x) is not dict:
                 continue
-            if set(_types(x.get("@type")) or ()) & ORGANIZATION_TYPES:
-                k = _name_key(x.get("name"))
-                if k is not None:
-                    self.names.add(k)
-                if type(x.get("@id")) is str and x["@id"]:
-                    self.ids.add(self.resolve(x["@id"]))
-                    self.fragments.add(self.fragment(x["@id"]))
-            stack += [v for key, v in x.items() if key not in _NOT_THE_BUSINESS]
+            ts = set(_types(x.get("@type")) or ())
+            ident = x.get("@id") if type(x.get("@id")) is str and x["@id"] else None
+            if ts & BUSINESS_TYPES:
+                if _name_key(x.get("name")) is not None:
+                    self.names.add(_name_key(x.get("name")))
+                if ident is not None:
+                    self.ids.add(self.resolve(ident))
+                    self.fragments.add(self.fragment(ident))
+            elif ts and not ts & KNOWN_OTHER_TYPES:
+                if _name_key(x.get("name")) is not None:
+                    self.unknown_names.add(_name_key(x.get("name")))
+                if ident is not None:
+                    self.unknown_ids.add(self.resolve(ident))
+            stack += list(x.values())
         self.fragments.discard(None)
 
     def resolve(self, ident: str) -> str:
         if self.base is None:
-            return ident
+            return _norm_url(ident)
         try:
-            return urljoin(self.base, ident)
+            return _norm_url(urljoin(self.base, ident))
         except ValueError:
             return ident
 
@@ -825,18 +921,22 @@ class _Identity:
     def fragment(ident: str) -> Optional[str]:
         return ident.partition("#")[2] or None if "#" in ident else None
 
-    def same_node(self, ident) -> bool:
+    def _same(self, ident, ids: set) -> bool:
         if type(ident) is not str or not ident:
             return False
-        if self.resolve(ident) in self.ids:
+        if self.resolve(ident) in ids:
             return True
         # no page URL to resolve against: "#org" and ".../#org" are taken as one node (fails toward self-serving)
-        return self.base is None and self.fragment(ident) in self.fragments and (
+        return ids is self.ids and self.base is None and self.fragment(ident) in self.fragments and (
             ident.startswith("#") or any(i.startswith("#") for i in self.ids))
 
-    def is_business(self, obj: dict) -> bool:
-        return bool(set(_types(obj.get("@type")) or ()) & ORGANIZATION_TYPES) \
-            or self.same_node(obj.get("@id")) or _name_key(obj.get("name")) in self.names
+    def classify(self, obj: dict) -> str:
+        if set(_types(obj.get("@type")) or ()) & BUSINESS_TYPES or self._same(obj.get("@id"), self.ids) \
+                or _name_key(obj.get("name")) in self.names:
+            return "self"
+        if self._same(obj.get("@id"), self.unknown_ids) or _name_key(obj.get("name")) in self.unknown_names:
+            return "unverified"
+        return "other"
 
 
 class _Validator:
@@ -913,8 +1013,12 @@ class _Validator:
         if type(item) is not dict:
             self.note("invalid_value", path)              # a bare reference: what is rated is unknown
             return "other"
-        if self.identity.is_business(item):
+        who = self.identity.classify(item)
+        if who == "self":
             self.note("self_serving_review", path)
+            return "self"
+        if who == "unverified":              # it matches a node of a type the rules do not know: a person checks
+            self.note("business_unverified", path)
             return "self"
         if "Product" in (_types(item.get("@type")) or ()):
             self.product(item, path, as_item=True)
@@ -926,7 +1030,8 @@ class _Validator:
 
     # -------------------------------------------------------------------------------------------- per type
     def business(self, obj: dict, t: str) -> None:
-        self.known(obj, "business", (), frozenset({"priceRange"}) if t != "Organization" else frozenset())
+        local = t in LOCAL_BUSINESS_FAMILY           # address and price range belong to a local business
+        self.known(obj, "business", (), frozenset({"priceRange"}) if local else frozenset())
         self.shown_text(obj, "name", (), required=True)
         if "address" in obj:
             a = obj["address"]
@@ -936,7 +1041,7 @@ class _Validator:
                 self.known(a, "PostalAddress", ("address",))
                 for part in ("streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry"):
                     self.shown_text(a, part, ("address",))
-        elif t != "Organization":
+        elif local:
             self.note("missing_required", ("address",))
         if "telephone" in obj:
             v = obj["telephone"]
@@ -949,7 +1054,7 @@ class _Validator:
             if key in obj:
                 self.shown_address(obj, key, pool, ())
         self.shown_text(obj, "description", ())
-        if t != "Organization":
+        if local:
             self.shown_text(obj, "priceRange", ())
         if "sameAs" in obj:
             same = obj["sameAs"]
@@ -1119,14 +1224,14 @@ class _Validator:
             elif self.type_ok(b, frozenset({"Brand", "Organization"}), path + ("brand",)):
                 self.known(b, "Brand", path + ("brand",))
                 self.shown_text(b, "name", path + ("brand",), required=True)
-        own = self.identity.is_business(obj)          # the business marked up as a Product to get stars
+        who = self.identity.classify(obj)          # the business marked up as a Product to get stars
         counted = False
         for key in ("offers", "review", "aggregateRating"):
             if key not in obj:
                 continue
             v = obj[key]
-            if key != "offers" and own:
-                self.note("self_serving_review", path + (key,))
+            if key != "offers" and who != "other":
+                self.note("self_serving_review" if who == "self" else "business_unverified", path + (key,))
                 counted = True
                 continue
             if type(v) is list and key != "aggregateRating":
@@ -1243,7 +1348,8 @@ _U_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tuple:
     # the breakout scan comes first, on the raw text and on its \u escapes decoded, so it wins over every other
     # finding (a script too deep to measure or to parse included)
-    if _breakout(text) or _breakout(_U_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)):
+    decoded = _U_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text.replace("\\/", "/"))
+    if _breakout(text) or _breakout(decoded):
         return (Finding("script_breakout", ()),)
     try:
         doc = _parse(text)
@@ -1266,7 +1372,7 @@ def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tupl
     if type(ctx) is not str or ctx not in GOOD_CONTEXTS:
         v.note("bad_context", ("@context",))
     ts = _types(doc.get("@type"))
-    org = [t for t in ts or () if t in ORGANIZATION_TYPES]
+    org = [t for t in ts or () if t in BUSINESS_TYPES]
     if org:                              # a list @type counts as a business when any element is one
         v.business(doc, org[0])
     elif ts == ("Product",):
@@ -1285,12 +1391,8 @@ def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tupl
 
 
 def _verdicts(scripts: list, page: Optional[_Page], business_names=(), page_url: Optional[str] = None) -> tuple:
-    docs = []
-    for text in scripts:
-        try:
-            docs.append(_try_parse(text))
-        except Exception:                # never abort the page for one hostile script
-            docs.append(None)
+    docs = _existing_docs(scripts)
+    page_url = page_url or None          # "" is no page URL
     try:
         identity = _Identity(business_names, docs, page_url)
     except Exception:                    # a hostile document cannot stop the page: names only
@@ -1394,9 +1496,8 @@ def run(page: dict) -> PageResult:
     def go():
         p = _read_page(page)
         blocks, refusals = _generate(p)
-        biz = (p["client"] or {}).get("business")
-        names = [biz["name"]] if biz is not None and biz["name"] is not None else []
-        validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]), names, p["url"])
+        validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]), _client_names(p),
+                               p["url"])
         advisories = (FAQ_ADVISORY,) if any(b["@type"] == "FAQPage" for b in blocks) else ()
         return PageResult(p["page_id"], blocks, refusals, validation, advisories)
     return _guard(go)

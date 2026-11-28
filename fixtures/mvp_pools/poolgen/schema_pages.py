@@ -78,7 +78,8 @@ GEN = {
                 "stale_price_only", "rating_out_of_range", "rating_count_zero", "rating_source", "rating_mean",
                 "rating_more_visible", "rating_hidden", "review_hidden", "fake_review_source", "fake_review_range",
                 "extra_visible_review", "all_reviews_consistent", "no_client_product", "summary_scale_10",
-                "summary_scale_5_trap", "review_scale_10", "description_breakout", "product_named_as_business"),
+                "summary_scale_5_trap", "review_scale_10", "description_breakout", "product_named_as_business",
+                "product_named_as_legal_name"),
     "faq": ("clean", "clean", "space_trap", "answer_differs", "all_answers_differ", "question_hidden", "no_client_faq"),
 }
 KIND_COUNTS = (("product", 128), ("faq", 64), ("home", 64), ("about", 64))
@@ -89,7 +90,7 @@ CLEANISH = {"clean", "space_trap", "phone_format_trap", "price_format_trap", "al
 MARKUP_COMMON = ("valid", "valid", "ctx_http", "ctx_slash", "ctx_missing", "ctx_other", "unknown_property",
                  "unknown_type", "unparseable", "dup_key", "breakout")
 BUSINESS_MARKUP = ("name_changed", "drop_name", "self_serving_added", "standalone_self_review", "list_type_self",
-                   "self_by_id", "self_by_absolute_id", "self_in_graph")
+                   "self_by_id", "self_by_absolute_id", "self_in_graph", "self_by_variant_id")
 MARKUP = {
     "home": MARKUP_COMMON + BUSINESS_MARKUP + ("drop_address",),
     "about": MARKUP_COMMON + BUSINESS_MARKUP,
@@ -100,7 +101,9 @@ MARKUP = {
                                 "best_equals_value", "rating_count_mismatch", "review_count_above_rating_count",
                                 "review_scale", "nested_self_rating", "product_named_as_business", "aggregate_offer",
                                 # AEGIS X3 round 2
-                                "rating_count_only_more_shown"),
+                                "rating_count_only_more_shown",
+                                # AEGIS X3 round 3
+                                "self_under_brand"),
     "faq": MARKUP_COMMON + ("drop_answer", "answer_changed"),
 }
 MARKUP_BREADCRUMB = ("valid", "zero_based", "drop_position", "name_changed", "truncated")
@@ -214,7 +217,7 @@ def _review_block(r: dict) -> dict:
             "datePublished": r["datePublished"]}
 
 
-def _product_block(p: dict, hidden: set, review_idx: list[int]) -> dict:
+def _product_block(p: dict, hidden: set, review_idx: list[int], shown_price: str) -> dict:
     b = {"@type": "Product", "name": p["name"]}
     for prop in ("description", "image", "sku"):
         if prop not in hidden:
@@ -222,7 +225,7 @@ def _product_block(p: dict, hidden: set, review_idx: list[int]) -> dict:
     if "brand" not in hidden:
         b["brand"] = {"@type": "Brand", "name": p["brand"]}
     if "offers" not in hidden:
-        b["offers"] = {"@type": "Offer", "price": p["price"], "priceCurrency": p["currency"]}
+        b["offers"] = {"@type": "Offer", "price": shown_price, "priceCurrency": p["currency"]}   # as shown
     if p["rating"] is not None and "aggregateRating" not in hidden:
         b["aggregateRating"] = {"@type": "AggregateRating", "ratingValue": p["rating"]["ratingValue"],
                                 "reviewCount": p["rating"]["reviewCount"]}
@@ -407,7 +410,8 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[
     elif cond == "review_scale_10":
         scale_k = s.below(len(p["reviews"]))
         refusals.append(_refusal(T, "review", "not_on_page", scale_k))
-    elif cond == "product_named_as_business":   # the client's product carries the business's own name
+    elif cond in ("product_named_as_business", "product_named_as_legal_name"):
+        # the client's product carries the business's own name (or the legal name the page's markup gives it)
         hidden.add("aggregateRating")
         refusals += [_refusal(T, "aggregateRating", "self_serving_review"), _refusal(T, "review", "self_serving_review")]
     elif cond == "description_breakout":
@@ -429,8 +433,8 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[
         elif cond == "summary_scale_5_trap":     # an explicit 5-point scale and a ratings count: still written
             vis["rating_summary"].update(bestRating="5", ratingCount=p["rating"]["reviewCount"] + 7)
     fake = {r["ref"] for r in refusals if r["reason"] in ("fake_review", "not_on_page") and r["property"] == "review"}
-    emit_reviews = [] if cond == "product_named_as_business" else [k for k in shown if k not in fake]
-    block = _product_block(p, hidden, emit_reviews)
+    emit_reviews = [] if cond.startswith("product_named_as_") else [k for k in shown if k not in fake]
+    block = _product_block(p, hidden, emit_reviews, shown_price)
     if "*" in {r["property"] for r in refusals}:
         block = None
     return block, refusals
@@ -510,6 +514,8 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
         find = [("unknown_property", [prop])]
     elif mut == "unknown_type":
         b["@type"] = s.pick(UNSUPPORTED)
+        if "name" in b:                         # another thing, not a second name for this page's subject
+            b["name"] = b["name"] + " Kit"
         find = [("unknown_type", ["@type"])]
     elif mut == "unparseable":
         return [(_script(ctx, b)[:-1], [("unparseable_json", [])])]
@@ -575,15 +581,23 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
                   "author": {"@type": "Person", "name": s.pick(AUTHORS)},
                   "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
         return [(_script(ctx, b), []), (_script(ctx, review), [("self_serving_review", ["itemReviewed"])])]
-    elif mut in ("self_by_absolute_id", "self_in_graph"):    # AEGIS X3 round 2: one node, written two ways
+    elif mut in ("self_by_absolute_id", "self_in_graph", "self_by_variant_id"):   # AEGIS X3 rounds 2-3
         b["@id"] = "#org"
+        scheme, _, rest = page_url.partition("://")
+        host, slash, path = rest.partition("/")
+        variant = f"{scheme.upper()}://{host.upper()}:443/{path}#org"        # the same address, written another way
+        target = {"self_by_absolute_id": page_url + "#org", "self_in_graph": "#org", "self_by_variant_id": variant}[mut]
         review = {"@type": "Review",
-                  "itemReviewed": {"@id": page_url + "#org" if mut == "self_by_absolute_id" else "#org"},
+                  "itemReviewed": {"@id": target},
                   "author": {"@type": "Person", "name": s.pick(AUTHORS)},
                   "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
-        first = (_script(ctx, b), []) if mut == "self_by_absolute_id" else \
+        first = (_script(ctx, b), []) if mut != "self_in_graph" else \
             (json.dumps({"@context": ctx, "@graph": [b]}), [("unsupported_shape", [])])
         return [first, (_script(ctx, review), [("self_serving_review", ["itemReviewed"])])]
+    elif mut == "self_under_brand":            # the business declared only as a brand: the brand may rate, the business may not
+        b["brand"] = {"@type": "Organization", "@id": "#org", "name": block["brand"]["name"]}
+        starred = {"@type": "Product", "@id": "#org", "name": block["name"], "aggregateRating": b["aggregateRating"]}
+        return [(_script(ctx, b), []), (_script(ctx, starred), [("self_serving_review", ["aggregateRating"])])]
     elif mut == "rating_count_only_more_shown":     # the shown reviews must fit a ratingCount too
         del b["aggregateRating"]["reviewCount"]
         b["aggregateRating"]["ratingCount"] = shown_reviews - 1
@@ -649,7 +663,7 @@ REVIEW_CODES = {"unknown_type", "unknown_property", "page_content_unavailable", 
 NEEDS = {"rating_range": "aggregateRating", "best_equals_value": "aggregateRating", "rating_count_mismatch":
          "aggregateRating", "review_count_above_rating_count": "aggregateRating", "nested_self_rating": "aggregateRating",
          "review_range": "review", "review_scale": "review", "standalone_product_review": "review",
-         "standalone_offpage_product": "review"}
+         "standalone_offpage_product": "review", "self_under_brand": "aggregateRating"}
 
 
 def _row(index: int, find: list[tuple]) -> dict:
@@ -696,6 +710,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             p = _product(s.child("product"), biz)
             if cond == "product_named_as_business":
                 p["name"] = biz["name"]
+            elif cond == "product_named_as_legal_name":
+                p["name"] = biz["name"] + " Group LLC"
             client["product"] = p
             requested.append("Product")
             if cond == "no_client_product":
@@ -770,6 +786,11 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 validation.append(_row(len(scripts), bfind))
                 scripts.append(btext)
                 marks.append("bc_" + bmut)
+        if cond == "product_named_as_legal_name":     # the page's own markup names the business by its legal name
+            scripts.append(json.dumps({"@context": CTX_HTTPS, "@type": "Organization", "@id": "#org",
+                                       "name": p["name"]}))
+            validation.append(_row(0, []))
+            marks.append("legal_name_org")
         page_id = common.opaque_id("page", seed, POOL_ID, i)
         pages.append({
             "fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "page_id": page_id, "url": page_url,

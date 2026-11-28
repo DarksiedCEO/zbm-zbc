@@ -1732,3 +1732,35 @@ three new Highs and two review items, each fixed, planted (X3 pins re-made) and 
 Still disclosed: business identity is the exact name after NFKC and case folding (a reworded name is not caught), and
 the validator compares a markup telephone to the page by digits. A price shown as "49.9" is written as the client's
 "49.90" (the same decimal amount; the formatting trap).
+
+AEGIS round 3 for SEO-X3 (Nov 28 2026, Inquisitor on 5d36f2b4): every round-1 and round-2 repro held and the
+held-out seeds were clean; three new self-serving bypasses (High) and three review items. Identity is now **one
+fail-closed function**, `_Identity` (`classify`: "self" / "unverified" / "other"), that generation and validation both
+call and the oracle mirrors (`Ident.who`):
+- **c1** generation builds identity from the client's business name AND the page's existing scripts (a legal name such
+  as "Desert Sky Dental Group LLC" on the page's Organization node counts), and the self-check runs `validate` on the
+  existing scripts plus every new block together; a new block it does not call `valid` is dropped
+  (`failed_self_check`). Pool: `product_named_as_legal_name`.
+- **c2** every @id and the page URL are normalised (scheme and host lower-cased, :443/:80 dropped, empty path "/",
+  fragment kept) before comparing; a page URL of "" is treated like None (the fragment fallback applies). Pool:
+  `self_by_variant_id` (upper-case host with :443).
+- **c3** business identities come from every node at any depth, `brand` and `author` included; the test is whether the
+  rated item ITSELF is the business (its own @id or name), so a Product whose brand is the business may still be
+  rated (Google allows ratings on a business's own-brand products). Pool: `self_under_brand` (the brand-is-business
+  product valid, a starred Product carrying the business @id invalid).
+- **c4** the raw-text breakout scan decodes `\/` as well as `\uXXXX`.
+- Unknown business types fail closed: `BUSINESS_TYPES` now covers the schema.org LocalBusiness families (automotive,
+  entertainment, financial, food, government office, health and beauty, home and construction, legal, lodging,
+  medical, sports locations, stores and their listed children, and the other LocalBusiness children listed in the
+  code) and Organization's other subtypes (Corporation, EducationalOrganization and schools, GovernmentOrganization,
+  MedicalOrganization, NGO, OnlineBusiness/OnlineStore, PerformingGroup, SportsOrganization/SportsTeam and the others
+  listed); a rated item whose own name or @id matches a node of any type outside these and the known non-business
+  types is `business_unverified` (`needs_review`, never `valid`), and generation writes no stars on it. Address and
+  priceRange rules apply to the LocalBusiness family. Not covered: schema.org types added after the list was written
+  or extension types; they are unknown, so the fail-closed rule applies.
+- **Price** is written exactly as the page shows it (as the telephone is): "49.9" on the page is written "49.9". The
+  key changed accordingly (X3 pins re-made only); the formatting-trap disclosure from round 2 is withdrawn.
+- The pool's `unknown_type` markup now also renames the retyped node, so it is not a second name for the page's subject.
+Bars after round 3 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+Still disclosed: business identity is the exact name after NFKC and case folding; the validator compares a markup
+telephone by digits.

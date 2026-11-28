@@ -166,6 +166,11 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
 - **AEGIS round 2 (Nov 28 2026):** also planted: a client product carrying the business's name (no stars written), a
   review of the business by an absolute `@id` and by an `@id` declared inside `@graph`, and a rating whose `ratingCount`
   is below the shown reviews. The oracle resolves `@id` against the page URL and reads business nodes at any depth.
+- **AEGIS round 3 (Nov 28 2026):** also planted: a client product named with the legal name found only in the page's
+  existing Organization markup, a review of the business by an @id written with an upper-case host and :443, and a
+  business declared only as a product's brand (that product valid, a starred Product carrying the business @id
+  invalid). The key writes the price as the page shows it. The oracle's `Ident` mirrors the agent's one identity
+  function: URL normalisation, every node including brand and author, unknown-type nodes.
 - **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
   exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
   appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count
