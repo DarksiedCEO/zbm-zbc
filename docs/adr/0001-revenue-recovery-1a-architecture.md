@@ -526,7 +526,7 @@ ValueError only; inputs are never mutated.
 **Bars on the DEV seeds** (`services/detection-py/tests/test_form_reply_tester.py`, RR pool B, dev-a/b/c, 140
 businesses each): 0 mismatches against the answer key on 420 businesses: 151 RR-S1 findings (all seven classes; the
 broken-form classes js error 29, captcha loop 25, dead endpoint 20, spam folder 23, all detected), 18 consent
-refusals, 60 controls clean, 0 needing a person. Reply time equals the planted minute on all 308 measured replies
+refusals, 60 controls with no false finding (one of them correctly refuses for missing consent), 0 needing a person. Reply time equals the planted minute on all 308 measured replies
 (the 240 and 241 minute lines both occur). A second pass with two tests already sent fails closed on every site that
 rate-limits after two submits; a pass past the agreed three refuses every dev-a business. Mutants that fill the honeypot, stop
 at step one, or move the slow line to 239 or 241 minutes each disagree with the key.
