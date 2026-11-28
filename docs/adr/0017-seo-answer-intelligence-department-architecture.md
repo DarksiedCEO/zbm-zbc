@@ -1683,7 +1683,7 @@ The rows are rebuilt from the plan's canonical JSON, so they hold plain values o
 - **Some errors escaped as something other than ValueError.** The same nested subclass could raise SystemExit straight out of the readers.
 
 **Fixed:**
-- Before anything is serialised, every nested value is now walked with exact JSON types: dict with str keys, list, tuple, str, int, finite float, bool, None. Depth is bounded. A subclass anywhere is refused, so no caller code runs while a plan is read.
+- Before anything is serialised, every nested value is now walked with exact JSON types: dict with str keys, list, tuple, str, int, finite float, bool, None. Depth is bounded. A subclass anywhere is refused, so no code from the caller's input runs while a plan is read.
 - Field names in `conflict_fields`, `writes`, `rollback` and `observed` must be known.
 - The plan is serialised exactly once. That one text is what is hashed, compared against the digest, and parsed for the rows or the release.
 
@@ -1699,3 +1699,4 @@ The rows are rebuilt from the plan's canonical JSON, so they hold plain values o
 - Each plan object's instance dict must hold exactly its own field names, as exact str keys.
 - `plan()` refuses non-finite numbers.
 - A test confirms that every plan `plan()` makes on the dev seeds can be read by `answer_rows` and `release_writes`.
+- AEGIS round 6 (subject c5184235): no High. One review note, accepted as out of scope: code already running in the caller's own process (a garbage-collector finalizer, a thread, a signal handler or a trace hook) can swap a value after it has been checked, or raise KeyboardInterrupt from inside these functions. No Python module can defend against that attacker, and the must-nevers still held. So the guarantees here are stated for the input: whatever the caller passes, whether JSON or hand-built objects, only ValueError escapes and none of the input's own code runs. KeyboardInterrupt and SystemExit raised by the process itself are deliberately not caught.

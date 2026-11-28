@@ -52,7 +52,9 @@ deep and 16 items per level); other keys in ``fields`` are not read. Every str r
 Anything malformed, or over these bounds, raises ValueError and nothing else; the caller's input is never changed and
 the plan shares no mutable object with it.
 
-Disclosed limits: the spec names the address and categories, but the pool and this module sync the five fields
+Disclosed limits: these guarantees are about the input. Code already running in the caller's own process (a
+finalizer, a thread, a signal handler) can still interfere, and KeyboardInterrupt or SystemExit raised by the process
+is not caught. The spec names the address and categories, but the pool and this module sync the five fields
 above (``primary_category`` only; no address and no secondary categories). A listing that was never synced has no
 ``last_sync_days_ago`` and is refused. The plan digest proves a plan is unchanged since it was approved, not that
 ``plan()`` produced it (it is a hash, not a signature).
@@ -333,7 +335,7 @@ def release_writes(sync_plan: object, approval: object) -> dict:
 
 def _plain(value: object, depth: int = 0) -> None:
     """Exact JSON types only (dict with str keys, list, tuple, str, int, float, bool, None), finite numbers, bounded
-    depth: no subclass anywhere, so no caller code runs while the plan is checked or serialised."""
+    depth: no subclass anywhere, so no code from the input runs while the plan is checked or serialised."""
     if depth > 12:
         raise ValueError("the plan nests too deep")
     t = type(value)
