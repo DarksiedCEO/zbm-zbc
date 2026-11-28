@@ -74,16 +74,27 @@ class _Repo:
     def git(self, *a):
         subprocess.run(["git", *a], cwd=self.root, check=True, capture_output=True)
 
-    def run(self, *args) -> tuple[int, str]:
+    def env(self, **extra) -> dict:
+        # the self-test itself runs in GitHub Actions (hygiene-static): a planted run is a local run unless a case
+        # says otherwise (in CI a pytest/cargo/go run without --base fails, ADR 0054)
+        e = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+        return dict(e, RUNNER_TEMP=str(self.work), **extra)
+
+    def commit(self, msg: str = "c") -> str:
+        self.git("add", "-A")
+        self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", msg, "--allow-empty")
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def run(self, *args, env: dict | None = None) -> tuple[int, str]:
         r = subprocess.run([sys.executable, str(self.root / "devtools" / "hygiene_check.py"), *args],
                            cwd=self.root, capture_output=True, text=True, timeout=120,
-                           env=dict(os.environ, RUNNER_TEMP=str(self.work)))
+                           env=self.env() if env is None else env)
         return r.returncode, r.stdout + r.stderr
 
     def run_portable(self, *args) -> tuple[int, str]:
         r = subprocess.run([sys.executable, "-c", PORTABLE_HARNESS, str(self.root / "devtools"), *args],
-                           cwd=self.root, capture_output=True, text=True, timeout=120,
-                           env=dict(os.environ, RUNNER_TEMP=str(self.work)))
+                           cwd=self.root, capture_output=True, text=True, timeout=120, env=self.env())
         return r.returncode, r.stdout + r.stderr
 
     def suite(self, shell: str, kind: str = "none", *extra, portable: bool = False,
@@ -239,12 +250,44 @@ class Dynamic(unittest.TestCase):
         self.assertRegex(out, r"still alive: command .*sleep 306")
         self.assertNotIn("ps -axo", out)
 
+    GO_AB = r"printf '=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n--- PASS: TestB (0.00s)\n'"
+
     def test_r6_write_then_check(self):
-        rc, out = self.r.suite(r"printf '=== RUN   TestA\n=== RUN   TestB\n=== RUN   TestB/sub\n'", "go", "--counts", "write")
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n=== RUN   TestB\n=== RUN   TestB/sub\n--- PASS: TestA (0s)\n'",
+                               "go", "--counts", "write")
         self.assertEqual(rc, 0, out)
         self.assertIn("| `go:probe` | 2 | go test -v |", (self.r.root / "docs" / "test-counts.md").read_text())
-        rc, out = self.r.suite(r"printf '=== RUN   TestA\n=== RUN   TestB\n'", "go")
+        rc, out = self.r.suite(self.GO_AB, "go")
         self.assertEqual(rc, 0, out)
+
+    def test_r6_the_counts_file_is_informational_for_go_cargo_and_pytest(self):
+        """ADR 0054: a go/cargo/pytest run no longer fails because its row in docs/test-counts.md is stale (the row
+        says 1; the run has 2) — the identity check against the base replaced the count."""
+        rc, out = self.r.suite(self.GO_AB, "go")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("R6-counts", out)
+
+    def test_r6_node_still_compares_its_row(self):
+        """node --test cannot list tests without running them: the dashboard keeps its checked row."""
+        rc, out = self.r.suite(r"printf '# tests 2\n# pass 2\n# fail 0\n'", "node")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-counts go:probe: docs/test-counts.md says 1, this run counted 2", out)
+        rc, out = self.r.suite(r"printf '# tests 1\n# pass 1\n# fail 0\n'", "node")
+        self.assertEqual(rc, 0, out)
+
+    def test_r6_zero_collected_or_zero_executed_fails(self):
+        rc, out = self.r.suite("true", "go")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-counts go:probe: could not determine how many tests ran", out)
+        rc, out = self.r.suite(r"printf 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured\n'", "cargo")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-counts go:probe: the run collected no test", out)
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n=== RUN   TestB\n'", "go")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-counts go:probe: no test executed (2 collected", out)
+        rc, out = self.r.suite(r"printf '# tests 1\n# pass 0\n# fail 0\n# skipped 0\n'", "node")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-counts go:probe: no test executed (1 collected", out)
 
     def _platform_only(self, row: int, entries: list) -> None:
         """docs row for go:probe = ``row`` (cargo-counted) and the suite's platform_only_tests = ``entries``."""
@@ -269,8 +312,7 @@ class Dynamic(unittest.TestCase):
         self._platform_only(3, self.LINUX_ONLY)
         rc, out = self.r.suite(self._cargo("a", "b"), "cargo", "--count-os", "darwin")
         self.assertEqual(rc, 0, out)
-        self.assertIn("tests counted: 2 (1 platform-only test(s) not on darwin: f5_linux_only); "
-                      "docs/test-counts.md row 3", out)
+        self.assertIn("tests counted: 2 (1 platform-only test(s) not on darwin: f5_linux_only); skips: 0", out)
         rc, out = self.r.suite(self._cargo("a", "b", "f5_linux_only"), "cargo", "--count-os", "linux")
         self.assertEqual(rc, 0, out)
         self.assertIn("tests counted: 3; skips: 0", out)
@@ -291,11 +333,19 @@ class Dynamic(unittest.TestCase):
                       "on linux", out)
 
     def test_r6_a_lost_test_on_another_os_still_fails(self):
+        """ADR 0054: the lost test is caught by name against the base (listed on the same OS, so the platform-only
+        test is absent there too and is not a removal)."""
         self._platform_only(3, self.LINUX_ONLY)
-        rc, out = self.r.suite(self._cargo("a"), "cargo", "--count-os", "darwin")
+        base = self.r.commit("base")
+        listing = "printf 'a: test\nb: test\n'"
+        rc, out = self.r.suite(self._cargo("a", "b"), "cargo", "--count-os", "darwin", "--base", base,
+                               "--base-list", listing)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 platform-only test(s) not on darwin: f5_linux_only", out)
+        rc, out = self.r.suite(self._cargo("a"), "cargo", "--count-os", "darwin", "--base", base,
+                               "--base-list", listing)
         self.assertEqual(rc, 1, out)
-        self.assertIn("HYGIENE R6-counts go:probe: docs/test-counts.md says 3 (expected 2 on darwin (1 platform-only "
-                      "test(s) not on darwin: f5_linux_only)), this run counted 1", out)
+        self.assertIn("HYGIENE R6-identity go:probe: b is on the base and missing here", out)
 
     def test_r6_write_on_another_os_counts_the_absent_platform_only_test(self):
         self._platform_only(9, self.LINUX_ONLY)
@@ -350,19 +400,20 @@ class Dynamic(unittest.TestCase):
         allow.write_text(json.dumps(d))
         self.r.git("add", "-A")
         self.r.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "allow")
-        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- SKIP: TestA (0.00s)\n'", "go")
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- SKIP: TestA (0.00s)\n=== RUN   TestB\n"
+                               r"--- PASS: TestB (0.00s)\n'", "go")
         self.assertEqual(rc, 0, out)
 
     def test_the_suites_own_exit_status_wins(self):
         rc, out = self.r.suite("exit 7")
         self.assertEqual(rc, 7, out)
 
-    def test_r5_an_unexpected_skip_and_r6_a_count_mismatch(self):
-        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- SKIP: TestA (0.00s)\n=== RUN   TestB\n'", "go")
+    def test_r5_an_unexpected_skip(self):
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- SKIP: TestA (0.00s)\n=== RUN   TestB\n"
+                               r"--- PASS: TestB (0.00s)\n'", "go")
         self.assertEqual(rc, 1, out)
         self.assertIn("HYGIENE R5-skips go:probe: unexpected skip: TestA", out)
-        self.assertIn("HYGIENE R6-counts go:probe: docs/test-counts.md says 1, this run counted 2", out)
-        rc, out = self.r.suite(r"printf '=== RUN   TestA\n'", "go")
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestA (0.00s)\n'", "go")
         self.assertEqual(rc, 0, out)
 
 
@@ -406,7 +457,7 @@ class Pytest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("HYGIENE R5-skips python:probe-py: unexpected skip: tests/test_probe.py::test_a: planted reason", out)
         self.assertIn("HYGIENE R5-skips python:probe-py: unexpected xfail: tests/test_probe.py::test_b: planted xfail", out)
-        self.assertIn("HYGIENE R6-counts python:probe-py: docs/test-counts.md says 2, this run counted 3", out)
+        self.assertNotIn("R6-counts", out)   # the row says 2, the run 3: informational since ADR 0054
 
     def test_a_file_left_in_the_private_tmpdir(self):
         rc, out = self.suite("import tempfile\n\ndef test_a():\n    tempfile.mkstemp(prefix='planted-')\n\n"
@@ -427,6 +478,316 @@ class Pytest(unittest.TestCase):
         rc, out = self.suite("def test_a():\n    assert 0\n\ndef test_b():\n    pass\n")
         self.assertEqual(rc, 1, out)
         self.assertIn("hygiene violations: 0", out)
+
+
+class Identity(unittest.TestCase):
+    """R6 identity (ADR 0054): a run is compared, test by test, with the same suite on the base commit; a removal
+    needs an entry in a docs/test-removals/*.md file the change itself adds or edits; additions need nothing."""
+
+    def setUp(self):
+        import importlib.util
+        self.assertIsNotNone(importlib.util.find_spec("pytest"), "pytest is required by this self-test")
+        self.r = _Repo()
+        self.t = self.r.root / "services" / "probe-py" / "tests"
+        self.t.mkdir(parents=True)
+
+    def tearDown(self):
+        self.r.close()
+
+    def commit_tests(self, body: str, removals: str | None = None, msg: str = "c") -> str:
+        (self.t / "test_probe.py").write_text(body)
+        if removals is not None:
+            (self.r.root / "docs" / "test-removals").mkdir(exist_ok=True)
+            (self.r.root / "docs" / "test-removals" / "this-branch.md").write_text(removals)
+        return self.r.commit(msg)
+
+    def run_py(self, base: str | None, *extra, env: dict | None = None) -> tuple[int, str]:
+        b = ("--base", base) if base is not None else ()
+        return self.r.run("run", "--suite", "python:probe-py", "--kind", "pytest", "--cwd", "services/probe-py",
+                          "--work-dir", str(self.r.work), "--tmp-ignore", r"^claude-[0-9a-f]+-cwd$",
+                          "--system-tmp", str(self.r.systmp), *b, *extra,
+                          "--", sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", env=env)
+
+    AB = "def test_a():\n    pass\n\ndef test_b():\n    pass\n"
+    ID_B = "tests/test_probe.py::test_b"
+
+    def test_the_same_tree_passes(self):
+        base = self.commit_tests(self.AB)
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("base " + base[:12] + " has 2 test id(s) in this suite", out)
+        self.assertIn("vs base " + base[:12] + ": 0 id(s) new, 0 gone", out)
+
+    def test_additions_pass_with_no_file_edit(self):
+        base = self.commit_tests(self.AB)
+        self.commit_tests(self.AB + "\ndef test_c():\n    pass\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 id(s) new, 0 gone", out)
+        self.assertFalse((self.r.root / "docs" / "test-removals").exists())
+
+    def test_a_removal_without_an_entry_fails(self):
+        base = self.commit_tests(self.AB)
+        self.commit_tests("def test_a():\n    pass\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"HYGIENE R6-identity python:probe-py: 1 test(s) of {self.ID_B} the base has are missing here "
+                      f"and not listed in docs/test-removals/: {self.ID_B}", out)
+
+    def test_a_removal_with_an_entry_passes(self):
+        base = self.commit_tests(self.AB)
+        self.commit_tests("def test_a():\n    pass\n", f"- `python:probe-py` `{self.ID_B}` — merged into test_a\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 removal(s) listed", out)
+
+    def test_an_entry_for_another_suite_allows_nothing(self):
+        base = self.commit_tests(self.AB)
+        self.commit_tests("def test_a():\n    pass\n", f"- `python:other-py` `{self.ID_B}` — wrong suite\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("R6-identity python:probe-py: 1 test(s) of", out)
+
+    def test_an_entry_an_older_change_committed_allows_nothing_now(self):
+        """Only removal files changed between the base and HEAD count: an old entry is not a standing permission."""
+        self.commit_tests(self.AB, f"- `python:probe-py` `{self.ID_B}` — removed long ago\n", "old entry")
+        base = self.r.commit("base")
+        self.commit_tests("def test_a():\n    pass\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"missing here and not listed in docs/test-removals/: {self.ID_B}", out)
+
+    def test_a_rename_is_a_removal_plus_an_addition(self):
+        base = self.commit_tests(self.AB)
+        self.commit_tests("def test_a():\n    pass\n\ndef test_b_renamed():\n    pass\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"not listed in docs/test-removals/: {self.ID_B}", out)
+        self.commit_tests("def test_a():\n    pass\n\ndef test_b_renamed():\n    pass\n",
+                   f"- `python:probe-py` `{self.ID_B}` — renamed to test_b_renamed\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 id(s) new, 1 gone", out)
+
+    PARAM = "import pytest\n\n@pytest.mark.parametrize('x', {})\ndef test_p(x):\n    pass\n\ndef test_a():\n    pass\n"
+
+    def test_parametrized_ids(self):
+        base = self.commit_tests(self.PARAM.format("[1, 2, 3]"))
+        f = "tests/test_probe.py::test_p"
+        # a case lost: named by its full id
+        self.commit_tests(self.PARAM.format("[1, 2]"))
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"1 test(s) of {f} the base has are missing here and not listed in docs/test-removals/: "
+                      f"{f}[3]", out)
+        # listed by its exact id, or the whole function
+        for entry in (f"{f}[3]", f):
+            with self.subTest(entry=entry):
+                self.commit_tests(self.PARAM.format("[1, 2]"), f"- `python:probe-py` `{entry}` — case 3 is covered by 2\n")
+                rc, out = self.run_py(base)
+                self.assertEqual(rc, 0, out)
+        # listing the wrong case does not cover the lost one, and the listed case is still collected
+        self.commit_tests(self.PARAM.format("[1, 2]"), f"- `python:probe-py` `{f}[1]` — wrong case\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"missing here and not listed in docs/test-removals/: {f}[3]", out)
+        self.assertIn(f"{f}[1] is listed as removed in docs/test-removals/ but this run still collects it", out)
+        # a case's id changed, the function keeps as many cases: not a removal (some ids are not reproducible)
+        self.commit_tests(self.PARAM.format("[1, 2, 4]"), "")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 id(s) new, 1 gone", out)
+        # the whole function gone
+        self.commit_tests("def test_a():\n    pass\n", "")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"3 test(s) of {f} the base has are missing", out)
+
+    def test_an_entry_for_a_test_still_collected_fails(self):
+        base = self.commit_tests(self.AB)
+        self.commit_tests(self.AB, f"- `python:probe-py` `{self.ID_B}` — not actually removed\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"{self.ID_B} is listed as removed in docs/test-removals/ but this run still collects it", out)
+
+    def test_a_malformed_entry_fails(self):
+        base = self.commit_tests(self.AB)
+        self.commit_tests("def test_a():\n    pass\n", f"- `python:probe-py` `{self.ID_B}`\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-identity docs/test-removals/this-branch.md:1: not an entry", out)
+
+    def test_zero_tests_fails(self):
+        base = self.commit_tests(self.AB)
+        self.commit_tests("# every test deleted\n", f"- `python:probe-py` `tests/test_probe.py::test_a` — gone\n"
+                                             f"- `python:probe-py` `{self.ID_B}` — gone\n")
+        rc, out = self.run_py(base)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("HYGIENE R6-counts python:probe-py: the run collected no test", out)
+
+    def test_every_test_skipped_fails(self):
+        allow = self.r.root / "devtools" / "hygiene_allowlist.json"
+        d = json.loads(allow.read_text())
+        d["expected_skips"] = {"python:probe-py": [{"reason_regex": "^planted expected$", "why": "probe"}]}
+        allow.write_text(json.dumps(d))
+        base = self.commit_tests("import pytest\n\ndef test_a():\n    pytest.skip('planted expected')\n")
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("R5-skips", out)
+        self.assertIn("HYGIENE R6-counts python:probe-py: no test executed (1 collected", out)
+
+    def test_a_base_that_cannot_be_collected_fails_closed(self):
+        base = self.commit_tests("def test_a(:\n    pass\n")
+        self.commit_tests(self.AB)
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"HYGIENE R6-identity python:probe-py: the base {base[:12]} could not be listed, so the "
+                      "identity check fails closed: pytest could not collect the base (exit 2)", out)
+        for bad in ("0" * 40, "no-such-ref", ""):
+            with self.subTest(base=bad):
+                rc, out = self.run_py(bad)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("is not a commit in this clone; the identity check fails closed", out)
+
+    def test_in_ci_a_run_without_base_fails(self):
+        self.commit_tests(self.AB)
+        rc, out = self.run_py(None)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("R6 identity not checked (no --base", out)
+        rc, out = self.run_py(None, env=self.r.env(GITHUB_ACTIONS="true"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-identity python:probe-py: no --base given", out)
+
+    def test_a_suite_the_base_does_not_have_is_all_new(self):
+        base = self.r.commit("empty base")
+        self.commit_tests(self.AB)
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("does not exist on the base; every test of this run is new", out)
+
+    def test_the_base_listing_leaves_the_checkout_and_tmp_alone(self):
+        base = self.commit_tests(self.AB)
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(os.listdir(self.r.work)), [])
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain", "--ignored"], cwd=self.r.root,
+                                        capture_output=True, text=True).stdout, "")
+
+    # go and cargo: the base is listed by the suite's own runner (here a planted listing, --base-list)
+    def go_run(self, base, ran: list[str], listing: list[str], *extra):
+        out = "".join(f"=== RUN   {n}\\n--- PASS: {n} (0.00s)\\n" for n in ran)
+        lst = "".join(f"{n}\\n" for n in listing) + "ok  \\tprobe\\t0.01s\\n"
+        return self.r.suite(f"printf '{out}'", "go", "--base", base, "--base-list", f"printf '{lst}'", *extra)
+
+    def test_go_removal_rename_and_duplicate_names(self):
+        base = self.r.commit("base")
+        rc, out = self.go_run(base, ["TestA", "TestB", "TestC"], ["TestA", "TestB", "BenchmarkX", "ExampleY"])
+        self.assertEqual(rc, 0, out)
+        rc, out = self.go_run(base, ["TestA", "TestB2"], ["TestA", "TestB"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-identity go:probe: TestB is on the base and missing here", out)
+        # the same name in two packages: losing one of them is a removal
+        rc, out = self.go_run(base, ["TestA"], ["TestA", "TestA"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("TestA is on the base and missing here", out)
+        (self.r.root / "docs" / "test-removals").mkdir()
+        (self.r.root / "docs" / "test-removals" / "go.md").write_text("- `go:probe` `TestB` — renamed to TestB2\n")
+        self.r.commit("entry")
+        rc, out = self.go_run(base, ["TestA", "TestB2"], ["TestA", "TestB"])
+        self.assertEqual(rc, 0, out)
+
+    def test_go_and_cargo_base_listing_failure_fails_closed(self):
+        base = self.r.commit("base")
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestA (0s)\n'", "go", "--base", base,
+                               "--base-list", "echo 'build failed'; exit 1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("could not be listed, so the identity check fails closed: the base listing exited 1", out)
+
+    def test_cargo_doc_tests_and_platform_only_tests(self):
+        allow = self.r.root / "devtools" / "hygiene_allowlist.json"
+        d = json.loads(allow.read_text())
+        d["platform_only_tests"] = {"go:probe": Dynamic.LINUX_ONLY}
+        allow.write_text(json.dumps(d))
+        base = self.r.commit("platform-only")
+        doc = "src/lib.rs - money::parse (line 12)"
+        ran = Dynamic._cargo("a", doc)
+        listing = f"printf 'a: test\\n{doc}: test\\nbench_x: bench\\n'"
+        rc, out = self.r.suite(ran, "cargo", "--count-os", "darwin", "--base", base, "--base-list", listing)
+        self.assertEqual(rc, 0, out)
+        rc, out = self.r.suite(Dynamic._cargo("a"), "cargo", "--count-os", "darwin", "--base", base,
+                               "--base-list", listing)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"HYGIENE R6-identity go:probe: {doc} is on the base and missing here", out)
+        # the platform rules are untouched: the gated test running on darwin still fails by name
+        rc, out = self.r.suite(Dynamic._cargo("a", doc, "f5_linux_only"), "cargo", "--count-os", "darwin",
+                               "--base", base, "--base-list", listing)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("platform-only test f5_linux_only (only on linux) ran on darwin", out)
+
+
+class BaseCommit(unittest.TestCase):
+    """`hygiene_check.py base`: which commit a CI job compares with; exit 2 (fail closed) when there is none."""
+
+    def setUp(self):
+        self.r = _Repo()
+        self.c1 = self.r.commit("one")
+        self.c2 = self.r.commit("two")
+
+    def tearDown(self):
+        self.r.close()
+
+    def base(self, *args):
+        r = subprocess.run([sys.executable, str(self.r.root / "devtools" / "hygiene_check.py"), "base", *args],
+                           cwd=self.r.root, capture_output=True, text=True, timeout=60, env=self.r.env())
+        return r.returncode, r.stdout.strip(), r.stderr
+
+    def test_push_uses_before_and_falls_back_to_the_first_parent(self):
+        self.assertEqual(self.base("--event", "push", "--before", self.c1)[:2], (0, self.c1))
+        self.assertEqual(self.base("--event", "push", "--before", "0" * 40)[:2], (0, self.c1))
+        self.assertEqual(self.base("--event", "workflow_dispatch")[:2], (0, self.c1))
+        rc, out, err = self.base("--event", "push", "--before", "f" * 40)
+        self.assertEqual((rc, out), (2, ""), err)
+        self.assertIn("failing closed", err)
+
+    def test_pull_request_uses_the_merge_commits_first_parent(self):
+        self.r.git("checkout", "-q", "-b", "feature", self.c1)
+        feature = self.r.commit("feature")
+        self.r.git("checkout", "-q", "--detach", self.c2)
+        self.r.git("-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-ff", "-m", "merge", feature)
+        rc, out, err = self.base("--event", "pull_request", "--pr-base", self.c2)
+        self.assertEqual((rc, out), (0, self.c2), err)
+
+    def test_nothing_to_compare_with_fails_closed(self):
+        self.r.git("checkout", "-q", "--orphan", "lonely")
+        self.r.commit("root")
+        rc, out, err = self.base("--event", "workflow_dispatch")
+        self.assertEqual((rc, out), (2, ""), err)
+        rc, out, err = self.base("--event", "pull_request")
+        self.assertEqual((rc, out), (2, ""), err)
+
+
+class CiWiring(unittest.TestCase):
+    """ci.yml gives every pytest, cargo and go run its base commit (ADR 0054), from a `base` step of the same job
+    whose checkout has the parent commits."""
+
+    def test_every_identity_run_has_a_base(self):
+        import re
+        ci = (HERE.parent / ".github" / "workflows" / "ci.yml").read_text()
+        jobs = re.split(r"(?m)^  (?=[a-z][\w-]*:\n)", ci.split("\njobs:\n", 1)[1])
+        seen = 0
+        for job in jobs:
+            runs = re.findall(r"hygiene_check\.py run (?:[^\n]*\\\n)*[^\n]*", job)
+            ident = [x for x in runs if re.search(r"--kind (?:pytest|cargo|go)\b", x)]
+            if not ident:
+                continue
+            name = job.split(":", 1)[0]
+            for x in ident:
+                seen += 1
+                self.assertIn('--base "$BASE_SHA"', x, f"{name}: {x}")
+            self.assertIn("hygiene_check.py base --event", job, name)
+            self.assertIn('BASE_SHA=$sha" >> "$GITHUB_ENV"', job, name)
+            self.assertRegex(job, r"uses: actions/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+fetch-depth: [02](?:\s+#[^\n]*)?\n", name)
+        self.assertGreaterEqual(seen, 5)
 
 
 class DocumentedCommands(unittest.TestCase):

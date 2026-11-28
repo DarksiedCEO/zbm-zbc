@@ -32,10 +32,17 @@ Two halves:
                the next job is not poisoned;
   R5 skips     a test was skipped for a reason not on the suite's expected-skip list (devtools/hygiene_allowlist.json,
                "expected_skips"); Go and Rust suites expect no skip or ignored test, the dashboard none;
-  R6 counts    the number of tests the run executed/collected differs from the suite's row in docs/test-counts.md
-               (``--counts check``), or rewrites that row (``--counts write``). Tests that exist on some OSes only
-               are named in the allowlist ("platform_only_tests"); elsewhere they must be absent by name and the
-               expected count is lower by that many (printed in the summary line).
+  R6 tests     (ADR 0054) the suite collected no test or executed none (every one skipped); or — pytest, cargo and go
+               suites, ``--base REV`` — a test that the SAME suite collects on the base commit REV is missing from
+               this run and no docs/test-removals/*.md file changed between REV and HEAD lists it with a reason
+               ("R6-identity"; additions need no file edit; a pytest function that keeps at least as many
+               parametrized cases may change their ids; the base is extracted with ``git archive`` and listed with
+               the suite's own runner — it fails closed when that cannot be done, and in GitHub Actions a pytest,
+               cargo or go run without ``--base`` fails). Tests that exist on some OSes only are named in the
+               allowlist ("platform_only_tests"): they must be present or absent by name as before. The node suite
+               (its runner cannot list tests without running them) still compares its count with its row in
+               docs/test-counts.md. ``--counts write`` rewrites the suite's row of that file, which is otherwise a
+               generated, informational snapshot.
 
 ``lint`` — static rules over the whole tree:
   L1 wallclock a test asserts an UPPER bound on a wall-clock delta against a literal (Python: an ``assert``,
@@ -57,6 +64,10 @@ Two halves:
 
 ``counts`` — prints docs/test-counts.md's table, or (``--check``) verifies every suite row is well-formed.
 
+``base`` — prints the commit a CI test job compares its test ids with (ADR 0054): a pull request's merge commit's
+first parent (the base tip it was merged onto), a push's ``before`` commit (fetched when the clone lacks it), or
+HEAD's first parent; exits 2 when none can be resolved, so the job fails closed.
+
 Exit status: 0 clean, 1 violations, 2 usage/environment error. Every violation is printed as
 ``HYGIENE <rule> <suite-or-path>: <detail>``.
 """
@@ -75,9 +86,11 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -85,6 +98,10 @@ ALLOWLIST = REPO / "devtools" / "hygiene_allowlist.json"
 COUNTS_DOC = REPO / "docs" / "test-counts.md"
 PLUGIN_DIR = REPO / "devtools" / "pytest_plugin"
 MARKER_ENV = "ZBM_HYGIENE_RUN"
+REMOVALS_DIR = "docs/test-removals"
+# Kinds whose runner can LIST a tree's tests without running them, so a run is compared, test by test, with the
+# same suite on the base commit (ADR 0054). node --test has no list mode: the dashboard keeps its counted row.
+IDENTITY_KINDS = ("pytest", "cargo", "go")
 
 PY_SERVICES = ("detection-py", "fulfillment-py", "onboarding-py", "creative-py", "compliance-py", "verification-py",
                "clipper-network-py", "finance-py", "legal-py", "delivery-py", "security-py",
@@ -405,6 +422,238 @@ def cold_child_contract(root=None):
 def orchestrated_ignore(suite, skipped):
     return suite == "rust:ledger-rust" and skipped == {"nodeid": COLD_CHILD, "kind": "ignored", "reason": "cargo test ignored"} and not cold_child_contract()
 
+
+# ============================================================================================ R6 test identity
+# ADR 0054. A run is compared, test by test, with the same suite collected on the base commit: a test the base has
+# and the run lacks must be listed, with a reason, in a docs/test-removals/*.md file the change itself adds or edits.
+# Additions need no edit anywhere, so two branches that add tests to one suite never touch the same line.
+
+GO_TEST_ID = re.compile(r"^(?:Test|Fuzz)\w*$")
+
+
+def _executed_from_output(kind: str, text: str) -> int | None:
+    """How many tests actually RAN (passed or failed; skipped and ignored ones did not), from the runner's output."""
+    if kind == "cargo":
+        m = re.findall(r"test result: \w+\. (\d+) passed; (\d+) failed;", text)
+        return sum(int(p) + int(f) for p, f in m) if m else None
+    if kind == "go":
+        return len(re.findall(r"^--- (?:PASS|FAIL): \S+", text, re.M))
+    if kind == "node":
+        p = re.findall(r"^# pass (\d+)$", text, re.M)
+        f = re.findall(r"^# fail (\d+)$", text, re.M)
+        return int(p[-1]) + int(f[-1]) if p and f else None
+    return None
+
+
+def _ids_from_output(kind: str, text: str) -> Counter | None:
+    """The ids of the tests a run ran, as a multiset (cargo: every ``test <name> ... <outcome>`` line, doc tests
+    included; go: top-level ``=== RUN Test*/Fuzz*``). Same spelling as ``_ids_from_listing`` gives for the base."""
+    if kind == "cargo":
+        return Counter(re.findall(r"^test (.+?) \.\.\. ", text, re.M))
+    if kind == "go":
+        return Counter(n for n in re.findall(r"^=== RUN\s+(\S+)$", text, re.M) if "/" not in n and GO_TEST_ID.match(n))
+    return None
+
+
+def _ids_from_listing(kind: str, text: str) -> Counter:
+    """The ids a list-only run prints: cargo ``cargo test -- --list`` (``<name>: test``; benchmarks are not run by
+    ``cargo test`` and are left out), go ``go test -list .`` (one top-level name per line)."""
+    if kind == "cargo":
+        return Counter(re.findall(r"^(.+): test$", text, re.M))
+    return Counter(x.strip() for x in text.splitlines() if GO_TEST_ID.match(x.strip()))
+
+
+def pytest_function(nodeid: str) -> str:
+    """A pytest node id without its parametrization: ``a.py::C::test_f[x-1]`` -> ``a.py::C::test_f``."""
+    i = nodeid.find("::")
+    b = nodeid.find("[", i) if i != -1 else -1
+    return nodeid[:b] if b != -1 else nodeid
+
+
+def _resolve_commit(rev: str) -> str | None:
+    if not rev or rev.startswith("-"):
+        return None
+    r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], cwd=REPO,
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def extract_tree(sha: str, dest: Path) -> str | None:
+    """The committed tree of ``sha`` into ``dest`` (``git archive``; nothing in the checkout or .git changes).
+    Returns an error message, or None."""
+    dest.mkdir(parents=True, exist_ok=True)
+    p = subprocess.Popen(["git", "archive", "--format=tar", sha], cwd=REPO, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE)
+    assert p.stdout is not None
+    try:
+        with tarfile.open(fileobj=p.stdout, mode="r|") as tf:
+            tf.extractall(dest, filter="data")
+    except (tarfile.TarError, OSError, TypeError) as e:
+        p.kill()
+        p.wait()
+        return f"could not extract {sha}: {e}"
+    err = p.stderr.read().decode(errors="replace") if p.stderr else ""
+    if p.wait() != 0:
+        return f"git archive {sha} failed: {err.strip()}"
+    return None
+
+
+GO_VALUE_FLAGS = {"-run", "-skip", "-timeout", "-p", "-parallel", "-count", "-cpu", "-bench", "-benchtime",
+                  "-coverprofile", "-covermode", "-coverpkg", "-o", "-exec", "-vet", "-shuffle", "-tags"}
+
+
+def _go_list_command(cmd: list[str]) -> list[str]:
+    """``go test [flags] PKGS`` -> ``go test -list . [-tags …] PKGS``: the packages and build tags of the run (they
+    decide which tests exist), none of its run-time flags."""
+    out = [cmd[0], "test", "-list", "."]
+    rest = cmd[2:]
+    i = 0
+    while i < len(rest):
+        x = rest[i]
+        if x.startswith("-"):
+            name = x.split("=", 1)[0].lstrip("-")
+            if name == "tags":
+                out += [x] if "=" in x else rest[i:i + 2]
+            if "=" not in x and "-" + name in GO_VALUE_FLAGS:
+                i += 1
+        else:
+            out.append(x)
+        i += 1
+    return out
+
+
+def collect_base_ids(sha: str, kind: str, cmd: list[str], cwd_rel: Path, env: dict, work: Path,
+                     base_list: str | None) -> tuple[Counter | None, str]:
+    """The test ids the suite has on commit ``sha``: the tree is extracted under ``work`` and listed with the suite's
+    own runner (pytest ``--collect-only`` through the same plugin; ``cargo test -- --list``; ``go test -list .``).
+    Returns (ids, note) — ids None when the base could not be listed (the caller fails closed), note says why."""
+    root = work / "base-src"
+    err = extract_tree(sha, root)
+    try:
+        if err:
+            return None, err
+        bcwd = root / cwd_rel
+        if not bcwd.is_dir():
+            # a suite the base does not have at all (a new service): it has no tests to lose
+            return Counter(), f"{cwd_rel} does not exist on the base; every test of this run is new"
+        btmp = work / "base-tmp"
+        btmp.mkdir(exist_ok=True)
+        benv = dict(env, TMPDIR=str(btmp), TMP=str(btmp), TEMP=str(btmp), **{MARKER_ENV: uuid.uuid4().hex})
+        results = work / "base-results.json"
+        if base_list:
+            if kind == "pytest":
+                return None, "--base-list is for cargo and go suites (pytest is listed through the plugin)"
+            lcmd = ["/bin/sh", "-c", base_list]
+        elif kind == "pytest":
+            lcmd = cmd + ["--collect-only"]
+            benv["ZBM_HYGIENE_RESULTS"] = str(results)
+        elif kind == "cargo":
+            lcmd = cmd + (["--list"] if "--" in cmd else ["--", "--list"])
+            # share the head's build cache: only the suite's own crate is rebuilt for the base
+            benv.setdefault("CARGO_TARGET_DIR", str(REPO / cwd_rel / "target"))
+        else:
+            lcmd = _go_list_command(cmd)
+        print(f"hygiene_check: listing the base's tests ({sha[:12]}): {shlex.join(lcmd)}", flush=True)
+        p = subprocess.Popen(lcmd, cwd=bcwd, env=benv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        out_b, _ = p.communicate()
+        try:
+            os.killpg(p.pid, signal.SIGKILL)       # nothing a listing started may outlive it
+        except (ProcessLookupError, PermissionError):
+            pass
+        text = out_b.decode(errors="replace")
+        tail = "\n".join(text.splitlines()[-25:])
+        if kind == "pytest":
+            try:
+                res = json.loads(results.read_text())
+            except (OSError, ValueError):
+                return None, f"pytest wrote no collection results on the base (exit {p.returncode}):\n{tail}"
+            if p.returncode == 5 and not res.get("nodeids"):
+                return Counter(), "the base collects no test in this suite"
+            if p.returncode != 0:
+                return None, f"pytest could not collect the base (exit {p.returncode}):\n{tail}"
+            return Counter(res.get("nodeids", [])), ""
+        if p.returncode != 0:
+            return None, f"the base listing exited {p.returncode}:\n{tail}"
+        return _ids_from_listing(kind, text), ""
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(work / "base-tmp", ignore_errors=True)
+
+
+REMOVAL_LINE = re.compile(r"^- `([^`]+)` `(.+?)` (?:—|--|-) (\S.*?)\s*$")
+
+
+def read_removals(base_sha: str, suite: str) -> tuple[dict[str, str], list[str]]:
+    """The removals this change declares for ``suite``: entries of the docs/test-removals/*.md files that differ
+    between the base and HEAD (added or edited by the change — an entry an older change committed allows nothing
+    now). An entry is one line ``- `<suite>` `<test id>` — <reason>``; a pytest id may be a whole function (no
+    ``[…]``), which covers every parametrized case of it. Returns ({test id: reason}, problems)."""
+    r = subprocess.run(["git", "diff", "--name-only", "--no-renames", "--diff-filter=AM", base_sha, "HEAD", "--",
+                        REMOVALS_DIR + "/"], cwd=REPO, capture_output=True, text=True)
+    if r.returncode != 0:
+        return {}, [violation("R6-identity", suite, f"could not list {REMOVALS_DIR}/ changes since the base: "
+                                                     f"{r.stderr.strip()}")]
+    found: dict[str, str] = {}
+    problems: list[str] = []
+    for path in sorted(x for x in r.stdout.splitlines() if x.endswith(".md") and not x.endswith("/README.md")):
+        text = git("show", f"HEAD:{path}")
+        for n, line in enumerate(text.splitlines(), 1):
+            if not line.startswith("- `"):
+                continue
+            m = REMOVAL_LINE.match(line)
+            if m is None:
+                problems.append(violation("R6-identity", f"{path}:{n}", "not an entry ``- `<suite>` `<test id>` — "
+                                                                       "<reason>``"))
+                continue
+            if m.group(1) == suite:
+                found[m.group(2)] = m.group(3)
+    return found, problems
+
+
+def identity_problems(suite: str, kind: str, base: Counter, head: Counter,
+                      removals: dict[str, str]) -> list[str]:
+    """Every base test this run lacks that ``removals`` does not list, and every listed test still collected."""
+    problems: list[str] = []
+    listed = set(removals)
+    if kind == "pytest":
+        bf: dict[str, Counter] = {}
+        hf: dict[str, Counter] = {}
+        for ids, by in ((base, bf), (head, hf)):
+            for i, n in ids.items():
+                by.setdefault(pytest_function(i), Counter())[i] += n
+        short: set[str] = set()
+        for func, b in sorted(bf.items()):
+            h = hf.get(func, Counter())
+            deficit = sum(b.values()) - sum(h.values())
+            if deficit <= 0:
+                # every function the base has is still there with at least as many cases; a case's parameter id
+                # may change (some are not reproducible: bytes with a timestamp in them)
+                continue
+            short.add(func)
+            if func in listed:
+                continue
+            missing = sorted((b - h).elements())
+            if sum(1 for x in missing if x in listed) >= deficit:
+                continue
+            gone = [x for x in missing if x not in listed]
+            problems.append(violation("R6-identity", suite, f"{deficit} test(s) of {func} the base has are missing "
+                                      f"here and not listed in {REMOVALS_DIR}/: " + ", ".join(gone)))
+        for x in sorted(listed):
+            if x in head or (x == pytest_function(x) and x in hf and x not in short):
+                problems.append(violation("R6-identity", suite, f"{x} is listed as removed in {REMOVALS_DIR}/ but "
+                                                                "this run still collects it"))
+        return problems
+    for i, n in sorted(base.items()):
+        if head[i] < n and i not in listed:
+            problems.append(violation("R6-identity", suite, f"{i} is on the base and missing here, and not listed "
+                                                            f"in {REMOVALS_DIR}/"))
+    for x in sorted(listed):
+        if head[x] and head[x] >= base[x]:
+            problems.append(violation("R6-identity", suite, f"{x} is listed as removed in {REMOVALS_DIR}/ but this "
+                                                            "run still runs it"))
+    return problems
+
 def read_counts_doc() -> dict[str, int]:
     rows = {}
     if COUNTS_DOC.exists():
@@ -425,9 +674,13 @@ def read_counts_notes() -> dict[str, str]:
 
 COUNTS_HEADER = """# Test counts (generated)
 
-Generated by `devtools/hygiene_check.py run --counts write` from real suite runs; checked by every CI test job
-(`--counts check`), which fails when a suite's count differs from its row here. Do not edit by hand, and do not
-quote a test count anywhere else in the docs: link here (the hygiene lint, rule L3, fails a hand-written count).
+A generated, informational snapshot (ADR 0054): `devtools/hygiene_check.py run --counts write` rewrites a suite's
+row from a real run. A pull request does NOT have to update it: CI compares every pytest, cargo and go run test by
+test with the same suite on the base commit instead (a removed test must be listed in `docs/test-removals/`), and
+`counts --check` only checks that every suite has one well-formed row. The one exception is `node:dashboard-ts`:
+`node --test` cannot list tests without running them, so CI still compares that suite's count with its row here.
+Do not edit by hand, and do not quote a test count anywhere else in the docs: link here (the hygiene lint, rule
+L3, fails a hand-written count).
 
 How each suite is counted: Python — tests collected by pytest (skips included); Rust — tests run by `cargo test`
 (passed + failed + ignored, every test binary, doc tests included); Go — top-level tests run by `go test -v`
@@ -435,9 +688,8 @@ How each suite is counted: Python — tests collected by pytest (skips included)
 
 A row counts every test of the suite, including tests that exist on some operating systems only. Those are named in
 the last column (from `devtools/hygiene_allowlist.json` "platform_only_tests", with the reason there): on any other
-OS the check expects exactly those tests to be absent — by name — and the count to be lower by that many, and it
-says so in its summary line; a listed test that runs where it should not, or is missing where it should run, fails
-the check.
+OS the check expects exactly those tests to be absent — by name — and says so in its summary line; a listed test
+that runs where it should not, or is missing where it should run, fails the check.
 
 | Suite | Tests | Counted by | Platform-only tests |
 |---|---|---|---|
@@ -500,6 +752,37 @@ def cmd_run(a: argparse.Namespace) -> int:
                 "sys.exit(pytest.main(sys.argv[1:] + ['-p', 'zbm_pytest_hygiene', "
                 "'-o', 'tmp_path_retention_policy=none']))")
         cmd = cmd[:i] + ["-c", boot] + cmd[i + 2:]
+
+    # R6 identity: the base's test ids, listed BEFORE the run's own window opens (its tree is extracted under the
+    # work dir, outside the checkout and /tmp, and removed again), so R1-R4 watch the suite alone
+    base_ids: Counter | None = None
+    base_sha: str | None = None
+    early: list[str] = []
+    if kind in IDENTITY_KINDS:
+        if a.base is None:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                early.append(violation("R6-identity", suite, "no --base given: in CI every pytest, cargo and go run "
+                                                             "is compared with its base commit (ADR 0054)"))
+            else:
+                print("hygiene_check: R6 identity not checked (no --base; CI always gives one)", flush=True)
+        else:
+            base_sha = _resolve_commit(a.base)
+            if base_sha is None:
+                early.append(violation("R6-identity", suite, f"the base {a.base!r} is not a commit in this clone; "
+                                                             "the identity check fails closed"))
+            else:
+                try:
+                    base_ids, note = collect_base_ids(base_sha, kind, cmd, cwd.relative_to(REPO), env, work,
+                                                      a.base_list)
+                except ValueError:
+                    base_ids, note = None, f"the suite's directory {cwd} is outside the repository"
+                if base_ids is None:
+                    early.append(violation("R6-identity", suite, f"the base {base_sha[:12]} could not be listed, so "
+                                                                 f"the identity check fails closed: {note}"))
+                else:
+                    print(f"hygiene_check: base {base_sha[:12]} has {sum(base_ids.values())} test id(s) in this "
+                          f"suite" + (f" ({note})" if note else ""), flush=True)
+    if kind == "pytest":
         env["ZBM_HYGIENE_RESULTS"] = str(results)
 
     plain_before, ignored_before = git_state()
@@ -521,7 +804,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     _reap_zombies()
     out_text = log_path.read_text(errors="replace")
 
-    problems: list[str] = []
+    problems: list[str] = list(early)
     # R4 first, so a leftover process cannot keep writing while the rest is checked
     left = leftover_processes(leader, token, subreaper)
     if left:
@@ -571,9 +854,16 @@ def cmd_run(a: argparse.Namespace) -> int:
             problems.append(violation("R6-counts", suite, "the pytest plugin wrote no results (did pytest start?)"))
         count = res["collected"] if res else None
         skips = res["skips"] if res else []
+        executed = sum(n for o, n in res.get("counts", {}).items() if o != "skipped") if res else None
+        head_ids = Counter(res.get("nodeids", [])) if res else None
+        if res and len(res.get("nodeids", [])) != count:
+            problems.append(violation("R6-counts", suite, f"the plugin recorded {len(res.get('nodeids', []))} node "
+                                                          f"id(s) for {count} collected test(s)"))
     else:
         count = _count_from_output(kind, out_text)
         skips = _skips_from_output(kind, out_text)
+        executed = _executed_from_output(kind, out_text)
+        head_ids = _ids_from_output(kind, out_text)
     expected = allow.get("expected_skips", {}).get(suite, [])
     for s in skips:
         if not orchestrated_ignore(suite, s) and not any(re.search(e["reason_regex"], s["reason"]) for e in expected):
@@ -607,7 +897,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         elif a.counts == "write":
             write_counts_doc({suite: (count + len(absent), kind)}, allow)
             print(f"hygiene_check: docs/test-counts.md row `{suite}` = {count + len(absent)}{count_note}")
-        else:
+        elif kind not in IDENTITY_KINDS:
+            # node: its runner cannot list tests without running them, so its row stays a checked count (ADR 0054)
             doc = read_counts_doc()
             if suite not in doc:
                 problems.append(violation("R6-counts", suite, f"no row in docs/test-counts.md (this run: {count})"))
@@ -618,6 +909,26 @@ def cmd_run(a: argparse.Namespace) -> int:
                                           + f", this run counted {count}; regenerate with --counts write"))
             elif absent:
                 count_note += f"; docs/test-counts.md row {doc[suite]}"
+    if kind != "none":
+        # R6: a suite that collects nothing, or runs nothing (every test skipped), proves nothing
+        if count == 0:
+            problems.append(violation("R6-counts", suite, "the run collected no test"))
+        elif count is not None and not executed:
+            problems.append(violation("R6-counts", suite, f"no test executed ({count} collected; every one skipped, "
+                                                          "or the runner reported none run)"))
+    if base_ids is not None and base_sha is not None:
+        if head_ids is None:
+            problems.append(violation("R6-identity", suite, "this run's test ids could not be read; the identity "
+                                                            "check fails closed"))
+        else:
+            removals, bad = read_removals(base_sha, suite)
+            problems += bad
+            found = identity_problems(suite, kind, base_ids, head_ids, removals)
+            problems += found
+            gone = sum((base_ids - head_ids).values())
+            new = sum((head_ids - base_ids).values())
+            count_note += (f"; vs base {base_sha[:12]}: {new} id(s) new, {gone} gone"
+                           + (f", {len(removals)} removal(s) listed" if removals else ""))
 
     shutil.rmtree(work, ignore_errors=True)
     print(f"hygiene_check: suite {suite} exited {rc}; tests counted: {count}{count_note}; skips: {len(skips)}; "
@@ -1301,6 +1612,61 @@ def cmd_counts(a: argparse.Namespace) -> int:
     return 0
 
 
+ZERO_SHA = re.compile(r"^0+$")
+
+
+def _parents(rev: str) -> list[str]:
+    r = subprocess.run(["git", "rev-list", "--parents", "-n", "1", rev], cwd=REPO, capture_output=True, text=True)
+    return r.stdout.split()[1:] if r.returncode == 0 else []
+
+
+def _ensure_commit(sha: str) -> str | None:
+    """``sha`` as a commit of this clone, fetched from origin (depth 1) when a shallow CI clone lacks it."""
+    got = _resolve_commit(sha)
+    if got is None and re.fullmatch(r"[0-9a-f]{40}", sha):
+        subprocess.run(["git", "fetch", "--no-tags", "--quiet", "--depth=1", "origin", sha], cwd=REPO,
+                       capture_output=True)
+        got = _resolve_commit(sha)
+    return got
+
+
+def cmd_base(a: argparse.Namespace) -> int:
+    """Print the commit a CI test job compares its test ids with (ADR 0054); exit 2 when there is none."""
+    def say(msg: str) -> None:
+        print(f"hygiene_check base: {msg}", file=sys.stderr, flush=True)
+
+    head_parents = _parents("HEAD")
+    sha = None
+    if a.event == "pull_request" or a.event == "pull_request_target":
+        if len(head_parents) >= 2:
+            # actions/checkout checks out refs/pull/N/merge: its first parent is the base tip it was merged onto,
+            # so the comparison is exactly "what merging this PR now would remove"
+            sha = head_parents[0]
+            if a.pr_base and _resolve_commit(a.pr_base) not in (None, sha):
+                say(f"note: pull_request.base.sha {a.pr_base[:12]} is not the merge commit's first parent "
+                    f"{sha[:12]}; using the first parent (the tree this merge was built on)")
+            say(f"pull request: the merge commit's first parent {sha}")
+        elif a.pr_base:
+            sha = _ensure_commit(a.pr_base)
+            say(f"pull request without a merge commit: its base {a.pr_base}")
+    elif a.event == "push" and a.before and not ZERO_SHA.match(a.before):
+        sha = _ensure_commit(a.before)
+        if sha is None:
+            say(f"push: the previous tip {a.before} cannot be fetched; failing closed")
+            return 2
+        say(f"push: the previous tip {sha}")
+    else:
+        if head_parents:
+            sha = head_parents[0]
+            say(f"{a.event or 'run'}: HEAD's first parent {sha}")
+    if sha is None:
+        say("no base commit can be resolved; the identity check fails closed (does the checkout have "
+            "fetch-depth: 2?)")
+        return 2
+    print(sha)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1319,14 +1685,22 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--counts", choices=("check", "write", "off"), default="check")
     r.add_argument("--count-os", help="OS whose platform-only tests R6 applies (default: this one; the self-test "
                                       "uses it to check another OS's rules)")
+    r.add_argument("--base", help="commit to compare this run's test ids with (R6 identity, ADR 0054); pytest, "
+                                  "cargo and go suites; required in GitHub Actions")
+    r.add_argument("--base-list", help="shell command that lists the base's test ids (cargo/go format), run in the "
+                                       "base tree's --cwd; default: the suite's own runner (the self-test uses it)")
     r.add_argument("command", nargs=argparse.REMAINDER)
     lp = sub.add_parser("lint", help="static rules L1-L4 over the whole tree")
     lp.add_argument("--rules", help="comma list of L1,L2,L3,L4 (default all)")
     lp.add_argument("--strict-allowlist", action="store_true", help="also fail on allowlist entries that match nothing")
     c = sub.add_parser("counts", help="show docs/test-counts.md")
     c.add_argument("--check", action="store_true")
+    b = sub.add_parser("base", help="print the commit a CI test job compares its test ids with")
+    b.add_argument("--event", default="", help="github.event_name")
+    b.add_argument("--before", default="", help="github.event.before (push)")
+    b.add_argument("--pr-base", default="", help="github.event.pull_request.base.sha")
     a = ap.parse_args(argv)
-    return {"run": cmd_run, "lint": cmd_lint, "counts": cmd_counts}[a.cmd](a)
+    return {"run": cmd_run, "lint": cmd_lint, "counts": cmd_counts, "base": cmd_base}[a.cmd](a)
 
 
 if __name__ == "__main__":

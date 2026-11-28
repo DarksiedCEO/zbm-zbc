@@ -366,7 +366,9 @@ inherited environment marker (read on macOS too since fix wave 26b), and on
 Linux by being the suite's child subreaper, so a double-forked env-scrubbed
 grandchild is found too; `docs/ci.md` states what macOS cannot see); skips a
 test for a reason not on the suite's list in `devtools/hygiene_allowlist.json`
-(R5); or runs a different number of tests than `docs/test-counts.md` says (R6).
+(R5); or collects or runs no test, or lacks a test the same suite has on the
+base commit that the branch's `docs/test-removals/` file does not list (R6,
+ADR 0054; `docs/test-counts.md` is an informational snapshot).
 `devtools/hygiene_check.py lint` (CI job `hygiene-static`) fails a test that
 asserts an upper bound on wall-clock time against a literal (L1), a test that
 binds a hard-coded port (L2), a hand-written test count in the docs (L3), and
@@ -376,12 +378,16 @@ used on its own: see its docstring). Run one suite locally exactly as CI does:
 
 ```bash
 python3 devtools/hygiene_check.py run --suite python:finance-py --kind pytest \
-  --cwd services/finance-py -- python3 -m pytest -q -rs -p no:cacheprovider
+  --cwd services/finance-py --base origin/main -- python3 -m pytest -q -rs -p no:cacheprovider
 python3 devtools/hygiene_check.py lint
 ```
 
-After adding or removing tests, regenerate the suite's row with
-`--counts write` (same command) and commit `docs/test-counts.md`. Open
+Adding tests needs no other edit. Removing or renaming one needs an entry, with
+a reason, in the branch's own `docs/test-removals/<branch-slug>.md`
+(`docs/test-removals/README.md`); `--base origin/main` (or any commit) runs the
+same comparison CI runs. `docs/test-counts.md` is an informational snapshot
+that `--counts write` regenerates; a branch does not have to (the dashboard's
+row, still compared by CI, is the exception). Open
 Medium/Low findings that a wave could not close are tracked one line each in
 [docs/findings/OPEN.md](docs/findings/OPEN.md) (founder ruling R-GATE: the next
 wave fixes them).

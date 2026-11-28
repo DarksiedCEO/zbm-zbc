@@ -19,8 +19,10 @@
 #
 # Hygiene (fix wave 25, founder ruling R-HYGIENE): every suite runs under `devtools/hygiene_check.py run`, which fails
 # the job when the suite changes a tracked file, leaves a new git-ignored file, leaves anything in its private TMPDIR
-# or /tmp, leaves a process running, skips a test for a reason not on the suite's expected list, or runs a number of
-# tests different from docs/test-counts.md. The `hygiene-static` job runs the static rules over the whole tree.
+# or /tmp, leaves a process running, skips a test for a reason not on the suite's expected list, collects or runs no
+# test, or (ADR 0054, R6 identity) lacks a test the same suite has on the base commit that no docs/test-removals/
+# file of the change lists; docs/test-counts.md is an informational snapshot (the dashboard alone still checks its
+# row). The `hygiene-static` job runs the static rules over the whole tree.
 #
 # Annotations (fix wave 26c): the job logs cannot be read from the team's environment, check-run annotations can.
 # Every test-running step (shell: bash) tees its output to $RUNNER_TEMP, keeps the suite's exit code from PIPESTATUS,
@@ -184,6 +186,22 @@ jobs:
           - {os: macos-26, python: "3.13", service: client-portal-py}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2   # the merge commit (or pushed commit) and its parents: the base the test ids are compared with
+      # ADR 0054 (R6 identity): the commit this job's test ids are compared with — a pull request's merge commit's
+      # first parent, a push's previous tip (fetched when deeper than the clone), else HEAD's first parent. The step
+      # fails (exit 2) when there is none, and the test step fails without --base in CI: fail closed either way.
+      - name: Base commit for the test-identity check
+        working-directory: .
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE")
+          echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
@@ -220,7 +238,7 @@ jobs:
         run: |
           set +e
           python devtools/hygiene_check.py run --suite "python:$SERVICE" --kind pytest --cwd "services/$SERVICE" \
-            --allow-ignored services/ledger-rust/target \
+            --allow-ignored services/ledger-rust/target --base "$BASE_SHA" \
             -- python -m pytest -q -rfEs -p no:cacheprovider -o "faulthandler_timeout=$FAULTHANDLER_TIMEOUT" \
             --durations=10 2>&1 | tee "$RUNNER_TEMP/test.log"
           code=${PIPESTATUS[0]}
@@ -260,6 +278,22 @@ jobs:
         working-directory: services/delivery-py
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2   # the merge commit (or pushed commit) and its parents: the base the test ids are compared with
+      # ADR 0054 (R6 identity): the commit this job's test ids are compared with — a pull request's merge commit's
+      # first parent, a push's previous tip (fetched when deeper than the clone), else HEAD's first parent. The step
+      # fails (exit 2) when there is none, and the test step fails without --base in CI: fail closed either way.
+      - name: Base commit for the test-identity check
+        working-directory: .
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE")
+          echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
@@ -292,7 +326,7 @@ jobs:
         run: |
           set +e
           python devtools/hygiene_check.py run --suite python:delivery-py --kind pytest --cwd services/delivery-py \
-            --allow-ignored services/delivery-py/.venv \
+            --allow-ignored services/delivery-py/.venv --base "$BASE_SHA" \
             -- "$GITHUB_WORKSPACE/services/delivery-py/.venv/bin/python" -m pytest -q -rfEs -p no:cacheprovider \
             -o faulthandler_timeout=2100 --durations=10 2>&1 | tee "$RUNNER_TEMP/test.log"
           code=${PIPESTATUS[0]}
@@ -301,7 +335,7 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------------------
   # ledger-rust: root README "Testing" — `cargo test` (unit tests plus integration tests that spawn the compiled
-  # binary over a real TCP socket; counts in docs/test-counts.md) and `cargo clippy --all-targets -- -D warnings`.
+  # binary over a real TCP socket; snapshot in docs/test-counts.md) and `cargo clippy --all-targets -- -D warnings`.
   # `--locked` refuses a Cargo.lock drift.
   # ---------------------------------------------------------------------------------------------------------------
   ledger-rust:
@@ -319,6 +353,22 @@ jobs:
         working-directory: services/ledger-rust
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2   # the merge commit (or pushed commit) and its parents: the base the test ids are compared with
+      # ADR 0054 (R6 identity): the commit this job's test ids are compared with — a pull request's merge commit's
+      # first parent, a push's previous tip (fetched when deeper than the clone), else HEAD's first parent. The step
+      # fails (exit 2) when there is none, and the test step fails without --base in CI: fail closed either way.
+      - name: Base commit for the test-identity check
+        working-directory: .
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE")
+          echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - name: Rust stable with clippy
         run: |
           rustup toolchain install stable --profile minimal --component clippy
@@ -333,7 +383,7 @@ jobs:
         run: |
           set +e
           python3 devtools/hygiene_check.py run --suite rust:ledger-rust --kind cargo --cwd services/ledger-rust \
-            --allow-ignored services/ledger-rust/target -- cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"
+            --allow-ignored services/ledger-rust/target --base "$BASE_SHA" -- cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"
           code=${PIPESTATUS[0]}
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test.log" --code "$code" --suite "rust:ledger-rust"
           exit "$code"
@@ -348,7 +398,7 @@ jobs:
         run: |
           set +e
           python3 devtools/hygiene_check.py run --suite python:cold-ledger-shutdown --kind pytest --cwd . \
-            --allow-ignored services/ledger-rust/target -- python3 -B -m pytest -q -p no:cacheprovider devtools/test_cold_ledger_shutdown.py -rfEs -o faulthandler_timeout=60 2>&1 | tee "$RUNNER_TEMP/cold-ledger.log"
+            --allow-ignored services/ledger-rust/target --base "$BASE_SHA" -- python3 -B -m pytest -q -p no:cacheprovider devtools/test_cold_ledger_shutdown.py -rfEs -o faulthandler_timeout=60 2>&1 | tee "$RUNNER_TEMP/cold-ledger.log"
           code=${PIPESTATUS[0]}
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/cold-ledger.log" --code "$code" --suite "python:cold-ledger-shutdown"
           exit "$code"
@@ -373,6 +423,22 @@ jobs:
         working-directory: services/orchestrator-go
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2   # the merge commit (or pushed commit) and its parents: the base the test ids are compared with
+      # ADR 0054 (R6 identity): the commit this job's test ids are compared with — a pull request's merge commit's
+      # first parent, a push's previous tip (fetched when deeper than the clone), else HEAD's first parent. The step
+      # fails (exit 2) when there is none, and the test step fails without --base in CI: fail closed either way.
+      - name: Base commit for the test-identity check
+        working-directory: .
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE")
+          echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: services/orchestrator-go/go.mod
@@ -387,7 +453,7 @@ jobs:
         run: |
           set +e
           python3 devtools/hygiene_check.py run --suite go:orchestrator-go --kind go --cwd services/orchestrator-go \
-            -- go test -race -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+            --base "$BASE_SHA" -- go test -race -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
           code=${PIPESTATUS[0]}
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test.log" --code "$code" --suite "go:orchestrator-go"
           exit "$code"
