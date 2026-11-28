@@ -1663,3 +1663,17 @@ Both are fixed. The released writes are now rebuilt from the exact canonical JSO
 - It computes the digest from the plan's canonical JSON itself.
 - It compares that digest with `hmac.compare_digest` against both the approval and the plan's recorded digest, and both must be plain str.
 - It turns any other error into ValueError.
+
+**SEO-L1, AEGIS round 3 (Nov 28 2026).** Round 3 found one High:
+- `answer_rows` checked only the outer types and never the digest.
+- A platform-error plan altered to `mark_synced: True` was therefore reported as synced.
+
+**Fix.** `answer_rows` and `release_writes` now share one check. It refuses any plan unless:
+- every field has its exact type;
+- the platform, action and every field name are known;
+- `mark_synced` is true only for `none`;
+- `needs_approval` is true only for `update_with_approval`;
+- only an update holds writes;
+- the plan still hashes to its own digest.
+
+The rows are rebuilt from the plan's canonical JSON, so they hold plain values only.

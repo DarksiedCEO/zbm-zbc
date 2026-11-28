@@ -336,6 +336,21 @@ def _plan_shape(sync_plan: object) -> None:
     if type(sync_plan.business_id) is not str or type(sync_plan.digest) is not str or \
             type(sync_plan.platforms) is not tuple or not all(type(p) is PlatformPlan for p in sync_plan.platforms):
         raise ValueError("the plan is not in the form plan() makes")
+    for p in sync_plan.platforms:
+        if (type(p.platform) is not str or p.platform not in PLATFORMS or type(p.action) is not str
+                or p.action not in ACTIONS or type(p.fields) is not tuple
+                or not all(type(f) is str and f in SYNC_FIELDS for f in p.fields)
+                or type(p.mark_synced) is not bool or p.mark_synced is not (p.action == "none")
+                or type(p.needs_approval) is not bool or p.needs_approval is not (p.action == "update_with_approval")
+                or type(p.reason) is not str or type(p.conflict_fields) is not tuple
+                or not all(type(f) is str for f in p.conflict_fields)
+                or type(p.writes) is not dict or type(p.rollback) is not dict or type(p.observed) is not dict
+                or not all(type(k) is str for d in (p.writes, p.rollback, p.observed) for k in d)
+                or (p.action != "update_with_approval" and p.writes)):
+            raise ValueError("the plan is not in the form plan() makes")
+    if not hmac.compare_digest(hashlib.sha256(_canonical(sync_plan.business_id, sync_plan.platforms)
+                                              .encode("ascii")).hexdigest(), sync_plan.digest):
+        raise ValueError("the plan changed after plan() made it")
 
 
 def _release(sync_plan: object, approval: object) -> dict:
@@ -370,11 +385,14 @@ def _release(sync_plan: object, approval: object) -> dict:
 
 def answer_rows(sync_plan: object) -> list[dict[str, Any]]:
     """The plan in the pool's answer shape: ``{"platform", "action", "fields", "mark_synced"}`` per platform.
-    Anything but a plan in the form plan() makes raises ValueError and nothing else."""
+    Anything but a plan in the form plan() makes, with every field of its exact type, a known platform, action and
+    field, ``mark_synced`` true only for ``none``, and the digest plan() gave it, raises ValueError and nothing else.
+    The rows are rebuilt from the plan's canonical JSON, so they hold plain values only."""
     try:
         _plan_shape(sync_plan)
-        return [{"platform": p.platform, "action": p.action, "fields": list(p.fields), "mark_synced": p.mark_synced}
-                for p in sync_plan.platforms]
+        body = json.loads(_canonical(sync_plan.business_id, sync_plan.platforms))
+        return [{"platform": p["platform"], "action": p["action"], "fields": p["fields"], "mark_synced": p["mark_synced"]}
+                for p in body["platforms"]]
     except ValueError:
         raise
     except Exception as exc:

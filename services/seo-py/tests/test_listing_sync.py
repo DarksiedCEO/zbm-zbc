@@ -456,7 +456,24 @@ def test_the_certification_grader_catches_wrong_planners(mutant, monkeypatch):
         return p
 
     monkeypatch.setattr(ls, "_plan_platform", patched)
+    # a mutant planner may build plans that answer_rows itself now refuses (mark_errors_synced); read its rows raw so
+    # the grader, not answer_rows, is what this test checks
+    monkeypatch.setattr(ls, "answer_rows", lambda sp: [{"platform": p.platform, "action": p.action,
+                                                         "fields": list(p.fields), "mark_synced": p.mark_synced}
+                                                        for p in sp.platforms])
     assert _grade("dev-a")[1]
+
+
+@pytest.mark.parametrize("change", [{"mark_synced": True}, {"action": "none"}, {"needs_approval": True},
+                                    {"fields": ("address",)}, {"platform": "myspace"}])
+def test_answer_rows_refuses_a_plan_changed_after_plan_made_it(change):
+    import dataclasses
+    sp = ls.plan(business(listing(status="timeout")))
+    assert sp.platforms[0].action == "report_platform_error"
+    with pytest.raises(ValueError):
+        ls.answer_rows(_tampered(sp, 0, **change))
+    rows = ls.answer_rows(sp)
+    assert rows[0]["mark_synced"] is False and all(type(v) in (str, bool, list) for v in rows[0].values())
 
 
 class _Shifty(str):
