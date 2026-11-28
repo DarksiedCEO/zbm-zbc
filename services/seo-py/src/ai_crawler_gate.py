@@ -36,16 +36,21 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   has (the parser read "/tools" as ``*``);
 - review ``robots_suspect_rule`` for a crawler when a rule in a group that applies to it holds a control, format or
   other default-ignorable (invisible), surrogate or line-separator character or any whitespace but space and tab, is
-  longer than 2,000 characters (the parser cuts it), has more than two ``*`` (the parser's regex backtracks), or has a
-  percent escape of a reserved or other non-unreserved ASCII character (the parser decodes "%2F" to "/" and "%2A" to a
-  wildcard; 2.2.2 keeps them); and for every crawler when a key that is not user-agent, allow or disallow reads as one
+  longer than 2,000 characters (the parser cuts it), has more than two ``*`` (a fail-closed cap; matching itself is
+  linear), or has a percent escape of a reserved or other non-unreserved ASCII character (a fail-closed policy: the
+  gate matches these octet by octet as 2.2.2 says, but Wave 1 decodes "%2F" to "/" and "%2A" to a wildcard, so
+  readers disagree); and for every crawler when a key that is not user-agent, allow or disallow reads as one
   once invisible characters and look-alikes are folded and everything but letters is set aside ("Dis" + soft hyphen
   + "allow", "User agent");
 - review ``robots_ambiguous_user_agent`` when a valid token has the crawler's letters but is not its token
   ("Claude-Bot"), or a malformed value ("ClaudeBot PerplexityBot", a look-alike or invisible letter) folds to letters
   that contain the crawler's;
-- otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else the parser decides (named groups
-  merged, else ``*``, longest match, allow on a tie) and a disallowed path is ``robots_disallowed``.
+- otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else Wave 1's parser picks the
+  groups (named groups merged, else ``*``) and the gate matches rules itself, never with Wave 1's regex matcher:
+  rule and path become octets (``octets``: an escape of an unreserved character decoded, every other escape and raw
+  non-ASCII kept as escaped octets, nothing decoded to Unicode), ``matches`` compares them with prefix / leftmost
+  find / suffix only, the longest rule as written wins, allow on a tie, an empty disallow matches nothing,
+  /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
 
 HTTP (not Google-Extended): no baseline ``baseline_not_fetched``, a baseline that is not 2xx ``baseline_not_ok``
 (nothing else is judged: the site is not answering anyone); no probe ``probe_not_fetched``, no edge results
@@ -96,6 +101,7 @@ MAX_REDIRECTS_FOLLOWED = 5
 _EOL = re.compile(r"\r\n|\r|\n")
 _AGENT = re.compile(r"(\*|[A-Za-z_-]+)(?:/[!-~]*)?")
 _ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_HEX2 = re.compile(r"[0-9A-Fa-f]{2}")
 _PATH = re.compile(r"/(?:[!-\"$-~]){0,%d}" % (MAX_PATH - 1))
 _BAD_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}")
@@ -263,6 +269,62 @@ def _bad_escape(text: str) -> bool:
     return any(int(h, 16) < 0x80 and chr(int(h, 16)) not in _UNRESERVED for h in _ESCAPE.findall(text))
 
 
+def octets(text: str) -> str:
+    """A rule or path as octets, one character per octet, for RFC 9309 2.2.2 comparison. A %XX escape of an
+    unreserved ASCII character (A-Z a-z 0-9 - . _ ~) is decoded to that character; every other %XX escape stays an
+    escaped octet, shown as chr(0x100 + octet), so it never equals the raw character and hex case does not matter;
+    raw non-ASCII becomes its UTF-8 octets, also escaped (a lone surrogate as its surrogatepass octets); a "%" that
+    starts no escape is the escaped octet 0x25; raw ASCII is itself. Nothing is decoded to Unicode."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "%" and i + 3 <= n and _HEX2.fullmatch(text, i + 1, i + 3):
+            b = int(text[i + 1:i + 3], 16)
+            out.append(chr(b) if b < 0x80 and chr(b) in _UNRESERVED else chr(0x100 + b))
+            i += 3
+            continue
+        if ch == "%":
+            out.append(chr(0x125))
+        elif ch.isascii():
+            out.append(ch)
+        else:
+            out.extend(chr(0x100 + b) for b in ch.encode("utf-8", "surrogatepass"))
+        i += 1
+    return "".join(out)
+
+
+def compile_rule(pattern: str) -> tuple:
+    """(pieces, anchored): the rule split at every "*" (a literal "*" is only ever written "%2A"), each piece as
+    octets; a final "$" anchors the end."""
+    anchored = pattern.endswith("$")
+    body = pattern[:-1] if anchored else pattern
+    return tuple(octets(piece) for piece in body.split("*")), anchored
+
+
+def matches(rule: tuple, path: str) -> bool:
+    """Does the compiled rule match the octet path? No regex: the first piece is a prefix, each later piece is found
+    leftmost after the previous one (greedy-leftmost is exact for "*"-only patterns), and with "$" the last piece is a
+    suffix starting at or after that point. About O(rule + path) per rule with str.find."""
+    pieces, anchored = rule
+    if not path.startswith(pieces[0]):
+        return False
+    if len(pieces) == 1:
+        return len(path) == len(pieces[0]) if anchored else True
+    pos = len(pieces[0])
+    for piece in pieces[1:-1]:
+        at = path.find(piece, pos)
+        if at < 0:
+            return False
+        pos = at + len(piece)
+    last = pieces[-1]
+    if anchored:
+        return path.endswith(last) and len(path) - len(last) >= pos
+    return path.find(last, pos) >= 0
+
+
+_ROBOTS_TXT = "/robots.txt"
+
+
 def _letters(text: str) -> str:
     return re.sub(r"[^a-z]", "", _FOLD.fold_cased(text))
 
@@ -278,6 +340,7 @@ class _View:
     suspect_groups: set = field(default_factory=set)
     ambiguous: set = field(default_factory=set)
     cache: dict = field(default_factory=dict)
+    compiled: dict = field(default_factory=dict)
 
 
 def _read(text: str) -> _View:
@@ -339,6 +402,27 @@ def _read(text: str) -> _View:
     return view
 
 
+def _decide(view: _View, rules: list, path: str) -> Optional[str]:
+    """The disallow pattern that wins for ``path``, or None when the path is allowed: the longest matching rule
+    (Wave 1's measure, the pattern's length as written) wins, allow on a tie; an empty disallow matches nothing;
+    /robots.txt is always allowed. Matching is ``matches`` on octets, never Wave 1's regex matcher."""
+    p = octets(path)
+    if p == _ROBOTS_TXT:
+        return None
+    best = None
+    for allow, pattern in rules:
+        if pattern == "" and not allow:
+            continue
+        compiled = view.compiled.get(pattern)
+        if compiled is None:
+            compiled = view.compiled[pattern] = compile_rule(pattern)
+        if not matches(compiled, p):
+            continue
+        if best is None or len(pattern) > best[0] or (len(pattern) == best[0] and allow and not best[1]):
+            best = (len(pattern), allow, pattern)
+    return None if best is None or best[1] else best[2]
+
+
 def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, paths: tuple) -> tuple:
     """(reasons, blocked paths, evidence) for one crawler."""
     if robots is None:
@@ -376,11 +460,11 @@ def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, path
             continue
         key = (mine, path)
         if key not in view.cache:
-            view.cache[key] = parsed.decide(name, path)
-        d = view.cache[key]
-        if not d["allowed"]:
+            view.cache[key] = _decide(view, rules, path)
+        rule = view.cache[key]
+        if rule is not None:
             blocked.add(path)
-            evidence.append(f"robots.txt {path}: {d['rule']} ({kind} group)")
+            evidence.append(f"robots.txt {path}: disallow: {rule} ({kind} group)")
     if blocked:
         reasons.add("robots_disallowed")
     return reasons, blocked, evidence

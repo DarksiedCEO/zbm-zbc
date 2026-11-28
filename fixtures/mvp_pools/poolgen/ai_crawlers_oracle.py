@@ -23,7 +23,8 @@ robots.txt
   applies to the crawler: review (``robots_suspect_rule``);
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else the crawler's named groups
   (merged), or the ``*`` groups, or none; the longest matching rule wins, allow on a tie, an empty disallow matches
-  nothing, /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
+  nothing (matching is octet by octet: unreserved escapes decoded, every other escape and raw non-ASCII kept as
+  escaped octets), /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
 HTTP (not Google-Extended, which sends no requests)
 - no baseline: ``baseline_not_fetched``; a baseline that is not 2xx: ``baseline_not_ok`` (nothing else is judged);
 - no probe: ``probe_not_fetched``; no edge results: ``edge_not_reported`` (nothing else is judged);
@@ -65,20 +66,36 @@ def bad_escape(text: str) -> bool:
     return any(int(h, 16) < 0x80 and chr(int(h, 16)) not in UNRESERVED for h in ESCAPE.findall(text))
 
 
-def norm(text: str) -> str:
-    def esc(m):
-        c = chr(int(m.group(1), 16))
-        return c if c in UNRESERVED else "%" + m.group(1).upper()
-    t = ESCAPE.sub(esc, text)
-    return "".join(ch if ch.isascii() else "".join(f"%{b:02X}" for b in ch.encode("utf-8")) for ch in t)
+def norm(text: str) -> list:
+    """Octets as a list of ints: a raw ASCII character is its code, an escape of an unreserved character is that
+    character's code, every other escape, raw non-ASCII (as UTF-8) and a "%" that starts no escape are 256 + octet."""
+    out, i = [], 0
+    while i < len(text):
+        m = ESCAPE.match(text, i)
+        if m:
+            b = int(m.group(1), 16)
+            out.append(b if chr(b) in UNRESERVED else 256 + b)
+            i = m.end()
+            continue
+        ch = text[i]
+        if ch == "%":
+            out.append(256 + 0x25)
+        elif ch.isascii():
+            out.append(ord(ch))
+        else:
+            out.extend(256 + b for b in ch.encode("utf-8", "surrogatepass"))
+        i += 1
+    return out
 
 
 def glob(pattern: str, path: str) -> bool:
     """``*`` any run, a final ``$`` the end; prefix match otherwise. Dynamic programming over the pattern."""
     anchored = pattern.endswith("$")
-    pat = norm(pattern[:-1] if anchored else pattern)
+    pat = []
+    for k, piece in enumerate((pattern[:-1] if anchored else pattern).split("*")):
+        pat += (["*"] if k else []) + norm(piece)
     p = norm(path)
-    reach = {0}                                   # positions in p reachable after each pattern character
+    reach = {0}                                   # positions in p reachable after each pattern octet
     for ch in pat:
         if ch == "*":
             reach = set(range(min(reach), len(p) + 1)) if reach else set()
@@ -165,7 +182,7 @@ def robots_reasons(cfg: dict, name: str) -> tuple[set, set]:
         if bad_escape(path):
             reasons.add("path_ambiguous_encoding")
             continue
-        if norm(path) == "/robots.txt":
+        if norm(path) == norm("/robots.txt"):
             continue
         best = None
         for allow, value, _odd in (rule for g in mine for rule in g[1]):
@@ -196,7 +213,7 @@ def http_reasons(cfg: dict, name: str) -> set:
         out.add("edge_not_reported")
     if out:
         return out
-    mitigated = [v.strip().lower() for k, v in probe["headers"].items() if k.lower() == "cf-mitigated"]
+    mitigated = [v.strip(" \t").lower() for k, v in probe["headers"].items() if k.lower() == "cf-mitigated"]
     if mitigated and mitigated != ["challenge"]:
         kind = "other"
     elif mitigated or probe["status"] in (401, 403):

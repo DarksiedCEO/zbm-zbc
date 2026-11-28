@@ -1625,7 +1625,7 @@ constructor arguments. Not wired to any fetcher or CDN API; standard library plu
 | robots.txt 2xx | over 512,000 bytes, 20,000 lines or 4,096 rules | review |
 | robots.txt 2xx | a suspect rule in a group that applies (control, invisible, surrogate or separator character, other whitespace, over 2,000 characters, more than two `*`, a reserved percent escape), or a key that hides a directive | review |
 | robots.txt 2xx | a near-miss token ("Claude-Bot") or a malformed value folding to the crawler's letters | review |
-| robots.txt 2xx | otherwise | Wave 1 decides per path (named groups merged, else `*`, longest match, allow on a tie); a path with a reserved escape is review |
+| robots.txt 2xx | otherwise | Wave 1 picks the groups (named merged, else `*`); the gate's octet matcher decides per path (longest match, allow on a tie); a path with a reserved escape is review |
 | HTTP | no baseline, or a baseline that is not 2xx | review (nothing else judged) |
 | HTTP | no probe / no edge results | review |
 | HTTP | edge block or challenge + denied probe (401, 403 or `cf-mitigated: challenge`) | blocked (`<layer>_blocks`) |
@@ -1641,9 +1641,10 @@ answering differently where that is observable): a leading BOM hides the first l
 U+2028, U+2029, NEL, VT, FF and FS-RS; any other record (Crawl-delay, Sitemap, Host) ends a run of user-agent lines,
 against 2.2.4; "%2F" is decoded to "/" and "%2A" becomes a wildcard, against 2.2.2; a user-agent value starting with
 "/" is read as `*`; lines past 20,000 and rule values past 2,000 characters are cut silently; there is no 500 KiB
-bound; and its per-rule regex backtracks (three `*` on a 2,048-character path took about 9 s, measured here), so the
-gate reads at most two `*` per rule, 4,096 rules and 8 paths of at most 256 characters, and caches a decision per
-(group set, path). **Wave 1's fetcher uses the same parser; these gaps apply there too and are reported, not fixed,
+bound; its percent handling (unquote then quote) turns a partial or invalid UTF-8 escape into U+FFFD; and its per-rule
+regex backtracks (three `*` on a 2,048-character path took about 9 s, measured here). Since AEGIS round 1 the gate
+uses Wave 1's parser for grouping only and matches with its own octet matcher (see below); the earlier claim that
+the caps contained the backtracking was wrong and is withdrawn. **Wave 1's fetcher uses the same parser; these gaps apply there too and are reported, not fixed,
 by this lane.**
 
 **Mastery dossier** (primary source: RFC 9309, Robots Exclusion Protocol, Sept 2022), rule -> pool class:
@@ -1686,3 +1687,22 @@ matched as the RFC says (no match) and not flagged; the look-alike fold is `look
 tables), so a confusable outside it is missed; specificity is Wave 1's raw pattern length, so an escaped and an
 unescaped spelling of one rule differ in length; the fetch layer must decode robots.txt as UTF-8 with invalid bytes
 kept as lone surrogates (as the certification adapter does), or invalid bytes never reach the gate.
+
+AEGIS round 1 for SEO-C3 (Nov 28 2026, on ee373930), two Highs fixed. **High 1, wrong verdicts from Wave 1's
+matcher:** a rule ending inside a multi-byte escape (`Disallow: /%E2%82`, `/caf%C3`) was read as reachable for all five
+crawlers, because Wave 1's `_norm` decodes to Unicode and turns invalid UTF-8 into U+FFFD; the same cause made `/%FF`
+block `/%FE` and `/%C0%AF` block `/%C0%AE`. The gate no longer calls Wave 1's `decide`: rule and path become octets
+(an escape of an RFC 3986 unreserved character decoded; every other escape kept as an escaped octet regardless of hex
+case; raw non-ASCII as its UTF-8 octets; nothing decoded to Unicode), and the longest-match rules are applied by the
+gate. **High 2, super-linear time inside the caps** (4,096 two-star rules took 35.8 s in the review): the new matcher
+has no regex: the first `*`-piece must be a prefix, each later piece is found leftmost after the previous one, and with
+`$` the last piece must be a suffix at or after that point, about O(rule + path) per rule. Measured here on the
+review's worst case (4,096 two-star rules, 241,678 bytes, 8 paths of 256 characters): 0.10 s wall and CPU; 1,024
+rules take 0.008 s at 64-character paths and 0.009 s at 255. The two-`*` cap and the reserved-escape review stay as
+fail-closed policies, no longer as time guards. Tests: 10 false allows now blocked, 3 false blocks now allowed, a
+differential test of the gate's matcher against the oracle's dynamic-programming matcher on 9,000 escape-heavy
+rule/path pairs over 6 seeds (0 differences), a CPU-time bound (`time.process_time`, generous 10 s) on the worst
+case, and an AST check that the matcher uses no regex. The oracle's matcher was also moved to octets (it compared
+`%XX` as text, so `*2F` could match inside `%2F`), and its `cf-mitigated` reading now strips only space and tab, as
+the gate does (RFC 9110 OWS). The planted key did not change: the C3 pins were regenerated and are identical, and
+the DEV seeds give 0 mismatches. Wave 1's `robots.py` is unchanged; its own fix is a separate lane.

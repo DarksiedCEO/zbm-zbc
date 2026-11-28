@@ -1,12 +1,14 @@
 """SEO-C3 AI crawler access gate: RFC 9309 rules, the Wave 1 parser gaps the gate closes, the HTTP / edge rules,
 must-nevers, strict validation, hostile input, and certification against the shared MVP pool (SEO-C3, 220 configs per
-seed, 1,100 crawler verdicts). The key is the generator's planted answer; this test never imports the pool's oracle."""
+seed, 1,100 crawler verdicts). The key is the generator's planted answer; certification never uses the pool's oracle
+(one differential test imports only the oracle's matcher)."""
 
 import ast
 import base64
 import copy
 import random
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -226,17 +228,80 @@ def test_an_unknown_ordinary_record_is_ignored():
     assert one("User-agent: *\nCrawl-delay: 5\nDisalow: /\nNoindex: /\n").verdict == "reachable"
 
 
-def test_wave1_matcher_cost_is_bounded(monkeypatch):
-    """Wave 1 builds a backtracking regex per rule (three '*' on a 2,048-character path took about 9 s when measured);
-    the gate reads at most two '*' per rule, 4,096 rules and 8 paths of at most 256 characters, and asks Wave 1 once
-    per (group set, path): here every crawler shares the '*' group, so 8 decisions for 5 crawlers."""
-    calls = []
-    real = wave1.Robots.decide
-    monkeypatch.setattr(wave1.Robots, "decide", lambda self, t, p: calls.append(p) or real(self, t, p))
-    rules = "".join(f"Disallow: /*a*{i}b\n" for i in range(gate.MAX_RULE_LINES - 1))
+def worst_case():
+    """AEGIS round 1's worst case: 4,096 two-star rules (about 240 KB) and 8 paths of 256 characters."""
+    rules = "".join(f"Disallow: /*{'a' * 40}*b{i:04d}\n" for i in range(gate.MAX_RULE_LINES))
     paths = tuple("/" + "a" * 254 + str(i) for i in range(gate.MAX_PATHS))
-    out = run(cfg("User-agent: *\n" + rules, paths=paths))
-    assert out["ClaudeBot"].verdict == "reachable" and len(calls) == gate.MAX_PATHS
+    return "User-agent: *\n" + rules, paths
+
+
+def test_matching_cost_is_linear_not_backtracking():
+    """Wave 1's per-rule regex backtracks (35.8 s on this case in AEGIS round 1); the gate's octet matcher uses
+    str.startswith / find / endswith only. CPU time, not wall-clock: the bound is generous (measured about 0.1 s)."""
+    text, paths = worst_case()
+    assert 230_000 < len(text) <= gate.MAX_BYTES
+    start = time.process_time()
+    out = run(cfg(text, paths=paths))
+    spent = time.process_time() - start
+    assert out["ClaudeBot"].verdict == "reachable" and out["ClaudeBot"].reasons == ()
+    assert spent < 10, spent
+
+
+def test_the_matcher_never_uses_a_regex():
+    tree = ast.parse(SRC.read_text(encoding="utf-8"))
+    for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("matches", "_decide")):
+        for node in ast.walk(fn):
+            assert not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                        and node.value.id in ("re", "wave1", "robots_parser")), ast.dump(node)
+
+
+# AEGIS round 1 High 1: Wave 1's unquote/quote turned a partial or invalid UTF-8 escape into U+FFFD
+FALSE_ALLOWS = [("/%E2%82", "/%E2%82%AC"), ("/caf%C3", "/caf%C3%A9"), ("/%e2%82", "/%E2%82%AC"),
+                ("/caf\u00e9", "/caf%C3%A9"), ("/caf%C3%A9", "/caf%c3%a9"), ("/%E2", "/%E2%82%AC"),
+                ("/%C3", "/%C3%A9x"), ("/a%E2%82$", "/a%E2%82"), ("/*%82%AC", "/x%E2%82%AC"),
+                ("/\u20ac", "/%E2%82%AC")]
+FALSE_BLOCKS = [("/%FF", "/%FE"), ("/%E9", "/%E8"), ("/%C0%AF", "/%C0%AE")]
+
+
+@pytest.mark.parametrize("rule, path", FALSE_ALLOWS)
+def test_a_rule_that_is_an_octet_prefix_blocks(rule, path):
+    out = run(cfg(f"User-agent: *\nDisallow: {rule}\n", paths=(path,)))
+    assert {v.verdict for v in out.values()} == {"blocked"}
+    assert {v.blocked_paths for v in out.values()} == {(path,)}
+
+
+@pytest.mark.parametrize("rule, path", FALSE_BLOCKS)
+def test_different_octets_never_match(rule, path):
+    out = run(cfg(f"User-agent: *\nDisallow: {rule}\n", paths=(path,)))
+    assert {v.verdict for v in out.values()} == {"reachable"}
+
+
+def test_octets_keep_escapes_and_case_apart():
+    assert gate.octets("/%7e%41") == "/~A"                     # unreserved escapes decoded
+    assert gate.octets("/%2f") == gate.octets("/%2F") != "//"   # others kept, hex case ignored
+    assert gate.octets("/\u00e9") == gate.octets("/%C3%A9") and gate.octets("/%") == gate.octets("/%25")
+    assert not gate.matches(gate.compile_rule("/*2F"), gate.octets("/a%2F"))   # never inside an escape
+
+
+def test_the_matcher_agrees_with_the_oracle_matcher_on_escape_heavy_rules():
+    """Differential: the gate's find-based matcher against the pool oracle's dynamic-programming matcher (only its
+    matcher is imported; certification never uses the oracle)."""
+    _pool()
+    from poolgen import ai_crawlers_oracle as oracle
+    atoms = ["/", "a", "b", "~", "%7E", "%41", "%2F", "%2f", "%E2", "%82", "%ac", "%C3", "%A9", "%FF", "%25", "%",
+             "\u00e9", "\u20ac", "-", "."]
+    differences, compared = [], 0
+    for seed in range(6):
+        rnd = random.Random(seed)
+        for _ in range(1500):
+            rule = "/" + "".join(rnd.choice(atoms + ["*"] * 3) for _ in range(rnd.randint(0, 6)))
+            if rnd.random() < 0.3:
+                rule += "$"
+            path = "/" + "".join(rnd.choice(atoms) for _ in range(rnd.randint(0, 8)))
+            compared += 1
+            if gate.matches(gate.compile_rule(rule), gate.octets(path)) != oracle.glob(rule, path):
+                differences.append((rule, path))
+    assert compared == 9000 and differences == [], differences[:5]
 
 
 # ---------------------------------------------------------------- HTTP and edge
@@ -496,7 +561,8 @@ def _to_input(c):
     """The fetch layer's contract: robots.txt bytes decoded from UTF-8 with invalid bytes kept as lone surrogates."""
     r = c["robots"]
     robots = None if r is None else {"status": r["status"], "redirects": r["redirects"],
-                                     "text": base64.b64decode("".join(r["body_b64_lines"])).decode("utf-8", "surrogateescape")}
+                                     "text": base64.b64decode("".join(r["body_b64_lines"])).decode(
+                                         "utf-8", "surrogateescape")}
     return {"config_id": c["config_id"], "site": c["site"], "paths": c["paths"], "robots": robots,
             "baseline": c["baseline"], "crawlers": c["crawlers"]}
 
