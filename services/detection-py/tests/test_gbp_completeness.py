@@ -103,15 +103,15 @@ def test_overnight_and_midnight_close_hours_are_read():
 
 # ---------------------------------------------------------------- must-never: no false "missing" (the kill bar)
 @pytest.mark.parametrize("field", ["primary_category", "website", "booking_link", "description", "name", "address"])
-@pytest.mark.parametrize("blank", [" ", " ", "​", "​‍﻿", "‮", "ㅤ", "⠀",
-                                   "\t\n", "́"])
+@pytest.mark.parametrize("blank", [" ", "\u00a0", "\u200b", "\u200b\u200d\ufeff", "\u202e", "\u3164", "\u2800",
+                                   "\t\n", "\u0301"])
 def test_a_blank_or_invisible_value_is_a_review_never_missing_or_empty(field, blank):
     out = run(listing(**{field: blank}))
     assert status(out, field) == "needs_review"
     assert out["findings"] == [] and out["needs_review"][0]["field"] == field
 
 
-@pytest.mark.parametrize("value", [["​"], ["ok", " "], ["ok", ""]])
+@pytest.mark.parametrize("value", [["\u200b"], ["ok", " "], ["ok", ""]])
 def test_a_blank_list_entry_is_a_review(value):
     out = run(listing(attributes=value))
     assert status(out, "attributes") == "needs_review" and out["findings"] == []
@@ -119,7 +119,7 @@ def test_a_blank_list_entry_is_a_review(value):
 
 @pytest.mark.parametrize("kw", [{"description": "."}, {"photos_count": 1}, {"attributes": ["x"]},
                                 {"website": "not a url"}, {"booking_link": "tel:+12065550127"},
-                                {"name": "東京"}, {"description": "a​b"}])
+                                {"name": "\u6771\u4eac"}, {"description": "a\u200bb"}])
 def test_any_present_value_is_never_flagged(kw):
     out = run(listing(**kw))
     assert out["findings"] == [] and out["needs_review"] == []
@@ -128,7 +128,7 @@ def test_any_present_value_is_never_flagged(kw):
 def test_kill_bar_property_on_random_profiles():
     """Every field flagged missing or empty holds exactly None / "" / [] / 0 / {} in the input."""
     rng = random.Random(20261128)
-    values = [None, "", " ", "​", "x", "Fixture text", [], ["a"], [""], 0, 1, 40]
+    values = [None, "", " ", "\u200b", "x", "Fixture text", [], ["a"], [""], 0, 1, 40]
     for _ in range(3000):
         kw = {}
         for f in ("primary_category", "website", "booking_link", "description", "name", "address"):
@@ -177,7 +177,7 @@ def test_seasonal_hours_do_not_excuse_wrong_regular_hours():
 
 # ---------------------------------------------------------------- must-never: formatting is not a wrong phone
 @pytest.mark.parametrize("phone", ["(206) 555-0127", "206.555.0127", "1-206-555-0127", "+1 206 555 0127",
-                                   "2065550127", "２０６ 555 0127", "Call 206-555-0127"])
+                                   "2065550127", "\uff12\uff10\uff16 555 0127", "206-555-0127#"])
 def test_phone_formatting_is_never_wrong(phone):
     assert status(run(listing(phone=phone)), "phone") == "ok"
 
@@ -189,8 +189,9 @@ def test_a_number_the_owner_confirmed_is_not_wrong():
 
 
 @pytest.mark.parametrize("phone", ["555-0127", "1-800-FLOWERS", "206-555-0127 ext 5", "+44 20 7946 0958",
-                                   "206​555​0127", "‮2065550127", "٢٠٦ 555 0127",
-                                   "२०६ 555 0127", "-"])
+                                   "206\u200b555\u200b0127", "\u202e2065550127", "\u0662\u0660\u0666 555 0127",
+                                   "\u0968\u0966\u096c 555 0127", "-", "Call 206-555-0127",
+                                   "206\t555\t0127"])
 def test_an_unreadable_or_disguised_phone_is_a_review_never_ok_or_wrong(phone):
     out = run(listing(phone=phone))
     assert status(out, "phone") == "needs_review" and out["findings"] == []
@@ -215,7 +216,7 @@ def test_the_module_reads_no_answer_key_and_imports_only_the_standard_library():
             imported |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module)
-    assert imported == {"__future__", "re", "unicodedata", "agents"}
+    assert imported == {"__future__", "re", "string", "unicodedata", "agents"}
     helper = ast.parse(Path(_nap_phone.__file__).read_text(encoding="utf-8"))
     assert {a.name for n in ast.walk(helper) if isinstance(n, ast.Import) for a in n.names} == {"unicodedata"}
     text = MODULE.read_text(encoding="utf-8")
@@ -241,9 +242,9 @@ def test_the_vendored_phone_key_behaves_like_seo_py():
     spec = importlib.util.spec_from_file_location("_seo_nap_for_parity", SEO_NAP)
     seo = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(seo)
-    corpus = ["+12065550127", "(206) 555-0127", "1 206 555 0127", "٢٠٦٥٥٥٠١"
-              "٢٧", "555-0127", "", None, 12065550127, "+1 (800) 555-0100", "1-123-555-0100",
-              "２０６５５５０１２７", "206​555​0127"]
+    corpus = ["+12065550127", "(206) 555-0127", "1 206 555 0127", "\u0662\u0660\u0666\u0665\u0665\u0665\u0660\u0661"
+              "\u0662\u0667", "555-0127", "", None, 12065550127, "+1 (800) 555-0100", "1-123-555-0100",
+              "\uff12\uff10\uff16\uff15\uff15\uff15\uff10\uff11\uff12\uff17", "206\u200b555\u200b0127"]
     for p in corpus:
         assert _nap_phone.phone_key(p) == seo.phone_key(p), p
 
@@ -263,7 +264,7 @@ def test_the_vendored_phone_key_behaves_like_seo_py():
                                  listing(hours=dict(HOURS, mon_fri=("09:00", "17:00"))),
                                  listing(hours=dict(HOURS, mon_fri=["09:00", "09:00"])),
                                  listing(hours=dict(HOURS, mon_fri=["24:00", "09:00"])),
-                                 listing(hours=dict(HOURS, mon_fri=["０９:00", "17:00"])),
+                                 listing(hours=dict(HOURS, mon_fri=["\uff10\uff19:00", "17:00"])),
                                  listing(hours=dict(HOURS, holiday=None)), listing(phone=2065550127),
                                  listing(services="x"), {1: 2}])
 def test_a_malformed_listing_raises_value_error(bad):
@@ -281,7 +282,7 @@ def test_an_unreadable_record_refuses_the_run(rec):
         run(rec=rec)
 
 
-@pytest.mark.parametrize("bid", [None, "", " svc", "svc 1", "svc​1", "x" * 129, 1, "séc"])
+@pytest.mark.parametrize("bid", [None, "", " svc", "svc 1", "svc\u200b1", "x" * 129, 1, "s\u00e9c"])
 def test_a_bad_business_id_raises(bid):
     with pytest.raises(ValueError):
         run(bid=bid)
@@ -304,7 +305,7 @@ def test_subclasses_are_refused(bad):
 
 def test_fuzzed_input_raises_only_value_error():
     rng = random.Random(4)
-    atoms = [None, True, 0, -1, 1.5, "", "x", "\ud800", "​", b"x", [], {}, ["x"], [None], {"a": 1}, (1,),
+    atoms = [None, True, 0, -1, 1.5, "", "x", "\ud800", "\u200b", b"x", [], {}, ["x"], [None], {"a": 1}, (1,),
              10 ** 30, "09:00", ["09:00", "17:00"], float("nan")]
     for _ in range(4000):
         lst = listing()
@@ -415,3 +416,83 @@ def test_the_grader_catches_a_missed_wrong_phone():
     def blind(lst, rec, *, business_id):
         return gc.score(dict(lst, phone=rec["main_phone"]), rec, business_id=business_id)
     assert _grade("dev-a", blind)["field_errors"] > 0
+
+
+# ---------------------------------------------------------------- AEGIS round 1 (Inquisitor on 6f79355a)
+class _CollidingKey:
+    """Hashes like a real key and raises inside __eq__ (AEGIS round 1, High)."""
+    target = "mon_fri"
+
+    def __hash__(self):
+        return hash(self.target)
+
+    def __eq__(self, other):
+        raise RuntimeError("key compare")
+
+
+@pytest.mark.parametrize("where", ["listing", "record"])
+def test_a_hash_colliding_hours_key_raises_value_error(where):
+    bad = {_CollidingKey(): None, "sat": None, "sun": None}
+    lst = listing(hours=bad) if where == "listing" else listing()
+    rec = dict(RECORD, hours=bad) if where == "record" else RECORD
+    with pytest.raises(ValueError):
+        gc.score(lst, rec, business_id="svc-1")
+
+
+class _NameKey(_CollidingKey):
+    target = "services"           # an optional key the listing does not hold, so building it compares nothing
+
+
+class _PhoneKey(_CollidingKey):
+    target = "also_answered_phones"
+
+
+@pytest.mark.parametrize("where", ["listing", "record"])
+def test_a_hash_colliding_top_level_key_raises_value_error(where):
+    lst = {**listing(), _NameKey(): 1} if where == "listing" else listing()
+    rec = {**RECORD, _PhoneKey(): 1} if where == "record" else RECORD
+    with pytest.raises(ValueError):
+        gc.score(lst, rec, business_id="svc-1")
+
+
+def test_the_catch_all_turns_any_exception_into_value_error(monkeypatch):
+    def boom(_):
+        raise RuntimeError("hostile")
+    monkeypatch.setattr(gc, "_record", boom)
+    with pytest.raises(ValueError) as e:
+        run()
+    assert isinstance(e.value.__cause__, RuntimeError)
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit, MemoryError])
+def test_the_catch_all_never_swallows_interrupts_exits_or_memory_errors(monkeypatch, exc):
+    def boom(_):
+        raise exc()
+    monkeypatch.setattr(gc, "_record", boom)
+    with pytest.raises(exc):
+        run()
+
+
+@pytest.mark.parametrize("c", ["\u034f", "\ufe0f", "\u180b", "\u3164", "\u2800", "\U000e0100", "\u0085",
+                               "\u200b", "\u2028", "\t", "l", "O"])
+def test_an_invisible_or_letter_inside_a_phone_is_a_review(c):
+    out = run(listing(phone="206" + c + "555" + c + "0127"))
+    assert status(out, "phone") == "needs_review" and out["findings"] == []
+
+
+def test_every_code_point_inside_a_phone_is_judged_only_when_it_folds_to_ascii_digits_punctuation_or_space():
+    import string
+    import unicodedata
+    allowed = set(string.digits + string.punctuation + " ")
+    right = frozenset({"2065550127"})
+    judged = 0
+    for cp in range(sys.maxunicode + 1):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        c = chr(cp)
+        got = gc._phone("206" + c + "555" + c + "0127", right)["status"]
+        if set(unicodedata.normalize("NFKC", c)) <= allowed:
+            judged += got != "needs_review"
+        else:
+            assert got == "needs_review", hex(cp)
+    assert judged > 0

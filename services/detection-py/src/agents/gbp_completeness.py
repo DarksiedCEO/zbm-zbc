@@ -4,7 +4,7 @@ business's Business-Profile-like listing and say, field by field, what a caller 
 or wrong, against the record the owner confirmed. Deterministic, standard library only, no network, no clock, no
 randomness; nothing is edited or posted from here. It never contacts the business, so it needs no test consent.
 
-Inputs (a fixed form; anything outside it raises ValueError and nothing else):
+Inputs (a fixed form; anything outside it raises ValueError and no other Exception except MemoryError; see ``score``):
 - ``listing``: a dict with exactly the keys of ``LISTING_KEYS``, plus ``services`` optionally. ``None`` is how the
   reader says a field is absent from the profile.
 - ``client_record``: a dict with exactly ``main_phone`` and ``hours``, plus ``also_answered_phones`` optionally (other
@@ -22,8 +22,9 @@ Rules:
   are still compared with the owner's.
 - **Phone**: compared by the shared NAP phone key (``_nap_phone``, copied verbatim from seo-py's ``nap.py``), so
   punctuation, spaces and a leading 1 never make it wrong. A listing phone whose key differs from the main phone and
-  from every ``also_answered_phones`` key is ``wrong``. A phone the key cannot read, or one holding a format character
-  or a non-ASCII digit after NFKC, is ``needs_review``.
+  from every ``also_answered_phones`` key is ``wrong``. A phone holding any character that is not an ASCII digit,
+  ASCII punctuation or the ASCII space after NFKC (a letter, an invisible or format character, a non-ASCII digit,
+  any other space) is ``needs_review``, and so is a phone the key cannot read (the inverted default).
 - **Hours** are a fixed form: exactly the keys ``mon_fri``, ``sat``, ``sun``, each None (closed) or a list of two
   "HH:MM" strings (00:00-23:59, a close of "24:00" allowed). Listing hours that differ from the owner's in any day
   are ``wrong``.
@@ -33,13 +34,15 @@ Rules:
   ``gbp_wrong_hours``, each with ``action`` "report" and ``fields`` = every faulty field (missing, then empty, then
   wrong, each in ``FIELD_ORDER``). A ``needs_review`` field is listed under ``needs_review`` and never in a finding.
 - Strings are bounded (``MAX_TEXT``), lists are bounded (``MAX_ITEMS``), lone surrogates are refused, types are
-  checked exactly (``type(x) is``: bool is not int, str and dict subclasses are refused). The caller's input is
+  checked exactly (``type(x) is``: bool is not int; str, dict and list subclasses are refused), and every dict's keys
+  are checked to be exact str before any key comparison. The caller's input is
   never mutated: the output is built from new objects only.
 """
 
 from __future__ import annotations
 
 import re
+import string
 import unicodedata
 
 from agents import _nap_phone
@@ -67,8 +70,10 @@ MAX_PHOTOS = 10 ** 7
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,127}", re.ASCII)
 _HHMM = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", re.ASCII)
 # Letters that render as nothing: Hangul fillers and the braille blank (category Lo / So, so not caught by category).
-_BLANK_LETTERS = frozenset({"ᅟ", "ᅠ", "ㅤ", "ﾠ", "⠀"})
+_BLANK_LETTERS = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0", "\u2800"})
 _BLANK_CATEGORIES = frozenset({"Zs", "Zl", "Zp", "Cc", "Cf", "Mn", "Me"})
+# The only characters a phone may hold, after NFKC, to be judged at all; anything else goes to a person.
+_PHONE_CHARS = frozenset(string.digits + string.punctuation + " ")
 
 
 def _no_surrogates(text: str, what: str) -> None:
@@ -87,7 +92,9 @@ def _text(value: object, what: str) -> str:
 
 
 def _blank(text: str) -> bool:
-    """True when the text, after NFKC, holds nothing a person would see (spaces, format characters, fillers)."""
+    """True when every character of the text, after NFKC, is whitespace, a format, control or separator character,
+    a combining mark, or a blank filler. Visible spacing accents (NFKC turns the acute accent U+00B4 into a space and a combining mark)
+    also count as blank: such a value goes to a person (``needs_review``), never to a missing flag."""
     folded = unicodedata.normalize("NFKC", text)
     return all(c.isspace() or c in _BLANK_LETTERS or unicodedata.category(c) in _BLANK_CATEGORIES for c in folded)
 
@@ -100,7 +107,8 @@ def _business_id(value: object) -> str:
 
 def _hours(value: object, what: str) -> tuple:
     """The fixed hours form as a tuple of (day, None | (open, close)); ValueError otherwise."""
-    if type(value) is not dict or set(value) != set(DAYS) or not all(type(k) is str for k in value):
+    # key types first: a non-str key could hash like a day and raise inside __eq__ during the set comparison
+    if type(value) is not dict or not all(type(k) is str for k in value) or set(value) != set(DAYS):
         raise ValueError(f"{what}: must have exactly the keys {', '.join(DAYS)}")
     out = []
     for day in DAYS:
@@ -202,10 +210,8 @@ def _phone(value: object, right: frozenset) -> dict:
     if text == "":
         return _status("empty", "the value is an empty string")
     folded = unicodedata.normalize("NFKC", text)
-    if any(unicodedata.category(c) == "Cf" for c in folded):
-        return _status("needs_review", "the phone holds a format character (zero-width, bidi control ...)")
-    if any(unicodedata.decimal(c, None) is not None and not ("0" <= c <= "9") for c in folded):
-        return _status("needs_review", "the phone holds a digit that is not an ASCII digit")
+    if any(c not in _PHONE_CHARS for c in folded):
+        return _status("needs_review", "the phone holds a character that is not an ASCII digit, punctuation or space")
     key = _nap_phone.phone_key(text)
     if key is None:
         return _status("needs_review", "the phone cannot be read as a North American number")
@@ -226,7 +232,18 @@ def _listing_hours(value: object, right: tuple) -> dict:
 
 def score(listing: object, client_record: object, *, business_id: object) -> dict:
     """Score one Business-Profile-like listing. Returns a new dict (see the module docstring); ValueError on any
-    input outside the fixed form."""
+    input outside the fixed form. Any other Exception raised while reading the input (a hostile object's __hash__,
+    __eq__ or __len__, a RecursionError) is re-raised as ValueError; MemoryError and the BaseExceptions that are not
+    Exceptions (KeyboardInterrupt, SystemExit, GeneratorExit) are never caught."""
+    try:
+        return _score(listing, client_record, business_id)
+    except (ValueError, MemoryError):
+        raise
+    except Exception as exc:
+        raise ValueError(f"unreadable input ({type(exc).__name__})") from exc
+
+
+def _score(listing: object, client_record: object, business_id: object) -> dict:
     bid = _business_id(business_id)
     right_phones, right_hours = _record(client_record)
     if type(listing) is not dict or not all(type(k) is str for k in listing):
