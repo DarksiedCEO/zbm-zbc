@@ -30,7 +30,8 @@ having one is not a fault.
 
 Verdict for the business (``one_tap_call``):
 - ``"no"`` when any viewport has a fault (a real fault always wins);
-- otherwise ``"needs_review"`` when a required viewport (360x800, 390x844, 768x1024) is missing or was not rendered:
+- otherwise ``"needs_review"`` when a required viewport (360x800, 390x844, 768x1024) is missing, or any viewport
+  (required or extra) was not rendered:
   a person checks, the agent never says "yes" about a page it has not seen;
 - otherwise ``"yes"``.
 Extra viewports beyond the required three (at most 8 in all) are judged by the same rules.
