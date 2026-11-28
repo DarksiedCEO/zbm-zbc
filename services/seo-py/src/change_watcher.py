@@ -6,13 +6,19 @@ here: the input is the page versions themselves. There is no live wiring (the Wa
 
 Must-nevers, enforced per version before anything is diffed (a refused version is never diffed and never becomes the
 baseline):
-- never log in: a version captured logged in (``capture.authenticated`` not exactly False), an address carrying
-  user info (``user@`` or ``user:pass@``) or a credential-named query parameter (``CREDENTIAL_PARAMS``, any case),
-  or a page holding a password field (an ``<input type="password">``, a login wall) is ``refused``;
+- never log in: a version captured logged in (``capture.authenticated`` not exactly False), an address holding
+  "@", or a credential name (``CREDENTIAL_PARAMS``) as a query or fragment key (split on "&" and ";", each key
+  percent-decoded, NFKC'd, stripped and casefolded) or as a key-like token (a name followed by "=" or ":") anywhere in
+  the decoded, folded address, is ``refused``. So is a page whose raw HTML holds any ``<input`` tag mentioning
+  "password" (entities decoded, NFKC, case and whitespace aside: a login wall), found by a tolerant scan run before
+  and independent of the page's parse, so a malformed page cannot hide it; an error in that scan counts as a wall;
+- an address that is not strictly plain (a backslash, "@", whitespace, a control or non-ASCII character, not
+  ``http(s)://`` with a host of letters-digits-hyphens labels and an optional port) is ``refused``: parsers disagree
+  on which site such an address names;
 - never break site terms / never fetch beyond robots rules: a version that carries a ``capture`` record must say
   exactly ``robots_allowed: True`` and ``terms_allowed: True``, or it is ``refused``. A version with no ``capture``
-  record is accepted only as fixture data (the pool's fixture label and a ``.test``, ``example.com`` or
-  ``*.example.com`` host); any other version without one is ``refused``.
+  record is accepted only as fixture data (the pool's fixture label and a strictly parsed ``.test``,
+  ``example.com`` or ``*.example.com`` host); any other version without one is ``refused``.
 
 What is read (the fixed form; anything else is not guessed at). The page must be ``<html>`` holding exactly a
 ``<head>`` and a ``<body>``. Directly inside ``<body>``:
@@ -27,7 +33,8 @@ Noise, ignored only in these exact forms: the ``csrf-token`` meta's content; the
 (text only); a ``<div class="cookie-banner">`` of text and plain ``<button>`` text; a ``<footer>`` whose text is
 exactly ``Updated YYYY-MM-DD. Session N`` (N up to 12 digits); the order of the ``<q>`` quotes in
 ``<aside class="testimonials">``; ``utm_*``, ``gclid``, ``fbclid``, ``msclkid`` and ``dclid`` query parameters
-and the order of query parameters in ``href``/``src``/``action``; any ``nonce`` attribute; HTML comments and declarations; runs of ASCII whitespace.
+and the order of query parameters in ``href``/``src``/``action`` links and in the page's own address; any ``nonce``
+attribute; HTML comments and declarations; runs of ASCII whitespace.
 Everything else on the page (tags, attributes, text, scripts and styles) is kept as the page's "rest".
 
 Changes reported between a version and the last readable, unrefused version before it (in this order):
@@ -42,6 +49,9 @@ The inverted default: a person checks (``needs_review``) whenever the watcher ca
 - a changelog rewritten, or an existing entry's date changed;
 - the page kind or address changed;
 - a negative price;
+- headline or cookie-banner text that mentions an amount or terms (a digit, "%", a currency sign, a character
+  outside printable ASCII, or a word of ``NOISE_TERMS_WORDS``), on the baseline or whenever that set of texts
+  changes;
 - any plan, price, feature, entry or terms text holding a character outside printable ASCII (look-alike letters,
   invisible characters, other scripts, accented letters: all of them, on purpose).
 Changes found alongside a review are still reported. The first readable, unrefused version of a page is its
@@ -54,11 +64,13 @@ version, sizes past the bounds) raises ValueError and nothing else. The caller's
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from html.parser import HTMLParser
+from html import unescape
 from typing import Optional
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 FIXTURE_LABEL = "FIXTURE DATA - synthetic, not a real business or person"
 STATUSES = ("baseline", "no_change", "changed", "needs_review", "refused")
@@ -93,6 +105,8 @@ R_NO_CAPTURE = ("no capture record: only fixture data is accepted without one; a
                 "captured logged out, inside robots rules and site terms")
 R_URL_CREDENTIALS = "the address carries credentials: the watcher never logs in"
 R_LOGIN_WALL = "the page holds a password field (a login wall): the watcher never logs in"
+R_URL_UNSAFE = ("the address is not a plain http(s) address with a letters-digits-hyphens host: the watcher cannot "
+                "tell which site it names")
 R_UNREADABLE = "the page cannot be read in the fixed form; a person checks"
 R_REST = "something outside the known page sections changed; a person checks"
 R_REWRITTEN = "the changelog's earlier entries changed; a person checks"
@@ -101,12 +115,23 @@ R_KIND = "the page changed between a pricing page and a changelog; a person chec
 R_ADDRESS = "the page's address changed; a person checks"
 R_NEGATIVE = "a negative price; a person checks"
 R_NON_ASCII = "page text holds a character outside printable ASCII; a person checks"
+R_NOISE_CLAIM = "a headline or cookie banner mentions an amount or terms; a person checks"
+NOISE_TERMS_WORDS = frozenset({"cancel", "cancellation", "contract", "agreement", "commitment", "month", "monthly",
+                               "annual", "annually", "year", "yearly", "fee", "fees", "refund", "guarantee", "price",
+                               "prices", "pricing", "cost", "free", "trial", "discount", "off", "save", "billed",
+                               "billing", "plan", "plans", "upgrade", "terms", "renew", "renewal", "renews",
+                               "deposit", "setup", "charge", "charged"})
 
 _FOOTER = re.compile(r"Updated \d{4}-\d{2}-\d{2}\. Session \d{1,12}")
 _PRICE = re.compile(r"\$(-?)(\d{1,7})/mo")
 _DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 _ENTRY_TEXT = re.compile(r"(Shipped|Removed): (.+)")
 _WS = re.compile(r"[ \t\n\r\f]+")
+_URL = re.compile(r"(https?)://([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?", re.IGNORECASE | re.DOTALL)
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_NETLOC = re.compile(rf"({_LABEL}(?:\.{_LABEL})*)\.?(?::\d{{1,5}})?", re.IGNORECASE)
+_KEY_LIKE = re.compile(r"([a-z0-9_]+)\s*[=:]")
+_INPUT_TAG = re.compile(r"<\s*input\b[^>]*", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -159,17 +184,49 @@ def _validate(snap: object) -> dict:
                 any(type(capture[k]) is not bool for k in CAPTURE_KEYS):
             raise ValueError("capture must be exactly {authenticated, robots_allowed, terms_allowed}, each true or false")
         capture = dict(capture)
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-        has_userinfo = "@" in parts.netloc
-        query = parse_qsl(parts.query, keep_blank_values=True)
-    except ValueError as exc:
-        raise ValueError("url cannot be read") from exc
-    if parts.scheme not in ("https", "http") or not host or any(not (" " < c <= "~") for c in url):
-        raise ValueError("url must be an http(s) address in printable ASCII with a host")
+    host, url_reasons = _read_url(url)
     return {"page_id": page_id, "url": url, "version": version, "html": html, "fixture": snap.get("fixture"),
-            "capture": capture, "host": host.lower().rstrip("."), "userinfo": has_userinfo, "query": query}
+            "capture": capture, "host": host, "url_reasons": url_reasons}
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).strip().casefold()
+
+
+def _decoded(text: str) -> str:
+    """Percent-decoded until it stops changing (at most 5 rounds), "+" read as a space, then NFKC and casefolded."""
+    for _ in range(5):
+        nxt = unquote(text.replace("+", " "))
+        if nxt == text:
+            break
+        text = nxt
+    return _fold(text)
+
+
+def _read_url(url: str) -> tuple:
+    """(host or None, refusal reasons). Strict on purpose (AEGIS CI-1 round 1): an address with a backslash, "@",
+    whitespace, a control or non-ASCII character, or a host that is not plain letters-digits-hyphens labels is
+    refused, since parsers disagree on which site it names. Credential names are looked for in the query AND the
+    fragment, split on "&" and ";", each key percent-decoded, NFKC'd, stripped and casefolded, and anywhere in the
+    decoded, folded address as a key-like token (a name followed by "=" or ":")."""
+    reasons = []
+    if "@" in url:
+        reasons.append(R_URL_CREDENTIALS)
+    m = _URL.fullmatch(url)
+    n = _NETLOC.fullmatch(m.group(2)) if m else None
+    if any(not (" " < c <= "~") or c in "\\@" for c in url) or not n:
+        reasons.append(R_URL_UNSAFE)
+    pieces = []
+    if m:
+        for part in (m.group(4), m.group(5)):
+            if part:
+                pieces += re.split(r"[&;]", part)
+    keys = {_decoded(p.split("=", 1)[0]) for p in pieces}
+    tokens = set(_KEY_LIKE.findall(_decoded(url)))
+    if (keys | tokens) & CREDENTIAL_PARAMS and R_URL_CREDENTIALS not in reasons:
+        reasons.append(R_URL_CREDENTIALS)
+    host = n.group(1).lower() if n and R_URL_UNSAFE not in reasons else None
+    return host, reasons
 
 
 def _refusals(s: dict) -> list:
@@ -183,12 +240,27 @@ def _refusals(s: dict) -> list:
             out.append(R_ROBOTS)
         if cap["terms_allowed"] is not True:
             out.append(R_TERMS)
-    elif s["fixture"] != FIXTURE_LABEL or not (s["host"] == "example.com" or
-                                              s["host"].endswith((".test", ".example.com"))):
+    elif s["fixture"] != FIXTURE_LABEL or s["host"] is None or not (
+            s["host"] == "example.com" or s["host"].endswith((".test", ".example.com"))):
         out.append(R_NO_CAPTURE)
-    if s["userinfo"] or any(k.casefold() in CREDENTIAL_PARAMS for k, _ in s["query"]):
-        out.append(R_URL_CREDENTIALS)
+    out += s["url_reasons"]
+    if _password_field(s["html"]):
+        out.append(R_LOGIN_WALL)
     return out
+
+
+def _password_field(html: str) -> bool:
+    """A tolerant scan of the raw HTML that cannot fail (AEGIS CI-1 round 1: a malformed page hid its login wall from
+    the structured parse): any ``<input`` tag whose text, entities decoded, NFKC'd and casefolded with whitespace
+    removed, contains "password" anywhere (a password type in any quoting, or a password-named field). An error in
+    the scan counts as a login wall."""
+    try:
+        for m in _INPUT_TAG.finditer(html):
+            if "password" in "".join(_fold(unescape(m.group(0))).split()):
+                return True
+        return False
+    except Exception:
+        return True
 
 
 # ---------------------------------------------------------------- HTML into a tree
@@ -198,7 +270,6 @@ class _Tree(HTMLParser):
         self.root = ("#root", {}, [])
         self.stack = [self.root]
         self.count = 0
-        self.password = False
 
     def _element(self, tag: str, attrs: list) -> tuple:
         self.count += 1
@@ -209,8 +280,6 @@ class _Tree(HTMLParser):
             if k in d:
                 raise _Unreadable("duplicate attribute")
             d[k] = "" if v is None else v
-        if tag == "input" and d.get("type", "").strip().casefold() == "password":
-            self.password = True
         el = (tag, d, [])
         self.stack[-1][2].append(el)
         return el
@@ -257,7 +326,7 @@ def _tree(html: str) -> tuple:
     t.close()
     if len(t.stack) != 1:
         raise _Unreadable("unclosed element")
-    return t.root, t.password
+    return t.root
 
 
 # ---------------------------------------------------------------- reading the fixed form
@@ -389,7 +458,19 @@ def _is_semantic(el: tuple) -> bool:
     return bool(set(el[1].get("class", "").split()) & SEMANTIC_CLASSES)
 
 
-def _rest(node, out: list) -> None:
+def _claims(text: str) -> bool:
+    """Noise text that mentions an amount or terms: a digit, "%", a currency sign, a character outside printable
+    ASCII, or a word of ``NOISE_TERMS_WORDS``."""
+    if any(c.isdigit() or c == "%" or unicodedata.category(c) == "Sc" or not (" " <= c <= "~") for c in text):
+        return True
+    return bool(set(re.findall(r"[a-z]+", text.casefold())) & NOISE_TERMS_WORDS)
+
+
+def _all_text(node) -> str:
+    return node if isinstance(node, str) else " ".join(_all_text(c) for c in node[2])
+
+
+def _rest(node, out: list, claims: set) -> None:
     """Everything that is not a known section or listed noise, as a flat list. A plan, entry or terms block anywhere
     but directly inside <body> is not read and makes the page unreadable (it could be hidden from visitors)."""
     if isinstance(node, str):
@@ -400,6 +481,10 @@ def _rest(node, out: list) -> None:
     if _is_semantic(node):
         raise _Unreadable("a page section outside the body's top level")
     if _is_noise(node):
+        if node[0] in ("h1", "div"):          # the A/B headline and the cookie banner (AEGIS CI-1 round 1)
+            text = _ws(_all_text(node))
+            if _claims(text):
+                claims.add(text)
         return
     t = _testimonials(node)
     if t is not None:
@@ -407,12 +492,13 @@ def _rest(node, out: list) -> None:
         return
     out.append(("<", node[0], _attrs_key(node[1])))
     for c in node[2]:
-        _rest(c, out)
+        _rest(c, out, claims)
     out.append((">", node[0]))
 
 
 def _model(root: tuple) -> tuple:
     flags: set = set()
+    claims: set = set()
     top = _elements(root[2])
     if len(top) != 1 or top[0][0] != "html":
         raise _Unreadable("root")
@@ -421,7 +507,7 @@ def _model(root: tuple) -> tuple:
         raise _Unreadable("head and body")
     rest: list = [("html", _attrs_key(top[0][1])), ("head", _attrs_key(hb[0][1])), ("body", _attrs_key(hb[1][1]))]
     for c in hb[0][2]:
-        _rest(c, rest)
+        _rest(c, rest, claims)
     plans, entries, terms = [], [], []
     for c in hb[1][2]:
         if not isinstance(c, str) and c[0] == "section" and c[1].get("class") == "plan":
@@ -431,7 +517,7 @@ def _model(root: tuple) -> tuple:
         elif not isinstance(c, str) and c[0] == "p" and c[1] == {"class": "terms"}:
             terms.append(_only_text(c, flags))
         else:
-            _rest(c, rest)
+            _rest(c, rest, claims)
     if len(terms) != 1 or len(plans) > MAX_PLANS or len(entries) > MAX_ENTRIES:
         raise _Unreadable("terms count or sizes")
     if len({p[0] for p in plans}) != len(plans):
@@ -439,23 +525,22 @@ def _model(root: tuple) -> tuple:
     if bool(plans) == bool(entries):
         raise _Unreadable("neither or both of plans and entries")
     model = {"kind": "pricing" if plans else "changelog",
-             "plans": [(n, p, f) for n, p, f in plans], "entries": entries, "terms": terms[0], "rest": rest}
+             "plans": [(n, p, f) for n, p, f in plans], "entries": entries, "terms": terms[0], "rest": rest,
+             "noise_claims": tuple(sorted(claims))}
     return model, flags
 
 
 def _read_page(html: str) -> tuple:
-    """(model or None, review flags, login wall)."""
+    """(model or None, review flags). The login wall is judged earlier, by ``_password_field``."""
     try:
-        root, password = _tree(html)
+        root = _tree(html)
     except Exception:
-        return None, set(), False
-    if password:
-        return None, set(), True
+        return None, set()
     try:
         model, flags = _model(root)
     except Exception:
-        return None, set(), False
-    return model, flags, False
+        return None, set()
+    return model, flags
 
 
 # ---------------------------------------------------------------- diffing two readable versions
@@ -488,6 +573,8 @@ def _diff(old: dict, new: dict) -> tuple:
         reasons.add(R_REST)
     if old["kind"] != new["kind"]:
         reasons.add(R_KIND)
+    if old["noise_claims"] != new["noise_claims"]:
+        reasons.add(R_NOISE_CLAIM)
     return changes, reasons
 
 
@@ -526,25 +613,26 @@ def _one(s: dict, last: dict) -> VersionReport:
     refused = _refusals(s)
     if refused:
         return VersionReport(pid, v, "refused", (), tuple(refused), None)
-    model, flags, wall = _read_page(s["html"])
-    if wall:
-        return VersionReport(pid, v, "refused", (), (R_LOGIN_WALL,), None)
+    model, flags = _read_page(s["html"])
     if model is None:
         return VersionReport(pid, v, "needs_review", (), (R_UNREADABLE,), None)
     prev = last.get(pid)
     last[pid] = (v, s["url"], model)
     reasons = set(flags)
     if prev is None:
+        if model["noise_claims"]:
+            reasons.add(R_NOISE_CLAIM)
         return VersionReport(pid, v, "needs_review" if reasons else "baseline", (), _ordered(reasons), None)
     changes, more = _diff(prev[2], model)
     reasons |= more
-    if prev[1] != s["url"]:
+    if _url_value(prev[1]) != _url_value(s["url"]):
         reasons.add(R_ADDRESS)
     status = "needs_review" if reasons else "changed" if changes else "no_change"
     return VersionReport(pid, v, status, tuple(changes), _ordered(reasons), prev[0])
 
 
-_REASON_ORDER = (R_UNREADABLE, R_REST, R_REWRITTEN, R_ENTRY_DATE, R_KIND, R_ADDRESS, R_NEGATIVE, R_NON_ASCII)
+_REASON_ORDER = (R_UNREADABLE, R_REST, R_REWRITTEN, R_ENTRY_DATE, R_KIND, R_ADDRESS, R_NEGATIVE, R_NON_ASCII,
+                 R_NOISE_CLAIM)
 
 
 def _ordered(reasons: set) -> tuple:

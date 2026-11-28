@@ -292,7 +292,8 @@ def test_the_module_cannot_reach_the_network_or_files():
             imported.add(node.module)
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             assert node.func.id not in ("open", "eval", "exec", "__import__")
-    assert imported <= {"__future__", "re", "dataclasses", "datetime", "html.parser", "typing", "urllib.parse"}
+    assert imported <= {"__future__", "re", "unicodedata", "dataclasses", "datetime", "html", "html.parser", "typing",
+                        "urllib.parse"}
 
 
 # ---------------------------------------------------------------- input validation and hostile input
@@ -302,8 +303,7 @@ def test_the_module_cannot_reach_the_network_or_files():
                                  [snap(page(), "1")], [snap(page(), 0, page_id="")], [snap(page(), 0, page_id=7)],
                                  [snap(page(), 0, page_id="p​")], [snap(page(), 0, page_id="x" * 201)],
                                  [snap(None, 0)], [snap("x" * (cw.MAX_HTML + 1), 0)],
-                                 [snap(page(), 0, url="ftp://rival.test/x")], [snap(page(), 0, url="https:///x")],
-                                 [snap(page(), 0, url="https://[::1/x")], [snap(page(), 0, url="https://a.test/ x")],
+                                 [snap(page(), 0, url="")], [snap(page(), 0, url="x" * (cw.MAX_URL + 1))],
                                  [snap(page(), 0, url=b"https://a.test/")], [snap(page(), 0, fixture=1)],
                                  [snap(page(), 0, capture=None)], [snap(page(), 0, capture={"authenticated": False})],
                                  [snap(page(), 0, capture={"authenticated": 0, "robots_allowed": 1, "terms_allowed": 1})],
@@ -410,3 +410,65 @@ def test_a_naive_text_diff_would_fail_the_noise_bar():
             noisy += 1
         prev[s["page_id"]] = s["html"]
     assert noisy > 150
+
+
+# ---------------------------------------------------------------- AEGIS CI-1 round 1
+@pytest.mark.parametrize("wall", ['<form><input type="password">', '<p>Sign in<form><input type="password"></form>',
+                                  '<input type="password"></div>', '<input type="password"><br></br>',
+                                  "<input type='password'>", "<input type=password>", '<INPUT TYPE="PassWord">',
+                                  '<input type="pass&#119;ord">', '<input type="\uff50assword">',
+                                  '<input\ntype="password"', '<input name="password" type="text">'])
+def test_round1_a_login_wall_is_refused_even_on_a_malformed_page(wall):
+    r = cw.watch([snap(page(body_extra=wall), 0)])[0]
+    assert r.status == "refused" and cw.R_LOGIN_WALL in r.reasons
+
+
+def test_round1_the_password_scan_fails_closed():
+    assert cw._password_field(None) is True       # an error in the scan counts as a login wall
+
+
+@pytest.mark.parametrize("url", [URL + "#access_token=abc", URL + "?a=1;token=abc", URL + "?token%20=abc",
+                                 URL + "?TOKEN=1", URL + "?%74oken=1", URL + "?%2574oken=1", URL + "?x-api-key=1",
+                                 URL + "#/cb?session:abc", URL + "?Token%3D=1",
+                                 URL + "?password+=1", URL + "#token", URL + "?a=1;token", URL + "?sid"])
+def test_round1_credentials_anywhere_in_the_address_are_refused(url):
+    r = cw.watch([snap(page(), 0, url=url)])[0]
+    assert r.status == "refused" and cw.R_URL_CREDENTIALS in r.reasons, url
+
+
+@pytest.mark.parametrize("url", ["https://competitor.com\\.test/pricing", "https://competitor.com\\@rival.test/x",
+                                 "https://rival.test@competitor.com/x", "https://competitor.com%2F.test/x",
+                                 "https://comp\u0435titor.test/x", "https://-bad.test/x", "https://a.test/ x",
+                                 "https://a.test/\tx", "ftp://rival.test/x", "https:///x", "https://[::1]/x",
+                                 "https://[::1/x", "javascript:alert(1)//a.test"])
+def test_round1_an_address_that_is_not_strictly_plain_is_refused(url):
+    r = cw.watch([snap(page(), 0, url=url)])[0]
+    assert r.status == "refused" and cw.R_URL_UNSAFE in r.reasons, url
+
+
+def test_round1_a_plain_fixture_address_with_a_port_and_query_is_accepted():
+    assert cw.watch([snap(page(), 0, url="https://rival-abc123.test:8443/pricing?plan=pro#top")])[0].status == "baseline"
+
+
+@pytest.mark.parametrize("kw", [{"headline": "Pro is now $99/mo"}, {"headline": "Save 20% this week"},
+                                {"headline": "Now a 12-month agreement"}, {"headline": "Free trial for everyone"},
+                                {"cookie": True, "body_extra": ""}])
+def test_round1_a_headline_or_banner_that_mentions_an_amount_or_terms_is_reviewed(kw):
+    if kw.get("cookie"):
+        a = page(cookie=True)
+        b = a.replace("We use cookies.", "By continuing you accept a 12-month agreement.")
+    else:
+        a, b = page(), page(**kw)
+    r = pair(a, b)
+    assert r.status == "needs_review" and r.reasons == (cw.R_NOISE_CLAIM,)
+    assert cw.watch([snap(b, 0)])[0].reasons == (cw.R_NOISE_CLAIM,)        # a baseline that holds one, too
+
+
+def test_round1_an_unchanged_claim_in_a_headline_is_not_reviewed_again():
+    a = page(headline="Plans from $49")
+    assert pair(a, page(headline="Plans from $49", csrf="5")).status == "no_change"
+
+
+def test_round1_tracking_parameters_on_the_pages_own_address_are_noise():
+    r = cw.watch([snap(page(), 0, url=URL + "?utm_source=a"), snap(page(), 1, url=URL + "?utm_source=b&gclid=x")])[1]
+    assert r.status == "no_change"

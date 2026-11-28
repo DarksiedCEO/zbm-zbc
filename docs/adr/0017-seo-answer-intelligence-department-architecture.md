@@ -1617,13 +1617,14 @@ fetcher is not connected.
 
 | Case | Status |
 |---|---|
-| A captured version that was logged in, has user info or a credential-named query parameter in its address, or holds a password field (a login wall) | `refused` (never log in) |
+| A captured version that was logged in, has "@" or a credential name anywhere in its address (query or fragment key, or a key-like token after decoding), or holds any `<input` tag mentioning "password" (a login wall, found by a scan that runs before the parse and cannot be hidden by malformed markup) | `refused` (never log in) |
+| An address that is not strictly plain: a backslash, "@", whitespace, a control or non-ASCII character, or a host that is not letters-digits-hyphens labels | `refused` |
 | A capture record that does not say exactly `robots_allowed: true` and `terms_allowed: true` | `refused` (never beyond robots rules, never against site terms) |
-| No capture record and not fixture data (the pool's fixture label and a `.test`, `example.com` or `*.example.com` host) | `refused` |
+| No capture record and not fixture data (the pool's fixture label and a strictly parsed `.test`, `example.com` or `*.example.com` host) | `refused` |
 | The first readable, unrefused version of a page | `baseline` |
-| Only the listed noise changed: csrf-token meta, A/B headline text, cookie banner (text and a button), footer `Updated <date>. Session <n>`, testimonial order, `utm_*` / `gclid` / `fbclid` / `msclkid` / `dclid` and query-parameter order, `nonce` attributes, comments, whitespace, feature-list order | `no_change` |
+| Only the listed noise changed: csrf-token meta, A/B headline text, cookie banner (text and a button), footer `Updated <date>. Session <n>`, testimonial order, `utm_*` / `gclid` / `fbclid` / `msclkid` / `dclid` and query-parameter order (in links and in the page's own address), `nonce` attributes, comments, whitespace, feature-list order | `no_change` |
 | A plan's price, a plan's features, a new or removed plan, new changelog entries, the terms | `changed`, with each change (`price_change` from/to, `new_feature`, `removed_feature`, `new_plan`, `removed_plan`, `terms_change` from/to) |
-| Anything else on the page changed; the changelog's earlier entries rewritten or redated; the page kind or address changed; a negative price; plan, price, feature, entry or terms text outside printable ASCII | `needs_review` (a person checks), with the changes still listed |
+| Anything else on the page changed; the changelog's earlier entries rewritten or redated; the page kind or address changed; a negative price; a headline or cookie banner that mentions an amount or terms (on the baseline, or when those texts change); plan, price, feature, entry or terms text outside printable ASCII | `needs_review` (a person checks), with the changes still listed |
 | A page not in the fixed form (html > head + body; plan, entry and terms blocks exactly as documented and only directly inside body; one terms block; plans or entries, not both) | `needs_review`, never silent; it never becomes the baseline, so the next readable version is diffed against the last readable one and no change is lost |
 | Malformed input (not a list of snapshot objects with exactly the documented fields and exact types; a duplicate page version; past the size bounds) | ValueError, nothing else |
 
@@ -1646,3 +1647,22 @@ false alarm are each noticed. The test never imports the pool's oracle and the m
   another name is not detected. The login-wall check sees only an `<input type="password">`.
 - The robots and terms must-nevers are judged from the capture record the fetcher will attach; at MVP no such record
   exists and the watcher cannot check robots rules or site terms itself.
+
+AEGIS round 1 for CI-1 (Nov 28 2026, Inquisitor on 94ba8f3c; 3 Highs, fixed and the probes replayed):
+- **A login wall on a malformed page was not refused**: the password flag was lost when the parse failed (an unclosed
+  form or p, a stray `</div>`, `<br></br>`). A tolerant regex scan of the raw HTML now runs before and independent of
+  the parse: any `<input` tag whose text, entities decoded, NFKC'd, casefolded and with whitespace removed, contains
+  "password" is refused (broader than the type attribute on purpose); an error in the scan counts as a wall.
+- **Credentials in the address were accepted** in the fragment, after a `;` separator, or with an encoded trailing
+  space. Query and fragment are now split on `&` and `;`, each key percent-decoded (repeatedly, `+` as space),
+  NFKC'd, stripped and casefolded; the decoded, folded address is also scanned for any listed name followed by `=`
+  or `:`. Any `@` refuses.
+- **A real host passed as fixture data** (`https://competitor.com\.test/`: browsers read `\` as `/`). An address with a
+  backslash, `@`, whitespace, a control or non-ASCII character, or a host that is not LDH labels is now refused (it
+  used to be a ValueError for some of these; a refusal names the reason), and the fixture-host rule applies to the
+  strictly parsed host.
+- Review items: a headline or cookie banner whose text mentions an amount or terms (a digit, `%`, a currency sign,
+  non-ASCII, or a word of `NOISE_TERMS_WORDS`) now goes to a person on the baseline and whenever those texts change
+  (the word list misses terms it does not know: disclosed); tracking parameters on the page's own address are now
+  noise, as in links. The pool generator crash on one fresh seed (a removed feature on an empty list) is recorded by
+  the reviewer for the pool owner; the pool is unchanged. DEV-seed bars unchanged (262/262 caught, 548/548 silent).
