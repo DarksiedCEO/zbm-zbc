@@ -492,3 +492,38 @@ Regressions: `tests/auth.test.ts` ("AEGIS A-4"), `tests/bind.test.mjs` (the peer
 | Id | Finding | Fix |
 |---|---|---|
 | A-4 (Medium) | `clientKey` trusted the first `X-Forwarded-For` entry, which the client writes: rotating it from one host made a new client per request and could lock the owner out | The key is the SOCKET address: `scripts/serve.mjs` (Next runs in its process) writes it into `x-zbm-peer-addr` over any client-sent value, and the limiter trusts that header only when serve.mjs set its flag. `X-Forwarded-For` counts only with `DASHBOARD_TRUSTED_PROXY_HOPS` (1..5 proxies that append to it; the entry that many hops from the right). Neither: one shared key. A successful sign-in sets `__Host-zbm_dashboard_device` (90 days, HttpOnly, Secure, SameSite=Strict, signed with a key derived from the session signing key, a new device id at every sign-in): a device that signed in before is keyed by its device id and waits in its own lane (`deviceSlots`, 2), served before every other, so no flood takes its place. Vercel's `X-Forwarded-For` behaviour is UNVERIFIED: set the hops only after checking it on the deployment. |
+
+## Amendment — RR-S3 tap-to-call / mobile usability (Nov 28 2026; MVP spec v0.1, service-business detection)
+
+`services/detection-py/src/agents/tap_to_call.py` (`detect(mobile_pages, *, business_id)`) answers one question for a
+service business: can a mobile visitor call in one tap at every viewport the harness rendered, and if not, which
+fault stops it. At MVP it is the deterministic evaluator over the harness's page model (one entry per viewport). It
+imports only `__future__`, `re`, `dataclasses` and `typing` (a test checks this); no network, no clock, no randomness, no LLM (`external_calls` is 0 on
+every report). It never contacts the business, so the RR-S consent rule does not apply and it never refuses for
+missing consent; a business whose form, call or DM consent is missing still gets its RR-S3 findings (tested). It does
+not build a `zbm_schema` `Finding`: pool B gives RR-S3 no money effect, so there is no recoverable value to label.
+
+Rules, per rendered viewport (the pool-B RR-S3 classes): a number shown only as an image is `image_only_phone`
+(whatever its tel: link says); otherwise no tel: link is `tel_missing` and a malformed one `tel_broken`; a pop-up over
+the call button is `popup_covers_call`; a call control under 24 CSS px is `tap_target_small` (WCAG 2.2 SC 2.5.8; 24
+exactly passes). A sticky call bar is recorded and never changes a verdict. The business verdict is `no` when any
+viewport has a fault, otherwise `needs_review` when any of 360x800, 390x844 or 768x1024 is missing or was not rendered
+(`null`), otherwise `yes`: the agent never says `yes` about a page it has not seen, and a real fault always wins.
+Each finding lists every viewport where it was seen.
+
+Validation (inverted default): each viewport holds exactly the five fields; strings must be exactly the ASCII forms
+(`type(x) is str`; no normalisation, so NFKC equivalents, look-alikes, invisibles and lone surrogates are refused);
+`call_button_px` is an exact int 0-4096 (bool refused); the two flags are exact bools; viewport keys are
+`<width>x<height>` in ASCII digits; at most 8 viewports; `business_id` is 1-128 ASCII characters. Anything else raises
+ValueError and nothing else; the input is never changed.
+
+Bars measured (`tests/test_tap_to_call.py`, pool imported from the generator, never the oracle): DEV seeds dev-a,
+dev-b, dev-c, 140 businesses and 420 pages each, 1260 pages in all: 420/420 businesses (100%) match the key's RR-S3
+classes exactly and the one-tap answer ("no" exactly when the key holds an RR-S3 finding), 0 `needs_review`; three
+extra seeds (s3-cert-1..3) also match 100%. Spec bar: >= 98% agreement and >= 150 pages.
+
+Disclosed limits: booking buttons and message links are not in the pool's page model, so this version judges calling
+only and says nothing about one-tap booking (a spec duty left open until the page model carries it); the page model is
+the harness's reading of the rendered page (no harness exists yet: live rendering is not wired and fails closed by not
+existing), so a misreading harness misleads the agent; tap target size is the one call control the model reports;
+the 360x800 / 390x844 / 768x1024 set is the pool's and is fixed in code.
