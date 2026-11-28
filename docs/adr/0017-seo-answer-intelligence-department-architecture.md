@@ -1605,3 +1605,46 @@ non-request exemption ignores letter case and outer spaces; a review whose revie
 rule is flagged for removal even when its id, stars or text cannot be read (a review or reviewer object that is not
 exactly a dict, or holds a key that is not exactly a str, is unreadable as a whole and is not flagged; plain
 json.loads never produces one). Round 8 found no High.
+
+## Amendment — SEO-L1 listing sync planner (Nov 28 2026; MVP spec v0.1, Local / Business Profile)
+
+`services/seo-py/src/listing_sync.py` plans, for one business, how each listing on Google Business Profile, Apple
+Business Connect, Bing Places, Yelp and Facebook is brought back to the client-approved record. It is a dry run:
+deterministic, standard library only, no network, no clock, no randomness, and nothing in it writes to a platform.
+Per platform the plan is one of four actions with the fields involved: `none` (marked synced), `update_with_approval`
+(proposes the record's values, with the listing's current values as the rollback), `surface_conflict` (no writes) or
+`report_platform_error` (never marked synced).
+
+**Rules.**
+- **The values decide.** The differing fields come only from comparing the listing's values with the record's; the
+  edit log and the last-sync age are read only for a field that differs, and only to choose between an update and a
+  conflict. A listing whose values all match is `none` whatever its log or sync age say, and a differing value is
+  never `none` whatever its age (the pool README's AEGIS rounds 3-4 note).
+- Synced fields: `name`, `phone`, `hours`, `website`, `primary_category`. Only the phone has a formatting allowance
+  (`nap.phone_key` equal and the listing's text only ASCII digits, spaces and `+ ( ) - .`); every other field must be
+  exactly equal, type for type. Formatting differences in other fields therefore plan an update (over-reports, never
+  hides a difference).
+- An owner edit counts when its `days_ago` is less than `last_sync_days_ago`; an edit at the sync or before it was
+  reconciled. **The inverted default:** an edit after the sync by an editor that is not exactly `owner` or one of the
+  three known non-owner editors, or naming a field that is not exactly a synced field, surfaces a conflict
+  (`editor_unknown`, `edit_field_unknown`), never an update. A platform with a conflict proposes no writes at all.
+- Any `api_status` other than exactly `"ok"` is a platform error, and nothing else on that listing is read.
+- **Must-nevers in code.** (1) No change without approval: the plan carries `dry_run` and a SHA-256 digest;
+  `release_writes` is the only way to get writes out, and only with exactly `{"tier": 0, "approved_by", "plan_digest"}`
+  naming this plan, re-hashed to prove the plan is unchanged; it releases only `update_with_approval` entries.
+  (2) Never overwrite an owner hand edit: a conflict has no writes, so even an approved plan releases nothing for it.
+- Strict input: exact `type()` checks (bool is not int, no subclasses), bounded sizes, the record's text NFKC-normal
+  with no control, format, surrogate, private-use or unassigned character, the record's phone E.164; listing values
+  must be plain JSON data. Malformed input raises ValueError only; the caller's input is never changed and the plan
+  shares no mutable object with it.
+
+**Bars measured on the DEV seeds** (dev-a, dev-b, dev-c; 300 platform rows each) and three more generator seeds:
+action, fields and `mark_synced` match the generator's key on every row (0 mismatches); every conflict is surfaced and
+none is planned as a write. The grader is mutation-checked: reading "at the sync" as "after it", ignoring the log,
+deciding from the sync age, or marking errors synced each disagree with the key on dev-a.
+
+**Disclosed limits.** The spec names address and categories; the pool and this module sync the five fields above
+(no address, no secondary categories). Ages are whole days. A listing never synced (no `last_sync_days_ago`) is
+refused. The digest proves a plan is unchanged since approval, not that `plan()` produced it (a hash, not a
+signature). Resolving a surfaced conflict (asking the owner, then a new approved record) is outside this module, and
+so is confirming an approved write before marking it synced; GBP and the other platform APIs are not wired.
