@@ -1714,3 +1714,14 @@ cannot-justify cases, not a field rate.
   syntax; SEO-X1 or the applier translates them.
 - The pool's oracle and generator are written apart but encode the same spec rules, so a wrong rule would be wrong
   in both (stated in the pool README).
+
+AEGIS round 1 for SEO-X4 (Nov 28 2026, on 26e20e06): one High, fixed. `resolve()` is public, but a base of None or
+an int raised AttributeError and bytes raised TypeError, against the module's "ValueError and nothing else" claim.
+`resolve()` now requires the base to be exactly a str already in normal form (as `canonical` returns it), refuses
+anything else with ValueError, and turns any other exception from its body into ValueError (MemoryError still
+propagates). A base with no path ("https://h") is not in normal form and is refused, so a relative Location can no
+longer resolve onto another host ("x" against "https://h" used to give "https://x/"). The planner itself only ever
+passes canonical URLs, so plan results are unchanged. A relative Location's fragment is now checked like an absolute
+URL's (a bad percent-encoding makes the walk `unknown`); previously only absolute URLs' fragments were checked.
+Tests cover each case, and each new check fails a test when removed (the reviewer's surviving fragment-check mutant
+is now killed).

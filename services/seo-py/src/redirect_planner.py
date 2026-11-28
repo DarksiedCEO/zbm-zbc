@@ -221,7 +221,20 @@ def canonical(url: object) -> Optional[str]:
 
 def resolve(location: object, base: str) -> Optional[str]:
     """A Location header resolved against the canonical URL that sent it (RFC 3986 section 5.2.2), in normal
-    form; None when it cannot be read."""
+    form; None when the Location cannot be read (server data). ``base`` must be exactly a str already in normal
+    form (as ``canonical`` returns it, so it always has a path); anything else raises ValueError, and no other
+    exception type escapes except MemoryError (AEGIS X4 round 1)."""
+    if type(base) is not str or canonical(base) != base:
+        raise ValueError("base must be an absolute http(s) URL in normal form")
+    try:
+        return _resolve(location, base)
+    except (ValueError, MemoryError):
+        raise
+    except Exception as exc:
+        raise ValueError("the Location cannot be resolved") from exc
+
+
+def _resolve(location: object, base: str) -> Optional[str]:
     if type(location) is not str or not 1 <= len(location) <= MAX_URL or not _printable(location):
         return None
     if _HAS_SCHEME.match(location):
@@ -235,7 +248,9 @@ def resolve(location: object, base: str) -> Optional[str]:
     m = _RELATIVE.fullmatch(location)
     if not m:
         return None
-    path, has_query, query, _fragment = m.groups()
+    path, has_query, query, fragment = m.groups()
+    if fragment is not None and _clean(fragment, _QCHAR) is None:
+        return None                 # the same fragment check as an absolute URL's (AEGIS X4 round 1)
     if path == "":
         path = base_path
         query = query if has_query else base_query

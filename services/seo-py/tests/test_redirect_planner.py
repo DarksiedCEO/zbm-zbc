@@ -401,3 +401,46 @@ def test_a_hostile_object_inside_raises_value_error():
     s["crawl"][0] = Boom(s["crawl"][0])
     with pytest.raises(ValueError):
         rp.plan(s)
+
+
+# ---------------------------------------------------------------- AEGIS X4 round 1 (26e20e06)
+@pytest.mark.parametrize("base", [None, 5, b"https://shop.test/", StrSub("https://shop.test/"), "https://h",
+                                  "HTTPS://shop.test/", "https://shop.test:443/a", "/a", "", "https://shop.test/a#x"])
+def test_resolve_refuses_a_base_that_is_not_exactly_a_canonical_url(base):
+    for loc in ("x", "/x", "https://shop.test/x", None):
+        with pytest.raises(ValueError):
+            rp.resolve(loc, base)
+
+
+def test_a_relative_link_never_lands_on_another_host():
+    """resolve("x", "https://h") used to give "https://x/"; a base with no path is not canonical and is refused,
+    and the canonical form of that base resolves to the same host."""
+    with pytest.raises(ValueError):
+        rp.resolve("x", "https://h")
+    assert rp.resolve("x", rp.canonical("https://h")) == "https://h/x"
+
+
+def test_no_other_exception_escapes_resolve(monkeypatch):
+    def boom(*a):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(rp, "_resolve", boom)
+    with pytest.raises(ValueError):
+        rp.resolve("x", H + "/")
+
+
+@pytest.mark.parametrize("bad", ["https://shop.test/shop/beds/plush/#%zz", "https://shop.test/shop/beds/plush/#a b",
+                                 "https://shop.test/shop/beds/plush/#é"])
+def test_a_bad_fragment_in_an_input_url_is_refused(bad):
+    with pytest.raises(ValueError):
+        rp.plan(site([(bad, "item/beds/plush")], LIVE, LIVE_CRAWL))
+
+
+@pytest.mark.parametrize("loc", ["/shop/beds/plush/#%zz", "https://shop.test/shop/beds/plush/#%zz",
+                                 "../shop/beds/plush/#%G0", "?a=b#%z"])
+def test_a_location_with_a_bad_fragment_makes_the_walk_unknown(loc):
+    crawl = LIVE_CRAWL + [(H + "/beds/plush", 301, loc, None)]
+    assert one(H + "/beds/plush", "item/beds/plush", LIVE, crawl).state == "unknown"
+
+
+def test_a_good_fragment_is_dropped():
+    assert rp.canonical(H + "/a#top") == H + "/a" and rp.resolve("/a#top", H + "/") == H + "/a"
