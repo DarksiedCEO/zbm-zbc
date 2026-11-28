@@ -8,10 +8,12 @@ Must-nevers, enforced per version before anything is diffed (a refused version i
 baseline):
 - never log in: a version captured logged in (``capture.authenticated`` not exactly False), an address holding
   "@", or a credential name (``CREDENTIAL_PARAMS``) as a query or fragment key (split on "&" and ";", each key
-  percent-decoded, NFKC'd, stripped and casefolded) or as a key-like token (a name followed by "=" or ":") anywhere in
-  the decoded, folded address, is ``refused``. So is a page whose raw HTML holds any ``<input`` tag mentioning
-  "password" (entities decoded, NFKC, case and whitespace aside: a login wall), found by a tolerant scan run before
-  and independent of the page's parse, so a malformed page cannot hide it; an error in that scan counts as a wall;
+  percent-decoded, NFKC'd, stripped and casefolded, and every part of a ``a[b].c`` key checked) or as a key-like
+  token (a name, optionally followed by ``[...]`` / ``.x`` parts, then "=" or ":") anywhere in the decoded, folded
+  address, is ``refused``. So is a page whose raw HTML holds the word "password" ANYWHERE (as written and after
+  repeated ``html.unescape``; NFKC, case, whitespace and format characters aside), found by a scan that does no tag
+  parsing and runs before the page's parse, so neither malformed markup nor quoting can hide a login wall. A page
+  that merely says "password" is refused too (a known over-block); an error in that scan counts as a wall;
 - an address that is not strictly plain (a backslash, "@", whitespace, a control or non-ASCII character, not
   ``http(s)://`` with a host of letters-digits-hyphens labels and an optional port) is ``refused``: parsers disagree
   on which site such an address names;
@@ -93,7 +95,7 @@ CAPTURE_KEYS = frozenset({"authenticated", "robots_allowed", "terms_allowed"})
 TRACKING_PARAMS = frozenset({"gclid", "fbclid", "msclkid", "dclid"})
 CREDENTIAL_PARAMS = frozenset({"token", "access_token", "auth", "auth_token", "password", "passwd", "pwd", "session",
                                "sessionid", "session_id", "sid", "key", "api_key", "apikey", "signature", "sig",
-                               "jwt", "login", "user", "username"})
+                               "jwt", "login", "user", "username", "phpsessid", "jsessionid"})
 URL_ATTRS = frozenset({"href", "src", "action"})
 VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 SEMANTIC_CLASSES = frozenset({"plan", "entry", "terms", "price", "features"})
@@ -104,7 +106,7 @@ R_TERMS = "the capture does not show the site's terms allowed it: the watcher ne
 R_NO_CAPTURE = ("no capture record: only fixture data is accepted without one; a live version must show it was "
                 "captured logged out, inside robots rules and site terms")
 R_URL_CREDENTIALS = "the address carries credentials: the watcher never logs in"
-R_LOGIN_WALL = "the page holds a password field (a login wall): the watcher never logs in"
+R_LOGIN_WALL = "the page mentions a password (read as a login wall): the watcher never logs in"
 R_URL_UNSAFE = ("the address is not a plain http(s) address with a letters-digits-hyphens host: the watcher cannot "
                 "tell which site it names")
 R_UNREADABLE = "the page cannot be read in the fixed form; a person checks"
@@ -120,7 +122,12 @@ NOISE_TERMS_WORDS = frozenset({"cancel", "cancellation", "contract", "agreement"
                                "annual", "annually", "year", "yearly", "fee", "fees", "refund", "guarantee", "price",
                                "prices", "pricing", "cost", "free", "trial", "discount", "off", "save", "billed",
                                "billing", "plan", "plans", "upgrade", "terms", "renew", "renewal", "renews",
-                               "deposit", "setup", "charge", "charged"})
+                               "deposit", "setup", "charge", "charged", "dollar", "dollars", "cent", "cents",
+                               "buck", "bucks", "week", "weekly", "day", "daily", "zero", "one", "two", "three",
+                               "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+                               "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+                               "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred",
+                               "thousand", "million", "dozen", "half", "quarter"})
 
 _FOOTER = re.compile(r"Updated \d{4}-\d{2}-\d{2}\. Session \d{1,12}")
 _PRICE = re.compile(r"\$(-?)(\d{1,7})/mo")
@@ -130,8 +137,7 @@ _WS = re.compile(r"[ \t\n\r\f]+")
 _URL = re.compile(r"(https?)://([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?", re.IGNORECASE | re.DOTALL)
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _NETLOC = re.compile(rf"({_LABEL}(?:\.{_LABEL})*)\.?(?::\d{{1,5}})?", re.IGNORECASE)
-_KEY_LIKE = re.compile(r"([a-z0-9_]+)\s*[=:]")
-_INPUT_TAG = re.compile(r"<\s*input\b[^>]*", re.IGNORECASE)
+_KEY_LIKE = re.compile(r"([a-z0-9_]+)((?:\[[^\]]*\]|\.[a-z0-9_]*)*)\s*[=:]")
 
 
 @dataclass(frozen=True)
@@ -221,8 +227,12 @@ def _read_url(url: str) -> tuple:
         for part in (m.group(4), m.group(5)):
             if part:
                 pieces += re.split(r"[&;]", part)
-    keys = {_decoded(p.split("=", 1)[0]) for p in pieces}
-    tokens = set(_KEY_LIKE.findall(_decoded(url)))
+    keys = set()
+    for p in pieces:                       # every part of "a[b].c" counts: token[]=, token.x=, a[token]= (round 2)
+        keys |= {_fold(k) for k in re.split(r"[\[\].]", _decoded(p.split("=", 1)[0]))}
+    tokens = set()
+    for name, tail in _KEY_LIKE.findall(_decoded(url)):
+        tokens |= {name} | set(re.split(r"[\[\].]", tail))
     if (keys | tokens) & CREDENTIAL_PARAMS and R_URL_CREDENTIALS not in reasons:
         reasons.append(R_URL_CREDENTIALS)
     host = n.group(1).lower() if n and R_URL_UNSAFE not in reasons else None
@@ -250,15 +260,22 @@ def _refusals(s: dict) -> list:
 
 
 def _password_field(html: str) -> bool:
-    """A tolerant scan of the raw HTML that cannot fail (AEGIS CI-1 round 1: a malformed page hid its login wall from
-    the structured parse): any ``<input`` tag whose text, entities decoded, NFKC'd and casefolded with whitespace
-    removed, contains "password" anywhere (a password type in any quoting, or a password-named field). An error in
-    the scan counts as a login wall."""
+    """True when the word "password" appears ANYWHERE in the raw HTML (AEGIS CI-1 rounds 1-2: no tag-boundary
+    parsing at all, since a quoted ">" or an iframe ``srcdoc`` hid the field from every tag scan). Checked as written
+    and after each round of ``html.unescape`` until the text stops changing (at most 10 rounds), each time NFKC'd,
+    casefolded, with whitespace and format (Cf) characters removed. A page that merely says "password" is refused too
+    (a known over-block). An error in the scan counts as a login wall."""
     try:
-        for m in _INPUT_TAG.finditer(html):
-            if "password" in "".join(_fold(unescape(m.group(0))).split()):
+        text = html
+        for _ in range(10):
+            folded = unicodedata.normalize("NFKC", text).casefold()
+            if "password" in "".join(c for c in folded if not c.isspace() and unicodedata.category(c) != "Cf"):
                 return True
-        return False
+            nxt = unescape(text)
+            if nxt == text:
+                return False
+            text = nxt
+        return True                          # still changing after 10 rounds: fail closed
     except Exception:
         return True
 

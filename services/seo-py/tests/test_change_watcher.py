@@ -472,3 +472,39 @@ def test_round1_an_unchanged_claim_in_a_headline_is_not_reviewed_again():
 def test_round1_tracking_parameters_on_the_pages_own_address_are_noise():
     r = cw.watch([snap(page(), 0, url=URL + "?utm_source=a"), snap(page(), 1, url=URL + "?utm_source=b&gclid=x")])[1]
     assert r.status == "no_change"
+
+
+# ---------------------------------------------------------------- AEGIS CI-1 round 2
+@pytest.mark.parametrize("wall", ['<form><input placeholder="a>b" type="password" name="pw"></form>',
+                                  '<form><input value=">" type=password name=pw></form>',
+                                  '<iframe srcdoc="&lt;input type=&quot;password&quot;&gt;"></iframe>',
+                                  '<iframe srcdoc="&amp;lt;input type=pass&amp;#119;ord&amp;gt;"></iframe>',
+                                  "<p>Pass​word</p>", "<p>PASS WORD</p>", "<p>ｐassword</p>",
+                                  "<script>t='pa'+'ss'; f.type='password'</script>",
+                                  "<p>Forgot your password?</p>"])          # the disclosed over-block
+def test_round2_the_word_password_anywhere_refuses_the_page(wall):
+    r = cw.watch([snap(page(body_extra=wall), 0)])[0]
+    assert (r.status, r.reasons) == ("refused", (cw.R_LOGIN_WALL,)), wall
+
+
+def test_round2_a_page_that_never_stops_unescaping_fails_closed():
+    assert cw._password_field("&" + "amp;" * 12 + "lt;") is True       # 13 rounds of unescape
+
+
+def test_round2_a_page_without_the_word_is_not_refused():
+    assert cw._password_field(page()) is False
+
+
+@pytest.mark.parametrize("url", [URL + "?token[]=1", URL + "?token.x=1", URL + "?a[token]=1", URL + "?token[a][b]=1",
+                                 URL + "#token[]=1", URL + "?PHPSESSID=1", URL + "?JSESSIONID=1", URL + "?jsessionid.x=1",
+                                 URL + "?sid=1", URL + "?session=1", URL + "?x=1&token%5B%5D=1"])
+def test_round2_credential_keys_with_brackets_or_suffixes_are_refused(url):
+    r = cw.watch([snap(page(), 0, url=url)])[0]
+    assert r.status == "refused" and cw.R_URL_CREDENTIALS in r.reasons, url
+
+
+@pytest.mark.parametrize("headline", ["Only twenty dollars a week", "Now monthly billing", "Less than a buck a day",
+                                      "One low weekly fee"])
+def test_round2_an_amount_in_words_in_a_headline_is_reviewed(headline):
+    r = pair(page(), page(headline=headline))
+    assert r.status == "needs_review" and r.reasons == (cw.R_NOISE_CLAIM,)

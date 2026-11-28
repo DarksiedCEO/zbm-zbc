@@ -1617,7 +1617,7 @@ fetcher is not connected.
 
 | Case | Status |
 |---|---|
-| A captured version that was logged in, has "@" or a credential name anywhere in its address (query or fragment key, or a key-like token after decoding), or holds any `<input` tag mentioning "password" (a login wall, found by a scan that runs before the parse and cannot be hidden by malformed markup) | `refused` (never log in) |
+| A captured version that was logged in, has "@" or a credential name anywhere in its address (query or fragment key, or a key-like token after decoding), or holds the word "password" anywhere in its raw HTML, as written or after repeated unescaping (read as a login wall; a scan with no tag parsing, run before the page parse) | `refused` (never log in) |
 | An address that is not strictly plain: a backslash, "@", whitespace, a control or non-ASCII character, or a host that is not letters-digits-hyphens labels | `refused` |
 | A capture record that does not say exactly `robots_allowed: true` and `terms_allowed: true` | `refused` (never beyond robots rules, never against site terms) |
 | No capture record and not fixture data (the pool's fixture label and a strictly parsed `.test`, `example.com` or `*.example.com` host) | `refused` |
@@ -1644,7 +1644,7 @@ false alarm are each noticed. The test never imports the pool's oracle and the m
 - Testimonial text, comments and declarations are not judged as product content; a product claim placed only in an
   HTML comment is not seen.
 - Credential-named query parameters are an exact list (`CREDENTIAL_PARAMS`); an address carrying a credential under
-  another name is not detected. The login-wall check sees only an `<input type="password">`.
+  another name is not detected. The login-wall check is the word "password" anywhere in the raw HTML (over-blocks; see round 2); a login form that never says "password" in any form or encoding it unescapes is not detected.
 - The robots and terms must-nevers are judged from the capture record the fetcher will attach; at MVP no such record
   exists and the watcher cannot check robots rules or site terms itself.
 
@@ -1666,3 +1666,18 @@ AEGIS round 1 for CI-1 (Nov 28 2026, Inquisitor on 94ba8f3c; 3 Highs, fixed and 
   (the word list misses terms it does not know: disclosed); tracking parameters on the page's own address are now
   noise, as in links. The pool generator crash on one fresh seed (a removed feature on an empty list) is recorded by
   the reviewer for the pool owner; the pool is unchanged. DEV-seed bars unchanged (262/262 caught, 548/548 silent).
+
+AEGIS round 2 for CI-1 (Nov 28 2026, Inquisitor on 8f7ad116; 1 High, fixed and the probe replayed):
+- **A quoted `>` in an earlier attribute hid the password field** (`<input placeholder="a>b" type="password">`): the
+  round-1 tag scan stopped at the first `>`. The scan now does no tag parsing at all: the page is refused when the
+  word "password" appears anywhere in the raw HTML, as written and after each round of `html.unescape` until it stops
+  changing (NFKC, casefold, whitespace and format characters removed; still changing after 10 rounds, or any scan
+  error, refuses). This also covers a password field inside an iframe `srcdoc` written with `&lt;`.
+  **Known over-block (disclosed):** a pricing or changelog page that merely says "password" anywhere ("Forgot your
+  password?", a feature named "Password manager", a script) is refused and never diffed.
+- Review items: spelled amounts in a headline or banner ("twenty dollars a week") now go to a person: `dollar(s)`,
+  `cent(s)`, `buck(s)`, `week`, `weekly`, `day`, `daily` and the number words zero-twenty, the tens, hundred,
+  thousand, million, dozen, half and quarter were added to `NOISE_TERMS_WORDS`, which remains an incomplete list
+  (disclosed). Credential keys are checked part by part, so `token[]=`, `token.x=` and `a[token]=` refuse (also in
+  the key-like scan of the decoded address); `phpsessid` and `jsessionid` were added (`sid` and `session` were
+  already listed). DEV-seed bars unchanged (262/262 caught, 548/548 silent).
