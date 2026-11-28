@@ -50,11 +50,12 @@ class Shape(unittest.TestCase):
         reasons = {r["reason"] for k in rows for r in k["refusals"]}
         self.assertEqual(reasons, {"not_on_page", "case_differs", "missing_required", "self_serving_review",
                                    "fake_rating", "fake_review", "unsupported_type", "page_content_unavailable",
-                                   "client_data_unavailable", "no_client_data"})
+                                   "client_data_unavailable", "no_client_data", "unsafe_text",
+                                   "invalid_client_value"})
         codes = {f["code"] for k in rows for v in k["validation"] for f in v["findings"]}
         self.assertEqual(codes, {"unparseable_json", "bad_context", "missing_required", "invalid_value",
                                  "self_serving_review", "not_on_page", "fake_rating", "unknown_type",
-                                 "unknown_property", "page_content_unavailable"})
+                                 "unknown_property", "page_content_unavailable", "script_breakout"})
         self.assertEqual({v["verdict"] for k in rows for v in k["validation"]}, {"valid", "invalid", "needs_review"})
         marks = {m for k in rows for m in k["case"].split("markup:")[1].split("+")} - {"-"}
         want = {m for ms in schema_pages.MARKUP.values() for m in ms} | \
@@ -80,12 +81,32 @@ class Traps(unittest.TestCase):
         return [(p, k) for seed in ("dev-a", "dev-b", "dev-c") for p, k in zip(*schema_pages.generate(seed))
                 if k["case"].split("/")[1] == cond]
 
-    def test_phone_in_another_format_is_written(self):
+    def test_phone_in_another_format_is_written_as_the_page_shows_it(self):
+        """AEGIS X3 round 1: the digits say it is the same number; the text written is the shown text."""
         rows = self._rows("phone_format_trap")
         self.assertTrue(rows)
         for page, k in rows:
-            self.assertIn("telephone", k["blocks"][0])
-            self.assertNotIn(k["blocks"][0]["telephone"], page["visible"]["text"])
+            self.assertIn(k["blocks"][0]["telephone"], page["visible"]["text"])
+            self.assertNotEqual(k["blocks"][0]["telephone"], page["client"]["business"]["telephone"])
+
+    def test_a_phone_run_with_words_or_client_words_is_never_written(self):
+        for cond, reason in (("phone_with_words", "not_on_page"), ("client_phone_words", "invalid_client_value")):
+            rows = self._rows(cond)
+            self.assertTrue(rows)
+            for _page, k in rows:
+                self.assertNotIn("telephone", k["blocks"][0])
+                self.assertIn(reason, {r["reason"] for r in k["refusals"] if r["property"] == "telephone"})
+
+    def test_round_1_validation_cases_are_planted(self):
+        """Each AEGIS X3 round-1 High is planted in existing markup with its exact finding."""
+        rows = [k for seed in ("dev-a", "dev-b", "dev-c") for k in schema_pages.generate(seed)[1]]
+        found = {(f["code"], tuple(f["path"])) for k in rows for v in k["validation"] for f in v["findings"]}
+        for want in (("not_on_page", ("itemReviewed", "name")), ("invalid_value", ("offers",)),
+                     ("not_on_page", ("aggregateRating", "bestRating")), ("not_on_page", ("aggregateRating", "ratingCount")),
+                     ("not_on_page", ("review", 0)), ("self_serving_review", ("aggregateRating", "itemReviewed")),
+                     ("self_serving_review", ("aggregateRating",)), ("script_breakout", ()),
+                     ("unknown_type", ("offers", "@type")), ("not_on_page", ("itemListElement",))):
+            self.assertIn(want, found)
 
     def test_price_shown_without_trailing_zero_is_written(self):
         rows = self._rows("price_format_trap")

@@ -171,8 +171,8 @@ def test_must_never_every_written_value_is_on_the_page(seed):
                 n += 1
                 if key in ("@context", "@type", "position"):
                     continue
-                if key == "telephone":
-                    assert any("".join(c for c in t if c.isdigit()).endswith(value[2:]) for t in vis["text"])
+                if key == "telephone":                      # written exactly as shown (AEGIS X3 round 1)
+                    assert value in runs, value
                 elif key == "price":
                     assert any(Decimal(x["amount"]) == Decimal(value) for x in vis["prices"])
                 elif key == "priceCurrency":
@@ -201,7 +201,7 @@ def test_a_complete_local_business_page():
     assert b == {"@context": CTX, "@type": "Dentist", "name": BIZ["name"],
                  "address": {"@type": "PostalAddress", "streetAddress": BIZ["street"], "addressLocality": "Las Vegas",
                              "addressRegion": "NV", "postalCode": "89101", "addressCountry": "US"},
-                 "telephone": BIZ["telephone"], "url": BIZ["url"], "logo": BIZ["logo"], "priceRange": "$$",
+                 "telephone": "(702) 555-0102", "url": BIZ["url"], "logo": BIZ["logo"], "priceRange": "$$",
                  "sameAs": BIZ["same_as"]}
 
 
@@ -257,9 +257,9 @@ def test_extra_spaces_are_formatting():
 
 
 @pytest.mark.parametrize("shown", ["702.555.0102", "+1 702 555 0102", "702-555-0102", "1 (702) 555-0102"])
-def test_a_phone_in_another_format_is_written(shown):
+def test_a_phone_in_another_format_is_written_as_the_page_shows_it(shown):
     vis = visible(text=[shown if t == "(702) 555-0102" else t for t in visible()["text"]])
-    assert one(vis=vis).blocks[0]["telephone"] == BIZ["telephone"]
+    assert one(vis=vis).blocks[0]["telephone"] == shown
 
 
 def test_an_image_or_link_must_match_exactly():
@@ -683,3 +683,183 @@ def test_a_page_with_unreadable_content_still_names_an_unsupported_type():
     p = page(types=("Recipe", "Dentist"), content="fetch_failed")
     assert refusals(sm.run(p)) == {("Recipe", "*", "unsupported_type", None),
                                    ("Dentist", "*", "page_content_unavailable", None)}
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 1
+VIS_R1 = {"text": ["Desert Sky Dental 12", "4533 Testwell Drive", "Las Vegas", "NV", "89101", "(702) 555-0102",
+                   "Gentle Pet Shampoo"],
+          "images": [], "links": [], "prices": [{"amount": "19.90", "currency": "USD"}],
+          "reviews": [{"author": "Ana L", "ratingValue": "3", "body": "Great.", "datePublished": "2026-03-01"}],
+          "rating_summary": {"ratingValue": "4.5", "reviewCount": 10}, "faq": [],
+          "breadcrumb": [{"name": "Home", "href": "https://desert-sky.test/"}, {"name": "Item", "href": None}]}
+R1_REVIEW = {"@type": "Review", "author": {"@type": "Person", "name": "Ana L"},
+             "reviewRating": {"@type": "Rating", "ratingValue": "3"}, "reviewBody": "Great.",
+             "datePublished": "2026-03-01"}
+R1_BASE = {"@type": "Product", "name": "Gentle Pet Shampoo",
+           "offers": {"@type": "Offer", "price": "19.90", "priceCurrency": "USD"}}
+
+
+def r1(obj, names=None, extra=()):
+    scripts = [json.dumps({"@context": CTX, **obj})] + [json.dumps({"@context": CTX, **x}) for x in extra]
+    v = sm.validate(scripts, copy.deepcopy(VIS_R1), names)[0]
+    return v.verdict, {(f.code, f.path) for f in v.findings}
+
+
+def test_h1_what_a_standalone_rating_rates_is_checked_against_the_page():
+    off = {"@type": "Product", "name": "Miracle Cure Pill 49", "description": "Cures everything",
+           "offers": {"@type": "Offer", "price": "1.00", "priceCurrency": "EUR"}}
+    verdict, found = r1(dict(R1_REVIEW, itemReviewed=off))
+    assert verdict == "invalid" and {("not_on_page", ("itemReviewed", "name")),
+                                     ("not_on_page", ("itemReviewed", "description")),
+                                     ("not_on_page", ("itemReviewed", "offers", "price"))} <= found
+    verdict, found = r1({"@type": "AggregateRating", "itemReviewed": {"@type": "Product", "name": off["name"]},
+                         "ratingValue": "4.5", "ratingCount": 10})
+    assert verdict == "invalid" and ("not_on_page", ("itemReviewed", "name")) in found
+    assert r1(dict(R1_REVIEW, itemReviewed={"@type": "Product", "name": "Gentle Pet Shampoo"})) == ("valid", set())
+
+
+@pytest.mark.parametrize("key", ["offers", "review"])
+def test_h2_an_empty_list_is_not_an_offer_or_a_review(key):
+    verdict, found = r1({"@type": "Product", "name": "Gentle Pet Shampoo", key: []})
+    assert verdict == "invalid"
+    assert {("invalid_value", (key,)), ("missing_required", ("offers|review|aggregateRating",))} <= found
+    assert r1({"@type": "Product", "name": "Gentle Pet Shampoo", "aggregateRating": {}})[0] != "valid"
+
+
+def test_h3_rating_scale_and_counts_must_be_what_the_page_shows():
+    agg = {"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10}
+    assert r1(dict(R1_BASE, aggregateRating=dict(agg, bestRating="4.5")))[1] == \
+        {("not_on_page", ("aggregateRating", "bestRating"))}
+    assert r1(dict(R1_BASE, aggregateRating=dict(agg, bestRating="5"))) == ("valid", set())
+    assert r1(dict(R1_BASE, aggregateRating=dict(agg, worstRating="0")))[1] == \
+        {("not_on_page", ("aggregateRating", "worstRating"))}
+    assert r1(dict(R1_BASE, aggregateRating=dict(agg, ratingCount=99990)))[1] == \
+        {("not_on_page", ("aggregateRating", "ratingCount"))}
+    assert r1(dict(R1_BASE, aggregateRating=dict(agg, ratingCount=10))) == ("valid", set())
+    assert r1(dict(R1_BASE, aggregateRating=dict(agg, ratingCount=9)))[1] == {("fake_rating", ("aggregateRating",))}
+    three_of_three = dict(R1_REVIEW, reviewRating={"@type": "Rating", "ratingValue": "3", "bestRating": "3"})
+    assert r1(dict(R1_BASE, review=[three_of_three]))[1] == {("not_on_page", ("review", 0))}
+    assert r1(dict(R1_BASE, review=[dict(R1_REVIEW, reviewRating={"@type": "Rating", "ratingValue": "3",
+                                                                    "bestRating": "5"})])) == ("valid", set())
+
+
+def test_h3_a_page_on_another_scale_is_matched_on_that_scale_and_never_written_as_five():
+    vis = copy.deepcopy(VIS_R1)
+    vis["rating_summary"]["bestRating"] = "10"
+    vis["reviews"][0]["bestRating"] = "10"
+    agg = {"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10}
+    v = sm.validate([json.dumps({"@context": CTX, **R1_BASE, "aggregateRating": agg})], vis)[0]
+    assert {(f.code, f.path) for f in v.findings} == {("not_on_page", ("aggregateRating", "bestRating"))}
+    v = sm.validate([json.dumps({"@context": CTX, **R1_BASE, "aggregateRating": dict(agg, bestRating=10)})], vis)[0]
+    assert v.verdict == "valid"
+    p = page(types=("Product",), vis=visible(rating_summary={"ratingValue": "4.5", "reviewCount": 10,
+                                                             "bestRating": "10"}))
+    assert ("Product", "aggregateRating", "not_on_page", None) in refusals(sm.run(p))
+
+
+@pytest.mark.parametrize("subject", [{"@type": "Dentist", "name": "Anything"}, {"@type": ["Thing", "Organization"]},
+                                     {"@type": "Product", "name": "desert sky dental 12"}, {"@id": "#org"}])
+def test_h4_a_rating_of_the_business_anywhere_is_self_serving(subject):
+    org = {"@type": "Dentist", "@id": "#org", "name": "Desert Sky Dental 12"}
+    nested = dict(R1_BASE, aggregateRating={"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10,
+                                            "itemReviewed": subject})
+    verdict, found = r1(nested, extra=[org])
+    assert verdict == "invalid" and ("self_serving_review", ("aggregateRating", "itemReviewed")) in found
+    verdict, found = r1(dict(R1_REVIEW, itemReviewed=subject), extra=[org])
+    assert verdict == "invalid" and ("self_serving_review", ("itemReviewed",)) in found
+
+
+def test_h4_the_business_marked_up_as_a_product_is_self_serving():
+    obj = dict(R1_BASE, name="Desert Sky Dental 12",
+               aggregateRating={"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10})
+    assert ("self_serving_review", ("aggregateRating",)) in r1(obj, names=["Desert Sky Dental 12"])[1]
+    assert ("self_serving_review", ("aggregateRating",)) not in r1(obj)[1]      # no identity: just not on the page
+    p = page(types=(), scripts=[json.dumps({"@context": CTX, **obj})])
+    assert sm.Finding("self_serving_review", ("aggregateRating",)) in sm.run(p).validation[0].findings
+
+
+@pytest.mark.parametrize("ch", [" ", " ", " ", " ", "　", "͏", "️", "⠀",
+                                "ᅟ", "ᅠ", "ㅤ", "᠎", "\U000e0100"])
+def test_h5_no_separator_or_invisible_is_written_or_makes_a_match(ch):
+    r = one(client={"business": biz(name="Desert" + ch + "Sky Dental 12")})
+    assert r.blocks == () and ("Dentist", "name", "unsafe_text", None) in refusals(r)
+    r = one(vis=visible(text=["Desert" + ch + "Sky Dental 12"] + visible()["text"][1:]))
+    assert ("Dentist", "name", "not_on_page", None) in refusals(r)
+
+
+def test_h5_only_ascii_whitespace_collapses_in_a_shown_run():
+    r = one(vis=visible(text=["Desert\tSky\n Dental\r\n12"] + visible()["text"][1:]))
+    assert r.blocks[0]["name"] == BIZ["name"]
+
+
+@pytest.mark.parametrize("pay", ["Desert Sky </script> 12", "Desert Sky </SCRIPT 12", "Desert <!-- 12", "Desert --> 12"])
+def test_h6_a_value_that_breaks_out_of_the_script_tag_is_never_written(pay):
+    vis = visible(text=[pay] + visible()["text"][1:])
+    r = one(client={"business": biz(name=pay)}, vis=vis)
+    assert r.blocks == () and ("Dentist", "name", "unsafe_text", None) in refusals(r)
+    v = sm.validate([json.dumps({"@context": CTX, **ORG_OK, "name": pay})], vis)[0]
+    assert (v.verdict, v.findings) == ("invalid", (sm.Finding("script_breakout", ()),))
+    escaped = json.dumps({"@context": CTX, **ORG_OK, "name": pay}).replace("<", "\\u003c")
+    assert sm.validate([escaped], vis)[0].findings == (sm.Finding("script_breakout", ()),)
+
+
+def test_h6_serialize_is_safe_and_round_trips():
+    block = {"@context": CTX, "@type": "Product", "name": "a </script><!-- b --> & <c>    \ud800 é"}
+    text = sm.serialize(block)
+    assert "</script" not in text.lower() and "<!--" not in text and "-->" not in text
+    assert not set("<>&  ") & set(text)
+    assert json.loads(text) == block
+    for b in one(types=("Dentist", "Product", "FAQPage", "BreadcrumbList")).blocks:
+        assert json.loads(sm.serialize(b)) == b
+    for bad in (None, [], {"a": float("nan")}, {"a": {1, 2}}):
+        with pytest.raises(ValueError):
+            sm.serialize(bad)
+
+
+@pytest.mark.parametrize("tel", ["+1 702 555 0102 - voted best dentist in Vegas", "٧٠٢٥٥٥٠١٠٢", "702 555 0102 x4",
+                                 "７０２-５５５-０１０２"])
+def test_h7_a_phone_with_words_or_other_digits_is_never_written(tel):
+    r = one(client={"business": biz(telephone=tel)})
+    assert "telephone" not in r.blocks[0]
+    assert {x.reason for x in r.refusals if x.property == "telephone"} <= {"invalid_client_value", "unsafe_text"}
+
+
+def test_h7_a_shown_run_with_words_is_not_the_number_shown():
+    r = one(vis=visible(text=[("Call (702) 555-0102 today" if t == "(702) 555-0102" else t) for t in visible()["text"]]))
+    assert "telephone" not in r.blocks[0] and ("Dentist", "telephone", "not_on_page", None) in refusals(r)
+    assert check(dict(ORG_OK, telephone="702 555 0102 ext 9"))[1] >= {("invalid_value", ("telephone",))}
+
+
+def test_r1_a_list_type_never_aborts_the_page():
+    s = json.dumps({"@context": CTX, "@type": "Review", "itemReviewed": {"@type": ["Product", "Thing"], "name": "x"}})
+    good = json.dumps({"@context": CTX, **ORG_OK})
+    out = sm.validate([s, good], copy.deepcopy(VIS_R1))
+    assert out[0].verdict == "invalid" and out[1].verdict == "valid"
+    lst = json.dumps({"@context": CTX, "@type": ["Dentist", "Thing"], **{k: v for k, v in ORG_OK.items() if k != "@type"},
+                      "aggregateRating": {"ratingValue": "5", "reviewCount": 3}})
+    assert ("self_serving_review", ("aggregateRating",)) in {(f.code, f.path) for f in
+                                                             sm.validate([lst], copy.deepcopy(VIS_R1))[0].findings}
+
+
+def test_r1_a_checker_crash_on_one_script_is_a_finding_not_an_abort(monkeypatch):
+    def boom(*a):
+        raise TypeError("hostile")
+    monkeypatch.setattr(sm._Validator, "product", boom)
+    out = sm.validate([json.dumps({"@context": CTX, **R1_BASE}), json.dumps({"@context": CTX, **ORG_OK})],
+                      copy.deepcopy(VIS_R1))
+    assert out[0].findings == (sm.Finding("unsupported_shape", ()),) and out[0].verdict == "needs_review"
+    assert out[1].verdict == "valid"
+
+
+def test_r2_a_nested_type_the_rules_do_not_know_needs_review():
+    verdict, found = r1(dict(R1_BASE, offers={"@type": "AggregateOffer", "lowPrice": "19.90", "priceCurrency": "USD"}))
+    assert (verdict, found) == ("needs_review", {("unknown_type", ("offers", "@type"))})
+
+
+def test_r3_a_truncated_breadcrumb_is_not_the_shown_trail():
+    one_item = {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home",
+                                                                "item": "https://desert-sky.test/"}]}
+    assert r1(one_item) == ("invalid", {("not_on_page", ("itemListElement",))})
+    whole = {"@type": "BreadcrumbList", "itemListElement": one_item["itemListElement"] +
+             [{"@type": "ListItem", "position": 2, "name": "Item"}]}
+    assert r1(whole) == ("valid", set())

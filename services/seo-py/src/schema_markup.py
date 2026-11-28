@@ -9,12 +9,16 @@ Generation (``generate``). For each type the page template asks for, in the orde
   (``unsupported_type``); a type is never guessed.
 - **A property is written only when its value is visibly on the page** (Google: do not mark up content that is not
   visible to readers). The visible content model is the only evidence. A text value is on the page when it equals one
-  visible text run after NFKC and whitespace collapsing; a run equal only when letter case is ignored gives
-  ``case_differs`` (not written; a person checks); a value shown only inside a longer run is not on the page (fail
-  closed). A telephone is on the page when a run holds the same ten North American digits (``nap.phone_key``). An
-  image, logo, url or sameAs address must equal a visible image or link address exactly. An Offer needs a shown price
-  with the same decimal amount and the same currency. A review, an FAQ question with its answer, and the breadcrumb
-  trail must each be shown whole. Each value that is not shown is a refusal (``not_on_page``) naming the property
+  visible text run after NFKC and collapsing runs of ASCII space, tab, LF and CR (no other character counts as a
+  space); a run equal only when letter case is ignored gives ``case_differs`` (not written; a person checks); a value
+  shown only inside a longer run is not on the page (fail closed); a run holding a breakout or a character refused
+  below (other than ASCII tab, LF and CR) is never evidence, while a run NFKC would change still counts after NFKC. A telephone is the same number when a run written only with
+  ASCII digits, spaces and + ( ) . - holds the same ten North American digits, and what is written is that run's
+  text exactly as shown, never the client's form; a client telephone with letters or other-script digits is
+  ``invalid_client_value``. An image, logo, url or sameAs address must equal a visible image or link address exactly.
+  An Offer needs a shown price with the same decimal amount and the same currency. A review (its stars on the scale
+  the page shows: 5 unless the shown review names another ``bestRating``), an FAQ question with its answer, and the
+  breadcrumb trail must each be shown whole; an AggregateRating is written only when the shown summary's scale is 5. Each value that is not shown is a refusal (``not_on_page``) naming the property
   (and ``ref``, its index in the client list, for sameAs, reviews and FAQ pairs).
 - Required properties (our floor; see ADR 0017's dossier for which are Google's): LocalBusiness ``name`` and
   ``address`` (street, locality, region and postal code all shown; the country is added when shown); Organization
@@ -32,8 +36,11 @@ Generation (``generate``). For each type the page template asks for, in the orde
 - A client value in the wrong format (a price that is not a plain decimal, a currency that is not three capital
   letters, a rating that is not a plain decimal, a review date that is not YYYY-MM-DD, a breadcrumb item other than the
   last without a link) is refused (``invalid_client_value``). A client text value that is empty, holds a control,
-  format (invisible), surrogate, private-use or unassigned character, or that NFKC would change, is refused
-  (``unsafe_text``): it is never written into markup.
+  format (invisible), surrogate, private-use, unassigned, line-separator or paragraph-separator character, any space
+  but U+0020, or a listed invisible (``_INVISIBLES``: U+034F, variation selectors, U+2800, Hangul fillers, Khmer
+  inherent vowels, Mongolian selectors), that NFKC would change, or that contains ``</script``, ``<!--`` or ``-->``
+  (any case) is refused (``unsafe_text``): it is never written into markup. Blocks must be embedded only through
+  ``serialize``, which escapes every "<", ">", "&", U+2028 and U+2029.
 - A page whose content could not be read refuses every requested type that has rules here
   (``page_content_unavailable``); client data that could not be loaded refuses each of them
   (``client_data_unavailable``); a type whose client data is absent
@@ -44,11 +51,22 @@ Validation (``validate``): each existing script is parsed (duplicate keys, NaN a
 read are ``unparseable_json``) and checked against the same rules: the context must be exactly ``https://schema.org``
 or ``http://schema.org`` (a trailing slash allowed); required properties; value shapes (a price with no currency sign
 and a "." decimal, a three-letter capital currency, ratings inside best/worst, positions 1..n in order, dates
-YYYY-MM-DD); self-serving review or rating markup on a LocalBusiness or Organization (nested, or a top-level Review or
-AggregateRating whose itemReviewed is one); fake aggregate ratings; and every checked value against the visible page.
-A top-level Review or AggregateRating may review only a Product: any other itemReviewed object is ``needs_review`` and
-a non-object one is ``invalid``. Unknown types and properties are ``needs_review``, never ``invalid``: schema.org has
-far more than the rules here. A script nested deeper than ``MAX_DEPTH`` or holding more than ``MAX_NODES`` values is
+YYYY-MM-DD); fake aggregate ratings; and every checked value against the visible page, recursively (what a rating
+rates is checked like any Product). A script holding ``</script``, ``<!--``, ``-->``, U+2028 or U+2029 anywhere, raw
+or escaped, is ``invalid`` (``script_breakout``) and nothing else is reported. Self-serving (``invalid``, zero
+tolerance): review or rating markup on a LocalBusiness or Organization; and any Review or AggregateRating, top-level
+or nested, whose itemReviewed is the business: a listed business type (a list ``@type`` counts when any element is
+one), the ``@id`` of a business object on the page, or the business's name (the client's business name passed to
+``validate``, and the name of every top-level business object on the page, case aside); a Product carrying the
+business's name or ``@id`` with a review or rating is the business marked up as a Product and is self-serving too.
+What a Review or AggregateRating rates must be a Product or the business: any other itemReviewed object is
+``needs_review`` and a non-object one is ``invalid``. A Product needs at least one non-empty offers, review or
+aggregateRating; an empty list there is ``invalid_value``. Rating consistency (AggregateRating): a review count above the rating
+count is ``fake_rating``; the review count must be the shown review count, the rating count the shown rating count (the
+shown review count when the page shows none), the bestRating the shown scale (5 when the page names none) and the
+worstRating 1. Breadcrumbs must be the whole shown trail. Unknown types and properties, nested or not (an
+AggregateOffer, say), are ``needs_review``, never ``invalid``: schema.org has far more than the rules here. A script
+the checker cannot read without an error is ``needs_review`` (``unsupported_shape``); it never stops the page. A script nested deeper than ``MAX_DEPTH`` or holding more than ``MAX_NODES`` values is
 ``needs_review`` (``unsupported_shape``); nesting too deep for the JSON parser is ``unparseable_json``.
 Verdict: ``invalid`` when any hard finding, else ``needs_review`` when any review finding, else ``valid``.
 
@@ -80,7 +98,7 @@ REFUSAL_REASONS = frozenset({"not_on_page", "case_differs", "missing_required", 
                              "page_content_unavailable", "client_data_unavailable", "no_client_data",
                              "type_mismatch"})
 HARD_FINDINGS = frozenset({"unparseable_json", "bad_context", "missing_required", "invalid_value",
-                           "self_serving_review", "not_on_page", "fake_rating"})
+                           "self_serving_review", "not_on_page", "fake_rating", "script_breakout"})
 REVIEW_FINDINGS = frozenset({"unknown_type", "unknown_property", "page_content_unavailable", "case_differs",
                              "value_needs_review", "unsupported_shape", "unsafe_text", "cannot_verify"})
 FAQ_ADVISORY = "faq_rich_results_limited_to_authoritative_government_and_health_sites"
@@ -100,7 +118,15 @@ VISIBLE_KEYS = frozenset({"text", "images", "links", "prices", "reviews", "ratin
 _PRICE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"})   # U+0020 itself is allowed
+# invisible or blank characters outside those categories (AEGIS X3 round 1): combining grapheme joiner, variation
+# selectors, braille blank, Hangul fillers, Khmer inherent vowels, Mongolian free variation selectors
+_INVISIBLES = frozenset({"\u034f", "\u2800", "\u115f", "\u1160", "\u3164", "\uffa0", "\u17b4", "\u17b5"}
+                        | {chr(c) for c in range(0xFE00, 0xFE10)} | {chr(c) for c in range(0xE0100, 0xE01F0)}
+                        | {chr(c) for c in range(0x180B, 0x1810)})
+_BREAKOUT = ("</script", "<!--", "-->")                 # would end or confuse an inline <script> block
+_ASCII_SPACE = re.compile(r"[ \t\n\r]+")
+_PHONE_TEXT = re.compile(r"[0-9+().\- ]+")
 
 
 @dataclass(frozen=True)
@@ -172,24 +198,31 @@ def _obj(v, keys: frozenset, what: str, optional: bool = False) -> Optional[dict
 
 
 def _read_review(r, what: str, with_source: bool) -> dict:
-    keys = frozenset({"author", "ratingValue", "body", "datePublished"} | ({"source"} if with_source else set()))
+    """A client review (with ``source``) or a shown one (with an optional ``bestRating``, the scale it shows)."""
+    keys = frozenset({"author", "ratingValue", "body", "datePublished"} | ({"source"} if with_source else {"bestRating"}))
     _obj(r, keys, what)
     out = {"author": _str(r.get("author"), what + " author"), "ratingValue": _str(r.get("ratingValue"), what + " rating"),
            "body": _str(r.get("body"), what + " body", optional=True),
            "datePublished": _str(r.get("datePublished"), what + " date", optional=True)}
     if with_source:
         out["source"] = _str(r.get("source"), what + " source", optional=True)
+    else:
+        out["bestRating"] = _str(r.get("bestRating"), what + " scale", optional=True)
     return out
 
 
 def _read_rating(r, what: str, with_source: bool) -> Optional[dict]:
-    keys = frozenset({"ratingValue", "reviewCount"} | ({"source"} if with_source else set()))
+    """A client rating (with ``source``) or the shown summary (optional ``ratingCount`` and ``bestRating``)."""
+    keys = frozenset({"ratingValue", "reviewCount"} | ({"source"} if with_source else {"ratingCount", "bestRating"}))
     if _obj(r, keys, what, optional=True) is None:
         return None
     out = {"ratingValue": _str(r.get("ratingValue"), what + " value"), "reviewCount": _int(r.get("reviewCount"),
                                                                                           what + " count")}
     if with_source:
         out["source"] = _str(r.get("source"), what + " source", optional=True)
+    else:
+        out["ratingCount"] = None if r.get("ratingCount") is None else _int(r.get("ratingCount"), what + " count")
+        out["bestRating"] = _str(r.get("bestRating"), what + " scale", optional=True)
     return out
 
 
@@ -276,29 +309,58 @@ def _read_page(page) -> dict:
 
 # ------------------------------------------------------------------------------------------------ the page evidence
 def _norm(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).split())
+    """NFKC, then runs of ASCII space, tab, LF and CR become one space (no other character is treated as a space)."""
+    return _ASCII_SPACE.sub(" ", unicodedata.normalize("NFKC", text)).strip(" ")
+
+
+def _bad_char(c: str, allow_ascii_space: bool) -> bool:
+    if c == " " or (allow_ascii_space and c in "\t\n\r"):
+        return False
+    return unicodedata.category(c) in _UNSAFE_CATEGORIES or c in _INVISIBLES
+
+
+def _breakout(text: str) -> bool:
+    low = text.casefold()
+    return any(b in low for b in _BREAKOUT) or "\u2028" in text or "\u2029" in text
 
 
 def _unsafe(text: str) -> bool:
-    """A character that is invisible or not a real character, or a value NFKC would change: never written."""
-    return any(unicodedata.category(c) in _UNSAFE_CATEGORIES for c in text) or \
-        unicodedata.normalize("NFKC", text) != text
+    """Never written: a control, format (invisible), surrogate, private-use, unassigned, line or paragraph separator,
+    any space but U+0020 or a listed invisible; a value NFKC would change; or a script-tag breakout."""
+    return any(_bad_char(c, False) for c in text) or unicodedata.normalize("NFKC", text) != text or _breakout(text)
+
+
+def _phone_digits(text: str) -> Optional[str]:
+    """Ten ASCII digits of a North American number written with only digits, spaces and + ( ) . -, else None."""
+    if not _PHONE_TEXT.fullmatch(text):
+        return None
+    return nap.phone_key(text)
+
+
+def _scale(text: Optional[str]) -> Optional[Decimal]:
+    """The shown top of a rating scale: 5 when the page names none; None when it names one that cannot be read."""
+    return Decimal(5) if text is None else _decimal(text)
 
 
 class _Page:
     """What the reader sees, as lookup sets built once per page."""
 
     def __init__(self, vis: dict):
-        runs = [r for r in vis["text"] if not any(unicodedata.category(c) in _UNSAFE_CATEGORIES for c in r)]
+        # a run holding any character that is not shown as itself (or a breakout) is never evidence
+        runs = [r for r in vis["text"] if not any(_bad_char(c, True) for c in r) and not _breakout(r)]
         self.runs = {_norm(r) for r in runs}
         self.folded = {_norm(r).casefold() for r in runs}
-        self.phones = {nap.phone_key(r) for r in runs} - {None}
+        self.phone_runs = {}          # ten digits -> the first run, as shown, that is only that phone number
+        for r in runs:
+            d = _phone_digits(_norm(r))
+            if d is not None:
+                self.phone_runs.setdefault(d, _norm(r))
         self.images, self.links = set(vis["images"]), set(vis["links"])
         self.prices = {(d, x["currency"]) for x in vis["prices"] for d in [_decimal(x["amount"])] if d is not None}
         self.reviews = vis["reviews"]
         self.shown_reviews = [(_norm(r["author"]), _decimal(r["ratingValue"]),
-                               None if r["body"] is None else _norm(r["body"]), r["datePublished"])
-                              for r in vis["reviews"]]
+                               None if r["body"] is None else _norm(r["body"]), r["datePublished"],
+                               _scale(r["bestRating"])) for r in vis["reviews"]]
         self.summary = vis["rating_summary"]
         self.faq = {(_norm(q["question"]), _norm(q["answer"])) for q in vis["faq"]}
         self.crumbs = [(_norm(x["name"]), x["href"]) for x in vis["breadcrumb"]]
@@ -310,14 +372,16 @@ class _Page:
             return "ok"
         return "case_differs" if n and n.casefold() in self.folded else "not_on_page"
 
-    def phone(self, value: str) -> bool:
-        key = nap.phone_key(value)
-        return key is not None and key in self.phones
+    def phone(self, digits: str) -> Optional[str]:
+        """The shown run that is exactly this number, as the page shows it, or None."""
+        return self.phone_runs.get(digits)
 
-    def review(self, author: str, stars: Decimal, body: Optional[str], date: Optional[str]) -> bool:
+    def review(self, author: str, stars: Decimal, body: Optional[str], date: Optional[str],
+               best: Decimal = Decimal(5)) -> bool:
+        """A shown review with this author, stars on the same scale, and the body and date when given."""
         a, b = _norm(author), None if body is None else _norm(body)
-        return any(ra == a and rs == stars and (b is None or rb == b) and (date is None or rd == date)
-                   for ra, rs, rb, rd in self.shown_reviews)
+        return any(ra == a and rs == stars and rbest == best and (b is None or rb == b) and (date is None or rd == date)
+                   for ra, rs, rb, rd, rbest in self.shown_reviews)
 
     def shown_stars(self) -> Optional[list]:
         """The stars of every shown review, or None when one cannot be read."""
@@ -338,9 +402,10 @@ def _places(text: str) -> int:
     return len(text.partition(".")[2])
 
 
-def _rating_problem(value: Decimal, written: str, count: int, page: _Page, use_shown: bool) -> Optional[str]:
+def _rating_problem(value: Decimal, written: str, count: int, page: _Page, use_shown: bool,
+                    worst: Decimal = Decimal(1), best: Decimal = Decimal(5)) -> Optional[str]:
     """None when the rating is honest; else "fake_rating" or "cannot_verify". The source rule is the caller's."""
-    if not Decimal(1) <= value <= Decimal(5) or count < 1:
+    if not worst <= value <= best or count < 1:
         return "fake_rating"
     if not use_shown:
         return None
@@ -427,10 +492,14 @@ def _business_block(t: str, biz: Optional[dict], page: _Page):
         block["address"] = addr
     tel = biz["telephone"]
     if tel is not None:
+        digits = _phone_digits(tel)
         if _unsafe(tel):
             out.refuse("telephone", "unsafe_text")
-        elif page.phone(tel):
-            block["telephone"] = tel
+        elif digits is None:                 # letters, other-script digits, not a North American number
+            out.refuse("telephone", "invalid_client_value")
+        elif page.phone(digits) is not None:
+            # the digits say it is the same number; what is written is the text exactly as the page shows it
+            block["telephone"] = page.phone(digits)
         else:
             out.refuse("telephone", "not_on_page")
     if out.address(biz["url"], "url", page.links):
@@ -498,7 +567,8 @@ def _product_block(p: Optional[dict], page: _Page):
             s = page.summary
             if problem is not None:
                 out.refuse("aggregateRating", problem)
-            elif s is not None and _decimal(s["ratingValue"]) == value and s["reviewCount"] == r["reviewCount"]:
+            elif s is not None and _decimal(s["ratingValue"]) == value and s["reviewCount"] == r["reviewCount"] \
+                    and _scale(s["bestRating"]) == Decimal(5):      # written without a scale, so it must be 1..5
                 block["aggregateRating"] = {"@type": "AggregateRating", "ratingValue": r["ratingValue"],
                                             "reviewCount": r["reviewCount"]}
             else:
@@ -606,7 +676,7 @@ def _generate(p: dict) -> tuple:
 _KNOWN = {
     "business": frozenset({"@context", "@type", "@id", "name", "address", "telephone", "url", "logo", "image",
                            "sameAs", "description", "aggregateRating", "review"}),
-    "Product": frozenset({"@context", "@type", "@id", "name", "description", "image", "sku", "brand", "offers",
+    "Product": frozenset({"@type", "@id", "name", "description", "image", "sku", "brand", "offers",
                           "aggregateRating", "review"}),
     "Offer": frozenset({"@type", "price", "priceCurrency"}),
     "AggregateRating": frozenset({"@type", "ratingValue", "reviewCount", "ratingCount", "bestRating", "worstRating",
@@ -667,9 +737,44 @@ def _number(v) -> tuple:
     return (d, v) if d is not None else (None, None)
 
 
+def _types(v) -> Optional[tuple]:
+    """``@type`` as a tuple of names: a string or a non-empty list of strings; None for anything else."""
+    if type(v) is str:
+        return (v,)
+    if type(v) is list and 0 < len(v) <= MAX_TYPES and all(type(x) is str for x in v):
+        return tuple(v)
+    return None
+
+
+def _name_key(name) -> Optional[str]:
+    if type(name) is not str or not _norm(name):
+        return None
+    return _norm(name).casefold()
+
+
+class _Identity:
+    """Who the business is on this page: the client's business name, and the name and @id of every top-level
+    LocalBusiness or Organization object in the page's scripts. Anything rated under one of these is self-serving."""
+
+    def __init__(self, names, docs):
+        self.names = {k for k in (_name_key(n) for n in names) if k is not None}
+        self.ids = set()
+        for doc in docs:
+            if type(doc) is dict and set(_types(doc.get("@type")) or ()) & ORGANIZATION_TYPES:
+                k = _name_key(doc.get("name"))
+                if k is not None:
+                    self.names.add(k)
+                if type(doc.get("@id")) is str and doc["@id"]:
+                    self.ids.add(doc["@id"])
+
+    def is_business(self, obj: dict) -> bool:
+        return bool(set(_types(obj.get("@type")) or ()) & ORGANIZATION_TYPES) \
+            or (type(obj.get("@id")) is str and obj["@id"] in self.ids) or _name_key(obj.get("name")) in self.names
+
+
 class _Validator:
-    def __init__(self, page: Optional[_Page]):
-        self.page, self.found = page, []
+    def __init__(self, page: Optional[_Page], identity: _Identity):
+        self.page, self.identity, self.found = page, identity, []
 
     def note(self, code: str, path: tuple) -> None:
         self.found.append(Finding(code, path))
@@ -680,17 +785,17 @@ class _Validator:
                 self.note("unknown_property", path + (k,))
 
     def type_ok(self, obj: dict, allowed: frozenset, path: tuple) -> bool:
-        """False when the object names another type (its own checks are skipped)."""
-        t = obj.get("@type")
+        """False when the object names no type the rules here expect: ``unknown_type`` (a person checks; it is never
+        ``invalid`` for a type the rules do not know, such as an AggregateOffer) and its own checks are skipped."""
         if "@type" not in obj:
             self.note("value_needs_review", path + ("@type",))
             return True
-        if type(t) is not str or t not in allowed:
-            self.note("invalid_value", path + ("@type",))
+        if not set(_types(obj["@type"]) or ()) & allowed:
+            self.note("unknown_type", path + ("@type",))
             return False
         return True
 
-    def good_text(self, obj: dict, key: str, path: tuple, required: bool = False) -> Optional[str]:
+    def good_text(self, obj, key, path: tuple, required: bool = False) -> Optional[str]:
         """The value when it is usable text; findings for a missing, malformed or unsafe value."""
         if key not in obj:
             if required:
@@ -735,6 +840,23 @@ class _Validator:
                     worst = d
         return ok, best, worst
 
+    def subject(self, item, path: tuple) -> str:
+        """What a Review or AggregateRating rates: "self" (the business: self-serving, nothing else is checked),
+        "product" (checked like any Product, every value against the page) or "other"."""
+        if type(item) is not dict:
+            self.note("invalid_value", path)              # a bare reference: what is rated is unknown
+            return "other"
+        if self.identity.is_business(item):
+            self.note("self_serving_review", path)
+            return "self"
+        if "Product" in (_types(item.get("@type")) or ()):
+            self.product(item, path, as_item=True)
+            return "product"
+        # anything else could be the business under another name (an unlisted Organization subtype, an @id this
+        # page does not define): a person checks, it is never "valid"
+        self.note("unknown_type", path + ("@type",))
+        return "other"
+
     # -------------------------------------------------------------------------------------------- per type
     def business(self, obj: dict, t: str) -> None:
         self.known(obj, "business", (), frozenset({"priceRange"}) if t != "Organization" else frozenset())
@@ -751,11 +873,10 @@ class _Validator:
             self.note("missing_required", ("address",))
         if "telephone" in obj:
             v = obj["telephone"]
-            if type(v) is not str or nap.phone_key(v) is None:
+            digits = _phone_digits(v) if type(v) is str else None
+            if digits is None:                 # letters, other-script digits, not a North American number
                 self.note("invalid_value", ("telephone",))
-            elif _unsafe(v):
-                self.note("unsafe_text", ("telephone",))
-            elif self.page is not None and not self.page.phone(v):
+            elif self.page is not None and self.page.phone(digits) is None:
                 self.note("not_on_page", ("telephone",))
         for key, pool in (("url", "links"), ("logo", "images"), ("image", "images")):
             if key in obj:
@@ -804,6 +925,11 @@ class _Validator:
             return
         if not self.type_ok(o, frozenset({"AggregateRating"}), path):
             return
+        if "itemReviewed" in o:
+            if self.subject(o["itemReviewed"], path + ("itemReviewed",)) == "self":
+                return
+        elif top:
+            self.note("missing_required", path + ("itemReviewed",))
         self.known(o, "AggregateRating", path, frozenset({"@context"}) if top else frozenset())
         ok, best, worst = self.bounds(o, path)
         value = written = None
@@ -829,24 +955,34 @@ class _Validator:
         if "reviewCount" not in o and "ratingCount" not in o:
             self.note("missing_required", path + ("reviewCount",))
             ok = False
-        if top and "itemReviewed" not in o:
-            self.note("missing_required", path + ("itemReviewed",))
         if not ok:
             return
-        count = counts["reviewCount"] if "reviewCount" in counts else counts["ratingCount"]
-        if not worst <= value <= best or count < 1:
+        rc, tc = counts.get("reviewCount"), counts.get("ratingCount")
+        count = rc if rc is not None else tc
+        # more written reviews than ratings is impossible: every review carries a rating
+        if not worst <= value <= best or count < 1 or (rc is not None and tc is not None and rc > tc):
             self.note("fake_rating", path)
             return
         if self.page is None:
             return
-        if "reviewCount" in counts:
-            problem = _rating_problem(value, written, count, self.page, True)
+        if rc is not None:
+            problem = _rating_problem(value, written, rc, self.page, True, worst, best)
             if problem is not None:
                 self.note(problem, path)
                 return
         s = self.page.summary
-        if s is None or _decimal(s["ratingValue"]) != value or s["reviewCount"] != count:
+        if s is None or _decimal(s["ratingValue"]) != value:
             self.note("not_on_page", path)
+            return
+        if rc is not None and rc != s["reviewCount"]:
+            self.note("not_on_page", path + ("reviewCount",))
+        shown_ratings = s["ratingCount"] if s["ratingCount"] is not None else s["reviewCount"]
+        if tc is not None and tc != shown_ratings:
+            self.note("not_on_page", path + ("ratingCount",))
+        if best != _scale(s["bestRating"]):         # the scale the page shows (5 when it names none)
+            self.note("not_on_page", path + ("bestRating",))
+        if worst != Decimal(1):
+            self.note("not_on_page", path + ("worstRating",))
 
     def review(self, o, path: tuple, top: bool = False) -> None:
         if type(o) is not dict:
@@ -854,8 +990,14 @@ class _Validator:
             return
         if not self.type_ok(o, frozenset({"Review"}), path):
             return
+        if "itemReviewed" in o:
+            if self.subject(o["itemReviewed"], path + ("itemReviewed",)) == "self":
+                return
+        elif top:
+            self.note("missing_required", path + ("itemReviewed",))
         self.known(o, "Review", path, frozenset({"@context"}) if top else frozenset())
         author = stars = None
+        best = worst = None
         if "author" not in o:
             self.note("missing_required", path + ("author",))
         elif type(o["author"]) is not dict:
@@ -890,42 +1032,47 @@ class _Validator:
             if type(date) is not str or not _DATE.fullmatch(date):
                 self.note("invalid_value", path + ("datePublished",))
                 date_ok = False
-        if top:
-            item = o.get("itemReviewed")
-            if "itemReviewed" not in o:
-                self.note("missing_required", path + ("itemReviewed",))
-            elif type(item) is not dict or type(item.get("@type")) is not str or type(item.get("name")) is not str:
-                self.note("invalid_value", path + ("itemReviewed",))
+        # the stars must be the shown stars on the shown scale: 3 of 5 shown is never 3 of 3
         if author is not None and stars is not None and body_ok and date_ok and self.page is not None \
-                and not self.page.review(author, stars, body, date):
+                and not (worst == Decimal(1) and self.page.review(author, stars, body, date, best)):
             self.note("not_on_page", path)
 
-    def product(self, obj: dict) -> None:
-        self.known(obj, "Product", ())
-        self.shown_text(obj, "name", (), required=True)
-        self.shown_text(obj, "description", ())
-        self.shown_text(obj, "sku", ())
+    def product(self, obj: dict, path: tuple = (), as_item: bool = False) -> None:
+        """A Product, top-level or as what a rating rates (then the one-of rule does not apply)."""
+        self.known(obj, "Product", path, frozenset() if path else frozenset({"@context"}))
+        self.shown_text(obj, "name", path, required=True)
+        self.shown_text(obj, "description", path)
+        self.shown_text(obj, "sku", path)
         if "image" in obj:
-            self.shown_address(obj, "image", "images", ())
+            self.shown_address(obj, "image", "images", path)
         if "brand" in obj:
             b = obj["brand"]
             if type(b) is not dict:
-                self.note("value_needs_review", ("brand",))
-            elif self.type_ok(b, frozenset({"Brand", "Organization"}), ("brand",)):
-                self.known(b, "Brand", ("brand",))
-                self.shown_text(b, "name", ("brand",), required=True)
-        for key, check in (("offers", self.offer), ("review", self.review)):
-            if key in obj:
-                v = obj[key]
-                if type(v) is list:
-                    for k, x in enumerate(v):
-                        check(x, (key, k))
-                else:
-                    check(v, (key,))
-        if "aggregateRating" in obj:
-            self.aggregate(obj["aggregateRating"], ("aggregateRating",))
-        if not {"offers", "review", "aggregateRating"} & set(obj):
-            self.note("missing_required", ("offers|review|aggregateRating",))
+                self.note("value_needs_review", path + ("brand",))
+            elif self.type_ok(b, frozenset({"Brand", "Organization"}), path + ("brand",)):
+                self.known(b, "Brand", path + ("brand",))
+                self.shown_text(b, "name", path + ("brand",), required=True)
+        own = self.identity.is_business(obj)          # the business marked up as a Product to get stars
+        counted = False
+        for key in ("offers", "review", "aggregateRating"):
+            if key not in obj:
+                continue
+            v = obj[key]
+            if key != "offers" and own:
+                self.note("self_serving_review", path + (key,))
+                counted = True
+                continue
+            if type(v) is list and key != "aggregateRating":
+                if not v:                                 # an empty list is not an Offer or a Review
+                    self.note("invalid_value", path + (key,))
+                    continue
+                for k, x in enumerate(v):
+                    (self.offer if key == "offers" else self.review)(x, path + (key, k))
+            else:
+                {"offers": self.offer, "review": self.review, "aggregateRating": self.aggregate}[key](v, path + (key,))
+            counted = counted or (type(v) in (dict, list) and bool(v))
+        if not counted and not as_item:
+            self.note("missing_required", path + ("offers|review|aggregateRating",))
 
     def faq(self, obj: dict) -> None:
         self.known(obj, "FAQPage", ())
@@ -998,14 +1145,39 @@ class _Validator:
                 shown = self.page.crumbs
                 if k >= len(shown) or shown[k] != (_norm(name), item):
                     self.note("not_on_page", path)
+        if self.page is not None and len(items) != len(self.page.crumbs):
+            self.note("not_on_page", ("itemListElement",))     # the whole shown trail, as generation writes it
 
 
-def _check_script(text: str, page: Optional[_Page]) -> tuple:
+def _strings(doc):
+    stack = [doc]
+    while stack:
+        x = stack.pop()
+        if type(x) is dict:
+            for k, v in x.items():
+                yield k
+                stack.append(v)
+        elif type(x) is list:
+            stack += x
+        elif type(x) is str:
+            yield x
+
+
+def _try_parse(text: str):
+    try:
+        return _parse(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tuple:
+    if _breakout(text):
+        return (Finding("script_breakout", ()),)
     try:
         doc = _parse(text)
     except (ValueError, RecursionError):
         return (Finding("unparseable_json", ()),)
-    v = _Validator(page)
+    v = _Validator(page, identity)
     if page is None:
         v.note("page_content_unavailable", ())
     try:
@@ -1013,48 +1185,49 @@ def _check_script(text: str, page: Optional[_Page]) -> tuple:
     except _Shape:
         v.note("unsupported_shape", ())
         return tuple(v.found)
+    if any(_breakout(s) for s in _strings(doc)):     # "\u003c/script" decodes to "</script"
+        return (Finding("script_breakout", ()),)
     if type(doc) is not dict or "@graph" in doc:
         v.note("unsupported_shape", ())
         return tuple(v.found)
     ctx = doc.get("@context")
     if type(ctx) is not str or ctx not in GOOD_CONTEXTS:
         v.note("bad_context", ("@context",))
-    t = doc.get("@type")
-    if type(t) is not str:
-        v.note("unknown_type", ("@type",))
-    elif t in ORGANIZATION_TYPES:
-        v.business(doc, t)
-    elif t == "Product":
+    ts = _types(doc.get("@type"))
+    org = [t for t in ts or () if t in ORGANIZATION_TYPES]
+    if org:                              # a list @type counts as a business when any element is one
+        v.business(doc, org[0])
+    elif ts == ("Product",):
         v.product(doc)
-    elif t == "FAQPage":
+    elif ts == ("FAQPage",):
         v.faq(doc)
-    elif t == "BreadcrumbList":
+    elif ts == ("BreadcrumbList",):
         v.breadcrumb(doc)
-    elif t in ("Review", "AggregateRating"):
-        item = doc.get("itemReviewed")
-        if type(item) is dict and item.get("@type") in ORGANIZATION_TYPES:
-            v.note("self_serving_review", ("itemReviewed",))      # a business's reviews about itself
-        elif type(item) is dict and item.get("@type") != "Product":
-            # anything but a Product could be the business under another name (an @id, an Organization subtype
-            # the rules here do not list): a person checks, it is never "valid"
-            v.note("unknown_type", ("itemReviewed", "@type"))
-        elif "itemReviewed" in doc and type(item) is not dict:
-            v.note("invalid_value", ("itemReviewed",))         # a bare reference: what is reviewed is unknown
-        elif t == "Review":
-            v.review(doc, (), top=True)
-        else:
-            v.aggregate(doc, (), top=True)
+    elif ts == ("Review",):
+        v.review(doc, (), top=True)
+    elif ts == ("AggregateRating",):
+        v.aggregate(doc, (), top=True)
     else:
         v.note("unknown_type", ("@type",))
     return tuple(v.found)
 
 
-def _verdicts(scripts: list, page: Optional[_Page]) -> tuple:
+def _verdicts(scripts: list, page: Optional[_Page], business_names=()) -> tuple:
+    docs = []
+    for text in scripts:
+        try:
+            docs.append(_try_parse(text))
+        except Exception:                # never abort the page for one hostile script
+            docs.append(None)
+    identity = _Identity(business_names, docs)
     out = []
     for k, text in enumerate(scripts):
-        found = sorted(_check_script(text, page), key=lambda f: (f.code, json.dumps(list(f.path), sort_keys=True,
-                                                                                    ensure_ascii=False,
-                                                                                    separators=(",", ":"))))
+        try:
+            found = _check_script(text, page, identity)
+        except Exception:                # one script the checker cannot read: a person checks; the page goes on
+            found = (Finding("unsupported_shape", ()),)
+        found = sorted(found, key=lambda f: (f.code, json.dumps(list(f.path), sort_keys=True, ensure_ascii=False,
+                                                                 separators=(",", ":"))))
         codes = {f.code for f in found}
         verdict = "invalid" if codes & HARD_FINDINGS else "needs_review" if codes else "valid"
         out.append(ScriptVerdict(k, verdict, tuple(found)))
@@ -1076,14 +1249,29 @@ def generate(page: dict) -> tuple:
     return _guard(lambda: _generate(_read_page(page)))
 
 
-def validate(scripts: list, visible: Optional[dict]) -> tuple:
-    """A ScriptVerdict per script, checked against ``visible`` (None: the page content could not be read)."""
+def validate(scripts: list, visible: Optional[dict], business_names: Optional[list] = None) -> tuple:
+    """A ScriptVerdict per script, checked against ``visible`` (None: the page content could not be read).
+    ``business_names``: the client business's names, so a rating of the business under any type is self-serving."""
     def go():
         if type(_list(scripts, "scripts")) is not list or len(scripts) > MAX_SCRIPTS:
             _fail(f"at most {MAX_SCRIPTS} scripts")
         texts = [_str(s, "a script", limit=MAX_SCRIPT) for s in scripts]
+        names = [_str(n, "a business name") for n in (_list(business_names, "business_names", optional=True) or [])]
         page = None if visible is None else _Page(_read_visible(visible))
-        return _verdicts(texts, page)
+        return _verdicts(texts, page, names)
+    return _guard(go)
+
+
+def serialize(block: dict) -> str:
+    """The one safe way to put a block inside ``<script type="application/ld+json">``: JSON with every "<", ">",
+    "&", U+2028, U+2029 and lone surrogate written as a \\u escape, so no value can end or comment out the script
+    tag. Callers must embed blocks only through this function. Round-trips through ``json.loads``."""
+    def go():
+        if type(block) is not dict:
+            _fail("a block must be an object")
+        text = json.dumps(block, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return "".join(f"\\u{ord(c):04x}" if c in "<>&\u2028\u2029" or unicodedata.category(c) == "Cs" else c
+                       for c in text)
     return _guard(go)
 
 
@@ -1092,7 +1280,9 @@ def run(page: dict) -> PageResult:
     def go():
         p = _read_page(page)
         blocks, refusals = _generate(p)
-        validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]))
+        biz = (p["client"] or {}).get("business")
+        names = [biz["name"]] if biz is not None and biz["name"] is not None else []
+        validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]), names)
         advisories = (FAQ_ADVISORY,) if any(b["@type"] == "FAQPage" for b in blocks) else ()
         return PageResult(p["page_id"], blocks, refusals, validation, advisories)
     return _guard(go)

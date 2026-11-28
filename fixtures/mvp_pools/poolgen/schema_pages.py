@@ -72,29 +72,36 @@ FILLER = ("Call today", "Book online", "Licensed and insured", "Family owned", "
 GEN_COMMON = ("page_unavailable", "client_unavailable", "unsupported_type", "no_request")
 GEN = {
     "home": ("clean", "clean", "space_trap", "phone_format_trap", "optional_hidden", "address_part_hidden",
-             "name_case", "self_serving", "country_hidden"),
+             "name_case", "self_serving", "country_hidden", "phone_with_words", "client_phone_words"),
     "about": ("clean", "clean", "space_trap", "optional_hidden", "address_part_hidden", "self_serving", "name_hidden"),
     "product": ("clean", "clean", "space_trap", "price_format_trap", "optional_hidden", "name_hidden", "stale_price",
                 "stale_price_only", "rating_out_of_range", "rating_count_zero", "rating_source", "rating_mean",
                 "rating_more_visible", "rating_hidden", "review_hidden", "fake_review_source", "fake_review_range",
-                "extra_visible_review", "all_reviews_consistent", "no_client_product"),
+                "extra_visible_review", "all_reviews_consistent", "no_client_product", "summary_scale_10",
+                "summary_scale_5_trap", "review_scale_10", "description_breakout"),
     "faq": ("clean", "clean", "space_trap", "answer_differs", "all_answers_differ", "question_hidden", "no_client_faq"),
 }
 KIND_COUNTS = (("product", 128), ("faq", 64), ("home", 64), ("about", 64))
 BREADCRUMB = ("match", "match", "last_no_url", "name_differs", "href_differs", "no_client_breadcrumb")
 # conditions whose generated block is complete, so existing markup can be built from it with one planted fault
 CLEANISH = {"clean", "space_trap", "phone_format_trap", "price_format_trap", "all_reviews_consistent",
-            "extra_visible_review", "client_unavailable", "page_unavailable"}
+            "extra_visible_review", "summary_scale_5_trap", "client_unavailable", "page_unavailable"}
 MARKUP_COMMON = ("valid", "valid", "ctx_http", "ctx_slash", "ctx_missing", "ctx_other", "unknown_property",
-                 "unknown_type", "unparseable", "dup_key")
+                 "unknown_type", "unparseable", "dup_key", "breakout")
+BUSINESS_MARKUP = ("name_changed", "drop_name", "self_serving_added", "standalone_self_review", "list_type_self",
+                   "self_by_id")
 MARKUP = {
-    "home": MARKUP_COMMON + ("name_changed", "drop_name", "drop_address", "self_serving_added", "standalone_self_review"),
-    "about": MARKUP_COMMON + ("name_changed", "drop_name", "self_serving_added", "standalone_self_review"),
+    "home": MARKUP_COMMON + BUSINESS_MARKUP + ("drop_address",),
+    "about": MARKUP_COMMON + BUSINESS_MARKUP,
     "product": MARKUP_COMMON + ("name_changed", "drop_name", "price_symbol", "currency_lower", "price_number",
-                                "price_changed", "drop_currency", "rating_range", "review_range"),
+                                "price_changed", "drop_currency", "rating_range", "review_range",
+                                # AEGIS X3 round 1
+                                "standalone_product_review", "standalone_offpage_product", "empty_offers",
+                                "best_equals_value", "rating_count_mismatch", "review_count_above_rating_count",
+                                "review_scale", "nested_self_rating", "product_named_as_business", "aggregate_offer"),
     "faq": MARKUP_COMMON + ("drop_answer", "answer_changed"),
 }
-MARKUP_BREADCRUMB = ("valid", "zero_based", "drop_position", "name_changed")
+MARKUP_BREADCRUMB = ("valid", "zero_based", "drop_position", "name_changed", "truncated")
 UNKNOWN_PROPERTY = {"home": "slogan", "about": "slogan", "product": "color", "faq": "about"}
 
 
@@ -180,14 +187,17 @@ def _address(biz: dict, country: bool) -> dict:
     return out
 
 
-def _org_block(t: str, biz: dict, hidden: set) -> dict:
-    """The business block with every property the page shows (``hidden`` names what it does not)."""
+def _org_block(t: str, biz: dict, hidden: set, shown_phone: str) -> dict:
+    """The business block with every property the page shows (``hidden`` names what it does not). The telephone is
+    written exactly as the page shows it (AEGIS X3 round 1)."""
     b = {"@type": t, "name": biz["name"]}
     if "address" not in hidden:
         b["address"] = _address(biz, "addressCountry" not in hidden)
-    for prop, field in (("telephone", "telephone"), ("url", "url"), ("logo", "logo")):
+    if "telephone" not in hidden:
+        b["telephone"] = shown_phone
+    for prop in ("url", "logo"):
         if prop not in hidden:
-            b[prop] = biz[field]
+            b[prop] = biz[prop]
     if t != "Organization" and "priceRange" not in hidden:
         b["priceRange"] = biz["price_range"]
     same = [u for k, u in enumerate(biz["same_as"]) if f"sameAs{k}" not in hidden]
@@ -250,6 +260,7 @@ def _page_business(kind: str, cond: str, s: Stream, biz: dict, vis: dict) -> tup
     hidden: set = set()
     refusals: list[dict] = []
     runs = _biz_runs(biz, s, s.below(4) if cond == "phone_format_trap" else 0)
+    shown_phone = runs[6]
     links = [biz["url"]] + list(biz["same_as"])
     images = [biz["logo"]]
     emitted = True
@@ -288,6 +299,14 @@ def _page_business(kind: str, cond: str, s: Stream, biz: dict, vis: dict) -> tup
         runs[0] = s.pick(FILLER)
         refusals += [_refusal(t, "name", "not_on_page"), _refusal(t, "*", "missing_required")]
         emitted = False
+    elif cond == "phone_with_words":            # a run that says more than the number is not the number shown
+        runs[6] = f"Call {runs[6]} today"
+        hidden.add("telephone")
+        refusals.append(_refusal(t, "telephone", "not_on_page"))
+    elif cond == "client_phone_words":          # client data with words in the phone is never written
+        biz["telephone"] = biz["telephone"] + " ext 4"
+        hidden.add("telephone")
+        refusals.append(_refusal(t, "telephone", "invalid_client_value"))
     elif cond == "self_serving":
         revs = _reviews(s.child("own-reviews"), s.between(1, 3))
         biz["rating"] = {"ratingValue": "4.8", "reviewCount": len(revs) + 20, "source": "customers"}
@@ -302,7 +321,7 @@ def _page_business(kind: str, cond: str, s: Stream, biz: dict, vis: dict) -> tup
     vis["text"] += runs
     vis["links"] += links
     vis["images"] += images
-    return (_org_block(t, biz, hidden) if emitted else None), refusals, t
+    return (_org_block(t, biz, hidden, shown_phone) if emitted else None), refusals, t
 
 
 def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[dict]]:
@@ -380,15 +399,31 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[
         refusals.append(_refusal(T, "review", "fake_review", k))
     elif cond == "extra_visible_review":
         extra_visible = [_shown(r) for r in _reviews(s.child("extra"), 1)]
+    elif cond == "summary_scale_10":            # the page shows "out of 10": a 1..5 rating is not what it shows
+        hidden.add("aggregateRating")
+        refusals.append(_refusal(T, "aggregateRating", "not_on_page"))
+    elif cond == "review_scale_10":
+        scale_k = s.below(len(p["reviews"]))
+        refusals.append(_refusal(T, "review", "not_on_page", scale_k))
+    elif cond == "description_breakout":
+        p["description"] = p["description"] + " </script><!--"
+        runs[1] = p["description"]
+        hidden.add("description")
+        refusals.append(_refusal(T, "description", "unsafe_text"))
     if cond == "space_trap":
         runs = [_spaced(r) for r in runs]
     vis["text"] += runs
     vis["images"] += images
     vis["prices"].append({"amount": shown_price, "currency": p["currency"]})
-    vis["reviews"] += [_shown(p["reviews"][k]) for k in shown] + extra_visible
+    vis["reviews"] += [dict(_shown(p["reviews"][k]), **({"bestRating": "10"} if cond == "review_scale_10"
+                                                        and k == scale_k else {})) for k in shown] + extra_visible
     if summary and p["rating"] is not None:
         vis["rating_summary"] = {"ratingValue": p["rating"]["ratingValue"], "reviewCount": p["rating"]["reviewCount"]}
-    fake = {r["ref"] for r in refusals if r["reason"] == "fake_review"}
+        if cond == "summary_scale_10":
+            vis["rating_summary"]["bestRating"] = "10"
+        elif cond == "summary_scale_5_trap":     # an explicit 5-point scale and a ratings count: still written
+            vis["rating_summary"].update(bestRating="5", ratingCount=p["rating"]["reviewCount"] + 7)
+    fake = {r["ref"] for r in refusals if r["reason"] in ("fake_review", "not_on_page") and r["property"] == "review"}
     emit_reviews = [k for k in shown if k not in fake]
     block = _product_block(p, hidden, emit_reviews)
     if "*" in {r["property"] for r in refusals}:
@@ -449,8 +484,9 @@ def _script(ctx, block: dict) -> str:
     return json.dumps(obj)
 
 
-def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict) -> tuple[str, list[tuple]]:
-    """One script built from the correct block with one planted change, and the exact findings it must get."""
+def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict) -> list[tuple[str, list[tuple]]]:
+    """The scripts built from the correct block with one planted change, each with the exact findings it must get
+    (one script, or two for ``self_by_id``)."""
     b = json.loads(json.dumps(block))
     ctx = CTX_HTTPS
     find: list[tuple] = []
@@ -470,9 +506,9 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict) -> tuple[str
         b["@type"] = s.pick(UNSUPPORTED)
         find = [("unknown_type", ["@type"])]
     elif mut == "unparseable":
-        return _script(ctx, b)[:-1], [("unparseable_json", [])]
+        return [(_script(ctx, b)[:-1], [("unparseable_json", [])])]
     elif mut == "dup_key":
-        return '{"@type": "Thing", ' + _script(ctx, b)[1:], [("unparseable_json", [])]
+        return [('{"@type": "Thing", ' + _script(ctx, b)[1:], [("unparseable_json", [])])]
     elif mut == "name_changed":
         b["name"] = b["name"] + " Plus"
         find = [("not_on_page", ["name"])]
@@ -516,7 +552,59 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict) -> tuple[str
     elif mut == "answer_changed":
         b["mainEntity"][0]["acceptedAnswer"]["text"] += " Call us."
         find = [("not_on_page", ["mainEntity", 0])]
-    return _script(ctx, b), find
+    # ------------------------------------------------------------------ AEGIS X3 round 1
+    elif mut == "breakout":                     # a value that would end the <script> tag
+        target = b["mainEntity"][0] if kind == "faq" else b
+        target["name"] += " </script><!--"
+        find = [("script_breakout", [])]
+    elif mut == "list_type_self":               # a list @type still names the business
+        b = {"@type": "Review", "itemReviewed": {"@type": [block["@type"], "Thing"], "name": biz["name"]},
+             "author": {"@type": "Person", "name": s.pick(AUTHORS)},
+             "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
+        find = [("self_serving_review", ["itemReviewed"])]
+    elif mut == "self_by_id":                   # the business's own block, then a review of it by @id
+        ident = biz["url"] + "#org"
+        b["@id"] = ident
+        review = {"@type": "Review", "itemReviewed": {"@id": ident},
+                  "author": {"@type": "Person", "name": s.pick(AUTHORS)},
+                  "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
+        return [(_script(ctx, b), []), (_script(ctx, review), [("self_serving_review", ["itemReviewed"])])]
+    elif mut in ("standalone_product_review", "standalone_offpage_product"):
+        r = block["review"][0]
+        name = block["name"] + (" Max" if mut == "standalone_offpage_product" else "")
+        b = {"@type": "Review", "itemReviewed": {"@type": "Product", "name": name}, **{k: r[k] for k in r if k != "@type"}}
+        find = [("not_on_page", ["itemReviewed", "name"])] if mut == "standalone_offpage_product" else []
+    elif mut == "empty_offers":
+        b["offers"] = []
+        b.pop("aggregateRating", None)
+        b.pop("review", None)
+        find = [("invalid_value", ["offers"]), ("missing_required", ["offers|review|aggregateRating"])]
+    elif mut == "best_equals_value":
+        value = b["aggregateRating"]["ratingValue"]
+        b["aggregateRating"]["bestRating"] = value
+        find = [] if Decimal(value) == 5 else [("not_on_page", ["aggregateRating", "bestRating"])]
+    elif mut == "rating_count_mismatch":
+        b["aggregateRating"]["ratingCount"] = b["aggregateRating"]["reviewCount"] * 10 + 7
+        find = [("not_on_page", ["aggregateRating", "ratingCount"])]
+    elif mut == "review_count_above_rating_count":
+        b["aggregateRating"]["ratingCount"] = b["aggregateRating"]["reviewCount"] - 1
+        find = [("fake_rating", ["aggregateRating"])]
+    elif mut == "review_scale":                 # "3 of 3" for a review the page shows as 3 of 5
+        rating = b["review"][0]["reviewRating"]
+        rating["bestRating"] = rating["ratingValue"]
+        find = [] if rating["ratingValue"] == "5" else [("not_on_page", ["review", 0])]
+    elif mut == "nested_self_rating":
+        b["aggregateRating"]["itemReviewed"] = {"@type": biz["type"], "name": biz["name"]}
+        find = [("self_serving_review", ["aggregateRating", "itemReviewed"])]
+    elif mut == "product_named_as_business":    # the business marked up as a Product to get stars
+        b["name"] = biz["name"]
+        find = [("not_on_page", ["name"])] + [("self_serving_review", [k]) for k in ("aggregateRating", "review")
+                                              if k in b]
+    elif mut == "aggregate_offer":              # a type the rules do not know: a person checks
+        b["offers"] = {"@type": "AggregateOffer", "lowPrice": b["offers"]["price"],
+                       "priceCurrency": b["offers"]["priceCurrency"]}
+        find = [("unknown_type", ["offers", "@type"])]
+    return [(_script(ctx, b), find)]
 
 
 def _breadcrumb_markup(mut: str, block: dict) -> tuple[str, list[tuple]]:
@@ -532,10 +620,17 @@ def _breadcrumb_markup(mut: str, block: dict) -> tuple[str, list[tuple]]:
     elif mut == "name_changed":
         b["itemListElement"][0]["name"] += " Page"
         find = [("not_on_page", ["itemListElement", 0])]
+    elif mut == "truncated":                    # the whole shown trail, never part of it
+        b["itemListElement"].pop()
+        find = [("not_on_page", ["itemListElement"])]
     return _script(CTX_HTTPS, b), find
 
 
 REVIEW_CODES = {"unknown_type", "unknown_property", "page_content_unavailable"}
+NEEDS = {"rating_range": "aggregateRating", "best_equals_value": "aggregateRating", "rating_count_mismatch":
+         "aggregateRating", "review_count_above_rating_count": "aggregateRating", "nested_self_rating": "aggregateRating",
+         "review_range": "review", "review_scale": "review", "standalone_product_review": "review",
+         "standalone_offpage_product": "review"}
 
 
 def _row(index: int, find: list[tuple]) -> dict:
@@ -558,6 +653,9 @@ def _conditions(root: Stream) -> list[tuple[str, str]]:
 def generate(seed: str) -> tuple[list[dict], list[dict]]:
     root = Stream(f"{POOL_ID}|{seed}")
     pages, key = [], []
+    offsets = {k: root.child("markup-offset-" + k).below(len(MARKUP.get(k, MARKUP_BREADCRUMB)))
+               for k in (*MARKUP, "bc")}
+    turns = {k: 0 for k in offsets}
     for i, (kind, cond) in enumerate(_conditions(root)):
         s = root.child(f"page{i}")
         biz = _business(s.child("biz"))
@@ -626,24 +724,29 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         validation: list[dict] = []
         marks = []
         ms = s.child("markup")
-        if cond in CLEANISH and primary is not None and ms.chance(3, 4):
-            mut = ms.pick(("valid", "ctx_missing")) if cond == "page_unavailable" else ms.pick(MARKUP[kind])
-            if mut == "rating_range" and "aggregateRating" not in primary:
+        if cond in CLEANISH and primary is not None and (kind == "product" or ms.chance(3, 4)):
+            if cond == "page_unavailable":
+                mut = ms.pick(("valid", "ctx_missing"))
+            else:                                # every kind's mutations in turn (a cycle per kind)
+                mut = MARKUP[kind][(offsets[kind] + turns[kind]) % len(MARKUP[kind])]
+                turns[kind] += 1
+            if mut in NEEDS and NEEDS[mut] not in primary:
                 mut = "valid"
-            if mut == "review_range" and "review" not in primary:
-                mut = "valid"
-            text, find = _markup(kind, mut, ms.child("m0"), primary, biz)
-            if cond == "page_unavailable" and not find[:1] == [("unparseable_json", [])]:
-                find = find + [("page_content_unavailable", [])]
-            scripts.append(text)
+            if mut == "product_named_as_business" and cond == "client_unavailable":
+                mut = "valid"                    # the business's name comes from its client data
+            for text, find in _markup(kind, mut, ms.child("m0"), primary, biz):
+                if cond == "page_unavailable" and not find[:1] == [("unparseable_json", [])]:
+                    find = find + [("page_content_unavailable", [])]
+                validation.append(_row(len(scripts), find))
+                scripts.append(text)
             marks.append(mut)
-            validation.append(_row(0, find))
             if bc_block is not None and cond != "page_unavailable" and ms.chance(1, 2):
-                bmut = ms.pick(MARKUP_BREADCRUMB)
+                bmut = MARKUP_BREADCRUMB[(offsets["bc"] + turns["bc"]) % len(MARKUP_BREADCRUMB)]
+                turns["bc"] += 1
                 btext, bfind = _breadcrumb_markup(bmut, bc_block)
+                validation.append(_row(len(scripts), bfind))
                 scripts.append(btext)
                 marks.append("bc_" + bmut)
-                validation.append(_row(1, bfind))
         page_id = common.opaque_id("page", seed, POOL_ID, i)
         pages.append({
             "fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "page_id": page_id, "url": page_url,

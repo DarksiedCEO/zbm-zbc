@@ -1673,3 +1673,43 @@ counts as showing it, whatever the run's words. Review authors are written as Pe
 Organization subtype not in the list is `needs_review`, not `invalid`; a business marked up as a Product to get stars is
 not detected. The pool plants one fault per existing script, on complete pages only; the context URL is a placeholder
 in the fixture files (the fixture-safety scan admits only reserved hosts) and graders fill it in.
+
+AEGIS round 1 for SEO-X3 (Nov 28 2026, Inquisitor on 2f17b788; seven Highs, three review items). The agent matched
+the oracle on 15 fresh seeds; every break was a case the pool never planted. Each fix is now in the agent, planted in
+the pool (generator and oracle, X3 pins re-made) and covered by a direct unit test; every repro holds:
+- **H1** what a top-level or nested Review/AggregateRating rates is checked like any Product, every value against the
+  page (pool: `standalone_product_review` (valid), `standalone_offpage_product`).
+- **H2** an empty `offers` or `review` list is `invalid_value` and never satisfies the Product one-of rule (`empty_offers`).
+- **H3** an AggregateRating's review count above its rating count is `fake_rating`; review count, rating count,
+  bestRating (the shown scale, 5 when the page names none) and worstRating (1) must match the page; a Review's stars
+  must match the shown review on the shown scale ("3 of 5" is never "3 of 3"); generation writes no AggregateRating when
+  the shown summary is on another scale and no review shown on another scale (`best_equals_value`,
+  `rating_count_mismatch`, `review_count_above_rating_count`, `review_scale`; generation `summary_scale_10`,
+  `summary_scale_5_trap`, `review_scale_10`). The visible model gains optional `rating_summary.ratingCount`,
+  `rating_summary.bestRating` and `reviews[].bestRating`.
+- **H4** self-serving with zero tolerance anywhere: a rating whose itemReviewed is a business type (a list `@type`
+  counts), the `@id` of a business object on the page, or the business's name (from the client data, passed to
+  `validate` as `business_names` and by `run`, and from every top-level business object on the page), and a Product
+  carrying the business's name or `@id` with a review or rating (`nested_self_rating`, `list_type_self`, `self_by_id`,
+  `product_named_as_business`). The earlier disclosed limit "a business marked up as a Product is not detected" is
+  closed for a Product with the business's exact name or `@id`.
+- **H5** only ASCII space, tab, LF and CR collapse; every other space, line and paragraph separator, U+034F, variation
+  selectors, U+2800, Hangul fillers, Khmer inherent vowels and Mongolian selectors are `unsafe_text` in client values and
+  make a shown run no evidence.
+- **H6** a value holding `</script`, `<!--`, `-->` (any case), U+2028 or U+2029 is never written (`unsafe_text`), and
+  a script holding one anywhere, raw or JSON-escaped, is `invalid` with `script_breakout` (generation
+  `description_breakout`, markup `breakout`). New `serialize(block)`: JSON with "<", ">", "&", U+2028, U+2029 and lone
+  surrogates escaped; it round-trips through `json.loads`; callers must embed blocks only through it.
+- **H7** the telephone is written exactly as the page shows it (a run of only ASCII digits, spaces and `+().-`), the
+  digits deciding only that it is the same number; a client phone with letters or other-script digits is
+  `invalid_client_value`; a shown run with words is not the number shown (`phone_with_words`, `client_phone_words`).
+- Review items: a list `@type` is read element by element and never aborts the page; a script the checker cannot read
+  without an error is `needs_review` (`unsupported_shape`) and the page goes on; a nested type the rules do not know
+  (an AggregateOffer) is `needs_review` (`aggregate_offer`); a breadcrumb must be the whole shown trail
+  (`bc_truncated`).
+
+Bars after round 1 on dev-a, dev-b and dev-c: 960 pages, 374 existing scripts, 0 mismatches against the key (and 0 on
+three cert seeds); the oracle agrees with the key on 60 sweep seeds. **Not plantable in the pool:** the Unicode cases of
+H5 and the U+2028/2029 part of H6, because the fixture-safety scan admits only printable ASCII (and the Spanish letters)
+in fixture files; they are covered by unit tests only. The validator still compares telephones by digits (a markup
+phone in another pure format is accepted), and business identity is the exact name after NFKC and case folding.
