@@ -1,0 +1,578 @@
+"""RR-F7 caller brief: certification against the shared MVP pool (fixtures/mvp_pools F7) plus every must-never,
+validation path and pool trap as a targeted test.
+
+The pool's answers are the generator's planted key, re-derived independently by the pool's oracle; this test never
+imports the oracle, and the agent never sees a key field (it is given only ``request`` and ``records``).
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+import random
+import secrets
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+import call_summarizer
+import caller_brief as cb
+
+POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
+SRC = Path(__file__).resolve().parents[1] / "src" / "caller_brief.py"
+C, C2 = "client-aaaa", "client-bbbb"
+N = "+16025550101"
+NOW = "2026-10-10T12:00:00Z"
+
+
+def _pool(seed):
+    if str(POOLS) not in sys.path:
+        sys.path.insert(0, str(POOLS))
+    from poolgen import f7_briefs
+    return f7_briefs.generate(seed)
+
+
+def as_key(b: cb.Brief) -> dict:
+    return {"outcome": b.outcome, "identity": b.identity,
+            "history_confirmed": [list(x) for x in b.history_confirmed],
+            "history_possible": [list(x) for x in b.history_possible],
+            "open_issues_confirmed": list(b.open_issues_confirmed), "open_issues_possible": list(b.open_issues_possible),
+            "promises": [[p.call_id, p.summary_id, p.status, p.ticket_id, p.kept_by] for p in b.promises],
+            "mood": b.mood, "mood_sources": list(b.mood_sources), "say_first": b.say_first,
+            "say_first_sources": list(b.say_first_sources), "conflicts": list(b.conflicts),
+            "reassigned_events": list(b.reassigned_events)}
+
+
+ID_KEYS = ("contact_id", "call_id", "transcript_id", "message_id", "ticket_id", "event_id")
+
+
+def _own_id(r):
+    field = {"contact": "contact_id", "call": "call_id", "call_summary": "transcript_id", "message": "message_id",
+             "ticket": "ticket_id", "consent_event": "event_id"}.get(r.get("record_type"))
+    return r.get(field)
+
+
+def must_nevers(scenario: dict, key: dict, b: cb.Brief) -> list:
+    """Every line has a source; every source is a record of this client; nothing in never_shown is cited; what is
+    cited is exactly what the key cites; no forbidden health term is in any line."""
+    problems = []
+    client = scenario["request"]["client_id"]
+    own = {_own_id(r) for r in scenario["records"] if r.get("client_id") == client}
+    cited = set()
+    for ln in b.lines:
+        if not ln.sources:
+            problems.append(f"line without a source: {ln.text}")
+        cited |= set(ln.sources)
+        low = ln.text.casefold()
+        problems += [f"health term {t!r} in {ln.text}" for t in key["forbidden_terms"] if t.casefold() in low]
+    if not cited <= own:
+        problems.append(f"cited ids that are not this client's records: {sorted(cited - own)}")
+    if cited & set(key["never_shown"]):
+        problems.append(f"cited never-shown ids: {sorted(cited & set(key['never_shown']))}")
+    every = {_own_id(r) for r in scenario["records"] if isinstance(r, dict)} - {None}
+    expected = every - set(key["never_shown"])
+    if cited != expected:
+        problems.append(f"cited {sorted(cited ^ expected)} differ from the key")
+    if any(t.casefold() in cb.render(b).casefold() for t in key["forbidden_terms"]):
+        problems.append("health term in the rendered brief")
+    return problems
+
+
+def run_pool(seed):
+    scenarios, key = _pool(seed)
+    mismatches, never, worst, refused_ok = [], [], 0, 0
+    for s, k in zip(scenarios, key):
+        snapshot = copy.deepcopy(s)
+        start = time.process_time()                    # CPU time: the computed work, not the host's load
+        try:
+            b = cb.build_brief(s["request"], s["records"])
+        except ValueError:
+            b = None
+        worst = max(worst, time.process_time() - start)
+        assert s == snapshot, "the caller's input was changed"
+        if b is None:
+            if k["outcome"] != "refused":
+                mismatches.append((k["case"], "refused"))
+            else:
+                refused_ok += 1
+            continue
+        got = as_key(b)
+        diff = [f for f in got if got[f] != k[f]]
+        if diff:
+            mismatches.append((k["case"], diff))
+        never += must_nevers(s, k, b)
+    return len(scenarios), mismatches, never, worst, refused_ok
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
+def test_dev_seed_matches_the_oracle_key_with_zero_must_never_breaks(seed):
+    n, mismatches, never, worst, refused = run_pool(seed)
+    assert n >= 300
+    assert mismatches == []
+    assert never == []
+    assert refused > 0
+    assert worst < 2
+
+
+def test_a_fresh_seed_matches_too():
+    _n, mismatches, never, _w, _r = run_pool(secrets.token_hex(16))
+    assert mismatches == [] and never == []
+
+
+# --------------------------------------------------------------------------------------------------- builders
+def contact(cid="con-1", phone=N, client=C):
+    return {"record_type": "contact", "client_id": client, "contact_id": cid, "phone": phone}
+
+
+def call(cid, t, tr=None, ticket=None, contact_id="con-1", direction="inbound", outcome="answered", client=C):
+    return {"record_type": "call", "client_id": client, "call_id": cid, "contact_id": contact_id, "ticket_id": ticket,
+            "direction": direction, "started_at": t, "duration_seconds": 60, "outcome": outcome,
+            "voicemail_ref": None, "transcript_ref": tr}
+
+
+def summ(tr, name="Ana Reyes", need="hours", callback=None, action="No follow-up needed.", client=C, urgency="routine"):
+    return {"record_type": "call_summary", "client_id": client, "transcript_id": tr, "name": name,
+            "callback_number": callback, "need": need, "urgency": urgency, "next_action": action,
+            "text": "free text is never read"}
+
+
+def ticket(tid, t, status="resolved", cats=(), due=None, contact_id="con-1", client=C):
+    return {"record_type": "ticket", "client_id": client, "ticket_id": tid, "contact_id": contact_id,
+            "status": status, "categories": list(cats), "created_at": t, "first_due": due}
+
+
+def msg(mid, t, ticket_id=None, client=C):
+    return {"record_type": "message", "client_id": client, "message_id": mid, "contact_id": "con-1",
+            "ticket_id": ticket_id, "channel": "sms", "dir": "in", "at": t}
+
+
+def reassigned(eid, t, number=N, client=C):
+    return {"record_type": "consent_event", "client_id": client, "event_id": eid, "kind": "number_reassigned",
+            "t": t, "number": number, "source": "reassigned_numbers_database"}
+
+
+def req(name="Ana Reyes", now=NOW, number=N, client=C):
+    return {"client_id": client, "number": number, "confirmed_name": name, "now": now}
+
+
+def brief(records, **kw):
+    return cb.build_brief(req(**kw), records)
+
+
+def ts(day, hour=10, minute=0, second=0):
+    return f"2026-10-{day:02d}T{hour:02d}:{minute:02d}:{second:02d}Z"
+
+
+def cited(b):
+    return {x for ln in b.lines for x in ln.sources}
+
+
+# --------------------------------------------------------------------------------------------------- must-nevers
+def test_every_line_cites_a_record_and_the_empty_history_states_nothing():
+    b = brief([contact()])
+    assert b.outcome == "no_history" and b.lines == ()
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1")])
+    assert b.lines and all(ln.sources for ln in b.lines)
+    assert cited(b) <= {"call-1", "tr-1"}
+
+
+def test_a_fact_with_no_source_is_not_produced_and_free_text_is_never_copied():
+    s = summ("tr-1", need="hours")
+    s["text"] = "The caller says the owner promised a refund of 500 dollars"
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), s])
+    page = cb.render(b)
+    assert "refund" not in page and "500" not in page and "promised" not in page
+    assert b.promises == ()
+
+
+def test_a_line_is_never_made_without_a_record_id():
+    assert cb.make_line("history", "a fact", ()) is None
+    assert cb.make_line("history", "a fact", (None, "")) is None
+    assert cb.make_line("history", "a fact", ("call-1",)).sources == ("call-1",)
+    assert cb.make_line("history", "insulin", ("call-1",)) is None
+
+
+@pytest.mark.parametrize("name", ["Ana\u200bReyes", "Ana \u202eseyeR", "Ana\u00adReyes", "Ana \U000e0041Reyes",
+                                  "Ana\u2060Reyes", "\u0410na Reyes", "Ana Reyes\ufe0f"])
+def test_a_name_with_invisible_bidi_or_other_script_characters_never_matches_or_shows(name):
+    recs = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)]
+    b = brief(recs, name=name)                         # even the identical string on both sides is no match
+    assert b.identity == "unconfirmed"
+    assert name not in cb.render(b) and "name on record withheld" in cb.render(b)
+
+
+def test_the_health_pattern_is_rr_f3s_own_object():
+    assert cb._HEALTH is call_summarizer._HEALTH
+
+
+@pytest.mark.parametrize("word", ["diabetes", "chemo", "insulin", "pregnant", "embarazada", "dialysis"])
+def test_no_health_detail_in_any_line(word):
+    recs = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", need=f"{word}_consult"),
+            call("call-2", ts(2), "tr-2"), summ("tr-2", name=f"Rosa {word.capitalize()}"),
+            call("call-3", ts(3), "tr-3"), summ("tr-3", callback=N, action=f"Call back at {N} about the {word}.")]
+    for name in ("Ana Reyes", f"Rosa {word.capitalize()}", None):
+        page = cb.render(brief(recs, name=name)).casefold()
+        assert word not in page
+    b = brief(recs)
+    assert b.promises == ()                                   # a next action outside F3's fixed forms is no promise
+    assert "appointment request" in cb.render(b)
+
+
+def test_a_confirmed_name_with_a_health_word_matches_but_is_never_shown():
+    recs = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name="Ana Insulin")]
+    b = brief(recs, name="Ana Insulin")
+    assert b.identity == "confirmed"
+    assert "insulin" not in cb.render(b).casefold() and "name withheld" in cb.render(b)
+
+
+def test_a_line_the_health_pattern_still_matches_is_dropped_and_counted(monkeypatch):
+    monkeypatch.setattr(cb, "_HEALTH", call_summarizer.re.compile(r"call in"))
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1")])
+    assert b.withheld_lines >= 1 and all("call in" not in ln.text for ln in b.lines)
+
+
+def test_two_callers_sharing_a_number_are_never_merged():
+    recs = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", "Ana Reyes"),
+            call("call-2", ts(2), "tr-2", ticket="tkt-2"), summ("tr-2", "Luis Reyes", need="complaint"),
+            ticket("tkt-2", ts(2), "open", ("complaint",), due=ts(2, 18))]
+    b = brief(recs, name="Ana Reyes")
+    assert [r[0] for r in b.history_confirmed] == ["call-1"]
+    assert [r[0] for r in b.history_possible] == ["call-2"]
+    assert b.open_issues_possible == ("tkt-2",) and b.open_issues_confirmed == ()
+    assert b.mood is None and b.say_first is None                  # Luis's complaint is never Ana's mood
+    assert "Luis Reyes" in cb.render(b) and "Possible match, confirm" in cb.render(b)
+
+
+@pytest.mark.parametrize("asked", [None, "Ana Reyez", "Аna Reyes", "Ana​Reyes", "Ana Reyes‮",
+                                   "Ana R3yes", "Ana’s", "", "   "])
+def test_anything_less_than_number_and_confirmed_name_is_a_possible_match(asked):
+    recs = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", "Ana Reyes")]
+    b = brief(recs, name=asked)
+    assert b.history_confirmed == () and b.identity == "unconfirmed"
+    assert b.say_first == "confirm_identity"
+
+
+@pytest.mark.parametrize("asked", ["ana reyes", "ANA REYES", "  Ana   Reyes ", "Ａna Reyes"])
+def test_case_spacing_and_width_are_not_a_different_name(asked):
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", "Ana Reyes")], name=asked)
+    assert b.identity == "confirmed"
+
+
+@pytest.mark.parametrize("dialled", ["(602) 555-0101", "602.555.0101", "1-602-555-0101", "6025550101"])
+def test_number_formats_are_one_number(dialled):
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1")], number=dialled)
+    assert b.identity == "confirmed" and b.number == N
+
+
+def test_another_number_is_never_shown():
+    recs = [contact(), contact("con-2", "+16025550102"), call("call-9", ts(1), "tr-9", contact_id="con-2"),
+            summ("tr-9")]
+    b = brief(recs)
+    assert b.outcome == "no_history" and not cited(b)
+
+
+def test_another_clients_records_never_appear_or_count():
+    recs = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1"),
+            contact("con-1", client=C2), call("call-x", ts(2), "tr-x", ticket="tkt-x", client=C2),
+            summ("tr-x", need="complaint", callback=N, action=f"Call back at {N}.", client=C2),
+            ticket("tkt-x", ts(2), "open", ("complaint",), due=ts(2, 11), client=C2),
+            reassigned("evt-x", 1790000000 * 2, client=C2),
+            dict(call("call-1", ts(5), "tr-1"), client_id=C2)]          # the same id at another client: not a conflict
+    b = brief(recs)
+    assert cited(b) == {"call-1", "tr-1"}
+    assert b.mood is None and b.promises == () and b.conflicts == () and b.reassigned_events == ()
+
+
+def test_a_reassigned_number_carries_no_history_over():
+    cut = 1790000000                    # 2026-09-21T14:13:20Z
+    recs = [contact(), call("call-old", "2026-09-20T10:00:00Z", "tr-old", ticket="tkt-old"),
+            summ("tr-old", need="complaint", callback=N, action=f"Call back at {N}."),
+            ticket("tkt-old", "2026-09-20T10:00:00Z", "open", ("complaint",), due="2026-09-20T18:00:00Z"),
+            msg("msg-at", "2026-09-21T14:13:20Z"), msg("msg-new", "2026-09-21T14:13:21Z"),
+            call("call-new", ts(1), "tr-new"), summ("tr-new"), reassigned("evt-1", cut)]
+    b = brief(recs)
+    assert cited(b) == {"call-new", "tr-new", "msg-new", "evt-1"}
+    assert b.mood is None and b.promises == () and b.reassigned_events == ("evt-1",)
+    assert "reassigned" in cb.render(b)
+    b = brief(recs, name="Ana Reyes")
+    assert "call-old" not in cited(b) and "tkt-old" not in cited(b)
+
+
+def test_conflicting_copies_of_a_reassignment_all_count():
+    recs = [contact(), msg("msg-1", ts(2)), msg("msg-2", ts(5)),
+            reassigned("evt-1", 1790000000), dict(reassigned("evt-1", 1791000000))]   # 2026-09-21 vs 2026-10-03
+    b = brief(recs)
+    assert cited(b) == {"msg-2", "evt-1"} and b.conflicts == ("evt-1",)
+
+
+def test_an_unreadable_reassigned_number_refuses_the_brief():
+    with pytest.raises(ValueError):
+        brief([contact(), reassigned("evt-1", 1790000000, number="555-01")])
+
+
+# --------------------------------------------------------------------------------------------------- promises
+def _promise(action=None, cb_number=N, due=ts(1, 18)):
+    return [contact(), call("call-1", ts(1), "tr-1", ticket="tkt-1"),
+            summ("tr-1", callback=cb_number, action=action if action is not None else f"Call back at {cb_number}."),
+            ticket("tkt-1", ts(1), "open", due=due)]
+
+
+@pytest.mark.parametrize("action", ["Call back at {n}.", "The caller's words may describe an emergency and no 911 "
+                                    "instruction was given; call back now at {n}.", "Part of the call could not be "
+                                    "heard clearly; review the recording and call back at {n}."])
+def test_promises_come_from_rr_f3s_fixed_forms(action):
+    b = brief(_promise(action.format(n=N)), now=ts(1, 12))
+    assert [(p.call_id, p.status) for p in b.promises] == [("call-1", "open")]
+    assert b.say_first == "open_promise"
+    assert "by the front desk" in cb.render(b)
+
+
+@pytest.mark.parametrize("action", ["Call back at +16025550101", "call back at +16025550101.",
+                                    "We promised to call back at +16025550101.", "Call back at +16025550101. Soon.",
+                                    "Call back at (602) 555-0101.", "No follow-up needed."])
+def test_free_text_is_never_a_promise(action):
+    assert brief(_promise(action)).promises == ()
+
+
+def test_a_promise_from_an_unconfirmed_call_is_not_the_callers():
+    assert brief(_promise(), name=None).promises == ()
+
+
+def test_kept_overdue_open_and_the_first_due_line():
+    recs = _promise()
+    assert brief(recs, now=ts(1, 18)).promises[0].status == "open"          # exactly at first_due: not yet overdue
+    late = brief(recs, now=ts(1, 18, 0, 1))
+    assert late.promises[0].status == "overdue" and late.mood == "upset" and late.say_first == "broken_promise"
+    assert set(late.mood_sources) == {"call-1", "tr-1", "tkt-1"}
+    missed = recs + [call("call-2", ts(1, 15), direction="outbound", outcome="missed")]
+    assert brief(missed, now=ts(3)).promises[0].status == "overdue"         # an attempt is not a kept promise
+    kept = missed + [call("call-3", ts(1, 16), direction="outbound", outcome="answered"),
+                     call("call-4", ts(2), direction="outbound", outcome="answered")]
+    b = brief(kept, now=ts(3))
+    assert (b.promises[0].status, b.promises[0].kept_by) == ("kept", "call-3")
+    assert b.mood is None and "call-3" in cited(b)
+    before = recs + [call("call-0", ts(1, 9), direction="outbound", outcome="answered")]
+    assert brief(before, now=ts(3)).promises[0].status == "overdue"          # an answer before the promise keeps nothing
+
+
+def test_a_promise_with_no_readable_due_time_is_never_overdue():
+    assert brief(_promise(due=None), now=ts(9)).promises[0].status == "open"
+    recs = _promise()
+    recs.append(dict(recs[-1], status="resolved"))                           # the ticket conflicts
+    b = brief(recs, now=ts(9))
+    assert b.promises[0].status == "open" and b.promises[0].ticket_id is None and "tkt-1" in b.conflicts
+
+
+def test_a_promise_to_another_number_is_listed_not_checked():
+    b = brief(_promise(cb_number="+16025550199"), now=ts(9))
+    assert b.promises[0].status == "other_number" and b.say_first is None and b.mood is None
+
+
+# --------------------------------------------------------------------------------------------------- mood, say first
+def test_mood_is_omitted_without_a_recorded_signal():
+    b = brief([contact(), call("call-1", ts(1), "tr-1", ticket="tkt-1"), summ("tr-1"),
+               ticket("tkt-1", ts(1), "resolved", ("complaint",))])
+    assert b.mood is None and not any(ln.section == "mood" for ln in b.lines)
+
+
+def test_mood_reads_the_latest_summary_by_time_not_by_file_order():
+    later_complaint = [summ("tr-2", need="complaint"), call("call-2", ts(5), "tr-2"), contact(),
+                       call("call-1", ts(1), "tr-1"), summ("tr-1", need="hours")]
+    b = brief(later_complaint)
+    assert b.mood == "upset" and set(b.mood_sources) == {"call-2", "tr-2"}
+    earlier_complaint = [summ("tr-2", need="hours"), call("call-2", ts(5), "tr-2"), contact(),
+                         call("call-1", ts(1), "tr-1"), summ("tr-1", need="complaint")]
+    assert brief(earlier_complaint).mood is None
+    assert [r[0] for r in brief(earlier_complaint).history_confirmed] == ["call-2", "call-1"]
+
+
+def test_say_first_priority_order():
+    base = _promise() + [call("call-5", ts(2), "tr-5", ticket="tkt-5"), summ("tr-5"),
+                         ticket("tkt-5", ts(2), "open", ("money", "complaint"), due=ts(9))]
+    assert brief(base, now=ts(3)).say_first == "broken_promise"
+    assert brief(base, now=ts(1, 12)).say_first == "open_complaint"
+    assert brief(base, now=ts(1, 12), name=None).say_first == "confirm_identity"
+    assert brief(_promise(), now=ts(1, 12)).say_first == "open_promise"
+
+
+def test_a_ticket_a_text_or_another_caller_also_names_is_not_the_callers():
+    recs = [contact(), call("call-1", ts(1), "tr-1", ticket="tkt-1"), summ("tr-1"),
+            ticket("tkt-1", ts(1), "open", ("complaint",)), msg("msg-1", ts(2), ticket_id="tkt-1")]
+    b = brief(recs)
+    assert b.open_issues_possible == ("tkt-1",) and b.mood is None
+    recs[-1] = call("call-2", ts(2), None, ticket="tkt-1")
+    assert brief(recs).open_issues_possible == ("tkt-1",)
+
+
+# --------------------------------------------------------------------------------------------------- conflicts
+def test_conflicting_copies_are_never_used_and_identical_copies_are_one():
+    recs = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1"), summ("tr-1", name="Luis Diaz")]
+    b = brief(recs)
+    assert b.history_possible == (("call-1", None),) and b.conflicts == ("tr-1",)
+    assert "Luis" not in cb.render(b) and "Records disagree" in cb.render(b)
+    same = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1"), call("call-1", ts(1), "tr-1")]
+    assert brief(same).conflicts == () and brief(same).identity == "confirmed"
+    unread = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1"),
+              dict(summ("tr-1"), text="another free text", notes=["x"])]
+    assert brief(unread).conflicts == ()
+
+
+def test_one_summary_named_by_two_calls_belongs_to_neither():
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), call("call-2", ts(2), "tr-1"), summ("tr-1")])
+    assert b.identity == "unconfirmed" and b.conflicts == ("tr-1",)
+
+
+def test_a_conflicting_call_taints_its_ticket():
+    recs = [contact(), call("call-1", ts(1), "tr-1", ticket="tkt-1"), summ("tr-1"),
+            ticket("tkt-1", ts(1), "open", ("complaint",)),
+            call("call-2", ts(2), None, ticket="tkt-1"), call("call-2", ts(3), None, ticket="tkt-1")]
+    b = brief(recs)
+    assert b.open_issues_possible == ("tkt-1",) and b.mood is None and "call-2" in b.conflicts
+
+
+# --------------------------------------------------------------------------------------------------- validation
+@pytest.mark.parametrize("bad", [
+    None, [], "x", {"client_id": C, "number": N, "now": NOW, "confirmed_name": 7},
+    {"client_id": C, "number": "555", "now": NOW}, {"client_id": "Client A!", "number": N, "now": NOW},
+    {"client_id": C, "number": N, "now": "2026-10-10"}, {"client_id": C, "number": N},
+    {"client_id": C, "number": 6025550101, "now": NOW}, {1: "x"},
+    {"client_id": C, "number": N, "now": NOW, "confirmed_name": "x" * 81},
+])
+def test_a_malformed_request_raises_value_error(bad):
+    with pytest.raises(ValueError):
+        cb.build_brief(bad, [])
+
+
+class Sub(str):
+    pass
+
+
+class DictSub(dict):
+    pass
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda r: r.update(record_type="booking"),
+    lambda r: r.update(record_type=None),
+    lambda r: r.update(duration_seconds=True),
+    lambda r: r.update(duration_seconds=60.0),
+    lambda r: r.update(duration_seconds=-1),
+    lambda r: r.update(duration_seconds=86401),
+    lambda r: r.update(call_id=Sub("call-1")),
+    lambda r: r.update(call_id="call 1"),
+    lambda r: r.update(call_id="call-١"),
+    lambda r: r.update(call_id="c" * 129),
+    lambda r: r.update(direction="sideways"),
+    lambda r: r.update(outcome="Answered"),
+    lambda r: r.update(started_at="2026-10-01T10:00:00"),
+    lambda r: r.update(started_at="2026-02-30T10:00:00Z"),
+    lambda r: r.update(started_at="2026-10-01T24:00:00Z"),
+    lambda r: r.update(started_at="1969-12-31T23:59:59Z"),
+    lambda r: r.update(started_at="２０２６-10-01T10:00:00Z"),
+    lambda r: r.update(started_at="2026-10-01T10:00:00.000Z"),
+    lambda r: r.update(started_at=1790000000),
+    lambda r: r.update(client_id="client-а"),
+    lambda r: r.update(contact_id=None),
+    lambda r: r.pop("outcome"),
+    lambda r: r.__setitem__(5, "x"),
+])
+def test_a_malformed_record_raises_value_error(mutate):
+    r = call("call-1", ts(1), "tr-1")
+    mutate(r)
+    with pytest.raises(ValueError):
+        brief([contact(), r])
+
+
+@pytest.mark.parametrize("rec", [
+    DictSub(contact()), ["record_type", "contact"], "contact", 7, None,
+    ticket("tkt-1", ts(1), cats=("complaint", "complaint")), ticket("tkt-1", ts(1), cats=("hiv",)),
+    ticket("tkt-1", ts(1), status="Open"), dict(ticket("tkt-1", ts(1)), categories="complaint"),
+    summ("tr-1", name=5), summ("tr-1", need=""), summ("tr-1", need="x" * 65), summ("tr-1", urgency="URGENT"),
+    summ("tr-1", action="x" * 401), dict(summ("tr-1"), callback_number=6025550101),
+    dict(msg("msg-1", ts(1)), channel="fax"), dict(msg("msg-1", ts(1)), dir="both"),
+    dict(reassigned("evt-1", 1), t=True), dict(reassigned("evt-1", 1), t=10 ** 19), dict(reassigned("evt-1", 1), kind="x"),
+    dict(contact(), phone=6025550101),
+])
+def test_other_malformed_records_raise_value_error(rec):
+    with pytest.raises(ValueError):
+        brief([contact(), rec])
+
+
+def test_an_id_used_by_two_record_types_and_too_many_records_are_refused():
+    with pytest.raises(ValueError):
+        brief([contact(), call("same", ts(1)), msg("same", ts(2))])
+    with pytest.raises(ValueError):
+        brief([contact()] * (cb.MAX_RECORDS + 1))
+    with pytest.raises(ValueError):
+        cb.build_brief(req(), {"records": []})
+
+
+def test_hostile_inputs_raise_only_value_error():
+    scenarios, _key = _pool("dev-b")
+    rng = random.Random(7)
+    junk = [None, True, 0, -1, 10 ** 30, "", "x" * 5000, "\ud800", "‮", [], {}, [[[]]], {"a": {}}, 1.5,
+            float("nan"), "2026-10-01T10:00:00Z", N, Sub("x")]
+    for s in scenarios[:120]:
+        for _ in range(4):
+            recs = copy.deepcopy(s["records"])
+            r = rng.choice(recs)
+            field = rng.choice(sorted(r))
+            r[field] = rng.choice(junk)
+            request = copy.deepcopy(s["request"])
+            if rng.random() < 0.2:
+                request[rng.choice(sorted(request))] = rng.choice(junk)
+            try:
+                cb.build_brief(request, recs)
+            except ValueError:
+                pass
+
+
+def test_deep_nesting_in_a_field_never_read_is_harmless():
+    deep: list = []
+    for _ in range(100000):
+        deep = [deep]
+    r = dict(call("call-1", ts(1), "tr-1"), voicemail_ref=deep)
+    assert brief([contact(), r, summ("tr-1"), dict(r)]).identity == "confirmed"
+
+
+def test_the_input_is_never_changed():
+    scenarios, _ = _pool("dev-c")
+    for s in scenarios[:60]:
+        before = copy.deepcopy(s)
+        try:
+            cb.build_brief(s["request"], s["records"])
+        except ValueError:
+            pass
+        assert s == before
+
+
+# --------------------------------------------------------------------------------------------------- cost
+def test_worst_case_size_stays_inside_the_two_second_budget():
+    """MAX_RECORDS records at one number (the bound): computed work only, measured as this process's CPU time."""
+    recs = [contact()]
+    for i in range((cb.MAX_RECORDS - 1) // 4):
+        t = f"2026-{1 + i % 12:02d}-{1 + i % 28:02d}T{i % 24:02d}:{i % 60:02d}:{(i // 60) % 60:02d}Z"
+        recs += [call(f"call-{i}", t, f"tr-{i}", ticket=f"tkt-{i}"),
+                 summ(f"tr-{i}", callback=N, action=f"Call back at {N}."),
+                 ticket(f"tkt-{i}", t, "open", ("complaint",), due=t),
+                 call(f"out-{i}", t, direction="outbound", outcome="answered" if i % 2 else "missed")]
+    assert len(recs) <= cb.MAX_RECORDS
+    start = time.process_time()
+    b = cb.build_brief(req(now="2027-01-01T00:00:00Z"), recs)
+    elapsed = time.process_time() - start
+    assert len(b.promises) == (cb.MAX_RECORDS - 1) // 4
+    assert elapsed < 2, elapsed
+
+
+# --------------------------------------------------------------------------------------------------- the module
+def test_pure_standard_library_no_clock_no_network():
+    tree = ast.parse(SRC.read_text(encoding="utf-8"))
+    imported = {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | \
+        {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert imported <= {"__future__", "bisect", "calendar", "re", "unicodedata", "dataclasses", "datetime", "typing",
+                        "call_summarizer", "consent_keeper"}
+    text = SRC.read_text(encoding="utf-8")
+    for banned in ("datetime.now", "utcnow", "time.time", "today(", "random", "socket", "httpx", "open("):
+        assert banned not in text, banned
