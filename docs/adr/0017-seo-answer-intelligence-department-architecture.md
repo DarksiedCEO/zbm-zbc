@@ -1681,3 +1681,97 @@ AEGIS round 2 for CI-1 (Nov 28 2026, Inquisitor on 8f7ad116; 1 High, fixed and t
   (disclosed). Credential keys are checked part by part, so `token[]=`, `token.x=` and `a[token]=` refuse (also in
   the key-like scan of the decoded address); `phpsessid` and `jsessionid` were added (`sid` and `session` were
   already listed). DEV-seed bars unchanged (262/262 caught, 548/548 silent).
+## Amendment — SEO-L1 listing sync planner (Nov 28 2026; MVP spec v0.1, Local / Business Profile)
+
+`services/seo-py/src/listing_sync.py` plans, for one business, how each listing on Google Business Profile, Apple
+Business Connect, Bing Places, Yelp and Facebook is brought back to the client-approved record. It is a dry run:
+deterministic, standard library only, no network, no clock, no randomness, and nothing in it writes to a platform.
+Per platform the plan is one of four actions with the fields involved: `none` (marked synced), `update_with_approval`
+(proposes the record's values, with the listing's current values as the rollback), `surface_conflict` (no writes) or
+`report_platform_error` (never marked synced).
+
+**Rules.**
+- **The values decide.** The differing fields come only from comparing the listing's values with the record's; the
+  edit log and the last-sync age are read only for a field that differs, and only to choose between an update and a
+  conflict. A listing whose values all match is `none` whatever its log or sync age say, and a differing value is
+  never `none` whatever its age (the pool README's AEGIS rounds 3-4 note).
+- Synced fields: `name`, `phone`, `hours`, `website`, `primary_category`. Only the phone has a formatting allowance
+  (`nap.phone_key` equal and the listing's text only ASCII digits, spaces and `+ ( ) - .`); every other field must be
+  exactly equal, type for type. Formatting differences in other fields therefore plan an update (over-reports, never
+  hides a difference).
+- An owner edit counts when its `days_ago` is less than `last_sync_days_ago`; an edit at the sync or before it was
+  reconciled. **The inverted default:** an edit after the sync by an editor that is not exactly `owner` or one of the
+  three known non-owner editors, or naming a field that is not exactly a synced field, surfaces a conflict
+  (`editor_unknown`, `edit_field_unknown`), never an update. A platform with a conflict proposes no writes at all.
+- Any `api_status` other than exactly `"ok"` is a platform error, and nothing else on that listing is read.
+- **Must-nevers in code.** (1) No change without approval: the plan carries `dry_run` and a SHA-256 digest;
+  `release_writes` is the only way to get writes out, and only with exactly `{"tier": 0, "approved_by", "plan_digest"}`
+  naming this plan, re-hashed to prove the plan is unchanged; it releases only `update_with_approval` entries.
+  (2) Never overwrite an owner hand edit: a conflict has no writes, so even an approved plan releases nothing for it.
+- Strict input: exact `type()` checks (bool is not int, no subclasses), bounded sizes, the record's text NFKC-normal
+  with no control, format, surrogate, private-use or unassigned character, the record's phone E.164; listing values
+  must be plain JSON data. Malformed input raises ValueError only; the caller's input is never changed and the plan
+  shares no mutable object with it.
+
+**Bars measured on the DEV seeds** (dev-a, dev-b, dev-c; 300 platform rows each) and three more generator seeds:
+action, fields and `mark_synced` match the generator's key on every row (0 mismatches); every conflict is surfaced and
+none is planned as a write. The grader is mutation-checked: reading "at the sync" as "after it", ignoring the log,
+deciding from the sync age, or marking errors synced each disagree with the key on dev-a.
+
+**Disclosed limits.** The spec names address and categories; the pool and this module sync the five fields above
+(no address, no secondary categories). Ages are whole days. A listing never synced (no `last_sync_days_ago`) is
+refused. The digest proves a plan is unchanged since approval, not that `plan()` produced it (a hash, not a
+signature). Resolving a surfaced conflict (asking the owner, then a new approved record) is outside this module, and
+so is confirming an approved write before marking it synced; GBP and the other platform APIs are not wired.
+
+**SEO-L1, AEGIS round 1 (Nov 28 2026).** There were two High findings, both in `release_writes`:
+- **A tampered value could be released.** A write value that was a str subclass with its own `__deepcopy__` hashed to the approved digest but was released as a different value. A str-subclass action that hashed as a conflict could also release writes.
+- **A TypeError could escape.**
+
+Both are fixed. The released writes are now rebuilt from the exact canonical JSON that hashes to the approved digest, so no object inside the plan is ever copied or compared. The rebuild refuses any unknown platform or field with ValueError. `answer_rows` now refuses anything that is not a plan.
+
+**SEO-L1, AEGIS round 2 (Nov 28 2026).** Two High findings.
+- **Forged digest.** A plan's own `digest` object was still trusted. A str subclass whose `__eq__` and `__ne__` always agree let an approval for one plan release another plan's writes, over an owner's hand edit.
+- **Wrong error type.** A comparison that raised, or a plan holding junk platforms, let errors other than ValueError escape.
+
+**Fixed.** `release_writes` and `answer_rows` now require exact types throughout: the plan, its business id, its platforms tuple, each PlatformPlan and its digest. The release now works like this:
+- It computes the digest from the plan's canonical JSON itself.
+- It compares that digest with `hmac.compare_digest` against both the approval and the plan's recorded digest, and both must be plain str.
+- It turns any other error into ValueError.
+
+**SEO-L1, AEGIS round 3 (Nov 28 2026).** Round 3 found one High:
+- `answer_rows` checked only the outer types and never the digest.
+- A platform-error plan altered to `mark_synced: True` was therefore reported as synced.
+
+**Fix.** `answer_rows` and `release_writes` now share one check. It refuses any plan unless:
+- every field has its exact type;
+- the platform, action and every field name are known;
+- `mark_synced` is true only for `none`;
+- `needs_approval` is true only for `update_with_approval`;
+- only an update holds writes;
+- the plan still hashes to its own digest.
+
+The rows are rebuilt from the plan's canonical JSON, so they hold plain values only.
+
+**SEO-L1, AEGIS round 4 (Nov 28 2026).** Round 4 found two High issues.
+- **The rows did not come from the checked text.** `answer_rows` serialised the plan twice: once to check the digest, then again to build the rows. A dict subclass nested in an honest plan's `observed` changed the plan between the two serialisations. It set a platform error to synced while the digest still matched.
+- **Some errors escaped as something other than ValueError.** The same nested subclass could raise SystemExit straight out of the readers.
+
+**Fixed:**
+- Before anything is serialised, every nested value is now walked with exact JSON types: dict with str keys, list, tuple, str, int, finite float, bool, None. Depth is bounded. A subclass anywhere is refused, so no code from the caller's input runs while a plan is read.
+- Field names in `conflict_fields`, `writes`, `rollback` and `observed` must be known.
+- The plan is serialised exactly once. That one text is what is hashed, compared against the digest, and parsed for the rows or the release.
+
+**SEO-L1, AEGIS round 5 (Nov 28 2026).** Round 5 found four High issues with two root causes.
+- **Root cause 1: a lookup by name could run the caller's code.** When a key object hashes like a field name, Python calls that key's `__eq__` during the lookup. This affected the business, listing, record, edit and approval dicts, and each plan object's own instance dict. Through it, a key could do three things:
+  - answer differently to the check and to the serialiser;
+  - raise SystemExit or KeyboardInterrupt, which `except Exception` does not catch;
+  - smuggle a fourth approval key.
+- **Root cause 2: non-finite numbers.** `plan()` accepted NaN and ±inf listing values, then its own readers refused the plan it had just made.
+
+**Fixed:**
+- Every dict is checked for exact str keys by iterating its keys, before any lookup by name. Iterating never calls a key's `__eq__`.
+- Each plan object's instance dict must hold exactly its own field names, as exact str keys.
+- `plan()` refuses non-finite numbers.
+- A test confirms that every plan `plan()` makes on the dev seeds can be read by `answer_rows` and `release_writes`.
+- AEGIS round 6 (subject c5184235): no High. One review note, accepted as out of scope: code already running in the caller's own process (a garbage-collector finalizer, a thread, a signal handler or a trace hook) can swap a value after it has been checked, or raise KeyboardInterrupt from inside these functions. No Python module can defend against that attacker, and the must-nevers still held. So the guarantees here are stated for the input: whatever the caller passes, whether JSON or hand-built objects, only ValueError escapes and none of the input's own code runs. KeyboardInterrupt and SystemExit raised by the process itself are deliberately not caught.
