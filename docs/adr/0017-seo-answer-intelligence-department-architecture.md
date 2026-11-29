@@ -1996,3 +1996,26 @@ safe than the agent on four hostile shapes). **Lead ruling (final): stop proving
   self-serving or not, with every rating also `rating_needs_person`); the round helpers `r1` / `r2` / `r4` judge the
   other rules with `rating_needs_person` set aside and assert it is present.
 Bars after round 9 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 10 for SEO-X3 (Nov 28 2026, Inquisitor on a48ce9a6): every rating check held (never valid in a
+1,428-script fuzz; no rating key generated). Two Highs in non-rating rules, shared by the oracle.
+- **H1 (n10_offpage_name_fields)** `legalName` and `alternateName` on a LocalBusiness or Organization were accepted
+  and never checked: off-page text, and even `legalName: 12345`, was valid. Both are now checked like `name`: off-page
+  text is `not_on_page`, every string of an `alternateName` list must be shown (each at its index), and a value that
+  is not text (a number, an empty list, a language map) is `invalid_value`. **Systemic fix:** every property of every
+  allowlist (`_KNOWN`, plus `_LOCAL_EXTRA` for local businesses) was audited; apart from `NOT_CONTENT` (@context, @type,
+  @id) each is checked against the page or forces `needs_review` (the rating kinds always carry
+  `rating_needs_person`). A new test walks every allowlist of the agent and of the oracle (`PROPS`): each content key
+  is set in turn to off-page text and to a number on a valid baseline, and the result must never be valid for
+  either; another test requires a baseline for every allowlist kind, so a new key or kind without a check fails the
+  suite. Run against the round-9 code, the walk fails on exactly `legalName` and `alternateName`.
+- **H2 (n10_address_floor)** a LocalBusiness with an empty or partial PostalAddress was valid. **Ruling:** the four-part
+  floor (street, locality, region, postal code) binds validation as well as generation: each missing part is
+  `incomplete_address` (`invalid`, at `["address", part]`), and each present part must still be on the page. An
+  Organization's address is not held to the floor (generation does not require one either).
+- **Oracle, pool, tests.** The oracle applies both rules in its own code. Planted in the pool as business markup
+  mutations `legal_name_offpage`, `legal_name_number`, `alternate_name_offpage`, `address_partial`, `address_empty`
+  (on an Organization the address cases plant no finding); the round-5 unreadable `alternateName` form is now
+  `invalid_value` in the key. X3 pins re-pinned only. The two repros are unit tests (agent and oracle), with controls
+  (shown names stay valid; an Organization address is not floored).
+Bars after round 10 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

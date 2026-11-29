@@ -94,6 +94,12 @@ a rating or review, such as AggregateRating, Review, Rating or EmployerAggregate
 review, reviews, ratingValue, reviewCount or starRating; an ``@context`` holding one) adds ``rating_needs_person`` at
 the topmost such place: ``needs_review`` at best. Proven self-serving or fake stays ``invalid``. Every other markup
 type keeps its own valid / needs_review / invalid rules.
+**Every accepted property is checked** (AEGIS X3 round 10): every key of every ``_KNOWN`` allowlist other than
+``NOT_CONTENT`` (@context, @type, @id) is checked against the visible page or forces ``needs_review``; a business's
+``legalName`` and each ``alternateName`` (a string or a non-empty list of strings) must be shown like its ``name``,
+and a value that is not text is ``invalid_value``. A LocalBusiness address must hold all four parts of the floor
+(``ADDRESS_FLOOR``: street, locality, region, postal code): each missing one is ``incomplete_address`` (``invalid``),
+and each present one must be on the page. An Organization's address is not held to the floor.
 Verdict: ``invalid`` when any hard finding, else ``needs_review`` when any review finding, else ``valid``.
 
 Malformed input (a wrong type, an unknown key, a size over the bounds) raises ValueError and nothing else. The caller's
@@ -160,7 +166,8 @@ REFUSAL_REASONS = frozenset({"not_on_page", "case_differs", "missing_required", 
                              "page_content_unavailable", "client_data_unavailable", "no_client_data",
                              "type_mismatch", "failed_self_check", "ratings_generation_off"})
 HARD_FINDINGS = frozenset({"unparseable_json", "bad_context", "missing_required", "invalid_value",
-                           "self_serving_review", "not_on_page", "fake_rating", "script_breakout"})
+                           "self_serving_review", "not_on_page", "fake_rating", "script_breakout",
+                           "incomplete_address"})
 REVIEW_FINDINGS = frozenset({"unknown_type", "unknown_property", "page_content_unavailable", "case_differs",
                              "value_needs_review", "unsupported_shape", "unsafe_text", "cannot_verify",
                              "rating_needs_person"})
@@ -817,6 +824,11 @@ _KNOWN = {
     "BreadcrumbList": frozenset({"@context", "@type", "@id", "itemListElement"}),
     "ListItem": frozenset({"@type", "position", "name", "item"}),
 }
+_LOCAL_EXTRA = frozenset({"priceRange"})          # a local business may also carry these
+# AEGIS X3 round 10: keys that are not page content (the context, the type and the node identifier). Every other key
+# of every ``_KNOWN`` set is checked against the visible page or forces needs_review (the allowlist test walks them).
+NOT_CONTENT = frozenset({"@context", "@type", "@id"})
+ADDRESS_FLOOR = ("streetAddress", "addressLocality", "addressRegion", "postalCode")
 
 
 class _Shape(Exception):
@@ -1229,14 +1241,29 @@ class _Validator:
     # -------------------------------------------------------------------------------------------- per type
     def business(self, obj: dict, t: str) -> None:
         local = t in LOCAL_BUSINESS_FAMILY           # address and price range belong to a local business
-        self.known(obj, "business", (), frozenset({"priceRange"}) if local else frozenset())
+        self.known(obj, "business", (), _LOCAL_EXTRA if local else frozenset())
         self.shown_text(obj, "name", (), required=True)
+        # AEGIS X3 round 10: every name the business goes by is on the page like its name
+        self.shown_text(obj, "legalName", ())
+        if "alternateName" in obj:
+            alt = obj["alternateName"]
+            if type(alt) is list and alt:
+                for k, x in enumerate(alt):
+                    self.shown_text({k: x}, k, ("alternateName",))
+            elif type(alt) is list:
+                self.note("invalid_value", ("alternateName",))
+            else:
+                self.shown_text(obj, "alternateName", ())
         if "address" in obj:
             a = obj["address"]
             if type(a) is not dict:
                 self.note("invalid_value", ("address",))
             elif self.type_ok(a, frozenset({"PostalAddress"}), ("address",)):
                 self.known(a, "PostalAddress", ("address",))
+                if local:                    # round 10: the four-part floor binds validation too
+                    for part in ADDRESS_FLOOR:
+                        if part not in a:
+                            self.note("incomplete_address", ("address", part))
                 for part in ("streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry"):
                     self.shown_text(a, part, ("address",))
         elif local:

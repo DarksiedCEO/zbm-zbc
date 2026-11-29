@@ -100,7 +100,10 @@ BUSINESS_MARKUP = ("name_changed", "drop_name", "self_serving_added", "standalon
                    "self_by_dot_segment", "self_by_pct_id", "self_by_trailing_dot_id", "self_by_idn_id",
                    "self_by_near_id",
                    # AEGIS X3 round 5: a business node whose type cannot be read
-                   "untyped_business_node", "empty_type_business_node", "alias_context_business_node")
+                   "untyped_business_node", "empty_type_business_node", "alias_context_business_node",
+                   # AEGIS X3 round 10: every name it goes by on the page, and the four-part address floor
+                   "legal_name_offpage", "legal_name_number", "alternate_name_offpage", "address_partial",
+                   "address_empty")
 MARKUP = {
     "home": MARKUP_COMMON + BUSINESS_MARKUP + ("drop_address",),
     "about": MARKUP_COMMON + BUSINESS_MARKUP,
@@ -556,6 +559,23 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
     elif mut == "drop_address":
         del b["address"]
         find = [("missing_required", ["address"])]
+    elif mut == "legal_name_offpage":           # AEGIS X3 round 10: a legal name the page never shows
+        b["legalName"] = "Shadow Holdings International 77"
+        find = [("not_on_page", ["legalName"])]
+    elif mut == "legal_name_number":
+        b["legalName"] = 12345
+        find = [("invalid_value", ["legalName"])]
+    elif mut == "alternate_name_offpage":       # each name of the list must be shown: the first is, the second not
+        b["alternateName"] = [b["name"], "Best Rated Dentist In Town 99"]
+        find = [("not_on_page", ["alternateName", 1])]
+    elif mut in ("address_partial", "address_empty"):     # the four-part floor binds validation (round 10)
+        local = b["@type"] != "Organization"
+        a = {"@type": "PostalAddress"}
+        if mut == "address_partial":
+            a.update({k: v for k, v in (b.get("address") or {}).items() if k in ("streetAddress", "addressLocality")})
+        b["address"] = a
+        missing = [p for p in ("streetAddress", "addressLocality", "addressRegion", "postalCode") if p not in a]
+        find = [("incomplete_address", ["address", p]) for p in missing] if local else []
     elif mut == "self_serving_added":
         b["aggregateRating"] = {"@type": "AggregateRating", "ratingValue": "4.9", "reviewCount": s.between(10, 90)}
         find = [("self_serving_review", ["aggregateRating"])]
@@ -959,6 +979,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 org[{"legal_name": "legalName", "alternate_name_list": "alternateName",
                      "unreadable": "alternateName"}[form]] = {"legal_name": alt, "alternate_name_list": [alt],
                                                               "unreadable": {"en": 5}}[form]
+            if form == "unreadable":                 # round 10: a name that is not text is invalid
+                find = [("invalid_value", ["alternateName"])]
             scripts.append(json.dumps(org))
             validation.append(_row(0, find))
             marks.append("name_form_" + form)

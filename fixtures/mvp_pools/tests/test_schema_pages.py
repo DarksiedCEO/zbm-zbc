@@ -60,7 +60,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(codes, {"unparseable_json", "bad_context", "missing_required", "invalid_value",
                                  "self_serving_review", "not_on_page", "fake_rating", "unknown_type",
                                  "unknown_property", "page_content_unavailable", "script_breakout", "unsupported_shape",
-                                 "rating_needs_person"})
+                                 "rating_needs_person", "incomplete_address"})
         self.assertEqual({v["verdict"] for k in rows for v in k["validation"]}, {"valid", "invalid", "needs_review"})
         marks = {m for k in rows for m in k["case"].split("markup:")[1].split("+")} - {"-"}
         want = {m for ms in schema_pages.MARKUP.values() for m in ms} | \
@@ -339,6 +339,22 @@ class Round9(unittest.TestCase):
     def test_other_markup_is_still_valid(self):
         valid = [v for p, k in self.ROWS for v in k["validation"] if v["verdict"] == "valid"]
         self.assertGreater(len(valid), 20)
+
+
+class Round10(unittest.TestCase):
+    """AEGIS X3 round 10: every name a business goes by is on the page, and a local address has its four parts."""
+
+    def test_round_10_cases_are_planted(self):
+        rows = [k for seed in ("dev-a", "dev-b", "dev-c") for k in schema_pages.generate(seed)[1]]
+        for mark, code in (("legal_name_offpage", "not_on_page"), ("legal_name_number", "invalid_value"),
+                           ("alternate_name_offpage", "not_on_page"), ("address_partial", "incomplete_address"),
+                           ("address_empty", "incomplete_address")):
+            got = [k for k in rows if mark in _marks(k)]
+            self.assertTrue(got, mark)
+            codes = {f["code"] for k in got for v in k["validation"] for f in v["findings"]}
+            self.assertIn(code, codes, mark)
+            self.assertFalse([v for k in got for v in k["validation"][:1]
+                              if v["verdict"] == "valid" and code != "incomplete_address"], mark)
 
 
 class HeldOutSecrecy(unittest.TestCase):

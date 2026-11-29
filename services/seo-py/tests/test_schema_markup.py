@@ -1972,3 +1972,139 @@ def test_h9_other_markup_keeps_its_rules():
     for obj in (PRODUCT_PLAIN, ORG_OK):
         assert sm.validate([json.dumps(dict(obj, **{"@context": CTX}))], vis, [BIZ["name"]], R4_URL)[0].verdict == \
             "valid"
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 10
+# n10_offpage_name_fields: legalName / alternateName were accepted and never checked against the page.
+N10_VIS = {"text": ["Acme Dental", "12 Main St", "Springfield", "IL", "62701"], "images": [], "links": [],
+           "prices": [], "reviews": [], "rating_summary": None, "faq": [], "breadcrumb": []}
+N10_ADDR = {"@type": "PostalAddress", "streetAddress": "12 Main St", "addressLocality": "Springfield",
+            "addressRegion": "IL", "postalCode": "62701"}
+
+
+def _n10(doc, vis=None, names=("Acme Dental",)):
+    vis = copy.deepcopy(N10_VIS if vis is None else vis)
+    t = json.dumps(dict(doc, **{"@context": CTX}))
+    v = sm.validate([t], vis, list(names), "https://acme.test/")[0]
+    oracle = _pool_oracle()
+    f = oracle.check_script(t, vis, oracle.Ident({"Acme Dental"}, [], "https://acme.test/", False))
+    return v, {(c, tuple(p)) for c, p in f}
+
+
+@pytest.mark.parametrize("doc, want", [
+    ({"@type": "Dentist", "name": "Acme Dental", "address": N10_ADDR, "legalName": "Shadow Holdings International LLC"},
+     {("not_on_page", ("legalName",))}),
+    ({"@type": "Dentist", "name": "Acme Dental", "address": N10_ADDR,
+      "alternateName": ["Best Rated Dentist In Illinois", "Free Implants Today"]},
+     {("not_on_page", ("alternateName", 0)), ("not_on_page", ("alternateName", 1))}),
+    ({"@type": "Organization", "name": "Acme Dental", "legalName": "Not Shown Anywhere Corp"},
+     {("not_on_page", ("legalName",))}),
+    ({"@type": "Dentist", "name": "Acme Dental", "address": N10_ADDR, "legalName": 12345},
+     {("invalid_value", ("legalName",))}),
+    ({"@type": "Dentist", "name": "Acme Dental", "address": N10_ADDR, "alternateName": []},
+     {("invalid_value", ("alternateName",))}),
+    ({"@type": "Dentist", "name": "Acme Dental", "address": N10_ADDR, "alternateName": ["Acme Dental", 7]},
+     {("invalid_value", ("alternateName", 1))}),
+    ({"@type": "Dentist", "name": "Acme Dental", "address": N10_ADDR, "alternateName": {"en": "Acme Dental"}},
+     {("invalid_value", ("alternateName",))})])
+def test_n10_legal_and_alternate_names_must_be_on_the_page(doc, want):
+    v, oracle = _n10(doc)
+    assert v.verdict == "invalid" and {(f.code, f.path) for f in v.findings} == want
+    assert oracle == want
+
+
+def test_n10_names_that_are_shown_stay_valid():
+    for extra in ({"legalName": "Acme Dental"}, {"alternateName": "Acme Dental"}, {"alternateName": ["Acme Dental"]}):
+        v, oracle = _n10(dict({"@type": "Dentist", "name": "Acme Dental", "address": N10_ADDR}, **extra))
+        assert (v.verdict, v.findings) == ("valid", ()) and oracle == set()
+
+
+# n10_address_floor: a LocalBusiness with an empty or partial PostalAddress was valid.
+@pytest.mark.parametrize("parts", [(), ("streetAddress",), ("streetAddress", "addressLocality", "addressRegion")])
+def test_n10_the_four_part_address_floor_binds_validation(parts):
+    addr = dict({"@type": "PostalAddress"}, **{p: N10_ADDR[p] for p in parts})
+    v, oracle = _n10({"@type": "Dentist", "name": "Acme Dental", "address": addr})
+    want = {("incomplete_address", ("address", p)) for p in sm.ADDRESS_FLOOR if p not in parts}
+    assert v.verdict == "invalid" and {(f.code, f.path) for f in v.findings} == want and oracle == want
+    # every part that is present must still be on the page
+    shown_off = dict(addr, streetAddress="99 Elsewhere Rd") if parts else addr
+    if parts:
+        v, oracle = _n10({"@type": "Dentist", "name": "Acme Dental", "address": shown_off})
+        assert ("not_on_page", ("address", "streetAddress")) in {(f.code, f.path) for f in v.findings}
+        assert ("not_on_page", ("address", "streetAddress")) in oracle
+
+
+def test_n10_an_organization_address_is_not_held_to_the_local_floor():
+    v, oracle = _n10({"@type": "Organization", "name": "Acme Dental",
+                      "address": {"@type": "PostalAddress", "addressLocality": "Springfield"}})
+    assert (v.verdict, v.findings) == ("valid", ()) and oracle == set()
+
+
+# The allowlist audit: EVERY property of EVERY allowed-key set must either be checked against the page or force
+# needs_review. Each kind has a valid (or, for ratings, needs_review) baseline; each content key is set in turn to an
+# off-page text and to a non-text value, and the result must never be valid, for the agent and for the oracle. A key
+# added to an allowlist without a check makes this test fail.
+_AUDIT_FAQ = {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": FAQ[0]["question"],
+                                                  "acceptedAnswer": {"@type": "Answer", "text": FAQ[0]["answer"]}}]}
+_AUDIT_BC = {"@type": "BreadcrumbList", "itemListElement": [
+    {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://desert-sky.test/"},
+    {"@type": "ListItem", "position": 2, "name": "FAQ"}]}
+_AUDIT_REVIEW = {"@type": "Review", "author": {"@type": "Person", "name": "Ana L"},
+                 "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": "Great.",
+                 "datePublished": "2026-03-01"}
+_AUDIT_RATED = dict(PRODUCT_PLAIN, aggregateRating={"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10},
+                    review=_AUDIT_REVIEW)
+# agent kind: (baseline, path to the node, oracle kind, baseline valid?)
+AUDIT = {
+    "business": (ORG_OK, (), "org", True),
+    "Product": (dict(PRODUCT_PLAIN, brand={"@type": "Brand", "name": "Harborline"}), (), "Product", True),
+    "Offer": (PRODUCT_PLAIN, ("offers",), "Offer", True),
+    "Brand": (dict(PRODUCT_PLAIN, brand={"@type": "Brand", "name": "Harborline"}), ("brand",), "Brand", True),
+    "PostalAddress": (ORG_OK, ("address",), "PostalAddress", True),
+    "FAQPage": (_AUDIT_FAQ, (), "FAQPage", True),
+    "Question": (_AUDIT_FAQ, ("mainEntity", 0), "Question", True),
+    "Answer": (_AUDIT_FAQ, ("mainEntity", 0, "acceptedAnswer"), "Answer", True),
+    "BreadcrumbList": (_AUDIT_BC, (), "BreadcrumbList", True),
+    "ListItem": (_AUDIT_BC, ("itemListElement", 0), "ListItem", True),
+    "AggregateRating": (_AUDIT_RATED, ("aggregateRating",), "AggregateRating", False),
+    "Review": (_AUDIT_RATED, ("review",), "Review", False),
+    "Rating": (_AUDIT_RATED, ("review", "reviewRating"), "Rating", False),
+    "Person": (_AUDIT_RATED, ("review", "author"), "author", False),
+}
+
+
+def _audit_cases():
+    oracle_props = _pool_oracle().PROPS
+    for kind, (base, path, okind, _) in AUDIT.items():
+        keys = set(sm._KNOWN[kind]) | (set(sm._LOCAL_EXTRA) if kind == "business" else set())
+        keys |= set(oracle_props[okind]) | ({"priceRange"} if okind == "org" else set())
+        for key in sorted(keys - sm.NOT_CONTENT):
+            yield kind, key
+
+
+def test_n10_every_allowlist_kind_has_an_audit_baseline():
+    assert set(AUDIT) == set(sm._KNOWN)
+    assert {okind for _, _, okind, _ in AUDIT.values()} == set(_pool_oracle().PROPS)
+
+
+@pytest.mark.parametrize("kind, key", list(_audit_cases()))
+def test_n10_every_allowed_property_is_checked_or_needs_review(kind, key):
+    base, path, _, base_valid = AUDIT[kind]
+    vis = visible()
+    oracle = _pool_oracle()
+    for target in (base, copy.deepcopy(base)):
+        text = json.dumps(dict(target, **{"@context": CTX}))
+        v = sm.validate([text], copy.deepcopy(vis), [], R4_URL)[0]
+        assert (v.verdict == "valid") == base_valid, (kind, v)      # the baseline itself is right
+        break
+    for value in ("Zq Offpage Value 77", 12345):
+        doc = copy.deepcopy(base)
+        node = doc
+        for p in path:
+            node = node[p]
+        node[key] = value
+        text = json.dumps(dict(doc, **{"@context": CTX}))
+        v = sm.validate([text], copy.deepcopy(vis), [], R4_URL)[0]
+        assert v.verdict != "valid", (kind, key, value, v)
+        f = oracle.check_script(text, copy.deepcopy(vis), oracle.Ident(set(), [], R4_URL, False))
+        assert f, (kind, key, value, "oracle valid")

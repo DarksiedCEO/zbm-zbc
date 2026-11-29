@@ -643,12 +643,25 @@ class _Checker:
         local = top_type in LOCAL_FAMILY
         self.props(obj, PROPS["org"] | {"@context"} | ({"priceRange"} if local else set()), path)
         self.text(obj, "name", path, required=True)
+        self.text(obj, "legalName", path)            # round 10: every name it goes by must be shown
+        alt = obj.get("alternateName")
+        if type(alt) is list:
+            if not alt:
+                self.add("invalid_value", path + ["alternateName"])
+            for i, x in enumerate(alt):
+                self.text({i: x}, i, path + ["alternateName"])
+        elif "alternateName" in obj:
+            self.text(obj, "alternateName", path)
         if "address" in obj:
             a = obj["address"]
             if type(a) is not dict:
                 self.add("invalid_value", path + ["address"])
             elif self.typed(a, {"PostalAddress"}, path + ["address"]):
                 self.props(a, PROPS["PostalAddress"], path + ["address"])
+                if local:                              # round 10: street, locality, region and postal code
+                    for part in ("streetAddress", "addressLocality", "addressRegion", "postalCode"):
+                        if part not in a:
+                            self.add("incomplete_address", path + ["address", part])
                 for part in ("streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry"):
                     self.text(a, part, path + ["address"])
         elif local:
