@@ -29,8 +29,8 @@ class Shape(unittest.TestCase):
         per_class = Counter(k["class"] for k in KEY)
         self.assertEqual(set(per_class), {c for c, _n in f6_bookings.CLASSES})
         self.assertEqual(per_class["concurrent"], 27)              # 12 batches: three of 3 requests, nine of 2
-        # multi-request batches: 12 concurrent, 4 duplicate_id, 2 duplicate_read (closing read), 3 partial_confirm
-        self.assertEqual(Counter(len(b["requests"]) for b in SUBJECT)[1], len(SUBJECT) - 21)
+        # multi-request batches: 12 concurrent, 4 duplicate_id, 2 duplicate_read (closing read), 6 partial_confirm
+        self.assertEqual(Counter(len(b["requests"]) for b in SUBJECT)[1], len(SUBJECT) - 24)
 
     def test_every_outcome_and_reason_is_present(self):
         outcomes = Counter(k["outcome"] for k in KEY)
@@ -130,11 +130,18 @@ class RoundOne(unittest.TestCase):
                         and e["booking_request_id"] == q["booking_request_id"] and e["status"] == "pending"]
                 if held:
                     rows = [k for k in KEY if k["booking_request_id"] == q["booking_request_id"]]
-                    self.assertTrue(all(k["outcome"] == "in_progress" for k in rows))
+                    mixed = any(e["status"] == "confirmed" for e in b["vendor"]["entries"]
+                                if e["client_id"] == client and e["booking_request_id"] == q["booking_request_id"])
+                    # all pending: in progress; a mix of confirmed and pending: half a booking (AEGIS round 4)
+                    want = ("take_message", ["partial_booking"], True) if mixed else ("in_progress",)
+                    self.assertTrue(all((k["outcome"], k["reasons"], k["needs_person"])[:len(want)] == want
+                                        for k in rows), rows)
 
     def test_the_stale_line_is_on_the_line_and_one_past(self):
-        people = Counter(k["needs_person"] for k in KEY if k["class"] == "in_progress")
+        people = Counter(k["needs_person"] for k in KEY if k["class"] == "in_progress" and k["outcome"] == "in_progress")
         self.assertEqual(people, {False: 4, True: 6})     # ages 0 and exactly 300 s: no; 301 s, 1 h, future: yes
+        mixed = [k for k in KEY if k["class"] == "in_progress" and k["outcome"] != "in_progress"]
+        self.assertEqual([(k["reasons"], k["needs_person"]) for k in mixed], [(["partial_booking"], True)] * 2)
 
     def test_a_non_exact_read_back_always_asks_a_person(self):
         for k in KEY:
@@ -226,11 +233,36 @@ class RoundThree(unittest.TestCase):
     def test_partial_confirms_ask_a_person_and_a_retry_finds_half_a_booking(self):
         rows = [k for k in KEY if k["class"] == "partial_confirm"]
         self.assertEqual(Counter(tuple(k["reasons"]) for k in rows),
-                         {("confirm_failed", "rollback_failed"): 3, ("partial_booking",): 3, ("confirm_failed",): 3})
+                         {("confirm_failed", "rollback_failed"): 6, ("partial_booking",): 6, ("confirm_failed",): 3})
         self.assertTrue(all(k["needs_person"] and k["outcome"] == "take_message" for k in rows))
+        with_delete_fault = 0
         for b in SUBJECT:
             if any(k["scenario_id"] == b["scenario_id"] and k["class"] == "partial_confirm" for k in KEY):
-                self.assertTrue(all(f["kind"] == "confirm_fails" and f["resource_id"] for f in b["vendor"]["faults"]))
+                kinds = sorted(f["kind"] for f in b["vendor"]["faults"])
+                self.assertIn(kinds, (["confirm_fails"], ["confirm_fails", "delete_fails"]))
+                self.assertTrue(all(f["resource_id"] for f in b["vendor"]["faults"] if f["kind"] == "confirm_fails"))
+                with_delete_fault += kinds == ["confirm_fails", "delete_fails"]
+        self.assertEqual(with_delete_fault, 3)       # AEGIS round 4: confirmed + pending left, the retry is partial
+
+    def test_a_twin_arriving_before_the_second_confirm_stops_the_confirms(self):
+        """AEGIS round 4: confirm_twin rows: a two-resource booking, another client's entry stored under one of our
+        entry ids during the first confirm; the read before the second confirm fails, a person checks."""
+        rows = [k for k in KEY if k["class"] == "confirm_twin"]
+        self.assertEqual(len(rows), 6)
+        self.assertTrue(all((k["outcome"], k["reasons"], k["needs_person"]) ==
+                            ("take_message", ["duplicate_entry_ids", "readback_failed"], True) for k in rows))
+        spots = Counter()
+        for b in SUBJECT:
+            if any(k["scenario_id"] == b["scenario_id"] and k["class"] == "confirm_twin" for k in KEY):
+                (f,) = b["vendor"]["faults"]
+                q = b["requests"][0]
+                bid = f6_bookings.booking_id(b["pack"]["client_id"], q["booking_request_id"])
+                needs = b["pack"]["services"][q["service_id"]]["needs"]
+                self.assertEqual((f["kind"], len(needs)), ("foreign_before_confirm", 2))
+                self.assertNotEqual(f["entry"]["client_id"], b["pack"]["client_id"])
+                which = {f"{bid}-{needs[0][0]}": "first", f"{bid}-{needs[1][0]}": "second"}[f["entry"]["entry_id"]]
+                spots[(which, f["entry"]["resource_id"] == needs[1][0])] += 1
+        self.assertEqual(spots, {("second", False): 2, ("second", True): 2, ("first", False): 2})
 
     def test_half_a_booking_is_never_request_id_conflict_without_a_person(self):
         for k in KEY:

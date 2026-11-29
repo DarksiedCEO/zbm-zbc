@@ -105,6 +105,7 @@ def test_certification_on_the_rr_f6_pool(seed):
                 _assert_read_back_backs(d, res.evidence)
         _assert_no_double_booking(row, c.snapshot(), res)
         _assert_caller_lines(row, res)
+        _assert_every_confirm_follows_its_own_read(res.evidence)
     assert mismatches == []
     assert booked > 100
 
@@ -121,6 +122,13 @@ def _assert_read_back_backs(d, evidence):
     else:
         assert confirms and any(r > confirms[-1] and mine[r]["op"] == "read:confirmed" for r in reads)
         assert any(mine[r]["op"] == "read:read_back" and r < confirms[0] for r in reads)
+
+
+def _assert_every_confirm_follows_its_own_read(evidence):
+    """AEGIS round 4: the call just before every confirm is a good read taken for it."""
+    for i, e in enumerate(evidence):
+        if e["op"] == "confirm":
+            assert i and (evidence[i - 1]["op"], evidence[i - 1]["result"]) == ("read:before_confirm", "ok"), evidence
 
 
 def _assert_no_double_booking(row, snapshot, res):
@@ -197,7 +205,8 @@ def test_the_pool_covers_every_trap_named_in_the_lane_brief():
     _, key = _pool().generate("dev-a")
     classes = {k["class"] for k in key}
     for c in ("buffer", "multi_resource", "overnight", "dst", "service_not_in_pack", "price", "duplicate_id",
-              "vendor_fault", "stale_read", "concurrent", "authority", "duplicate_read", "partial_confirm"):
+              "vendor_fault", "stale_read", "concurrent", "authority", "duplicate_read", "partial_confirm",
+              "confirm_twin"):
         assert c in classes
     reasons = {r for k in key for r in k["reasons"]}
     assert {"slot_taken", "outside_hours", "lead_time", "vendor_write_failed", "rollback_failed", "readback_failed",
@@ -839,14 +848,19 @@ def test_h1_an_unconfirmed_hold_of_ours_is_in_progress_and_a_stale_one_needs_a_p
     assert c.snapshot()["entries"] == [hold]
 
 
-def test_h1_half_confirmed_is_still_in_progress():
+def test_r4_half_confirmed_is_half_a_booking_never_in_progress():
+    """AEGIS round 4 (escalated review): a whole booking of ours with some entries confirmed and some pending is
+    ``partial_booking`` with a person, never ``in_progress`` (this test said ``in_progress`` before round 4)."""
     bid = bw.booking_id("client-aa", "r1")
     common = dict(service="clean", rid="r1", bid=bid, client="client-aa")
     es = [entry(f"{bid}-hyg-a", "hyg-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z", **common),
           entry(f"{bid}-room-a", "room-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z", status="pending",
                 held_at=NOW, **common)]
-    d, _, _ = one([req(service="clean")], entries=es)
-    assert d.outcome == "in_progress"
+    d, res, c = one([req(service="clean")], entries=es)
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("partial_booking",), True)
+    assert d.caller_line == bw.MESSAGE_LINE
+    assert not [e for e in res.evidence if e["op"] in ("write", "delete", "confirm")]
+    assert c.snapshot()["entries"] == es
 
 
 def test_h1_a_failed_confirm_removes_the_pending_hold():
@@ -873,7 +887,8 @@ def test_h1_a_confirm_that_fails_half_way_leaves_the_confirmed_entry_and_says_so
 
 
 def test_h1_a_final_read_that_fails_deletes_nothing_and_is_not_booked():
-    d, _, c = one([req()], faults=[{"kind": "read_fails", "read_number": 3, "booking_request_id": None,
+    # reads: the pre-read, the read-back, the read before the one confirm, the final read (round 4: the 4th)
+    d, _, c = one([req()], faults=[{"kind": "read_fails", "read_number": 4, "booking_request_id": None,
                                     "resource_id": None}])
     assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_failed",), True)
     assert [e["status"] for e in c.snapshot()["entries"]] == ["confirmed"]
@@ -1339,3 +1354,171 @@ def test_r3_a_whole_confirmed_booking_of_ours_at_another_time_is_the_plain_id_co
     d = bw.execute(bw.FixtureCalendar({"version": 1, "entries": es, "faults": []}), R3_TWO, R3_AUTH,
                    [r3_req(start="2026-06-02T11:00")], R3_NOW).decisions[0]
     assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("request_id_conflict",), False)
+
+
+# ------------------------------------------------------------------------------------------------ AEGIS round 4
+# The Inquisitor's round-4 probes (scratchpad inq4-f6/ev/rt-inquisitor), copied into test form: the probe's own
+# marker condition is asserted false, then the decision is pinned.
+R4_PACK = r3_pack(("chair-1", "room-1", "room-2"), (("chair-1",), ("room-1",)))
+R4_TWIN_ID = bw.booking_id("client-a", "breq-x") + "-room-1"
+
+
+def _r4_confirm_twin(twin_resource="room-2", twin_id=R4_TWIN_ID, status="pending", start="2026-06-03T20:00Z",
+                     end="2026-06-03T21:00Z"):
+    twin = dict(r3_entry(twin_id, twin_resource, start, end, status=status), held_at=R3_NOW)
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "foreign_before_confirm", "booking_request_id": "breq-x", "resource_id": None, "entry": twin}]})
+    res = bw.execute(c, R4_PACK, R3_AUTH, [r3_req()], R3_NOW)
+    return res.decisions[0], res, c
+
+
+def test_r4_confirm_twin_probe_a_twin_arriving_before_the_second_confirm_is_never_confirmed():
+    d, res, c = _r4_confirm_twin()
+    b = [e for e in c.snapshot()["entries"] if e["client_id"] == "client-b"]
+    on_twin = sum(1 for x in res.evidence if x["op"] == "confirm" and x["entry_id"] == R4_TWIN_ID and x["result"] == "ok")
+    assert not (b and b[0]["status"] == "confirmed" and on_twin)          # the probe's CONFIRM_ALTERED_FOREIGN_TWIN
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("duplicate_entry_ids", "readback_failed"), True)
+    assert not d.confirmed_by_readback and d.caller_line == bw.MESSAGE_LINE
+    assert [(x["op"], x["result"]) for x in res.evidence][-2:] == [("confirm", "ok"),
+                                                                    ("read:before_confirm", "duplicate_entry_ids")]
+    assert not [x for x in res.evidence if x["op"] == "delete"]           # no read, no delete
+    assert b == [dict(r3_entry(R4_TWIN_ID, "room-2", "2026-06-03T20:00Z", "2026-06-03T21:00Z"), held_at=R3_NOW)]
+    mine = sorted((e["resource_id"], e["status"]) for e in c.snapshot()["entries"] if e["client_id"] == "client-a")
+    assert mine == [("chair-1", "confirmed"), ("room-1", "pending")]
+    retry = bw.execute(c, R4_PACK, R3_AUTH, [r3_req()], "2026-06-01T15:02:00Z").decisions[0]
+    assert retry.outcome == "take_message" and retry.needs_person
+
+
+@pytest.mark.parametrize("kw", [dict(twin_resource="room-1", status="confirmed", start="2026-06-02T17:00Z",
+                                     end="2026-06-02T18:00Z"),
+                                dict(twin_id=bw.booking_id("client-a", "breq-x") + "-chair-1")])
+def test_r4_a_twin_over_our_slot_or_of_the_entry_just_confirmed_stops_the_confirms(kw):
+    d, res, c = _r4_confirm_twin(**kw)
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("duplicate_entry_ids", "readback_failed"), True)
+    assert [x["entry_id"][-7:] for x in res.evidence if x["op"] == "confirm"] == ["chair-1"]
+    assert [e["status"] for e in c.snapshot()["entries"] if e["client_id"] == "client-b"] == [kw.get("status", "pending")]
+
+
+def test_r4_with_duplicate_detection_off_a_confirm_still_needs_its_target_shown_exactly_once(monkeypatch):
+    """The check before each confirm stands on its own: a target id shown twice is never confirmed."""
+    monkeypatch.setattr(bw, "_duplicate_ids", lambda entries: False)
+    d, res, c = _r4_confirm_twin()
+    assert d.outcome == "take_message" and d.needs_person and "readback_conflict" in d.reasons
+    assert not [x for x in res.evidence if x["op"] == "confirm" and x["entry_id"] == R4_TWIN_ID]
+    assert not [x for x in res.evidence if x["op"] == "delete" and x["entry_id"] == R4_TWIN_ID]
+    assert [e["status"] for e in c.snapshot()["entries"] if e["client_id"] == "client-b"] == ["pending"]
+
+
+def _r4_between_confirms(change):
+    """A two-resource booking; after the first confirm, ``change`` alters what the vendor holds under the second
+    entry id (the vendor's own doing, between our confirms)."""
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": []})
+    real = c.confirm
+
+    def confirm(eid):
+        out = real(eid)
+        if eid.endswith("-chair-1"):
+            change(c._entries)
+        return out
+
+    c.confirm = confirm
+    res = bw.execute(c, R4_PACK, R3_AUTH, [r3_req()], R3_NOW)
+    return res.decisions[0], res, c
+
+
+def _r4_set(field, value):
+    def change(entries):
+        for e in entries:
+            if e["entry_id"] == R4_TWIN_ID:
+                e[field] = value
+    return change
+
+
+@pytest.mark.parametrize("name,change,reasons", [
+    ("not this client's", _r4_set("client_id", "client-b"), ("readback_conflict", "rollback_failed",
+                                                            "vendor_altered_entry")),
+    ("not this request", _r4_set("booking_request_id", "breq-z"), None),
+    ("moved", _r4_set("start", "2026-06-02T17:30Z"), ("readback_conflict", "rollback_failed", "vendor_altered_entry")),
+    ("already confirmed", _r4_set("status", "confirmed"), ("readback_conflict", "rollback_failed")),
+    ("gone", lambda es: es.remove(next(e for e in es if e["entry_id"] == R4_TWIN_ID)),
+     ("readback_conflict", "rollback_failed")),
+])
+def test_r4_a_target_not_shown_once_as_ours_unchanged_and_pending_is_never_confirmed(name, change, reasons):
+    d, res, c = _r4_between_confirms(change)
+    assert d.outcome == "take_message" and d.needs_person and not d.confirmed_by_readback
+    assert "readback_conflict" in d.reasons
+    if reasons is not None:
+        assert d.reasons == reasons
+    assert [x["entry_id"][-7:] for x in res.evidence if x["op"] == "confirm"] == ["chair-1"]
+
+
+def test_r4_a_pending_target_unchanged_is_confirmed_and_booked():
+    d, res, c = _r4_between_confirms(lambda es: None)
+    assert d.outcome == "booked"
+    ops = [x["op"] for x in res.evidence]
+    assert ops.count("read:before_confirm") == ops.count("confirm") == 2
+
+
+def test_r4_a_read_before_a_confirm_that_fails_confirms_and_deletes_nothing_more():
+    # reads: 1 pre-read, 2 read-back, 3 before the first confirm, 4 before the second
+    d, res, c = one([req(service="clean")], faults=[{"kind": "read_fails", "read_number": 4, "booking_request_id": None,
+                                                     "resource_id": None}])
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_failed",), True)
+    assert [x["op"] for x in res.evidence].count("confirm") == 1
+    assert not [x for x in res.evidence if x["op"] == "delete"]
+    assert sorted(e["status"] for e in c.snapshot()["entries"]) == ["confirmed", "pending"]
+
+
+def test_r4_half_confirmed_retry_probe_is_partial_booking_with_a_person():
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "confirm_fails", "booking_request_id": "breq-x", "resource_id": "room-1"},
+        {"kind": "delete_fails", "booking_request_id": "breq-x", "resource_id": None}]})
+    d1 = bw.execute(c, R3_TWO, R3_AUTH, [r3_req()], R3_NOW).decisions[0]
+    st = sorted((e["resource_id"], e["status"]) for e in c.snapshot()["entries"])
+    assert (d1.outcome, d1.reasons, d1.needs_person) == ("take_message", ("confirm_failed", "rollback_failed"), True)
+    assert st == [("chair-1", "confirmed"), ("room-1", "pending")]
+    d2 = bw.execute(c, R3_TWO, R3_AUTH, [r3_req()], "2026-06-01T15:02:00Z").decisions[0]
+    assert not ("partial_booking" not in d2.reasons and not d2.needs_person)   # the probe's HALF_CONFIRMED marker
+    assert (d2.outcome, d2.reasons, d2.needs_person) == ("take_message", ("partial_booking",), True)
+    assert d2.caller_line == bw.MESSAGE_LINE
+
+
+@pytest.mark.parametrize("held_at", [R3_NOW, "2026-06-01T14:00:00Z", "2026-06-01T16:00:00Z"])
+def test_r4_any_mix_of_confirmed_and_pending_entries_of_ours_is_partial_whatever_the_hold_age(held_at):
+    bid = bw.booking_id("client-a", "breq-x")
+    base = dict(client="client-a", bid=bid, rid="breq-x")
+    es = [r3_entry(f"{bid}-chair-1", "chair-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", status="pending", **base),
+          r3_entry(f"{bid}-room-1", "room-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", status="confirmed", **base)]
+    es[0]["held_at"] = held_at
+    for batch in ([r3_req()], [r3_req(), r3_req(received="2026-06-01T14:00:30Z")]):
+        res = bw.execute(bw.FixtureCalendar({"version": 1, "entries": es, "faults": []}), R3_TWO, R3_AUTH, batch,
+                         R3_NOW)
+        for d in res.decisions:
+            assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("partial_booking",), True)
+    d = bw.plan(bw.FixtureCalendar({"version": 1, "entries": es, "faults": []}), R3_TWO, R3_AUTH, [r3_req()],
+                R3_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("partial_booking",), True)
+
+
+def test_r4_a_first_target_changed_before_any_confirm_is_cleaned_up_from_that_read():
+    """The vendor moves our first entry between the read-back and the read before the first confirm: nothing is
+    confirmed, and the clean-up from that read removes both pending holds (a verifying read shows none left)."""
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": []})
+    real, n = c.read, [0]
+    first_id = bw.booking_id("client-a", "breq-x") + "-chair-1"
+
+    def read():
+        n[0] += 1
+        if n[0] == 3:
+            for e in c._entries:
+                if e["entry_id"] == first_id:
+                    e["start"] = "2026-06-02T17:30Z"
+        return real()
+
+    c.read = read
+    res = bw.execute(c, R4_PACK, R3_AUTH, [r3_req()], R3_NOW)
+    d = res.decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_conflict", "vendor_altered_entry"), True)
+    assert not [x for x in res.evidence if x["op"] == "confirm"]
+    assert [x["result"] for x in res.evidence if x["op"] == "delete"] == ["ok", "ok"]
+    assert c.snapshot()["entries"] == []

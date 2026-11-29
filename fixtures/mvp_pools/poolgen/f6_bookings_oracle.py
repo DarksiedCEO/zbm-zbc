@@ -26,7 +26,7 @@ CLASSES = frozenset({"clean", "multi_resource", "buffer", "hours", "lead_time", 
                      "service_not_in_pack", "price", "authority", "duplicate_id", "concurrent", "vendor_fault",
                      "stale_read", "off_grid", "unknown_zone", "readback_conflict", "in_progress",
                      "booked_previously", "cross_client_id", "confirm_fault", "id_collision", "late_overlap",
-                     "vendor_altered", "duplicate_read", "partial_confirm"})
+                     "vendor_altered", "duplicate_read", "partial_confirm", "confirm_twin"})
 FIELDS = ("scenario_id", "row", "booking_request_id", "outcome", "reasons", "start_utc", "booked_resources", "booking_id",
           "alternatives", "price_quote", "idempotent_replay", "needs_person")
 
@@ -272,7 +272,8 @@ class World:
                 return dict(base, reasons=["calendar_unreadable", "duplicate_entry_ids"], needs_person=True), None
             ver, entries = got
             prior = [e for e in entries if self.is_ours(e, rid, bid)]
-            if any(e["status"] == "confirmed" for e in prior) and not self.whole_booking(prior, bid):
+            statuses = {e["status"] for e in prior}
+            if "confirmed" in statuses and ("pending" in statuses or not self.whole_booking(prior, bid)):
                 return dict(base, reasons=["partial_booking"], needs_person=True), None
             if prior and any(e["status"] == "pending" for e in prior):
                 age_ok = all(timedelta(0) <= self.now - _t(e["held_at"]) <= timedelta(seconds=300)
@@ -338,11 +339,24 @@ class World:
                 return any(self.busy(rest, r, start, until) for r in picks)
 
             if same and not overlapped(seen):
-                if not all(self.confirm(e["entry_id"]) for e in plan):
-                    ok, _m, twin = self.clean_up(done, rid, bid, None)       # the confirms ran: read again first
-                    return dict(base, reasons=sorted(["confirm_failed"] + ([] if ok else ["rollback_failed"])
-                                                     + (["duplicate_entry_ids"] if twin else [])),
-                                needs_person=True), None
+                for e in plan:
+                    look = self.read()                   # a read before each confirm (AEGIS round 4)
+                    if look is None or look == "twin":
+                        return dict(base, reasons=sorted(["readback_failed"] + (["duplicate_entry_ids"] if look else [])),
+                                    needs_person=True), None
+                    hits = [x for x in look[1] if x["entry_id"] == e["entry_id"]]
+                    if not (len(hits) == 1 and self.is_ours(hits[0], rid, bid) and hits[0] == e):
+                        ok, _m, twin = self.clean_up(done, rid, bid, look[1])
+                        return dict(base, reasons=sorted(["readback_conflict"]
+                                                         + (["vendor_altered_entry"] if self.moved(look[1], done) else [])
+                                                         + ([] if ok else ["rollback_failed"])
+                                                         + (["duplicate_entry_ids"] if twin else [])),
+                                    needs_person=True), None
+                    if not self.confirm(e["entry_id"]):
+                        ok, _m, twin = self.clean_up(done, rid, bid, None)   # the confirms ran: read again first
+                        return dict(base, reasons=sorted(["confirm_failed"] + ([] if ok else ["rollback_failed"])
+                                                         + (["duplicate_entry_ids"] if twin else [])),
+                                    needs_person=True), None
                 last = self.read()
                 if last is None or last == "twin":
                     return dict(base, reasons=sorted(["readback_failed"] + (["duplicate_entry_ids"] if last else [])),

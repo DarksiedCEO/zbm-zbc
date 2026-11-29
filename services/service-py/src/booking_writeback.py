@@ -76,9 +76,10 @@ entry, so a booking anyone could have been told about is never rolled back (AEGI
 Idempotency. ``booking_id`` is a pure function of the client id and the request id (``booking_id``), entry ids are
 ``<booking_id>-<resource>``. When the calendar already holds entries of ours:
 - any of them ``confirmed`` but together not one whole booking (one entry per need group of one service the pack
-  knows, this booking id, those entry ids, one start and end; e.g. a confirm that failed part way):
-  ``partial_booking`` with ``needs_person`` (AEGIS round 3); nothing is written;
-- otherwise any of them still ``pending``: ``in_progress`` (``booking_in_progress``; the caller hears the in-progress message
+  knows, this booking id, those entry ids, one start and end; e.g. a confirm that failed part way), or a whole
+  booking with some entries ``confirmed`` and some still ``pending``: ``partial_booking`` with ``needs_person``
+  (AEGIS rounds 3 and 4); nothing is written;
+- otherwise (none confirmed) any of them still ``pending``: ``in_progress`` (``booking_in_progress``; the caller hears the in-progress message
   line, never "booked"), with ``needs_person`` when any pending hold is older than ``HOLD_STALE_SECONDS`` or dated
   after ``now`` (a run that did not finish);
 - all confirmed and exactly one complete booking for this request (this client, service, start and end; one entry per
@@ -105,6 +106,13 @@ this run wrote with success, even if the vendor changed its client id; a written
 but its status changed adds ``vendor_altered_entry``. When the read-back shows exactly the planned entries (every
 field, still pending) and nothing overlapping them, each is confirmed, and a final read must show all of them
 confirmed, unchanged, and still with nothing overlapping them (the full buffer check again): then ``booked``.
+Every confirm call has its own read just before it (AEGIS round 4): the vendor confirms every entry with the id
+given, so that read must show the target id exactly once, proven ours by the full client-scoped predicate,
+unchanged and still pending. A read that fails stops the confirms (``readback_failed``, plus
+``duplicate_entry_ids`` for a read with two entries under one id; nothing is deleted); a target that is missing,
+not ours, or changed stops them too (``readback_conflict``, ``vendor_altered_entry`` when a written entry changed,
+and the clean-up from that read). Both with ``needs_person``; never "booked". The guarantee holds as of that read:
+an entry stored under the same id between it and the confirm call is not seen (a disclosed limit).
 
 Duplicate entry ids (AEGIS round 3). Any calendar read in which two entries share an entry_id (a vendor bug or a
 sync error) is a failed read: nothing is written, deleted or confirmed from it, it never supports "booked", and the
@@ -882,8 +890,10 @@ class _Run:
             version, entries = got
             mine = self._ours(entries, rid, bid)
             if mine:
-                if any(e["status"] == "confirmed" for e in mine) and not self._complete(mine, bid):
-                    # half a booking (a confirm that failed part way): never replayed, never written over
+                if any(e["status"] == "confirmed" for e in mine) and \
+                        (not self._complete(mine, bid) or any(e["status"] != "confirmed" for e in mine)):
+                    # half a booking (a confirm that failed part way, or a mix of confirmed and pending entries):
+                    # never replayed, never written over, never "in progress" (AEGIS rounds 3 and 4)
                     return dict(out, reasons=["partial_booking"], person=True)
                 unconfirmed = [e for e in mine if e["status"] != "confirmed"]
                 if unconfirmed:               # another run holds it and has not confirmed it: never "booked" from that
@@ -1022,7 +1032,21 @@ class _Run:
             reasons = ["readback_conflict" if exact else "vendor_write_failed"] + \
                 (["vendor_altered_entry"] if altered else []) + ([] if clean else ["rollback_failed"]) + dup
             return dict(out, reasons=reasons, person=True)            # a read-back that is not exact: a person looks
+        ids = {e["entry_id"] for e in planned}         # the exact read-back showed every planned entry stored
         for e in planned:
+            # AEGIS round 4: every confirm has its own read just before it. Confirm (like delete) acts on every entry
+            # with the id given, so the target must be shown exactly once, proven ours, unchanged and still pending.
+            now_ = self.read(rid, "before_confirm")
+            if type(now_) is str:
+                # no read, no confirm and no delete: a person checks
+                return dict(out, reasons=["readback_failed"] + _dup(now_), person=True)
+            here = [x for x in now_[1] if x["entry_id"] == e["entry_id"]]
+            if len(here) != 1 or not self._proven_ours(here[0], rid, bid, ids) or \
+                    _canonical(here[0]) != _canonical(e):
+                clean, _, dup = self._cleanup(rid, bid, written, now_[1])
+                reasons = ["readback_conflict"] + (["vendor_altered_entry"] if self._altered(now_[1], written) else []) \
+                    + ([] if clean else ["rollback_failed"]) + dup
+                return dict(out, reasons=reasons, person=True)
             if not self.confirm(rid, e["entry_id"]):
                 # confirms ran since the read-back: the clean-up reads again first (only pending entries go)
                 clean, _, dup = self._cleanup(rid, bid, written, None)

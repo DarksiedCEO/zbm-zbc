@@ -29,6 +29,9 @@ them in full):
   resource in the pack's order is taken.
 - A read in which two entries share an entry_id is a failed read (``duplicate_entry_ids``, a person checks); confirmed
   entries of ours that are not one whole booking are ``partial_booking`` (AEGIS round 3).
+- Every confirm has its own read just before it; that read must show the target entry id exactly once, client-scoped
+  ours and identical to the planned entry (still pending), else the confirms stop; any mix of confirmed and pending
+  entries of ours on file is ``partial_booking`` with a person, never ``in_progress`` (AEGIS round 4).
 """
 
 from __future__ import annotations
@@ -510,7 +513,8 @@ class Sim:
             version, entries = got
             mine = self.ours(entries, rid, bid)
             if mine:
-                if any(e["status"] == "confirmed" for e in mine) and not self._whole(mine, bid):
+                if any(e["status"] == "confirmed" for e in mine) and \
+                        (not self._whole(mine, bid) or any(e["status"] == "pending" for e in mine)):
                     return self._result("take_message", ["partial_booking"], s, person=True), None
                 waiting = [e for e in mine if e["status"] != "confirmed"]
                 if waiting:
@@ -568,7 +572,18 @@ class Sim:
             changed = self.changed(back, written)
             exact = sorted(map(_key, held)) == sorted(map(_key, planned))
             if exact and not self.clash(back, planned, svc, rid, bid):
+                wrote_ids = {w["entry_id"] for w in planned}     # the exact read-back showed them all stored
                 for e in planned:
+                    got = sim_read(vendor)                  # every confirm has its own read just before it
+                    if type(got) is not tuple:
+                        return self._result("take_message", ["readback_failed"] + dup_of(got), s, person=True), None
+                    same_id = [x for x in got[1] if x["entry_id"] == e["entry_id"]]
+                    if len(same_id) != 1 or not self.proven(same_id[0], rid, bid, wrote_ids) \
+                            or _key(same_id[0]) != _key(e):
+                        clean, _c, dup = self._undo(vendor, written, rid, bid, got[1])
+                        why = ["readback_conflict"] + (["vendor_altered_entry"] if self.changed(got[1], written) else [])
+                        return self._result("take_message", why + ([] if clean else ["rollback_failed"]) + dup, s,
+                                            person=True), None
                     try:
                         vendor.confirm(e["entry_id"])
                     except VendorError:
@@ -692,9 +707,9 @@ CLASSES = (
     ("clean", 40), ("multi_resource", 20), ("buffer", 30), ("hours", 30), ("lead_time", 16), ("overnight", 12),
     ("dst", 20), ("service_not_in_pack", 15), ("price", 20), ("authority", 20), ("duplicate_id", 10),
     ("concurrent", 12), ("vendor_fault", 30), ("stale_read", 12), ("off_grid", 5), ("unknown_zone", 5),
-    ("readback_conflict", 3), ("in_progress", 10), ("booked_previously", 8), ("cross_client_id", 10),
+    ("readback_conflict", 3), ("in_progress", 12), ("booked_previously", 8), ("cross_client_id", 10),
     ("confirm_fault", 6), ("id_collision", 6), ("late_overlap", 6), ("vendor_altered", 4),
-    ("duplicate_read", 12), ("partial_confirm", 6),
+    ("duplicate_read", 12), ("partial_confirm", 9), ("confirm_twin", 6),
 )
 
 
@@ -1263,14 +1278,16 @@ def b_in_progress(ctx: Ctx) -> None:
     _set_now(ctx, st)
     rid = ctx.rid(0)
     bid = booking_id(ctx.client, rid)
-    variant = ctx.variant % 5
-    age = {0: 0, 1: HOLD_STALE, 2: HOLD_STALE + 1, 3: 3600, 4: -60}[variant]
+    variant = ctx.variant % 6
+    age = {0: 0, 1: HOLD_STALE, 2: HOLD_STALE + 1, 3: 3600, 4: -60, 5: 0}[variant]
     groups = svc["needs"] if variant != 3 else svc["needs"][:1]          # a half-written hold is in progress too
     for k, g in enumerate(groups):
-        status = "confirmed" if variant == 0 and k == 0 else "pending"     # half confirmed: still in progress
+        status = "confirmed" if variant == 5 and k == 0 else "pending"     # half confirmed: half a booking
         ctx.block(g[0], st, st + svc["duration_minutes"], service=sid, client=ctx.client, rid=rid, bid=bid,
                   status=status, held_at=utc_text_s(ctx.now_s - age))
-    ctx.request(sid, lm, _received(ctx), rid=rid, intent=("in_progress", ("booking_in_progress",)))
+    # a mix of confirmed and pending entries of ours is never "in progress" (AEGIS round 4): a person checks
+    intent = ("take_message", ("partial_booking",)) if variant == 5 else ("in_progress", ("booking_in_progress",))
+    ctx.request(sid, lm, _received(ctx), rid=rid, intent=intent)
 
 
 def b_booked_previously(ctx: Ctx) -> None:
@@ -1353,7 +1370,8 @@ def b_confirm_fault(ctx: Ctx) -> None:
         ctx.faults.append({"kind": "confirm_fails", "booking_request_id": rid, "resource_id": None})
         intent = ("take_message", ("confirm_failed",))
     else:                                         # confirmed, but the read that would show it fails: kept, a person checks
-        ctx.faults.append({"kind": "read_fails", "read_number": 3, "booking_request_id": None, "resource_id": None})
+        # reads: the pre-read, the read-back, the read before the one confirm, then the final read (the 4th)
+        ctx.faults.append({"kind": "read_fails", "read_number": 4, "booking_request_id": None, "resource_id": None})
         intent = ("take_message", ("readback_failed",))
     ctx.request(sid, lm, _received(ctx), rid=rid, intent=intent)
 
@@ -1493,25 +1511,59 @@ def b_partial_confirm(ctx: Ctx) -> None:
     """A per-resource confirm fault on a two-resource booking. On the second resource: the first entry is
     confirmed and stays (never deleted), so the run reports a failed clean-up, and a retry of the request finds
     half a booking: ``partial_booking`` with a person, never a replay or a fresh write (AEGIS round 3). On the
-    first resource: nothing is confirmed, both holds are removed."""
+    first resource: nothing is confirmed, both holds are removed. On the second resource with every delete failing
+    too: the first entry confirmed and the second still pending; the retry finds that mix: ``partial_booking`` with
+    a person, never ``in_progress`` (AEGIS round 4)."""
     s = ctx.s
-    variant = ctx.variant % 2
+    variant = ctx.variant % 3
     sid = MULTI[ctx.template]
     svc = ctx.pack["services"][sid]
     d = _pick_date(s, (0, 1, 2, 3, 4))
     lm = _daytime_slot(ctx, d, svc)
     _set_now(ctx, _start_utc(ctx, lm))
     rid = ctx.rid(0)
-    on = svc["needs"][-1][0] if variant == 0 else svc["needs"][0][0]
+    on = svc["needs"][0][0] if variant == 1 else svc["needs"][-1][0]
     ctx.faults.append({"kind": "confirm_fails", "booking_request_id": rid, "resource_id": on})
-    if variant == 0:
+    if variant == 2:
+        ctx.faults.append({"kind": "delete_fails", "booking_request_id": rid, "resource_id": None})
+    if variant in (0, 2):
         ctx.request(sid, lm, _received(ctx, 0), rid=rid, intent=("take_message", ("confirm_failed", "rollback_failed")))
         ctx.request(sid, lm, _received(ctx, 1) + 20, rid=rid, intent=("take_message", ("partial_booking",)))
     else:
         ctx.request(sid, lm, _received(ctx), rid=rid, intent=("take_message", ("confirm_failed",)))
 
 
-BUILDERS = {"duplicate_read": b_duplicate_read, "partial_confirm": b_partial_confirm, "id_collision": b_id_collision, "late_overlap": b_late_overlap, "vendor_altered": b_vendor_altered,
+def b_confirm_twin(ctx: Ctx) -> None:
+    """A two-resource booking whose read-back is exact and clean. Another system stores an entry under one of our
+    entry ids during the first confirm, so it is on file before the second. The read before the second confirm
+    holds two entries under one id: a failed read. The confirms stop (the twin is never confirmed by us), nothing
+    is deleted, never "booked", and a person checks (AEGIS round 4). Variants: a pending twin of our second entry
+    id elsewhere (the Inquisitor's probe), a confirmed twin of it on our second resource over our slot, and a
+    pending twin of our first (just confirmed) entry id elsewhere."""
+    s = ctx.s
+    variant = ctx.variant % 3
+    sid = MULTI[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc)
+    st = _start_utc(ctx, lm)
+    _set_now(ctx, st)
+    rid = ctx.rid(0)
+    bid = booking_id(ctx.client, rid)
+    spare = [r for r in ctx.pack["resources"] if all(r not in g for g in svc["needs"])][0]
+    first, last = svc["needs"][0][0], svc["needs"][-1][0]
+    if variant == 0:
+        twin = _foreign(ctx, entry_id(bid, last), spare, st + 2880, status="pending")
+    elif variant == 1:
+        twin = _foreign(ctx, entry_id(bid, last), last, st, svc["duration_minutes"])
+    else:
+        twin = _foreign(ctx, entry_id(bid, first), spare, st + 2880, status="pending")
+    twin["held_at"] = utc_text_s(ctx.now_s)
+    ctx.faults.append({"kind": "foreign_before_confirm", "booking_request_id": rid, "resource_id": None, "entry": twin})
+    ctx.request(sid, lm, _received(ctx), rid=rid, intent=("take_message", ("duplicate_entry_ids", "readback_failed")))
+
+
+BUILDERS = {"confirm_twin": b_confirm_twin, "duplicate_read": b_duplicate_read, "partial_confirm": b_partial_confirm, "id_collision": b_id_collision, "late_overlap": b_late_overlap, "vendor_altered": b_vendor_altered,
             "in_progress": b_in_progress, "booked_previously": b_booked_previously, "cross_client_id": b_cross_client,
             "confirm_fault": b_confirm_fault, "clean": b_clean, "multi_resource": b_multi, "buffer": b_buffer, "hours": b_hours, "lead_time": b_lead,
             "overnight": b_overnight, "dst": b_dst, "service_not_in_pack": b_unknown_service, "price": b_price,
