@@ -49,7 +49,7 @@ class Shape(unittest.TestCase):
                      ("refused", "overlap_unverified", None), ("unmeasured", "window_not_complete", None),
                      ("unmeasured", "no_same_season_control", None), ("unmeasured", "insufficient_data", None),
                      ("unmeasured", "control_collapsed", None), ("unmeasured", "prior_fix_ramping", None),
-                     ("unmeasured", "weekday_imbalance", None)):
+                     ("unmeasured", "weekday_imbalance", None), ("unmeasured", "sync_gaps", None)):
             self.assertGreater(seen[want], 0, want)
         self.assertGreaterEqual(sum(v for (e, _r, kind), v in seen.items() if kind == "null"), 300)
         self.assertGreaterEqual(sum(v for (e, _r, kind), v in seen.items() if kind == "lift"), 300)
@@ -243,6 +243,34 @@ class RoundOneLines(unittest.TestCase):
                 if gap == 85 and later["reason"] != "prior_fix_ramping" and len(later["fix_ids"]) == 1:
                     seen.add("85: not blocked")
         self.assertEqual(seen, {"84: blocked", "85: not blocked"})
+
+    def test_round_three_lines_on_both_sides(self):
+        """Round 3: a promotion ending 14 days before the pre window (its buffer covers the first pre day) and 15 days
+        before (clear); 2 gap days of one series in one window (allowed) and 3 (sync_gaps)."""
+        seen = set()
+        for stores, key in POOLS.values():
+            for s, k in zip(stores, key):
+                u = min(k["units"], key=lambda x: x["fix_ids"])
+                fix = next(f for f in s["store"]["fixes"] if f["fix_id"] == u["fix_ids"][0])
+                pre0 = _o(fix["fixed_on"]) - 28
+                for pr in s["store"]["promotions"]:
+                    if pr["segments"] == fix["segments"] and u["expect"] == "measurable":
+                        if pre0 - _o(pr["end"]) == 14 and u["pre_days"] <= 27:
+                            seen.add("buffer 14: first pre day excluded")
+                        if pre0 - _o(pr["end"]) == 15:
+                            seen.add("buffer 15: clear")
+                if u["class"] == "missing_light":
+                    rows = {(r["segment"], r["date"]): r for r in s["store"]["daily"]}
+                    f = _o(fix["fixed_on"])
+                    worst = max(sum((g, date.fromordinal(t).isoformat()) not in rows or
+                                    not rows[(g, date.fromordinal(t).isoformat())]["complete"] for t in w)
+                                for g in s["store"]["segments"] for w in (range(f - 28, f), range(f, f + 28)))
+                    if worst == 2 and u["reason"] != "sync_gaps":
+                        seen.add("2 gaps: allowed")
+                    if worst == 3 and u["reason"] == "sync_gaps":
+                        seen.add("3 gaps: sync_gaps")
+        self.assertEqual(seen, {"buffer 14: first pre day excluded", "buffer 15: clear", "2 gaps: allowed",
+                                "3 gaps: sync_gaps"})
 
     def test_round_one_classes_present(self):
         names = Counter(min(k["units"], key=lambda u: u["fix_ids"])["class"] for k in K)

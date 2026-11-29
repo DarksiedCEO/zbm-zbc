@@ -55,6 +55,8 @@ CLASSES = (
     ("ramp_control", 12), ("near_zero_control", 8),
 )
 CONTROL_LOOKBACK = 56  # a control must have had no fix go live in the 56 days before the span (nor inside it)
+POST_PROMO_BUFFER = 14  # round 3: the 14 days after a promotion are excluded (the stock-up dip)
+MAX_GAP_DAYS = 2        # round 3: more than 10% of a 28-day window (3+ days) missing or partial -> sync_gaps
 STORES = sum(n for _c, n in CLASSES)
 
 F_LO = date(2026, 2, 2).toordinal()
@@ -111,7 +113,7 @@ def _base_plan(s: Stream, seed: str, idx: int, n_seg: int) -> dict:
         "growth": s.between(0, 150),
         "aov": s.between(3500, 9000),
         "fixes": [], "promos": [], "drop": set(), "partial": set(), "prior": False, "heavy": False, "big": {},
-        "collapse": {},
+        "collapse": {}, "zero": set(),
         "pre_extra": s.between(0, 14),
     }
 
@@ -141,7 +143,13 @@ def _plan_store(cls: str, s: Stream, seed: str, idx: int) -> dict:
         p["prior"] = s.chance(1, 3)
         if cls.startswith("seasonal"):
             p["season"] = (s.between(400, 900), f + s.between(8, 24), s.between(20, 35))   # peak inside the post window
-        if cls.startswith("promo"):
+        if cls.startswith("promo") and s.chance(1, 2):
+            # round 3 buffer line, as the store's only promotion: on the treated segment, ending 14 days before the
+            # pre window (its buffer still covers the first pre day) or 15 days before (the pre window is clear)
+            end = f - PRE_DAYS - s.pick((POST_PROMO_BUFFER, POST_PROMO_BUFFER + 1))
+            p["promos"].append({"promo_id": lid("promo", seed, idx, 2), "start": end - s.below(3), "end": end,
+                                "segs": [x], "boost": s.between(250, 600)})
+        elif cls.startswith("promo"):
             start = f + s.between(0, 22)
             p["promos"].append({"promo_id": lid("promo", seed, idx, 0), "start": start,
                                 "end": start + s.between(1, 5), "segs": [x], "boost": s.between(250, 600)})
@@ -153,17 +161,26 @@ def _plan_store(cls: str, s: Stream, seed: str, idx: int) -> dict:
         if cls == "window_not_complete":
             p["as_of"] = f + POST_DAYS - 1 if s.chance(1, 2) else f + s.between(1, POST_DAYS - 2)
         if cls == "missing_light":
-            cells = [(g, t) for g in p["segs"] for t in range(f - PRE_DAYS, f + POST_DAYS)]
-            for _ in range(s.between(1, 6)):
-                (p["drop"] if s.chance(1, 2) else p["partial"]).add(s.pick(cells))
+            variant = s.pick(("random", "two", "three"))
+            if variant == "random":
+                cells = [(g, t) for g in p["segs"] for t in range(f - PRE_DAYS, f + POST_DAYS)]
+                for _ in range(s.between(1, 6)):
+                    (p["drop"] if s.chance(1, 2) else p["partial"]).add(s.pick(cells))
+            else:
+                # round 3 10% line: 2 gap days of one series in one window (allowed) or 3 (sync_gaps)
+                g = s.pick(p["segs"])
+                start = (f if s.chance(1, 2) else f - PRE_DAYS) + s.below(PRE_DAYS - 3)
+                for t in range(start, start + (2 if variant == "two" else 3)):
+                    (p["drop"] if s.chance(1, 2) else p["partial"]).add((g, t))
         if cls == "missing_heavy":
             window = range(f, f + POST_DAYS) if s.chance(1, 2) else range(f - PRE_DAYS, f)
             # on the line (14 kept: still measurable), one under it, or well under it
             keep = s.pick((MIN_DAYS, MIN_DAYS - 1, s.between(5, MIN_DAYS - 2)))
             if keep == MIN_DAYS:
-                # the last two weeks of BOTH windows go, so the weekdays stay balanced (round 2 weekday rule)
+                # the last two weeks of BOTH windows are lost (weekdays stay balanced, round 2), and as complete rows
+                # with zero control revenue (round 3: 14 missing days would be sync_gaps, not the 14-day line)
                 for t in list(range(f + MIN_DAYS, f + POST_DAYS)) + list(range(f - PRE_DAYS + MIN_DAYS, f)):
-                    (p["drop"] if s.chance(2, 3) else p["partial"]).add((x, t))
+                    p["zero"].update((g, t) for g in p["segs"] if g != x)
                 return p
             for t in s.shuffled(list(window))[: len(window) - keep]:
                 (p["drop"] if s.chance(2, 3) else p["partial"]).add((x, t))
@@ -281,6 +298,9 @@ def _render(p: dict, s: Stream) -> tuple[list, dict]:
             for pr in p["promos"]:
                 if g in pr["segs"] and pr["start"] <= t <= pr["end"]:
                     rev = rev * (1000 + pr["boost"]) // 1000
+                if g in pr["segs"] and pr["end"] < t <= pr["end"] + POST_PROMO_BUFFER:
+                    # the stock-up dip: 150 per mille the day after, fading to nothing by the end of the buffer
+                    rev = rev * (1000 - 150 * (pr["end"] + POST_PROMO_BUFFER + 1 - t) // POST_PROMO_BUFFER) // 1000
             if p["heavy"] and s.child(f"heavy|{g}|{t}").chance(3, 100):
                 rev += mu * s.child(f"heavy-size|{g}|{t}").between(2000, 5000) // 1000
             if (g, t) in p["big"]:
@@ -294,6 +314,8 @@ def _render(p: dict, s: Stream) -> tuple[list, dict]:
                         continue
                     lifts[f["fix_id"]].setdefault(g, {})[iso(t)] = lift
                     rev += lift
+            if (g, t) in p["zero"]:
+                rev = 0
             if (g, t) in p["collapse"]:
                 c = p["collapse"][(g, t)]
                 rev = -c if c < 0 else rev * c // 1000          # collapse: a few cents; dip: 50-70% of the day
@@ -324,7 +346,9 @@ def _days(p: dict, window: range, segs: list, prior: bool) -> list[int]:
     out = []
     for t in window:
         ok = all(lo <= t <= hi and (g, t) not in p["drop"] and (g, t) not in p["partial"] for g in segs)
-        ok = ok and not any(pr["start"] <= t <= pr["end"] and set(pr["segs"]) & set(segs) for pr in p["promos"])
+        ok = ok and not any(pr["start"] <= t <= pr["end"] + POST_PROMO_BUFFER and set(pr["segs"]) & set(segs)
+                            for pr in p["promos"])
+        ok = ok and not any((g, t) in p["zero"] for g in segs)
         if prior:
             ok = ok and p["prior"] and all(plo <= t - YEAR <= phi for _g in segs)
         if ok:
@@ -376,8 +400,20 @@ def _expect(cls: str, p: dict) -> list[dict]:
                 segs = treated + ([] if prior else controls)
                 pre_d, post_d = _days(p, pre, segs, prior), _days(p, post, segs, prior)
                 unit.update(control=control, pre_days=len(pre_d), post_days=len(post_d))
+                lo_span, hi_span = _span(p)
+                plo, phi = _prior_span(p)
+
+                def gaps(g: str, window: range, back: int) -> int:
+                    if back:
+                        return sum(not (p["prior"] and plo <= t - back <= phi) for t in window)
+                    return sum(not lo_span <= t <= hi_span or (g, t) in p["drop"] or (g, t) in p["partial"]
+                               for t in window)
+
+                series = [(g, 0) for g in segs] + ([(g, YEAR) for g in treated] if prior else [])
                 if len(pre_d) < MIN_DAYS or len(post_d) < MIN_DAYS:
                     unit.update(expect="unmeasured", reason="insufficient_data")
+                elif any(gaps(g, w, back) > MAX_GAP_DAYS for w in (pre, post) for g, back in series):
+                    unit.update(expect="unmeasured", reason="sync_gaps")
                 elif any(abs(sum(d % 7 == w for d in pre_d) - sum(d % 7 == w for d in post_d)) > 1 for w in range(7)):
                     unit.update(expect="unmeasured", reason="weekday_imbalance")
                 elif cls == "near_zero_control" and p["variant"] == "collapse":

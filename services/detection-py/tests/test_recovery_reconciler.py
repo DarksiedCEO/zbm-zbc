@@ -115,7 +115,7 @@ def _grade(seed):
             days = (len(u.pre_days), len(u.post_days))
             if ku["expect"] != "measurable":
                 bad = (u.status, u.reason) != (ku["expect"], ku["reason"])
-                if ku["reason"] in ("insufficient_data", "control_collapsed", "weekday_imbalance"):
+                if ku["reason"] in ("insufficient_data", "control_collapsed", "weekday_imbalance", "sync_gaps"):
                     bad = bad or days != (ku["pre_days"], ku["post_days"]) or _control(u) != ku["control"]
                 if bad:
                     structural.append((report.store_id, ku["class"], ku["expect"], ku["reason"], u.status, u.reason))
@@ -340,10 +340,12 @@ def test_a_control_segment_with_no_rows_in_the_span_is_not_used():
 
 # ---------------------------------------------------------------- days: promotions, missing data, lines
 def test_promotion_days_are_excluded_from_both_windows():
-    store = make_store(promos=(("p1", 62, 65, ("a",)), ("p2", 40, 40, ("b", "c"))), lift={"f1": 300})
+    """Promotion days and the 14 days after a promotion ends (round 3) are excluded, in both windows."""
+    store = make_store(promos=(("p1", 85, 86, ("a",)), ("p2", 24, 24, ("b", "c"))), lift={"f1": 300})
     u = unit(run(store), "f1")
-    assert len(u.post_days) == 24 and len(u.pre_days) == 27
-    assert (iso(D0 + 62), "promotion") in u.excluded_days and (iso(D0 + 40), "promotion") in u.excluded_days
+    assert len(u.post_days) == 25 and len(u.pre_days) == 21
+    assert (iso(D0 + 85), "promotion") in u.excluded_days and (iso(D0 + 87), "post_promotion") in u.excluded_days
+    assert (iso(D0 + 38), "post_promotion") in u.excluded_days and iso(D0 + 39) in u.pre_days   # 24 + 14 = 38
 
 
 def test_a_promotion_on_an_unrelated_segment_does_not_exclude_days():
@@ -357,9 +359,10 @@ def test_a_promotion_on_an_unrelated_segment_does_not_exclude_days():
 
 def test_prior_year_promotion_a_year_back_excludes_the_day():
     store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), prior=True,
-                       promos=(("p1", 70 - 364, 71 - 364, ("a",)),))
+                       promos=(("p1", 85 - 364, 86 - 364, ("a",)),))
     u = unit(run(store), "f1")
-    assert len(u.post_days) == 26 and (iso(D0 + 70), "promotion") in u.excluded_days
+    assert len(u.post_days) == 25 and (iso(D0 + 85), "promotion") in u.excluded_days
+    assert (iso(D0 + 87), "post_promotion") in u.excluded_days
 
 
 def test_missing_and_partial_rows_drop_the_day_for_every_segment():
@@ -371,11 +374,16 @@ def test_missing_and_partial_rows_drop_the_day_for_every_segment():
 
 @pytest.mark.parametrize("keep,status", [(14, "recovery_measured"), (13, "unmeasured")])
 def test_minimum_days_line(keep, status):
-    # 14 kept: the last two weeks of both windows go (weekdays stay balanced); 13: one more post day goes
-    drop = {("a", D0 + 60 + i) for i in range(14, 28)} | {("a", D0 + 32 + i) for i in range(14, 28)}
+    # 14 kept: the last two weeks of both windows lose their control revenue (complete rows at zero: not sync gaps,
+    # weekdays balanced); 13: one more post day does
+    lost = {D0 + 60 + i for i in range(14, 28)} | {D0 + 32 + i for i in range(14, 28)}
     if keep == 13:
-        drop.add(("a", D0 + 60))
-    u = unit(run(make_store(drop=drop, lift={"f1": 400})), "f1")
+        lost.add(D0 + 60)
+    store = make_store(lift={"f1": 400})
+    for r in store["daily"]:
+        if r["segment"] in ("b", "c") and date.fromisoformat(r["date"]).toordinal() in lost:
+            r["revenue_cents"] = 0
+    u = unit(run(store), "f1")
     assert u.status == status and len(u.post_days) == keep
     if status == "unmeasured":
         assert u.reason == "insufficient_data"
@@ -504,7 +512,7 @@ def test_step_down_lookup_is_never_below_the_true_value():
 def test_estimate_matches_an_independent_exact_rational_computation():
     """E, the pooled variance (pre and post residuals about their own window means, df = |P| + |Q| - 2) and the MDE,
     recomputed in exact rationals straight from the residual definition (no algebraic shortcut), bracket the agent."""
-    store = make_store(lift={"f1": 250}, promos=(("p", 70, 71, ("a",)),), drop={("b", D0 + 45)})
+    store = make_store(lift={"f1": 250}, promos=(("p", 86, 87, ("a",)),), drop={("b", D0 + 45)})
     u = unit(run(store), "f1")
     assert u.status == "recovery_measured"
     rows = {(r["segment"], r["date"]): r["revenue_cents"] for r in store["daily"]}
@@ -886,7 +894,8 @@ def test_reviewer_weekday_mix_is_not_recovery():
                            days=120)
         u = unit(rr.reconcile(s, as_of=iso(d0 + 120)), "fx")
         claims += u.status == "recovery_measured"
-        assert (u.status, u.reason) == ("unmeasured", "weekday_imbalance")
+        # round 2: weekday_imbalance; since round 3 the buffers after these daily promotions empty the pre window first
+        assert u.status == "unmeasured" and u.reason in ("weekday_imbalance", "insufficient_data")
     assert claims <= 2
 
 
@@ -915,3 +924,100 @@ def test_weekday_imbalance_line(extra_drop, imbalanced):
         drop.add(("a", D0 + 67))                # the same weekday a week later
     u = unit(run(make_store(drop=drop, lift={"f1": 300})), "f1")
     assert (u.reason == "weekday_imbalance") is imbalanced
+
+
+# ---------------------------------------------------------------- AEGIS round 3
+def r3_store(rng, segs=("tr", "ca", "cb"), days=200, sigma=0.05, base=200_000, tweak=None, fixes=(), promos=(),
+             incomplete=()):
+    """Copy of the round 3 reviewer's store (r3lib.store)."""
+    d0 = date(2026, 3, 2).toordinal()
+    rows = []
+    for g in segs:
+        for t in range(d0, d0 + days):
+            v = base * (1 + rng.gauss(0, sigma))
+            if tweak:
+                v = tweak(g, t - d0, v)
+            v = max(0, int(v))
+            rows.append({"segment": g, "date": iso(t), "revenue_cents": v, "orders": v // 5000,
+                         "complete": (g, t - d0) not in incomplete})
+    return d0, {"store_id": "s1", "segments": list(segs), "daily": rows,
+                "fixes": [{"fix_id": a, "verify_status": b, "fixed_on": iso(d0 + c), "segments": list(d)}
+                          for a, b, c, d in fixes],
+                "promotions": [{"promo_id": p, "start": iso(d0 + a), "end": iso(d0 + b), "segments": list(s)}
+                               for p, a, b, s in promos]}
+
+
+def test_reviewer_promo_hangover_is_not_recovery():
+    """promo_hangover.py: a 7-day +40% promotion inside the pre window, then a 15% dip fading over 14 days. Was 12 of 40
+    null claims; bar <= 2."""
+    f1 = 120
+    start, plen, depth, length = f1 - 28 + 3, 7, 0.15, 14
+
+    def tw(g, d, v):
+        if g != "tr":
+            return v
+        if start <= d < start + plen:
+            return v * 1.4
+        if start + plen <= d < start + plen + length:
+            return v * (1 - depth * (1 - (d - start - plen) / length))
+        return v
+
+    claims = 0
+    for i in range(40):
+        d0, s = r3_store(random.Random(f"a8b-inside_pre-{depth}-{length}-{i}"), tweak=tw,
+                         fixes=[("f1", "VERIFIED", f1, ["tr"])], promos=[("p", start, start + plen - 1, ["tr"])])
+        claims += unit(rr.reconcile(s, as_of=iso(d0 + 200)), "f1").status == "recovery_measured"
+    assert claims <= 2, claims
+
+
+def test_reviewer_outcome_dependent_partial_syncs_are_not_recovery():
+    """mnar_sync.py: in each window 2 of the 4 days of every weekday are partial on the treated segment, the best days
+    before and the worst after. Was 24 of 40 null claims; bar <= 2."""
+    f1 = 120
+    pre0 = f1 - 28
+    claims = 0
+    for i in range(40):
+        d0, s0 = r3_store(random.Random(f"a7-{i}"), sigma=0.08, fixes=[("f1", "VERIFIED", f1, ["tr"])])
+        rev = {(r["segment"], r["date"]): r["revenue_cents"] for r in s0["daily"]}
+
+        def ratio(d):
+            return rev[("tr", iso(d0 + d))] / (rev[("ca", iso(d0 + d))] + rev[("cb", iso(d0 + d))])
+
+        inc = set()
+        for lo, top in ((pre0, True), (f1, False)):
+            for w in range(7):
+                days = sorted((d for d in range(lo, lo + 28) if d % 7 == w), key=ratio, reverse=top)
+                inc |= {("tr", d) for d in days[:2]}
+        _d0, s = r3_store(random.Random(f"a7-{i}"), sigma=0.08, fixes=[("f1", "VERIFIED", f1, ["tr"])],
+                          incomplete=inc)
+        u = unit(rr.reconcile(s, as_of=iso(d0 + 200)), "f1")
+        assert (u.status, u.reason) == ("unmeasured", "sync_gaps")
+        claims += u.status == "recovery_measured"
+    assert claims <= 2
+
+
+@pytest.mark.parametrize("ends_before,excluded", [(14, True), (15, False)])
+def test_post_promotion_buffer_line(ends_before, excluded):
+    """A promotion ending 14 days before the pre window still covers its first day; 15 days before does not."""
+    end = 32 - ends_before
+    u = unit(run(make_store(promos=(("p", end - 1, end, ("a",)),), lift={"f1": 300})), "f1")
+    assert ((iso(D0 + 32), "post_promotion") in u.excluded_days) is excluded
+    assert (iso(D0 + 32) in u.pre_days) is not excluded
+
+
+@pytest.mark.parametrize("gaps,blocked", [(2, False), (3, True)])
+def test_sync_gap_line(gaps, blocked):
+    """Two missing or partial days of one series in one window (7%) are allowed; three (11%, over 10%) are not."""
+    drop = {("b", D0 + 61)}
+    partial = {("b", D0 + 62 + i) for i in range(gaps - 1)}
+    u = unit(run(make_store(drop=drop, partial=partial, lift={"f1": 300})), "f1")
+    assert (u.reason == "sync_gaps") is blocked
+    if blocked:
+        assert u.status == "unmeasured" and u.low_usd is None
+
+
+def test_sync_gaps_count_the_prior_year_series_too():
+    drop = {(g, D0 + 61 + i - 364) for g in ("a",) for i in range(3)}
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), prior=True, drop=drop)
+    u = unit(run(store), "f1")
+    assert u.control == ("prior_year", ()) and u.reason == "sync_gaps"

@@ -47,8 +47,12 @@ Method (ratio-adjusted difference-in-differences, nominal 98% range, robust-clai
    same-season control would present seasonality as recovery, so it is never made.
 4. Days. A window day is measured only when every treated and control segment has a complete row that day (for a
    prior-year control: also on the day 364 earlier), no promotion on the calendar touches a treated or control
-   segment that day (or, for a prior-year control, 364 days earlier), and the control's revenue is above zero. Fewer
-   than 14 measured days in either window -> ``unmeasured`` (``insufficient_data``); the measured pre and post days'
+   segment that day (or, for a prior-year control, 364 days earlier), the day is not within POST_PROMO_BUFFER (14)
+   days after such a promotion ended (``post_promotion``: the stock-up dip that follows a promotion), and the
+   control's revenue is above zero. Fewer than 14 measured days in either window -> ``unmeasured``
+   (``insufficient_data``); any treated or control series (for a prior-year control also the treated segments 364
+   days earlier) missing or incomplete on more than 10% of either window's 28 days -> ``unmeasured`` (``sync_gaps``:
+   missing days are assumed unrelated to sales only below that share); the measured pre and post days'
    counts of any weekday differ by more than one -> ``unmeasured`` (``weekday_imbalance``; excluded days must not
    turn a weekday pattern into a lift); no treated revenue in the pre
    window -> ``unmeasured`` (``no_baseline``); any measured post day whose control revenue is under a quarter of the
@@ -151,6 +155,9 @@ T80 = {24: "0.857", 25: "0.857", 26: "0.856", 27: "0.856", 28: "0.855", 29: "0.8
 MAX_DAY_SHARE = Decimal("0.15")   # no single day (pre or post) may move the estimate by more than 15% of it
 CONTROL_LOOKBACK = 56             # a control segment must have had no fix go live in the 56 days before the span
 CONTROL_FLOOR_NUM, CONTROL_FLOOR_DEN = 1, 4   # every post day's control >= 1/4 of the control's pre-window mean
+# AEGIS round 3
+POST_PROMO_BUFFER = 14            # the 14 days after a promotion ends are excluded like promotion days (stock-up dips)
+MAX_INCOMPLETE_NUM, MAX_INCOMPLETE_DEN = 1, 10  # more than 10% of a window's days missing/partial -> sync_gaps
 
 # The private context for the statistics (never the ambient one).
 _STATS = Context(prec=50, rounding=ROUND_HALF_EVEN, traps=[InvalidOperation, DivisionByZero, Overflow])
@@ -390,6 +397,9 @@ def _select(store, treated, control, window):
         if any(s <= d <= e and pg & watched for d in days for s, e, pg in promos):
             excluded.append((_iso(t), "promotion"))
             continue
+        if any(e < d <= e + POST_PROMO_BUFFER and pg & watched for d in days for _s, e, pg in promos):
+            excluded.append((_iso(t), "post_promotion"))     # AEGIS round 3: the pull-forward dip after a promotion
+            continue
         tv = sum(cells[(g, t)][0] for g in sorted(treated))
         cv = sum(cells[(g, t - YEAR_DAYS)][0] for g in sorted(treated)) if prior else \
             sum(cells[(g, t)][0] for g in controls)
@@ -531,6 +541,18 @@ def _measure(store, fix_group):
     kw["evidence"] = sums
     if len(pre) < MIN_DAYS or len(post) < MIN_DAYS:
         return done("unmeasured", "insufficient_data", **kw)
+    # AEGIS round 3: missing or partial days are assumed unrelated to sales only while they are rare. If any watched
+    # series (each treated and control segment; for a prior-year control also the treated segments 364 days earlier)
+    # is missing or incomplete on more than 10% of either window's days, the unit is not measured.
+    cells = store[3]
+    series = [(g, 0) for g in sorted(treated | frozenset(control[1]))]
+    if control[0] == "prior_year":
+        series += [(g, YEAR_DAYS) for g in sorted(treated)]
+    for lo_w, hi_w in (pre_w, post_w):
+        for g, back in series:
+            gaps = sum(not _complete(cells, g, d - back) for d in range(lo_w, hi_w + 1))
+            if MAX_INCOMPLETE_DEN * gaps > MAX_INCOMPLETE_NUM * (hi_w - lo_w + 1):
+                return done("unmeasured", "sync_gaps", **kw)
     # AEGIS round 2 (fail closed): excluded days must not unbalance the weekdays. If the pre and post windows' counts
     # of any weekday differ by more than one day, a weekday pattern could pass for recovery.
     pre_wd, post_wd = [0] * 7, [0] * 7
