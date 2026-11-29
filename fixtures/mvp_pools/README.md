@@ -262,6 +262,8 @@ module), so it is byte-identical on every Python version and platform.
   The generator plants expiry or revocation 1, 5 or 10 minutes after a call's dial (refused, `no_room_for_full_call`)
   and 11 minutes after (placed), and a harness that dials some refused ones anyway (`not_approved`). Only this set's
   pins changed.
+- **AEGIS round 6 (Nov 29 2026, subject 76bb93a7).** A business inbound at or after expiry or revocation is never a
+  callback; the key absorbs it as `consent_ended`. The oracle's timestamp parse is as strict as the agent's.
 - **Known limit:** the generator and the oracle hold separate copies of the approved scripts, the notice, the
   full-mailbox forms, the all-party state list and the state-to-zone table (the spec's constants), so a wrong
   constant would be wrong in both. Pool B is unchanged.

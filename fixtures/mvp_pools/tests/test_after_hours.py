@@ -245,6 +245,16 @@ class Round2(unittest.TestCase):
         self.assertGreater(placed, 0)
         self.assertGreater(dialled_anyway, 0)
 
+    def test_round6_consent_ended_callbacks_are_planted_and_the_oracle_parses_strictly(self):
+        ended = [a for _r, key in SETS.values() for k in key for a in k["absorbed_callbacks"]
+                 if a["reason"] == "consent_ended"]
+        self.assertGreater(len(ended), 0)
+        for bad in ("2026-12-02t04:00Z", "2026-12-02T04:00z", "2026-12-02T04:0\u0660Z", "\uff12026-12-02T04:00Z",
+                    "2026-12-02T04:00", " 2026-12-02T04:00Z"):
+            with self.assertRaises(ValueError):
+                after_hours_oracle._t(bad)
+        self.assertEqual(after_hours_oracle._t("2026-12-02T04:00Z").hour, 4)
+
     def test_no_callback_is_credited_before_our_hangup(self):
         during = 0
         for recs, key in SETS.values():

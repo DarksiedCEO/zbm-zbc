@@ -34,7 +34,14 @@ CALLEE = {"greeting", "menu", "callee_speech"}
 LONGEST_CALL_S = 600                # the spec's MAX_CALL_SECONDS: a later hangup is off the grammar (round 4)
 
 
+_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z", re.ASCII)
+
+
 def _t(text: str) -> datetime:
+    """As strict as the agent: uppercase T and Z, ASCII digits only (strptime alone accepts 't', 'z' and other
+    scripts' digits)."""
+    if type(text) is not str or not _STAMP.fullmatch(text):
+        raise ValueError(f"not a UTC instant: {text!r}")
     return datetime.strptime(text, "%Y-%m-%dT%H:%MZ")
 
 
@@ -308,6 +315,8 @@ def derive(rec: dict) -> dict:
         latest = max(k[0] for k in before)
         ids = sorted({cid for t0, cid in before if t0 == latest})
         reason = "simultaneous_contacts" if len(ids) > 1 else targets[(latest, ids[0])]
+        if not reason and any(c.get(f) and not when < _t(c[f]) for f in ("expires_at", "revoked_at")):
+            reason = "consent_ended"
         if not reason and ids[0] in ended and not when > ended[ids[0]]:
             reason = "during_our_call"
         if reason:

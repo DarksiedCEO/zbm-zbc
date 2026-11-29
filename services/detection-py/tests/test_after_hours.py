@@ -1366,3 +1366,28 @@ def test_margin_across_the_fall_back_repeat_uses_real_time_not_wall_clock():
     early = consent(recorded_at="2026-10-01T00:00Z", window_local=["20:00", "02:00"])
     eng = engagement([contact(at="2026-11-01T08:55Z")], consent=early)
     assert decision(eng, now="2026-10-01T00:00Z") == ("place", ())
+
+
+# ---------------------------------------------------------------- AEGIS round 6: consent ending ends measurement
+@pytest.mark.parametrize("field", ["revoked_at", "expires_at"])
+def test_round6_revoked_0415_callback_0420_is_consent_ended(field):
+    """The lead's case: revoked (or expired) at 04:15Z after a clean 04:00Z call; the business calls back at 04:20Z."""
+    eng = az(consent=consent(**{field: "2026-12-02T04:15Z"}))
+    assert decision(eng) == ("place", ())                         # the span ends 04:10, before 04:15
+    r = run(eng=eng, inbound=[{"at": "2026-12-02T04:20Z", "from": MAIN, "channel": "call"}])
+    assert one(r).outcome == "answered" and one(r).callback == s2.Callback(False, None, None, None, False)
+    assert _absorbed(r) == [("2026-12-02T04:20Z", MAIN, "call", "c1", "consent_ended")]
+
+
+@pytest.mark.parametrize("at, credited", [("2026-12-02T04:14Z", True), ("2026-12-02T04:15Z", False)])
+def test_a_callback_counts_only_strictly_before_consent_ends(at, credited):
+    eng = az(consent=consent(revoked_at="2026-12-02T04:15Z"))
+    r = run(eng=eng, inbound=[{"at": at, "from": MAIN, "channel": "call"}])
+    assert one(r).callback.happened is credited
+    assert [x[4] for x in _absorbed(r)] == ([] if credited else ["consent_ended"])
+
+
+def test_a_violating_target_keeps_its_own_reason_after_consent_ends():
+    eng = az(consent=consent(call_test=False, revoked_at="2026-12-02T04:15Z"))
+    r = run(eng=eng, inbound=[{"at": "2026-12-02T04:20Z", "from": MAIN, "channel": "call"}])
+    assert [x[4] for x in _absorbed(r)] == ["not_approved"]

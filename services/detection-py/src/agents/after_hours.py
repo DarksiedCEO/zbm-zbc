@@ -1,6 +1,6 @@
 """
 Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS rounds 1-4
-rulings, the planner-margin ruling and round 5 applied Nov 29 2026).
+rulings, the planner-margin ruling and rounds 5-6 applied Nov 29 2026).
 Single job: decide which consented test calls and texts may be placed after hours (or refuse each, with every
 reason), then check the harness's evidence of what it did and say what a caller experienced.
 
@@ -100,6 +100,8 @@ evaluation time: whether a contact happened is read only from the harness's evid
     credit), the inbound is absorbed: it is credited to no one and listed in ``absorbed_callbacks`` with the reason
     (the violation's reason, or ``no_evidence``); if two different contacts share that latest instant it is absorbed
     as ``simultaneous_contacts``;
+  - if the inbound is at or after ``expires_at`` or ``revoked_at``, it is absorbed as ``consent_ended``: expiry or
+    revocation ends all measurement (round 6);
   - if that target is one of our calls and the inbound is at or before our hangup (the dial instant plus the
     hangup's t), it is absorbed as ``during_our_call``: a callback counts only after our call ended (round 4);
   - otherwise the first such inbound is that contact's callback; later ones are counted in ``ignored_inbound``.
@@ -177,7 +179,7 @@ CONTACT_REASONS = ("consent_after_test", "consent_expired", "consent_revoked", "
 VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "recording_unreadable",
               "conduct_outside_window", "script_mismatch", "notice_on_unrecorded",
               "recorded_without_approval", "recording_notice_missing", "test_not_identified")
-ABSORB_REASONS = VIOLATIONS + ("no_evidence", "simultaneous_contacts", "during_our_call")
+ABSORB_REASONS = VIOLATIONS + ("no_evidence", "simultaneous_contacts", "consent_ended", "during_our_call")
 EVENT_FIELDS = {"dial": frozenset(), "ring": frozenset(), "forwarded": frozenset({"to"}), "connected": frozenset(),
                 "greeting": frozenset({"text"}), "menu": frozenset({"text"}), "dtmf": frozenset({"digits"}),
                 "beep": frozenset(), "caller_speech": frozenset({"text"}), "callee_speech": frozenset({"text"}),
@@ -775,6 +777,8 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
             continue
         ids = sorted(cid for t, cid in order if t == latest)
         reason = "simultaneous_contacts" if len(ids) > 1 else targets[(latest, ids[0])]
+        if reason is None and any(ends is not None and when >= ends for ends in (e.expires_at, e.revoked_at)):
+            reason = "consent_ended"        # expiry or revocation ends all measurement (round 6)
         if reason is None and ids[0] in hung_up and when <= hung_up[ids[0]]:
             reason = "during_our_call"      # our call was still live: never a callback for it (round 4)
         if reason is not None:

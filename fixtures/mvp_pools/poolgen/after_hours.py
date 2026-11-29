@@ -25,7 +25,8 @@ hangup, a greeting with no connect: AEGIS round 3), a contact dialled 30 minutes
 violating or unevidenced contact are absorbed (from the earlier of a contact's planned and dialled instants), and the
 key lists them. AEGIS round 4: the whole call must stay inside consent. Long rings cross the window's end or
 opening time, the business calls in while a long ring still rings, and a hangup can be later than 600 s. Round 5:
-expiry or revocation inside a call's span refuses it (and the harness sometimes dials anyway).
+expiry or revocation inside a call's span refuses it (and the harness sometimes dials anyway). Round 6: a business
+inbound at or after expiry or revocation is never a callback; the key absorbs it as consent_ended.
 
 Ground truth is planted: the generator picks each contact's local time from a region it constructs (inside the
 consented window and after hours, outside the window, inside business hours, before "now", before consent) and each
@@ -703,8 +704,12 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             if plant == "tie":        # the same minute, the same number, a text too: the call comes first
                 got.append({"at": got[0]["at"], "from": frm, "channel": "text"})
             inbound += got
+            arrives = when + timedelta(minutes=mins)
             if absorbs:
                 absorbed += [dict(m, call_id=cid, reason=absorbs) for m in got]
+            elif any(x is not None and arrives >= x for x in (expires_at, revoked_at)):
+                # round 6: expiry or revocation ends all measurement; never a callback
+                absorbed += [dict(m, call_id=cid, reason="consent_ended") for m in got]
             else:
                 late = mins > cb_window
                 answers[cid] = {"happened": not late, "minutes": mins, "from": frm, "channel": ch,
