@@ -61,13 +61,15 @@ GENERIC = ("answered_single", "answered_multi", "answered_format", "answered_old
            "stale_contradicted", "unsafe_review_only", "unsafe_owner_reply_only", "needs_review_unreadable")
 EXTRA = {
     "hours": ("hours_overnight", "hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal", "hours_appt",
-              "hours_appt_conflict", "hours_24h", "hours_incomplete", "hours_empty_periods"),
+              "hours_appt_conflict", "hours_24h", "hours_incomplete", "hours_empty_periods",
+              "stale_partial_week_gbp", "stale_partial_week_web"),
     "holiday_hours": ("holiday_last_year", "holiday_named", "holiday_same_start_end", "holiday_last_year_yearless",
                       "holiday_last_year_faq", "holiday_list_last_year", "holiday_list_this_year",
                       "holiday_two_years", "holiday_yearless_inside", "holiday_yearless_outside"),
     "price": ("price_from", "price_range", "price_thousands", "price_free", "price_from_vs_exact", "price_label",
-              "price_label_other", "price_qualifier"),
-    "service_area": ("area_abbrev", "area_subset", "area_negated", "area_negated_word", "area_negated_r3"),
+              "price_label_other", "price_qualifier", "stale_price_other_service"),
+    "service_area": ("area_abbrev", "area_subset", "area_negated", "area_negated_word", "area_negated_r3",
+                     "stale_area_single_city"),
     "wait_time": ("wait_hour", "wait_range"),
 }
 DEP_CASES = ("dep_conflict", "dep_agree", "dep_none")
@@ -518,8 +520,9 @@ class _Q:
         self.claims: list[dict] = []
         self.verdict = self.reason = ""
 
-    def add(self, kind: str, tag: str, days: int, *, text=None, gbp=None):
-        self.claims.append({"kind": kind, "tag": tag, "days": days, "text": text, "gbp": gbp, "q": self})
+    def add(self, kind: str, tag: str, days: int, *, text=None, gbp=None, service=None):
+        self.claims.append({"kind": kind, "tag": tag, "days": days, "text": text, "gbp": gbp, "q": self,
+                            "service": service})
 
 
 class _Ctx:
@@ -791,6 +794,30 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         if s.chance(1, 2):
             profile(a, "A", "old", kinds=[k for k in ctx.profile_kinds(topic, _gbp_ok(topic, a)) if k != "gbp"])
         return done("stale", "only_old_content")
+    if case in ("stale_partial_week_gbp", "stale_partial_week_web"):
+        # round 5: an old full week (the profile's regular hours, or a page / FAQ entry) and a fresh claim stating
+        # only some days, in agreement: the other days rest on old content only, so the answer is stale (per fact)
+        if case == "stale_partial_week_gbp":
+            profile(a, "A", "old", kinds=["gbp"])
+        else:
+            profile(a, "A", "old", kinds=["web", "faq"])
+        spans = [(x, y) for x, y, _e in _spans(a) if y - x < 6] or [(0, 4)]
+        q.add(s.pick(("web", "faq")), "A", ctx.fresh(s), text=render_partial(a, s.pick(spans), lang))
+        return done("stale", "only_old_content")
+    if case == "stale_price_other_service":
+        # round 5: an old price for the asked service, and a fresh price for another service: the fresh one says
+        # nothing about this question, so the answer is still only old content
+        profile(a, "A", "old")
+        others = [x for x in list(verticals.VERTICALS[ctx.vertical]["services"]) + list(EXTRA_SERVICES[ctx.vertical])
+                  if x != ctx.price_service]
+        q.add(s.pick(("web", "faq")), "Y", ctx.fresh(s), service=s.pick(others),
+              text=render_price(("exact", (a[1] or 9900) + 1500), lang, s.below(2), None, False))
+        return done("stale", "only_old_content")
+    if case == "stale_area_single_city":
+        # round 5: an old list of cities and a fresh claim naming one of them: a different set, newer against older
+        profile(a, "A", "old", kinds=[k for k in ctx.profile_kinds(topic, True)])
+        q.add(s.pick(("web", "faq")), "B", ctx.fresh(s), text=render_area((s.pick(a),), lang, s.below(3), False, False))
+        return done("stale", "contradicted_by_newer")
     if case == "stale_contradicted":
         k1 = profile(a, "A", "fresh")
         kinds_b = [k for k in ctx.profile_kinds(topic, _gbp_ok(topic, b)) if not (k == "gbp" and k1 == "gbp")]
@@ -1081,6 +1108,8 @@ def _business(seed: str, i: int, s: Stream, lang: str, dep, decks: dict) -> tupl
             ids[id(c)] = f"web:p{n}:s1"
             item = {"id": ids[id(c)], "topic": c["q"].topic, "text": c["text"]}
             _param(item, c["q"].topic, ctx)
+            if c["service"]:
+                item["service"] = c["service"]
             pages.append({"id": f"web:p{n}", "url": f"https://{domain}/{c['q'].topic.replace('_', '-')}-{n}",
                           "updated_days_ago": c["days"], "snippets": [item]})
         elif c["kind"] == "faq":
@@ -1088,6 +1117,8 @@ def _business(seed: str, i: int, s: Stream, lang: str, dep, decks: dict) -> tupl
             ids[id(c)] = f"faq:{n}"
             item = {"id": ids[id(c)], "topic": c["q"].topic, "answer": c["text"], "updated_days_ago": c["days"]}
             _param(item, c["q"].topic, ctx)
+            if c["service"]:
+                item["service"] = c["service"]
             faq.append(item)
         else:
             n = len(reviews) + 1

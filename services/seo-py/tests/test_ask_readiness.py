@@ -917,6 +917,75 @@ def test_special_hours_for_another_date_and_regular_hours_do_not_answer_a_holida
     assert verdict(b) == ("missing", "no_source") and one(b).cited == ()
 
 
+# ---------------------------------------------------------------- AEGIS round 5: freshness per fact
+WK5 = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
+
+
+def _r5(gbp_age=None, web=(), faq=()):
+    gbp = [] if gbp_age is None else [{"id": "gbp:rh", "kind": "regular_hours", "updated_days_ago": gbp_age,
+                                       "periods": [{"open_day": d, "open_time": "09:00", "close_day": d,
+                                                    "close_time": "17:00"} for d in WK5]}]
+    b = biz(gbp=gbp, web=[("hours", x, d) for x, d in web], faq=[("hours", x, d) for x, d in faq])
+    return b
+
+
+def test_inquisitor_repro_r5_old_weekday_hours_beside_a_fresh_weekend_claim_are_stale():
+    """partial_stale_week.py (round 5), copied: 0 of 3 answered; the controls hold."""
+    assert verdict(_r5(gbp_age=400)) == ("stale", "only_old_content")
+    assert verdict(_r5(web=[("Closed weekends", 10)])) == ("needs_review", "hours_incomplete")
+    attacks = [_r5(gbp_age=400, web=[("Closed weekends", 10)]), _r5(gbp_age=400, faq=[("Cerrado sábados y domingos", 5)]),
+               _r5(web=[("Mon-Fri 9am-5pm", 900)], faq=[("Sat-Sun closed", 5)])]
+    answered = 0
+    for b in attacks:
+        v = one(b)
+        answered += v.verdict == "answered"
+        assert (v.verdict, v.reason, v.fix.action, v.fix.fact) == ("stale", "only_old_content", "ask_owner", None)
+    assert answered == 0
+
+
+@pytest.mark.parametrize("fresh_text, old_days, want", [
+    ("Closed weekends", 366, ("stale", "only_old_content")),
+    ("Closed weekends", 365, ("answered", "consistent")),                   # exactly the line is fresh
+    ("Mon-Fri 9am-5pm", 400, ("stale", "only_old_content")),               # the profile's closed weekend is old
+    ("Mon-Fri 9am-5pm; closed weekends", 400, ("answered", "consistent")),  # unless a fresh claim states it
+])
+def test_every_day_of_the_week_needs_a_fresh_profile_claim(fresh_text, old_days, want):
+    """Round 5: freshness per day. Mutants killed: the per-question check restored, hours treated as one fact."""
+    b = _r5(gbp_age=old_days, web=[(fresh_text, 10)])
+    assert verdict(b) == want, (fresh_text, old_days)
+
+
+def test_by_appointment_covers_every_day_for_freshness():
+    b = biz(web=[("hours", "Mon-Fri 9am-5pm; closed weekends", 900)], faq=[("hours", "By appointment only", 5)])
+    assert verdict(b) == ("stale", "contradicted_by_newer")  # an old schedule against a fresh by-appointment
+    old_appt = biz(web=[("hours", "By appointment only", 900)], faq=[("hours", "By appointment only", 5)])
+    assert verdict(old_appt) == ("answered", "consistent")
+    assert verdict(biz(web=[("hours", "By appointment only", 900)])) == ("stale", "only_old_content")
+
+
+def test_a_review_never_makes_a_day_fresh():
+    b = _r5(gbp_age=400)
+    b["sources"]["reviews"]["items"] = [{"id": "rv1", "days_ago": 3, "owner_reply": None,
+                                         "mentions": [{"id": "rv1:m1", "topic": "hours", "text": "Open weekdays 9am-5pm"}]}]
+    assert verdict(b) == ("stale", "only_old_content")
+
+
+def test_a_fresh_price_for_another_service_leaves_an_old_price_stale():
+    q = [{"question_id": "q1", "topic": "price", "service": "tune_up"}]
+    b = biz(questions=q, web=[("price", "$179", 900, "tune_up"), ("price", "$90", 3, "ac_repair")])
+    v = one(b)
+    assert (v.verdict, v.reason, v.cited) == ("stale", "only_old_content", ("web:p1:s1",))
+
+
+def test_a_fresh_single_city_against_an_old_list_is_newer_against_older():
+    q = [{"question_id": "q1", "topic": "service_area"}]
+    b = biz(questions=q, tz="America/Phoenix", web=[("service_area", "We serve Phoenix, Tempe and Mesa", 900),
+                                                    ("service_area", "We serve Phoenix", 3)])
+    assert verdict(b) == ("stale", "contradicted_by_newer")
+    assert ar._parts("service_area", [frozenset({"phoenix", "tempe"})]) == {"whole"}
+    assert ar._parts("hours", [{0: (), 1: ()}, ar.APPT]) == set(range(7))
+
+
 # ---------------------------------------------------------------- must-never: invent a fact
 def test_must_never_invent_a_fact_the_fact_is_the_faq_text_verbatim():
     """Mutant killed: a fix that renders the normalised value instead of copying the FAQ entry."""

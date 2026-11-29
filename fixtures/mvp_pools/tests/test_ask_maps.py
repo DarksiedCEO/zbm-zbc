@@ -202,14 +202,20 @@ class NegativeControls(unittest.TestCase):
     """A corrupted subject, or an oracle with one rule removed, must disagree with the planted key."""
 
     def test_changing_a_gbp_period_is_caught(self):
-        bad = copy.deepcopy(SUBJECTS)
-        for s in bad:
-            for f in s["sources"]["gbp"].get("fields", []):
-                if f["kind"] == "regular_hours" and f["periods"]:
-                    f["periods"][0]["close_time"] = "23:59"
-                    self.assertTrue(ask_maps_oracle.check(bad, KEY))
-                    return
-        self.fail("no regular hours in the pool")
+        """On a row where a page or FAQ entry also states the profile's hours (an old-only field stated nowhere else
+        is still stale after the change, so it is not a control since round 5)."""
+        caught = 0
+        for k in KEY:
+            q = next(q for q in k["questions"] if q["question_id"] == ask_maps.QUESTION_IDS["hours"])
+            if q["case"] not in ("answered_multi", "answered_format") or "gbp:regular_hours" not in q["cited"]:
+                continue
+            bad = copy.deepcopy(SUBJECTS)
+            s = next(s for s in bad if s["business_id"] == k["business_id"])
+            f = next(f for f in s["sources"]["gbp"]["fields"] if f["kind"] == "regular_hours")
+            f["periods"][0]["close_time"] = "23:59"
+            self.assertTrue(ask_maps_oracle.check(bad, KEY), k["business_id"])
+            caught += 1
+        self.assertGreater(caught, 0)
 
     def test_ageing_a_fresh_answer_past_the_line_is_caught(self):
         bad = copy.deepcopy(SUBJECTS)
@@ -245,10 +251,28 @@ class NegativeControls(unittest.TestCase):
             if r is None and t1.isdigit() and t2.isdigit():
                 return int(t1) * 60, (int(t2) + 12) * 60
             return r
-        errors = []
+        # plant the bare form on every unreadable hours row of dev-a (the decks may not draw it on a given seed)
+        bad = copy.deepcopy(SUBJECTS)
+        by = _by_id(bad)
+        planted = 0
+        for k in KEY:
+            q = next(q for q in k["questions"] if q["question_id"] == ask_maps.QUESTION_IDS["hours"])
+            if q["case"] != "needs_review_unreadable":
+                continue
+            src = by[k["business_id"]]["sources"]
+            for p in src["website"].get("pages", []):
+                for sn in p["snippets"]:
+                    if sn["id"] in q["fix"]["targets"]:
+                        sn["text"] = "Mon-Fri 9-5"
+                        planted += 1
+            for e in src["faq_pack"].get("entries", []):
+                if e["id"] in q["fix"]["targets"]:
+                    e["answer"] = "Mon-Fri 9-5"
+                    planted += 1
+        self.assertGreater(planted, 0)
+        self.assertEqual(ask_maps_oracle.check(bad, KEY), [])
         with mock.patch.object(ask_maps_oracle, "_range", loose):
-            for seed in ("dev-a", "dev-b", "dev-c"):
-                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+            errors = ask_maps_oracle.check(bad, KEY)
         self.assertTrue(errors)
 
     def test_every_planted_unreadable_form_is_unreadable_to_the_oracle(self):
@@ -594,6 +618,53 @@ class RoundFour(unittest.TestCase):
             return real(([(md, y) for md, _y in dates], value), asked, posted)
         errors = []
         with mock.patch.object(ask_maps_oracle, "holiday_answer", bind):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
+
+
+class RoundFive(unittest.TestCase):
+    """AEGIS SEO-L3 round 5: freshness per fact. An old full week with a fresh claim on some days (the profile's
+    regular hours or a page / FAQ entry), an old price beside a fresh price for another service, and an old city list
+    beside a fresh single city are planted in both languages; an oracle that judges freshness per question disagrees."""
+
+    WANT = {"stale_partial_week_gbp": ("stale", "only_old_content"), "stale_partial_week_web": ("stale", "only_old_content"),
+            "stale_price_other_service": ("stale", "only_old_content"),
+            "stale_area_single_city": ("stale", "contradicted_by_newer")}
+
+    def test_the_round_five_cases_are_planted_in_both_languages_with_their_verdicts(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            lang = {s["business_id"]: s["language"] for s in subjects}
+            seen = set()
+            for k in key:
+                for q in k["questions"]:
+                    if q["case"] in self.WANT:
+                        self.assertEqual((q["verdict"], q["reason"]), self.WANT[q["case"]], (seed, q))
+                        seen.add((q["case"], lang[k["business_id"]]))
+            self.assertEqual(seen, {(c, lg) for c in self.WANT for lg in ("en", "es")}, seed)
+
+    def test_a_partial_week_row_has_an_old_full_week_and_a_fresh_partial_claim(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            by = _by_id(subjects)
+            for k in key:
+                b = by[k["business_id"]]
+                for q in k["questions"]:
+                    if not q["case"].startswith("stale_partial_week"):
+                        continue
+                    texts = _claim_texts(b)
+                    fresh = [cid for cid in q["cited"] if cid in texts and _age(b, cid) <= b["stale_after_days"]]
+                    self.assertEqual(len(fresh), 1, (seed, q))
+                    days = ask_maps_oracle.read_hours(texts[fresh[0]], b["timezone"])
+                    self.assertTrue(isinstance(days, dict) and 0 < len(days) < 7, (seed, texts[fresh[0]]))
+                    if q["case"].endswith("_gbp"):
+                        self.assertIn("gbp:regular_hours", q["cited"])
+
+    def test_an_oracle_that_judges_freshness_per_question_disagrees(self):
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "_youngest",
+                               lambda topic, prof: {0: min(c["days"] for c in prof)}):
             for seed in ("dev-a", "dev-b", "dev-c"):
                 errors += ask_maps_oracle.check(*ask_maps.generate(seed))
         self.assertTrue(errors)

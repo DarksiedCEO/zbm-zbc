@@ -22,7 +22,9 @@ capitalised one. The rule order it applies:
 4. No answer: ``missing`` (``only_non_answers`` when a claim declines to state the fact, else ``no_source``).
 5. Answers only in reviews or owner replies: ``unsafe`` / ``review_only``.
 6. Hours whose profile claims do not cover all seven days: ``needs_review`` / ``hours_incomplete``.
-7. Every profile answer older than ``stale_after_days``: ``stale`` / ``only_old_content``.
+7. A part of the answer whose newest profile claim is older than ``stale_after_days``: ``stale`` /
+   ``only_old_content`` (round 5: per fact; for hours each day of the week is a part, here found as the youngest
+   profile claim stating that day; any other topic is one part).
 8. Otherwise ``answered`` / ``consistent``.
 """
 
@@ -51,7 +53,8 @@ CASES = frozenset({
     "holiday_last_year", "holiday_named", "holiday_same_start_end", "holiday_last_year_yearless",
     "holiday_last_year_faq", "hours_empty_periods", "area_negated_word", "holiday_list_last_year",
     "holiday_list_this_year", "holiday_two_years", "holiday_yearless_inside", "holiday_yearless_outside",
-    "area_negated_r3", "price_from", "price_range", "price_thousands",
+    "area_negated_r3", "stale_partial_week_gbp", "stale_partial_week_web", "stale_price_other_service",
+    "stale_area_single_city", "price_from", "price_range", "price_thousands",
     "price_free", "price_from_vs_exact", "price_label", "price_label_other", "price_qualifier", "area_abbrev",
     "area_subset", "area_negated", "wait_hour", "wait_range", "dep_conflict", "dep_agree",
     "dep_none"})
@@ -605,6 +608,16 @@ def _claims(b: dict, q: dict) -> list[dict]:
     return out
 
 
+def _youngest(topic: str, prof: list) -> dict:
+    """Part -> age of the youngest profile claim stating it. Hours: the seven days; any other topic: one part."""
+    best: dict = {}
+    for c in prof:
+        keys = [0] if topic != "hours" else list(range(7)) if c["value"] == "appt" else list(c["value"])
+        for k in keys:
+            best[k] = min(best.get(k, c["days"]), c["days"])
+    return best
+
+
 def derive_question(b: dict, q: dict) -> dict:
     topic, limit = q["topic"], b["stale_after_days"]
     claims = _claims(b, q)
@@ -640,7 +653,7 @@ def derive_question(b: dict, q: dict) -> dict:
         verdict, reason = "unsafe", "review_only"
     elif topic == "hours" and len({d for c in prof for d in (range(7) if c["value"] == "appt" else c["value"])}) < 7:
         verdict, reason = "needs_review", "hours_incomplete"
-    elif not any(c["days"] <= limit for c in prof):
+    elif max(_youngest(topic, prof).values()) > limit:
         verdict, reason = "stale", "only_old_content"
     else:
         verdict, reason = "answered", "consistent"

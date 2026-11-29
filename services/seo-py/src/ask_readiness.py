@@ -23,8 +23,9 @@ Verdicts, in the order the rules are applied:
 4. No answer: ``missing`` (``only_non_answers`` when a claim declines to state the fact, else ``no_source``).
 5. Answers only in reviews or owner replies: ``unsafe`` (``review_only``): Google's AI may quote a review.
 6. Hours whose profile claims do not cover all seven days: ``needs_review`` (``hours_incomplete``).
-7. Every profile answer older than ``stale_after_days`` (strictly older; exactly that age is fresh): ``stale``
-   (``only_old_content``).
+7. Some part of the answer is stated only by profile claims older than ``stale_after_days`` (strictly older; exactly
+   that age is fresh): ``stale`` (``only_old_content``). Freshness is judged per fact (round 5): for hours, each day
+   of the week needs a fresh profile claim stating it; every other topic's answer is one fact (``_parts``).
 8. Otherwise ``answered`` (``consistent``).
 "Profile" claims are Business Profile fields, website snippets and FAQ-pack entries; reviews and owner replies are not.
 
@@ -1315,12 +1316,26 @@ def _judge(q: dict, claims: list[_Claim], down: list[str], home: str, as_of: dat
         verdict, reason = "unsafe", "review_only"
     elif topic == "hours" and not _covers_week(v for _c, v in profile):
         verdict, reason = "needs_review", "hours_incomplete"
-    elif all(c.days > limit for c, _v in profile):
-        verdict, reason = "stale", "only_old_content"
+    elif _parts(topic, (v for _c, v in profile)) - _parts(topic, (v for c, v in profile if c.days <= limit)):
+        verdict, reason = "stale", "only_old_content"     # a part (a day of the week) has only old support
     else:
         verdict, reason = "answered", "consistent"
     cited = tuple(sorted(c.id for c, _v in bearing))
     return verdict, reason, cited, _fix(q, verdict, answers, unread, bearing, down, limit)
+
+
+def _parts(topic: str, values) -> set:
+    """The parts of an answer the values state, judged for freshness one by one (round 5). Hours: the days of the
+    week each value states (by appointment: all seven). Every other topic: one part, as agreeing answers on a price,
+    a yes / no, a wait time or a service area (compared as a whole set of cities) state the same single fact; a
+    service area that differs in any city is a disagreement, never a partial answer."""
+    out: set = set()
+    for v in values:
+        if topic != "hours":
+            out.add("whole")
+        else:
+            out |= set(range(7)) if v == APPT else set(v)
+    return out
 
 
 def _covers_week(values) -> bool:

@@ -428,6 +428,10 @@ module), so it is byte-identical on every Python version and platform.
     "Mesa Cerrado", "Mesa Próximamente" and the like, unreadable) are planted in both languages, and oracles without
     the window, with a year that binds only its own date, without the two-years or the year's-end rule, or without
     the round-3 area words disagree with the key.
+- **Freshness per fact** (AEGIS round 5): for hours, each day of the week needs a fresh profile claim stating it;
+  the traps `stale_partial_week_gbp` / `stale_partial_week_web` (an old full week and a fresh claim on some days),
+  `stale_price_other_service` (a fresh price for another service) and `stale_area_single_city` (a fresh single city
+  against an old list) are planted in both languages, and an oracle that judges freshness per question disagrees.
 - **Year-less dates** (round 3) answer the asked date only when the source that states them (its page, entry,
   review or reply) is dated on or before it and at most 45 days before it; otherwise they are unreadable (a person
   checks). A list with the year written fewer times than it names dates is unreadable for each date it names (round
@@ -443,4 +447,4 @@ module), so it is byte-identical on every Python version and platform.
   sentences, non-answers, holiday names, zone labels, the service names a price label may carry), so a form missing
   from all three would be missed in all three.
   Topic tagging is upstream: every claim arrives tagged with the topic it states; a mis-tagged claim is out of scope.
-  Only the two seo_l3 files are pinned in `seeds/dev.json` (re-pinned for AEGIS rounds 1 to 4); no other set changed.
+  Only the two seo_l3 files are pinned in `seeds/dev.json` (re-pinned for AEGIS rounds 1 to 5); no other set changed.
