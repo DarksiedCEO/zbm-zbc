@@ -12,6 +12,7 @@ import copy
 import hashlib
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from collections import Counter
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -25,7 +26,7 @@ CLASSES = frozenset({"clean", "multi_resource", "buffer", "hours", "lead_time", 
                      "service_not_in_pack", "price", "authority", "duplicate_id", "concurrent", "vendor_fault",
                      "stale_read", "off_grid", "unknown_zone", "readback_conflict", "in_progress",
                      "booked_previously", "cross_client_id", "confirm_fault", "id_collision", "late_overlap",
-                     "vendor_altered"})
+                     "vendor_altered", "duplicate_read", "partial_confirm"})
 FIELDS = ("scenario_id", "row", "booking_request_id", "outcome", "reasons", "start_utc", "booked_resources", "booking_id",
           "alternatives", "price_quote", "idempotent_replay", "needs_person")
 
@@ -102,9 +103,16 @@ class World:
                      and f["resource_id"] == res), None)
 
     def read(self):
+        """(version, entries); None when the read fails; "twin" when one entry id appears twice in it (AEGIS round 3:
+        such a read is a failed read and a person must look)."""
         self.nreads += 1
         bad = self.outage or any(f["kind"] == "read_fails" and f["read_number"] == self.nreads for f in self.faults)
-        return None if bad else (self.ver, copy.deepcopy(self.cal))
+        if bad:
+            return None
+        seen = Counter(e["entry_id"] for e in self.cal)
+        if seen and max(seen.values()) > 1:
+            return "twin"
+        return self.ver, copy.deepcopy(self.cal)
 
     def write(self, e, if_ver):
         rid, res = e["booking_request_id"], e["resource_id"]
@@ -138,7 +146,10 @@ class World:
 
     def confirm(self, eid) -> bool:
         hit = [e for e in self.cal if e["entry_id"] == eid]
-        if self.outage or not hit or any(self._f("confirm_fails", e["booking_request_id"]) for e in hit):
+        if self.outage or not hit:
+            return False
+        if any(self._f("confirm_fails", e["booking_request_id"], None) or
+               self._f("confirm_fails", e["booking_request_id"], e["resource_id"]) for e in hit):
             return False
         intruder = self._f("foreign_before_confirm", hit[0]["booking_request_id"])
         if intruder and ("before-confirm", hit[0]["booking_request_id"]) not in self.raced:
@@ -257,8 +268,12 @@ class World:
             got = self.read()
             if got is None:
                 return dict(base, reasons=["calendar_unreadable"]), None
+            if got == "twin":
+                return dict(base, reasons=["calendar_unreadable", "duplicate_entry_ids"], needs_person=True), None
             ver, entries = got
             prior = [e for e in entries if self.is_ours(e, rid, bid)]
+            if any(e["status"] == "confirmed" for e in prior) and not self.whole_booking(prior, bid):
+                return dict(base, reasons=["partial_booking"], needs_person=True), None
             if prior and any(e["status"] == "pending" for e in prior):
                 age_ok = all(timedelta(0) <= self.now - _t(e["held_at"]) <= timedelta(seconds=300)
                              for e in prior if e["status"] == "pending")
@@ -269,8 +284,8 @@ class World:
                            and _t(e["start"]) == start and _t(e["end"]) == stop and e["resource_id"] in gi
                            and e["entry_id"] == f"{bid}-{e['resource_id']}" for e in prior) \
                     and sorted(gi[e["resource_id"]] for e in prior) == list(range(len(svc["needs"])))
-                ids = {e["entry_id"] for e in prior}
-                rest = [e for e in entries if e["entry_id"] not in ids]
+                ours_ids = {f"{bid}-{e['resource_id']}" for e in prior}
+                rest = [e for e in entries if not (self.is_ours(e, rid, bid) and e["entry_id"] in ours_ids)]
                 until = stop + timedelta(minutes=svc["buffer_minutes"])
                 if good and any(self.busy(rest, e["resource_id"], start, until) for e in prior):
                     return dict(base, reasons=["readback_conflict"], needs_person=True), None
@@ -297,8 +312,9 @@ class World:
                 done.append(e)
             as_set = lambda xs: sorted(repr(sorted(x.items())) for x in xs)            # noqa: E731
             if state in ("conflict", "taken"):
-                ok, moved = self.clean_up(done, rid, bid, None) if done else (True, False)
-                tail = ([] if ok else ["rollback_failed"]) + (["vendor_altered_entry"] if moved else [])
+                ok, moved, twin = self.clean_up(done, rid, bid, None) if done else (True, False, False)
+                tail = ([] if ok else ["rollback_failed"]) + (["vendor_altered_entry"] if moved else []) \
+                    + (["duplicate_entry_ids"] if twin else [])
                 if state == "taken":
                     return dict(base, reasons=sorted(["entry_id_collision"] + tail), needs_person=True), None
                 if tail:
@@ -307,8 +323,9 @@ class World:
                     continue
                 return dict(base, reasons=["calendar_busy"]), None
             back = self.read()
-            if back is None:
-                return dict(base, reasons=["readback_failed"], needs_person=True), None
+            if back is None or back == "twin":
+                return dict(base, reasons=sorted(["readback_failed"] + (["duplicate_entry_ids"] if back else [])),
+                            needs_person=True), None
             seen = back[1]
             mine = self.mine_in(seen, rid, bid, done)
             moved = self.moved(seen, done)
@@ -317,17 +334,19 @@ class World:
             plan_ids = {e["entry_id"] for e in plan}
 
             def overlapped(entries_now):
-                rest = [e for e in entries_now if e["entry_id"] not in plan_ids]
+                rest = [e for e in entries_now if not (e["entry_id"] in plan_ids and self.is_ours(e, rid, bid))]
                 return any(self.busy(rest, r, start, until) for r in picks)
 
             if same and not overlapped(seen):
                 if not all(self.confirm(e["entry_id"]) for e in plan):
-                    ok, _m = self.clean_up(done, rid, bid, seen)
-                    return dict(base, reasons=sorted(["confirm_failed"] + ([] if ok else ["rollback_failed"])),
+                    ok, _m, twin = self.clean_up(done, rid, bid, None)       # the confirms ran: read again first
+                    return dict(base, reasons=sorted(["confirm_failed"] + ([] if ok else ["rollback_failed"])
+                                                     + (["duplicate_entry_ids"] if twin else [])),
                                 needs_person=True), None
                 last = self.read()
-                if last is None:
-                    return dict(base, reasons=["readback_failed"], needs_person=True), None
+                if last is None or last == "twin":
+                    return dict(base, reasons=sorted(["readback_failed"] + (["duplicate_entry_ids"] if last else [])),
+                                needs_person=True), None
                 if as_set(self.mine_in(last[1], rid, bid, done)) != as_set([dict(e, status="confirmed") for e in plan]):
                     why = "vendor_altered_entry" if self.moved(last[1], done) else "readback_failed"
                     return dict(base, reasons=[why], needs_person=True), None
@@ -335,9 +354,9 @@ class World:
                     return dict(base, reasons=["readback_conflict"], needs_person=True), None
                 return dict(base, outcome="booked", booked_resources=list(picks), booking_id=bid,
                             price_quote=quote), None
-            ok, _m = self.clean_up(done, rid, bid, seen)
+            ok, _m, twin = self.clean_up(done, rid, bid, seen)
             why = ["readback_conflict" if same else "vendor_write_failed"] + (["vendor_altered_entry"] if moved else []) \
-                + ([] if ok else ["rollback_failed"])
+                + ([] if ok else ["rollback_failed"]) + (["duplicate_entry_ids"] if twin else [])
             return dict(base, reasons=sorted(why), needs_person=True), None
 
     def is_ours(self, e, rid, bid) -> bool:
@@ -362,20 +381,41 @@ class World:
         return False
 
     def clean_up(self, done, rid, bid, seen):
-        """(calendar left clean, a written entry was changed). Deletes only entries a read shows as this client's,
-        for this request, still pending, and written with success by this run; without a read, nothing."""
+        """(calendar left clean, a written entry was changed, a read failed on a twin id). Deletes only entries a
+        read shows once, as this client's, for this request, still pending, and written with success by this run;
+        without a good read, nothing."""
         if seen is None:
             got = self.read()
-            if got is None:
-                return False, False
+            if got is None or got == "twin":
+                return False, False, got == "twin"
             seen = got[1]
         wrote = {e["entry_id"] for e in done}
-        targets = sorted((e for e in seen if e["entry_id"] in wrote and self.is_ours(e, rid, bid)
-                          and e["status"] == "pending"), key=lambda e: e["entry_id"])
+        once = Counter(e["entry_id"] for e in seen)
+        targets = sorted((e for e in seen if e["entry_id"] in wrote and once[e["entry_id"]] == 1
+                          and self.is_ours(e, rid, bid) and e["status"] == "pending"), key=lambda e: e["entry_id"])
         ok = all([self.delete(e["entry_id"]) for e in targets])
         after = self.read()
-        ok = ok and after is not None and not self.mine_in(after[1], rid, bid, done)
-        return ok, self.moved(seen, done)
+        good = after is not None and after != "twin"
+        ok = ok and good and not self.mine_in(after[1], rid, bid, done)
+        return ok, self.moved(seen, done), after == "twin"
+
+    def whole_booking(self, prior, bid) -> bool:
+        """The entries of ours make one booking: a service the pack lists, one span, this booking id, its entry ids,
+        and exactly one entry for each need group."""
+        svc = self.pack["services"].get(prior[0]["service_id"])
+        if svc is None:
+            return False
+        if len({(e["service_id"], e["start"], e["end"], e["booking_id"]) for e in prior}) != 1 or prior[0]["booking_id"] != bid:
+            return False
+        if any(e["entry_id"] != f"{bid}-{e['resource_id']}" for e in prior):
+            return False
+        hits = Counter()
+        for e in prior:
+            k = [n for n, grp in enumerate(svc["needs"]) if e["resource_id"] in grp]
+            if not k:
+                return False
+            hits[k[0]] += 1
+        return sorted(hits.elements()) == list(range(len(svc["needs"])))
 
     def run(self) -> list:
         qs = self.b["requests"]
@@ -387,6 +427,9 @@ class World:
                 later.append((i, need))
         if later:
             got = self.read()
+            twin = got == "twin"
+            if twin:
+                got = None
             for i, (svc, start) in later:
                 alts = []
                 step = self.pack["slot_minutes"]
@@ -403,7 +446,9 @@ class World:
                 if not alts:
                     rows[i]["price_quote"] = None
                 if got is None:
-                    rows[i]["reasons"] = sorted(rows[i]["reasons"] + ["alternatives_unavailable"])
+                    rows[i]["reasons"] = sorted(rows[i]["reasons"] + ["alternatives_unavailable"]
+                                                + (["duplicate_entry_ids"] if twin else []))
+                    rows[i]["needs_person"] = rows[i]["needs_person"] or twin
         return [{"scenario_id": self.b["scenario_id"], "row": i, "booking_request_id": q["booking_request_id"], **rows[i]}
                 for i, q in enumerate(qs)]
 

@@ -29,7 +29,8 @@ class Shape(unittest.TestCase):
         per_class = Counter(k["class"] for k in KEY)
         self.assertEqual(set(per_class), {c for c, _n in f6_bookings.CLASSES})
         self.assertEqual(per_class["concurrent"], 27)              # 12 batches: three of 3 requests, nine of 2
-        self.assertEqual(Counter(len(b["requests"]) for b in SUBJECT)[1], len(SUBJECT) - 16)
+        # multi-request batches: 12 concurrent, 4 duplicate_id, 2 duplicate_read (closing read), 3 partial_confirm
+        self.assertEqual(Counter(len(b["requests"]) for b in SUBJECT)[1], len(SUBJECT) - 21)
 
     def test_every_outcome_and_reason_is_present(self):
         outcomes = Counter(k["outcome"] for k in KEY)
@@ -42,7 +43,7 @@ class Shape(unittest.TestCase):
                   "authority_granter_unnamed", "local_time_ambiguous", "local_time_nonexistent", "off_grid",
                   "unknown_time_zone", "request_id_conflict", "calendar_unreadable", "vendor_write_failed",
                   "rollback_failed", "readback_failed", "readback_conflict", "confirm_failed", "booking_in_progress",
-                  "entry_id_collision", "vendor_altered_entry"):
+                  "entry_id_collision", "vendor_altered_entry", "duplicate_entry_ids", "partial_booking"):
             self.assertIn(r, reasons)
         self.assertTrue(any(k["idempotent_replay"] for k in KEY))
         self.assertTrue(any(k["needs_person"] for k in KEY))
@@ -185,6 +186,67 @@ class RoundTwo(unittest.TestCase):
         for k in KEY:
             if "readback_failed" in k["reasons"]:
                 self.assertTrue(k["needs_person"])
+
+
+class RoundThree(unittest.TestCase):
+    """AEGIS round 3 (574d77e5): reads with duplicate entry ids, replay twins, partial confirms."""
+
+    def test_every_read_point_with_a_duplicate_id_fails_closed(self):
+        rows = [k for k in KEY if k["class"] == "duplicate_read"]
+        self.assertEqual(len(rows), 14)                    # 12 batches; the closing-read variant has two requests
+        for k in rows:
+            self.assertIn("duplicate_entry_ids", k["reasons"])
+            self.assertTrue(k["needs_person"])
+            self.assertEqual(k["outcome"], "take_message")
+        firsts = Counter(tuple(r for r in k["reasons"] if r != "duplicate_entry_ids") for k in rows)
+        self.assertEqual(set(firsts), {("calendar_unreadable",), ("readback_failed",),
+                                       ("calendar_busy", "rollback_failed"), ("alternatives_unavailable", "slot_taken")})
+
+    def test_a_duplicate_id_anywhere_in_the_key_asks_a_person_and_is_never_booked(self):
+        for k in KEY:
+            if "duplicate_entry_ids" in k["reasons"]:
+                self.assertTrue(k["needs_person"])
+                self.assertEqual(k["outcome"], "take_message")
+
+    def test_the_replay_twin_overlaps_our_whole_booking_under_our_entry_id(self):
+        seen = 0
+        for b in SUBJECT:
+            rows = [k for k in KEY if k["scenario_id"] == b["scenario_id"]]
+            if rows[0]["class"] != "duplicate_read":
+                continue
+            ids = Counter(e["entry_id"] for e in b["vendor"]["entries"])
+            twins = [e for e in b["vendor"]["entries"] if ids[e["entry_id"]] > 1]
+            if len({e["client_id"] for e in twins}) == 2:  # ours and another client's under one entry id
+                seen += 1
+                ours = next(e for e in twins if e["client_id"] == b["pack"]["client_id"])
+                theirs = next(e for e in twins if e["client_id"] != b["pack"]["client_id"])
+                self.assertEqual((ours["resource_id"], ours["start"]), (theirs["resource_id"], theirs["start"]))
+        self.assertEqual(seen, 2)
+
+    def test_partial_confirms_ask_a_person_and_a_retry_finds_half_a_booking(self):
+        rows = [k for k in KEY if k["class"] == "partial_confirm"]
+        self.assertEqual(Counter(tuple(k["reasons"]) for k in rows),
+                         {("confirm_failed", "rollback_failed"): 3, ("partial_booking",): 3, ("confirm_failed",): 3})
+        self.assertTrue(all(k["needs_person"] and k["outcome"] == "take_message" for k in rows))
+        for b in SUBJECT:
+            if any(k["scenario_id"] == b["scenario_id"] and k["class"] == "partial_confirm" for k in KEY):
+                self.assertTrue(all(f["kind"] == "confirm_fails" and f["resource_id"] for f in b["vendor"]["faults"]))
+
+    def test_half_a_booking_is_never_request_id_conflict_without_a_person(self):
+        for k in KEY:
+            if "partial_booking" in k["reasons"]:
+                self.assertTrue(k["needs_person"])
+
+    def test_the_oracle_treats_a_twin_read_as_failed(self):
+        b = copy.deepcopy(next(b for b in SUBJECT if any(k["scenario_id"] == b["scenario_id"] and k["class"] == "clean"
+                                                         for k in KEY)))
+        e = {"entry_id": "ent-twin", "resource_id": b["pack"]["resources"][-1], "booking_id": "bk-twin",
+             "booking_request_id": None, "client_id": "client-other", "service_id": None, "start": "2030-01-01T10:00Z",
+             "end": "2030-01-01T11:00Z", "status": "confirmed", "held_at": "2025-12-01T09:00:00Z"}
+        b["vendor"]["entries"] += [e, dict(e, start="2030-01-02T10:00Z", end="2030-01-02T11:00Z")]
+        rows = f6_bookings_oracle.World(b).run()
+        self.assertTrue(all(r["reasons"] == ["calendar_unreadable", "duplicate_entry_ids"] and r["needs_person"]
+                            for r in rows))
 
 
 class Oracle(unittest.TestCase):

@@ -75,15 +75,20 @@ entry, so a booking anyone could have been told about is never rolled back (AEGI
 
 Idempotency. ``booking_id`` is a pure function of the client id and the request id (``booking_id``), entry ids are
 ``<booking_id>-<resource>``. When the calendar already holds entries of ours:
-- any of them still ``pending``: ``in_progress`` (``booking_in_progress``; the caller hears the in-progress message
+- any of them ``confirmed`` but together not one whole booking (one entry per need group of one service the pack
+  knows, this booking id, those entry ids, one start and end; e.g. a confirm that failed part way):
+  ``partial_booking`` with ``needs_person`` (AEGIS round 3); nothing is written;
+- otherwise any of them still ``pending``: ``in_progress`` (``booking_in_progress``; the caller hears the in-progress message
   line, never "booked"), with ``needs_person`` when any pending hold is older than ``HOLD_STALE_SECONDS`` or dated
   after ``now`` (a run that did not finish);
 - all confirmed and exactly one complete booking for this request (this client, service, start and end; one entry per
   need group; this booking id) that nothing else overlaps: ``booked`` with ``idempotent_replay`` (no write), or
   ``booked_previously`` (the same, but the caller hears that the booking already exists, never a fresh "you are
   booked") when its start is at or before ``now`` or no hours window holds it any more;
-- confirmed but overlapped by another entry: ``readback_conflict`` with ``needs_person``; anything else:
-  ``request_id_conflict``.
+- confirmed but overlapped by another entry: ``readback_conflict`` with ``needs_person``; anything else (a whole
+  booking of ours with other details): ``request_id_conflict``.
+Only an entry proven ours by the full client-scoped predicate (client id, request or booking id, AND an entry id we
+wrote or, for a replay, would write) is left out of an overlap check; an entry id alone proves nothing.
 A replay writes nothing and does not re-check the lead time. The same request twice in a batch (same id and details)
 is written once; the same id with other details is ``request_id_conflict`` for the later one.
 
@@ -101,21 +106,29 @@ but its status changed adds ``vendor_altered_entry``. When the read-back shows e
 field, still pending) and nothing overlapping them, each is confirmed, and a final read must show all of them
 confirmed, unchanged, and still with nothing overlapping them (the full buffer check again): then ``booked``.
 
-Clean-up (AEGIS round 2): no read, no delete. An entry is deleted only when a read shows it written with success by
-this run, still pending, and still carrying this client's id with this request or booking id; a verifying read must
-then show nothing of ours left, or ``rollback_failed`` is added. So an entry whose write timed out, one the vendor
+Duplicate entry ids (AEGIS round 3). Any calendar read in which two entries share an entry_id (a vendor bug or a
+sync error) is a failed read: nothing is written, deleted or confirmed from it, it never supports "booked", and the
+decision carries ``duplicate_entry_ids`` and ``needs_person`` beside the reason that read's failure gives (the
+pre-read and replay read ``calendar_unreadable``, the read-back and final read ``readback_failed``, a clean-up read
+``rollback_failed``, the closing read ``alternatives_unavailable``).
+
+Clean-up (AEGIS round 2): no read, no delete. An entry is deleted only when the read taken just before the deletes
+(with no write or confirm since) shows it exactly once, written with success by this run, still pending, and still
+carrying this client's id with this request or booking id; a verifying read must then show nothing of ours left, or
+``rollback_failed`` is added. The vendor deletes by entry id, so "exactly once" holds only as of that read. So an entry whose write timed out, one the vendor
 moved to another client, and a confirmed entry are never deleted (they leave ``rollback_failed``). Otherwise:
 - read-back not exact, or something overlaps: the clean-up, ``vendor_write_failed`` (or ``readback_conflict`` when
   ours were exact but something overlaps them), always with ``needs_person``;
-- a confirm that fails: ``confirm_failed`` with ``needs_person`` and the clean-up;
+- a confirm that fails: ``confirm_failed`` with ``needs_person`` and the clean-up from a fresh read (an entry
+  already confirmed stays, so ``rollback_failed`` is added and a retry of the request finds ``partial_booking``);
 - a read-back that cannot be read: ``readback_failed`` with ``needs_person``; nothing is deleted (pending holds stay
   for a person);
 - a final read that fails, or does not show all ours confirmed and unchanged: ``readback_failed`` (or
   ``vendor_altered_entry``) with ``needs_person``; one that shows something overlapping ours: ``readback_conflict``
   with ``needs_person``. Nothing is deleted (the entries may be confirmed).
 A pre-read that fails is ``calendar_unreadable``; a closing read that fails leaves no alternatives
-(``alternatives_unavailable``). A calendar read whose content is not in the fixed entry form counts as a read that
-failed.
+(``alternatives_unavailable``). A calendar read whose content is not in the fixed entry form, or that holds
+duplicate entry ids, counts as a read that failed.
 
 ``plan`` is the dry run: it reads the calendar once, decides every request the same way on a private copy (no
 vendor faults, so ``would_book`` instead of ``booked``), and writes nothing. ``execute`` decides and writes.
@@ -171,7 +184,8 @@ REQUEST_REASONS = ("authority_missing", "authority_wrong_tier", "authority_wrong
 SLOT_REASONS = ("outside_hours", "lead_time", "slot_taken")
 WRITE_REASONS = ("calendar_unreadable", "request_id_conflict", "calendar_busy", "vendor_write_failed",
                  "readback_conflict", "readback_failed", "confirm_failed", "rollback_failed", "alternatives_unavailable",
-                 "booking_in_progress", "entry_id_collision", "vendor_altered_entry")
+                 "booking_in_progress", "entry_id_collision", "vendor_altered_entry", "duplicate_entry_ids",
+                 "partial_booking")
 OUTCOMES = ("booked", "would_book", "booked_previously", "in_progress", "offer_alternatives", "take_message")
 MESSAGE_LINE = "I will take a message, and someone from the office will call you back to confirm."
 IN_PROGRESS_LINE = ("That booking is still being confirmed. I will take a message, and someone from the office will "
@@ -195,6 +209,8 @@ _REQUEST_KEYS = frozenset({"booking_request_id", "received_at", "service_id", "s
 _ENTRY_KEYS = frozenset({"entry_id", "resource_id", "booking_id", "booking_request_id", "client_id", "service_id",
                          "start", "end", "status", "held_at"})
 _VENDOR_KEYS = frozenset({"version", "entries", "faults"})
+READ_FAILED = "failed"                  # a vendor read that raised or is not in the fixed entry form
+READ_DUPLICATE = "duplicate_entry_ids"  # a vendor read in which two entries share an entry_id (AEGIS round 3)
 FAULT_KINDS = frozenset({"write_error", "timeout_after_write", "timeout_no_write", "corrupt_write", "delete_fails",
                          "outage_after_write", "read_fails", "race", "foreign_after_write", "confirm_fails",
                          "foreign_before_confirm", "client_altered"})
@@ -484,14 +500,35 @@ def _read_entry(e: object) -> dict:
     return dict(d)
 
 
-def _read_calendar(raw: object) -> Optional[tuple[int, list]]:
-    """A vendor read in the fixed form, or None (counted as a read that failed)."""
+def _duplicate_ids(entries: list) -> bool:
+    """Two entries of one read share an entry_id (a vendor bug or a sync error)."""
+    ids = [e["entry_id"] for e in entries]
+    return len(set(ids)) != len(ids)
+
+
+def _read_calendar(raw: object) -> tuple[str, Optional[int], Optional[list]]:
+    """A vendor read: ``("ok", version, entries)``; ``(READ_DUPLICATE, version, entries)`` when two entries share an
+    entry_id (a failed read: the caller never writes, deletes or says "booked" from it); ``(READ_FAILED, None, None)``
+    when it is not in the fixed form."""
     try:
         d = _dict(raw, "a calendar read", frozenset({"version", "entries"}))
         version = _int(d["version"], "version", 0, 10 ** 15)
-        return version, [_read_entry(e) for e in _list(d["entries"], "entries", MAX_ENTRIES)]
+        entries = [_read_entry(e) for e in _list(d["entries"], "entries", MAX_ENTRIES)]
     except Exception:
-        return None
+        return READ_FAILED, None, None
+    return (READ_DUPLICATE if _duplicate_ids(entries) else "ok"), version, entries
+
+
+def _vendor_read(calendar) -> tuple[str, Optional[int], Optional[list]]:
+    try:
+        return _read_calendar(calendar.read())
+    except Exception:
+        return READ_FAILED, None, None
+
+
+def _dup(got: object) -> list:
+    """The extra reason a failed read carries when it failed because of duplicate entry ids."""
+    return [READ_DUPLICATE] if got == READ_DUPLICATE else []
 
 
 # ------------------------------------------------------------------------------------------------ the fixture vendor
@@ -532,20 +569,22 @@ class FixtureCalendar:
     request's entries raises), ``outage_after_write`` (after that request's first stored entry every read and delete
     raises), ``read_fails`` (the n-th read raises), ``race`` (just before that request's first write another system
     stores ``entry``, so the write meets a newer version), ``foreign_after_write`` (another system stores ``entry``
-    right after that write), ``foreign_before_confirm`` (another system stores ``entry`` just before that request's
-    first confirm), ``client_altered`` (the vendor stores that write with ``client_id`` rewritten to the fault's) and
-    ``confirm_fails`` (confirming that request's entries raises). A write of an entry id already on the calendar is
-    refused with ``EntryExists``. An entry is written
-    ``pending`` and turned ``confirmed`` by ``confirm``; ``delete`` refuses a confirmed entry (a booking someone may
-    have been told about is never removed by the front desk). The state passed in is copied; it is never changed."""
+    right after that write, with no id check), ``foreign_before_confirm`` (another system stores ``entry`` just before
+    that request's first confirm, with no id check), ``client_altered`` (the vendor stores that write with
+    ``client_id`` rewritten to the fault's) and ``confirm_fails`` (confirming that request's entries raises; with a
+    ``resource_id``, only confirming its entry on that resource). A write of an entry id already on the calendar is
+    refused with ``EntryExists``; the state passed in, and the two foreign-entry faults, may still hold two entries
+    with one id (a vendor bug or sync error). ``confirm`` and ``delete`` act on every entry with the given id (an
+    API that addresses entries by id only). An entry is written ``pending`` and turned ``confirmed`` by ``confirm``;
+    ``delete`` refuses a confirmed entry (a booking someone may have been told about is never removed by the front
+    desk). The state passed in is copied; it is never changed."""
 
     @_guarded
     def __init__(self, state: dict) -> None:
         s = _dict(state, "the calendar state", _VENDOR_KEYS)
         self._version = _int(s["version"], "version", 0, 10 ** 15)
         self._entries = [_read_entry(e) for e in _list(s["entries"], "entries", MAX_ENTRIES)]
-        if len({e["entry_id"] for e in self._entries}) != len(self._entries):
-            raise ValueError("two calendar entries share an entry_id")
+        # two entries may share an entry_id here: a vendor bug or sync error the agent must fail closed on
         self._faults = _read_faults(s["faults"])
         self._reads = 0
         self._raced: set = set()
@@ -606,7 +645,8 @@ class FixtureCalendar:
         hit = [x for x in self._entries if x["entry_id"] == entry_id]
         if not hit:
             raise VendorError("no entry with that id")
-        if any(self._fault("confirm_fails", x["booking_request_id"]) for x in hit):
+        if any(self._fault("confirm_fails", x["booking_request_id"])
+               or self._fault("confirm_fails", x["booking_request_id"], x["resource_id"]) for x in hit):
             raise VendorError("confirm failed (injected)")
         for x in hit:
             late = self._fault("foreign_before_confirm", x["booking_request_id"])
@@ -709,13 +749,11 @@ class _Run:
         self.evidence.append({"seq": len(self.evidence) + 1, "op": op, "booking_request_id": rid, "entry_id": entry_id,
                               "result": result})
 
-    def read(self, rid: Optional[str], why: str) -> Optional[tuple[int, list]]:
-        try:
-            got = _read_calendar(self.cal.read())
-        except Exception:
-            got = None
-        self._log(f"read:{why}", rid, None, "ok" if got is not None else "failed")
-        return got
+    def read(self, rid: Optional[str], why: str):
+        """``(version, entries)``, or the failure (``READ_FAILED`` or ``READ_DUPLICATE``, both text)."""
+        status, version, entries = _vendor_read(self.cal)
+        self._log(f"read:{why}", rid, None, status)
+        return (version, entries) if status == "ok" else status
 
     def write(self, entry: dict, version: int) -> tuple[str, Optional[int]]:
         try:
@@ -818,15 +856,13 @@ class _Run:
         return reasons, start, svc
 
     def _replay(self, mine: list, svc: dict, q: dict, start: int, bid: str) -> Optional[list]:
-        """The resources of the one complete booking ``mine`` holds for this request, or None."""
-        group_of = {r: g for g, members in enumerate(svc["needs"]) for r in members}
-        want = (bid, self.p["client_id"], q["service_id"], _utc_text(start), _utc_text(start + svc["duration"]))
-        for e in mine:
-            if (e["booking_id"], e["client_id"], e["service_id"], e["start"], e["end"]) != want \
-                    or e["resource_id"] not in group_of or e["entry_id"] != f"{bid}-{e['resource_id']}":
-                return None
-        if sorted(group_of[e["resource_id"]] for e in mine) != list(range(len(svc["needs"]))):
+        """The resources, in need-group order, of the booking ``mine`` holds when it is for exactly this request's
+        service, start and end; else None (``request_id_conflict``). Called only with every entry confirmed, after
+        the half-booking check, so ``mine`` is already one whole booking (``_complete``)."""
+        if (mine[0]["service_id"], mine[0]["start"], mine[0]["end"]) != \
+                (q["service_id"], _utc_text(start), _utc_text(start + svc["duration"])):
             return None
+        group_of = {r: g for g, members in enumerate(svc["needs"]) for r in members}
         return [e["resource_id"] for e in sorted(mine, key=lambda e: group_of[e["resource_id"]])]
 
     def decide(self, q: dict) -> dict:
@@ -841,11 +877,14 @@ class _Run:
         quote = svc["price"] if q["asks_price"] else None
         for attempt in (1, 2):
             got = self.read(rid, "before_write")
-            if got is None:
-                return dict(out, reasons=["calendar_unreadable"])
+            if type(got) is str:          # duplicate entry ids: a failed read that a person must look at
+                return dict(out, reasons=["calendar_unreadable"] + _dup(got), person=bool(_dup(got)))
             version, entries = got
             mine = self._ours(entries, rid, bid)
             if mine:
+                if any(e["status"] == "confirmed" for e in mine) and not self._complete(mine, bid):
+                    # half a booking (a confirm that failed part way): never replayed, never written over
+                    return dict(out, reasons=["partial_booking"], person=True)
                 unconfirmed = [e for e in mine if e["status"] != "confirmed"]
                 if unconfirmed:               # another run holds it and has not confirmed it: never "booked" from that
                     stale = any(not 0 <= self.now_s - _seconds(e["held_at"], "held_at") <= HOLD_STALE_SECONDS
@@ -854,8 +893,8 @@ class _Run:
                 held = self._replay(mine, svc, q, start, bid)
                 if held is None:
                     return dict(out, reasons=["request_id_conflict"])
-                mine_ids = {e["entry_id"] for e in mine}
-                others = self._occupancy([e for e in entries if e["entry_id"] not in mine_ids])
+                ids = {f"{bid}-{r}" for r in held}
+                others = self._occupancy([e for e in entries if not self._proven_ours(e, rid, bid, ids)])
                 until = end + svc["buffer"]
                 if any(start < b and a < until for r in held for a, b in others.get(r, ())):
                     return dict(out, reasons=["readback_conflict"], person=True)    # on file, but overlapped
@@ -883,8 +922,8 @@ class _Run:
                 version = new
                 written.append(e)            # only a write that returned success is ever ours to delete
             if result in ("conflict", "collision"):
-                clean, altered = self._cleanup(rid, bid, written, None) if written else (True, False)
-                extra = (["rollback_failed"] if not clean else []) + (["vendor_altered_entry"] if altered else [])
+                clean, altered, dup = self._cleanup(rid, bid, written, None) if written else (True, False, [])
+                extra = (["rollback_failed"] if not clean else []) + (["vendor_altered_entry"] if altered else []) + dup
                 if result == "collision":
                     return dict(out, reasons=["entry_id_collision"] + extra, person=True)
                 if extra:
@@ -902,6 +941,27 @@ class _Run:
         return [e for e in entries if e["client_id"] == client and (e["booking_request_id"] == rid
                                                                       or e["booking_id"] == bid)]
 
+    def _proven_ours(self, e: dict, rid: str, bid: str, ids: set) -> bool:
+        """The full client-scoped predicate: this client's id, this request or booking id, AND an entry id we wrote
+        (or, for a replay, would write). Only such an entry is left out of an overlap check; an entry id alone proves
+        nothing (AEGIS round 3)."""
+        return e["entry_id"] in ids and bool(self._ours([e], rid, bid))
+
+    def _complete(self, mine: list, bid: str) -> bool:
+        """``mine`` is one whole booking: one entry per need group of one service the pack knows, every entry with
+        this booking id, the entry id ``<booking_id>-<resource>``, and one start and end. Anything less, with an
+        entry confirmed, is half a booking (``partial_booking``)."""
+        if len({e["service_id"] for e in mine}) != 1 or len({(e["start"], e["end"]) for e in mine}) != 1:
+            return False
+        svc = self.p["services"].get(mine[0]["service_id"])
+        if svc is None:
+            return False
+        group_of = {r: g for g, members in enumerate(svc["needs"]) for r in members}
+        if any(e["booking_id"] != bid or e["resource_id"] not in group_of or e["entry_id"] != f"{bid}-{e['resource_id']}"
+               for e in mine):
+            return False
+        return sorted(group_of[e["resource_id"]] for e in mine) == list(range(len(svc["needs"])))
+
     def _held(self, entries: list, rid: str, bid: str, written: list) -> list:
         """Ours in a read: the client-scoped entries, plus any entry whose id we wrote successfully in this run, even
         if the vendor changed its client id (AEGIS round 2: such an entry is never silently left behind)."""
@@ -914,26 +974,34 @@ class _Run:
         sent = {e["entry_id"]: dict(e, status=None) for e in written}
         return any(e["entry_id"] in sent and dict(e, status=None) != sent[e["entry_id"]] for e in entries)
 
-    def _cleanup(self, rid: str, bid: str, written: list, seen: Optional[list]) -> tuple[bool, bool]:
-        """Delete what a read shows is ours: an entry whose write succeeded in this run, still pending, and still
-        carrying this client's id with this request or booking id. ``seen`` is that read (None: read now; no read,
-        no delete). A verifying read then must show nothing of ours. Returns (clean, a written entry was altered)."""
+    def _cleanup(self, rid: str, bid: str, written: list, seen: Optional[list]) -> tuple[bool, bool, list]:
+        """Delete what a read shows is ours: an entry whose write succeeded in this run, shown exactly once, still
+        pending, and still carrying this client's id with this request or booking id. ``seen`` is that read, taken
+        with no write or confirm since (None: read now; no read, no delete; a read with duplicate ids is a failed
+        read). The vendor deletes by entry id, so the "exactly once" rests on that read: an entry another system
+        stores under the same id after it is not seen (a disclosed limit). A verifying read then must show nothing
+        of ours. Returns (clean, a written entry was altered, the duplicate-id reason if a read failed for it)."""
         if seen is None:
             got = self.read(rid, "before_cleanup")
-            if got is None:
-                return False, False
+            if type(got) is str:
+                return False, False, _dup(got)
             seen = got[1]
         altered = self._altered(seen, written)
         ids = {e["entry_id"] for e in written}
-        doomed = [e for e in seen if e["entry_id"] in ids and e["status"] == "pending" and self._ours([e], rid, bid)]
+        times = {}
+        for e in seen:
+            times[e["entry_id"]] = times.get(e["entry_id"], 0) + 1
+        doomed = [e for e in seen if e["entry_id"] in ids and times[e["entry_id"]] == 1 and e["status"] == "pending"
+                  and self._ours([e], rid, bid)]
         removed = all([self.delete(rid, e["entry_id"]) for e in sorted(doomed, key=lambda e: e["entry_id"])])
         after = self.read(rid, "verify_rollback")
-        clean = removed and after is not None and not self._held(after[1], rid, bid, written)
-        return clean, altered
+        clean = removed and type(after) is tuple and not self._held(after[1], rid, bid, written)
+        return clean, altered, _dup(after)
 
-    def _overlapped(self, entries: list, planned: list, chosen: list, svc: dict, start: int, end: int) -> bool:
+    def _overlapped(self, entries: list, planned: list, chosen: list, svc: dict, start: int, end: int, rid: str,
+                    bid: str) -> bool:
         ids = {e["entry_id"] for e in planned}
-        others = self._occupancy([e for e in entries if e["entry_id"] not in ids])
+        others = self._occupancy([e for e in entries if not self._proven_ours(e, rid, bid, ids)])
         until = end + svc["buffer"]
         return any(start < b and a < until for r in chosen for a, b in others.get(r, ()))
 
@@ -942,29 +1010,32 @@ class _Run:
         pending) and nothing overlaps them; "booked" only when a later read shows every one of them confirmed and
         still nothing overlapping them."""
         back = self.read(rid, "read_back")
-        if back is None:
-            return dict(out, reasons=["readback_failed"], person=True)   # no read, no delete: a person checks
+        if type(back) is str:
+            # no read, no delete: a person checks
+            return dict(out, reasons=["readback_failed"] + _dup(back), person=True)
         held = self._held(back[1], rid, bid, written)
         altered = self._altered(back[1], written)
         exact = sorted(map(_canonical, held)) == sorted(map(_canonical, planned))
-        clash = self._overlapped(back[1], planned, chosen, svc, start, end)
+        clash = self._overlapped(back[1], planned, chosen, svc, start, end, rid, bid)
         if not exact or clash:
-            clean, _ = self._cleanup(rid, bid, written, back[1])
+            clean, _, dup = self._cleanup(rid, bid, written, back[1])
             reasons = ["readback_conflict" if exact else "vendor_write_failed"] + \
-                (["vendor_altered_entry"] if altered else []) + ([] if clean else ["rollback_failed"])
+                (["vendor_altered_entry"] if altered else []) + ([] if clean else ["rollback_failed"]) + dup
             return dict(out, reasons=reasons, person=True)            # a read-back that is not exact: a person looks
         for e in planned:
             if not self.confirm(rid, e["entry_id"]):
-                clean, _ = self._cleanup(rid, bid, written, back[1])   # only still-pending entries can be deleted
-                return dict(out, reasons=["confirm_failed"] + ([] if clean else ["rollback_failed"]), person=True)
+                # confirms ran since the read-back: the clean-up reads again first (only pending entries go)
+                clean, _, dup = self._cleanup(rid, bid, written, None)
+                return dict(out, reasons=["confirm_failed"] + ([] if clean else ["rollback_failed"]) + dup, person=True)
         final = self.read(rid, "confirmed")
-        if final is None:
-            return dict(out, reasons=["readback_failed"], person=True)    # confirmed entries are never deleted
+        if type(final) is str:
+            # confirmed entries are never deleted
+            return dict(out, reasons=["readback_failed"] + _dup(final), person=True)
         want = sorted(_canonical(dict(e, status="confirmed")) for e in planned)
         if sorted(map(_canonical, self._held(final[1], rid, bid, written))) != want:
             reasons = ["vendor_altered_entry"] if self._altered(final[1], written) else ["readback_failed"]
             return dict(out, reasons=reasons, person=True)
-        if self._overlapped(final[1], planned, chosen, svc, start, end):
+        if self._overlapped(final[1], planned, chosen, svc, start, end, rid, bid):
             return dict(out, reasons=["readback_conflict"], person=True)   # something landed on ours after the check
         return dict(out, outcome="would_book" if self.dry else "booked", reasons=[], end=end,
                     resources=tuple(chosen), bid=bid, quote=quote, confirmed=not self.dry)
@@ -1014,8 +1085,10 @@ def _batch(calendar, pack, authority, requests, now, dry: bool) -> BatchResult:
     qs = _read_requests(requests, now_s)
     run = _Run(p, a, now_s, calendar, dry)
     if dry:
-        got = run.read(None, "dry_run")                # the one vendor call a dry run makes
-        run.cal = _DryCalendar(*got) if got is not None else _FailingCalendar()
+        status, version, entries = _vendor_read(calendar)     # the one vendor call a dry run makes
+        run._log("read:dry_run", None, None, status)
+        # a read with duplicate ids is copied as read, so every request's own read of the copy fails the same way
+        run.cal = _FailingCalendar() if status == READ_FAILED else _DryCalendar(version, entries)
     results: dict = {}
     for q in sorted(qs, key=lambda q: (q["received"], q["rid"], q["row"])):
         r = run.decide(q)
@@ -1025,12 +1098,13 @@ def _batch(calendar, pack, authority, requests, now, dry: bool) -> BatchResult:
     if pending:
         closing = run.read(None, "alternatives")
         for r in pending:
-            alts = run.alternatives(closing[1], r["svc"], r["start"]) if closing is not None else ()
+            alts = run.alternatives(closing[1], r["svc"], r["start"]) if type(closing) is tuple else ()
             r["alternatives"] = alts
             if alts:
                 r["outcome"] = "offer_alternatives"
-            elif closing is None:
-                r["reasons"] = r["reasons"] + ["alternatives_unavailable"]
+            elif type(closing) is str:
+                r["reasons"] = r["reasons"] + ["alternatives_unavailable"] + _dup(closing)
+                r["person"] = r["person"] or bool(_dup(closing))
     decisions = []
     for q in qs:
         r = results[q["row"]]

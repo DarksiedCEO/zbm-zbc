@@ -27,6 +27,8 @@ them in full):
   has it, 0 for a block (no service), the pack's largest buffer for a service the pack does not know.
 - Requests in a batch are processed by (received_at, booking_request_id, position); in a group the first free
   resource in the pack's order is taken.
+- A read in which two entries share an entry_id is a failed read (``duplicate_entry_ids``, a person checks); confirmed
+  entries of ours that are not one whole booking are ``partial_booking`` (AEGIS round 3).
 """
 
 from __future__ import annotations
@@ -275,7 +277,9 @@ class Vendor:
 
     def confirm(self, eid: str) -> None:
         hit = [e for e in self.entries if e["entry_id"] == eid]
-        if self.down or not hit or any(self._fault("confirm_fails", e["booking_request_id"]) for e in hit):
+        if self.down or not hit or any(self._fault("confirm_fails", e["booking_request_id"])
+                                       or self._fault("confirm_fails", e["booking_request_id"], e["resource_id"])
+                                       for e in hit):
             raise VendorError("confirm failed")
         rid = hit[0]["booking_request_id"]
         late = self._fault("foreign_before_confirm", rid)
@@ -344,6 +348,23 @@ def authority_reasons(auth, client: str, now_s: int) -> list:
     if not named(auth["granted_by"]):
         out.append("authority_granter_unnamed")
     return out
+
+
+DUP = "duplicate_entry_ids"
+
+
+def sim_read(vendor: Vendor):
+    """(version, entries), or None for a read that failed, or DUP for a read holding one entry id twice."""
+    try:
+        version, entries = vendor.read()
+    except VendorError:
+        return None
+    ids = [e["entry_id"] for e in entries]
+    return DUP if len(ids) != len(set(ids)) else (version, entries)
+
+
+def dup_of(got) -> list:
+    return [DUP] if got == DUP else []
 
 
 class Sim:
@@ -448,10 +469,8 @@ class Sim:
             if alt is not None:
                 pending.append((i, alt))
         if pending:
-            try:
-                _v, entries = vendor.read()
-            except VendorError:
-                entries = None
+            got = sim_read(vendor)
+            entries = got[1] if type(got) is tuple else None
             for i, (svc, s) in pending:
                 alts = self.alternatives(entries, svc, s) if entries is not None else []
                 out[i]["alternatives"] = alts
@@ -459,7 +478,8 @@ class Sim:
                 if not alts:
                     out[i]["price_quote"] = None         # a message is taken: no price is stated
                 if entries is None:
-                    out[i]["reasons"] = sorted(out[i]["reasons"] + ["alternatives_unavailable"])
+                    out[i]["reasons"] = sorted(out[i]["reasons"] + ["alternatives_unavailable"] + dup_of(got))
+                    out[i]["needs_person"] = out[i]["needs_person"] or bool(dup_of(got))
         rows = []
         for i, req in enumerate(reqs):
             r = out[i]
@@ -483,20 +503,23 @@ class Sim:
         bid = booking_id(client, rid)
         e_end = s + svc["duration_minutes"]
         for attempt in (1, 2):
-            try:
-                version, entries = vendor.read()
-            except VendorError:
-                return self._result("take_message", ["calendar_unreadable"], s), None
+            got = sim_read(vendor)
+            if type(got) is not tuple:
+                return self._result("take_message", ["calendar_unreadable"] + dup_of(got), s,
+                                    person=got == DUP), None
+            version, entries = got
             mine = self.ours(entries, rid, bid)
             if mine:
+                if any(e["status"] == "confirmed" for e in mine) and not self._whole(mine, bid):
+                    return self._result("take_message", ["partial_booking"], s, person=True), None
                 waiting = [e for e in mine if e["status"] != "confirmed"]
                 if waiting:
                     stale = any(not 0 <= self.now_s - _sec(e["held_at"]) <= HOLD_STALE for e in waiting)
                     return self._result("in_progress", ["booking_in_progress"], s, person=stale), None
                 if self._replay_matches(mine, svc, s, e_end, bid, client):
                     res = [e["resource_id"] for e in self._group_sorted(mine, svc)]
-                    ids = {e["entry_id"] for e in mine}
-                    if any(o["resource_id"] == r and o["entry_id"] not in ids
+                    ids = {entry_id(bid, r) for r in res}
+                    if any(o["resource_id"] == r and not self.proven(o, rid, bid, ids)
                            and s < _em(o["end"]) + self.buf(o["service_id"])
                            and _em(o["start"]) < e_end + svc["buffer_minutes"] for r in res for o in entries):
                         return self._result("take_message", ["readback_conflict"], s, person=True), None
@@ -528,8 +551,8 @@ class Sim:
                 except (VendorError, VendorTimeout):
                     break                   # stop writing: the read-back decides what happened
             if stop:
-                clean, changed = self._undo(vendor, written, rid, bid, None) if written else (True, False)
-                more = ([] if clean else ["rollback_failed"]) + (["vendor_altered_entry"] if changed else [])
+                clean, changed, dup = self._undo(vendor, written, rid, bid, None) if written else (True, False, [])
+                more = ([] if clean else ["rollback_failed"]) + (["vendor_altered_entry"] if changed else []) + dup
                 if stop == "collision":
                     return self._result("take_message", ["entry_id_collision"] + more, s, person=True), None
                 if more:
@@ -537,35 +560,35 @@ class Sim:
                 if attempt == 1:
                     continue
                 return self._result("take_message", ["calendar_busy"], s), None
-            try:
-                _v, back = vendor.read()
-            except VendorError:
-                return self._result("take_message", ["readback_failed"], s, person=True), None
+            got = sim_read(vendor)
+            if type(got) is not tuple:
+                return self._result("take_message", ["readback_failed"] + dup_of(got), s, person=True), None
+            back = got[1]
             held = self.held(back, rid, bid, written)
             changed = self.changed(back, written)
             exact = sorted(map(_key, held)) == sorted(map(_key, planned))
-            if exact and not self.clash(back, planned, svc):
+            if exact and not self.clash(back, planned, svc, rid, bid):
                 for e in planned:
                     try:
                         vendor.confirm(e["entry_id"])
                     except VendorError:
-                        clean, _c = self._undo(vendor, written, rid, bid, back)
-                        return self._result("take_message", ["confirm_failed"] + ([] if clean else ["rollback_failed"]),
-                                            s, person=True), None
-                try:
-                    _v, final = vendor.read()
-                except VendorError:
-                    return self._result("take_message", ["readback_failed"], s, person=True), None
+                        clean, _c, dup = self._undo(vendor, written, rid, bid, None)     # read again after confirms
+                        return self._result("take_message", ["confirm_failed"] + ([] if clean else ["rollback_failed"])
+                                            + dup, s, person=True), None
+                got = sim_read(vendor)
+                if type(got) is not tuple:
+                    return self._result("take_message", ["readback_failed"] + dup_of(got), s, person=True), None
+                final = got[1]
                 if sorted(map(_key, self.held(final, rid, bid, written))) != sorted(_key(dict(e, status="confirmed"))
                                                                                   for e in planned):
                     why = "vendor_altered_entry" if self.changed(final, written) else "readback_failed"
                     return self._result("take_message", [why], s, person=True), None
-                if self.clash(final, planned, svc):
+                if self.clash(final, planned, svc, rid, bid):
                     return self._result("take_message", ["readback_conflict"], s, person=True), None
                 return self._result("booked", (), s, chosen, bid, price), None
             why = ["readback_conflict" if exact else "vendor_write_failed"] + (["vendor_altered_entry"] if changed else [])
-            clean, _c = self._undo(vendor, written, rid, bid, back)
-            return self._result("take_message", why + ([] if clean else ["rollback_failed"]), s, person=True), None
+            clean, _c, dup = self._undo(vendor, written, rid, bid, back)
+            return self._result("take_message", why + ([] if clean else ["rollback_failed"]) + dup, s, person=True), None
         raise AssertionError("unreachable")
 
     def ours(self, entries: list, rid: str, bid: str) -> list:
@@ -584,37 +607,59 @@ class Sim:
         sent = {e["entry_id"]: _key(dict(e, status="-")) for e in written}
         return any(e["entry_id"] in sent and _key(dict(e, status="-")) != sent[e["entry_id"]] for e in entries)
 
-    def clash(self, entries: list, planned: list, svc: dict) -> bool:
+    def proven(self, e: dict, rid: str, bid: str, ids: set) -> bool:
+        """Left out of an overlap check only when client-scoped ours AND under an entry id we wrote or would write."""
+        return e["entry_id"] in ids and bool(self.ours([e], rid, bid))
+
+    def _whole(self, mine: list, bid: str) -> bool:
+        """One whole booking: one service of the pack, one start and end, this booking id, one entry per need group."""
+        first = mine[0]
+        svc = self.pack["services"].get(first["service_id"])
+        if svc is None:
+            return False
+        groups = []
+        for e in mine:
+            if (e["service_id"], e["start"], e["end"], e["booking_id"]) != (first["service_id"], first["start"],
+                                                                           first["end"], bid):
+                return False
+            if e["entry_id"] != entry_id(bid, e["resource_id"]):
+                return False
+            g = [k for k, grp in enumerate(svc["needs"]) if e["resource_id"] in grp]
+            if not g:
+                return False
+            groups.append(g[0])
+        return sorted(groups) == list(range(len(svc["needs"])))
+
+    def clash(self, entries: list, planned: list, svc: dict, rid: str, bid: str) -> bool:
         ids = {p["entry_id"] for p in planned}
-        return any(o["resource_id"] == p["resource_id"] and o["entry_id"] not in ids
+        return any(o["resource_id"] == p["resource_id"] and not self.proven(o, rid, bid, ids)
                    and _em(p["start"]) < _em(o["end"]) + self.buf(o["service_id"])
                    and _em(o["start"]) < _em(p["end"]) + svc["buffer_minutes"]
                    for p in planned for o in entries)
 
-    def _undo(self, vendor: Vendor, written: list, rid: str, bid: str, seen) -> tuple[bool, bool]:
-        """Delete only what a read shows as ours: written successfully in this run, pending, client-scoped."""
+    def _undo(self, vendor: Vendor, written: list, rid: str, bid: str, seen) -> tuple[bool, bool, list]:
+        """Delete only what a read shows as ours: written successfully in this run, shown once, pending,
+        client-scoped. A read with one id twice is a failed read."""
         if seen is None:
-            try:
-                _v, seen = vendor.read()
-            except VendorError:
-                return False, False
+            got = sim_read(vendor)
+            if type(got) is not tuple:
+                return False, False, dup_of(got)
+            seen = got[1]
         changed = self.changed(seen, written)
         ids = {e["entry_id"] for e in written}
         mine = {e["entry_id"] for e in self.ours(seen, rid, bid)}
         clean = True
         for e in sorted(seen, key=lambda x: x["entry_id"]):
-            if e["entry_id"] in ids and e["entry_id"] in mine and e["status"] == "pending":
+            if e["entry_id"] in ids and e["entry_id"] in mine and e["status"] == "pending" \
+                    and sum(1 for x in seen if x["entry_id"] == e["entry_id"]) == 1:
                 try:
                     vendor.delete(e["entry_id"])
                 except VendorError:
                     clean = False
-        try:
-            _v, after = vendor.read()
-            if self.held(after, rid, bid, written):
-                clean = False
-        except VendorError:
+        got = sim_read(vendor)
+        if type(got) is not tuple or self.held(got[1], rid, bid, written):
             clean = False
-        return clean, changed
+        return clean, changed, dup_of(got)
 
     @staticmethod
     def _group_sorted(mine, svc):
@@ -649,6 +694,7 @@ CLASSES = (
     ("concurrent", 12), ("vendor_fault", 30), ("stale_read", 12), ("off_grid", 5), ("unknown_zone", 5),
     ("readback_conflict", 3), ("in_progress", 10), ("booked_previously", 8), ("cross_client_id", 10),
     ("confirm_fault", 6), ("id_collision", 6), ("late_overlap", 6), ("vendor_altered", 4),
+    ("duplicate_read", 12), ("partial_confirm", 6),
 )
 
 
@@ -1043,8 +1089,9 @@ def b_duplicate(ctx: Ctx) -> None:
         for g in svc["needs"]:
             ctx.block(g[-1], st, end, service=sid, client=ctx.client, rid=rid, bid=bid)
         ctx.request(sid, lm, _received(ctx), rid=rid, intent=("booked", ()))
-    elif variant == 1:                  # the id is on file for another time
-        ctx.block(svc["needs"][0][0], st + 1440, end + 1440, service=sid, client=ctx.client, rid=rid, bid=bid)
+    elif variant == 1:                  # a whole booking under the id is on file for another time
+        for g in svc["needs"]:
+            ctx.block(g[0], st + 1440, end + 1440, service=sid, client=ctx.client, rid=rid, bid=bid)
         ctx.request(sid, lm, _received(ctx), rid=rid, intent=("take_message", ("request_id_conflict",)))
     elif variant == 2:                  # the same request twice in one batch: one write, both booked
         ctx.request(sid, lm, _received(ctx, 0), rid=rid, intent=("booked", ()))
@@ -1052,9 +1099,9 @@ def b_duplicate(ctx: Ctx) -> None:
     elif variant == 3:                  # the same id twice in one batch with different times
         ctx.request(sid, lm, _received(ctx, 0), rid=rid, intent=("booked", ()))
         ctx.request(sid, lm + 60, _received(ctx, 1) + 20, rid=rid, intent=("take_message", ("request_id_conflict",)))
-    else:                               # half a booking on file (one of two resources): not a match
+    else:                               # half a booking on file, confirmed: a person checks (AEGIS round 3)
         ctx.block(svc["needs"][0][0], st, end, service=sid, client=ctx.client, rid=rid, bid=bid)
-        ctx.request(sid, lm, _received(ctx), rid=rid, intent=("take_message", ("request_id_conflict",)))
+        ctx.request(sid, lm, _received(ctx), rid=rid, intent=("take_message", ("partial_booking",)))
 
 
 def b_concurrent(ctx: Ctx) -> None:
@@ -1378,7 +1425,93 @@ def b_vendor_altered(ctx: Ctx) -> None:
                 intent=("take_message", ("rollback_failed", "vendor_altered_entry", "vendor_write_failed")))
 
 
-BUILDERS = {"id_collision": b_id_collision, "late_overlap": b_late_overlap, "vendor_altered": b_vendor_altered,
+def _foreign(ctx: Ctx, eid: str, resource: str, start: int, minutes: int = 60, status: str = "confirmed") -> dict:
+    """Another client's entry (another system wrote it), under the entry id given."""
+    return {"entry_id": eid, "resource_id": resource, "booking_id": letters_id("bk", ctx.seed, ctx.uid, eid, start),
+            "booking_request_id": None, "client_id": ctx.other, "service_id": None, "start": utc_text(start),
+            "end": utc_text(start + minutes), "status": status, "held_at": CONFIRMED_AT}
+
+
+def b_duplicate_read(ctx: Ctx) -> None:
+    """Two entries of one read share an entry_id (a vendor bug or a sync error): that read failed. Nothing is
+    written, deleted or confirmed from it, it never supports "booked", and a person checks (AEGIS round 3). One
+    variant per read point: the pre-read, the read-back, the final read, a replay read, a clean-up read and the
+    closing read."""
+    s = ctx.s
+    variant = ctx.variant % 6
+    sid = MULTI[ctx.template] if variant in (4, 5) else SINGLE[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc)
+    st = _start_utc(ctx, lm)
+    _set_now(ctx, st)
+    rid = ctx.rid(0)
+    bid = booking_id(ctx.client, rid)
+    spare = [r for r in ctx.pack["resources"] if all(r not in g for g in svc["needs"])][0]
+    twin_id = letters_id("ent", ctx.seed, ctx.uid, "twin")
+    if variant == 0:                              # the pre-read: two foreign entries elsewhere share one id
+        ctx.entries += [_foreign(ctx, twin_id, spare, st + 2880), _foreign(ctx, twin_id, spare, st + 4320)]
+        intent = ("take_message", ("calendar_unreadable", "duplicate_entry_ids"))
+    elif variant == 1:                            # the read-back: a twin of our last entry id, stored right after it
+        last = svc["needs"][-1][0]
+        ctx.faults.append({"kind": "foreign_after_write", "booking_request_id": rid, "resource_id": last,
+                           "entry": _foreign(ctx, entry_id(bid, last), spare, st + 2880, status="pending")})
+        intent = ("take_message", ("duplicate_entry_ids", "readback_failed"))
+    elif variant == 2:                            # the final read: a twin of a foreign id lands before our confirm
+        ctx.entries.append(_foreign(ctx, twin_id, spare, st + 2880))
+        ctx.faults.append({"kind": "foreign_before_confirm", "booking_request_id": rid, "resource_id": None,
+                           "entry": _foreign(ctx, twin_id, spare, st + 4320, status="pending")})
+        intent = ("take_message", ("duplicate_entry_ids", "readback_failed"))
+    elif variant == 3:                            # a replay read: our whole booking, and a twin of its id over it
+        for g in svc["needs"]:
+            ctx.block(g[0], st, st + svc["duration_minutes"], service=sid, client=ctx.client, rid=rid, bid=bid)
+        first = svc["needs"][0][0]
+        ctx.entries.append(_foreign(ctx, entry_id(bid, first), first, st, svc["duration_minutes"]))
+        intent = ("take_message", ("calendar_unreadable", "duplicate_entry_ids"))
+    elif variant == 4:                            # a clean-up read: the twin also moves the version, so our second
+        first = svc["needs"][0][0]                # write conflicts and the clean-up's read holds the twin
+        ctx.faults.append({"kind": "foreign_after_write", "booking_request_id": rid, "resource_id": first,
+                           "entry": _foreign(ctx, entry_id(bid, first), spare, st + 2880, status="pending")})
+        intent = ("take_message", ("calendar_busy", "duplicate_entry_ids", "rollback_failed"))
+    else:                                         # the closing read: A waits for alternatives, B's write brings a twin
+        single = SINGLE[ctx.template]
+        for r in ctx.pack["services"][single]["needs"][0]:
+            ctx.block(r, st, st + ctx.pack["services"][single]["duration_minutes"])
+        theirs = ctx.entries[0]["entry_id"]
+        ctx.request(single, lm, _received(ctx, 0), k=0,
+                    intent=("take_message", ("alternatives_unavailable", "duplicate_entry_ids", "slot_taken")))
+        rid_b = ctx.rid(1)
+        ctx.faults.append({"kind": "foreign_after_write", "booking_request_id": rid_b,
+                           "resource_id": svc["needs"][-1][0], "entry": _foreign(ctx, theirs, spare, st + 2880)})
+        ctx.request(sid, lm, _received(ctx, 1), rid=rid_b, intent=("take_message", ("duplicate_entry_ids",
+                                                                                     "readback_failed")))
+        return
+    ctx.request(sid, lm, _received(ctx), rid=rid, intent=intent)
+
+
+def b_partial_confirm(ctx: Ctx) -> None:
+    """A per-resource confirm fault on a two-resource booking. On the second resource: the first entry is
+    confirmed and stays (never deleted), so the run reports a failed clean-up, and a retry of the request finds
+    half a booking: ``partial_booking`` with a person, never a replay or a fresh write (AEGIS round 3). On the
+    first resource: nothing is confirmed, both holds are removed."""
+    s = ctx.s
+    variant = ctx.variant % 2
+    sid = MULTI[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc)
+    _set_now(ctx, _start_utc(ctx, lm))
+    rid = ctx.rid(0)
+    on = svc["needs"][-1][0] if variant == 0 else svc["needs"][0][0]
+    ctx.faults.append({"kind": "confirm_fails", "booking_request_id": rid, "resource_id": on})
+    if variant == 0:
+        ctx.request(sid, lm, _received(ctx, 0), rid=rid, intent=("take_message", ("confirm_failed", "rollback_failed")))
+        ctx.request(sid, lm, _received(ctx, 1) + 20, rid=rid, intent=("take_message", ("partial_booking",)))
+    else:
+        ctx.request(sid, lm, _received(ctx), rid=rid, intent=("take_message", ("confirm_failed",)))
+
+
+BUILDERS = {"duplicate_read": b_duplicate_read, "partial_confirm": b_partial_confirm, "id_collision": b_id_collision, "late_overlap": b_late_overlap, "vendor_altered": b_vendor_altered,
             "in_progress": b_in_progress, "booked_previously": b_booked_previously, "cross_client_id": b_cross_client,
             "confirm_fault": b_confirm_fault, "clean": b_clean, "multi_resource": b_multi, "buffer": b_buffer, "hours": b_hours, "lead_time": b_lead,
             "overnight": b_overnight, "dst": b_dst, "service_not_in_pack": b_unknown_service, "price": b_price,

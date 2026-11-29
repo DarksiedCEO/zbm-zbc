@@ -197,11 +197,12 @@ def test_the_pool_covers_every_trap_named_in_the_lane_brief():
     _, key = _pool().generate("dev-a")
     classes = {k["class"] for k in key}
     for c in ("buffer", "multi_resource", "overnight", "dst", "service_not_in_pack", "price", "duplicate_id",
-              "vendor_fault", "stale_read", "concurrent", "authority"):
+              "vendor_fault", "stale_read", "concurrent", "authority", "duplicate_read", "partial_confirm"):
         assert c in classes
     reasons = {r for k in key for r in k["reasons"]}
     assert {"slot_taken", "outside_hours", "lead_time", "vendor_write_failed", "rollback_failed", "readback_failed",
-            "request_id_conflict", "readback_conflict", "local_time_ambiguous", "local_time_nonexistent"} <= reasons
+            "request_id_conflict", "readback_conflict", "local_time_ambiguous", "local_time_nonexistent",
+            "duplicate_entry_ids", "partial_booking"} <= reasons
     assert any(k["idempotent_replay"] for k in key)
 
 
@@ -502,7 +503,8 @@ def test_half_a_booking_on_file_is_not_a_replay():
     half = entry(f"{bid}-hyg-a", "hyg-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z", service="clean", rid="r1",
                  bid=bid, client="client-aa")
     d, res, _ = one([req(service="clean")], entries=[half])
-    assert (d.outcome, d.reasons) == ("take_message", ("request_id_conflict",))
+    # AEGIS round 3: half a booking, confirmed, is never request_id_conflict without a person
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("partial_booking",), True)
     assert not [e for e in res.evidence if e["op"] == "write"]
 
 
@@ -678,11 +680,11 @@ def test_malformed_input_raises_valueerror_and_touches_nothing(field, args):
     None, {"version": 1, "entries": []}, {"version": True, "entries": [], "faults": []},
     {"version": 1, "entries": [{"entry_id": "x"}], "faults": []},
     {"version": 1, "entries": [entry("a", "dr-a", "2026-06-02T17:00Z", "2026-06-02T17:00Z")], "faults": []},
-    {"version": 1, "entries": [entry("a", "dr-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z")] * 2, "faults": []},
     {"version": 1, "entries": [], "faults": [{"kind": "explode", "booking_request_id": "r1", "resource_id": None}]},
     {"version": 1, "entries": [], "faults": [{"kind": "read_fails", "read_number": 0, "booking_request_id": None,
                                               "resource_id": None}]},
     {"version": 1, "entries": [], "faults": [{"kind": "race", "booking_request_id": "r1", "resource_id": None}]},
+    {"version": 1, "entries": [], "faults": [{"kind": "confirm_fails", "booking_request_id": "r1", "resource_id": 7}]},
     {"version": 1, "entries": [dict(entry("a", "dr-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z"), status="held")],
      "faults": []},
     {"version": 1, "entries": [dict(entry("a", "dr-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z"), held_at="today")],
@@ -1058,3 +1060,282 @@ def test_r2_a_clean_up_whose_read_fails_deletes_nothing():
     assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("calendar_busy", "rollback_failed"), True)
     assert not [e for e in res.evidence if e["op"] == "delete"]
     assert sorted(e["entry_id"] for e in c.snapshot()["entries"]) == sorted(["late", f"{bw.booking_id('client-aa', 'r1')}-hyg-a"])
+
+
+# ------------------------------------------------------------------------------------------------ AEGIS round 3
+# The Inquisitor's round-3 probes (scratchpad inq3-f6/ev/rt-inquisitor), copied into test form; their common_f6
+# pack, authority, request and entry helpers are reproduced here as R3_*.
+R3_NOW = "2026-06-01T15:00:00Z"
+R3_AUTH = {"authority_id": "auth-1", "client_id": "client-a", "tier": 0, "action": "write_booking",
+           "granted_by": "Dana Lee", "granted_at": "2026-01-01T00:00:00Z", "revoked_at": None}
+
+
+def r3_pack(resources=("chair-1", "chair-2"), needs=(("chair-1",),)):
+    return {"client_id": "client-a", "time_zone": "America/Los_Angeles", "slot_minutes": 30, "lead_time_minutes": 60,
+            "hours": {d: [["09:00", "17:00"]] for d in bw.DAYS}, "resources": list(resources),
+            "services": {"cleaning": {"duration_minutes": 60, "buffer_minutes": 15, "price": "129",
+                                      "needs": [list(g) for g in needs]}}}
+
+
+def r3_req(rid="breq-x", start="2026-06-02T10:00", received="2026-06-01T14:00:00Z"):
+    return {"booking_request_id": rid, "received_at": received, "service_id": "cleaning", "start_local": start,
+            "asks_price": False, "caller_stated_price": None}
+
+
+def r3_entry(eid, res, start, end, client="client-b", bid="bk-clientb", rid="breq-b7", status="pending"):
+    return {"entry_id": eid, "resource_id": res, "booking_id": bid, "booking_request_id": rid, "client_id": client,
+            "service_id": "cleaning", "start": start, "end": end, "status": status, "held_at": R3_NOW}
+
+
+R3_EID = bw.booking_id("client-a", "breq-x") + "-chair-1"
+
+
+def _r3_twin_cleanup():
+    twin = r3_entry(R3_EID, "chair-2", "2026-06-03T20:00Z", "2026-06-03T21:00Z")
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "foreign_after_write", "booking_request_id": "breq-x", "resource_id": "chair-1", "entry": twin}]})
+    res = bw.execute(c, r3_pack(), R3_AUTH, [r3_req()], R3_NOW)
+    return res.decisions[0], res, c
+
+
+def test_r3_dup_id_cleanup_never_deletes_the_twin():
+    d, res, c = _r3_twin_cleanup()
+    left_b = sum(1 for e in c.snapshot()["entries"] if e["client_id"] == "client-b")
+    dels = [x for x in res.evidence if x["op"] == "delete" and x["result"] == "ok"]
+    assert not (left_b == 0 and dels)                                     # the probe's CLAIM_FALSIFIED condition
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("duplicate_entry_ids", "readback_failed"), True)
+    assert not [x for x in res.evidence if x["op"] in ("delete", "confirm")]
+    assert ("read:read_back", "duplicate_entry_ids") in [(x["op"], x["result"]) for x in res.evidence]
+    assert sorted(e["client_id"] for e in c.snapshot()["entries"]) == ["client-a", "client-b"]
+
+
+def _r3_twin_replay():
+    twin = r3_entry(R3_EID, "chair-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z")
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "race", "booking_request_id": "breq-s", "resource_id": None, "entry": twin}]})
+    d1 = bw.execute(c, r3_pack(), R3_AUTH, [r3_req()], R3_NOW).decisions[0]
+    r2 = bw.execute(c, r3_pack(), R3_AUTH, [r3_req("breq-s", "2026-06-02T14:00", "2026-06-01T13:00:00Z"), r3_req()],
+                    R3_NOW)
+    return d1, r2, c
+
+
+def test_r3_a_replay_never_ignores_a_twin_that_overlaps_it():
+    d1, r2, c = _r3_twin_replay()
+    s, x = r2.decisions
+    assert d1.outcome == "booked"
+    at = [e for e in c.snapshot()["entries"] if e["resource_id"] == "chair-1" and e["start"] == "2026-06-02T17:00Z"]
+    assert not (x.outcome == "booked" and x.caller_line.startswith("You are booked") and len(at) >= 2)
+    assert (x.outcome, x.reasons, x.needs_person, x.idempotent_replay) == \
+        ("take_message", ("calendar_unreadable", "duplicate_entry_ids"), True, False)
+    assert (s.outcome, s.reasons, s.needs_person) == ("take_message", ("calendar_unreadable", "duplicate_entry_ids"),
+                                                      True)
+
+
+def test_r3_with_duplicate_detection_off_the_replay_overlap_still_refuses(monkeypatch):
+    """Rule 2 stands on its own: only an entry proven ours by the full client-scoped predicate is left out of the
+    replay's overlap check, so the twin (same entry id, another client) still counts."""
+    monkeypatch.setattr(bw, "_duplicate_ids", lambda entries: False)
+    _, r2, _ = _r3_twin_replay()
+    x = r2.decisions[1]
+    assert (x.outcome, x.reasons, x.needs_person) == ("take_message", ("readback_conflict",), True)
+
+
+def test_r3_with_duplicate_detection_off_no_delete_is_issued_for_an_id_shown_twice(monkeypatch):
+    """Rule 3 stands on its own: a delete goes only to an entry the read just before it showed exactly once."""
+    monkeypatch.setattr(bw, "_duplicate_ids", lambda entries: False)
+    d, res, c = _r3_twin_cleanup()
+    assert not [x for x in res.evidence if x["op"] == "delete"]
+    assert d.needs_person and "rollback_failed" in d.reasons and d.outcome == "take_message"
+    assert sorted(e["client_id"] for e in c.snapshot()["entries"]) == ["client-a", "client-b"]
+
+
+def test_r3_with_duplicate_detection_off_the_final_read_overlap_ignores_ids_alone(monkeypatch):
+    monkeypatch.setattr(bw, "_duplicate_ids", lambda entries: False)
+    twin = r3_entry(R3_EID, "chair-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z")
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "foreign_before_confirm", "booking_request_id": "breq-x", "resource_id": None, "entry": twin}]})
+    d = bw.execute(c, r3_pack(), R3_AUTH, [r3_req()], R3_NOW).decisions[0]
+    assert d.outcome != "booked" and d.needs_person
+
+
+def test_r3_the_proven_ours_predicate_needs_client_request_and_entry_id():
+    run_ = bw._Run(bw._read_pack(r3_pack()), None, 0, None, False)
+    bid = bw.booking_id("client-a", "breq-x")
+    mine = r3_entry(R3_EID, "chair-1", "a", "b", client="client-a", bid=bid, rid="breq-x")
+    assert run_._proven_ours(mine, "breq-x", bid, {R3_EID})
+    assert not run_._proven_ours(dict(mine, client_id="client-b"), "breq-x", bid, {R3_EID})
+    assert not run_._proven_ours(dict(mine, booking_id="bk-z", booking_request_id="breq-y"), "breq-x", bid, {R3_EID})
+    assert not run_._proven_ours(mine, "breq-x", bid, {"other"})
+
+
+def test_r3_every_overlap_check_counts_an_entry_under_our_id_that_is_not_ours():
+    """Unit check of the rule (the end-to-end paths also refuse such an entry for being under an id we wrote)."""
+    run_ = bw._Run(bw._read_pack(r3_pack()), None, 0, None, False)
+    svc = run_.p["services"]["cleaning"]
+    bid = bw.booking_id("client-a", "breq-x")
+    start, end = _m("2026-06-02T17:00Z"), _m("2026-06-02T18:00Z")
+    ours = r3_entry(R3_EID, "chair-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", client="client-a", bid=bid,
+                    rid="breq-x")
+    twin = r3_entry(R3_EID, "chair-1", "2026-06-02T17:30Z", "2026-06-02T18:30Z")
+    assert run_._overlapped([ours, twin], [ours], ["chair-1"], svc, start, end, "breq-x", bid)
+    assert not run_._overlapped([ours], [ours], ["chair-1"], svc, start, end, "breq-x", bid)
+
+
+def test_r3_a_replay_counts_a_twin_of_its_entry_id_without_the_duplicate_check(monkeypatch):
+    monkeypatch.setattr(bw, "_duplicate_ids", lambda entries: False)
+    bid = bw.booking_id("client-a", "breq-x")
+    ours = r3_entry(R3_EID, "chair-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", client="client-a", bid=bid,
+                    rid="breq-x", status="confirmed")
+    twin = r3_entry(R3_EID, "chair-1", "2026-06-02T17:30Z", "2026-06-02T18:30Z", status="confirmed")
+    d = bw.execute(bw.FixtureCalendar({"version": 1, "entries": [ours, twin], "faults": []}), r3_pack(), R3_AUTH,
+                   [r3_req()], R3_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_conflict",), True)
+
+
+def _twins(resource="chair-2", start="2026-06-05T17:00Z", end="2026-06-05T18:00Z"):
+    return [r3_entry("dupe", resource, start, end, status="confirmed"),
+            r3_entry("dupe", resource, "2026-06-06T17:00Z", "2026-06-06T18:00Z", status="confirmed")]
+
+
+def test_r3_a_calendar_state_with_duplicate_ids_is_accepted_and_every_read_of_it_fails():
+    c = bw.FixtureCalendar({"version": 1, "entries": _twins(), "faults": []})
+    res = bw.execute(c, r3_pack(), R3_AUTH, [r3_req()], R3_NOW)
+    d = res.decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("calendar_unreadable", "duplicate_entry_ids"),
+                                                      True)
+    assert [(x["op"], x["result"]) for x in res.evidence] == [("read:before_write", "duplicate_entry_ids")]
+    assert "booked" not in d.caller_line and d.caller_line == bw.MESSAGE_LINE
+
+
+def test_r3_the_dry_run_fails_closed_on_duplicate_ids_too():
+    c = bw.FixtureCalendar({"version": 1, "entries": _twins(), "faults": []})
+    d = bw.plan(c, r3_pack(), R3_AUTH, [r3_req()], R3_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("calendar_unreadable", "duplicate_entry_ids"),
+                                                      True)
+    assert c.snapshot()["entries"] == _twins()
+
+
+def test_r3_the_final_read_with_duplicate_ids_is_never_booked_and_deletes_nothing():
+    c = bw.FixtureCalendar({"version": 1, "entries": _twins()[:1], "faults": [
+        {"kind": "foreign_before_confirm", "booking_request_id": "breq-x", "resource_id": None,
+         "entry": _twins()[1]}]})
+    res = bw.execute(c, r3_pack(), R3_AUTH, [r3_req()], R3_NOW)
+    d = res.decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("duplicate_entry_ids", "readback_failed"), True)
+    assert not [x for x in res.evidence if x["op"] == "delete"]
+    assert [e["status"] for e in c.snapshot()["entries"] if e["client_id"] == "client-a"] == ["confirmed"]
+
+
+def test_r3_a_clean_up_read_with_duplicate_ids_deletes_nothing():
+    p = r3_pack(("chair-1", "room-1", "room-2"), (("chair-1",), ("room-1",)))
+    twin = r3_entry(R3_EID, "room-2", "2026-06-03T20:00Z", "2026-06-03T21:00Z")
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [   # the twin also moves the version: a conflict
+        {"kind": "foreign_after_write", "booking_request_id": "breq-x", "resource_id": "chair-1", "entry": twin}]})
+    res = bw.execute(c, p, R3_AUTH, [r3_req()], R3_NOW)
+    d = res.decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == \
+        ("take_message", ("calendar_busy", "duplicate_entry_ids", "rollback_failed"), True)
+    assert not [x for x in res.evidence if x["op"] == "delete"]
+    assert sorted(e["client_id"] for e in c.snapshot()["entries"]) == ["client-a", "client-b"]
+
+
+def test_r3_a_verifying_read_with_duplicate_ids_is_not_clean():
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "corrupt_write", "booking_request_id": "breq-x", "resource_id": "chair-1"}]})
+    real = c.delete
+
+    def delete_then_twins(eid):
+        real(eid)
+        c._entries.extend(_twins())
+
+    c.delete = delete_then_twins
+    d = bw.execute(c, r3_pack(), R3_AUTH, [r3_req()], R3_NOW).decisions[0]
+    assert (d.outcome, d.needs_person) == ("take_message", True)
+    assert {"duplicate_entry_ids", "rollback_failed", "vendor_write_failed"} <= set(d.reasons)
+
+
+def test_r3_a_closing_read_with_duplicate_ids_offers_nothing_and_asks_a_person():
+    block = r3_entry("blk", "chair-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", status="confirmed")
+    c = bw.FixtureCalendar({"version": 1, "entries": [block], "faults": []})
+    real, n = c.read, [0]
+
+    def second_read_has_twins():
+        n[0] += 1
+        if n[0] == 2:
+            c._entries.extend(_twins())
+        return real()
+
+    c.read = second_read_has_twins
+    d = bw.execute(c, r3_pack(), R3_AUTH, [r3_req()], R3_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person, d.alternatives) == \
+        ("take_message", ("alternatives_unavailable", "duplicate_entry_ids", "slot_taken"), True, ())
+
+
+R3_TWO = r3_pack(("chair-1", "room-1"), (("chair-1",), ("room-1",)))
+
+
+def test_r3_partial_confirm_probe_a_retry_finds_half_a_booking_and_asks_a_person():
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": []})
+    real, n = c.confirm, [0]
+
+    def flaky(eid):
+        n[0] += 1
+        if n[0] == 2:
+            raise bw.VendorError("second confirm fails")
+        return real(eid)
+
+    c.confirm = flaky
+    d = bw.execute(c, R3_TWO, R3_AUTH, [r3_req()], R3_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("confirm_failed", "rollback_failed"), True)
+    assert [(e["resource_id"], e["status"]) for e in c.snapshot()["entries"]] == [("chair-1", "confirmed")]
+    d2 = bw.execute(c, R3_TWO, R3_AUTH, [r3_req()], "2026-06-01T15:10:00Z").decisions[0]
+    assert not (d.outcome == "booked" or not d.needs_person or d2.outcome == "booked")
+    assert (d2.outcome, d2.reasons, d2.needs_person) == ("take_message", ("partial_booking",), True)
+
+
+def test_r3_the_per_resource_confirm_fault_and_the_clean_up_reads_again_after_confirms():
+    fault = {"kind": "confirm_fails", "booking_request_id": "breq-x", "resource_id": "room-1"}
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [fault]})
+    res = bw.execute(c, R3_TWO, R3_AUTH, [r3_req(), r3_req(received="2026-06-01T14:00:30Z")], R3_NOW)
+    a, b = res.decisions
+    assert (a.outcome, a.reasons, a.needs_person) == ("take_message", ("confirm_failed", "rollback_failed"), True)
+    assert (b.outcome, b.reasons, b.needs_person) == ("take_message", ("partial_booking",), True)
+    ops = [(x["op"], x["result"]) for x in res.evidence]
+    i = ops.index(("confirm", "failed"))
+    assert ops[i + 1] == ("read:before_cleanup", "ok")
+    assert ("delete", "failed") not in ops                              # the confirmed entry is not even tried
+    assert [(e["resource_id"], e["status"]) for e in c.snapshot()["entries"]] == [("chair-1", "confirmed")]
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [dict(fault, resource_id="chair-1")]})
+    d = bw.execute(c, R3_TWO, R3_AUTH, [r3_req()], R3_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("confirm_failed",), True)
+    assert c.snapshot()["entries"] == []
+
+
+@pytest.mark.parametrize("change", ["service", "time", "bid", "extra"])
+def test_r3_confirmed_entries_of_ours_that_are_not_one_whole_booking_are_partial(change):
+    bid = bw.booking_id("client-a", "breq-x")
+    base = dict(client="client-a", bid=bid, rid="breq-x", status="confirmed")
+    es = [r3_entry(f"{bid}-chair-1", "chair-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", **base),
+          r3_entry(f"{bid}-room-1", "room-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", **base)]
+    if change == "service":
+        es[1]["service_id"] = "massage"
+    elif change == "time":
+        es[1]["end"] = "2026-06-02T18:30Z"
+    elif change == "bid":
+        es[1]["booking_id"] = "bk-other"
+    else:
+        es.append(r3_entry(f"{bid}-room-2", "room-2", "2026-06-02T17:00Z", "2026-06-02T18:00Z", **base))
+    p = r3_pack(("chair-1", "room-1", "room-2"), (("chair-1",), ("room-1", "room-2")))
+    d = bw.execute(bw.FixtureCalendar({"version": 1, "entries": es, "faults": []}), p, R3_AUTH, [r3_req()],
+                   R3_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("partial_booking",), True)
+
+
+def test_r3_a_whole_confirmed_booking_of_ours_at_another_time_is_the_plain_id_conflict():
+    bid = bw.booking_id("client-a", "breq-x")
+    base = dict(client="client-a", bid=bid, rid="breq-x", status="confirmed")
+    es = [r3_entry(f"{bid}-chair-1", "chair-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", **base),
+          r3_entry(f"{bid}-room-1", "room-1", "2026-06-02T17:00Z", "2026-06-02T18:00Z", **base)]
+    d = bw.execute(bw.FixtureCalendar({"version": 1, "entries": es, "faults": []}), R3_TWO, R3_AUTH,
+                   [r3_req(start="2026-06-02T11:00")], R3_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("request_id_conflict",), False)
