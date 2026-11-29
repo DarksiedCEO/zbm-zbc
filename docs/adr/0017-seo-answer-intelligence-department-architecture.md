@@ -1605,3 +1605,79 @@ non-request exemption ignores letter case and outer spaces; a review whose revie
 rule is flagged for removal even when its id, stars or text cannot be read (a review or reviewer object that is not
 exactly a dict, or holds a key that is not exactly a str, is unreadable as a whole and is not flagged; plain
 json.loads never produces one). Round 8 found no High.
+
+## Amendment — CI-1 product-change watcher (Nov 28 2026; MVP spec v0.1, Competitive Intelligence)
+
+Placed here because the spec homes CI-1 in seo-py (it will share the fetch and diff primitives), and this ADR governs
+seo-py; nothing in it is Search & Answer specific. `services/seo-py/src/change_watcher.py`, one job: given the
+captured versions of competitor pricing and changelog pages, report every real product change between consecutive
+readable versions and stay silent on noise. Deterministic, standard library only, pure (no network, clock or
+randomness). **At MVP nothing is fetched**: the input is the page versions. There is no live wiring; the Wave 1
+fetcher is not connected.
+
+| Case | Status |
+|---|---|
+| A captured version that was logged in, has "@" or a credential name anywhere in its address (query or fragment key, or a key-like token after decoding), or holds the word "password" anywhere in its raw HTML, as written or after repeated unescaping (read as a login wall; a scan with no tag parsing, run before the page parse) | `refused` (never log in) |
+| An address that is not strictly plain: a backslash, "@", whitespace, a control or non-ASCII character, or a host that is not letters-digits-hyphens labels | `refused` |
+| A capture record that does not say exactly `robots_allowed: true` and `terms_allowed: true` | `refused` (never beyond robots rules, never against site terms) |
+| No capture record and not fixture data (the pool's fixture label and a strictly parsed `.test`, `example.com` or `*.example.com` host) | `refused` |
+| The first readable, unrefused version of a page | `baseline` |
+| Only the listed noise changed: csrf-token meta, A/B headline text, cookie banner (text and a button), footer `Updated <date>. Session <n>`, testimonial order, `utm_*` / `gclid` / `fbclid` / `msclkid` / `dclid` and query-parameter order (in links and in the page's own address), `nonce` attributes, comments, whitespace, feature-list order | `no_change` |
+| A plan's price, a plan's features, a new or removed plan, new changelog entries, the terms | `changed`, with each change (`price_change` from/to, `new_feature`, `removed_feature`, `new_plan`, `removed_plan`, `terms_change` from/to) |
+| Anything else on the page changed; the changelog's earlier entries rewritten or redated; the page kind or address changed; a negative price; a headline or cookie banner that mentions an amount or terms (on the baseline, or when those texts change); plan, price, feature, entry or terms text outside printable ASCII | `needs_review` (a person checks), with the changes still listed |
+| A page not in the fixed form (html > head + body; plan, entry and terms blocks exactly as documented and only directly inside body; one terms block; plans or entries, not both) | `needs_review`, never silent; it never becomes the baseline, so the next readable version is diffed against the last readable one and no change is lost |
+| Malformed input (not a list of snapshot objects with exactly the documented fields and exact types; a duplicate page version; past the size bounds) | ValueError, nothing else |
+
+Refused and unreadable versions are never diffed and never become the baseline. **Bars on the DEV seeds** (and three
+more cert seeds, `services/seo-py/tests/test_change_watcher.py`): planted changes caught exactly 86/86 (dev-a), 87/87
+(dev-b), 89/89 (dev-c); noise-only versions silent 184/184, 183/183, 181/181; 0 mismatches against the key, 0 reviews,
+0 refusals (spec bar: >= 95% caught, >= 90% noise suppressed). A grader self-test proves one missed change and one
+false alarm are each noticed. The test never imports the pool's oracle and the module never reads an answer field.
+
+**Disclosed limits:**
+- Only the pool's fixed page form is read. A real competitor page in any other layout is `needs_review` on every
+  version until a per-site page profile exists; so is any page whose scripts, styles or other markup change between
+  captures (they are kept as the page's "rest", on purpose).
+- App-store and docs page shapes are not read (the pool does not build them yet).
+- Any non-ASCII character in plan, price, feature, entry or terms text goes to a person, so pages in other languages
+  or with accented letters or currency signs other than `$` always need review.
+- Testimonial text, comments and declarations are not judged as product content; a product claim placed only in an
+  HTML comment is not seen.
+- Credential-named query parameters are an exact list (`CREDENTIAL_PARAMS`); an address carrying a credential under
+  another name is not detected. The login-wall check is the word "password" anywhere in the raw HTML (over-blocks; see round 2); a login form that never says "password" in any form or encoding it unescapes is not detected.
+- The robots and terms must-nevers are judged from the capture record the fetcher will attach; at MVP no such record
+  exists and the watcher cannot check robots rules or site terms itself.
+
+AEGIS round 1 for CI-1 (Nov 28 2026, Inquisitor on 94ba8f3c; 3 Highs, fixed and the probes replayed):
+- **A login wall on a malformed page was not refused**: the password flag was lost when the parse failed (an unclosed
+  form or p, a stray `</div>`, `<br></br>`). A tolerant regex scan of the raw HTML now runs before and independent of
+  the parse: any `<input` tag whose text, entities decoded, NFKC'd, casefolded and with whitespace removed, contains
+  "password" is refused (broader than the type attribute on purpose); an error in the scan counts as a wall.
+- **Credentials in the address were accepted** in the fragment, after a `;` separator, or with an encoded trailing
+  space. Query and fragment are now split on `&` and `;`, each key percent-decoded (repeatedly, `+` as space),
+  NFKC'd, stripped and casefolded; the decoded, folded address is also scanned for any listed name followed by `=`
+  or `:`. Any `@` refuses.
+- **A real host passed as fixture data** (`https://competitor.com\.test/`: browsers read `\` as `/`). An address with a
+  backslash, `@`, whitespace, a control or non-ASCII character, or a host that is not LDH labels is now refused (it
+  used to be a ValueError for some of these; a refusal names the reason), and the fixture-host rule applies to the
+  strictly parsed host.
+- Review items: a headline or cookie banner whose text mentions an amount or terms (a digit, `%`, a currency sign,
+  non-ASCII, or a word of `NOISE_TERMS_WORDS`) now goes to a person on the baseline and whenever those texts change
+  (the word list misses terms it does not know: disclosed); tracking parameters on the page's own address are now
+  noise, as in links. The pool generator crash on one fresh seed (a removed feature on an empty list) is recorded by
+  the reviewer for the pool owner; the pool is unchanged. DEV-seed bars unchanged (262/262 caught, 548/548 silent).
+
+AEGIS round 2 for CI-1 (Nov 28 2026, Inquisitor on 8f7ad116; 1 High, fixed and the probe replayed):
+- **A quoted `>` in an earlier attribute hid the password field** (`<input placeholder="a>b" type="password">`): the
+  round-1 tag scan stopped at the first `>`. The scan now does no tag parsing at all: the page is refused when the
+  word "password" appears anywhere in the raw HTML, as written and after each round of `html.unescape` until it stops
+  changing (NFKC, casefold, whitespace and format characters removed; still changing after 10 rounds, or any scan
+  error, refuses). This also covers a password field inside an iframe `srcdoc` written with `&lt;`.
+  **Known over-block (disclosed):** a pricing or changelog page that merely says "password" anywhere ("Forgot your
+  password?", a feature named "Password manager", a script) is refused and never diffed.
+- Review items: spelled amounts in a headline or banner ("twenty dollars a week") now go to a person: `dollar(s)`,
+  `cent(s)`, `buck(s)`, `week`, `weekly`, `day`, `daily` and the number words zero-twenty, the tens, hundred,
+  thousand, million, dozen, half and quarter were added to `NOISE_TERMS_WORDS`, which remains an incomplete list
+  (disclosed). Credential keys are checked part by part, so `token[]=`, `token.x=` and `a[token]=` refuse (also in
+  the key-like scan of the decoded address); `phpsessid` and `jsessionid` were added (`sid` and `session` were
+  already listed). DEV-seed bars unchanged (262/262 caught, 548/548 silent).
