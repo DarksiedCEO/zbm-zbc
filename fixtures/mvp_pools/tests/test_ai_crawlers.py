@@ -30,6 +30,21 @@ def body(cfg: dict) -> str:
 
 
 class Corpus(unittest.TestCase):
+    def test_rcc10_a_disallow_ending_in_index_html_derives_nothing(self):
+        """AEGIS C3 round 10: the oracle's index rule applies to allows only (the same cases as the gate's test)."""
+        cases = (("Allow: /shop", "Disallow: /%73hop/", "Disallow: /shop/index.html"),
+                 ("Allow: /shop", "Disallow: /%73hop/", "Disallow: /shop/index.htm?x"),
+                 ("Allow: /s", "Disallow: /%73hop/", "Disallow: /*/index.html"))
+        for rules in cases:
+            pairs = [(r.startswith("Allow"), r.split(":", 1)[1].strip()) for r in rules]
+            self.assertFalse(ai_crawlers_oracle.robots_cc_blocks(pairs, "/shop/"), rules)
+            for name in ai_crawlers.CRAWLERS:
+                text = f"User-agent: {name}\n" + "\n".join(rules) + "\n"
+                cfg = {"paths": ["/shop/"], "robots": {"status": 200, "redirects": 0, "body_b64_lines": [
+                    base64.b64encode(text.encode("utf-8")).decode("ascii")]}}
+                reasons, blocked = ai_crawlers_oracle.robots_reasons(cfg, name)
+                self.assertEqual((reasons, blocked), ({"reader_disagreement"}, set()), (rules, name))
+
     def test_the_vendored_fold_is_byte_identical_to_seo_py(self):
         """The oracle reads user-agent letters with the gate's own fold (AEGIS C3 round 3); a drifted copy would let
         the two disagree, so the bytes are pinned to services/seo-py/src/lookalikes.py."""

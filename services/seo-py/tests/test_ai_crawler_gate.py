@@ -840,6 +840,24 @@ def test_a_spelling_of_robots_txt_goes_through_the_disagreement_guard(path):
     assert (v.verdict, v.finding, v.reasons) == ("review", "person_checks", ("reader_disagreement",))
 
 
+# AEGIS round 10: the index rule applies to allows only. Each case is blocked by the RFC reading ("/%73hop/" decodes
+# to "/shop/" and outranks "/shop") and allowed by robots.cc (which does not decode and has no rule deriving "/shop/$"
+# from a disallow), so it is review; a gate that also derived "<dir>/$" from a disallow would say blocked / ok.
+RCC10_DISALLOW_INDEX = [
+    ("Allow: /shop", "Disallow: /%73hop/", "Disallow: /shop/index.html"),
+    ("Allow: /shop", "Disallow: /%73hop/", "Disallow: /shop/index.htm?x"),
+    ("Allow: /s", "Disallow: /%73hop/", "Disallow: /*/index.html"),
+]
+
+
+@pytest.mark.parametrize("crawler", gate.CRAWLERS)
+@pytest.mark.parametrize("rules", RCC10_DISALLOW_INDEX)
+def test_rcc10_a_disallow_ending_in_index_html_derives_nothing(crawler, rules):
+    assert gate.rcc_blocked([(r.startswith("Allow"), r.split(":", 1)[1].strip()) for r in rules], "/shop/") is False
+    v = _one_crawler(crawler, f"User-agent: {crawler}\n" + "\n".join(rules) + "\n", "/shop/", "block")
+    assert (v.verdict, v.finding, v.reasons) == ("review", "person_checks", ("reader_disagreement",))
+
+
 def test_a_path_where_the_readings_disagree_is_never_ok_with_want_block():
     v = run(cfg("User-agent: *\nAllow: /shop/index.html\nDisallow: /shop/\nDisallow: /y\n", paths=("/shop/", "/y"),
                 ClaudeBot={"want": "block"}))["ClaudeBot"]
