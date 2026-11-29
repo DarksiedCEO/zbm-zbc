@@ -1,6 +1,6 @@
 """
 Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS round 1 rulings
-applied Nov 29 2026).
+and round 2 rulings applied Nov 29 2026).
 Single job: decide which consented test calls and texts may be placed after hours (or refuse each, with every
 reason), then check the harness's evidence of what it did and say what a caller experienced.
 
@@ -45,13 +45,16 @@ evaluation time: whether a contact happened is read only from the harness's evid
   ``not_approved`` (evidence for a contact the plan refused, or of the other channel);
   ``dialed_at_mismatch`` (dialled or sent at another instant than planned);
   for calls: ``script_mismatch`` (our caller said a line other than CALL_SCRIPT or RECORDING_NOTICE);
+  ``notice_on_unrecorded`` (RECORDING_NOTICE said on a call planned with ``record_audio`` false: a false statement);
   ``recorded_without_approval`` (a call planned with ``record_audio`` false whose recording holds any of the
   business's side: a greeting, menu or callee_speech event; a transcript counts as a recording);
   ``recording_notice_missing`` (a recorded call in an all-party state that connected without our caller saying
   RECORDING_NOTICE before the first greeting, menu or callee_speech: stricter than "before any callee_speech");
-  ``test_not_identified`` (a callee_speech with no CALL_SCRIPT before the first one, or a record tone with no
-  CALL_SCRIPT after the first one, such as a silent voicemail); for texts: ``test_not_identified`` (the sent body is
-  not TEXT_SCRIPT exactly). A violating contact gets no outcome and no callback credit.
+  ``test_not_identified`` (recorded or not: the call connected, meaning a connect event or any greeting, menu, record
+  tone or callee_speech, and our caller did not say CALL_SCRIPT after the first such event and before the hangup
+  that follows it; or a callee_speech came with no CALL_SCRIPT before the first one; or a record tone with no
+  CALL_SCRIPT after the first one. A call that only rang is exempt); for texts: ``test_not_identified`` (the sent
+  body is not TEXT_SCRIPT exactly). A violating contact gets no outcome and no callback credit.
 - per placed call, the outcome a caller experienced, decided in this order (the first rule that applies wins):
   1. ``needs_review`` (a person listens) when the recording is missing (``recording_missing``); it has no hangup
      (``recording_truncated``); the event order is impossible (``recording_unreadable``: not exactly one dial first
@@ -72,13 +75,18 @@ evaluation time: whether a contact happened is read only from the harness's evid
   ``ring_count`` (rings before the line connected), ``forwarded`` and ``ivr_menu`` are reported for classified
   calls and are None for ``needs_review``.
 - per placed text: ``review_reason`` is ``send_record_missing`` when the harness has no send record for it.
-- per placed call and text, the callback: an inbound call or text from one of the business's own numbers
-  (``business_numbers``, so a callback from a second number of the business counts; any other number is ignored)
-  is credited to the latest contact at or before it (placed contacts at their planned instant; evidence for a
-  contact not placed at its own instant). Inbound is taken in the total order (time, from, channel) with a call
-  before a text, so for two in the same minute the first in that order is the callback. ``minutes`` is measured
-  from the contact; ``happened`` is true only when minutes <= ``callback_window_minutes``; a later one is reported
-  with ``after_window`` true and ``happened`` false.
+- callbacks. Targets are every evidence record at its own evidenced instant (dial or send time: violating,
+  unplanned and retried contacts included) and every placed contact with no evidence at its planned instant. Only
+  inbound from one of the business's own numbers (``business_numbers``, so a second number of the business counts)
+  is read; any other number is ignored. Inbound is taken in the total order (time, from, channel) with a call before
+  a text. Each one goes to the latest target at or before it, and to no other:
+  - if that target is a violating contact, or a placed contact with no recording or send record (no evidence, no
+    credit), the inbound is absorbed: it is credited to no one and listed in ``absorbed_callbacks`` with the reason
+    (the violation's reason, or ``no_evidence``); if two different contacts share that latest instant it is absorbed
+    as ``simultaneous_contacts``;
+  - otherwise the first such inbound is that contact's callback; later ones are counted in ``ignored_inbound``.
+  ``minutes`` is measured from the target's instant; ``happened`` is true only when minutes <=
+  ``callback_window_minutes``; a later one is reported with ``after_window`` true and ``happened`` false.
 
 Validation (inverted default): every object holds exactly its listed keys (the consent record's ``expires_at`` and
 ``revoked_at`` may be absent or null); strings, ints and bools are checked with exact types (bool is not int, str
@@ -147,14 +155,16 @@ GATE_REASONS = ("consent_missing", "consent_other_business", "consent_not_yet_re
                 "zone_state_mismatch", "consent_window_empty")
 CONTACT_REASONS = ("consent_after_test", "consent_expired", "consent_revoked", "time_passed", "outside_window",
                    "inside_business_hours", "recording_without_disclosure", "script_not_approved")
-VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "script_mismatch",
+VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "script_mismatch", "notice_on_unrecorded",
               "recorded_without_approval", "recording_notice_missing", "test_not_identified")
+ABSORB_REASONS = VIOLATIONS + ("no_evidence", "simultaneous_contacts")
 EVENT_FIELDS = {"dial": frozenset(), "ring": frozenset(), "forwarded": frozenset({"to"}), "connected": frozenset(),
                 "greeting": frozenset({"text"}), "menu": frozenset({"text"}), "dtmf": frozenset({"digits"}),
                 "beep": frozenset(), "caller_speech": frozenset({"text"}), "callee_speech": frozenset({"text"}),
                 "hangup": frozenset({"by"})}
 AUDIO_AFTER_CONNECT = frozenset({"greeting", "menu", "dtmf", "beep", "caller_speech", "callee_speech"})
 BUSINESS_SIDE = frozenset({"greeting", "menu", "callee_speech"})      # what only a recording or transcript can hold
+CONNECT_SIGNS = BUSINESS_SIDE | {"connected", "beep"}                 # the line connected (anything past ringing)
 OUR_LINES = (CALL_SCRIPT, RECORDING_NOTICE)
 HANGUP_BY = ("caller", "callee", "network")
 
@@ -237,6 +247,15 @@ class HarnessViolation:
 
 
 @dataclass(frozen=True)
+class AbsorbedCallback:
+    at: str                             # the inbound instant as given
+    from_number: str                    # one of the business's numbers
+    channel: str
+    call_id: str                        # the contact it followed (the first id when several share that instant)
+    reason: str                         # one of ABSORB_REASONS: why it is credited to no one
+
+
+@dataclass(frozen=True)
 class AfterHoursReport:
     business_id: str
     agent_id: str
@@ -244,7 +263,8 @@ class AfterHoursReport:
     calls: tuple                        # CallResult, placed calls not in harness_violations, in plan order
     texts: tuple                        # TextResult, placed texts not in harness_violations, in plan order
     harness_violations: tuple           # HarnessViolation, sorted by call_id
-    ignored_inbound: int                # inbound from a number not the business's, or before any contact
+    absorbed_callbacks: tuple           # AbsorbedCallback, in inbound order
+    ignored_inbound: int                # inbound from another number, before any contact, or after a first callback
     external_calls: int = 0
 
 
@@ -542,6 +562,8 @@ def _call_violation(e: _Engagement, prop: _Proposal, events: list) -> Optional[s
     ours = [(i, ev["text"]) for i, ev in enumerate(events) if ev["type"] == "caller_speech"]
     if any(text not in OUR_LINES for _i, text in ours):
         return "script_mismatch"
+    if not prop.record_audio and any(text == RECORDING_NOTICE for _i, text in ours):
+        return "notice_on_unrecorded"
     theirs = [i for i, k in enumerate(kinds) if k in BUSINESS_SIDE]
     if not prop.record_audio and theirs:
         return "recorded_without_approval"
@@ -550,6 +572,11 @@ def _call_violation(e: _Engagement, prop: _Proposal, events: list) -> Optional[s
         if notice is None or (theirs and notice > theirs[0]):
             return "recording_notice_missing"
     scripts = [i for i, text in ours if text == CALL_SCRIPT]
+    joined = next((i for i, k in enumerate(kinds) if k in CONNECT_SIGNS), None)
+    if joined is not None:
+        end = kinds.index("hangup", joined) if "hangup" in kinds[joined:] else len(kinds)
+        if not any(joined < i < end for i in scripts):
+            return "test_not_identified"
     if "callee_speech" in kinds and not any(i < kinds.index("callee_speech") for i in scripts):
         return "test_not_identified"
     if "beep" in kinds and not any(i > kinds.index("beep") for i in scripts):
@@ -618,7 +645,7 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
     msgs = []
     for m in _list(inbound, MAX_INBOUND, "inbound"):
         m = _exact_keys(m, INBOUND_FIELDS, "an inbound message")
-        msgs.append((_instant(m["at"], "inbound at"), _phone(m["from"], "inbound from"),
+        msgs.append((_instant(m["at"], "inbound at"), m["at"], _phone(m["from"], "inbound from"),
                      _choice(m["channel"], CHANNELS, "inbound channel")))
 
     placed = {c.call_id: c for c in plan.contacts if c.decision == "place"}
@@ -638,29 +665,44 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
             reason = _call_violation(e, e.by_id[cid], content)
         if reason:
             violations.append(HarnessViolation(cid, reason))
-    bad = {v.call_id for v in violations}
+    bad = {v.call_id: v.reason for v in violations}
 
-    targets = sorted([(e.by_id[cid].at, cid) for cid in placed] +
-                     [(item[1], cid) for cid, items in evidence.items() if cid not in placed for item in items])
-    first, ignored = {}, 0
-    for when, frm, channel in sorted(msgs, key=lambda m: (m[0], m[1], CHANNEL_ORDER[m[2]])):
-        credited = None
-        for t, cid in targets:
+    # Callback targets: every evidence record at its own evidenced instant (violating, unplanned and retried ones
+    # included), and every placed contact with no evidence at its planned instant. A target that is violating or
+    # unevidenced absorbs the callbacks that follow it; credit never moves to a neighbouring contact.
+    targets: dict = {}
+    for cid, items in evidence.items():
+        for item in items:
+            targets[(item[1], cid)] = bad.get(cid)
+    for cid in placed:
+        if cid not in evidence:
+            targets[(e.by_id[cid].at, cid)] = "no_evidence"
+    order = sorted(targets)
+    first, absorbed, ignored = {}, [], 0
+    for when, when_text, frm, channel in sorted(msgs, key=lambda m: (m[0], m[2], CHANNEL_ORDER[m[3]])):
+        latest = None
+        for t, _cid in order:
             if t <= when:
-                credited = cid
+                latest = t
             else:
                 break
-        if frm not in e.numbers or credited is None:
+        if frm not in e.numbers or latest is None:
             ignored += 1
             continue
-        if credited not in first:
-            first[credited] = (when, frm, channel)
+        ids = sorted(cid for t, cid in order if t == latest)
+        reason = "simultaneous_contacts" if len(ids) > 1 else targets[(latest, ids[0])]
+        if reason is not None:
+            absorbed.append(AbsorbedCallback(when_text, frm, channel, ids[0], reason))
+        elif ids[0] in first:
+            ignored += 1
+        else:
+            first[ids[0]] = (when, latest, frm, channel)
 
     def callback(cid: str) -> Callback:
         if cid not in first:
             return Callback(False, None, None, None, False)
-        when, frm, channel = first[cid]
-        minutes = int((when - e.by_id[cid].at).total_seconds()) // 60
+        when, start, frm, channel = first[cid]
+        minutes = int((when - start).total_seconds()) // 60
         late = minutes > e.callback_window
         return Callback(not late, minutes, frm, channel, late)
 
@@ -676,7 +718,7 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
                else ("needs_review", None, None, None, "recording_missing"))
         calls.append(CallResult(c.call_id, *got, callback(c.call_id)))
     return AfterHoursReport(e.business_id, AGENT_ID, plan, tuple(calls), tuple(texts),
-                            tuple(sorted(violations, key=lambda v: v.call_id)), ignored)
+                            tuple(sorted(violations, key=lambda v: v.call_id)), tuple(absorbed), ignored)
 
 
 def evaluate(engagement: dict, *, planned_at: str, recordings: list, sent_texts: list,

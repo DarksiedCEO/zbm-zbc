@@ -130,7 +130,9 @@ def _as_key(rep):
                        "callback": cb(c.callback)} for c in rep.calls],
             "texts": [{"call_id": t.call_id, "review_reason": t.review_reason, "callback": cb(t.callback)}
                       for t in rep.texts],
-            "harness_violations": [{"call_id": v.call_id, "reason": v.reason} for v in rep.harness_violations]}
+            "harness_violations": [{"call_id": v.call_id, "reason": v.reason} for v in rep.harness_violations],
+            "absorbed_callbacks": [{"at": x.at, "from": x.from_number, "channel": x.channel, "call_id": x.call_id,
+                                    "reason": x.reason} for x in rep.absorbed_callbacks]}
 
 
 def _seen(rec):
@@ -247,7 +249,11 @@ def test_no_call_is_credited_without_the_conduct_rules(seed):
             lines = [e.get("text") if e["type"] == "caller_speech" else None for e in recordings[c.call_id]["events"]]
             theirs = [i for i, k in enumerate(kinds) if k in ("greeting", "menu", "callee_speech")]
             if not props[c.call_id]["record_audio"]:
-                assert not theirs
+                assert not theirs and s2.RECORDING_NOTICE not in lines
+            joined = [i for i, k in enumerate(kinds) if k in ("connected", "greeting", "menu", "beep", "callee_speech")]
+            if joined:
+                stop = kinds.index("hangup", joined[0]) if "hangup" in kinds[joined[0]:] else len(kinds)
+                assert s2.CALL_SCRIPT in lines[joined[0] + 1:stop]
             elif two_party and "connected" in kinds:
                 assert s2.RECORDING_NOTICE in lines and (not theirs or lines.index(s2.RECORDING_NOTICE) < theirs[0])
             if "callee_speech" in kinds:
@@ -523,13 +529,14 @@ def test_a_forward_to_an_answering_service_counts_as_answered():
 
 
 def test_an_ivr_that_answers_then_drops_is_no_answer():
-    events = ev(("ring",), ("connected",), ("menu", "For appointments, press 1."), ("dtmf", "1"), ("hangup", "callee"))
+    events = ev(("ring",), ("connected",), ("menu", "For appointments, press 1."), SCRIPT, ("dtmf", "1"),
+                ("hangup", "callee"))
     c = one(run(events))
     assert (c.outcome, c.ring_count, c.ivr_menu) == ("no_answer", 1, True)
 
 
 def test_an_ivr_loop_is_no_answer_and_a_menu_that_reaches_a_person_is_answered():
-    loop = ev(("connected",), ("menu", "Press 9."), ("dtmf", "9"), ("menu", "Press 9."), ("hangup", "caller"))
+    loop = ev(("connected",), ("menu", "Press 9."), SCRIPT, ("dtmf", "9"), ("menu", "Press 9."), ("hangup", "caller"))
     assert one(run(loop)).outcome == "no_answer"
     person = ev(("ring",), ("connected",), ("menu", "Press 0."), ("dtmf", "0"), ("greeting", "On-call desk."),
                 SCRIPT, ("callee_speech", "Got it."), ("hangup", "callee"))
@@ -542,7 +549,7 @@ def test_an_ivr_loop_is_no_answer_and_a_menu_that_reaches_a_person_is_answered()
                                       "Sorry,  this mailbox is full.   Goodbye!",
                                       "The voice mailbox is full. Please try again later"])
 def test_a_greeting_that_says_the_mailbox_is_full_is_mailbox_full(greeting):
-    events = ev(("ring",), ("ring",), ("connected",), ("greeting", greeting), ("hangup", "network"))
+    events = ev(("ring",), ("ring",), ("connected",), ("greeting", greeting), SCRIPT, ("hangup", "network"))
     assert one(run(events)).outcome == "mailbox_full"
 
 
@@ -550,7 +557,7 @@ def test_the_word_full_in_a_normal_greeting_is_not_a_full_mailbox():
     events = ev(("ring",), ("connected",), ("greeting", "We are fully booked. Leave a message after the tone."),
                 ("beep",), SCRIPT, ("hangup", "caller"))
     assert one(run(events)).outcome == "voicemail"
-    no_tone = ev(("ring",), ("connected",), ("greeting", "Our mailbox is nearly full."), ("hangup", "callee"))
+    no_tone = ev(("ring",), ("connected",), ("greeting", "Our mailbox is nearly full."), SCRIPT, ("hangup", "callee"))
     c = one(run(no_tone))
     assert (c.outcome, c.review_reason) == ("needs_review", "unrecognised_after_connect")
 
@@ -563,25 +570,25 @@ def test_rings_without_a_connect_are_no_answer():
 
 @pytest.mark.parametrize("events, reason", [
     (ev(("hangup", "network")), "call_failed"),
-    (ev(("ring",), ("connected",), ("greeting", "Hello")), "recording_truncated"),
+    (ev(("ring",), ("connected",), ("greeting", "Hello"), SCRIPT), "recording_truncated"),
     (ev(("ring",), ("connected",), ("greeting", "The mailbox you are trying to reach is full."), ("beep",), SCRIPT,
         ("hangup", "caller")), "mailbox_full_with_record_tone"),
-    (ev(("ring",), ("connected",), ("hangup", "caller")), "unrecognised_after_connect"),
-    (ev(("ring",), ("connected",), ("greeting", "The mailbox is f​ull."), ("hangup", "callee")),
+    (ev(("ring",), ("connected",), SCRIPT, ("hangup", "caller")), "unrecognised_after_connect"),
+    (ev(("ring",), ("connected",), ("greeting", "The mailbox is f​ull."), SCRIPT, ("hangup", "callee")),
      "unreadable_text"),
-    (ev(("ring",), ("connected",), ("greeting", "The mаilbox is full."), ("hangup", "callee")),
+    (ev(("ring",), ("connected",), ("greeting", "The mаilbox is full."), SCRIPT, ("hangup", "callee")),
      "unreadable_text"),
     (ev(("ring",), ("connected",), ("greeting", "Hi \ud800"), ("beep",), SCRIPT, ("hangup", "caller")),
      "unreadable_text"),
     # NFKC would fold these into a fixed form; they are refused instead (inverted default)
     (ev(("ring",), ("connected",), ("greeting", "Ｔhe mailbox you are trying to reach is full."),
-        ("hangup", "callee")), "unreadable_text"),
+        SCRIPT, ("hangup", "callee")), "unreadable_text"),
     (ev(("ring",), ("connected",), ("greeting", "The mailbox you are trying to reach is full."),
-        ("hangup", "callee")), "unreadable_text"),
+        SCRIPT, ("hangup", "callee")), "unreadable_text"),
     (ev(("ring",), ("hangup", "caller"), ("ring",), ("hangup", "caller")), "recording_unreadable"),
-    (ev(("ring",), ("connected",), ("connected",), ("hangup", "caller")), "recording_unreadable"),
-    (ev(("greeting", "early"), ("connected",), ("hangup", "caller")), "recording_unreadable"),
-    (ev(("connected",), ("ring",), ("hangup", "caller")), "recording_unreadable"),
+    (ev(("ring",), ("connected",), ("connected",), SCRIPT, ("hangup", "caller")), "recording_unreadable"),
+    (ev(("greeting", "early"), ("connected",), SCRIPT, ("hangup", "caller")), "recording_unreadable"),
+    (ev(("connected",), ("ring",), SCRIPT, ("hangup", "caller")), "recording_unreadable"),
     ([{"t": 5, "type": "ring"}, {"t": 6, "type": "hangup", "by": "caller"}], "recording_unreadable"),
     ([{"t": 0, "type": "dial"}, {"t": 9, "type": "ring"}, {"t": 3, "type": "hangup", "by": "caller"}],
      "recording_unreadable"),
@@ -651,6 +658,36 @@ def test_the_notice_is_not_needed_where_no_party_requires_it_and_is_always_an_al
 def test_a_call_that_never_identified_itself_is_a_violation_with_no_credit(events):
     r = run(events)
     assert violations(r) == [("c1", "test_not_identified")] and r.calls == ()
+
+
+@pytest.mark.parametrize("events, recorded", [
+    (ev(("ring",), ("connected",), ("greeting", "You have reached us."), ("hangup", "callee")), True),
+    (ev(("ring",), ("connected",), ("menu", "Press 1."), ("dtmf", "1"), ("hangup", "callee")), True),
+    (ev(("ring",), ("connected",), ("greeting", "The mailbox you are trying to reach is full."),
+        ("hangup", "network")), True),
+    (ev(("ring",), ("connected",), ("hangup", "caller")), True),
+    (ev(("ring",), ("connected",), ("hangup", "caller")), False),                  # an unrecorded connect
+    (ev(("ring",), ("connected",), ("beep",), ("hangup", "caller")), False),
+    (ev(("ring",), SCRIPT, ("connected",), ("greeting", "Hi."), ("hangup", "callee")), True),   # before the connect
+    (ev(("ring",), ("connected",), ("greeting", "Hi."), ("hangup", "callee"), SCRIPT), True),   # after the hangup
+    (ev(("ring",), ("connected",), ("greeting", "Hi.")), True)])                                # truncated, silent
+def test_high_a_connected_call_with_no_script_gets_no_credit(events, recorded):
+    eng = az() if recorded else az(UNRECORDED)
+    r = run(events, eng=eng)
+    assert violations(r) == [("c1", "test_not_identified")] and r.calls == ()
+
+
+def test_high_a_ring_only_call_needs_no_script():
+    for eng in (az(), az(UNRECORDED)):
+        assert one(run(ev(("ring",), ("ring",), ("hangup", "caller")), eng=eng)).outcome == "no_answer"
+        assert one(run(ev(("hangup", "network")), eng=eng)).review_reason == "call_failed"
+
+
+def test_the_notice_on_an_unrecorded_call_is_a_false_statement():
+    events = ev(("ring",), ("connected",), NOTICE, ("beep",), SCRIPT, ("hangup", "caller"))
+    r = run(events, eng=az(UNRECORDED))
+    assert violations(r) == [("c1", "notice_on_unrecorded")] and r.calls == ()
+    assert one(run(events)).outcome == "voicemail"               # on a recorded call the notice is fine
 
 
 def test_a_silent_unrecorded_voicemail_is_not_identified():
@@ -770,13 +807,78 @@ def test_inbound_before_any_contact_is_ignored_and_each_callback_goes_to_the_lat
     assert got == {"c1": (False, None), "c2": (True, 60)} and r.ignored_inbound == 1
 
 
-def test_a_violating_call_absorbs_the_callbacks_that_follow_it():
-    eng = az([contact("c1"), contact("c2", at="2026-12-04T04:00Z", message="hello")])
-    recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE},
-            {"call_id": "c2", "dialed_at": "2026-12-04T04:00Z", "events": LIVE}]
-    r = run(eng=eng, recordings=recs, inbound=[{"at": "2026-12-04T05:00Z", "from": MAIN, "channel": "call"}])
-    assert one(r).callback.happened is False
+def _absorbed(report):
+    return [(x.at, x.from_number, x.channel, x.call_id, x.reason) for x in report.absorbed_callbacks]
+
+
+AFTER_C2 = [{"at": "2026-12-04T05:00Z", "from": MAIN, "channel": "call"}]
+C2_AT = "2026-12-04T04:00Z"
+
+
+def test_a_refused_contact_with_evidence_absorbs_the_callbacks_that_follow_it():
+    eng = az([contact("c1"), contact("c2", at=C2_AT, message="hello")])
+    recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}, {"call_id": "c2", "dialed_at": C2_AT, "events": LIVE}]
+    r = run(eng=eng, recordings=recs, inbound=AFTER_C2)
+    assert one(r).callback.happened is False and one(r).callback.minutes is None
     assert violations(r) == [("c2", "not_approved")]
+    assert _absorbed(r) == [("2026-12-04T05:00Z", MAIN, "call", "c2", "not_approved")]
+
+
+def test_a_placed_violating_call_absorbs_and_credit_never_jumps_back():
+    """Kills the 'drop placed violating calls from callback targets' mutant: c1 would get c2's callback."""
+    eng = az([contact("c1"), contact("c2", at=C2_AT)])
+    fake = ev(("ring",), ("connected",), ("caller_speech", "Hi, I need a quote."), ("callee_speech", "Ok."),
+              ("hangup", "caller"))
+    recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}, {"call_id": "c2", "dialed_at": C2_AT, "events": fake}]
+    r = run(eng=eng, recordings=recs, inbound=AFTER_C2)
+    assert one(r).call_id == "c1" and one(r).callback == s2.Callback(False, None, None, None, False)
+    assert _absorbed(r) == [("2026-12-04T05:00Z", MAIN, "call", "c2", "script_mismatch")]
+
+
+@pytest.mark.parametrize("second", [
+    {"call_id": "zz", "dialed_at": C2_AT, "events": LIVE},                                       # unplanned
+    {"call_id": "c1", "dialed_at": C2_AT, "events": LIVE}])                                       # retried contact
+def test_unplanned_and_retried_contacts_are_targets_at_their_evidenced_instant(second):
+    recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}, second]
+    r = run(recordings=recs, inbound=AFTER_C2)
+    assert violations(r)[0][1] == "unplanned_contact"
+    assert _absorbed(r) == [("2026-12-04T05:00Z", MAIN, "call", second["call_id"], "unplanned_contact")]
+    assert all(c.callback.happened is False for c in r.calls)
+
+
+def test_a_contact_dialled_late_is_a_target_only_at_its_evidenced_instant():
+    r = run(dialed_at="2026-12-02T04:30Z", inbound=[{"at": "2026-12-02T04:10Z", "from": MAIN, "channel": "call"},
+                                                     {"at": "2026-12-02T04:40Z", "from": MAIN, "channel": "call"}])
+    assert violations(r) == [("c1", "dialed_at_mismatch")] and r.ignored_inbound == 1
+    assert _absorbed(r) == [("2026-12-02T04:40Z", MAIN, "call", "c1", "dialed_at_mismatch")]
+
+
+def test_no_evidence_no_credit_and_the_unevidenced_contact_absorbs():
+    r = run(recordings=[], inbound=[{"at": "2026-12-02T05:00Z", "from": MAIN, "channel": "call"}])
+    c = one(r)
+    assert (c.review_reason, c.callback.happened, c.callback.minutes) == ("recording_missing", False, None)
+    assert _absorbed(r) == [("2026-12-02T05:00Z", MAIN, "call", "c1", "no_evidence")]
+    r = run(eng=az(TEXTS), recordings=[], inbound=[{"at": "2026-12-02T05:00Z", "from": ALT, "channel": "text"}])
+    assert (r.texts[0].review_reason, r.texts[0].callback.happened) == ("send_record_missing", False)
+    assert _absorbed(r) == [("2026-12-02T05:00Z", ALT, "text", "t1", "no_evidence")]
+    # an unevidenced contact still blocks the earlier contact from taking its callback
+    eng = az([contact("c1"), contact("c2", at=C2_AT)])
+    r = run(eng=eng, recordings=[{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}], inbound=AFTER_C2)
+    assert r.calls[0].callback.happened is False and _absorbed(r)[0][3:] == ("c2", "no_evidence")
+
+
+def test_two_contacts_at_one_instant_absorb_as_simultaneous():
+    eng = az([contact("a1"), contact("b1", channel="text")])
+    r = run(eng=eng, recordings=[{"call_id": "a1", "dialed_at": EVENING, "events": LIVE}],
+            sent_texts=[_sent(cid="b1")], inbound=[{"at": "2026-12-02T05:00Z", "from": MAIN, "channel": "call"}])
+    assert _absorbed(r) == [("2026-12-02T05:00Z", MAIN, "call", "a1", "simultaneous_contacts")]
+    assert r.calls[0].callback.happened is False and r.texts[0].callback.happened is False
+
+
+def test_a_second_callback_to_a_contact_is_ignored_not_absorbed():
+    r = run(inbound=[{"at": "2026-12-02T05:00Z", "from": MAIN, "channel": "call"},
+                     {"at": "2026-12-02T06:00Z", "from": ALT, "channel": "call"}])
+    assert (one(r).callback.minutes, r.ignored_inbound, r.absorbed_callbacks) == (60, 1, ())
 
 
 # ---------------------------------------------------------------- hostile input: ValueError and nothing else

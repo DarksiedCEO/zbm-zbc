@@ -118,6 +118,8 @@ def _call_violation(rec: dict, prop: dict, events: list[dict]) -> str | None:
     said = [(i, e["text"]) for i, e in enumerate(events) if e["type"] == "caller_speech"]
     if any(text not in (CALL_SCRIPT, NOTICE) for _i, text in said):
         return "script_mismatch"
+    if not prop["record_audio"] and any(text == NOTICE for _i, text in said):
+        return "notice_on_unrecorded"
     theirs = [i for i, k in enumerate(kinds) if k in CALLEE]
     if not prop["record_audio"] and theirs:
         return "recorded_without_approval"
@@ -126,6 +128,11 @@ def _call_violation(rec: dict, prop: dict, events: list[dict]) -> str | None:
         if not notices or (theirs and notices[0] > theirs[0]):
             return "recording_notice_missing"
     scripts = [i for i, text in said if text == CALL_SCRIPT]
+    joined = next((i for i, k in enumerate(kinds) if k in CALLEE | {"connected", "beep"}), None)
+    if joined is not None:
+        stop = next((i for i in range(joined, len(kinds)) if kinds[i] == "hangup"), len(kinds))
+        if not any(joined < i < stop for i in scripts):
+            return "test_not_identified"
     if "callee_speech" in kinds and not any(i < kinds.index("callee_speech") for i in scripts):
         return "test_not_identified"
     if "beep" in kinds and not any(i > kinds.index("beep") for i in scripts):
@@ -203,25 +210,36 @@ def derive(rec: dict) -> dict:
             reason = _call_violation(rec, by_id[cid], item["events"])
         if reason:
             violations.append({"call_id": cid, "reason": reason})
-    bad = {v["call_id"] for v in violations}
-    targets = [(_t(by_id[cid]["at"]), cid) for cid in placed] + \
-              [(_t(when), cid) for cid, items in evidence.items() if cid not in placed for _c, when, _i in items]
-    targets.sort()
+    bad = {v["call_id"]: v["reason"] for v in violations}
+    # callback targets: every evidence record at its own instant, and placed contacts with no evidence
+    targets = {(_t(when), cid): bad.get(cid) for cid, items in evidence.items() for _c, when, _i in items}
+    for cid in placed:
+        if cid not in evidence:
+            targets[(_t(by_id[cid]["at"]), cid)] = "no_evidence"
     first: dict[str, tuple] = {}
+    absorbed = []
     for msg in sorted(rec["inbound"], key=lambda m: (_t(m["at"]), m["from"], 0 if m["channel"] == "call" else 1)):
         if msg["from"] not in rec["business_numbers"]:
             continue
         when = _t(msg["at"])
-        earlier = [cid for t, cid in targets if t <= when]
-        if earlier and earlier[-1] not in first:
-            first[earlier[-1]] = (when, msg)
+        before = [k for k in targets if k[0] <= when]
+        if not before:
+            continue
+        latest = max(k[0] for k in before)
+        ids = sorted({cid for t0, cid in before if t0 == latest})
+        reason = "simultaneous_contacts" if len(ids) > 1 else targets[(latest, ids[0])]
+        if reason:
+            absorbed.append({"at": msg["at"], "from": msg["from"], "channel": msg["channel"], "call_id": ids[0],
+                             "reason": reason})
+        elif ids[0] not in first:
+            first[ids[0]] = (when, latest, msg)
     window = c["callback_window_minutes"]
 
     def callback(cid: str) -> dict:
         if cid not in first:
             return {"happened": False, "minutes": None, "from": None, "channel": None, "after_window": False}
-        when, msg = first[cid]
-        mins = int((when - _t(by_id[cid]["at"])).total_seconds() // 60)
+        when, start, msg = first[cid]
+        mins = int((when - start).total_seconds() // 60)
         return {"happened": mins <= window, "minutes": mins, "from": msg["from"], "channel": msg["channel"],
                 "after_window": mins > window}
 
@@ -240,7 +258,7 @@ def derive(rec: dict) -> dict:
                       "forwarded": got.get("forwarded"), "ivr_menu": got.get("ivr_menu"),
                       "review_reason": got.get("review_reason"), "callback": callback(cid)})
     return {"business_id": rec["business_id"], "plan": plan, "calls": calls, "texts": texts,
-            "harness_violations": sorted(violations, key=lambda v: v["call_id"])}
+            "harness_violations": sorted(violations, key=lambda v: v["call_id"]), "absorbed_callbacks": absorbed}
 
 
 def check(records: list[dict], key: list[dict]) -> list[str]:

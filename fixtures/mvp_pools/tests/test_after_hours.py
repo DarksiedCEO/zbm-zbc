@@ -56,7 +56,11 @@ class Shape(unittest.TestCase):
                           "recording_without_disclosure", "script_not_approved", "over_limit"})
         self.assertEqual({v["reason"] for v in _all("harness_violations")},
                          {"unplanned_contact", "not_approved", "dialed_at_mismatch", "script_mismatch",
-                          "recorded_without_approval", "recording_notice_missing", "test_not_identified"})
+                          "notice_on_unrecorded", "recorded_without_approval", "recording_notice_missing",
+                          "test_not_identified"})
+        absorbed = {a["reason"] for a in _all("absorbed_callbacks")}
+        self.assertTrue({"no_evidence", "not_approved", "unplanned_contact", "dialed_at_mismatch",
+                         "test_not_identified"} <= absorbed, absorbed)
         self.assertTrue(any(len(p["reasons"]) >= 2 for p in _all("plan")))      # several reasons at once
         self.assertTrue(any(t for _r, key in SETS.values() for k in key for t in k["texts"]))
 
@@ -85,9 +89,73 @@ class Shape(unittest.TestCase):
     def test_records_carry_no_answer_fields(self):
         for recs, _k in SETS.values():
             text = common.canonical_json(recs).lower()
-            for word in ("decision", "reasons", "outcome", "review_reason", "harness_violations", "happened",
+            for word in ("decision", "reasons", "outcome", "review_reason", "harness_violations", "happened", "absorbed",
                          "after_window", "ring_count", "over_limit", "outside_window"):
                 self.assertNotIn(word, text, word)
+
+
+class Round2(unittest.TestCase):
+    """AEGIS round 2 (c94b5dc6): every connected call says the script; the oracle's event reading is never asked about a
+    recording shape it does not model."""
+
+    def _violating_recordings(self):
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                why = {v["call_id"]: v["reason"] for v in k["harness_violations"]}
+                props = {p["call_id"]: p for p in r["proposed"]}
+                for rec in r["recordings"]:
+                    yield rec, why.get(rec["call_id"]), props.get(rec["call_id"])
+
+    def test_silent_callers_after_each_kind_of_connect_are_planted(self):
+        kinds = Counter()
+        for rec, why, prop in self._violating_recordings():
+            types = [e["type"] for e in rec["events"]]
+            if why != "test_not_identified" or "caller_speech" in types:
+                continue
+            texts = [e.get("text", "") for e in rec["events"]]
+            if "menu" in types:
+                kinds["menu"] += 1
+            elif any(after_hours_oracle._norm(x) in after_hours_oracle.FULL_FORMS for x in texts):
+                kinds["full"] += 1
+            elif "greeting" in types and "beep" not in types:
+                kinds["greeting"] += 1
+            elif not prop["record_audio"] and "beep" not in types:
+                kinds["unrecorded_connect"] += 1
+        self.assertEqual(set(kinds), {"menu", "full", "greeting", "unrecorded_connect"}, kinds)
+
+    def test_every_credited_recording_has_a_shape_the_oracle_models(self):
+        """Ruling 5, option chosen: the shapes the agent calls recording_unreadable are kept out of the pool on
+        purpose. Every recording the key credits has one dial first at t=0, at most one connect, times in order, no
+        audio before the connect, no ring or forward after it, and one hangup last, except the planted truncation,
+        which only drops the hangup."""
+        audio = {"greeting", "menu", "dtmf", "beep", "caller_speech", "callee_speech"}
+        seen = 0
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                recs_by = {x["call_id"]: x for x in r["recordings"]}
+                for c in k["calls"]:
+                    if c["call_id"] not in recs_by:
+                        continue
+                    seen += 1
+                    ev = recs_by[c["call_id"]]["events"]
+                    kinds = [e["type"] for e in ev]
+                    self.assertEqual((kinds[0], ev[0]["t"], kinds.count("dial")), ("dial", 0, 1))
+                    self.assertLessEqual(kinds.count("connected"), 1)
+                    self.assertEqual([e["t"] for e in ev], sorted(e["t"] for e in ev))
+                    pos = kinds.index("connected") if "connected" in kinds else len(kinds)
+                    self.assertFalse(set(kinds[:pos]) & audio)
+                    self.assertFalse({"ring", "forwarded"} & set(kinds[pos + 1:]))
+                    if c["review_reason"] == "recording_truncated":
+                        self.assertNotIn("hangup", kinds)
+                    else:
+                        self.assertEqual((kinds.count("hangup"), kinds[-1]), (1, "hangup"))
+        self.assertGreater(seen, 600)
+
+    def test_absorbed_callbacks_come_from_the_business(self):
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                for a in k["absorbed_callbacks"]:
+                    self.assertIn(a["from"], r["business_numbers"])
 
 
 class Lines(unittest.TestCase):
@@ -212,7 +280,7 @@ class Proven(unittest.TestCase):
         recs, key = SETS["dev-a"]
         paths = set()
         for i, k in enumerate(key):
-            for part in ("plan", "calls", "texts", "harness_violations"):
+            for part in ("plan", "calls", "texts", "harness_violations", "absorbed_callbacks"):
                 for j, row in enumerate(k[part]):
                     for f, v in row.items():
                         if f == "callback":
