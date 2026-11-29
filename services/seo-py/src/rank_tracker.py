@@ -55,7 +55,7 @@ Domain matching (exact; these are the rules, all of them):
   or compatibility letters), hold only letters, marks, decimal digits and hyphens, hold none of the IDNA 2003/2008
   deviation characters (``ß``, ``ς``; ZWJ and ZWNJ are format characters and already refused), and survive
   encode-decode unchanged. Hosts are then compared in their ASCII (punycode) form, so ``piñata.test`` and
-  ``xn--piata-rta.test`` are the same host. At most 253 characters;
+  ``xn--piata-pta.test`` are the same host. At most 253 characters;
 - **url reading**: ASCII text only, checked before anything is parsed (a link to an IDN host must already be in
   punycode; ``httpſ://`` with the long s is not ``https://``), at most ``MAX_URL`` characters, no whitespace,
   control characters or backslash; a scheme that is ``http`` or ``https`` after lower-casing A-Z; the authority holds no ``@`` and no
