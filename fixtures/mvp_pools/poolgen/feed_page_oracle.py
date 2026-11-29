@@ -13,7 +13,7 @@ The rules (spec draft v0.1 plus the fixed forms the pool uses), applied in this 
    Product with ``@type`` exactly "Product" and allow-listed keys, Offers with ``@type`` exactly "Offer" and
    allow-listed keys, other top-level nodes only of ignored types with no offer, price or product inside, the
    schema.org ``@context`` string only at the top, no ``@id``, ``@graph``, ``schema:`` prefixes or other ``@`` keys),
-   zero or several candidate offers (an offer is a candidate when its ``sku`` is the item's or it has none), an
+   zero or several candidate offers (every offer is a candidate unless its ``sku`` is exactly another variant's), an
    offer price or currency it cannot read, a JSON-LD offer disagreeing with the visible price, a bare ``$`` whose
    locale currency is not the feed's. ``mismatch`` for an explicit other currency or another amount.
 3. Availability: the feed's value and the page text mapped onto Merchant Center's four values; ``needs_review`` for
@@ -61,7 +61,7 @@ CASE_LABELS = frozenset((
     "page_value_missing", "page_missing", "page_truncated", "ld_broken", "ld_price_spec", "ld_iri_type",
     "ld_nested_product", "image_size_word", "ld_id_ref", "ld_prefixed_key", "ld_graph_wrap", "ld_untyped_offer",
     "ld_extra_nodes", "ld_side_node", "image_query_repeated", "ld_skuless_single", "ld_skuless_plus_match",
-    "ld_two_skuless"))
+    "ld_two_skuless", "ld_decoy_offer"))
 TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(Z|[+-]\d\d:\d\d)")
 
 
@@ -215,8 +215,9 @@ def _canonical(lds: list):
     return p
 
 
-def _offer(lds: list, sku: str):
-    """The item's offer, "ambiguous", or None (nothing to cross-check)."""
+def _offer(lds: list, elsewhere: set):
+    """The item's offer, "ambiguous", or None (nothing to cross-check). An offer is dropped only when its sku is,
+    exactly, another variant's sku (``elsewhere``); every other offer may be this item's (AEGIS round 4)."""
     if not lds:
         return None
     p = _canonical(lds)
@@ -226,7 +227,7 @@ def _offer(lds: list, sku: str):
     offers = offers if isinstance(offers, list) else [offers]
     if not offers:
         return None
-    candidates = [o for o in offers if "sku" not in o or o["sku"] == sku]    # a sku-less offer may be this item's
+    candidates = [o for o in offers if o.get("sku", None) not in elsewhere or "sku" not in o]
     return candidates[0] if len(candidates) == 1 else "ambiguous"
 
 
@@ -259,7 +260,8 @@ def derive(row: dict) -> dict:
                 "reasons": {f: every for f in FIELDS}}
     microdata = any(b["format"] != "json-ld" for b in page["structured_data"])
     src = variant or page
-    offer = _offer(lds, variant["sku"] if variant else feed["id"])
+    elsewhere = {v["sku"] for v in page["variants"] if v is not variant} - ({variant["sku"]} if variant else set())
+    offer = _offer(lds, elsewhere)
     out = {"price": _price(row, feed, page, src, offer, microdata),
            "availability": _availability(feed, src, offer, microdata),
            "title": _title(feed, page, variant),
@@ -271,10 +273,10 @@ def derive(row: dict) -> dict:
 def _price(row, feed, page, src, offer, microdata):
     regular, cur = _feed_money(feed["price"])
     want = regular
-    if feed["sale_price"] is not None:
+    if feed.get("sale_price") is not None:
         sale, _ = _feed_money(feed["sale_price"])
         on = True
-        if feed["sale_price_effective_date"] is not None:
+        if feed.get("sale_price_effective_date") is not None:
             a, b = feed["sale_price_effective_date"].split("/")
             on = _instant(a) <= _instant(row["checked_at"]) < _instant(b)
         want = sale if on else regular

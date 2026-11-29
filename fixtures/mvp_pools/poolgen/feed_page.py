@@ -27,7 +27,8 @@ Classes (per seed, shuffled):
   checker does not read such as ``priceSpecification`` or ``lowPrice``/``highPrice``, a product nested under a page's
   ``mainEntity``, an ``@id`` on the offer or product, a ``schema:``-prefixed property key, a ``@graph`` wrapper, an
   offer without ``@type``, a disallowed node beside the product), a sku-less offer beside the item's own offer or
-  two sku-less offers (ambiguous: zero or several candidate offers), a single sku-less offer (read as the item's), an image size parameter holding a word
+  two sku-less offers, a disagreeing decoy offer with an empty, look-alike or unknown sku on product and variant
+  pages (ambiguous: zero or several candidate offers), a single sku-less offer (read as the item's), an image size parameter holding a word
   (``size=large``, ``width=auto``), a repeated image query key, a partial title, a punctuation-only title difference, an availability text outside the
   fixed set, an image whose other query parameters, host or size-in-path differ, a bare ``$`` outside a dollar locale,
   a bare ``$`` whose locale currency is not the feed's, a price text that cannot be read, microdata the checker
@@ -97,7 +98,7 @@ CASES = (
     ("ld_conflict_price", 5), ("ld_conflict_availability", 5), ("ld_price_spec", 5), ("ld_iri_type", 5),
     ("ld_nested_product", 5), ("image_size_word", 5), ("ld_id_ref", 5), ("ld_prefixed_key", 5),
     ("ld_graph_wrap", 5), ("ld_untyped_offer", 5), ("ld_extra_nodes", 10), ("ld_side_node", 5),
-    ("ld_skuless_single", 10), ("ld_skuless_plus_match", 5), ("ld_two_skuless", 5),
+    ("ld_skuless_single", 10), ("ld_skuless_plus_match", 5), ("ld_two_skuless", 5), ("ld_decoy_offer", 10),
     ("image_query_repeated", 5), ("title_partial", 10), ("title_punctuation", 5),
     ("availability_unknown", 5), ("image_query_differs", 5), ("image_host_differs", 5), ("image_path_size", 5),
     ("dollar_ambiguous", 3), ("currency_inferred", 3), ("price_unreadable", 5), ("microdata", 5),
@@ -266,6 +267,16 @@ def _jsonld(pm: dict, s: Stream) -> str:
         target["schema:" + key] = target.pop(key)
     elif form == "untyped_offer":
         del target["@type"]
+    elif form == "decoy_offer":     # a disagreeing offer not positively another variant's: a candidate, so ambiguous
+        skus = ["", target["sku"].lower(), target["sku"] + " ", target["sku"][:-2] + "ZZ"]
+        if pm["product"] is None:   # a look-alike of ANOTHER variant's sku is not that variant's: still a candidate
+            other = s.pick([v["sku"] for j, v in enumerate(pm["variants"]) if j != pm["match_index"]])
+            skus = [other.lower(), other + " ", " " + other] * 2 + skus
+        decoy = dict(target, price=_ld_money(_target(pm)["cents"] + 100), availability="OutOfStock", sku=s.pick(skus))
+        if pm["product"] is not None:
+            obj["offers"] = s.shuffled([target, decoy])
+        else:
+            obj["offers"].insert(s.below(len(obj["offers"]) + 1), decoy)
     elif form in ("skuless_single", "skuless_plus_match", "two_skuless"):
         # an offer without a sku may be this item's: one such candidate is read, a second candidate is ambiguous
         bare = {k: v for k, v in target.items() if k != "sku"}
@@ -336,7 +347,8 @@ def _plant(case: str, s: Stream, checked_at: datetime) -> tuple[dict, dict | Non
     ok = {f: ("match", "equal") for f in FIELDS}
     variants = case in ("variant_by_sku", "variant_by_id", "title_variant_suffix", "variant_differs",
                         "variant_not_found", "variant_ambiguous") or (
-        case in ("clean", "stock_oos", "image_differs", "ld_conflict_availability", "page_truncated") and s.chance(1, 3))
+        case in ("clean", "stock_oos", "image_differs", "ld_conflict_availability", "page_truncated")
+        and s.chance(1, 3)) or (case == "ld_decoy_offer" and s.chance(1, 2))
     locale = None
     if case == "price_locale_comma":
         locale = s.pick(("de-DE", "fr-FR"))
@@ -498,6 +510,9 @@ def _plant(case: str, s: Stream, checked_at: datetime) -> tuple[dict, dict | Non
         pm["structured"], pm["ld_form"] = "json-ld", case[3:]
         if s.chance(1, 2):              # often a conflict hides behind the non-canonical form
             pm["ld_override"] = {"price": _ld_money(_other_cents(s, t["cents"]))}
+        ok["price"] = ok["availability"] = ("needs_review", "structured_data_ambiguous")
+    elif case == "ld_decoy_offer":
+        pm["structured"], pm["ld_form"] = "json-ld", "decoy_offer"
         ok["price"] = ok["availability"] = ("needs_review", "structured_data_ambiguous")
     elif case in ("ld_skuless_single", "ld_skuless_plus_match", "ld_two_skuless"):
         pm["structured"], pm["ld_form"] = "json-ld", case[3:]

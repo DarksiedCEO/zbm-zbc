@@ -94,13 +94,16 @@ JSON-LD block and the set of all its JSON-LD documents is not exactly this shape
   from ``OFFER_KEYS`` (so no ``priceSpecification``, ``lowPrice``, nested ``offers`` or ``AggregateOffer``), text
   values, except ``price`` (text or a JSON number, read from its source text) and ``seller`` (an object with only
   ``name`` text and an optional ``@type`` of ``Organization`` or ``Person``).
-In the canonical shape, an offer may be for this item when its ``sku`` equals the matched variant's SKU (or, with no
-variants, the feed id) or it has no ``sku``; an offer with another ``sku`` is not a candidate. Exactly one candidate
-is the item's offer; zero or two or more candidates are ambiguous for price and availability, with or without
-variants (AEGIS round 3); no offers at all means nothing to cross-check. Then, for price only: an
-offer price that is not plain ASCII digits with an optional "." fraction (no sign, no exponent: ``12e3`` is
-ambiguous) and an unlisted ``priceCurrency`` are ambiguous; ``priceValidUntil`` is not judged. For availability only:
-an offer availability that is not a listed schema.org name (bare or as a schema.org URL) is ambiguous.
+In the canonical shape, an offer is left out of the candidates only when it is positively another item: its ``sku``
+equals, byte for byte, the SKU of a different variant listed on this page and is not the matched variant's own SKU.
+Every other offer is a candidate (no sku, an empty sku, the feed id, the item's own sku, a look-alike or any unknown
+sku). Exactly one candidate is the item's offer; zero or two or more candidates are ambiguous for price and
+availability (AEGIS round 4). On a page without variants every offer is a candidate, so more than one offer is
+ambiguous. ``"offers": null`` is not canonical; no ``offers`` key, or an empty list, means nothing to cross-check.
+Then, for price only: an offer price that is not plain ASCII digits with an optional "." fraction (no sign, no
+exponent: ``12e3`` is ambiguous) and an unlisted ``priceCurrency`` are ambiguous; ``priceValidUntil`` is not judged.
+For availability only: an offer availability that is not a listed schema.org name (bare or as a schema.org URL) is
+ambiguous.
 
 Malformed input (not the documented shape and exact types, strings with lone surrogates, sizes past the bounds,
 duplicate pair ids in ``check``) raises ValueError and nothing else. Any other exception raised while judging a pair
@@ -501,6 +504,8 @@ def _canonical(docs: list):
         if n is not products[0] and not (type(n.get("@type")) is str and n["@type"] in IGNORED_TYPES
                                          and _ignored_ok(n)):
             return None
+    if "offers" in products[0] and products[0]["offers"] is None:
+        return None                              # "offers": null is not the canonical shape (AEGIS round 4)
     offers = products[0].get("offers")
     offers = [] if offers is None else (offers if type(offers) is list else [offers])
     if not all(_offer_ok(o) for o in offers):
@@ -508,10 +513,14 @@ def _canonical(docs: list):
     return products[0], offers
 
 
-def _ld_offer(docs: list, sku: str):
-    """('none', None) / ('ambiguous', None) / ('offer', offer) for the item's offer in the JSON-LD documents. An offer
-    may be for this item when its ``sku`` equals ``sku`` or it has no ``sku``; exactly one such candidate is used,
-    zero or several are ambiguous (AEGIS round 3: a hidden sku-less offer beside a matching one was ignored)."""
+def _ld_offer(docs: list, other_skus: frozenset):
+    """('none', None) / ('ambiguous', None) / ('offer', offer) for the item's offer in the JSON-LD documents.
+
+    The inverted default (AEGIS round 4 ruling): an offer is left out only when it is positively another item, that
+    is its ``sku`` is, byte for byte, in ``other_skus`` (the SKUs of the page's other variants, minus the matched
+    variant's own SKU). Every other offer is a candidate: no sku, an empty sku, the feed id, the
+    item's own sku, a look-alike, any unknown sku. Exactly one candidate is read; zero or several are ambiguous. On a
+    page without variants nothing is left out, so more than one offer is ambiguous."""
     if not docs:
         return "none", None
     shape = _canonical(docs)
@@ -520,7 +529,7 @@ def _ld_offer(docs: list, sku: str):
     _product, offers = shape
     if not offers:
         return "none", None
-    candidates = [o for o in offers if "sku" not in o or o["sku"] == sku]
+    candidates = [o for o in offers if not ("sku" in o and o["sku"] in other_skus)]
     return ("offer", candidates[0]) if len(candidates) == 1 else ("ambiguous", None)
 
 
@@ -615,7 +624,10 @@ def _judge(p: dict) -> PairReport:
             _v(f, "needs_review", every, None, None, ("why", every)) for f in FIELDS))
     unread = any(fmt != "json-ld" for fmt, _ in page["structured_data"])
     src = variant if variant is not None else page
-    state, offer = _ld_offer(docs, variant["sku"] if variant else feed["id"])
+    others = frozenset(v["sku"] for v in page["variants"] if v is not variant)
+    if variant is not None:
+        others -= {variant["sku"]}     # (another variant whose sku is the feed id never gets here: variant_ambiguous)
+    state, offer = _ld_offer(docs, others)
     where = ("source", f"variant {variant['variant_id']}" if variant else "page")
     out = {"price": _price(p, feed, page, src, state, offer, unread, where),
            "availability": _availability(feed, src, state, offer, unread, where),

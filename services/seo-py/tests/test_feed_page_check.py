@@ -852,15 +852,19 @@ def test_aegis_r3_a_single_sku_less_offer_is_the_items_offer():
     [_offer(price="99.00"), _offer(sku="SKU-HFCB-10")],
     [_offer(), _offer(price="99.00")],                                   # two sku-less offers
     [_offer(sku="SKU-HFCB-10"), _offer(sku="SKU-HFCB-10", price="99.00")],
-    [_offer(sku="OTHER")], [_offer(sku="OTHER"), _offer(sku="OTHER-2")]])   # no candidate at all
+    [_offer(sku="OTHER"), _offer(sku="OTHER-2")]])        # round 4: unknown skus are candidates too
 def test_aegis_r3_zero_or_several_candidate_offers_are_ambiguous(offers):
     r = _with_offers(offers)
     assert r[0]["price"] == r[0]["availability"] == "needs_review"
     assert r[1]["price"] == r[1]["availability"] == "structured_data_ambiguous"
 
 
-def test_aegis_r3_an_offer_with_another_sku_is_not_a_candidate():
-    assert _with_offers([_offer(sku="SKU-HFCB-10"), _offer(sku="OTHER", price="99.00")])[0] == ALL_MATCH
+def test_aegis_r4_without_variants_an_unknown_sku_is_still_a_candidate():
+    """Round 4 ruling replaces round 3's "another sku is not a candidate": with no variants nothing is excluded."""
+    r = _with_offers([_offer(sku="SKU-HFCB-10"), _offer(sku="OTHER", price="99.00")])
+    assert r[1]["price"] == r[1]["availability"] == "structured_data_ambiguous"
+    assert _with_offers([_offer(sku="OTHER")])[0] == ALL_MATCH               # the one candidate is read ...
+    assert _with_offers([_offer(sku="OTHER", price="99.00")])[1]["price"] == "structured_data_conflict"   # ... checked
 
 
 def test_aegis_r3_the_candidate_rule_holds_on_variant_pages_too():
@@ -901,3 +905,65 @@ def test_aegis_r3_only_the_bare_name_and_the_http_s_url_forms_of_availability_ar
     assert v["price"] == "match"
     for ok in ("InStock", "https://schema.org/InStock", "http://schema.org/InStock"):
         assert _with_offers(_offer(availability=ok))[0] == ALL_MATCH
+
+
+# ---------------------------------------------------------------- AEGIS round 4 (80e0be17): decoy offers
+GOOD = {"@type": "Offer", "price": "12.00", "priceCurrency": "USD", "availability": SCHEMA + "/InStock"}
+BAD = {"@type": "Offer", "price": "99.00", "priceCurrency": "USD", "availability": SCHEMA + "/OutOfStock"}
+
+
+def _decoy_var(vid, sku, price="$12.00"):
+    return {"variant_id": vid, "sku": sku, "label": "Large", "price_texts": [price], "availability_text": "In stock",
+            "image_url": None}
+
+
+def _decoy(offers, variants=()):
+    p = page(price_texts=["$12.00"], variants=list(variants), structured_data=[ld(
+        {"@context": SCHEMA, "@type": "Product", "name": "Heated Fleece Cat Bed", "offers": offers})])
+    return one(feed(id="SKU1", price="12.00 USD"), p)
+
+
+DECOYS = {   # repro_candidate_decoys.py, each case: the visible page agrees; a 99.00 / OutOfStock offer must be seen
+    "a_variant_offer_tagged_feed_id": ([dict(GOOD, sku="VSKU-1"), dict(BAD, sku="SKU1")],
+                                       [_decoy_var("SKU1", "VSKU-1"), _decoy_var("v2", "VSKU-2", "$9.00")]),
+    "b_variant_empty_sku_feed_id": ([GOOD, dict(BAD, sku="SKU1")],
+                                    [_decoy_var("SKU1", ""), _decoy_var("v2", "VSKU-2", "$9.00")]),
+    "c_skuless_plus_empty_sku": ([GOOD, dict(BAD, sku="")], []),
+    "d_exact_plus_case_variant": ([dict(GOOD, sku="SKU1"), dict(BAD, sku="sku1")], []),
+    "control_exact_sku_twice": ([dict(GOOD, sku="SKU1"), dict(BAD, sku="SKU1")], []),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DECOYS))
+def test_aegis_r4_repro_decoy_offers_are_never_silently_skipped(name):
+    offers, variants = DECOYS[name]
+    v, r = _decoy(offers, variants)
+    assert v["price"] == v["availability"] == "needs_review"
+    assert r["price"] == r["availability"] == "structured_data_ambiguous"
+
+
+@pytest.mark.parametrize("lookalike", ["vsku-2", "VSKU-2 ", " VSKU-2", "VSKU-2\u200b", "VSKU\u20112", "\uff36SKU-2",
+                                       "VSKU-2\n"])
+def test_aegis_r4_only_a_byte_exact_other_variant_sku_is_excluded(lookalike):
+    """Kills casefold and strip mutants: a look-alike of another variant's sku is a candidate, so it is ambiguous."""
+    variants = [_decoy_var("SKU1", "VSKU-1"), _decoy_var("v2", "VSKU-2", "$9.00")]
+    exact = _decoy([dict(GOOD, sku="VSKU-1"), dict(BAD, sku="VSKU-2")], variants)
+    assert exact[0] == ALL_MATCH                                     # the other variant's offer is excluded
+    v, r = _decoy([dict(GOOD, sku="VSKU-1"), dict(BAD, sku=lookalike)], variants)
+    assert r["price"] == r["availability"] == "structured_data_ambiguous"
+
+
+def test_aegis_r4_the_matched_variants_own_sku_or_the_feed_id_is_never_excluded():
+    """A sku that is both another variant's and the item's own is not positively another item; the feed id is never
+    another variant's sku (that page is variant_ambiguous), so an offer tagged with it stays a candidate."""
+    variants = [_decoy_var("SKU1", "VSKU-1"), _decoy_var("v2", "VSKU-1", "$9.00")]
+    assert _decoy([dict(BAD, sku="VSKU-1")], variants)[1]["price"] == "structured_data_conflict"
+    variants = [_decoy_var("SKU1", "VSKU-1"), _decoy_var("v2", "VSKU-2", "$9.00")]
+    assert _decoy([dict(BAD, sku="SKU1")], variants)[1]["price"] == "structured_data_conflict"   # the feed id: read
+
+
+def test_aegis_r4_offers_null_is_ambiguous():
+    r = _with_offers(None)
+    assert r[1]["price"] == r[1]["availability"] == "structured_data_ambiguous"
+    assert one(feed(price="12.00 USD"), page(price_texts=["$12.00"], structured_data=[ld(
+        {"@type": "Product"})]))[0] == ALL_MATCH                   # no offers key at all: nothing to cross-check
