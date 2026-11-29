@@ -70,19 +70,24 @@ list of messages (instant, role, sender, text, edited) and the export instant (t
   ``zbm`` message after the outbound in the thread, ``expires_at`` and ``revoked_at`` (expiry or revocation ends all
   measurement); a message counts only when it is listed after the outbound and is strictly before that end.
   Known automated texts are the engagement's ``automated_texts`` (the business's configured away, instant-reply or
-  FAQ texts) and the text of every automated-role message in any supplied thread, compared in a normal form
-  (``_norm``: NFKC, format characters dropped, casefolded, NFKC again, whitespace runs collapsed, stripped).
+  FAQ texts) and the text of every automated-role message in any supplied thread, compared by SKELETON
+  (``_skeleton``: NFKC, casefolded, then only letters and digits kept, general categories L* and N*, minus the
+  Default_Ignorable_Code_Point code points; punctuation, quotes, emoji, variation selectors, invisible and blank
+  characters and whitespace are all dropped). An empty skeleton never matches: an exported automated message with
+  one adds nothing, and a configured text with one is malformed.
   Walking the messages after the outbound and before the end, in order:
   ``unlabeled`` role, or a business message of any role whose sender is not the business's handle -> needs_review
-  (``unlabeled_message`` / ``unknown_sender``); a ``business_human`` message whose normal form is a known automated
-  text -> needs_review ``label_conflict`` (fail closed, never reclassified); the first other ``business_human``
+  (``unlabeled_message`` / ``unknown_sender``); a ``business_human`` message whose skeleton is a known automated
+  text's -> needs_review ``label_conflict`` (fail closed, never reclassified); the first other ``business_human``
   message is the first human reply. Messages labelled as auto-replies, away messages, Meta instant replies or Meta
   FAQ answers NEVER count as human; they set ``auto_reply_seen``. A message labelled human is automated only when
-  its normal form is a known automated text.
-  Attribution (a "reply" here is a ``business_human`` message from the business's handle whose normal form is not a
-  known automated text): when the first human reply is found but the previous ``zbm`` message in the thread had no
-  reply listed between it and our outbound and earlier than our outbound, the reply may answer that earlier
-  message, so the test is unmeasured ``reply_attribution_ambiguous``. When no human reply is found and a reply is
+  its skeleton is a known automated text's.
+  Attribution (a "reply" here is a ``business_human`` message from the business's handle whose skeleton is not a
+  known automated text's): the first human reply is credited to this test only when (a) no ``zbm`` message is
+  listed before our outbound in the thread (an earlier test or other ZBM message, answered or not: the business
+  may be following up that conversation) and (b) no non-``zbm`` message is listed before our outbound at or after
+  60 minutes before it (ACTIVE_WINDOW: an active conversation). Otherwise the test is unmeasured
+  ``reply_attribution_ambiguous``. When no human reply is found and a reply is
   listed after the outbound at or after the end of observation and before the earliest of ``exported_at``,
   ``expires_at`` and ``revoked_at`` (so the end was the next ``zbm`` message), it is credited to this test neither:
   unmeasured ``reply_attribution_ambiguous``.
@@ -106,16 +111,18 @@ Validation (inverted default): every object holds exactly its listed keys (``exp
 absent or null); exact types (bool is not int, str subclasses are refused); ids, refs and handles from fixed ASCII
 patterns; a window may not be empty (start equal to end) and windows may not overlap (an empty LIST of windows is
 the gate ``consent_windows_empty``, not malformed); ``automated_texts`` is a list of at most MAX_AUTOMATED_TEXTS
-texts, none empty in normal form; every list and text is bounded. Malformed input raises ValueError and nothing
+texts, none with an empty skeleton; every list and text is bounded. Malformed input raises ValueError and nothing
 else; the caller's input is only read, never changed. Sent texts are compared with the plan exactly, with no
 normalisation, so a look-alike, invisible or NFKC-equivalent character makes a text "not the planned text"; the
-normal form is used only to recognise automated texts.
+skeleton is used only to recognise automated texts.
 
 Disclosed limits: role labels come from the export and are trusted (an unlabeled message or a label conflict goes to
-a person, but a human reply mislabelled as automated is not caught, and an automated text labelled human that is
-neither configured nor exported as automated anywhere in the record is a human reply); a reply after the next test
-on a channel, to a test still unanswered, is credited to neither test, so a business that ignores one test and
-answers the next leaves both unmeasured; the evaluator re-plans from the consent record it is given, so an expiry or
+a person, but a human reply mislabelled as automated is not caught, an automated text labelled human that is
+neither configured nor exported as automated anywhere in the record is a human reply, look-alike letters from other
+scripts are not folded, and a human reply whose skeleton happens to equal an automated text's goes to a person); a
+reply after the next test on a channel, to a test still unanswered, is credited to neither test, so a business that
+ignores one test and answers the next leaves both unmeasured; only the first ZBM message on a thread can have a
+human reply credited, so a later test on a channel can be scored ``no_human_reply`` but never ``human_reply``; the evaluator re-plans from the consent record it is given, so an expiry or
 revocation recorded after planning removes the affected tests from the re-plan and their records become
 ``unplanned_record``; the sender handles in SENDERS are placeholders until ZBM's real accounts are set at go-live;
 Meta's platform terms for manual test DMs are UNVERIFIED and need counsel's review; holidays are not modelled;
@@ -216,6 +223,7 @@ SCORE_WINDOW = timedelta(seconds=SCORE_WINDOW_SECONDS)
 # late reply crossing into the next test (reply_attribution_ambiguous) is rare
 MIN_SAME_CHANNEL_GAP = 2 * SCORE_WINDOW + SEND_TOLERANCE
 MAX_SKEW_SECONDS = 300                      # sender's app clock vs the export's clock
+ACTIVE_WINDOW = timedelta(minutes=60)       # a business message this soon before a test: the thread is active
 
 MIN_YEAR, MAX_YEAR = 2007, 2037
 MAX_TESTS, MAX_USED, MAX_HORIZON_DAYS, MAX_WINDOWS = 20, 1000, 31, 4
@@ -238,6 +246,11 @@ _TIME_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):(
 _HM_RE = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])", re.ASCII)
 _ZONE_RE = re.compile(r"[A-Za-z]{1,20}(?:/[A-Za-z0-9_+-]{1,30}){1,2}", re.ASCII)
 _EPOCH = datetime(2000, 1, 1)
+# Default_Ignorable_Code_Point (Unicode DerivedCoreProperties.txt, 15.1), as closed ranges
+DEFAULT_IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+                     (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+                     (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+                     (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
 
 
 # ---------------------------------------------------------------- results
@@ -375,13 +388,19 @@ def _list(value: object, limit: int, what: str) -> list:
     return value
 
 
-def _norm(text: str) -> str:
-    """The comparison form of a business message, used only to recognise an automated text: NFKC, format
-    (category Cf, invisible) characters dropped, casefolded, NFKC again, whitespace runs collapsed to one space and
-    stripped at both ends."""
-    t = unicodedata.normalize("NFKC", text)
-    t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
-    return " ".join(unicodedata.normalize("NFKC", t.casefold()).split())
+def _skeleton(text: str) -> str:
+    """The comparison form of a business message, used only to recognise an automated text: NFKC, casefolded, then
+    only letters and digits are kept (Unicode general categories L* and N*), minus the Default_Ignorable_Code_Point
+    code points (the Hangul fillers are the only ones that are letters). Everything else (punctuation, quotes,
+    symbols and emoji, combining marks and variation selectors, format, control and blank characters, whitespace)
+    is dropped. An empty skeleton never matches anything."""
+    t = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(ch for ch in t if unicodedata.category(ch)[0] in "LN" and not _ignorable(ch))
+
+
+def _ignorable(ch: str) -> bool:
+    o = ord(ch)
+    return any(lo <= o <= hi for lo, hi in DEFAULT_IGNORABLE)
 
 
 def _iso(t: datetime) -> str:
@@ -437,7 +456,7 @@ class _Engagement:
     zone: str
     hours: dict                         # weekday -> (open, close) minutes or None
     handles: dict                       # channel -> handle or None
-    automated: frozenset                # _norm of each configured automated text
+    automated: frozenset                # _skeleton of each configured automated text (never empty)
     consent: Optional[_Consent]
     tests: int
     horizon: int
@@ -504,9 +523,9 @@ def _read_engagement(engagement: object) -> _Engagement:
                for ch in CHANNELS}
     automated = set()
     for x in _list(e["automated_texts"], MAX_AUTOMATED_TEXTS, "automated_texts"):
-        n = _norm(_text(x, "automated_texts"))
+        n = _skeleton(_text(x, "automated_texts"))
         if not n:
-            raise ValueError("a configured automated text may not be empty")
+            raise ValueError("a configured automated text must hold a letter or digit (its skeleton is empty)")
         automated.add(n)
     req = _exact_keys(e["request"], REQUEST_FIELDS, "request")
     return _Engagement(bid, vertical, language, zone, hours, handles, frozenset(automated),
@@ -719,7 +738,7 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
     handle = e.handles[t.channel]
 
     def _is_reply(m: _Message) -> bool:          # a business human message that is not a known automated text
-        return m.role == "business_human" and m.sender == handle and _norm(m.text) not in known
+        return m.role == "business_human" and m.sender == handle and _skeleton(m.text) not in known
 
     auto = False
     human = None
@@ -735,15 +754,18 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
         if m.role in AUTOMATED:
             auto = True
             continue
-        if _norm(m.text) in known:
+        if _skeleton(m.text) in known:      # known holds no empty skeleton, so an empty one never matches
             return _result(t.ref, t.channel, "label_conflict")
         human = m
         break
     sent_text, open_sent = _iso(ours.at), _open_at(e, local_sent)
     if human is not None:
-        # the previous zbm message on this thread still had no reply when ours went out: this reply may answer it
-        prev = [m for m in msgs if m.index < ours.index and m.role == "zbm"][-1:]
-        if prev and not any(prev[0].index < m.index < ours.index and m.at < ours.at and _is_reply(m) for m in msgs):
+        # credited to this test only when no zbm message is listed before ours (an earlier conversation on the thread,
+        # answered or not, may be what the business is following up) and the business was not active: no non-zbm
+        # message listed before ours at or after ours - 60 min
+        earlier = any(m.index < ours.index and m.role == "zbm" for m in msgs)
+        active = any(m.index < ours.index and m.role != "zbm" and m.at >= ours.at - ACTIVE_WINDOW for m in msgs)
+        if earlier or active:
             return _result(t.ref, t.channel, "reply_attribution_ambiguous")
         seconds = int((human.at - ours.at).total_seconds())
         within = seconds <= SCORE_WINDOW_SECONDS
@@ -772,8 +794,8 @@ def _evaluate(engagement: object, now: object, records: object, threads: object)
         return DmReport(e.business_id, AGENT_ID, plan, (), tuple(sorted(violations, key=lambda v: (v.item, v.reason))))
     planned = {t.ref: t for t in plan.tests}
     # a known automated text: configured for the business, or the text of an automated message in any thread
-    known = frozenset(e.automated | {_norm(m.text) for _end, msgs in ths.values() for m in msgs
-                                     if m.role in AUTOMATED})
+    known = frozenset(e.automated | {_skeleton(m.text) for _end, msgs in ths.values() for m in msgs
+                                     if m.role in AUTOMATED}) - {""}
     readable = {ch: all(a.at <= b.at for a, b in zip(msgs, msgs[1:])) and all(m.at <= end for m in msgs)
                 for ch, (end, msgs) in ths.items()}
     # each zbm message: exact for a planned test of its channel, near (holds its ref, not exact), or unplanned

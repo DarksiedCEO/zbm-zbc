@@ -392,26 +392,34 @@ module), so it is byte-identical on every Python version and platform.
   before expiry and revocation), and each status and score is written from the plants with the documented
   precedence. The one planted exception is the late reply that lands after the next test. A post-pass over the
   planted messages then applies the attribution rule: a test with no reply before the next ZBM message, when a reply
-  comes after it, and a test whose reply comes while the previous ZBM message is unanswered, are both
-  `reply_attribution_ambiguous` (credited to neither). Tests on one channel are planned at least 48 h 15 min apart.
-  Each business has a configured list of automated texts (sometimes empty); human-labelled copies (exact, case and
-  spacing variants, and configured texts with no automated copy) are planted as `label_conflict`.
+  comes after it, is `reply_attribution_ambiguous` (credited to neither), and so is a test with a reply when any ZBM
+  message is listed before it on the thread or any other message lies in the 60 minutes before it (AEGIS round 2).
+  It plants follow-ups (the business answers a test, then writes again 1-120 s after the next test went out) and a
+  business message 3,600 s, 3,601 s and other gaps before the first test on a thread. Tests on one channel are
+  planned at least 48 h 15 min apart. Each business has a configured list of automated texts (sometimes empty);
+  human-labelled copies (exact, case, spacing, punctuation, ASCII emoticon, quote and word-joining variants, and
+  configured texts with no automated copy) are planted as `label_conflict`, matched by skeleton (NFKC, casefold,
+  letters and digits only). Emoji, variation selectors, curly quotes and invisible characters cannot pass the
+  fixture scan, so the agent's unit tests carry them.
 - `poolgen/dm_responsiveness_oracle.py` re-derives every field of every key row from the record alone. It has its
   own UTC-to-local conversion (it walks the calendar for the DST Sundays), its own local-to-UTC inverse (it tries
   every whole-hour offset and keeps those that convert back), its own slot finder (one sweep over every window and
   opening boundary of the horizon, merging runs with the same window and kind), and its own reading of the records
-  and threads, including its own normal form for recognising automated texts (NFKC, no format characters,
-  casefolded, whitespace collapsed) and its own attribution check. It compares type-strictly and shares only
+  and threads, including its own skeleton for recognising automated texts (NFKC, casefolded, `str.isalnum`
+  characters only, less the Hangul fillers) and its own attribution check. It compares type-strictly and shares only
   `common.py`.
 - `tests/test_dm_responsiveness.py` checks determinism, registration and pins, at least 200 scored test DMs per DEV
   seed, every status, reason, gate, violation, finding, role and trap, that the DST dates never get a night slot,
   that the records carry no answer words, the key on the DEV seeds and a fresh seed, that no credited reply is at or
   after expiry or revocation (also on the AEGIS round 1 seed `inq-s6-zz9`), that a reply crossing into the next test
   is credited to neither, that tests on a channel are 48 h 15 min apart, that label-conflict variants and configured
-  texts are planted, that a change to any key field
+  texts are planted (punctuation, emoticon and quote variants against both configured and exported texts), that a
+  follow-up after an answered test is credited to neither, that a business message 3,600 s before a first test makes
+  its reply ambiguous and 3,601 s does not, that a change to any key field
   (and an extra or a missing row, and a yes/no stored as a number) is caught, and that an oracle without DST, with
   Arizona on DST, taking any local time on a DST date, counting automated replies as human, comparing texts
-  exactly, or without the skew limit disagrees with the key.
+  exactly or with round 1's normal form, without either half of the round 2 attribution rule, or without the skew
+  limit disagrees with the key.
 - These lines are generated exactly on the line and one past it: a reply at 86,400 s (within 24 h) and 86,401 s; an
   export 86,400 s after the send (unmeasured: +24 h itself is not observed) and 86,399 s; a reply at the export
   instant (not counted), also at exactly 86,400 s; skew of

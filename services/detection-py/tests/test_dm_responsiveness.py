@@ -6,6 +6,7 @@ exported threads."""
 import ast
 import copy
 import sys
+import unicodedata
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -689,7 +690,75 @@ def test_an_automated_text_on_the_other_channel_is_known_too():
     assert (r.status, r.reason) == ("needs_review", "label_conflict")
 
 
-@pytest.mark.parametrize("texts", [[""], ["  \u200b "], ["x"] * 21, [1], "away", ["x" * 2001]])
+# probes2.py ``invisible`` (AEGIS round 2, rt-inquisitor), copied: the configured or exported automated text holds an
+# invisible, blank or emoji code point; the human-labelled copy omits it (U+FE0F: the copy keeps the heart, drops VS16)
+INVISIBLE_BASE = "Thanks for your message! We will get back to you soon"
+INVISIBLE = {"U+FE0F": "\u2764\ufe0f", "U+034F": "\u034f", "U+2800": "\u2800", "U+3164": "\u3164",
+             "U+115F": "\u115f", "U+17B5": "\u17b5", "U+200B": "\u200b", "U+00AD": "\u00ad", "U+2060": "\u2060",
+             "U+180E": "\u180e", "U+00A0": "\u00a0"}
+
+
+@pytest.mark.parametrize("name", sorted(INVISIBLE))
+@pytest.mark.parametrize("where", ["configured", "exported"])
+def test_probe_invisible_every_code_point_is_dropped_from_the_skeleton(name, where):
+    """AEGIS round 2, ruling 1: round 1 scored 6 of these 11 as a 3-second human reply (CLAIM_FALSIFIED count=6)."""
+    if name == "U+FE0F":
+        conf, seen = INVISIBLE_BASE + " \u2764\ufe0f", INVISIBLE_BASE + " \u2764"
+    else:
+        conf, seen = INVISIBLE_BASE.replace("your", "your" + INVISIBLE[name], 1), INVISIBLE_BASE
+    if where == "configured":
+        eng = engagement(request={"tests": 1, "horizon_days": 14}, automated_texts=[conf])
+        _rep, r = score([(3, "business_human", seen), (900,)], eng=eng)
+    else:
+        _rep, r = score([(1, "business_auto_reply", conf), (3, "business_human", seen), (900,)])
+    assert (r.status, r.reason, r.outcome) == ("needs_review", "label_conflict", None)
+
+
+def test_probe_quotes_a_straight_apostrophe_copy_is_a_label_conflict():
+    """AEGIS round 2, ruling 1 (probes2.py ``quotes``: round 1 printed APOSTROPHE_VARIANT_SCORED_AS_HUMAN)."""
+    conf = "We\u2019ll get back to you within one business day."
+    eng = engagement(request={"tests": 1, "horizon_days": 14}, automated_texts=[conf])
+    _rep, r = score([(3, "business_human", conf.replace("\u2019", "'")), (900,)], eng=eng)
+    assert (r.status, r.reason) == ("needs_review", "label_conflict")
+
+
+@pytest.mark.parametrize("copy_text", [
+    AWAY.replace("!", ""), AWAY.replace("'", "\u2019"), AWAY.replace("'", ""), AWAY + " :)", AWAY + " \U0001f600",
+    "\U0001f44b " + AWAY, '"' + AWAY + '"', "\u201c" + AWAY + "\u201d", AWAY.replace(" ", ""), AWAY.replace(".", "..."),
+    AWAY.replace(" ", " - "), AWAY.replace(" ", "\u3000"), AWAY.replace("We're", "We\u2060're\ufe0f"),
+    AWAY.replace("Thanks", "Tha\u0301nks").replace("\u0301", "\u034f"), AWAY.replace("away", "a\u180bway"),
+    AWAY.replace("Thanks", "Thanks\U000e0041"),                 # a tag character (default-ignorable, Cf)
+])
+def test_punctuation_quotes_emoji_and_invisibles_do_not_hide_a_copy(copy_text):
+    _rep, r = score([(1, "business_away_message", AWAY), (2, "business_human", copy_text), (900,)])
+    assert (r.status, r.reason) == ("needs_review", "label_conflict")
+
+
+def test_an_empty_skeleton_never_matches():
+    """An exported automated message with no letter or digit adds nothing, so an emoji-only human reply is a reply."""
+    for auto, human in (("\U0001f44d", "\U0001f44d"), ("!!!", "..."), ("\u200b", "\u3164")):
+        _rep, r = score([(1, "business_auto_reply", auto), (5, "business_human", human), (900,)])
+        assert (r.status, r.outcome, r.first_human_reply_seconds, r.auto_reply_seen) == \
+            ("scored", "human_reply", 5, True), (auto, human)
+
+
+def test_the_skeleton_keeps_exactly_the_letters_and_digits_that_are_not_default_ignorable():
+    """Every code point in the Basic Multilingual Plane and the default-ignorable planes, one at a time: kept (after
+    NFKC and casefolding) exactly when it is a letter or digit and not default-ignorable."""
+    ignorable = {o for lo, hi in s6.DEFAULT_IGNORABLE for o in range(lo, hi + 1)}
+    for o in list(range(0x0000, 0xD800)) + list(range(0xE000, 0x10000)) + list(range(0xE0000, 0xE0100)):
+        ch = chr(o)
+        want = "".join(c for c in unicodedata.normalize("NFKC", ch).casefold()
+                       if unicodedata.category(c)[0] in "LN" and ord(c) not in ignorable)
+        assert s6._skeleton(ch) == want, hex(o)
+    for o in ignorable:
+        assert s6._skeleton("a" + chr(o) + "b") == "ab", hex(o)
+    assert s6._skeleton("\u3164\uffa0\u115f\u1160") == ""              # the Hangul fillers are letters, yet dropped
+    assert s6._skeleton("Caf\u00e9 N\u00ba 1!") == "caf\u00e9no1"
+
+
+@pytest.mark.parametrize("texts", [[""], ["  \u200b "], ["!!!"], ["\U0001f44d \u2764\ufe0f"], ["\u3164"], ["x"] * 21,
+                                   [1], "away", ["x" * 2001]])
 def test_bad_configured_automated_texts_are_refused(texts):
     with pytest.raises(ValueError):
         plan(engagement(automated_texts=texts))
@@ -749,23 +818,86 @@ def test_tests_on_one_channel_are_planned_48_hours_apart_so_crossing_is_rare():
     assert T(b.at) - T(a.at) >= timedelta(hours=48, minutes=15)
 
 
-def test_a_reply_to_the_earlier_test_before_the_next_one_lets_the_next_be_scored():
+def test_after_an_answered_test_a_reply_to_the_next_one_is_credited_to_neither():
+    """AEGIS round 2, ruling 2: round 1 credited B here. A was answered two hours after it went out, so the
+    conversation on the thread is A's, and the business may be following it up: B's reply is ambiguous. A keeps its
+    own score."""
     eng = engagement(request={"tests": 2, "horizon_days": 14})
     a, b = plan(eng).tests
     (ra, rb), sa, sb = _two([(T(a.at) + timedelta(hours=2),), (T(b.at) + timedelta(seconds=90),)])
     assert (ra.status, ra.first_human_reply_seconds) == ("scored", 7200)
-    assert (rb.status, rb.first_human_reply_seconds) == ("scored", 90)
+    assert (rb.status, rb.reason, rb.outcome) == ("unmeasured", "reply_attribution_ambiguous", None)
+    (ra, rb), sa, sb = _two([(T(a.at) + timedelta(hours=2),)])       # no reply after B: B is a measured silence
+    assert (ra.status, rb.status, rb.finding) == ("scored", "scored", "dm_never")
 
 
-def test_an_automated_reply_or_a_relabelled_one_does_not_answer_the_earlier_test():
+def _followup_repro():
+    """followup.py (AEGIS round 2, rt-inquisitor), copied: T1 answered before T2; the business then sends a
+    follow-up on T1's conversation 30 s after T2 went out."""
+    e = engagement(request={"tests": 2, "horizon_days": 14}, handles={"instagram_dm": IG, "facebook_message": None})
+    t1, t2 = s6.plan_tests(e, now=NOW).tests[:2]
+    s1, s2 = T(t1.at) + timedelta(seconds=60), T(t2.at) + timedelta(seconds=60)
+    msgs = [out_msg(t1, s1), biz(s1 + timedelta(hours=2), text="Yes, we have openings Tuesday."), out_msg(t2, s2),
+            biz(s2 + timedelta(seconds=30), text="Just following up on Tuesday - still interested?")]
+    th = [{"channel": "instagram_dm", "exported_at": Z(s2 + timedelta(days=2)), "messages": msgs}]
+    return s6.evaluate(e, now=NOW, records=[record(t1, s1), record(t2, s2)], threads=th).results, t1, t2, s1, s2
+
+
+def test_followup_repro_never_scores_the_later_test_at_30_seconds():
+    """AEGIS round 2, ruling 2 (followup.py printed ``T-0002 scored human_reply 30``)."""
+    (r1, r2), t1, t2, s1, s2 = _followup_repro()
+    assert (T(t2.at) - T(t1.at)) > timedelta(hours=48)       # the literal 60-minute rule alone would not catch it
+    assert (r1.status, r1.outcome, r1.first_human_reply_seconds) == ("scored", "human_reply", 7200)
+    assert (r2.status, r2.reason, r2.outcome, r2.first_human_reply_seconds) == \
+        ("unmeasured", "reply_attribution_ambiguous", None, None)
+
+
+@pytest.mark.parametrize("before, credited", [(3600, False), (3599, False), (60, False), (0, False), (3601, True),
+                                              (86400, True)])
+@pytest.mark.parametrize("role, sender", [("business_human", IG), ("business_away_message", IG),
+                                          ("unlabeled", IG), ("business_human", "someone_else_page")])
+def test_a_message_in_the_hour_before_the_first_test_makes_its_reply_ambiguous(before, credited, role, sender):
+    """AEGIS round 2, ruling 2: an active conversation (any non-ZBM message listed before our outbound, at or after
+    60 minutes before it) makes attribution ambiguous; 3,601 s before, the reply is ours."""
+    eng, t = one_test()
+    sent = T(t.at) + timedelta(seconds=60)
+    earlier = biz(sent - timedelta(seconds=before), role, "Thanks for following our page!", sender)
+    msgs = [earlier, out_msg(t, sent), biz(sent + timedelta(seconds=90))]
+    th = [{"channel": t.channel, "exported_at": Z(sent + timedelta(days=2)), "messages": msgs}]
+    r = s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th).results[0]
+    if credited:
+        assert (r.status, r.outcome, r.first_human_reply_seconds) == ("scored", "human_reply", 90)
+    else:
+        assert (r.status, r.reason) == ("unmeasured", "reply_attribution_ambiguous")
+
+
+def test_an_active_hour_does_not_turn_a_silence_into_a_reply_or_an_ambiguity():
+    """The rule is about crediting a reply: with no reply after ours, an earlier message changes nothing."""
+    eng, t = one_test()
+    sent = T(t.at)
+    th = [{"channel": t.channel, "exported_at": Z(sent + timedelta(days=2)),
+           "messages": [biz(sent - timedelta(seconds=600)), out_msg(t, sent)]}]
+    r = s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th).results[0]
+    assert (r.status, r.finding) == ("scored", "dm_never")
+
+
+def test_only_a_real_reply_after_the_next_test_makes_the_earlier_one_ambiguous():
+    """A has no reply before B. After B, an automated message, a human-labelled copy of an automated text or a
+    stranger's message is not a reply that may answer A, so A stays a measured silence; a real reply makes it
+    ambiguous. B is never credited (an earlier ZBM message is on the thread)."""
     a, b = plan(engagement(request={"tests": 2, "horizon_days": 14})).tests
     away = "We are away right now."
-    for between in ([(T(a.at) + timedelta(seconds=5), "business_away_message", away)],
-                    [(T(a.at) + timedelta(seconds=5), "business_away_message", away),
-                     (T(a.at) + timedelta(seconds=60), "business_human", away.upper())],
-                    [(T(a.at) + timedelta(seconds=60), "business_human", "Hi!", "someone_else_page")]):
-        (ra, rb), _sa, _sb = _two(between + [(T(b.at) + timedelta(seconds=90),)])
-        assert (rb.status, rb.reason) == ("unmeasured", "reply_attribution_ambiguous"), between
+    sb = T(b.at)
+    for after, a_reason in (([(sb + timedelta(seconds=5), "business_away_message", away)], None),
+                            ([(sb + timedelta(seconds=5), "business_away_message", away),
+                              (sb + timedelta(seconds=60), "business_human", away.upper() + "!")], None),
+                            ([(sb + timedelta(seconds=60), "business_human", "Hi!", "someone_else_page")], None),
+                            ([(sb + timedelta(seconds=60), "business_human", "Hi!")], "reply_attribution_ambiguous")):
+        (ra, rb), _sa, _sb = _two(after)
+        assert ra.reason == a_reason, after
+        assert rb.outcome != "human_reply", after
+        if a_reason is None:
+            assert (ra.status, ra.finding) == ("scored", "dm_never"), after
 
 
 def test_a_reply_at_the_next_tests_own_instant_belongs_after_it():

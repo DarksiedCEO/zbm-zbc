@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import secrets
 import sys
+import unicodedata
 import unittest
 from collections import Counter
 from datetime import timedelta
@@ -194,6 +195,80 @@ class Shape(unittest.TestCase):
         self.assertTrue(exact and variant and configured_only, (exact, variant, configured_only))
         self.assertTrue(any(not r["automated_texts"] for r, _k in _rows()))
 
+    def test_punctuation_emoticon_and_quote_variants_are_planted_against_configured_and_exported_texts(self):
+        """AEGIS round 2, ruling 3: human-labelled copies of an automated text that differ in more than case and
+        spacing (punctuation dropped or added, ASCII emoticons, quotes, two words run together) are planted against
+        both a configured text and an exported automated message, and each is a label conflict. Emoji, variation
+        selectors, curly quotes and invisible characters cannot be in the pool (its fixture scan allows printable
+        ASCII and the Spanish letters only); the agent's unit tests carry them."""
+        def old(text):                          # round 1's normal form: case and whitespace only
+            return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+        seen = Counter()
+        for r, k in _rows():
+            res = {x["ref"]: x for x in k["results"]}
+            texts = {t["text"]: t["ref"] for t in k["plan"]["tests"]}
+            exported = {oracle._same(m["text"]): m["text"] for t in r["threads"] for m in t["messages"]
+                        if m["role"] in oracle.MACHINE}
+            configured = {oracle._same(x): x for x in r["automated_texts"]}
+            for th in r["threads"]:
+                ref = None
+                for m in th["messages"]:
+                    if m["role"] == "zbm":
+                        ref = texts.get(m["text"])
+                        continue
+                    if m["role"] != "business_human":
+                        continue
+                    sk = oracle._same(m["text"])
+                    for where, table in (("exported", exported), ("configured", configured)):
+                        if sk in table and old(m["text"]) != old(table[sk]):
+                            seen[where] += 1
+                            if ref and res[ref]["status"] == "scored":
+                                self.fail(f"{ref}: a variant of an automated text was credited as human")
+        self.assertTrue(seen["exported"] and seen["configured"], seen)
+
+    def test_a_follow_up_after_an_answered_test_is_credited_to_neither_test(self):
+        """AEGIS round 2, ruling 2 (followup.py): the business answers a test, then follows that conversation up
+        just after the next test went out. The follow-up is never credited to the later test."""
+        hits = 0
+        for r, k in _rows():
+            res = {x["ref"]: x for x in k["results"]}
+            texts = {t["text"]: t["ref"] for t in k["plan"]["tests"]}
+            for th in r["threads"]:
+                msgs = th["messages"]
+                for n, m in enumerate(msgs):
+                    if m["text"] not in {x[0] for x in dm_responsiveness.FOLLOW_UPS.values()}:
+                        continue
+                    ours = [j for j in range(n) if msgs[j]["role"] == "zbm"]
+                    later = texts.get(msgs[ours[-1]]["text"])
+                    answered = any(msgs[j]["role"] == "business_human" for j in range(ours[-2] + 1, ours[-1]))
+                    self.assertTrue(answered and later)
+                    self.assertNotEqual(res[later]["outcome"], "human_reply", later)
+                    hits += res[later]["reason"] == "reply_attribution_ambiguous"
+        self.assertGreater(hits, 10)
+
+    def test_a_business_message_in_the_hour_before_a_first_test_is_planted_on_the_line(self):
+        """AEGIS round 2, ruling 2: a business message 3,600 s before the first ZBM message on a thread makes a
+        reply to it ambiguous; one 3,601 s before does not."""
+        seen = Counter()
+        for r, k in _rows():
+            res = {x["ref"]: x for x in k["results"]}
+            texts = {t["text"]: t["ref"] for t in k["plan"]["tests"]}
+            for th in r["threads"]:
+                msgs = th["messages"]
+                first = next((j for j, m in enumerate(msgs) if m["role"] == "zbm"), None)
+                if not first or texts.get(msgs[first]["text"]) is None:
+                    continue
+                ref = texts[msgs[first]["text"]]
+                gap = (oracle._t(msgs[first]["at"]) - oracle._t(msgs[first - 1]["at"])).total_seconds()
+                replied = any(m["role"] == "business_human" for m in msgs[first + 1:])
+                if gap == 3600 and replied and res[ref]["reason"] == "reply_attribution_ambiguous":
+                    seen["on_line"] += 1
+                if gap == 3601 and res[ref]["outcome"] == "human_reply":
+                    seen["past_line"] += 1
+                if gap <= 3600:
+                    self.assertNotEqual(res[ref]["outcome"], "human_reply", ref)
+        self.assertTrue(seen["on_line"] and seen["past_line"], seen)
+
     def test_dst_dates_drop_the_night_slot(self):
         """On the fall-back and spring-forward dates the 00:30-03:30 window's slot (01:52) is repeated or its send
         span reaches a skipped minute, so no test is ever planned there on those dates."""
@@ -303,6 +378,25 @@ class Proof(unittest.TestCase):
 
     def test_an_oracle_that_compares_texts_exactly_disagrees_with_the_key(self):
         self.assertTrue(self._mutant_disagrees("_same", lambda text: text))
+
+    def test_an_oracle_with_round_1s_normal_form_disagrees_with_the_key(self):
+        def round_1(text):
+            return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+        self.assertTrue(self._mutant_disagrees("_same", round_1))
+
+    def test_an_oracle_without_the_hour_before_rule_or_the_earlier_message_rule_disagrees_with_the_key(self):
+        """Each half of ruling 2, removed from the oracle on its own, is caught by the key."""
+        import inspect
+        src = inspect.getsource(oracle._score)
+        hour = 'any(msgs[k]["role"] == "zbm" for k in range(n)) or any(\n'
+        self.assertIn(hour, src)
+        for old, new in ((hour, 'any(msgs[k]["role"] == "zbm" for k in range(n)) or False and any(\n'),
+                         ('if any(msgs[k]["role"] == "zbm" for k in range(n)) or',
+                          'if False or')):
+            ns = dict(vars(oracle))
+            exec(compile(src.replace(old, new, 1), "<mutant>", "exec"), ns)
+            self.assertNotEqual(src, src.replace(old, new, 1))
+            self.assertTrue(self._mutant_disagrees("_score", ns["_score"]), old)
 
     def test_an_oracle_without_the_skew_limit_disagrees_with_the_key(self):
         self.assertTrue(self._mutant_disagrees("SKEW_LIMIT", 10 ** 6))

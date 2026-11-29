@@ -67,14 +67,12 @@ ZERO = datetime(2000, 1, 1)
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", re.ASCII)
 
 
-_SPACE = re.compile(r"\s+")
-
-
 def _same(text: str) -> str:
-    """How two business texts are compared to recognise an automated one: NFKC, no invisible (Cf) characters,
-    casefolded, NFKC again, every run of whitespace one space, no space at either end."""
-    t = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
-    return _SPACE.sub(" ", unicodedata.normalize("NFKC", t.casefold())).strip()
+    """How two business texts are compared to recognise an automated one: NFKC, casefolded, and only what Python
+    calls alphanumeric kept, less the Hangul fillers (named "... FILLER"; default-ignorable, yet letters)."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(c for c in folded if c.isalnum() and not (unicodedata.name(c, "").startswith("HANGUL")
+                                                             and unicodedata.name(c, "").endswith("FILLER")))
 
 
 def _t(text: str) -> datetime:
@@ -311,8 +309,9 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
                 sent_in_business_hours=_open(rec, _local(at, rec["time_zone"])), clock_skew_seconds=skew,
                 auto_reply_seen=saw_machine)
     if reply is not None:
-        before = [k for k in range(n) if msgs[k]["role"] == "zbm"]
-        if before and not any(answer(msgs[k]) and _t(msgs[k]["at"]) < at for k in range(before[-1] + 1, n)):
+        # an earlier ZBM message on the thread, or anything else in the hour before ours: whose reply is it?
+        if any(msgs[k]["role"] == "zbm" for k in range(n)) or any(
+                msgs[k]["role"] != "zbm" and at - _t(msgs[k]["at"]) <= timedelta(hours=1) for k in range(n)):
             return _blank(test, "unmeasured", "reply_attribution_ambiguous")
         secs = int((_t(reply["at"]) - at).total_seconds())
         late = secs > 86400
@@ -357,8 +356,8 @@ def derive(rec: dict) -> dict:
             if not claims:
                 flags.append({"item": f"message:{ch}:{n}", "reason": "unplanned_message"})
     refs = {x["ref"] for x in p["tests"]}
-    canned = {_same(x) for x in rec["automated_texts"]} | {_same(m["text"]) for t in threads.values()
-                                                           for m in t["messages"] if m["role"] in MACHINE}
+    canned = ({_same(x) for x in rec["automated_texts"]} | {_same(m["text"]) for t in threads.values()
+                                                            for m in t["messages"] if m["role"] in MACHINE}) - {""}
     flags += [{"item": "record:" + r["ref"], "reason": "unplanned_record"} for r in rec["records"]
               if r["ref"] not in refs]
     results = [_score(rec, x, [r for r in rec["records"] if r["ref"] == x["ref"]], threads.get(x["channel"]),

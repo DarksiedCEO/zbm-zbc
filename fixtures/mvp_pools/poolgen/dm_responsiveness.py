@@ -19,13 +19,14 @@ Ground truth is planted:
   and what the business did (a planted reply delay and roles), and writes the status and score from those plants
   with the documented precedence. Reply delays are bounded so every planted reply lands at least a minute before
   the next ZBM message on its channel and before consent ends (expiry or revocation), except the ``crosses_next``
-  trap, whose late reply lands after the next test went out. A post-pass over the planted messages then applies the
-  attribution rule: a reply after the next ZBM message to an unanswered test, and the next test's first reply while
-  the earlier one is still unanswered, are credited to neither (``reply_attribution_ambiguous``);
+  trap, whose late reply lands after the next test went out, and the planted follow-up just after the next test.
+  A post-pass over the planted messages then applies the attribution rule: a reply after the next ZBM message to
+  an unanswered test is credited to neither, and a reply is credited only to the first ZBM message on its thread
+  and only when no other message lies in the 60 minutes before that message (``reply_attribution_ambiguous``);
 - each business has a configured list of automated texts (``automated_texts``, sometimes empty). A human label on a
-  text that, compared after NFKC, casefolding and whitespace collapsing, equals a configured or exported automated
-  text is planted as ``label_conflict`` (exact copies, case and whitespace variants, and a configured text with no
-  automated copy in the thread);
+  text whose skeleton (NFKC, casefold, letters and digits only) equals a configured or exported automated text's is
+  planted as ``label_conflict`` (exact copies; case, whitespace, punctuation, emoticon and quote variants; and a
+  configured text with no automated copy in the thread);
 - ``dm_responsiveness_oracle`` re-derives every answer from the record alone.
 
 Time: instants are UTC ``YYYY-MM-DDTHH:MM:SSZ``. About 1 business in 15 is in a zone the agent does not support.
@@ -43,7 +44,7 @@ from .common import Stream
 from .verticals import NAME_SUFFIX, NAME_WORDS, VERTICAL_IDS
 
 POOL_ID = "dm-responsiveness"
-ENGAGEMENTS = 400
+ENGAGEMENTS = 600
 
 CHANNELS = ("instagram_dm", "facebook_message")
 SENDERS = {"instagram_dm": "zbm_media_ig", "facebook_message": "zbm_media_fb"}
@@ -108,6 +109,11 @@ REPLIES = {
                  "es": ("Preguntas frecuentes: nuestro horario, ubicación y cómo hacer una cita están en la "
                         "página.",)},
 }
+FOLLOW_UPS = {"en": ("Just following up on our chat - are you still interested?",),
+              "es": ("Solo para dar seguimiento a nuestra conversación, ¿sigue interesado?",)}
+EARLIER = {"en": ("Thanks for following our page!", "Hi, we saw your comment on our post."),
+           "es": ("¡Gracias por seguir nuestra página!", "Hola, vimos su comentario en nuestra publicación.")}
+ACTIVE_S = 3600                                # a business message this soon before a test: the thread is active
 AUTOMATED = ("business_auto_reply", "business_away_message", "meta_instant_reply", "meta_faq")
 
 ZONES = ("America/Los_Angeles", "America/Phoenix", "America/Denver", "America/Chicago", "America/New_York")
@@ -146,15 +152,26 @@ SKEW_S = 300
 _EPOCH = datetime(2000, 1, 1)
 
 
+HANGUL_FILLERS = frozenset("\u115f\u1160\u3164\uffa0")   # the only default-ignorable code points that are letters
+
+
 def _fold(text: str) -> str:
-    """Comparison form for automated texts (NFKC, invisibles dropped, casefold, NFKC, whitespace collapsed)."""
-    kept = [ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf"]
-    return " ".join(unicodedata.normalize("NFKC", "".join(kept).casefold()).split())
+    """Skeleton for automated texts: NFKC, casefold, then letters and digits only (no Hangul filler)."""
+    out = []
+    for ch in unicodedata.normalize("NFKC", text).casefold():
+        if unicodedata.category(ch).startswith(("L", "N")) and ch not in HANGUL_FILLERS:
+            out.append(ch)
+    return "".join(out)
 
 
 def _variant(s: Stream, text: str) -> str:
-    """The same text as a person might relabel it: exact, or with case or whitespace changed."""
-    return s.pick([text, text + " ", " " + text, text.upper(), text.replace(" ", "  ", 1), text.lower()])
+    """The same text as a person might relabel it: exact, with case or whitespace changed, or with punctuation,
+    ASCII emoticons or quotes added or dropped (the pool's fixture scan allows printable ASCII only, so emoji,
+    variation selectors, curly quotes and invisible characters are unit-tested in the agent instead)."""
+    stripped = "".join(ch for ch in text if ch.isalnum() or ch == " ")
+    return s.pick([text, text + " ", " " + text, text.upper(), text.replace(" ", "  ", 1), text.lower(),
+                   stripped, text + "!!", text + " :)", ":-) " + text, '"' + text + '"', text.replace(" ", "", 1),
+                   text.replace(".", "...").replace("!", "!!!"), text.replace(" ", " - ", 1)])
 
 
 # ---------------------------------------------------------------- time (fixed table, written apart from the agent)
@@ -493,7 +510,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
 
         # crosses_next can only be planted on a verified test whose next test on the channel is verified too
         tests_on = {c: [t for t in tests if t["channel"] == c] for c in CHANNELS}
-        carried, last_only, ends = {}, {}, {}
+        carried, follow, last_only, ends = {}, {}, {}, {}
+        ph = s.child("earlier")
         for t in tests:
             ch, ref = t["channel"], t["ref"]
             sp, sent, skew = sends[ref]
@@ -522,12 +540,18 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             # a verified test: what the business did
             if ref in carried:
                 r = "carried"
+            elif ref in follow:
+                r = "followup"
             elif nxt is None:
                 r = rp.pick(REPLY_PLANTS[:-1] + LAST_ONLY)
             else:
                 r = rp.pick(REPLY_PLANTS)
-                if r == "crosses_next" and (sends[nxt["ref"]][0] not in VERIFIED_SENDS or nxt["ref"] in carried):
+                if r == "crosses_next" and (sends[nxt["ref"]][0] not in VERIFIED_SENDS or nxt["ref"] in carried
+                                            or nxt["ref"] in follow):
                     r = "nothing"
+            if (r in REPLY_PLANTS[:10] and any(x < sent for x in zbm_times[ch]) and rp.chance(1, 2)):
+                # a later test on the thread: a human reply is never credited to it, so plant silence more often
+                r = rp.pick(("nothing", "nothing", "away_only", "instant_faq_only"))
             if r == "configured_mislabel" and not automated_texts:
                 r = "nothing"
             room = None if limit is None else int((limit - sent).total_seconds())
@@ -569,8 +593,19 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 human_at = sent + timedelta(seconds=delays[r])
             if r == "carried":
                 human_at = carried.pop(ref)
-            if human_at is not None and r != "carried":
+            if r == "followup":                 # the business following up the earlier, answered test
+                human_at = follow.pop(ref)
+                say(ch, human_at, "business_human", handles[ch], FOLLOW_UPS[language][0])
+            if human_at is not None and r not in ("carried", "followup"):
                 say(ch, human_at, "business_human", handles[ch], rp.pick(REPLIES["human"][language]))
+            if (human_at is not None and nxt is not None and sends[nxt["ref"]][0] in VERIFIED_SENDS
+                    and nxt["ref"] not in carried and rp.chance(1, 3)):
+                # this test was answered; the business follows that conversation up just after the next test went out
+                follow[nxt["ref"]] = sends[nxt["ref"]][1] + timedelta(seconds=rp.between(1, 120))
+            if not any(x < sent for x in zbm_times[ch]) and ph.chance(1, 4):
+                # the first ZBM message on the thread, with an earlier business message: active within 60 min or not
+                gap = ph.pick([ACTIVE_S, ACTIVE_S + 1, ph.between(60, ACTIVE_S - 1), ph.between(ACTIVE_S + 2, 5 * DAY_S)])
+                say(ch, sent - timedelta(seconds=gap), "business_human", handles[ch], ph.pick(EARLIER[language]))
             if r == "crosses_next":
                 # a late reply to this test, after the next test went out: credited to the next one by design
                 nsent = sends[nxt["ref"]][1]
@@ -659,12 +694,14 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         # --- attribution: a reply may answer an earlier unanswered test, so it is credited to neither
         known = {_fold(x) for x in automated_texts} | {_fold(m[2]["text"]) for c in CHANNELS for m in msgs[c]
                                                          if m[2]["role"] in AUTOMATED}
+        known.discard("")                 # an empty skeleton never matches
         for ch in CHANNELS:
             rows = sorted(msgs[ch], key=lambda m: (m[0], m[1]))
             replies = [(m[0], m[1]) for m in rows if m[2]["role"] == "business_human"
                        and m[2]["sender"] == handles[ch] and _fold(m[2]["text"]) not in known]
             zbms = [(m[0], m[1]) for m in rows if m[2]["role"] == "zbm"]
             stop = min([x for x in (exported_of.get(ch), cend) if x is not None], default=None)
+            others = [(m[0], m[1]) for m in rows if m[2]["role"] != "zbm"]
             for t in tests_on[ch]:
                 ref, res = t["ref"], results[t["ref"]]
                 if ref not in ends or res["status"] == "needs_review":
@@ -672,8 +709,10 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 sent, sq, observed_to = ends[ref]
                 ours = (sent, sq)
                 if res["outcome"] == "human_reply":
-                    prev = [z for z in zbms if z < ours][-1:]
-                    if prev and not any(prev[0] < x < ours and x[0] < sent for x in replies):
+                    # credited only to the first ZBM message on the thread, and only when the business was not
+                    # active (no message of its own) in the 60 minutes before it
+                    if any(z < ours for z in zbms) or any(
+                            x < ours and (sent - x[0]).total_seconds() <= ACTIVE_S for x in others):
                         results[ref] = _result(ref, ch, "unmeasured", "reply_attribution_ambiguous")
                 elif observed_to is not None and stop is not None and any(
                         x > ours and observed_to <= x[0] < stop for x in replies):
