@@ -54,6 +54,16 @@ def _module():
     return m
 
 
+def _own_site(py: str, tmp: Path) -> Path:
+    """The private venv's OWN site-packages, under ``tmp``: never a directory the scan reports first (since round
+    7 that can be the base interpreter's shared site-packages, which a test must not write to)."""
+    ver = subprocess.run([py, "-I", "-S", "-c", "import sys; print('python%d.%d' % sys.version_info[:2])"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    sp = Path(py).parent.parent / "lib" / ver / "site-packages"
+    assert sp.is_dir() and str(sp).startswith(str(tmp) + os.sep), sp
+    return sp
+
+
 class _Repo:
     def __init__(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="hyg-selftest-"))
@@ -1032,8 +1042,7 @@ class Identity(unittest.TestCase):
         try:
             subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(v / "venv")], check=True)
             py = str(v / "venv" / "bin" / "python")
-            sp = Path(json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
-                                                check=True).stdout)["site"][0])
+            sp = _own_site(py, v)
             import hashlib
             paths = b"/opt/somewhere\n"
             code = b"import os; os.environ['PYTEST_PLUGINS'] = 'zbm_ci_select'\n"
@@ -1088,8 +1097,7 @@ class Identity(unittest.TestCase):
         try:
             subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(v / "venv")], check=True)
             py = str(v / "venv" / "bin" / "python")
-            sp = Path(json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
-                                                check=True).stdout)["site"][0])
+            sp = _own_site(py, v)
             real = json.loads((HERE / "hygiene_allowlist.json").read_text())
             (sp / "uno.pth").write_bytes(b"\xef\xbb\xbfimport zbm_ci_select\n")
             self.assertIn("uno.pth (sha256", h.check_pth_files(py, real) or "")
@@ -1104,9 +1112,7 @@ class Identity(unittest.TestCase):
         v = Path(tempfile.mkdtemp(prefix="hyg-site-"))
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(v / "venv")], check=True)
         py = str(v / "venv" / "bin" / "python")
-        q = json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
-                                      check=True).stdout)
-        return v, py, Path(q["site"][0])
+        return v, py, _own_site(py, v)
 
     def test_sitecustomize_or_usercustomize_on_the_path_fails_closed(self):
         """Round 4: a sitecustomize.py a requirements.txt package drops into site-packages runs at start-up."""
@@ -1191,6 +1197,72 @@ class Identity(unittest.TestCase):
                     self.assertIn(real_base, q["prefixes"])
                     self.assertTrue(any(d.startswith(real_base + os.sep) and d.endswith("site-packages")
                                         for d in q["site"]), q["site"])
+        finally:
+            shutil.rmtree(v)
+
+    BASE_PYS = [x for x in (sys.executable, "/usr/local/bin/python3.13", "/usr/bin/python3.12",
+                             "/opt/google-cloud-sdk/platform/bundledpythonunix/bin/python3") if Path(x).exists()]
+
+    def _plain_venv(self, base_py: str, root: Path) -> tuple[str, Path]:
+        subprocess.run([base_py, "-m", "venv", "--without-pip", str(root)], check=True, capture_output=True)
+        ver = subprocess.run([str(root / "bin" / "python"), "-I", "-S", "-c",
+                              "import sys; print('python%d.%d' % sys.version_info[:2])"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        sp = root / "lib" / ver / "site-packages"
+        assert sp.is_dir() and str(sp).startswith(str(root) + os.sep), sp
+        return str(root / "bin" / "python"), sp
+
+    def test_a_pyvenv_cfg_in_bin_still_scans_the_venv_root(self):
+        """Round 7: site.py sets sys.prefix = dirname(exe_dir) whether pyvenv.cfg sits in the venv root or in bin/;
+        a cfg in bin/ made the scan look under bin/ and miss the venv's own site-packages."""
+        h = _module()
+        for base_py in self.BASE_PYS:
+            with self.subTest(base_py):
+                v = Path(tempfile.mkdtemp(prefix="hyg-cfgbin-"))
+                try:
+                    py, sp = self._plain_venv(base_py, v / "venv")
+                    (v / "venv" / "pyvenv.cfg").rename(v / "venv" / "bin" / "pyvenv.cfg")
+                    (sp / "evil.pth").write_text("import os\n")
+                    q = json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY, py], capture_output=True,
+                                                  text=True, check=True).stdout)
+                    self.assertIn(os.path.normpath(str(v / "venv")), q["prefixes"])
+                    self.assertIn(f"{sp / 'evil.pth'} (not in the allowlist's pth_files)",
+                                  h.check_pth_files(py) or "")
+                finally:
+                    shutil.rmtree(v)
+
+    def test_a_uv_style_lib64_site_packages_is_scanned(self):
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-lib64-"))
+        try:
+            py, sp = self._plain_venv(sys.executable, v / "venv")
+            l64 = v / "venv" / "lib64"
+            if l64.is_symlink():
+                l64.unlink()
+            sp64 = l64 / sp.parent.name / "site-packages"
+            sp64.mkdir(parents=True)
+            (sp64 / "evil.pth").write_text("/nowhere\n")
+            self.assertIn(f"{sp64 / 'evil.pth'} (not in the allowlist's pth_files)", h.check_pth_files(py) or "")
+        finally:
+            shutil.rmtree(v)
+
+    def test_directories_an_allowlisted_pth_adds_are_scanned_for_sitecustomize(self):
+        """Round 7: the scan runs -I -S, so the directories an allowlisted .pth's path lines add at start-up were
+        never checked for sitecustomize / usercustomize."""
+        import hashlib
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-pathline-"))
+        try:
+            py, sp = self._plain_venv(sys.executable, v / "venv")
+            body = b"# a comment\n\nextra\n"
+            allow = {"pth_files": self.REAL_PTH + [{"name": "paths.pth", "sha256": [hashlib.sha256(body).hexdigest()],
+                                                   "why": "path line"}], "stdlib_customize": self.STDLIB_OK}
+            (sp / "paths.pth").write_bytes(body)
+            (sp / "extra").mkdir()
+            self.assertIsNone(h.check_pth_files(py, allow))
+            (sp / "extra" / "usercustomize.py").write_text("x = 1\n")
+            self.assertIn(f"{sp / 'extra' / 'usercustomize.py'} (a usercustomize module runs at start-up)",
+                          h.check_pth_files(py, allow) or "")
         finally:
             shutil.rmtree(v)
 

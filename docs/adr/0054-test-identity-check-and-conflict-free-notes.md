@@ -5,7 +5,8 @@ Status: implementation candidate on branch `claude/ci-counts-no-conflict-2026112
 one review item), round 2 on 0c82e888 (one High, three review items) and round 3 on 2353aaf8 (four Highs, one
 review item), closed below; round 4 on a57cd5e4 (three findings the lead ruled equal-visibility review items, with
 the cheap hardening below and the limits disclosed); round 5 on 3109cfb4 (one High: a BOM-prefixed `.pth` import line); round 6 on fd7e4f75 (a
-borderline High and a review item: the `.pth` scan could miss the base interpreter's site-packages).
+borderline High and a review item: the `.pth` scan could miss the base interpreter's site-packages); round 7
+on da1bbb66 (a High and a review item: a `pyvenv.cfg` in `bin/`, and directories added by `.pth` path lines).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -54,7 +55,11 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
   closed (round 6): the site directories of `sys.prefix`, `sys.exec_prefix`, `sys.base_prefix`,
   `sys.base_exec_prefix`, the venv itself, the base named by `pyvenv.cfg`'s `home` and the real executable's prefix,
   whatever `include-system-site-packages` says (site.py reads a missing key as true, and under `-I -S` Python 3.14
-  reports the venv as `sys.prefix`); asked with `-I -S`, so none runs while it is asked — must be
+  reports the venv as `sys.prefix`); round 7: like site.py, the venv root is `dirname(exe_dir)` whether
+  `pyvenv.cfg` sits in the venv root or in `bin/` (a cfg copied into `bin/` had made the scan look under `bin/` and
+  miss the venv's own site-packages), with `exe_dir` taken from the listing's own interpreter path as given
+  (unresolved, so a venv's `bin/python` symlink counts) and from its resolved path, and both `lib/` and `lib64/` are
+  scanned (uv venvs); asked with `-I -S`, so none runs while it is asked — must be
   named in the allowlist's `pth_files` with a reason AND match one of its listed sha256 values, whether it holds an `import` line or not;
   anything else fails closed (round 3: a package installed from a requirements.txt shipped a `.pth` that set
   `PYTEST_PLUGINS`; round 5: a name-only entry let a BOM-prefixed import line through — the check read raw bytes,
@@ -63,7 +68,9 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
   locale / latin-1 decodings, `str.splitlines` and universal newlines, leading white space and BOMs ignored. Round 4 hardening: every non-stdlib module an allowlisted `.pth` imports
   (`_virtualenv`, `_distutils_hack`) is pinned too — each copy of it on the path, file or package, by sha256 in the
   entry's `modules`; and no `sitecustomize` / `usercustomize` module or package may exist in any site directory,
-  any directory of the interpreter's `-I -S` sys.path, or the listing's own directory, except the interpreter's own
+  any directory of the interpreter's `-I -S` sys.path, any directory an allowlisted `.pth`'s path lines add (read
+  as site.addpackage reads them: relative to the site directory, `#` and blank lines skipped; round 7), or the
+  listing's own directory, except the interpreter's own
   stdlib one, matched by path under its stdlib directory and by sha256 (`stdlib_customize`).
 - Order (round 3 High: a HEAD conftest, run by HEAD's listing, wrote `sitecustomize.py` / `conftest.py` into the
   directory the base was then extracted into, and the base listing imported them): the base is extracted with `git

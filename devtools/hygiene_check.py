@@ -514,18 +514,26 @@ def tree_manifest(root: Path) -> dict[str, str]:
 
 PTH_QUERY = r"""
 import json, os, site, sys, sysconfig
-# Over-scan, failing closed (AEGIS rt-counterfeit round 6): every prefix site.py could take site-packages from —
-# sys.prefix / exec_prefix / base_prefix / base_exec_prefix, the venv's own directory, the base interpreter named by
-# pyvenv.cfg's `home`, and the real executable's prefix — whatever `include-system-site-packages` says (site.py
-# reads a missing key as true, and under -I -S Python 3.14 already reports the venv as sys.prefix).
-d = os.path.dirname(sys.executable)
-cfg = next((c for c in (os.path.join(d, "pyvenv.cfg"), os.path.join(os.path.dirname(d), "pyvenv.cfg"))
-            if os.path.isfile(c)), None)
+# Over-scan, failing closed (AEGIS rt-counterfeit rounds 6-7): every prefix site.py could take site-packages from,
+# whatever `include-system-site-packages` says (site.py reads a missing key as true; under -I -S Python 3.14 already
+# reports the venv as sys.prefix, 3.13 the base). site.venv() looks for exe_dir/pyvenv.cfg, then
+# dirname(exe_dir)/pyvenv.cfg, and in BOTH cases sets sys.prefix = dirname(exe_dir) (round 7: a pyvenv.cfg copied
+# into bin/ made dirname(cfg) = bin, missing the venv root). exe_dir is taken from the UNRESOLVED interpreter path
+# (the listing's own command, argv[1], and sys.executable) and from the resolved one.
+given = sys.argv[1:]
+exes = [x for x in given + [sys.executable] if x]
+exes += [os.path.realpath(x) for x in list(exes)]
 prefixes = [sys.prefix, sys.exec_prefix, getattr(sys, "base_prefix", sys.prefix),
-            getattr(sys, "base_exec_prefix", sys.exec_prefix),
-            os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))]
-if cfg:
-    prefixes.insert(0, os.path.dirname(cfg))
+            getattr(sys, "base_exec_prefix", sys.exec_prefix)]
+cfgs = []
+for exe in dict.fromkeys(os.path.abspath(x) for x in exes):
+    exe_dir = os.path.dirname(exe)
+    prefixes.append(os.path.dirname(exe_dir))
+    for cfg in (os.path.join(exe_dir, "pyvenv.cfg"), os.path.join(os.path.dirname(exe_dir), "pyvenv.cfg")):
+        if os.path.isfile(cfg):
+            cfgs.append(cfg)
+            prefixes += [os.path.dirname(exe_dir), os.path.dirname(cfg)]
+for cfg in dict.fromkeys(cfgs):
     for line in open(cfg, encoding="utf-8", errors="replace"):
         k, _, v = line.partition("=")
         if k.strip().lower() == "home" and v.strip():
@@ -534,7 +542,10 @@ if cfg:
             prefixes.append(os.path.dirname(os.path.dirname(os.path.realpath(os.path.join(home, "python3")))))
 prefixes = list(dict.fromkeys(os.path.normpath(p) for p in prefixes if p))
 dirs = list(site.getsitepackages(prefixes))
+ver = "python%d.%d" % sys.version_info[:2]
 for p in prefixes:
+    for lib in ("lib", "lib64", getattr(sys, "platlibdir", "lib")):     # uv venvs: lib64 next to lib
+        dirs.append(os.path.join(p, lib, ver, "site-packages"))
     for key in ("purelib", "platlib"):
         try:
             dirs.append(sysconfig.get_paths(vars={"base": p, "platbase": p, "installed_base": p,
@@ -542,7 +553,7 @@ for p in prefixes:
         except Exception:
             pass
 paths = sysconfig.get_paths()
-print(json.dumps({"site": list(dict.fromkeys(dirs)), "path": sys.path, "prefixes": prefixes,
+print(json.dumps({"site": list(dict.fromkeys(dirs)), "path": sys.path, "prefixes": prefixes, "cfgs": cfgs,
                   "stdlib": [paths["stdlib"], paths["platstdlib"]]}))
 """
 CUSTOMIZE = ("sitecustomize", "usercustomize")
@@ -611,26 +622,18 @@ def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = 
     known = {e["name"]: e for e in allow.get("pth_files", []) if e.get("name") and e.get("why") and e.get("sha256")}
     stdlib_ok = {h for e in allow.get("stdlib_customize", []) if e.get("why") for h in e.get("sha256", [])}
     try:
-        r = subprocess.run([python, "-I", "-S", "-c", PTH_QUERY], capture_output=True, text=True, timeout=60)
+        given = python if os.sep in python else shutil.which(python)
+        if not given:
+            return f"could not find the listing interpreter {python!r} on PATH; the listings fail closed"
+        # the listing's own interpreter path, unresolved (a venv's bin/python symlink), as site.py sees it
+        given = os.path.abspath(given)
+        r = subprocess.run([given, "-I", "-S", "-c", PTH_QUERY, given], capture_output=True, text=True, timeout=60)
         q = json.loads(r.stdout)
         dirs, path, stdlib = list(q["site"]), list(q["path"]), [str(Path(x).resolve()) for x in q["stdlib"]]
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
         return f"could not ask {python} for its site-packages paths: {e}"
     every = list(dict.fromkeys(dirs + [x for x in path if x] + [str(x) for x in extra_dirs]))
     bad = []
-    for d in every:
-        try:
-            names = sorted(os.listdir(d))
-        except OSError:
-            continue
-        for n in names:
-            stem = n.split(".")[0]
-            if stem in CUSTOMIZE and not n.endswith((".dist-info", ".egg-info")):
-                f = Path(d) / n
-                in_stdlib = any(str(f.resolve().parent) == s for s in stdlib)
-                if not (in_stdlib and f.is_file() and n.endswith(".py")
-                        and hashlib.sha256(f.read_bytes()).hexdigest() in stdlib_ok):
-                    bad.append(f"{f} (a {stem} module runs at start-up)")
     for d in dirs:
         try:
             names = sorted(os.listdir(d))
@@ -655,6 +658,15 @@ def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = 
             if digest not in e.get("sha256", []):
                 bad.append(f"{f} (sha256 {digest} is not allowlisted for {n})")
                 continue
+            # its path lines add directories to sys.path at start-up (site.addpackage: relative to the site dir,
+            # `#` and blank lines skipped): those are scanned for sitecustomize / usercustomize too (round 7)
+            for t in {x for enc in ("utf-8-sig", "latin-1") for x in [data.decode(enc, errors="replace")]}:
+                for ln in t.splitlines():
+                    if not ln.strip() or ln.startswith("#") or ln.lstrip(" \t\ufeff").startswith("import"):
+                        continue
+                    pd = os.path.abspath(os.path.join(d, ln.rstrip()))
+                    if os.path.isdir(pd) and pd not in every:
+                        every.append(pd)
             code = pth_code_lines(data)
             if not code:
                 continue
@@ -674,6 +686,19 @@ def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = 
                     got = _tree_digest(c)
                     if got not in want:
                         bad.append(f"{c} (imported by the allowlisted {n}; sha256 {got} is not allowlisted)")
+    for d in every:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            stem = n.split(".")[0]
+            if stem in CUSTOMIZE and not n.endswith((".dist-info", ".egg-info")):
+                f = Path(d) / n
+                in_stdlib = any(str(f.resolve().parent) == s for s in stdlib)
+                if not (in_stdlib and f.is_file() and n.endswith(".py")
+                        and hashlib.sha256(f.read_bytes()).hexdigest() in stdlib_ok):
+                    bad.append(f"{f} (a {stem} module runs at start-up)")
     if bad:
         return ("the listing interpreter has start-up code that is not allowlisted, so the listings fail closed: "
                 + "; ".join(bad))
