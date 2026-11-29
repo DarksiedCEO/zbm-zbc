@@ -17,6 +17,8 @@ from poolgen import after_hours, after_hours_oracle, build, common
 DEV = ("dev-a", "dev-b", "dev-c")
 SETS = {seed: after_hours.generate(seed) for seed in DEV}
 FRESH = secrets.token_hex(16)
+GATES = {"consent_missing", "consent_other_business", "consent_not_yet_recorded", "time_zone_unsupported",
+         "zone_state_mismatch", "consent_window_empty"}
 
 
 def _all(field):
@@ -45,13 +47,16 @@ class Shape(unittest.TestCase):
                          {"answered", "voicemail", "mailbox_full", "no_answer", "needs_review"})
         self.assertEqual({c["review_reason"] for c in _all("calls")} - {None},
                          {"recording_missing", "recording_truncated", "call_failed", "unrecognised_after_connect",
-                          "mailbox_full_with_record_tone"})
+                          "mailbox_full_with_record_tone", "not_recorded"})
+        self.assertEqual({t["review_reason"] for t in _all("texts")} - {None}, {"send_record_missing"})
         self.assertEqual({r for p in _all("plan") for r in p["reasons"]},
-                         {"consent_missing", "time_zone_unsupported", "consent_after_test", "time_passed",
-                          "outside_window", "inside_business_hours", "recording_without_disclosure",
-                          "script_not_approved", "over_limit"})
+                         {"consent_missing", "consent_other_business", "consent_not_yet_recorded",
+                          "time_zone_unsupported", "zone_state_mismatch", "consent_after_test", "consent_expired",
+                          "consent_revoked", "time_passed", "outside_window", "inside_business_hours",
+                          "recording_without_disclosure", "script_not_approved", "over_limit"})
         self.assertEqual({v["reason"] for v in _all("harness_violations")},
-                         {"not_approved", "unknown_call_id", "script_mismatch"})
+                         {"unplanned_contact", "not_approved", "dialed_at_mismatch", "script_mismatch",
+                          "recorded_without_approval", "recording_notice_missing", "test_not_identified"})
         self.assertTrue(any(len(p["reasons"]) >= 2 for p in _all("plan")))      # several reasons at once
         self.assertTrue(any(t for _r, key in SETS.values() for k in key for t in k["texts"]))
 
@@ -60,6 +65,9 @@ class Shape(unittest.TestCase):
         self.assertTrue(any(c["outcome"] == "answered" and c["forwarded"] for c in calls))   # answering service
         self.assertTrue(any(c["outcome"] == "no_answer" and c["ivr_menu"] for c in calls))   # IVR answers, drops
         self.assertTrue(any(c["outcome"] == "answered" and c["ivr_menu"] for c in calls))    # menu, then a person
+        self.assertTrue(any(r["time_zone"] not in after_hours_oracle.ZONES_OF.get(r["state"], ())
+                            and r["time_zone"] in after_hours_oracle.STANDARD
+                            for recs, _k in SETS.values() for r in recs))                     # zone of another state
         text = " ".join(common.canonical_json(r) for r, _k in SETS.values())
         self.assertIn("fully booked", text)                                  # "full" in a normal greeting
         self.assertIn("THE MAILBOX", text)                                   # a full-mailbox form in capitals
@@ -95,7 +103,7 @@ class Lines(unittest.TestCase):
     def test_window_and_closing_time_lines(self):
         seen = Counter()
         for r, p, d in self._contacts():
-            if r["time_zone"] not in after_hours_oracle.STANDARD or "consent_missing" in d["reasons"]:
+            if set(d["reasons"]) & GATES:
                 continue
             loc, m = _local_minute(r, p["at"])
             start, end = (after_hours_oracle._minute(x) for x in r["consent"]["window_local"])
@@ -118,16 +126,56 @@ class Lines(unittest.TestCase):
         self.assertEqual(set(seen), {"start", "end", "start-1", "close", "close-1"}, seen)
 
     def test_consent_and_now_lines(self):
-        equal_consent = equal_now = 0
+        equal_consent = equal_now = equal_expiry = equal_revoked = 0
         for r, p, d in self._contacts():
-            if r["consent"]["recorded_at"] == p["at"] and "consent_missing" not in d["reasons"] and \
-                    "time_zone_unsupported" not in d["reasons"]:
+            c = r["consent"]
+            if set(d["reasons"]) & GATES:
+                continue
+            if c["recorded_at"] == p["at"]:
                 equal_consent += 1
                 self.assertIn("consent_after_test", d["reasons"])
-            if r["now"] == p["at"] and not d["reasons"]:
+            if r["planned_at"] == p["at"] and not d["reasons"]:
                 equal_now += 1
+            if c.get("expires_at") == p["at"]:
+                equal_expiry += 1
+                self.assertIn("consent_expired", d["reasons"])
+            if c.get("revoked_at") == p["at"]:
+                equal_revoked += 1
+                self.assertIn("consent_revoked", d["reasons"])
         self.assertGreater(equal_consent, 0)
         self.assertGreater(equal_now, 0)
+        self.assertGreater(equal_expiry, 0)
+        self.assertGreater(equal_revoked, 0)
+        on_planning = sum(1 for recs, key in SETS.values() for r, k in zip(recs, key)
+                          if r["consent"]["recorded_at"] == r["planned_at"])
+        self.assertGreater(on_planning, 0)          # consent recorded exactly at the planning time is allowed
+
+    def test_optional_consent_fields_are_sometimes_absent_and_sometimes_null(self):
+        shapes = Counter((k in r["consent"], r["consent"].get(k) is None)
+                         for recs, _k in SETS.values() for r in recs for k in ("expires_at", "revoked_at"))
+        self.assertEqual(set(shapes), {(False, True), (True, True), (True, False)})
+
+    def test_unrecorded_calls_carry_no_business_side_except_planted_faults(self):
+        leaks = 0
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                props = {p["call_id"]: p for p in r["proposed"]}
+                flagged = {v["call_id"]: v["reason"] for v in k["harness_violations"]}
+                for rec in r["recordings"]:
+                    p = props.get(rec["call_id"])
+                    side = any(e["type"] in ("greeting", "menu", "callee_speech") for e in rec["events"])
+                    if p and not p["record_audio"] and side:
+                        leaks += 1
+                        self.assertIn(rec["call_id"], flagged)
+        self.assertGreater(leaks, 0)
+
+    def test_same_minute_inbound_ties_are_planted(self):
+        ties = 0
+        for recs, _k in SETS.values():
+            for r in recs:
+                seen = Counter((m["at"], m["from"]) for m in r["inbound"])
+                ties += sum(n > 1 for n in seen.values())
+        self.assertGreater(ties, 0)
 
     def test_callback_window_line(self):
         on = past = 0

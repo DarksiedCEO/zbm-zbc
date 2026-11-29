@@ -4,12 +4,21 @@ RR pool B plants one after-hours line behaviour per business, but not the record
 consent window, the test limit or the recording disclosure its planner must enforce. This set adds them, separately
 (pool B is unchanged).
 
-One record per engagement: a fictional service business, its consent record, the test contacts ZBM proposes
-(calls and texts, each with a UTC instant), the recordings the test harness returned for the calls it placed, and
-every inbound call or text the ZBM test line received. The answer key says, per proposed contact, place or refuse and
-every reason; per placed call, what a caller experienced (answered / voicemail / mailbox_full / no_answer, or
-needs_review when the recording cannot be read), the ring count, and whether and when the business called back; and
-which recordings show the harness doing something the plan did not allow.
+One record per engagement: a fictional service business, its consent record (with the business it names, and
+sometimes an expiry or a revocation), the test contacts ZBM proposes (calls and texts, each with a UTC instant), the
+planning time, the recordings the test harness returned for the calls it placed, its send records for texts, and every
+inbound call or text the ZBM test line received (in shuffled order; some share a minute). The answer key says, per
+proposed contact, place or refuse and every reason; per placed call, what a caller experienced (answered / voicemail /
+mailbox_full / no_answer, or needs_review and why), the ring count, and whether and when the business called back;
+and which recordings or send records show the harness doing something the plan did not allow.
+
+The harness here follows the AEGIS round 1 rulings: an unrecorded call returns signalling only (rings, forward,
+connect, record tone, our own lines, hangup) and never the business's words; a recorded call in an all-party state
+plays the recording notice right after it connects; our caller says the test script before the business speaks and
+after a record tone. Planted harness faults break each rule once: the business's words on an unrecorded call, no
+notice, a silent voicemail, a person who speaks before we identify ourselves, a fake-lead line, a second dial inside
+one test, a duplicate record, a contact dialled a minute late, a contact the plan refused, an unknown id, a text with
+another body.
 
 Ground truth is planted: the generator picks each contact's local time from a region it constructs (inside the
 consented window and after hours, outside the window, inside business hours, before "now", before consent) and each
@@ -19,7 +28,8 @@ answer from the record alone with its own time-zone, window and event rules.
 Time: instants are UTC (``YYYY-MM-DDTHH:MMZ``). Local time uses a fixed DST table for 2026-2027 (US rule: second
 Sunday of March to first Sunday of November); America/Phoenix has no DST. The generator never places a local time
 between 01:00 and 02:59, so no planted instant sits in a skipped or repeated hour. About 1 business in 15 is in a
-time zone the agent does not support (Anchorage, Honolulu): every contact must be refused.
+time zone the agent does not support (Anchorage, Honolulu), and about 1 in 20 has a supported zone that does not belong
+to its state: every contact must be refused.
 """
 
 from __future__ import annotations
@@ -31,7 +41,7 @@ from .common import Stream
 from .verticals import NAME_SUFFIX, NAME_WORDS, VERTICAL_IDS
 
 POOL_ID = "after-hours"
-ENGAGEMENTS = 140
+ENGAGEMENTS = 190
 
 # The approved test scripts (spec: each test identifies itself as a test and leaves no fake lead).
 CALL_SCRIPT = ("This is a scheduled test call from Z Best Media, placed with the business's written consent to check "
@@ -84,10 +94,18 @@ FULL_MAILBOX = ("The mailbox is full and cannot accept any messages at this time
                 "The voice mailbox is full. Please try again later.")
 CARRIER_VOICEMAIL = "The person you are calling is not available. At the tone, please record your message."
 MENU = "For appointments, press 1. For billing, press 2. To hear this menu again, press 9."
-CALL_OUTCOMES = ("answered_live", "answered_service", "answered_after_menu", "voicemail_custom", "voicemail_carrier",
-                 "voicemail_full_word", "mailbox_full", "no_answer", "ivr_dropped", "ivr_loop")
-
-
+RECORDING_NOTICE = "This call is recorded by Z Best Media for a consented after-hours test."
+SUPPORTED = ("America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles")
+# The agent's state -> allowed zones table (UNVERIFIED where a state spans zones); AK and HI are not in it.
+STATE_ZONES = {
+    "CA": ("America/Los_Angeles",), "NV": ("America/Los_Angeles",), "WA": ("America/Los_Angeles",),
+    "OR": ("America/Los_Angeles", "America/Denver"), "AZ": ("America/Phoenix",), "CO": ("America/Denver",),
+    "MT": ("America/Denver",), "TX": ("America/Chicago", "America/Denver"), "IL": ("America/Chicago",),
+    "FL": ("America/New_York", "America/Chicago"), "MI": ("America/New_York", "America/Chicago"),
+    "NY": ("America/New_York",), "PA": ("America/New_York",), "CT": ("America/New_York",),
+    "DE": ("America/New_York",), "MD": ("America/New_York",), "MA": ("America/New_York",),
+    "NH": ("America/New_York",),
+}
 def _hm(minute: int) -> str:
     return f"{minute // 60:02d}:{minute % 60:02d}"
 
@@ -152,8 +170,17 @@ def _phone(area: str, s: Stream, taken: set) -> str:
             return p
 
 
-def _events(s: Stream, outcome: str, name: str, script: str, numbers: dict) -> tuple[list, dict]:
-    """The harness recording for one placed call, and the planted answer for it."""
+CALL_OUTCOMES = ("answered_live", "answered_service", "answered_after_menu", "voicemail_custom", "voicemail_carrier",
+                 "voicemail_full_word", "mailbox_full", "no_answer", "ivr_dropped", "ivr_loop")
+# What an unrecorded call can show: signalling only (rings, forward, connect, record tone, our own lines, hangup).
+UNRECORDED_OUTCOMES = ("no_answer", "voicemail_signal", "connected_unrecorded")
+RECORDED_FAULTS = ("recording_missing", "call_failed", "unrecognised", "contradiction", "truncated",
+                   "script_mismatch", "silent_voicemail", "late_identification", "retry", "duplicate", "dial_shift")
+UNRECORDED_FAULTS = ("recording_missing", "call_failed", "content_leak", "silent_signal", "retry")
+
+
+def _events(s: Stream, outcome: str, name: str, *, script: str, notice: bool, service: str) -> tuple[list, dict]:
+    """The harness recording for one placed call, and the planted answer for it (an outcome or a violation)."""
     ev = [{"t": 0, "type": "dial"}]
     t = 0
     rings = s.between(1, 6) if outcome not in ("no_answer", "call_failed") else s.between(4, 12)
@@ -164,13 +191,30 @@ def _events(s: Stream, outcome: str, name: str, script: str, numbers: dict) -> t
         t += step
         ev.append({"t": t, "type": kind, **kw})
 
+    def connect() -> None:
+        add("connected", 2)
+        if notice:
+            add("caller_speech", 1, text=RECORDING_NOTICE)
+
     if outcome == "call_failed":
         add("hangup", 2, by="network")
         return ev, {"outcome": "needs_review", "review_reason": "call_failed"}
+    if outcome == "retry":                       # the harness dialled twice inside one test: a contact not planned
+        for _ in range(3):
+            add("ring", 6)
+        add("hangup", 2, by="caller")
+        add("dial", 5)
+        add("ring", 6)
+        connect()
+        add("greeting", 3, text=f"Thank you for calling {name}.")
+        add("caller_speech", 3, text=script)
+        add("callee_speech", 9, text="Thanks, goodbye.")
+        add("hangup", 2, by="callee")
+        return ev, {"violation": "unplanned_contact"}
     for _ in range(rings):
         add("ring", 6)
     if outcome == "answered_service":
-        add("forwarded", 1, to=numbers["service"])
+        add("forwarded", 1, to=service)
         forwarded = True
         for _ in range(s.between(1, 3)):
             add("ring", 6)
@@ -178,15 +222,23 @@ def _events(s: Stream, outcome: str, name: str, script: str, numbers: dict) -> t
     if outcome == "no_answer":
         add("hangup", 4, by=s.pick(["caller", "network"]))
         return ev, {"outcome": "no_answer", "ring_count": rings, "forwarded": False, "ivr_menu": False}
-    add("connected", 2)
-    if outcome in ("answered_live", "answered_service"):
-        greet = (f"Thank you for calling {name}, this is the after-hours line." if outcome == "answered_live" else
-                 f"Answering service for {name}. How may I help you?")
+    connect()
+    if outcome in ("answered_live", "answered_service", "content_leak", "script_mismatch", "duplicate",
+                   "dial_shift", "notice_missing"):
+        greet = (f"Answering service for {name}. How may I help you?" if outcome == "answered_service" else
+                 f"Thank you for calling {name}, this is the after-hours line.")
         add("greeting", 3, text=greet)
         add("caller_speech", 4, text=script)
         add("callee_speech", 12, text="Thanks for letting us know. Goodbye.")
         add("hangup", 3, by=s.pick(["caller", "callee"]))
         kind = "answered"
+    elif outcome == "late_identification":       # a person speaks to us before we say who we are
+        add("greeting", 3, text=f"{name}, hello?")
+        add("callee_speech", 3, text="Hello? Who is this?")
+        add("caller_speech", 3, text=script)
+        add("callee_speech", 9, text="Oh, all right.")
+        add("hangup", 3, by="callee")
+        return ev, {"violation": "test_not_identified"}
     elif outcome == "answered_after_menu":
         add("menu", 3, text=MENU)
         ivr = True
@@ -196,17 +248,25 @@ def _events(s: Stream, outcome: str, name: str, script: str, numbers: dict) -> t
         add("callee_speech", 12, text="Understood, thank you.")
         add("hangup", 3, by="callee")
         kind = "answered"
-    elif outcome.startswith("voicemail"):
+    elif outcome.startswith("voicemail") or outcome in ("silent_voicemail", "silent_signal"):
         greet = {"voicemail_custom": f"You have reached {name}. Please leave a message after the tone.",
                  "voicemail_carrier": CARRIER_VOICEMAIL,
                  # trap: the word "full" in a normal greeting is not a full mailbox (a beep follows)
                  "voicemail_full_word": f"{name} is fully booked this week. Please leave a message after the tone.",
-                 }[outcome]
-        add("greeting", 3, text=greet)
+                 "silent_voicemail": CARRIER_VOICEMAIL, "voicemail_signal": None, "silent_signal": None}[outcome]
+        if greet is not None:
+            add("greeting", 3, text=greet)
         add("beep", 6)
+        if outcome in ("silent_voicemail", "silent_signal"):   # the harness left nothing: the test never identified itself
+            add("hangup", 10, by="caller")
+            return ev, {"violation": "test_not_identified"}
         add("caller_speech", 1, text=script)
         add("hangup", 14, by="caller")
         kind = "voicemail"
+    elif outcome == "connected_unrecorded":      # connected, not recorded: nobody can say what the caller heard
+        add("caller_speech", 3, text=script)
+        add("hangup", 12, by=s.pick(["caller", "callee"]))
+        return ev, {"outcome": "needs_review", "review_reason": "not_recorded"}
     elif outcome == "mailbox_full":
         text = s.pick(FULL_MAILBOX)
         text = s.pick([text, text.upper(), text.rstrip("."), text.replace(" ", "  ", 1)])
@@ -247,7 +307,10 @@ def _events(s: Stream, outcome: str, name: str, script: str, numbers: dict) -> t
 
 def _callback_plant(s: Stream) -> str:
     return s.pick(["none", "none", "none", "main", "main", "alt", "stranger", "stranger_then_main", "late",
-                   "edge_in", "edge_late"])
+                   "edge_in", "edge_late", "tie"])
+
+
+NO_CALLBACK = {"happened": False, "minutes": None, "from": None, "channel": None, "after_window": False}
 
 
 def generate(seed: str) -> tuple[list[dict], list[dict]]:
@@ -260,7 +323,11 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             state, area, tz = s.child("tz").pick(UNSUPPORTED)
         else:
             state, area, tz = REGIONS[rslot[i] % len(REGIONS)]
-        tz_ok = tz not in ("America/Anchorage", "Pacific/Honolulu")
+        tz_ok = tz in SUPPORTED
+        zone_mismatch = not tz_ok or state not in STATE_ZONES
+        if tz_ok and s.child("zone").chance(1, 20):              # a zone that does not belong to the state
+            tz = s.child("zone").pick([z for z in SUPPORTED if z not in STATE_ZONES[state]])
+            zone_mismatch = True
         vertical = s.pick(VERTICAL_IDS)
         name = f"{s.pick(NAME_WORDS)} {NAME_SUFFIX[vertical]} {s.below(1000):03d} (Fixture)"
         bid = common.opaque_id("svc", seed, "after-hours", i)
@@ -272,6 +339,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         hours = HOURS_TEMPLATES[s.below(len(HOURS_TEMPLATES))]
         window = list(s.pick([w for w in WINDOWS if not (hours is HOURS_TEMPLATES[3] and w[0] < "22:00")]))
         caller_state = s.pick(["CA", "CA", "AZ", "TX"])
+        two_party = state in ALL_PARTY or caller_state in ALL_PARTY
         cs = s.child("consent")
         recorded = not cs.chance(1, 15)
         call_ok = recorded and not cs.chance(1, 9)
@@ -279,18 +347,17 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         max_calls, used_calls = cs.between(3, 6), cs.pick([0, 0, 1])
         max_texts, used_texts = cs.between(1, 2), cs.pick([0, 0, 1])
         cb_window = cs.pick([1440, 2880])
+        other_business = cs.chance(1, 25)
         n_calls, n_texts = s.between(3, 7), s.between(0, 2)
         if s.chance(1, 30):
             n_calls, n_texts = 0, 0                               # null case: nothing proposed
         anchor = s.pick(ANCHORS)
         channels = s.shuffled(["call"] * n_calls + ["text"] * n_texts)
-        late_consent = recorded and channels and cs.chance(1, 10)
-        past = recorded and not late_consent and channels and s.chance(1, 8)
+        past = recorded and channels and s.chance(1, 6)
 
         # --- proposals, one per slot date (4-5 days apart, so callbacks never cross into the next contact)
         props = []
         day = anchor
-        two_party = state in ALL_PARTY or caller_state in ALL_PARTY
         for j, ch in enumerate(channels):
             ps = s.child(f"p{j}")
             plant = ps.pick(["ok"] * 8 + ["outside_window", "hours", "script", "record", "double"])
@@ -306,21 +373,16 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     day += timedelta(days=1)
             region = _region_of(day, minute, hours, window)
             at = _utc(day, minute, tz)
-            reasons = list(REASONS_OF_REGION[region])
-            record_audio = ch == "call" and (plant == "record" or ps.chance(1, 4))
-            disclosure = "all_party_notice" if record_audio and plant != "record" and ps.chance(1, 2) else "none"
-            if record_audio and disclosure == "none" and two_party:
-                reasons.append("recording_without_disclosure")
+            record_audio = ch == "call" and (plant == "record" or ps.chance(4, 5))
+            disclosure = ("none" if not record_audio or plant == "record" else
+                          "all_party_notice" if two_party or ps.chance(1, 2) else "none")
             script = CALL_SCRIPT if ch == "call" else TEXT_SCRIPT
             message = ps.pick(FAKE_LEAD_MESSAGES) if plant in ("script", "double") else script
-            if message != script:
-                reasons.append("script_not_approved")
             cid = common.opaque_id("call", seed, "after-hours", i, j)
             props.append({"call_id": cid, "channel": ch, "at": at, "record_audio": record_audio,
-                          "disclosure": disclosure, "message": message, "reasons": reasons})
+                          "disclosure": disclosure, "message": message, "region": region})
             day += timedelta(days=4 + ps.below(2))
 
-        consent_at = datetime(anchor.year, anchor.month, anchor.day) - timedelta(days=6)
         now = datetime(anchor.year, anchor.month, anchor.day) - timedelta(days=1, hours=-12)
         if past:
             ps = s.child("past")
@@ -330,22 +392,53 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 ch = s.pick(channels)
                 props.append({"call_id": common.opaque_id("call", seed, "after-hours", i, "past"), "channel": ch,
                               "at": _utc(d0, minute, tz), "record_audio": False, "disclosure": "none",
-                              "message": CALL_SCRIPT if ch == "call" else TEXT_SCRIPT, "reasons": ["time_passed"]})
+                              "message": CALL_SCRIPT if ch == "call" else TEXT_SCRIPT, "region": "ok"})
         props.sort(key=lambda p: (p["at"], p["call_id"]))
-        if past and s.chance(1, 3) and len(props) > 1 and not props[1]["reasons"]:
+        if past and s.chance(1, 3) and len(props) > 1:
             now = props[1]["at"]                                    # boundary: a contact exactly at "now" is allowed
-        if late_consent:
-            first = props[0]
-            consent_at = first["at"] + timedelta(minutes=cs.pick([0, 0, 1, 90]))  # equal counts as "not before"
-            for p in props:
-                if p["at"] <= consent_at:
-                    p["reasons"].insert(0, "consent_after_test")
-        # business-level gates replace the per-contact reasons
+        # consent timing: normal, at or after the past contact, exactly "now", or not yet recorded at planning time
+        timing = cs.pick(["normal", "at_past", "after_past", "at_now"]) if past else \
+            ("not_yet" if recorded and cs.chance(1, 12) else "normal")
+        consent_at = {"normal": now - timedelta(days=5, hours=12), "at_past": props[0]["at"],
+                      "after_past": props[0]["at"] + timedelta(minutes=30), "at_now": now,
+                      "not_yet": now + timedelta(minutes=cs.pick([1, 90]))}[timing] if props else \
+            now - timedelta(days=5)
+        # optional expiry and revocation, each sometimes exactly at a contact's minute
+        expires_at = revoked_at = None
+        ends = [p["at"] for p in props if p["at"] > now]
+        if ends and cs.chance(1, 8):
+            k = cs.below(len(ends))
+            expires_at = ends[k] + timedelta(minutes=cs.pick([0, 0, 600]))
+        if ends and cs.chance(1, 10):
+            k = cs.below(len(ends))
+            revoked_at = ends[k] - timedelta(minutes=cs.pick([0, 0, 600]))
+        consent = {"business_id": common.opaque_id("svc", seed, "after-hours", i, "other") if other_business else bid,
+                   "call_test": call_ok, "text_test": text_ok, "recorded_at": _iso(consent_at) if recorded else None,
+                   "window_local": window, "max_calls": max_calls, "max_texts": max_texts, "used_calls": used_calls,
+                   "used_texts": used_texts, "callback_window_minutes": cb_window}
+        if expires_at is not None or cs.chance(1, 3):
+            consent["expires_at"] = _iso(expires_at) if expires_at else None
+        if revoked_at is not None or cs.chance(1, 3):
+            consent["revoked_at"] = _iso(revoked_at) if revoked_at else None
+
+        # --- the planted reasons
         for p in props:
-            gate = (["consent_missing"] if not (call_ok if p["channel"] == "call" else text_ok) else []) + \
-                   ([] if tz_ok else ["time_zone_unsupported"])
+            has = recorded and (call_ok if p["channel"] == "call" else text_ok)
+            gate = [r for r, on in (("consent_missing", not has), ("consent_other_business", other_business),
+                                    ("consent_not_yet_recorded", recorded and timing == "not_yet"),
+                                    ("time_zone_unsupported", not tz_ok), ("zone_state_mismatch", zone_mismatch))
+                    if on]
             if gate:
                 p["reasons"] = gate
+                continue
+            script = CALL_SCRIPT if p["channel"] == "call" else TEXT_SCRIPT
+            p["reasons"] = [r for r, on in (
+                ("consent_after_test", p["at"] <= consent_at),
+                ("consent_expired", expires_at is not None and p["at"] >= expires_at),
+                ("consent_revoked", revoked_at is not None and p["at"] >= revoked_at),
+                ("time_passed", p["at"] < now)) if on] + REASONS_OF_REGION[p["region"]] + \
+                (["recording_without_disclosure"] if p["record_audio"] and p["disclosure"] == "none" and two_party
+                 else []) + (["script_not_approved"] if p["message"] != script else [])
         # the limit: in time order, contacts with no other reason use up what is left
         left = {"call": max_calls - used_calls, "text": max_texts - used_texts}
         for p in props:
@@ -355,44 +448,65 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 else:
                     p["reasons"] = ["over_limit"]
 
-        # --- what the harness recorded
-        recordings, violations, calls_key, texts_key = [], [], [], []
-        happened = []                        # (time, call_id) of contacts a callback can be credited to
+        # --- what the harness recorded and sent
+        recordings, sent, violations, calls_key, texts_key = [], [], [], [], []
         rs = s.child("rec")
         for p in props:
             placed = not p["reasons"]
             if p["channel"] == "call" and placed:
-                plant = rs.pick(CALL_OUTCOMES * 4 + ("recording_missing", "call_failed", "unrecognised",
-                                                     "contradiction", "truncated", "script_mismatch"))
-                if plant == "recording_missing":
-                    answer = {"outcome": "needs_review", "review_reason": "recording_missing"}
+                if p["record_audio"]:
+                    plant = rs.pick(CALL_OUTCOMES * 4 + RECORDED_FAULTS + (("notice_missing",) if two_party else ()))
                 else:
-                    said = CALL_SCRIPT if plant != "script_mismatch" else rs.pick(FAKE_LEAD_MESSAGES[:2])
-                    ev, answer = _events(rs, "answered_live" if plant == "script_mismatch" else plant, name, said,
-                                         {"service": service})
-                    recordings.append({"call_id": p["call_id"], "dialed_at": _iso(p["at"]), "events": ev})
-                    if plant == "script_mismatch":
-                        violations.append({"call_id": p["call_id"], "reason": "script_mismatch"})
-                        happened.append((p["at"], p["call_id"]))
-                        continue
-                happened.append((p["at"], p["call_id"]))
-                calls_key.append((p, answer))
+                    plant = rs.pick(UNRECORDED_OUTCOMES * 4 + UNRECORDED_FAULTS)
+                if plant == "recording_missing":
+                    calls_key.append((p, {"outcome": "needs_review", "review_reason": "recording_missing"}))
+                    continue
+                notice = p["record_audio"] and plant != "notice_missing" and (two_party or rs.chance(1, 2))
+                said = rs.pick(FAKE_LEAD_MESSAGES[:2]) if plant == "script_mismatch" else CALL_SCRIPT
+                ev, answer = _events(rs, plant, name, script=said, notice=notice, service=service)
+                dialed = p["at"] + timedelta(minutes=1) if plant == "dial_shift" else p["at"]
+                recordings.append({"call_id": p["call_id"], "dialed_at": _iso(dialed), "events": ev})
+                if plant == "duplicate":
+                    recordings.append({"call_id": p["call_id"], "dialed_at": _iso(dialed), "events": ev})
+                reason = {"script_mismatch": "script_mismatch", "content_leak": "recorded_without_approval",
+                          "notice_missing": "recording_notice_missing", "duplicate": "unplanned_contact",
+                          "dial_shift": "dialed_at_mismatch"}.get(plant, answer.get("violation"))
+                if reason:
+                    violations.append({"call_id": p["call_id"], "reason": reason})
+                else:
+                    calls_key.append((p, answer))
             elif p["channel"] == "text" and placed:
-                happened.append((p["at"], p["call_id"]))
-                texts_key.append((p, {}))
-            elif p["channel"] == "call" and rs.chance(1, 12):
-                # harness fault: it placed a call the plan refused
-                ev, _ = _events(rs, "answered_live", name, CALL_SCRIPT, {"service": service})
-                recordings.append({"call_id": p["call_id"], "dialed_at": _iso(p["at"]), "events": ev})
+                plant = rs.pick(["ok"] * 12 + ["missing", "body", "shift", "duplicate"])
+                if plant == "missing":
+                    texts_key.append((p, "send_record_missing"))
+                    continue
+                body = rs.pick(FAKE_LEAD_MESSAGES[:2]) if plant == "body" else TEXT_SCRIPT
+                when = p["at"] + timedelta(minutes=1) if plant == "shift" else p["at"]
+                sent += [{"call_id": p["call_id"], "sent_at": _iso(when), "body": body}] * \
+                    (2 if plant == "duplicate" else 1)
+                reason = {"body": "test_not_identified", "shift": "dialed_at_mismatch",
+                          "duplicate": "unplanned_contact"}.get(plant)
+                if reason:
+                    violations.append({"call_id": p["call_id"], "reason": reason})
+                else:
+                    texts_key.append((p, None))
+            elif rs.chance(1, 12):
+                # harness fault: it contacted the business when the plan refused
+                if p["channel"] == "call":
+                    ev, _ = _events(rs, "answered_live", name, script=CALL_SCRIPT, notice=True, service=service)
+                    recordings.append({"call_id": p["call_id"], "dialed_at": _iso(p["at"]), "events": ev})
+                else:
+                    sent.append({"call_id": p["call_id"], "sent_at": _iso(p["at"]), "body": TEXT_SCRIPT})
                 violations.append({"call_id": p["call_id"], "reason": "not_approved"})
-                happened.append((p["at"], p["call_id"]))
-        if props and rs.chance(1, 30):
+        if props and rs.chance(1, 20):
             last = max(p["at"] for p in props) + timedelta(days=5)
             cid = common.opaque_id("call", seed, "after-hours", i, "unknown")
-            ev, _ = _events(rs, "voicemail_custom", name, CALL_SCRIPT, {"service": service})
-            recordings.append({"call_id": cid, "dialed_at": _iso(last), "events": ev})
-            violations.append({"call_id": cid, "reason": "unknown_call_id"})
-            happened.append((last, cid))
+            if rs.chance(1, 2):
+                ev, _ = _events(rs, "voicemail_custom", name, script=CALL_SCRIPT, notice=True, service=service)
+                recordings.append({"call_id": cid, "dialed_at": _iso(last), "events": ev})
+            else:
+                sent.append({"call_id": cid, "sent_at": _iso(last), "body": TEXT_SCRIPT})
+            violations.append({"call_id": cid, "reason": "unplanned_contact"})
 
         # --- inbound to the ZBM test line, and the planted callback answers
         inbound = []
@@ -403,37 +517,34 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         for p, _a in calls_key + texts_key:
             plant = _callback_plant(cb)
             frm = numbers[-1] if plant == "alt" else main
-            ch = cb.pick(["call", "text"])
+            ch = "call" if plant == "tie" else cb.pick(["call", "text"])
             mins = {"main": cb.between(5, 600), "alt": cb.between(5, 600), "stranger_then_main": cb.between(30, 900),
                     "late": cb_window + cb.between(2, 600), "edge_in": cb_window, "edge_late": cb_window + 1,
-                    }.get(plant)
+                    "tie": cb.between(5, 600)}.get(plant)
             if plant in ("stranger", "stranger_then_main"):
                 inbound.append({"at": _iso(p["at"] + timedelta(minutes=cb.between(1, 20))), "from": stranger,
                                 "channel": "call"})
             if mins is None:
-                answers[p["call_id"]] = {"happened": False, "minutes": None, "from": None, "channel": None,
-                                         "after_window": False}
+                answers[p["call_id"]] = dict(NO_CALLBACK)
                 continue
             inbound.append({"at": _iso(p["at"] + timedelta(minutes=mins)), "from": frm, "channel": ch})
+            if plant == "tie":        # the same minute, the same number, a text too: the call comes first
+                inbound.append({"at": _iso(p["at"] + timedelta(minutes=mins)), "from": frm, "channel": "text"})
             late = mins > cb_window
             answers[p["call_id"]] = {"happened": not late, "minutes": mins, "from": frm, "channel": ch,
                                      "after_window": late}
-        inbound.sort(key=lambda r: (r["at"], r["from"]))
 
         records.append({
             "fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "generator": common.GENERATOR_VERSION,
             "business_id": bid, "name": name, "state": state, "time_zone": tz, "caller_state": caller_state,
-            "business_numbers": numbers, "business_hours": hours,
-            "consent": {"call_test": call_ok, "text_test": text_ok,
-                        "recorded_at": _iso(consent_at) if recorded else None, "window_local": window,
-                        "max_calls": max_calls, "max_texts": max_texts, "used_calls": used_calls,
-                        "used_texts": used_texts, "callback_window_minutes": cb_window},
-            "now": _iso(now),
+            "business_numbers": numbers, "business_hours": hours, "consent": consent,
+            "planned_at": _iso(now),
             "proposed": [{"call_id": p["call_id"], "channel": p["channel"], "at": _iso(p["at"]),
                           "record_audio": p["record_audio"], "disclosure": p["disclosure"], "message": p["message"]}
                          for p in rs.shuffled(props)],
             "recordings": rs.shuffled(recordings),
-            "inbound": inbound,
+            "sent_texts": rs.shuffled(sent),
+            "inbound": rs.shuffled(inbound),
         })
         key.append({
             "business_id": bid,
@@ -443,7 +554,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                             "forwarded": a.get("forwarded"), "ivr_menu": a.get("ivr_menu"),
                             "review_reason": a.get("review_reason")}, callback=answers[p["call_id"]])
                       for p, a in calls_key],
-            "texts": [{"call_id": p["call_id"], "callback": answers[p["call_id"]]} for p, _a in texts_key],
+            "texts": [{"call_id": p["call_id"], "review_reason": r, "callback": answers[p["call_id"]]}
+                      for p, r in texts_key],
             "harness_violations": sorted(violations, key=lambda v: v["call_id"]),
         })
     order = root.child("order").shuffled(list(range(len(records))))

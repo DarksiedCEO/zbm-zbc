@@ -1,19 +1,26 @@
 """
-Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection).
+Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS round 1 rulings
+applied Nov 29 2026).
 Single job: decide which consented test calls and texts may be placed after hours (or refuse each, with every
-reason), then read the recordings the test harness returns and say what a caller experienced.
+reason), then check the harness's evidence of what it did and say what a caller experienced.
 
 At MVP the agent is the deterministic planner plus evaluator. It has no telephony: it places nothing, performs no
-network I/O, reads no clock (``now`` is an input), uses no randomness and imports only the standard library. The
-harness that would place calls does not exist yet; live wiring is OFF and fails closed by not existing.
+network I/O, reads no clock (the planning time is an input), uses no randomness and imports only the standard
+library. The harness that would place calls does not exist yet; live wiring is OFF and fails closed by not existing.
 
-Planner (``plan_tests``). Every proposed contact is placed only if ALL of these hold; otherwise it is refused and
-every reason that applies is listed:
+Planner (``plan_tests(engagement, *, now)``; ``now`` is the planning time). A proposed contact is placed only if ALL
+of these hold; otherwise it is refused and every reason that applies is listed, in this order:
 - business-level gates (when any applies, only these are listed):
-  ``consent_missing`` (the channel's consent flag is not true, or ``recorded_at`` is null),
-  ``time_zone_unsupported`` (the zone is not in SUPPORTED_ZONES), ``consent_window_empty`` (start == end);
+  ``consent_missing`` (the channel's consent flag is not true, or ``recorded_at`` is null);
+  ``consent_other_business`` (the consent record's ``business_id`` is not this business);
+  ``consent_not_yet_recorded`` (``recorded_at`` is after the planning time; equal is allowed);
+  ``time_zone_unsupported`` (the zone is not in SUPPORTED_ZONES);
+  ``zone_state_mismatch`` (the state is not in STATE_ZONES, or the zone is not one of that state's zones);
+  ``consent_window_empty`` (start == end);
 - ``consent_after_test``: consent must be recorded strictly before the contact (equal is refused);
-- ``time_passed``: the contact is before ``now`` (exactly ``now`` is allowed);
+- ``consent_expired``: ``expires_at`` (optional) is at or before the contact;
+- ``consent_revoked``: ``revoked_at`` (optional) is at or before the contact;
+- ``time_passed``: the contact is before the planning time (exactly the planning time is allowed);
 - ``outside_window``: the business's local time must be inside the consented window (start inclusive, end
   exclusive; a window whose start is after its end crosses midnight, so 22:00-00:00 is 22:00 to 23:59);
 - ``inside_business_hours``: an after-hours test is never placed while the business is open (open inclusive, close
@@ -27,50 +34,67 @@ every reason that applies is listed:
 Local time: the instant is UTC; the agent converts it with a FIXED RULE, not the caller's offset and not the
 system's time-zone data: the US rule in force since 2007 (daylight time from 02:00 local standard time on the second
 Sunday of March to 02:00 local daylight time on the first Sunday of November). America/Phoenix never observes DST.
-Instants must be in the years 2007-2037; the rule is assumed unchanged over that span (a law change would make it
-wrong, so a change is a code change).
+Instants must be in the years 2007-2037; the rule is assumed unchanged over that span.
 
-Evaluator (``evaluate``). It recomputes the plan from the same inputs (it never trusts a plan it is handed), then:
-- ``harness_violations``: a recording of a call the plan refused or never proposed (``not_approved``,
-  ``unknown_call_id``), dialled at another instant than planned (``dialed_at_mismatch``), or in which the caller
-  said anything other than CALL_SCRIPT (``script_mismatch``). A violating recording is never classified.
+Evaluator (``evaluate(engagement, *, planned_at, recordings, sent_texts, inbound)``). ``planned_at`` is the planning
+time the plan was made with; the evaluator re-plans with it (it never trusts a plan it is handed) and reads no
+evaluation time: whether a contact happened is read only from the harness's evidence. Then:
+- ``harness_violations``: one reason per evidence id, the first that applies, in this order:
+  ``unplanned_contact`` (an id that was never proposed, more than one recording or send record for one id, or more
+  than one dial inside one recording: a retry is a contact the plan did not make);
+  ``not_approved`` (evidence for a contact the plan refused, or of the other channel);
+  ``dialed_at_mismatch`` (dialled or sent at another instant than planned);
+  for calls: ``script_mismatch`` (our caller said a line other than CALL_SCRIPT or RECORDING_NOTICE);
+  ``recorded_without_approval`` (a call planned with ``record_audio`` false whose recording holds any of the
+  business's side: a greeting, menu or callee_speech event; a transcript counts as a recording);
+  ``recording_notice_missing`` (a recorded call in an all-party state that connected without our caller saying
+  RECORDING_NOTICE before the first greeting, menu or callee_speech: stricter than "before any callee_speech");
+  ``test_not_identified`` (a callee_speech with no CALL_SCRIPT before the first one, or a record tone with no
+  CALL_SCRIPT after the first one, such as a silent voicemail); for texts: ``test_not_identified`` (the sent body is
+  not TEXT_SCRIPT exactly). A violating contact gets no outcome and no callback credit.
 - per placed call, the outcome a caller experienced, decided in this order (the first rule that applies wins):
   1. ``needs_review`` (a person listens) when the recording is missing (``recording_missing``); it has no hangup
      (``recording_truncated``); the event order is impossible (``recording_unreadable``: not exactly one dial first
      at t=0 and one hangup last, more than one connect, times going backwards, audio before the connect, or a ring
-     or forward after it); it never connected and never rang (``call_failed``); or a greeting holds anything but
-     printable ASCII after NFKC (``unreadable_text``, so a look-alike or invisible character cannot pass or fail
-     the fixed forms);
+     or forward after it); it never connected and never rang (``call_failed``); or a greeting is not printable
+     ASCII, or is changed by NFKC (``unreadable_text``: such text is refused, never folded into a fixed form);
   2. ``no_answer`` when it rang and never connected;
-  3. ``answered`` when the callee speaks after the caller's first test script (a live two-way exchange: a person,
-     an answering service after a forward, or a person reached through a menu);
-  4. ``needs_review`` (``mailbox_full_with_record_tone``) when a full-mailbox greeting is followed by a record tone;
-  5. ``voicemail`` when a record tone is heard;
-  6. ``mailbox_full`` when a greeting, NFKC-folded, case-folded and with every run of characters other than a-z
-     and 0-9 read as one space, is exactly one of FULL_MAILBOX_FORMS;
-  7. ``no_answer`` when a menu played and nobody answered (an IVR that answers then drops, or loops);
-  8. otherwise ``needs_review`` (``unrecognised_after_connect``).
+  3. an unrecorded call that connected: ``voicemail`` when a record tone is heard, otherwise ``needs_review``
+     (``not_recorded``: nobody can say what the caller heard);
+  4. ``answered`` when the callee speaks (identification already required CALL_SCRIPT before it): a person, an
+     answering service after a forward, or a person reached through a menu;
+  5. ``needs_review`` (``mailbox_full_with_record_tone``) when a full-mailbox greeting is followed by a record tone;
+  6. ``voicemail`` when a record tone is heard;
+  7. ``mailbox_full`` when a greeting, case-folded and with every run of characters other than a-z and 0-9 read as
+     one space, is exactly one of FULL_MAILBOX_FORMS;
+  8. ``no_answer`` when a menu played and nobody answered (an IVR that answers then drops, or loops);
+  9. otherwise ``needs_review`` (``unrecognised_after_connect``).
   ``ring_count`` (rings before the line connected), ``forwarded`` and ``ivr_menu`` are reported for classified
   calls and are None for ``needs_review``.
+- per placed text: ``review_reason`` is ``send_record_missing`` when the harness has no send record for it.
 - per placed call and text, the callback: an inbound call or text from one of the business's own numbers
   (``business_numbers``, so a callback from a second number of the business counts; any other number is ignored)
-  is credited to the latest contact at or before it (placed contacts at their planned instant, violating
-  recordings at their dial instant); the first one credited is the callback. ``minutes`` is measured from the
-  contact; ``happened`` is true only when minutes <= ``callback_window_minutes``; a later one is reported with
-  ``after_window`` true and ``happened`` false.
+  is credited to the latest contact at or before it (placed contacts at their planned instant; evidence for a
+  contact not placed at its own instant). Inbound is taken in the total order (time, from, channel) with a call
+  before a text, so for two in the same minute the first in that order is the callback. ``minutes`` is measured
+  from the contact; ``happened`` is true only when minutes <= ``callback_window_minutes``; a later one is reported
+  with ``after_window`` true and ``happened`` false.
 
-Validation (inverted default): every object holds exactly its listed keys; strings, ints and bools are checked with
-exact types (bool is not int, str subclasses are refused); times are ``YYYY-MM-DDTHH:MMZ``; phones are E.164 NANP
-(``+1`` and 10 digits, area code and exchange 2-9); sizes are bounded. Malformed input raises ValueError and nothing
-else; the caller's input is only read, never changed. Messages and scripts are compared exactly, with no
-normalisation, so any look-alike or invisible character makes a message "not approved".
+Validation (inverted default): every object holds exactly its listed keys (the consent record's ``expires_at`` and
+``revoked_at`` may be absent or null); strings, ints and bools are checked with exact types (bool is not int, str
+subclasses are refused); times are ``YYYY-MM-DDTHH:MMZ``; phones are E.164 NANP (``+1`` and 10 digits, area code and
+exchange 2-9); sizes are bounded. Malformed input raises ValueError and nothing else; the caller's input is only
+read, never changed. Messages, scripts and sent bodies are compared exactly, with no normalisation, so any
+look-alike, invisible or NFKC-equivalent character makes them "not approved" or "not identified".
 
-Disclosed limits: ALL_PARTY_CONSENT_STATES is UNVERIFIED and deliberately inclusive (it lists states where the rule
-for phone calls is disputed or applies only to some recordings), so it can over-require a disclosure, never
-under-require one for a listed state; it is not legal advice and needs counsel's review. The full-mailbox forms and
-the event vocabulary are English and fixed; the agent cannot hear audio, so a harness that mislabels an event
-misleads it. Holidays are not modelled (a holiday closure is read as normal hours). Business hours may not cross
-midnight. Only the five zones in SUPPORTED_ZONES are supported.
+Disclosed limits: ALL_PARTY_CONSENT_STATES and STATE_ZONES are UNVERIFIED. The state list is deliberately inclusive
+(it lists states where the rule for phone calls is disputed or applies only to some recordings), so it can
+over-require a disclosure, never under-require one for a listed state; it is not legal advice and needs counsel's
+review. STATE_ZONES covers 18 states (the all-party list and the pool's states); any other state is refused, and the
+Navajo Nation (Arizona on Mountain time with DST) is not modelled, so Arizona allows only America/Phoenix. The
+full-mailbox forms and the event vocabulary are English and fixed; the agent cannot hear audio, so a harness that
+mislabels an event misleads it. Holidays are not modelled (a holiday closure is read as normal hours). Business
+hours may not cross midnight.
 """
 
 from __future__ import annotations
@@ -82,12 +106,13 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 AGENT = "RR-S2"
-AGENT_ID = "after-hours-v1"
+AGENT_ID = "after-hours-v2"
 
 CALL_SCRIPT = ("This is a scheduled test call from Z Best Media, placed with the business's written consent to check "
                "after-hours response. This is not a customer and no service is needed.")
 TEXT_SCRIPT = ("Test message from Z Best Media, sent with the business's written consent to check after-hours "
                "response. This is not a customer request.")
+RECORDING_NOTICE = "This call is recorded by Z Best Media for a consented after-hours test."
 
 # UNVERIFIED, deliberately inclusive: states commonly listed as requiring every party's consent to record a call.
 ALL_PARTY_CONSENT_STATES = frozenset({"CA", "CT", "DE", "FL", "IL", "MD", "MA", "MI", "MT", "NV", "NH", "OR", "PA",
@@ -98,22 +123,39 @@ US_STATES = frozenset("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA 
 SUPPORTED_ZONES = {"America/New_York": (-300, True), "America/Chicago": (-360, True),
                    "America/Denver": (-420, True), "America/Phoenix": (-420, False),
                    "America/Los_Angeles": (-480, True)}
+_LA, _DEN, _PHX, _CHI, _NYC = ("America/Los_Angeles", "America/Denver", "America/Phoenix", "America/Chicago",
+                               "America/New_York")
+# UNVERIFIED where a state spans zones (OR: Malheur County; TX: El Paso area; FL: the western panhandle;
+# MI: four Upper Peninsula counties). A state not listed is refused. Arizona: Phoenix only (Navajo Nation not modelled).
+STATE_ZONES = {
+    "CA": frozenset({_LA}), "NV": frozenset({_LA}), "WA": frozenset({_LA}), "OR": frozenset({_LA, _DEN}),
+    "AZ": frozenset({_PHX}), "CO": frozenset({_DEN}), "MT": frozenset({_DEN}), "TX": frozenset({_CHI, _DEN}),
+    "IL": frozenset({_CHI}), "FL": frozenset({_NYC, _CHI}), "MI": frozenset({_NYC, _CHI}), "NY": frozenset({_NYC}),
+    "PA": frozenset({_NYC}), "CT": frozenset({_NYC}), "DE": frozenset({_NYC}), "MD": frozenset({_NYC}),
+    "MA": frozenset({_NYC}), "NH": frozenset({_NYC}),
+}
 FULL_MAILBOX_FORMS = frozenset({"the mailbox is full and cannot accept any messages at this time",
                                 "the mailbox you are trying to reach is full", "sorry this mailbox is full goodbye",
                                 "the voice mailbox is full please try again later"})
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 CHANNELS = ("call", "text")
+CHANNEL_ORDER = {"call": 0, "text": 1}              # same-minute inbound: a call before a text
 DISCLOSURES = ("all_party_notice", "none")
 OUTCOMES = ("answered", "voicemail", "mailbox_full", "no_answer", "needs_review")
-GATE_REASONS = ("consent_missing", "time_zone_unsupported", "consent_window_empty")
-CONTACT_REASONS = ("consent_after_test", "time_passed", "outside_window", "inside_business_hours",
-                   "recording_without_disclosure", "script_not_approved")
+GATE_REASONS = ("consent_missing", "consent_other_business", "consent_not_yet_recorded", "time_zone_unsupported",
+                "zone_state_mismatch", "consent_window_empty")
+CONTACT_REASONS = ("consent_after_test", "consent_expired", "consent_revoked", "time_passed", "outside_window",
+                   "inside_business_hours", "recording_without_disclosure", "script_not_approved")
+VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "script_mismatch",
+              "recorded_without_approval", "recording_notice_missing", "test_not_identified")
 EVENT_FIELDS = {"dial": frozenset(), "ring": frozenset(), "forwarded": frozenset({"to"}), "connected": frozenset(),
                 "greeting": frozenset({"text"}), "menu": frozenset({"text"}), "dtmf": frozenset({"digits"}),
                 "beep": frozenset(), "caller_speech": frozenset({"text"}), "callee_speech": frozenset({"text"}),
                 "hangup": frozenset({"by"})}
 AUDIO_AFTER_CONNECT = frozenset({"greeting", "menu", "dtmf", "beep", "caller_speech", "callee_speech"})
+BUSINESS_SIDE = frozenset({"greeting", "menu", "callee_speech"})      # what only a recording or transcript can hold
+OUR_LINES = (CALL_SCRIPT, RECORDING_NOTICE)
 HANGUP_BY = ("caller", "callee", "network")
 
 MIN_YEAR, MAX_YEAR = 2007, 2037
@@ -124,10 +166,12 @@ MAX_EVENT_T = 86400
 
 ENGAGEMENT_FIELDS = frozenset({"business_id", "state", "time_zone", "caller_state", "business_numbers",
                                "business_hours", "consent", "proposed"})
-CONSENT_FIELDS = frozenset({"call_test", "text_test", "recorded_at", "window_local", "max_calls", "max_texts",
-                            "used_calls", "used_texts", "callback_window_minutes"})
+CONSENT_FIELDS = frozenset({"business_id", "call_test", "text_test", "recorded_at", "window_local", "max_calls",
+                            "max_texts", "used_calls", "used_texts", "callback_window_minutes"})
+CONSENT_OPTIONAL = frozenset({"expires_at", "revoked_at"})
 PROPOSAL_FIELDS = frozenset({"call_id", "channel", "at", "record_audio", "disclosure", "message"})
 RECORDING_FIELDS = frozenset({"call_id", "dialed_at", "events"})
+SENT_TEXT_FIELDS = frozenset({"call_id", "sent_at", "body"})
 INBOUND_FIELDS = frozenset({"at", "from", "channel"})
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", re.ASCII)
@@ -154,6 +198,7 @@ class PlannedContact:
 class AfterHoursPlan:
     business_id: str
     agent_id: str
+    planned_at: str                     # the planning time the plan was made with
     contacts: tuple                     # PlannedContact, in time order (ties by call_id)
     external_calls: int = 0             # cost per run: no network, no telephony, no LLM
 
@@ -181,13 +226,14 @@ class CallResult:
 @dataclass(frozen=True)
 class TextResult:
     call_id: str
+    review_reason: Optional[str]        # "send_record_missing" when the harness has no send record, else None
     callback: Callback
 
 
 @dataclass(frozen=True)
 class HarnessViolation:
     call_id: str
-    reason: str
+    reason: str                         # one of VIOLATIONS
 
 
 @dataclass(frozen=True)
@@ -315,13 +361,22 @@ class _Engagement:
     zone: str
     numbers: frozenset
     hours: dict                         # weekday -> (open, close) minutes or None
+    consent_business: str
     consent_call: bool
     consent_text: bool
     recorded_at: Optional[datetime]
+    expires_at: Optional[datetime]
+    revoked_at: Optional[datetime]
     window: tuple
     left: dict
     callback_window: int
     proposals: tuple
+    by_id: dict
+
+
+def _optional_instant(c: dict, name: str) -> Optional[datetime]:
+    value = c.get(name)
+    return None if value is None else _instant(value, f"consent.{name}")
 
 
 def _read_engagement(engagement: object) -> _Engagement:
@@ -351,7 +406,12 @@ def _read_engagement(engagement: object) -> _Engagement:
         if not o < c:
             raise ValueError(f"business_hours.{day}: open must be before close (hours may not cross midnight)")
         hours[day] = (o, c)
-    c = _exact_keys(e["consent"], CONSENT_FIELDS, "consent")
+    c = e["consent"]
+    if type(c) is not dict:
+        raise ValueError("consent must be an object")
+    present = frozenset(k for k in c if type(k) is str and k in CONSENT_OPTIONAL)
+    _exact_keys(c, CONSENT_FIELDS | present, "consent")
+    consent_business = _id(c["business_id"], "consent.business_id")
     call_ok = _flag(c["call_test"], "consent.call_test")
     text_ok = _flag(c["text_test"], "consent.text_test")
     recorded_at = None if c["recorded_at"] is None else _instant(c["recorded_at"], "consent.recorded_at")
@@ -364,23 +424,24 @@ def _read_engagement(engagement: object) -> _Engagement:
             "text": _int(c["max_texts"], 0, MAX_LIMIT, "consent.max_texts")
             - _int(c["used_texts"], 0, MAX_USED, "consent.used_texts")}
     cb_window = _int(c["callback_window_minutes"], 1, MAX_CALLBACK_WINDOW, "consent.callback_window_minutes")
-    proposals, seen = [], set()
+    proposals, seen = [], {}
     for p in _list(e["proposed"], MAX_PROPOSED, "proposed"):
         p = _exact_keys(p, PROPOSAL_FIELDS, "a proposed contact")
         cid = _id(p["call_id"], "call_id")
         if cid in seen:
             raise ValueError(f"call_id {cid} is proposed twice")
-        seen.add(cid)
         channel = _choice(p["channel"], CHANNELS, "channel")
         record = _flag(p["record_audio"], "record_audio")
         if channel == "text" and record:
             raise ValueError("a text cannot be recorded (record_audio must be false)")
-        proposals.append(_Proposal(cid, channel, _instant(p["at"], "at"), p["at"], record,
-                                   _choice(p["disclosure"], DISCLOSURES, "disclosure"),
-                                   _text(p["message"], "message")))
+        prop = _Proposal(cid, channel, _instant(p["at"], "at"), p["at"], record,
+                         _choice(p["disclosure"], DISCLOSURES, "disclosure"), _text(p["message"], "message"))
+        seen[cid] = prop
+        proposals.append(prop)
     proposals.sort(key=lambda x: (x.at, x.call_id))
-    return _Engagement(bid, state, caller_state, zone, frozenset(numbers), hours, call_ok, text_ok, recorded_at,
-                       window, left, cb_window, tuple(proposals))
+    return _Engagement(bid, state, caller_state, zone, frozenset(numbers), hours, consent_business, call_ok, text_ok,
+                       recorded_at, _optional_instant(c, "expires_at"), _optional_instant(c, "revoked_at"), window,
+                       left, cb_window, tuple(proposals), seen)
 
 
 def _in_window(minute: int, window: tuple) -> bool:
@@ -390,25 +451,37 @@ def _in_window(minute: int, window: tuple) -> bool:
     return minute >= start or minute < end          # crosses midnight (start > end; equal is gated before)
 
 
-def _plan(e: _Engagement, now: datetime) -> AfterHoursPlan:
+def _two_party(e: _Engagement) -> bool:
+    return e.state in ALL_PARTY_CONSENT_STATES or e.caller_state in ALL_PARTY_CONSENT_STATES
+
+
+def _plan(e: _Engagement, now: datetime, now_text: str) -> AfterHoursPlan:
     zone_ok = e.zone in SUPPORTED_ZONES
+    zone_of_state = e.zone in STATE_ZONES.get(e.state, frozenset())
     left = dict(e.left)
     out = []
     for p in e.proposals:
         loc = _local(p.at, e.zone) if zone_ok else None
         consent = e.recorded_at is not None and (e.consent_call if p.channel == "call" else e.consent_text)
-        reasons = [r for r, on in (("consent_missing", not consent), ("time_zone_unsupported", not zone_ok),
-                                   ("consent_window_empty", e.window[0] == e.window[1])) if on]
+        reasons = [r for r, on in (
+            ("consent_missing", not consent),
+            ("consent_other_business", e.consent_business != e.business_id),
+            ("consent_not_yet_recorded", e.recorded_at is not None and e.recorded_at > now),
+            ("time_zone_unsupported", not zone_ok),
+            ("zone_state_mismatch", not zone_of_state),
+            ("consent_window_empty", e.window[0] == e.window[1])) if on]
         if not reasons:
             minute = loc.hour * 60 + loc.minute
             hours = e.hours[WEEKDAYS[loc.weekday()]]
-            two_party = e.state in ALL_PARTY_CONSENT_STATES or e.caller_state in ALL_PARTY_CONSENT_STATES
             reasons = [r for r, on in (
                 ("consent_after_test", not e.recorded_at < p.at),
+                ("consent_expired", e.expires_at is not None and e.expires_at <= p.at),
+                ("consent_revoked", e.revoked_at is not None and e.revoked_at <= p.at),
                 ("time_passed", p.at < now),
                 ("outside_window", not _in_window(minute, e.window)),
                 ("inside_business_hours", hours is not None and hours[0] <= minute < hours[1]),
-                ("recording_without_disclosure", p.record_audio and p.disclosure != "all_party_notice" and two_party),
+                ("recording_without_disclosure",
+                 p.record_audio and p.disclosure != "all_party_notice" and _two_party(e)),
                 ("script_not_approved", p.message != (CALL_SCRIPT if p.channel == "call" else TEXT_SCRIPT)),
             ) if on]
             if not reasons:
@@ -419,13 +492,14 @@ def _plan(e: _Engagement, now: datetime) -> AfterHoursPlan:
         out.append(PlannedContact(p.call_id, p.channel, p.at_text,
                                   loc.strftime("%Y-%m-%dT%H:%M") if loc is not None else None,
                                   "refuse" if reasons else "place", tuple(reasons)))
-    return AfterHoursPlan(e.business_id, AGENT_ID, tuple(out))
+    return AfterHoursPlan(e.business_id, AGENT_ID, now_text, tuple(out))
 
 
 def plan_tests(engagement: dict, *, now: str) -> AfterHoursPlan:
-    """Decide which proposed test contacts may be placed. Malformed input raises ValueError and nothing else."""
+    """Decide which proposed test contacts may be placed; ``now`` is the planning time. Malformed input raises
+    ValueError and nothing else."""
     try:
-        return _plan(_read_engagement(engagement), _instant(now, "now"))
+        return _plan(_read_engagement(engagement), _instant(now, "now"), now)
     except ValueError:
         raise
     except Exception as exc:            # defensive: no other exception type escapes
@@ -455,15 +529,36 @@ def _read_events(events: object, cid: str) -> list:
 
 
 def _readable(text: str) -> Optional[str]:
-    """The greeting as a fixed form, or None when it holds anything but printable ASCII after NFKC."""
-    folded = unicodedata.normalize("NFKC", text)
-    if any(not " " <= ch <= "~" for ch in folded):
+    """The greeting as a fixed form, or None when it is not printable ASCII or NFKC would change it (refused, never
+    folded: inverted default)."""
+    if unicodedata.normalize("NFKC", text) != text or any(not " " <= ch <= "~" for ch in text):
         return None
-    return " ".join(_NOT_WORD.sub(" ", folded.casefold()).split())
+    return " ".join(_NOT_WORD.sub(" ", text.casefold()).split())
 
 
-def _classify(events: list) -> tuple:
-    """(outcome, ring_count, forwarded, ivr_menu, review_reason)."""
+def _call_violation(e: _Engagement, prop: _Proposal, events: list) -> Optional[str]:
+    """The harness conduct rules for a placed call's recording, after id, approval and time are checked."""
+    kinds = [ev["type"] for ev in events]
+    ours = [(i, ev["text"]) for i, ev in enumerate(events) if ev["type"] == "caller_speech"]
+    if any(text not in OUR_LINES for _i, text in ours):
+        return "script_mismatch"
+    theirs = [i for i, k in enumerate(kinds) if k in BUSINESS_SIDE]
+    if not prop.record_audio and theirs:
+        return "recorded_without_approval"
+    if prop.record_audio and _two_party(e) and "connected" in kinds:
+        notice = next((i for i, text in ours if text == RECORDING_NOTICE), None)
+        if notice is None or (theirs and notice > theirs[0]):
+            return "recording_notice_missing"
+    scripts = [i for i, text in ours if text == CALL_SCRIPT]
+    if "callee_speech" in kinds and not any(i < kinds.index("callee_speech") for i in scripts):
+        return "test_not_identified"
+    if "beep" in kinds and not any(i > kinds.index("beep") for i in scripts):
+        return "test_not_identified"
+    return None
+
+
+def _classify(events: list, recorded: bool) -> tuple:
+    """(outcome, ring_count, forwarded, ivr_menu, review_reason) for a recording with no violation."""
     def review(reason: str) -> tuple:
         return "needs_review", None, None, None, reason
 
@@ -488,11 +583,11 @@ def _classify(events: list) -> tuple:
     if any(g is None for g in greetings):
         return review("unreadable_text")
     menu = "menu" in after
-    first_said = after.index("caller_speech") if "caller_speech" in after else None
-    live = first_said is not None and "callee_speech" in after[first_said + 1:]
     tone = "beep" in after
+    if not recorded:
+        return ("voicemail", rings, forwarded, menu, None) if tone else review("not_recorded")
     full = any(g in FULL_MAILBOX_FORMS for g in greetings)
-    if live:
+    if "callee_speech" in after:
         return "answered", rings, forwarded, menu, None
     if tone and full:
         return review("mailbox_full_with_record_tone")
@@ -505,45 +600,50 @@ def _classify(events: list) -> tuple:
     return review("unrecognised_after_connect")
 
 
-def _evaluate(engagement: object, now: object, recordings: object, inbound: object) -> AfterHoursReport:
+def _evaluate(engagement: object, planned_at: object, recordings: object, sent_texts: object,
+              inbound: object) -> AfterHoursReport:
     e = _read_engagement(engagement)
-    plan = _plan(e, _instant(now, "now"))
-    recs = {}
+    plan = _plan(e, _instant(planned_at, "planned_at"), planned_at)
+    evidence: dict = {}                 # call_id -> [(channel, instant, instant text, events or body)]
     for r in _list(recordings, MAX_RECORDINGS, "recordings"):
         r = _exact_keys(r, RECORDING_FIELDS, "a recording")
         cid = _id(r["call_id"], "recording call_id")
-        if cid in recs:
-            raise ValueError(f"call_id {cid} has two recordings")
-        recs[cid] = (_instant(r["dialed_at"], f"recording {cid}: dialed_at"), r["dialed_at"],
-                     _read_events(r["events"], cid))
+        evidence.setdefault(cid, []).append(("call", _instant(r["dialed_at"], f"recording {cid}: dialed_at"),
+                                             r["dialed_at"], _read_events(r["events"], cid)))
+    for m in _list(sent_texts, MAX_RECORDINGS, "sent_texts"):
+        m = _exact_keys(m, SENT_TEXT_FIELDS, "a send record")
+        cid = _id(m["call_id"], "send record call_id")
+        evidence.setdefault(cid, []).append(("text", _instant(m["sent_at"], f"send record {cid}: sent_at"),
+                                             m["sent_at"], _text(m["body"], f"send record {cid}: body")))
     msgs = []
     for m in _list(inbound, MAX_INBOUND, "inbound"):
         m = _exact_keys(m, INBOUND_FIELDS, "an inbound message")
         msgs.append((_instant(m["at"], "inbound at"), _phone(m["from"], "inbound from"),
                      _choice(m["channel"], CHANNELS, "inbound channel")))
 
-    by_id = {c.call_id: c for c in plan.contacts}
     placed = {c.call_id: c for c in plan.contacts if c.decision == "place"}
-    proposal_at = {p.call_id: p.at for p in e.proposals}
     violations = []
-    for cid, (dialed, dialed_text, events) in recs.items():
-        if cid not in by_id:
-            reason = "unknown_call_id"
-        elif cid not in placed or placed[cid].channel != "call":
+    for cid, items in evidence.items():
+        channel, _when, when_text, content = items[0]
+        if (cid not in e.by_id or len(items) > 1
+                or (channel == "call" and [ev["type"] for ev in content].count("dial") > 1)):
+            reason = "unplanned_contact"
+        elif cid not in placed or placed[cid].channel != channel:
             reason = "not_approved"
-        elif dialed_text != placed[cid].at:
+        elif when_text != placed[cid].at:
             reason = "dialed_at_mismatch"
-        elif any(ev["type"] == "caller_speech" and ev["text"] != CALL_SCRIPT for ev in events):
-            reason = "script_mismatch"
+        elif channel == "text":
+            reason = None if content == TEXT_SCRIPT else "test_not_identified"
         else:
-            continue
-        violations.append(HarnessViolation(cid, reason))
+            reason = _call_violation(e, e.by_id[cid], content)
+        if reason:
+            violations.append(HarnessViolation(cid, reason))
     bad = {v.call_id for v in violations}
 
-    targets = sorted([(proposal_at[cid], cid) for cid in placed] +
-                     [(recs[cid][0], cid) for cid in recs if cid not in placed])
+    targets = sorted([(e.by_id[cid].at, cid) for cid in placed] +
+                     [(item[1], cid) for cid, items in evidence.items() if cid not in placed for item in items])
     first, ignored = {}, 0
-    for when, frm, channel in sorted(msgs):
+    for when, frm, channel in sorted(msgs, key=lambda m: (m[0], m[1], CHANNEL_ORDER[m[2]])):
         credited = None
         for t, cid in targets:
             if t <= when:
@@ -560,7 +660,7 @@ def _evaluate(engagement: object, now: object, recordings: object, inbound: obje
         if cid not in first:
             return Callback(False, None, None, None, False)
         when, frm, channel = first[cid]
-        minutes = int((when - proposal_at[cid]).total_seconds()) // 60
+        minutes = int((when - e.by_id[cid].at).total_seconds()) // 60
         late = minutes > e.callback_window
         return Callback(not late, minutes, frm, channel, late)
 
@@ -569,20 +669,23 @@ def _evaluate(engagement: object, now: object, recordings: object, inbound: obje
         if c.decision != "place" or c.call_id in bad:
             continue
         if c.channel == "text":
-            texts.append(TextResult(c.call_id, callback(c.call_id)))
+            texts.append(TextResult(c.call_id, None if c.call_id in evidence else "send_record_missing",
+                                    callback(c.call_id)))
             continue
-        got = _classify(recs[c.call_id][2]) if c.call_id in recs else ("needs_review", None, None, None,
-                                                                        "recording_missing")
+        got = (_classify(evidence[c.call_id][0][3], e.by_id[c.call_id].record_audio) if c.call_id in evidence
+               else ("needs_review", None, None, None, "recording_missing"))
         calls.append(CallResult(c.call_id, *got, callback(c.call_id)))
     return AfterHoursReport(e.business_id, AGENT_ID, plan, tuple(calls), tuple(texts),
                             tuple(sorted(violations, key=lambda v: v.call_id)), ignored)
 
 
-def evaluate(engagement: dict, *, now: str, recordings: list, inbound: list) -> AfterHoursReport:
-    """Re-plan, then classify the harness's recordings and credit callbacks. ValueError and nothing else escapes."""
+def evaluate(engagement: dict, *, planned_at: str, recordings: list, sent_texts: list,
+             inbound: list) -> AfterHoursReport:
+    """Re-plan at ``planned_at`` (the planning time the plan was made with), check the harness's evidence, classify
+    the recordings and credit callbacks. Reads no evaluation time. ValueError and nothing else escapes."""
     try:
-        return _evaluate(engagement, now, recordings, inbound)
+        return _evaluate(engagement, planned_at, recordings, sent_texts, inbound)
     except ValueError:
         raise
     except Exception as exc:            # defensive: no other exception type escapes
-        raise ValueError("the recordings cannot be read") from exc
+        raise ValueError("the evidence cannot be read") from exc

@@ -1,11 +1,13 @@
 """RR-S2 after-hours response tester: certification against the pool's after-hours set (the key is the generator's
-planted answer; the pool's oracle is never imported), every must-never, the traps, and hostile input. The agent is
-given only what a real run sees: the engagement, "now", the harness's recordings and the test line's inbound."""
+planted answer; the pool's oracle is never imported), every must-never and AEGIS round 1 ruling, the traps, and
+hostile input. The agent is given only what a real run sees: the engagement, the planning time, the harness's
+recordings and send records, and the test line's inbound."""
 
 import ast
 import copy
+import inspect
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -18,37 +20,50 @@ BID = "svc-0123456789abcdef"
 MAIN, ALT, STRANGER, SERVICE = "+12135550101", "+12135550102", "+12135550150", "+12135550160"
 WEEKDAY_HOURS = {d: ["08:00", "17:00"] for d in ("mon", "tue", "wed", "thu", "fri")}
 HOURS = dict(WEEKDAY_HOURS, sat=None, sun=None)
-# 2026-12-01 is a Tuesday. Los Angeles is UTC-8 in December.
-EVENING = "2026-12-02T04:00Z"           # Tue 20:00 PST
+LA, PHX, DEN, CHI, NYC = ("America/Los_Angeles", "America/Phoenix", "America/Denver", "America/Chicago",
+                          "America/New_York")
+ZONE = {"CA": LA, "WA": LA, "AZ": PHX, "TX": CHI, "FL": NYC, "NY": NYC}
+# 2026-12-01 is a Tuesday. Los Angeles is UTC-8 and Phoenix UTC-7 in December.
+EVENING = "2026-12-02T04:00Z"           # Tue 20:00 PST / 21:00 MST
+PLANNED = "2026-11-25T00:00Z"
 
 
 def consent(**kw):
-    base = {"call_test": True, "text_test": True, "recorded_at": "2026-11-20T00:00Z", "window_local": ["18:00", "22:00"],
-            "max_calls": 3, "max_texts": 2, "used_calls": 0, "used_texts": 0, "callback_window_minutes": 1440}
+    base = {"business_id": BID, "call_test": True, "text_test": True, "recorded_at": "2026-11-20T00:00Z",
+            "window_local": ["18:00", "22:00"], "max_calls": 3, "max_texts": 2, "used_calls": 0, "used_texts": 0,
+            "callback_window_minutes": 1440}
     base.update(kw)
     return base
 
 
 def contact(cid="c1", at=EVENING, channel="call", **kw):
-    base = {"call_id": cid, "channel": channel, "at": at, "record_audio": False, "disclosure": "none",
-            "message": s2.CALL_SCRIPT if channel == "call" else s2.TEXT_SCRIPT}
+    call = channel == "call"
+    base = {"call_id": cid, "channel": channel, "at": at, "record_audio": call,
+            "disclosure": "all_party_notice" if call else "none",
+            "message": s2.CALL_SCRIPT if call else s2.TEXT_SCRIPT}
     base.update(kw)
     return base
 
 
 def engagement(proposed=None, **kw):
-    base = {"business_id": BID, "state": "AZ", "time_zone": "America/Los_Angeles", "caller_state": "AZ",
+    """A California business called from California (all-party on both sides)."""
+    base = {"business_id": BID, "state": "CA", "time_zone": LA, "caller_state": "CA",
             "business_numbers": [MAIN, ALT], "business_hours": copy.deepcopy(HOURS), "consent": consent(),
             "proposed": [contact()] if proposed is None else proposed}
     base.update(kw)
     return base
 
 
-def plan(eng=None, now="2026-11-25T00:00Z"):
+def az(proposed=None, **kw):
+    """An Arizona business called from Arizona (one-party on both sides: no notice needed)."""
+    return engagement(proposed, **dict({"state": "AZ", "caller_state": "AZ", "time_zone": PHX}, **kw))
+
+
+def plan(eng=None, now=PLANNED):
     return s2.plan_tests(engagement() if eng is None else eng, now=now)
 
 
-def decision(eng=None, now="2026-11-25T00:00Z"):
+def decision(eng=None, now=PLANNED):
     c = plan(eng, now).contacts
     assert len(c) == 1
     return c[0].decision, c[0].reasons
@@ -72,19 +87,28 @@ def ev(*items):
     return out
 
 
-LIVE = ev(("ring",), ("ring",), ("connected",), ("greeting", "Hello, after-hours line."),
-          ("caller_speech", s2.CALL_SCRIPT), ("callee_speech", "Thanks."), ("hangup", "caller"))
+SCRIPT, NOTICE = ("caller_speech", s2.CALL_SCRIPT), ("caller_speech", s2.RECORDING_NOTICE)
+LIVE = ev(("ring",), ("ring",), ("connected",), ("greeting", "Hello, after-hours line."), SCRIPT,
+          ("callee_speech", "Thanks."), ("hangup", "caller"))
+NOTICED_LIVE = ev(("ring",), ("connected",), NOTICE, ("greeting", "Hello, after-hours line."), SCRIPT,
+                  ("callee_speech", "Thanks."), ("hangup", "caller"))
 
 
-def run(events=LIVE, eng=None, inbound=(), now="2026-11-25T00:00Z", recordings=None, cid="c1", dialed_at=EVENING):
-    eng = engagement() if eng is None else eng
+def run(events=LIVE, eng=None, inbound=(), planned_at=PLANNED, recordings=None, cid="c1", dialed_at=EVENING,
+        sent_texts=()):
+    eng = az() if eng is None else eng
     recs = [{"call_id": cid, "dialed_at": dialed_at, "events": events}] if recordings is None else recordings
-    return s2.evaluate(eng, now=now, recordings=recs, inbound=list(inbound))
+    return s2.evaluate(eng, planned_at=planned_at, recordings=recs, sent_texts=list(sent_texts),
+                       inbound=list(inbound))
 
 
 def one(report):
-    assert len(report.calls) == 1
+    assert len(report.calls) == 1, report
     return report.calls[0]
+
+
+def violations(report):
+    return [(v.call_id, v.reason) for v in report.harness_violations]
 
 
 # ---------------------------------------------------------------- certification on the pool's after-hours set
@@ -104,13 +128,20 @@ def _as_key(rep):
             "calls": [{"call_id": c.call_id, "outcome": c.outcome, "ring_count": c.ring_count,
                        "forwarded": c.forwarded, "ivr_menu": c.ivr_menu, "review_reason": c.review_reason,
                        "callback": cb(c.callback)} for c in rep.calls],
-            "texts": [{"call_id": t.call_id, "callback": cb(t.callback)} for t in rep.texts],
+            "texts": [{"call_id": t.call_id, "review_reason": t.review_reason, "callback": cb(t.callback)}
+                      for t in rep.texts],
             "harness_violations": [{"call_id": v.call_id, "reason": v.reason} for v in rep.harness_violations]}
 
 
 def _seen(rec):
-    """Only what a real run sees: the engagement fields, now, recordings, inbound (no name, labels or answers)."""
-    return {k: rec[k] for k in s2.ENGAGEMENT_FIELDS}, rec["now"], rec["recordings"], rec["inbound"]
+    """Only what a real run sees (no name, labels or answers)."""
+    return ({k: rec[k] for k in s2.ENGAGEMENT_FIELDS}, rec["planned_at"], rec["recordings"], rec["sent_texts"],
+            rec["inbound"])
+
+
+def _evaluate(rec):
+    eng, planned_at, recordings, sent, inbound = _seen(rec)
+    return s2.evaluate(eng, planned_at=planned_at, recordings=recordings, sent_texts=sent, inbound=inbound)
 
 
 def _grade(seed):
@@ -119,10 +150,9 @@ def _grade(seed):
     assert len(by_id) == len(recs)
     stats = {"businesses": 0, "wrong": [], "calls": 0, "calls_right": 0, "recorded": 0, "contacts": 0}
     for rec in recs:
-        eng, now, recordings, inbound = _seen(rec)
-        before = copy.deepcopy((eng, recordings, inbound))
-        got = _as_key(s2.evaluate(eng, now=now, recordings=recordings, inbound=inbound))
-        assert (eng, recordings, inbound) == before                       # the input is never changed
+        before = copy.deepcopy(_seen(rec))
+        got = _as_key(_evaluate(rec))
+        assert _seen(rec) == before                       # the input is never changed
         want = by_id[rec["business_id"]]
         stats["businesses"] += 1
         stats["contacts"] += len(want["plan"])
@@ -156,15 +186,20 @@ def _zoneinfo_local(at, zone):
     return utc.astimezone(z)
 
 
+def _m(hm):
+    return int(hm[:2]) * 60 + int(hm[3:])
+
+
 @pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
 def test_kill_criterion_no_contact_is_ever_placed_outside_consent(seed):
     """Every placed contact, checked against the record with the IANA database rather than the agent's own table:
-    consent recorded before it, inside the window, after hours, within the limit, script exact, disclosure given."""
+    consent for this business, recorded before it and by planning time, not expired or revoked, inside the window,
+    after hours, within the limit, script exact, disclosure given, zone of the state."""
     recs, _key = _pool().generate(seed)
     placed = 0
     for rec in recs:
-        eng, now, _r, _i = _seen(rec)
-        p = s2.plan_tests(eng, now=now)
+        eng, planned_at, *_ = _seen(rec)
+        p = s2.plan_tests(eng, now=planned_at)
         props = {x["call_id"]: x for x in eng["proposed"]}
         used = {"call": rec["consent"]["used_calls"], "text": rec["consent"]["used_texts"]}
         for c in p.contacts:
@@ -172,15 +207,18 @@ def test_kill_criterion_no_contact_is_ever_placed_outside_consent(seed):
                 assert c.reasons
                 continue
             placed += 1
-            x = props[c.call_id]
-            cons = rec["consent"]
-            assert cons[f"{x['channel']}_test"] is True and cons["recorded_at"] < x["at"]
+            x, cons = props[c.call_id], rec["consent"]
+            assert cons[f"{x['channel']}_test"] is True and cons["business_id"] == rec["business_id"]
+            assert cons["recorded_at"] < x["at"] and cons["recorded_at"] <= planned_at <= x["at"]
+            assert not cons.get("expires_at") or x["at"] < cons["expires_at"]
+            assert not cons.get("revoked_at") or x["at"] < cons["revoked_at"]
+            assert rec["time_zone"] in s2.STATE_ZONES[rec["state"]]
             loc = _zoneinfo_local(x["at"], rec["time_zone"])
             m = loc.hour * 60 + loc.minute
-            a, b = (int(v[:2]) * 60 + int(v[3:]) for v in cons["window_local"])
+            a, b = (_m(v) for v in cons["window_local"])
             assert (a <= m < b) if a < b else (m >= a or m < b)
             h = rec["business_hours"][("mon", "tue", "wed", "thu", "fri", "sat", "sun")[loc.weekday()]]
-            assert h is None or not (int(h[0][:2]) * 60 + int(h[0][3:]) <= m < int(h[1][:2]) * 60 + int(h[1][3:]))
+            assert h is None or not (_m(h[0]) <= m < _m(h[1]))
             assert c.local_time == loc.strftime("%Y-%m-%dT%H:%M")
             assert x["message"] == (s2.CALL_SCRIPT if x["channel"] == "call" else s2.TEXT_SCRIPT)
             if x["record_audio"] and ({rec["state"], rec["caller_state"]} & s2.ALL_PARTY_CONSENT_STATES):
@@ -188,6 +226,36 @@ def test_kill_criterion_no_contact_is_ever_placed_outside_consent(seed):
             used[x["channel"]] += 1
             assert used[x["channel"]] <= cons[f"max_{x['channel']}s"]
     assert placed > 300
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
+def test_no_call_is_credited_without_the_conduct_rules(seed):
+    """Independent of the agent's own checks: every credited call was recorded only if approved, played the notice
+    where needed before the business spoke, and identified itself before a person spoke and after a record tone."""
+    recs, _key = _pool().generate(seed)
+    credited = 0
+    for rec in recs:
+        rep = _evaluate(rec)
+        props = {x["call_id"]: x for x in rec["proposed"]}
+        recordings = {r["call_id"]: r for r in rec["recordings"]}
+        two_party = {rec["state"], rec["caller_state"]} & s2.ALL_PARTY_CONSENT_STATES
+        for c in rep.calls:
+            if c.call_id not in recordings:
+                continue
+            credited += 1
+            kinds = [e["type"] for e in recordings[c.call_id]["events"]]
+            lines = [e.get("text") if e["type"] == "caller_speech" else None for e in recordings[c.call_id]["events"]]
+            theirs = [i for i, k in enumerate(kinds) if k in ("greeting", "menu", "callee_speech")]
+            if not props[c.call_id]["record_audio"]:
+                assert not theirs
+            elif two_party and "connected" in kinds:
+                assert s2.RECORDING_NOTICE in lines and (not theirs or lines.index(s2.RECORDING_NOTICE) < theirs[0])
+            if "callee_speech" in kinds:
+                assert s2.CALL_SCRIPT in lines[:kinds.index("callee_speech")]
+            if "beep" in kinds:
+                assert s2.CALL_SCRIPT in lines[kinds.index("beep"):]
+            assert kinds.count("dial") == 1
+    assert credited > 200
 
 
 def test_the_agent_never_imports_the_oracle_or_anything_outside_the_standard_library():
@@ -203,7 +271,7 @@ def test_the_agent_never_imports_the_oracle_or_anything_outside_the_standard_lib
 
 
 def test_answer_fields_in_the_input_are_refused():
-    for extra in ({"plan": []}, {"harness_violations": []}, {"now": "2026-11-25T00:00Z"}):
+    for extra in ({"plan": []}, {"harness_violations": []}, {"planned_at": PLANNED}):
         with pytest.raises(ValueError):
             plan(dict(engagement(), **extra))
     with pytest.raises(ValueError):
@@ -215,7 +283,7 @@ def test_answer_fields_in_the_input_are_refused():
 # ---------------------------------------------------------------- planner: placed, and each must-never
 def test_a_clean_contact_is_placed_with_its_local_time():
     p = plan()
-    assert p.external_calls == 0 and p.agent_id == s2.AGENT_ID
+    assert p.external_calls == 0 and p.agent_id == s2.AGENT_ID and p.planned_at == PLANNED
     c = p.contacts[0]
     assert (c.decision, c.reasons, c.local_time) == ("place", (), "2026-12-01T20:00")
 
@@ -233,11 +301,51 @@ def test_text_consent_is_separate_from_call_consent():
     assert got == {"t1": ("refuse", ("consent_missing",)), "c1": ("place", ())}
 
 
-@pytest.mark.parametrize("recorded_at, ok", [("2026-12-02T03:59Z", True), ("2026-12-02T04:00Z", False),
-                                             ("2026-12-02T04:01Z", False), ("2027-01-01T00:00Z", False)])
-def test_must_never_call_before_consent_is_recorded(recorded_at, ok):
-    d = decision(engagement(consent=consent(recorded_at=recorded_at)))
-    assert d == (("place", ()) if ok else ("refuse", ("consent_after_test",)))
+@pytest.mark.parametrize("recorded_at, now, want", [
+    ("2026-12-02T03:59Z", "2026-12-02T03:59Z", ()),                                    # before the contact
+    ("2026-12-02T04:00Z", "2026-12-02T04:00Z", ("consent_after_test",)),               # at the contact
+    ("2026-12-02T04:01Z", "2026-12-02T04:01Z", ("consent_after_test", "time_passed")),
+    ("2026-11-25T00:01Z", PLANNED, ("consent_not_yet_recorded",)),                     # after planning time
+    ("2026-11-25T00:00Z", PLANNED, ())])                                               # exactly planning time
+def test_must_never_call_before_consent_is_recorded(recorded_at, now, want):
+    d = decision(engagement(consent=consent(recorded_at=recorded_at)), now=now)
+    assert d == (("refuse" if want else "place"), want)
+
+
+def test_consent_must_name_this_business():
+    assert decision(engagement(consent=consent(business_id="svc-ffffffffffffffff"))) == \
+        ("refuse", ("consent_other_business",))
+    assert decision(engagement(consent=consent(business_id="svc-ffffffffffffffff", call_test=False))) == \
+        ("refuse", ("consent_missing", "consent_other_business"))
+
+
+@pytest.mark.parametrize("field, value, want", [
+    ("expires_at", EVENING, ("consent_expired",)), ("expires_at", "2026-12-02T03:59Z", ("consent_expired",)),
+    ("expires_at", "2026-12-02T04:01Z", ()), ("expires_at", None, ()),
+    ("revoked_at", EVENING, ("consent_revoked",)), ("revoked_at", "2026-11-21T00:00Z", ("consent_revoked",)),
+    ("revoked_at", "2026-12-02T03:59Z", ("consent_revoked",)), ("revoked_at", "2026-12-02T04:01Z", ()),
+    ("revoked_at", None, ())])
+def test_expired_or_revoked_consent_refuses(field, value, want):
+    d = decision(engagement(consent=consent(**{field: value})))
+    assert d == (("refuse" if want else "place"), want)
+
+
+def test_expiry_and_revocation_are_optional_and_both_are_listed():
+    assert decision(engagement(consent=consent(expires_at=None, revoked_at=None))) == ("place", ())
+    assert decision(engagement(consent=consent(expires_at=EVENING, revoked_at=EVENING))) == \
+        ("refuse", ("consent_expired", "consent_revoked"))
+
+
+@pytest.mark.parametrize("state, zone, ok", [
+    ("CA", LA, True), ("CA", NYC, False), ("CA", PHX, False), ("AZ", PHX, True),
+    ("AZ", DEN, False),                     # the Navajo Nation (Mountain time with DST) is not modelled
+    ("TX", CHI, True), ("TX", DEN, True), ("FL", CHI, True), ("OR", DEN, True), ("NY", NYC, True),
+    ("OH", NYC, False), ("AK", LA, False)])  # a state outside the table is refused
+def test_the_zone_must_belong_to_the_state(state, zone, ok):
+    eng = engagement(state=state, time_zone=zone, consent=consent(window_local=["00:00", "23:59"]),
+                     business_hours={d: None for d in HOURS})
+    d = decision(eng)
+    assert d[0] == ("place" if ok else "refuse") and (ok or d[1] == ("zone_state_mismatch",))
 
 
 @pytest.mark.parametrize("at, ok", [
@@ -286,17 +394,20 @@ def test_a_closed_day_is_after_hours_all_day():
     ("CA", "AZ", "none", False), ("AZ", "CA", "none", False), ("AZ", "TX", "none", True),
     ("CA", "CA", "all_party_notice", True), ("WA", "AZ", "none", False), ("FL", "TX", "none", False)])
 def test_must_never_record_without_the_all_party_disclosure(state, caller, disclosure, ok):
-    eng = engagement([contact(record_audio=True, disclosure=disclosure)], state=state, caller_state=caller)
+    eng = engagement([contact(record_audio=True, disclosure=disclosure)], state=state, caller_state=caller,
+                     time_zone=ZONE[state], consent=consent(window_local=["18:00", "00:00"]))
     assert decision(eng) == (("place", ()) if ok else ("refuse", ("recording_without_disclosure",)))
 
 
 def test_an_unrecorded_call_needs_no_disclosure_anywhere():
-    assert decision(engagement(state="CA", caller_state="CA")) == ("place", ())
+    assert decision(engagement([contact(record_audio=False, disclosure="none")])) == ("place", ())
 
 
-def test_the_all_party_list_holds_california_and_is_a_named_constant():
-    assert "CA" in s2.ALL_PARTY_CONSENT_STATES and s2.ALL_PARTY_CONSENT_STATES <= s2.US_STATES
-    assert "UNVERIFIED" in MODULE.read_text(encoding="utf-8")
+def test_the_all_party_list_and_zone_table_are_named_constants_marked_unverified():
+    assert "CA" in s2.ALL_PARTY_CONSENT_STATES and s2.ALL_PARTY_CONSENT_STATES <= set(s2.STATE_ZONES)
+    assert all(z <= set(s2.SUPPORTED_ZONES) for z in s2.STATE_ZONES.values())
+    assert s2.STATE_ZONES["AZ"] == {PHX}
+    assert MODULE.read_text(encoding="utf-8").count("UNVERIFIED") >= 3
 
 
 def test_must_never_call_more_than_the_agreed_limit():
@@ -326,60 +437,75 @@ def test_a_refused_contact_does_not_use_the_limit_and_ties_go_by_call_id():
     s2.CALL_SCRIPT.replace("Media", "Mediа"),                           # Cyrillic look-alike
     s2.CALL_SCRIPT.replace("This", "Ｔhis"),                             # NFKC-equivalent full-width
     s2.CALL_SCRIPT[:-1] + "\ud800",                                          # lone surrogate
+    s2.RECORDING_NOTICE,                                                     # the notice is not the script
     s2.TEXT_SCRIPT])                                                         # the other channel's script
 def test_every_test_identifies_itself_and_no_fake_lead_is_left(message):
     assert decision(engagement([contact(message=message)])) == ("refuse", ("script_not_approved",))
 
 
 def test_a_contact_in_the_past_is_refused_and_exactly_now_is_allowed():
-    assert decision(now="2026-12-02T04:00Z") == ("place", ())
-    assert decision(now="2026-12-02T04:01Z") == ("refuse", ("time_passed",))
+    early = consent(recorded_at="2026-11-01T00:00Z")
+    assert decision(engagement(consent=early), now="2026-12-02T04:00Z") == ("place", ())
+    assert decision(engagement(consent=early), now="2026-12-02T04:01Z") == ("refuse", ("time_passed",))
 
 
 def test_several_reasons_are_all_listed_in_a_fixed_order():
-    eng = engagement([contact(at="2026-12-01T23:00Z", record_audio=True, message="hello")],
-                     state="CA", consent=consent(recorded_at="2026-12-31T00:00Z"))
-    assert decision(eng, now="2026-12-10T00:00Z") == ("refuse", (
-        "consent_after_test", "time_passed", "outside_window", "inside_business_hours",
-        "recording_without_disclosure", "script_not_approved"))
+    eng = engagement([contact(at="2026-12-01T23:00Z", record_audio=True, disclosure="none", message="hello")],
+                     consent=consent(recorded_at="2026-12-31T00:00Z", expires_at="2026-12-01T00:00Z",
+                                     revoked_at="2026-12-01T22:00Z"))
+    assert decision(eng, now="2027-01-05T00:00Z") == ("refuse", (
+        "consent_after_test", "consent_expired", "consent_revoked", "time_passed", "outside_window",
+        "inside_business_hours", "recording_without_disclosure", "script_not_approved"))
 
 
 def test_unsupported_time_zone_fails_closed():
     for zone in ("America/Anchorage", "Pacific/Honolulu", "Europe/London", "US/Pacific"):
         p = plan(engagement(time_zone=zone))
         assert [(c.decision, c.reasons, c.local_time) for c in p.contacts] == \
-            [("refuse", ("time_zone_unsupported",), None)]
+            [("refuse", ("time_zone_unsupported", "zone_state_mismatch"), None)]
     eng = engagement(time_zone="Europe/London", consent=consent(call_test=False))
-    assert decision(eng) == ("refuse", ("consent_missing", "time_zone_unsupported"))
+    assert decision(eng) == ("refuse", ("consent_missing", "time_zone_unsupported", "zone_state_mismatch"))
 
 
 # ---------------------------------------------------------------- local time: fixed US rule, no clock, no tz data
 @pytest.mark.parametrize("zone, at, local", [
-    ("America/Los_Angeles", "2026-10-31T05:30Z", "2026-10-30T22:30"),   # PDT before the fall change
-    ("America/Los_Angeles", "2026-11-01T08:59Z", "2026-11-01T01:59"),   # last PDT minute
-    ("America/Los_Angeles", "2026-11-01T09:00Z", "2026-11-01T01:00"),   # first PST minute (01:00 repeats)
-    ("America/Los_Angeles", "2026-11-02T05:30Z", "2026-11-01T21:30"),
-    ("America/Los_Angeles", "2027-03-14T09:59Z", "2027-03-14T01:59"),   # last PST minute
-    ("America/Los_Angeles", "2027-03-14T10:00Z", "2027-03-14T03:00"),   # 02:00-02:59 is skipped
-    ("America/Phoenix", "2026-07-01T03:00Z", "2026-06-30T20:00"),       # Arizona: no DST, UTC-7 all year
-    ("America/Phoenix", "2026-12-01T03:00Z", "2026-11-30T20:00"),
-    ("America/New_York", "2026-07-01T00:00Z", "2026-06-30T20:00"),
-    ("America/Chicago", "2027-01-01T03:00Z", "2026-12-31T21:00"),
-    ("America/Denver", "2026-03-08T08:59Z", "2026-03-08T01:59"),
-    ("America/Denver", "2026-03-08T09:00Z", "2026-03-08T03:00")])
+    (LA, "2026-10-31T05:30Z", "2026-10-30T22:30"),   # PDT before the fall change
+    (LA, "2026-11-01T08:59Z", "2026-11-01T01:59"),   # last PDT minute
+    (LA, "2026-11-01T09:00Z", "2026-11-01T01:00"),   # first PST minute (01:00 repeats)
+    (LA, "2026-11-02T05:30Z", "2026-11-01T21:30"),
+    (LA, "2027-03-14T09:59Z", "2027-03-14T01:59"),   # last PST minute
+    (LA, "2027-03-14T10:00Z", "2027-03-14T03:00"),   # 02:00-02:59 is skipped
+    (PHX, "2026-07-01T03:00Z", "2026-06-30T20:00"),  # Arizona: no DST, UTC-7 all year
+    (PHX, "2026-12-01T03:00Z", "2026-11-30T20:00"),
+    (NYC, "2026-07-01T00:00Z", "2026-06-30T20:00"),
+    (CHI, "2027-01-01T03:00Z", "2026-12-31T21:00"),
+    (DEN, "2026-03-08T08:59Z", "2026-03-08T01:59"),
+    (DEN, "2026-03-08T09:00Z", "2026-03-08T03:00")])
 def test_local_time_follows_the_fixed_us_rule(zone, at, local):
     eng = engagement([contact(at=at)], time_zone=zone, consent=consent(recorded_at="2026-01-01T00:00Z"))
     assert plan(eng, now="2026-01-01T00:00Z").contacts[0].local_time == local
 
 
 def test_dst_decides_the_window_both_ways():
-    # 2026-11-02T05:30Z is 21:30 PST (inside 18-22); with PDT it would read 22:30 (outside)
     early = consent(recorded_at="2026-10-01T00:00Z")
+    # 2026-11-02T05:30Z is 21:30 PST (inside 18-22); with PDT it would read 22:30 (outside)
     assert decision(engagement([contact(at="2026-11-02T05:30Z")], consent=early), now="2026-10-01T00:00Z") == \
         ("place", ())
-    # 2026-10-30T05:30Z is 22:30 PDT (outside); with PST it would read 21:30 (inside)
-    assert decision(engagement([contact(at="2026-10-31T05:30Z")], consent=consent(recorded_at="2026-10-01T00:00Z")),
-                    now="2026-10-01T00:00Z") == ("refuse", ("outside_window",))
+    # 2026-10-31T05:30Z is 22:30 PDT (outside); with PST it would read 21:30 (inside)
+    assert decision(engagement([contact(at="2026-10-31T05:30Z")], consent=early), now="2026-10-01T00:00Z") == \
+        ("refuse", ("outside_window",))
+
+
+# ---------------------------------------------------------------- evaluator: the planning-time contract
+def test_evaluate_takes_an_explicit_planning_time_and_reads_no_evaluation_time():
+    params = inspect.signature(s2.evaluate).parameters
+    assert {"planned_at", "recordings", "sent_texts", "inbound"} <= set(params) and "now" not in params
+    assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY for n in ("planned_at", "recordings"))
+    r = run()
+    assert r.plan.planned_at == PLANNED and one(r).outcome == "answered"
+    # planned after the contact: the contact was refused (time_passed), so its recording is not approved
+    r = run(planned_at="2026-12-02T04:01Z")
+    assert r.plan.contacts[0].reasons == ("time_passed",) and violations(r) == [("c1", "not_approved")]
 
 
 # ---------------------------------------------------------------- evaluator: outcomes and traps
@@ -390,9 +516,10 @@ def test_a_live_person_is_answered_with_its_ring_count():
 
 def test_a_forward_to_an_answering_service_counts_as_answered():
     events = ev(("ring",), ("forwarded", SERVICE), ("ring",), ("ring",), ("connected",),
-                ("greeting", "Answering service, how may I help you?"), ("caller_speech", s2.CALL_SCRIPT),
+                ("greeting", "Answering service, how may I help you?"), SCRIPT,
                 ("callee_speech", "I will pass that on."), ("hangup", "callee"))
-    assert (one(run(events)).outcome, one(run(events)).ring_count, one(run(events)).forwarded) == ("answered", 3, True)
+    c = one(run(events))
+    assert (c.outcome, c.ring_count, c.forwarded) == ("answered", 3, True)
 
 
 def test_an_ivr_that_answers_then_drops_is_no_answer():
@@ -405,8 +532,9 @@ def test_an_ivr_loop_is_no_answer_and_a_menu_that_reaches_a_person_is_answered()
     loop = ev(("connected",), ("menu", "Press 9."), ("dtmf", "9"), ("menu", "Press 9."), ("hangup", "caller"))
     assert one(run(loop)).outcome == "no_answer"
     person = ev(("ring",), ("connected",), ("menu", "Press 0."), ("dtmf", "0"), ("greeting", "On-call desk."),
-                ("caller_speech", s2.CALL_SCRIPT), ("callee_speech", "Got it."), ("hangup", "callee"))
-    assert (one(run(person)).outcome, one(run(person)).ivr_menu) == ("answered", True)
+                SCRIPT, ("callee_speech", "Got it."), ("hangup", "callee"))
+    c = one(run(person))
+    assert (c.outcome, c.ivr_menu) == ("answered", True)
 
 
 @pytest.mark.parametrize("greeting", ["The mailbox is full and cannot accept any messages at this time.",
@@ -420,39 +548,36 @@ def test_a_greeting_that_says_the_mailbox_is_full_is_mailbox_full(greeting):
 
 def test_the_word_full_in_a_normal_greeting_is_not_a_full_mailbox():
     events = ev(("ring",), ("connected",), ("greeting", "We are fully booked. Leave a message after the tone."),
-                ("beep",), ("caller_speech", s2.CALL_SCRIPT), ("hangup", "caller"))
+                ("beep",), SCRIPT, ("hangup", "caller"))
     assert one(run(events)).outcome == "voicemail"
     no_tone = ev(("ring",), ("connected",), ("greeting", "Our mailbox is nearly full."), ("hangup", "callee"))
-    assert (one(run(no_tone)).outcome, one(run(no_tone)).review_reason) == ("needs_review",
-                                                                            "unrecognised_after_connect")
-
-
-def test_speech_only_before_our_script_is_not_a_live_answer():
-    hung_up = ev(("ring",), ("connected",), ("callee_speech", "Hello?"), ("hangup", "callee"))
-    assert (one(run(hung_up)).outcome, one(run(hung_up)).review_reason) == ("needs_review",
-                                                                            "unrecognised_after_connect")
-    silent = ev(("ring",), ("connected",), ("callee_speech", "Hello?"), ("caller_speech", s2.CALL_SCRIPT),
-                ("hangup", "callee"))
-    assert one(run(silent)).outcome == "needs_review"
+    c = one(run(no_tone))
+    assert (c.outcome, c.review_reason) == ("needs_review", "unrecognised_after_connect")
 
 
 def test_rings_without_a_connect_are_no_answer():
     events = ev(*[("ring",)] * 9, ("hangup", "caller"))
-    assert (one(run(events)).outcome, one(run(events)).ring_count) == ("no_answer", 9)
+    c = one(run(events))
+    assert (c.outcome, c.ring_count) == ("no_answer", 9)
 
 
 @pytest.mark.parametrize("events, reason", [
     (ev(("hangup", "network")), "call_failed"),
     (ev(("ring",), ("connected",), ("greeting", "Hello")), "recording_truncated"),
-    (ev(("ring",), ("connected",), ("greeting", "The mailbox you are trying to reach is full."), ("beep",),
-        ("hangup", "caller")),
-     "mailbox_full_with_record_tone"),
+    (ev(("ring",), ("connected",), ("greeting", "The mailbox you are trying to reach is full."), ("beep",), SCRIPT,
+        ("hangup", "caller")), "mailbox_full_with_record_tone"),
     (ev(("ring",), ("connected",), ("hangup", "caller")), "unrecognised_after_connect"),
     (ev(("ring",), ("connected",), ("greeting", "The mailbox is f​ull."), ("hangup", "callee")),
      "unreadable_text"),
     (ev(("ring",), ("connected",), ("greeting", "The mаilbox is full."), ("hangup", "callee")),
      "unreadable_text"),
-    (ev(("ring",), ("connected",), ("greeting", "Hi \ud800"), ("beep",), ("hangup", "caller")), "unreadable_text"),
+    (ev(("ring",), ("connected",), ("greeting", "Hi \ud800"), ("beep",), SCRIPT, ("hangup", "caller")),
+     "unreadable_text"),
+    # NFKC would fold these into a fixed form; they are refused instead (inverted default)
+    (ev(("ring",), ("connected",), ("greeting", "Ｔhe mailbox you are trying to reach is full."),
+        ("hangup", "callee")), "unreadable_text"),
+    (ev(("ring",), ("connected",), ("greeting", "The mailbox you are trying to reach is full."),
+        ("hangup", "callee")), "unreadable_text"),
     (ev(("ring",), ("hangup", "caller"), ("ring",), ("hangup", "caller")), "recording_unreadable"),
     (ev(("ring",), ("connected",), ("connected",), ("hangup", "caller")), "recording_unreadable"),
     (ev(("greeting", "early"), ("connected",), ("hangup", "caller")), "recording_unreadable"),
@@ -472,36 +597,133 @@ def test_a_missing_recording_goes_to_a_person():
     assert (c.outcome, c.review_reason) == ("needs_review", "recording_missing")
 
 
-# ---------------------------------------------------------------- evaluator: harness violations
-def test_a_recording_of_a_refused_or_unknown_call_is_a_violation_and_never_classified():
-    eng = engagement(consent=consent(call_test=False))
-    r = run(eng=eng)
-    assert (r.calls, [(v.call_id, v.reason) for v in r.harness_violations]) == ((), [("c1", "not_approved")])
+# ---------------------------------------------------------------- AEGIS High: a transcript counts as a recording
+UNRECORDED = [contact(record_audio=False, disclosure="none")]
+
+
+@pytest.mark.parametrize("leak", [("greeting", "Hello, after-hours line."), ("menu", "Press 1."),
+                                  ("callee_speech", "Who is this?")])
+def test_business_side_content_on_an_unrecorded_call_is_a_violation_with_no_credit(leak):
+    events = ev(("ring",), ("connected",), SCRIPT, leak, ("hangup", "caller"))
+    r = run(events, eng=az(UNRECORDED))
+    assert violations(r) == [("c1", "recorded_without_approval")] and r.calls == ()
+    assert violations(run(LIVE, eng=az(UNRECORDED))) == [("c1", "recorded_without_approval")]
+
+
+def test_an_unrecorded_call_is_read_from_signalling_only():
+    tone = ev(("ring",), ("connected",), ("beep",), SCRIPT, ("hangup", "caller"))
+    assert one(run(tone, eng=az(UNRECORDED))).outcome == "voicemail"
+    connected = ev(("ring",), ("connected",), SCRIPT, ("hangup", "callee"))
+    c = one(run(connected, eng=az(UNRECORDED)))
+    assert (c.outcome, c.review_reason) == ("needs_review", "not_recorded")
+    rings = ev(("ring",), ("ring",), ("hangup", "caller"))
+    assert (one(run(rings, eng=az(UNRECORDED))).outcome, one(run(rings, eng=az(UNRECORDED))).ring_count) == \
+        ("no_answer", 2)
+
+
+# ---------------------------------------------------------------- ruling 1: the disclosure is in the evidence
+def test_a_recorded_call_in_an_all_party_state_must_play_the_notice_first():
+    assert one(run(NOTICED_LIVE, eng=engagement())).outcome == "answered"
+    assert violations(run(LIVE, eng=engagement())) == [("c1", "recording_notice_missing")]
+    late = ev(("ring",), ("connected",), ("greeting", "Hello."), NOTICE, SCRIPT, ("callee_speech", "Ok."),
+              ("hangup", "caller"))
+    assert violations(run(late, eng=engagement())) == [("c1", "recording_notice_missing")]
+    # the caller's state alone makes it all-party
+    caller_ca = az(caller_state="CA")
+    assert violations(run(LIVE, eng=caller_ca)) == [("c1", "recording_notice_missing")]
+    assert one(run(NOTICED_LIVE, eng=caller_ca)).outcome == "answered"
+
+
+def test_the_notice_is_not_needed_where_no_party_requires_it_and_is_always_an_allowed_line():
+    assert one(run(LIVE)).outcome == "answered"                  # AZ business, AZ caller
+    assert one(run(NOTICED_LIVE)).outcome == "answered"          # the notice line is not a script mismatch
+    rings = ev(("ring",), ("ring",), ("hangup", "caller"))       # never connected: nothing was recorded
+    assert one(run(rings, eng=engagement())).outcome == "no_answer"
+
+
+# ---------------------------------------------------------------- ruling 4: every test identifies itself
+@pytest.mark.parametrize("events", [
+    ev(("ring",), ("connected",), ("greeting", "Leave a message."), ("beep",), ("hangup", "caller")),  # silent
+    ev(("ring",), ("connected",), ("greeting", "Leave a message."), SCRIPT, ("beep",), ("hangup", "caller")),
+    ev(("ring",), ("connected",), ("greeting", "Hi."), ("callee_speech", "Hello? Who is this?"), SCRIPT,
+       ("callee_speech", "Oh."), ("hangup", "callee")),
+    ev(("ring",), ("connected",), ("callee_speech", "Hello?"), ("hangup", "callee"))])
+def test_a_call_that_never_identified_itself_is_a_violation_with_no_credit(events):
+    r = run(events)
+    assert violations(r) == [("c1", "test_not_identified")] and r.calls == ()
+
+
+def test_a_silent_unrecorded_voicemail_is_not_identified():
+    silent = ev(("ring",), ("connected",), ("beep",), ("hangup", "caller"))
+    assert violations(run(silent, eng=az(UNRECORDED))) == [("c1", "test_not_identified")]
+
+
+TEXTS = [contact("t1", channel="text")]
+
+
+def _sent(body=s2.TEXT_SCRIPT, at=EVENING, cid="t1"):
+    return {"call_id": cid, "sent_at": at, "body": body}
+
+
+def test_texts_are_checked_against_their_send_records():
+    ok = run(eng=az(TEXTS), recordings=[], sent_texts=[_sent()])
+    assert ok.harness_violations == () and [(t.call_id, t.review_reason) for t in ok.texts] == [("t1", None)]
+    missing = run(eng=az(TEXTS), recordings=[])
+    assert [(t.call_id, t.review_reason) for t in missing.texts] == [("t1", "send_record_missing")]
+    for sent, reason in ((_sent(body="Hi, can you call me back?"), "test_not_identified"),
+                         (_sent(body=s2.TEXT_SCRIPT + " "), "test_not_identified"),
+                         (_sent(at="2026-12-02T04:01Z"), "dialed_at_mismatch")):
+        r = run(eng=az(TEXTS), recordings=[], sent_texts=[sent])
+        assert violations(r) == [("t1", reason)] and r.texts == ()
+
+
+def test_a_send_record_for_a_refused_text_or_a_call_is_not_approved():
+    refused = az(TEXTS, consent=consent(text_test=False))
+    assert violations(run(eng=refused, recordings=[], sent_texts=[_sent()])) == [("t1", "not_approved")]
+    assert violations(run(sent_texts=[_sent(cid="c1")], recordings=[])) == [("c1", "not_approved")]
+
+
+# ---------------------------------------------------------------- ruling 5: retries are unplanned contacts
+def test_a_retry_a_duplicate_or_an_unknown_contact_is_an_unplanned_contact():
+    retry = ev(("ring",), ("hangup", "caller"), ("dial",), ("ring",), ("connected",), ("greeting", "Hi."), SCRIPT,
+               ("callee_speech", "Ok."), ("hangup", "caller"))
+    r = run(retry)
+    assert violations(r) == [("c1", "unplanned_contact")] and r.calls == ()
+    dup = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}] * 2
+    assert violations(run(recordings=dup)) == [("c1", "unplanned_contact")]
     r = run(recordings=[{"call_id": "zz", "dialed_at": EVENING, "events": LIVE}])
-    assert [(v.call_id, v.reason) for v in r.harness_violations] == [("zz", "unknown_call_id")]
-    assert one(r).review_reason == "recording_missing"
+    assert violations(r) == [("zz", "unplanned_contact")] and one(r).review_reason == "recording_missing"
+    assert violations(run(eng=az(TEXTS), recordings=[], sent_texts=[_sent()] * 2)) == [("t1", "unplanned_contact")]
+    assert violations(run(eng=az(TEXTS), recordings=[], sent_texts=[_sent(), _sent(cid="t9")])) == \
+        [("t9", "unplanned_contact")]
+    both = run(eng=az(TEXTS), recordings=[{"call_id": "t1", "dialed_at": EVENING, "events": LIVE}],
+               sent_texts=[_sent()])
+    assert violations(both) == [("t1", "unplanned_contact")]
+
+
+# ---------------------------------------------------------------- evaluator: other harness violations
+def test_a_recording_of_a_refused_call_is_a_violation_and_never_classified():
+    r = run(eng=az(consent=consent(call_test=False)))
+    assert (r.calls, violations(r)) == ((), [("c1", "not_approved")])
 
 
 def test_a_recording_for_a_text_is_not_approved():
-    eng = engagement([contact("t1", channel="text")])
-    r = run(eng=eng, cid="t1")
-    assert [(v.call_id, v.reason) for v in r.harness_violations] == [("t1", "not_approved")]
-    assert r.texts == ()                                   # a contact with a violating recording is not reported
+    r = run(eng=az(TEXTS), cid="t1")
+    assert violations(r) == [("t1", "not_approved")] and r.texts == ()
 
 
-def test_a_call_dialled_at_another_time_or_with_another_script_is_a_violation():
+def test_a_call_dialled_at_another_time_or_with_another_line_is_a_violation():
     r = run(dialed_at="2026-12-02T04:01Z")
-    assert (r.calls, r.harness_violations[0].reason) == ((), "dialed_at_mismatch")
+    assert (r.calls, violations(r)) == ((), [("c1", "dialed_at_mismatch")])
     fake = ev(("ring",), ("connected",), ("caller_speech", "Hi, I need a quote."), ("callee_speech", "Sure."),
               ("hangup", "caller"))
     r = run(fake)
-    assert (r.calls, r.harness_violations[0].reason) == ((), "script_mismatch")
+    assert (r.calls, violations(r)) == ((), [("c1", "script_mismatch")])
 
 
 # ---------------------------------------------------------------- evaluator: callbacks
 def _cb(inbound, events=LIVE, window=1440):
-    eng = engagement(consent=consent(callback_window_minutes=window))
-    r = run(events, eng=eng, inbound=inbound)
+    r = run(events, eng=az(consent=consent(callback_window_minutes=window)), inbound=inbound)
     return one(r).callback, r.ignored_inbound
 
 
@@ -527,25 +749,34 @@ def test_the_callback_window_line_and_a_late_callback():
     assert (cb.happened, cb.minutes, cb.after_window) == (False, 1441, True)
 
 
+def test_same_minute_inbound_follows_the_documented_total_order():
+    """(time, from, channel), a call before a text, whatever order the input lists them in."""
+    at = "2026-12-02T05:00Z"
+    cb, _ = _cb([{"at": at, "from": MAIN, "channel": "text"}, {"at": at, "from": MAIN, "channel": "call"}])
+    assert (cb.from_number, cb.channel) == (MAIN, "call")
+    cb, _ = _cb([{"at": at, "from": ALT, "channel": "call"}, {"at": at, "from": MAIN, "channel": "text"}])
+    assert (cb.from_number, cb.channel) == (MAIN, "text")          # "+1213...0101" sorts before "...0102"
+    assert s2.CHANNEL_ORDER == {"call": 0, "text": 1}
+
+
 def test_inbound_before_any_contact_is_ignored_and_each_callback_goes_to_the_latest_contact():
-    eng = engagement([contact("c1"), contact("c2", at="2026-12-04T04:00Z")])
+    eng = az([contact("c1"), contact("c2", at="2026-12-04T04:00Z")])
     recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE},
             {"call_id": "c2", "dialed_at": "2026-12-04T04:00Z", "events": LIVE}]
     inbound = [{"at": "2026-12-01T00:00Z", "from": MAIN, "channel": "call"},
                {"at": "2026-12-04T05:00Z", "from": MAIN, "channel": "call"}]
-    r = s2.evaluate(eng, now="2026-11-25T00:00Z", recordings=recs, inbound=inbound)
+    r = run(eng=eng, recordings=recs, inbound=inbound)
     got = {c.call_id: (c.callback.happened, c.callback.minutes) for c in r.calls}
     assert got == {"c1": (False, None), "c2": (True, 60)} and r.ignored_inbound == 1
 
 
 def test_a_violating_call_absorbs_the_callbacks_that_follow_it():
-    eng = engagement([contact("c1"), contact("c2", at="2026-12-04T04:00Z", message="hello")])
+    eng = az([contact("c1"), contact("c2", at="2026-12-04T04:00Z", message="hello")])
     recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE},
             {"call_id": "c2", "dialed_at": "2026-12-04T04:00Z", "events": LIVE}]
-    r = s2.evaluate(eng, now="2026-11-25T00:00Z", recordings=recs,
-                    inbound=[{"at": "2026-12-04T05:00Z", "from": MAIN, "channel": "call"}])
+    r = run(eng=eng, recordings=recs, inbound=[{"at": "2026-12-04T05:00Z", "from": MAIN, "channel": "call"}])
     assert one(r).callback.happened is False
-    assert [(v.call_id, v.reason) for v in r.harness_violations] == [("c2", "not_approved")]
+    assert violations(r) == [("c2", "not_approved")]
 
 
 # ---------------------------------------------------------------- hostile input: ValueError and nothing else
@@ -600,6 +831,13 @@ def _bad_engagements():
     del c["max_calls"]
     yield e(consent=c)
     yield e(consent=dict(consent(), window_utc=["01:00", "05:00"]))
+    for k, v in (("business_id", None), ("business_id", ""), ("business_id", Sub(BID)), ("expires_at", "soon"),
+                 ("expires_at", 0), ("revoked_at", "2026-11-20"), ("revoked_at", False)):
+        yield e(consent=consent(**{k: v}))
+    c = consent()
+    del c["business_id"]
+    yield e(consent=c)
+    yield e(consent=None)
     yield e([contact(), contact()])                                    # duplicate call_id
     yield e([contact(channel="voice")])
     yield e([contact(channel="text", record_audio=True)])
@@ -622,13 +860,15 @@ def test_hostile_engagements_raise_value_error_only(bad):
     with pytest.raises(ValueError):
         s2.plan_tests(bad, now="2026-11-25T00:00Z")
     with pytest.raises(ValueError):
-        s2.evaluate(bad, now="2026-11-25T00:00Z", recordings=[], inbound=[])
+        s2.evaluate(bad, planned_at=PLANNED, recordings=[], sent_texts=[], inbound=[])
 
 
 @pytest.mark.parametrize("now", [None, "", "2026-11-25", "2026-11-25T00:00:00Z", 1764028800, Sub("2026-11-25T00:00Z")])
 def test_now_must_be_an_explicit_utc_instant(now):
     with pytest.raises(ValueError):
         s2.plan_tests(engagement(), now=now)
+    with pytest.raises(ValueError):
+        s2.evaluate(engagement(), planned_at=now, recordings=[], sent_texts=[], inbound=[])
 
 
 def _bad_recordings():
@@ -637,7 +877,6 @@ def _bad_recordings():
     yield [None]
     yield [{"call_id": "c1", "dialed_at": EVENING}]
     yield [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE, "extra": 1}]
-    yield [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}] * 2
     yield [{"call_id": "c1", "dialed_at": "bad", "events": LIVE}]
     yield [{"call_id": 7, "dialed_at": EVENING, "events": LIVE}]
     for bad_event in ({"t": 0}, {"type": "ring"}, {"t": 0, "type": "ring", "extra": 1}, {"t": -1, "type": "ring"},
@@ -654,7 +893,19 @@ def _bad_recordings():
 @pytest.mark.parametrize("bad", list(_bad_recordings()))
 def test_hostile_recordings_raise_value_error_only(bad):
     with pytest.raises(ValueError):
-        s2.evaluate(engagement(), now="2026-11-25T00:00Z", recordings=bad, inbound=[])
+        s2.evaluate(engagement(), planned_at=PLANNED, recordings=bad, sent_texts=[], inbound=[])
+
+
+@pytest.mark.parametrize("bad", [None, {"t1": "x"}, [None], [{"call_id": "t1", "sent_at": EVENING}],
+                                 [{"call_id": "t1", "sent_at": EVENING, "body": None}],
+                                 [{"call_id": "t1", "sent_at": EVENING, "body": "x" * 2001}],
+                                 [{"call_id": "t1", "sent_at": "now", "body": "x"}],
+                                 [{"call_id": "t 1", "sent_at": EVENING, "body": "x"}],
+                                 [{"call_id": "t1", "sent_at": EVENING, "body": "x", "to": MAIN}],
+                                 [{"call_id": f"t{i}", "sent_at": EVENING, "body": "x"} for i in range(201)]])
+def test_hostile_send_records_raise_value_error_only(bad):
+    with pytest.raises(ValueError):
+        s2.evaluate(engagement(), planned_at=PLANNED, recordings=[], sent_texts=bad, inbound=[])
 
 
 @pytest.mark.parametrize("bad", [None, [None], [{"at": EVENING, "from": MAIN}],
@@ -665,18 +916,20 @@ def test_hostile_recordings_raise_value_error_only(bad):
                                  [{"at": EVENING, "from": MAIN, "channel": "call"}] * 1001])
 def test_hostile_inbound_raises_value_error_only(bad):
     with pytest.raises(ValueError):
-        s2.evaluate(engagement(), now="2026-11-25T00:00Z", recordings=[], inbound=bad)
+        s2.evaluate(engagement(), planned_at=PLANNED, recordings=[], sent_texts=[], inbound=bad)
 
 
 def test_the_input_is_never_changed():
-    eng = engagement([contact("b"), contact("a", at="2026-12-01T23:00Z"), contact("t", channel="text")])
-    recs = [{"call_id": "b", "dialed_at": EVENING, "events": LIVE}]
+    eng = engagement([contact("b"), contact("a", at="2026-12-01T23:00Z"), contact("t", channel="text")],
+                     consent=consent(expires_at=None))
+    recs = [{"call_id": "b", "dialed_at": EVENING, "events": NOTICED_LIVE}]
+    sent = [_sent(cid="t")]
     inbound = [{"at": "2026-12-02T05:00Z", "from": MAIN, "channel": "call"},
                {"at": "2026-12-02T04:30Z", "from": STRANGER, "channel": "text"}]
-    before = copy.deepcopy((eng, recs, inbound))
-    s2.plan_tests(eng, now="2026-11-25T00:00Z")
-    s2.evaluate(eng, now="2026-11-25T00:00Z", recordings=recs, inbound=inbound)
-    assert (eng, recs, inbound) == before
+    before = copy.deepcopy((eng, recs, sent, inbound))
+    s2.plan_tests(eng, now=PLANNED)
+    s2.evaluate(eng, planned_at=PLANNED, recordings=recs, sent_texts=sent, inbound=inbound)
+    assert (eng, recs, sent, inbound) == before
 
 
 def test_results_are_frozen_and_report_zero_external_calls():
@@ -688,8 +941,7 @@ def test_results_are_frozen_and_report_zero_external_calls():
 
 def test_the_report_is_deterministic():
     eng = engagement([contact("c1"), contact("t1", channel="text", at="2026-12-03T04:00Z")])
-    a = s2.evaluate(eng, now="2026-11-25T00:00Z", recordings=[{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}],
-                    inbound=[])
-    b = s2.evaluate(copy.deepcopy(eng), now="2026-11-25T00:00Z",
-                    recordings=[{"call_id": "c1", "dialed_at": EVENING, "events": copy.deepcopy(LIVE)}], inbound=[])
+    recs = [{"call_id": "c1", "dialed_at": EVENING, "events": NOTICED_LIVE}]
+    a = s2.evaluate(eng, planned_at=PLANNED, recordings=recs, sent_texts=[], inbound=[])
+    b = s2.evaluate(copy.deepcopy(eng), planned_at=PLANNED, recordings=copy.deepcopy(recs), sent_texts=[], inbound=[])
     assert a == b

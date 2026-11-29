@@ -20,7 +20,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
-| RR-S2 after-hours | RR-S2 | 140 engagements per seed: a fictional business, its consent record (flags, recorded-at, local window, call/text limits and what is used, callback window), the proposed test calls and texts (UTC instants, recording and disclosure, message), the harness's recordings (typed events: rings, forward, connect, greeting, menu, DTMF, tone, speech, hangup) and the test line's inbound. 228-300 placed and recorded calls per seed. Traps: an IVR that answers then drops or loops, a forward to an answering service, a full-mailbox greeting (four forms, capitals), "fully booked" in a normal greeting, a callback from the business's second number, a stranger's call, a callback after the window, DST weeks and Arizona; dependency failures: a missing, truncated or failed recording, a harness that calls when it was refused | Per contact place / refuse and every reason; per placed call the outcome (answered / voicemail / mailbox_full / no_answer / needs_review and why), ring count, forward, menu, and the callback (happened, minutes, from, channel, after the window); harness violations |
+| RR-S2 after-hours | RR-S2 | 190 engagements per seed: a fictional business, its consent record (the business it names, flags, recorded-at, optional expiry and revocation, local window, call/text limits and what is used, callback window), the proposed test calls and texts (UTC instants, recording and disclosure, message), the planning time, the harness's recordings (typed events: rings, forward, connect, greeting, menu, DTMF, tone, our lines, the business's speech, hangup), its text send records and the test line's inbound (shuffled, with same-minute ties). 223-302 placed and recorded calls per seed. Traps: an IVR that answers then drops or loops, a forward to an answering service, a full-mailbox greeting (four forms, capitals), "fully booked" in a normal greeting, a callback from the business's second number, a stranger's call, a callback after the window, DST weeks and Arizona, a zone of another state; harness faults: the business's words on an unrecorded call, no recording notice, a silent voicemail, speaking before identifying, a retry or duplicate, a late dial, a refused or unknown contact, a text with another body; dependency failures: a missing, truncated or failed recording, a missing send record | Per contact place / refuse and every reason; per placed call the outcome (answered / voicemail / mailbox_full / no_answer / needs_review and why), ring count, forward, menu, and the callback (happened, minutes, from, channel, after the window); per placed text the callback; harness violations |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
@@ -191,18 +191,43 @@ module), so it is byte-identical on every Python version and platform.
   were regenerated. Generator version string kept at v0.2 (no other pool changed).
 
 ## RR-S2 after-hours set (Nov 29 2026): how the answers are proven
-- `poolgen/after_hours.py` plants each contact's local time in a region it builds (inside the consented window and
-  after hours, outside the window, inside business hours, before "now", at or before the consent time) and each
-  recording from a planted outcome, and writes the key from those plants. Local times come from a fixed 2026-2027 DST
+- `poolgen/after_hours.py` builds each contact's local time in a planted region: inside the consented window and after
+  hours, outside the window, inside business hours, before the planning time, or at or before the consent time. It
+  plants the consent record's timing, business, expiry and revocation, and each recording or send record from a
+  planted outcome or harness fault, and writes the key from those plants. Local times come from a fixed 2026-2027 DST
   table, and no planted local time falls between 01:00 and 02:59.
 - `poolgen/after_hours_oracle.py` re-derives every field of every key row from the record alone. It has its own
-  UTC-to-local conversion (it finds the DST Sundays by walking the calendar), its own window, hours, limit, event and
-  callback rules, and compares type-strictly. It shares only `common.py`.
-- `tests/test_after_hours.py` checks: determinism; at least 200 recorded calls per DEV seed; every outcome, reason,
-  violation and trap; the key proven on the DEV seeds and on a fresh seed; a change to each key field caught; extra
-  and missing rows caught; and an oracle that ignores DST, or gives Arizona DST, disagreeing with the key.
-- These lines are generated exactly on the line and one past it: window start (placed) and start - 1 minute; window
-  end (refused); closing time (after hours) and one minute before; consent recorded at the contact's minute (refused);
-  a contact exactly at "now" (placed); a callback at exactly the callback window (counted) and one minute after (late).
-- **Known limit:** the generator and the oracle hold separate copies of the approved scripts, the full-mailbox forms
-  and the all-party state list (the spec's constants), so a wrong constant would be wrong in both. Pool B is unchanged.
+  UTC-to-local conversion (it finds the DST Sundays by walking the calendar), its own state-to-zone table, and its own
+  window, hours, limit, conduct, event and callback rules. It compares type-strictly and shares only `common.py`.
+- `tests/test_after_hours.py` checks:
+  - determinism, and at least 200 recorded calls per DEV seed;
+  - every outcome, reason, violation and trap is present;
+  - the key is proven on the DEV seeds and on a fresh seed;
+  - a change to any key field is caught, and so are extra and missing rows;
+  - an oracle that ignores DST, or gives Arizona DST, disagrees with the key;
+  - an unrecorded call carries the business's words only where a harness fault is planted and flagged;
+  - same-minute inbound ties are planted.
+- These lines are generated exactly on the line and one past it:
+  - window start (placed) and start - 1 minute; window end (refused);
+  - closing time (after hours) and one minute before;
+  - consent recorded at the contact's minute (refused); at the planning time (allowed) and one minute after it
+    (refused);
+  - a contact exactly at the planning time (placed);
+  - a callback at exactly the callback window (counted) and one minute after (late).
+
+  An expiry or a revocation is generated on the line (at the contact's minute: refused) and 600 minutes away from it,
+  but not one minute away; the agent's tests cover one minute either side.
+- **AEGIS round 1 (Nov 29 2026, subject 62e8cf55).** The lead's rulings were applied to the generator and the oracle:
+  - an unrecorded call returns signalling only;
+  - a recorded call in an all-party state plays the notice when it connects;
+  - consent names its business, is recorded by the planning time, and may expire or be revoked;
+  - the zone must belong to the state;
+  - retries and duplicates are unplanned contacts;
+  - texts have send records;
+  - inbound is shuffled, with same-minute ties ordered (time, from, channel), a call before a text.
+
+  Engagements went from 140 to 190 per seed, so that every DEV seed keeps at least 200 recorded calls. Only this set's
+  pins changed.
+- **Known limit:** the generator and the oracle hold separate copies of the approved scripts, the notice, the
+  full-mailbox forms, the all-party state list and the state-to-zone table (the spec's constants), so a wrong
+  constant would be wrong in both. Pool B is unchanged.
