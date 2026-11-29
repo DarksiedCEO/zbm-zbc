@@ -28,6 +28,7 @@ from . import (
     ci_watch,
     common,
     f3_transcripts,
+    fix_verify,
     feed_products,
     feed_page,
     fix_exec,
@@ -36,8 +37,10 @@ from . import (
     local_ops,
     pool_b,
     rank_serps,
+    recurrence,
     redirects,
     review_replies,
+    rr_reconcile,
     schema_pages,
     seo_local,
 )
@@ -60,6 +63,8 @@ SETS = (
     ("seo_l6_review_requests.jsonl", "seo_l6_answers.jsonl", local_ops.generate_l6),
     ("seo_l7_reviews.jsonl", "seo_l7_answers.jsonl", review_replies.generate),
     ("seo_x2_rank_tasks.jsonl", "seo_x2_answers.jsonl", rank_serps.generate),
+    ("rr_p1_rechecks.jsonl", "rr_p1_answers.jsonl", fix_verify.generate),
+    ("rr_p4_timelines.jsonl", "rr_p4_answers.jsonl", recurrence.generate),
     ("seo_x4_sites.jsonl", "seo_x4_answers.jsonl", redirects.generate),
     ("seo_x3_schema_pages.jsonl", "seo_x3_answers.jsonl", schema_pages.generate),
     ("seo_c3_crawler_configs.jsonl", "seo_c3_answers.jsonl", ai_crawlers.generate),
@@ -68,6 +73,7 @@ SETS = (
     ("fix_exec_scenarios.jsonl", "fix_exec_answers.jsonl", fix_exec.generate),
     ("after_hours_engagements.jsonl", "after_hours_answers.jsonl", after_hours.generate),
     ("f6_booking_requests.jsonl", "f6_answers.jsonl", f6_bookings.generate),
+    ("rr_p2_stores.jsonl", "rr_p2_answers.jsonl", rr_reconcile.generate),
 )
 
 
