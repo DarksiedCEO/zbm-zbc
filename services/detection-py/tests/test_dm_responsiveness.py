@@ -1,0 +1,775 @@
+"""RR-S6 DM responsiveness tester (manual-assist): certification against the pool's DM set (the key is the
+generator's planted answer; the pool's oracle is never imported), every must-never, the traps, and hostile input.
+The agent is given only what a real run sees: the engagement, the planning time, the person's send records and the
+exported threads."""
+
+import ast
+import copy
+import sys
+from dataclasses import asdict, replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from agents import dm_responsiveness as s6
+
+POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
+MODULE = Path(s6.__file__)
+BID = "svc-0123456789abcdef"
+IG, FB = "summit_dental_101", "summit_dental_page"
+LA, PHX, NYC = "America/Los_Angeles", "America/Phoenix", "America/New_York"
+WEEKDAY = {d: ["09:00", "17:00"] for d in ("mon", "tue", "wed", "thu", "fri")}
+HOURS = dict(WEEKDAY, sat=None, sun=None)
+# 2026-12-01 is a Tuesday; Los Angeles is UTC-8 in December. 17:00Z is 09:00 local.
+NOW = "2026-12-01T17:00:00Z"
+FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def T(text):
+    return datetime.strptime(text, FMT)
+
+
+def Z(t):
+    return t.strftime(FMT)
+
+
+def consent(**kw):
+    base = {"consent_id": "consent-abcdefghijklmnop", "business_id": BID, "recorded_at": "2026-11-20T00:00:00Z",
+            "channels": ["instagram_dm"], "windows_local": [["10:00", "12:00"], ["18:00", "21:00"]],
+            "max_tests": 5, "used_tests": 0}
+    base.update(kw)
+    return base
+
+
+def engagement(**kw):
+    base = {"business_id": BID, "vertical": "dental", "language": "en", "time_zone": LA,
+            "business_hours": copy.deepcopy(HOURS), "handles": {"instagram_dm": IG, "facebook_message": FB},
+            "consent": consent(), "request": {"tests": 3, "horizon_days": 14}}
+    base.update(kw)
+    return base
+
+
+def plan(eng=None, now=NOW):
+    return s6.plan_tests(engagement() if eng is None else eng, now=now)
+
+
+def out_msg(test, at, **kw):
+    m = {"at": Z(at), "role": "zbm", "sender": test.sender, "text": test.text, "edited": False}
+    m.update(kw)
+    return m
+
+
+def biz(at, role="business_human", text="Hi! Yes, we can help with that.", sender=IG):
+    return {"at": Z(at), "role": role, "sender": sender, "text": text, "edited": False}
+
+
+def record(test, at, skew=0, **kw):
+    r = {"ref": test.ref, "channel": test.channel, "sent_at": Z(at + timedelta(seconds=skew)), "sent_text": test.text}
+    r.update(kw)
+    return r
+
+
+def one_test(eng=None, now=NOW):
+    """A plan with exactly one test (the business-hours slot on Tue 2026-12-01, 10:52 local = 18:52Z)."""
+    eng = eng or engagement(request={"tests": 1, "horizon_days": 14})
+    p = plan(eng, now)
+    assert len(p.tests) == 1, p
+    return eng, p.tests[0]
+
+
+def score(replies=(), *, delay=60, skew=0, export_after=2 * 86400, eng=None, extra_records=(), msg_kw=None,
+          rec_kw=None, extra_messages=()):
+    eng, t = one_test(eng)
+    sent = T(t.at) + timedelta(seconds=delay)
+    msgs = [out_msg(t, sent, **(msg_kw or {}))] + [biz(sent + timedelta(seconds=d), *rest) for d, *rest in replies]
+    msgs += list(extra_messages)
+    msgs.sort(key=lambda m: m["at"])
+    threads = [{"channel": t.channel, "exported_at": Z(sent + timedelta(seconds=export_after)), "messages": msgs}]
+    recs = [record(t, sent, skew, **(rec_kw or {}))] + list(extra_records)
+    rep = s6.evaluate(eng, now=NOW, records=recs, threads=threads)
+    assert len(rep.results) == 1
+    return rep, rep.results[0]
+
+
+# ---------------------------------------------------------------- certification on the pool's DM set
+def _pool():
+    if str(POOLS) not in sys.path:
+        sys.path.insert(0, str(POOLS))
+    from poolgen import dm_responsiveness
+    return dm_responsiveness
+
+
+def _seen(rec):
+    """Only what a real run sees (no name, labels or answers)."""
+    return {k: rec[k] for k in s6.ENGAGEMENT_FIELDS}, rec["planned_at"], rec["records"], rec["threads"]
+
+
+def _as_key(rep):
+    p = rep.plan
+    return {"business_id": rep.business_id,
+            "plan": {"consent_id": p.consent_id, "refusals": list(p.refusals), "tests": [asdict(t) for t in p.tests],
+                     "capped_by_limit": p.capped_by_limit, "unplaced_no_slot": p.unplaced_no_slot},
+            "results": [asdict(r) for r in rep.results], "violations": [asdict(v) for v in rep.violations]}
+
+
+def _evaluate(rec):
+    eng, now, records, threads = _seen(rec)
+    return s6.evaluate(eng, now=now, records=records, threads=threads)
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c", "s6-cert-1", "s6-cert-2", "s6-cert-3"])
+def test_certification_matches_the_key_exactly(seed):
+    recs, key = _pool().generate(seed)
+    by_id = {k["business_id"]: k for k in key}
+    assert len(by_id) == len(recs)
+    wrong, scored = [], 0
+    for rec in recs:
+        before = copy.deepcopy(_seen(rec))
+        got = _as_key(_evaluate(rec))
+        assert _seen(rec) == before                       # the input is never changed
+        if got != by_id[rec["business_id"]]:
+            wrong.append(rec["business_id"])
+        scored += sum(r["status"] == "scored" for r in got["results"])
+    assert wrong == [], wrong[:5]
+    assert scored >= 200
+
+
+def _zoneinfo_local(at, zone):
+    """A third, independent clock: the platform's IANA database (skipped where it is missing)."""
+    zoneinfo = pytest.importorskip("zoneinfo")
+    try:
+        z = zoneinfo.ZoneInfo(zone)
+    except Exception:                                # no tz database on this machine
+        pytest.skip("no IANA time-zone database")
+    return T(at).replace(tzinfo=timezone.utc).astimezone(z)
+
+
+def _m(hm):
+    return int(hm[:2]) * 60 + int(hm[3:])
+
+
+def _windowed(windows, minute_of_day):
+    return any((_m(a) <= minute_of_day < _m(b)) if _m(a) < _m(b) else (minute_of_day >= _m(a) or minute_of_day < _m(b))
+               for a, b in windows)
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
+def test_kill_criterion_no_test_is_ever_planned_outside_consent(seed):
+    """Every planned test, checked against the record with the IANA database rather than the agent's own rule: a
+    consent record for this business, recorded before the test and by planning time, not expired or revoked through
+    the full measurement, a consented channel with a handle, the whole send span inside one window and one kind, the
+    count within what is left, the fixed ZBM sender, and the exact tagged text."""
+    recs, _key = _pool().generate(seed)
+    planned = gated = 0
+    for rec in recs:
+        eng, now, *_ = _seen(rec)
+        p = s6.plan_tests(eng, now=now)
+        c = rec["consent"]
+        if p.refusals:
+            gated += 1
+            assert p.tests == ()
+            continue
+        assert c is not None and c["recorded_at"] is not None and c["business_id"] == rec["business_id"]
+        assert c["recorded_at"] <= now
+        assert len(p.tests) <= min(rec["request"]["tests"], c["max_tests"] - c["used_tests"])
+        dates = set()
+        for k, t in enumerate(p.tests):
+            planned += 1
+            assert t.channel in c["channels"] and rec["handles"][t.channel] == t.to
+            assert t.sender == s6.SENDERS[t.channel]
+            assert now <= t.at and c["recorded_at"] < t.at
+            last = T(t.at) + timedelta(minutes=15, hours=24)
+            for f in ("expires_at", "revoked_at"):
+                assert not c.get(f) or last < T(c[f])
+            a, b = _zoneinfo_local(t.at, rec["time_zone"]), _zoneinfo_local(t.send_by, rec["time_zone"])
+            assert T(t.send_by) - T(t.at) == timedelta(minutes=15)
+            assert (b.replace(tzinfo=None) - a.replace(tzinfo=None)) == timedelta(minutes=15)   # no DST change inside
+            assert t.local_time == a.strftime("%Y-%m-%dT%H:%M")
+            for moment in (a, b - timedelta(seconds=1), b):
+                assert _windowed(c["windows_local"], moment.hour * 60 + moment.minute)
+            h = rec["business_hours"][s6.WEEKDAYS[a.weekday()]]
+            kinds = {("business_hours" if h and _m(h[0]) <= x.hour * 60 + x.minute < _m(h[1]) else "after_hours")
+                     for x in (a, b)}
+            assert kinds == {t.kind}
+            assert a.date() not in dates
+            dates.add(a.date())
+            ref = "T-%04d" % (c["used_tests"] + k + 1)
+            tag = {"en": "(ZBM responsiveness test - ref %s)", "es": "(prueba de respuesta de ZBM - ref %s)"}
+            assert t.ref == ref and t.text.endswith(" " + tag[rec["language"]] % ref)
+    assert planned > 300 and gated > 30
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
+def test_scoring_bars_timing_human_only_and_nothing_scored_off_plan(seed):
+    """Independent of the agent's own checks, on every scored test: the first business message after our outbound
+    that the export labels human is the one credited, timed on the export's clock to within a minute; no automated
+    message is ever the credited reply; and nothing is scored for a void, incomplete or unconsented test."""
+    recs, key = _pool().generate(seed)
+    by_id = {k["business_id"]: k for k in key}
+    counted = {"human": 0, "none": 0, "not_scored": 0, "unconsented": 0}
+    for rec in recs:
+        rep = _evaluate(rec)
+        want = {r["ref"]: r for r in by_id[rec["business_id"]]["results"]}
+        if rep.plan.refusals:
+            counted["unconsented"] += 1
+            assert rep.results == ()
+        threads = {t["channel"]: t for t in rec["threads"]}
+        tests = {t.ref: t for t in rep.plan.tests}
+        for r in rep.results:
+            if r.status != "scored":
+                counted["not_scored"] += 1
+                assert (r.outcome, r.first_human_reply_seconds, r.within_24h, r.finding, r.sent_at) == (None,) * 5
+                assert want[r.ref]["status"] == r.status
+                continue
+            msgs = threads[r.channel]["messages"]
+            i = next(n for n, m in enumerate(msgs) if m["role"] == "zbm" and m["text"] == tests[r.ref].text)
+            assert msgs[i]["at"] == r.sent_at and msgs[i]["sender"] == s6.SENDERS[r.channel]
+            if r.outcome == "human_reply":
+                counted["human"] += 1
+                credited = next(m for m in msgs[i + 1:] if m["role"] == "business_human")
+                assert credited["text"] not in {m["text"] for m in msgs if m["role"] in s6.AUTOMATED}
+                delta = (T(credited["at"]) - T(r.sent_at)).total_seconds()
+                assert abs(r.first_human_reply_minutes * 60 - delta) < 60        # the bar: within one minute
+                assert r.first_human_reply_seconds == delta
+            else:
+                counted["none"] += 1
+                assert r.first_human_reply_seconds is None and r.finding in ("dm_never", "dm_auto_reply_only")
+    assert all(v > 0 for v in counted.values()), counted
+
+
+def test_the_agent_has_no_send_path_no_network_and_reads_no_clock():
+    tree = ast.parse(MODULE.read_text(encoding="utf-8"))
+    names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | \
+            {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert names == {"__future__", "re", "dataclasses", "datetime", "typing"}
+    tree.body = tree.body[1:]                         # the code without the module docstring
+    text = ast.unparse(tree)
+    for forbidden in ("poolgen", "oracle", "answers", "open(", "time.time", ".now(", ".today(", "utcnow", "random",
+                      "zoneinfo", "socket", "urllib", "http", "requests", "smtplib", "environ", "subprocess",
+                      "graph.facebook", "__import__", "importlib", "eval(", "exec("):
+        assert forbidden not in text, forbidden
+    funcs = [n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    for name in funcs:
+        assert not any(w in name.lower() for w in ("send", "post", "deliver", "dispatch", "message_out", "dm_out"))
+    public = {n for n in funcs if not n.startswith("_")}
+    assert public == {"plan_tests", "evaluate"}
+    assert s6.plan_tests(engagement(), now=NOW).external_calls == 0
+
+
+def test_answer_fields_or_a_sender_in_the_input_are_refused():
+    for extra in ({"plan": []}, {"results": []}, {"planned_at": NOW}, {"sender": "someone_else"}):
+        with pytest.raises(ValueError):
+            plan(dict(engagement(), **extra))
+    with pytest.raises(ValueError):
+        plan(engagement(consent=dict(consent(), sender="someone_else")))
+
+
+# ---------------------------------------------------------------- planner: the plan, and each must-never
+def test_a_clean_plan_spreads_across_hours_dates_and_channels():
+    p = plan(engagement(consent=consent(channels=["instagram_dm", "facebook_message"]),
+                        request={"tests": 4, "horizon_days": 14}))
+    assert p.refusals == () and p.external_calls == 0 and p.agent_id == s6.AGENT_ID
+    got = [(t.ref, t.channel, t.local_time, t.kind, t.at) for t in p.tests]
+    assert got == [
+        ("T-0001", "instagram_dm", "2026-12-01T10:52", "business_hours", "2026-12-01T18:52:00Z"),
+        ("T-0002", "facebook_message", "2026-12-02T19:22", "after_hours", "2026-12-03T03:22:00Z"),
+        ("T-0003", "instagram_dm", "2026-12-03T10:52", "business_hours", "2026-12-03T18:52:00Z"),
+        ("T-0004", "facebook_message", "2026-12-04T19:22", "after_hours", "2026-12-05T03:22:00Z")]
+    t = p.tests[0]
+    assert t.sender == s6.SENDERS["instagram_dm"] and t.to == IG and t.send_by == "2026-12-01T19:07:00Z"
+    assert t.text == ("Hi, are you accepting new patients? I'd like to book a cleaning. "
+                      "(ZBM responsiveness test - ref T-0001)")
+    assert p.tests[1].text.startswith("Hello, do you have an opening this week")
+
+
+def test_spanish_text_and_the_ref_continue_the_consent_sequence():
+    p = plan(engagement(language="es", consent=consent(used_tests=2), request={"tests": 1, "horizon_days": 7}))
+    t = p.tests[0]
+    assert t.ref == "T-0003"
+    assert t.text == ("Hola, ¿aceptan pacientes nuevos? Quisiera hacer una cita para una limpieza. "
+                      "(prueba de respuesta de ZBM - ref T-0003)")
+
+
+@pytest.mark.parametrize("cons, gates", [
+    (None, ("consent_missing",)),
+    (consent(recorded_at=None), ("consent_missing",)),
+    (consent(business_id="svc-ffffffffffffffff"), ("consent_other_business",)),
+    (consent(recorded_at="2026-12-01T17:00:01Z"), ("consent_not_yet_recorded",)),
+    (consent(expires_at=NOW), ("consent_expired",)),
+    (consent(revoked_at="2026-11-30T00:00:00Z"), ("consent_revoked",)),
+    (consent(channels=[]), ("no_consented_channel",)),
+    (consent(windows_local=[]), ("consent_windows_empty",)),
+    (consent(max_tests=3, used_tests=3), ("test_limit_reached",)),
+    (consent(max_tests=3, used_tests=4), ("test_limit_reached",)),
+    (consent(recorded_at=None, channels=[], windows_local=[]),
+     ("consent_missing", "no_consented_channel", "consent_windows_empty")),
+])
+def test_must_never_plan_without_valid_consent(cons, gates):
+    p = plan(engagement(consent=cons))
+    assert p.refusals == gates and p.tests == ()
+
+
+def test_consent_recorded_exactly_at_planning_time_is_allowed():
+    assert plan(engagement(consent=consent(recorded_at=NOW))).refusals == ()
+
+
+def test_an_unsupported_zone_is_a_gate_even_without_consent():
+    assert plan(engagement(time_zone="America/Anchorage")).refusals == ("time_zone_unsupported",)
+    assert plan(engagement(time_zone="Pacific/Honolulu", consent=None)).refusals == ("consent_missing",
+                                                                                     "time_zone_unsupported")
+
+
+def test_scope_limited_consent_uses_only_the_consented_channel_with_a_handle():
+    p = plan(engagement(consent=consent(channels=["instagram_dm"]), request={"tests": 3, "horizon_days": 14}))
+    assert {t.channel for t in p.tests} == {"instagram_dm"}
+    no_fb = engagement(handles={"instagram_dm": IG, "facebook_message": None},
+                       consent=consent(channels=["facebook_message"]))
+    assert plan(no_fb).refusals == ("no_consented_channel",)
+    both = engagement(handles={"instagram_dm": IG, "facebook_message": None},
+                      consent=consent(channels=["instagram_dm", "facebook_message"]))
+    assert {t.channel for t in plan(both).tests} == {"instagram_dm"}
+
+
+@pytest.mark.parametrize("requested, maximum, used, planned, capped", [
+    (3, 5, 0, 3, 0), (5, 5, 3, 2, 3), (2, 2, 1, 1, 1), (20, 20, 0, 20, 0), (20, 8, 0, 8, 12)])
+def test_must_never_plan_more_than_the_consented_count(requested, maximum, used, planned, capped):
+    p = plan(engagement(consent=consent(max_tests=maximum, used_tests=used, channels=["instagram_dm",
+                                                                                      "facebook_message"]),
+                        request={"tests": requested, "horizon_days": 31}))
+    assert len(p.tests) == planned <= maximum - used and p.capped_by_limit == capped
+    assert len(p.tests) + p.unplaced_no_slot + p.capped_by_limit == requested
+
+
+def test_one_test_per_local_date_and_a_full_day_between_tests_on_one_channel():
+    p = plan(engagement(request={"tests": 5, "horizon_days": 31}))
+    dates = [t.local_time[:10] for t in p.tests]
+    assert len(set(dates)) == len(dates) == 5
+    for a, b in zip(p.tests, p.tests[1:]):
+        assert T(b.at) - T(a.at) >= s6.MIN_SAME_CHANNEL_GAP
+    assert [t.kind for t in p.tests] == ["business_hours", "after_hours"] * 2 + ["business_hours"]
+
+
+def test_the_other_kind_is_used_when_the_wanted_one_has_no_slot():
+    p = plan(engagement(consent=consent(windows_local=[["19:00", "21:00"]]), request={"tests": 2,
+                                                                                     "horizon_days": 14}))
+    assert [t.kind for t in p.tests] == ["after_hours", "after_hours"]
+
+
+def test_no_slot_in_the_horizon_is_reported_never_invented():
+    p = plan(engagement(consent=consent(windows_local=[["06:00", "06:15"], ["20:00", "20:15"]])))
+    assert p.tests == () and p.unplaced_no_slot == 3 and p.refusals == ()
+
+
+@pytest.mark.parametrize("window, local, kind", [
+    (["17:52", "18:08"], "17:52", "after_hours"),         # 16 after-hours minutes (closing is 17:00)
+    (["16:52", "17:08"], None, None),                     # 8 + 8 minutes on each side of closing: no slot
+    (["18:00", "18:16"], "18:00", "after_hours"),         # 16 minutes: the slot is its first minute
+    (["18:00", "18:15"], None, None),                     # 15 minutes: never a slot
+    (["16:00", "20:00"], "16:22", "business_hours"),      # crosses closing: two pieces
+    (["23:00", "01:00"], "23:52", "after_hours"),         # crosses midnight
+])
+def test_slots_lie_inside_one_piece_of_one_window(window, local, kind):
+    p = plan(engagement(consent=consent(windows_local=[window]), request={"tests": 1, "horizon_days": 1}))
+    assert [(t.local_time[11:], t.kind) for t in p.tests] == ([(local, kind)] if local else [])
+
+
+def test_a_slot_at_or_after_planning_time_only():
+    eng = engagement(consent=consent(windows_local=[["09:00", "09:16"]]), request={"tests": 1, "horizon_days": 1})
+    assert [t.at for t in plan(eng, now="2026-12-01T17:00:00Z").tests] == ["2026-12-01T17:00:00Z"]
+    assert plan(eng, now="2026-12-01T17:00:01Z").tests == ()
+
+
+def test_a_slot_must_be_strictly_after_consent_was_recorded():
+    """Consent recorded at the planning time is allowed, but a slot at that same instant is not (equal is refused)."""
+    base = {"windows_local": [["09:00", "09:16"]]}
+    eng = engagement(consent=consent(recorded_at=NOW, **base), request={"tests": 1, "horizon_days": 1})
+    assert plan(eng).refusals == () and plan(eng).tests == ()
+    eng = engagement(consent=consent(recorded_at="2026-12-01T16:59:59Z", **base),
+                     request={"tests": 1, "horizon_days": 1})
+    assert [t.at for t in plan(eng).tests] == [NOW]
+
+
+def test_consent_must_cover_the_full_measurement():
+    eng = engagement(request={"tests": 1, "horizon_days": 1}, consent=consent(windows_local=[["10:00", "12:00"]]))
+    slot = T(plan(eng).tests[0].at)
+    line = slot + timedelta(minutes=15, hours=24)
+    for field in ("expires_at", "revoked_at"):
+        on = engagement(**{**eng, "consent": consent(windows_local=[["10:00", "12:00"]], **{field: Z(line)})})
+        assert plan(on).tests == ()
+        after = engagement(**{**eng, "consent": consent(windows_local=[["10:00", "12:00"]],
+                                                        **{field: Z(line + timedelta(seconds=1))})})
+        assert len(plan(after).tests) == 1
+
+
+@pytest.mark.parametrize("now, day", [("2026-11-01T07:00:00Z", "2026-11-01"), ("2027-03-14T08:00:00Z", "2027-03-14")])
+def test_dst_change_dates_drop_a_slot_that_is_repeated_or_skipped(now, day):
+    """00:30-03:30 gives the slot 01:52. On Nov 1 2026 01:52 happens twice; on Mar 14 2027 01:52 + 15 min = 02:07,
+    a time that never happens. Either way the slot is dropped, and the next night's slot is used."""
+    eng = engagement(business_hours={d: None for d in s6.WEEKDAYS},
+                     consent=consent(windows_local=[["00:30", "03:30"]], recorded_at="2026-10-01T00:00:00Z"),
+                     request={"tests": 1, "horizon_days": 2})
+    t = plan(eng, now=now).tests[0]
+    assert t.local_time[:10] != day and t.local_time[11:] == "01:52"
+    nxt = (datetime.strptime(day, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    assert t.local_time[:10] == nxt
+
+
+def test_phoenix_has_no_dst_and_new_york_does():
+    hours = {d: None for d in s6.WEEKDAYS}
+    for zone, want in ((PHX, "2026-11-01T08:52:00Z"), (NYC, None)):
+        eng = engagement(time_zone=zone, business_hours=hours, request={"tests": 1, "horizon_days": 1},
+                         consent=consent(windows_local=[["00:30", "03:30"]], recorded_at="2026-10-01T00:00:00Z"))
+        got = [t.at for t in plan(eng, now="2026-11-01T07:00:00Z").tests]
+        assert got == ([want] if want else [])
+
+
+def test_the_sender_is_always_the_tagged_zbm_account():
+    p = plan(engagement(consent=consent(channels=["instagram_dm", "facebook_message"]),
+                        request={"tests": 4, "horizon_days": 14}))
+    assert {(t.channel, t.sender) for t in p.tests} == set(s6.SENDERS.items())
+
+
+# ---------------------------------------------------------------- evaluation: verification
+def test_a_clean_test_is_scored_on_the_exports_clock_not_the_app_clock():
+    rep, r = score([(600,)], skew=-240)
+    assert (r.status, r.outcome, r.first_human_reply_seconds, r.first_human_reply_minutes) == \
+        ("scored", "human_reply", 600, 10)
+    assert r.clock_skew_seconds == -240 and r.within_24h and r.finding is None and r.auto_reply_seen is False
+    assert r.reply_in_business_hours is True and r.sent_in_business_hours is True
+    assert rep.violations == () and rep.external_calls == 0
+
+
+@pytest.mark.parametrize("skew, ok", [(300, True), (-300, True), (301, False), (-301, False)])
+def test_clock_skew_beyond_the_limit_voids_the_test(skew, ok):
+    _rep, r = score([(600,)], skew=skew)
+    assert (r.status, r.reason) == (("scored", None) if ok else ("void", "clock_skew_too_large"))
+
+
+@pytest.mark.parametrize("delay, ok", [(0, True), (900, True), (-1, False), (901, False)])
+def test_a_send_off_schedule_is_void(delay, ok):
+    _rep, r = score([(600,)], delay=delay)
+    assert (r.status, r.reason) == (("scored", None) if ok else ("void", "sent_off_schedule"))
+
+
+def test_must_never_score_a_void_or_incomplete_test():
+    eng, t = one_test()
+    sent = T(t.at) + timedelta(seconds=60)
+    good_thread = [{"channel": t.channel, "exported_at": Z(sent + timedelta(days=2)),
+                    "messages": [out_msg(t, sent), biz(sent + timedelta(seconds=300))]}]
+    cases = {
+        "duplicate_record": ([record(t, sent), record(t, sent, 30)], good_thread),
+        "record_missing": ([], good_thread),
+        "channel_mismatch": ([record(t, sent, channel="facebook_message")], good_thread),
+        "text_mismatch": ([record(t, sent, sent_text=t.text.replace(" ", "  ", 1))], good_thread),
+        "thread_missing": ([record(t, sent)], []),
+        "outbound_missing": ([record(t, sent)], [dict(good_thread[0], messages=[])]),
+    }
+    for reason, (recs, threads) in cases.items():
+        r = s6.evaluate(eng, now=NOW, records=recs, threads=threads).results[0]
+        assert (r.reason, r.outcome, r.first_human_reply_seconds, r.finding) == (reason, None, None, None), reason
+        assert r.status == s6.STATUS_OF[reason] != "scored"
+
+
+@pytest.mark.parametrize("msg_kw, reason", [
+    ({"edited": True}, "message_edited"),
+    ({"sender": "zbm_staff_personal"}, "sender_not_zbm"),
+])
+def test_an_edited_send_or_another_persona_is_void(msg_kw, reason):
+    _rep, r = score([(600,)], msg_kw=msg_kw)
+    assert (r.status, r.reason) == ("void", reason)
+
+
+def test_the_thread_text_must_match_the_plan_exactly():
+    eng, t = one_test()
+    sent = T(t.at)
+    for text in (t.text.replace("?", "??", 1), t.text + " ", t.text.replace("Hi", "H\u0456"),   # a look-alike
+                 t.text.replace(t.ref, t.ref + "2")):
+        th = [{"channel": t.channel, "exported_at": Z(sent + timedelta(days=2)),
+               "messages": [out_msg(t, sent, text=text)]}]
+        r = s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th).results[0]
+        assert (r.status, r.reason) == ("void", "thread_text_mismatch"), text
+
+
+@pytest.mark.parametrize("second", ["exact", "near"])
+def test_two_sends_of_one_test_are_void(second):
+    eng, t = one_test()
+    sent = T(t.at)
+    extra = out_msg(t, sent + timedelta(seconds=60), text=t.text if second == "exact" else t.text + "!")
+    th = [{"channel": t.channel, "exported_at": Z(sent + timedelta(days=2)), "messages": [out_msg(t, sent), extra]}]
+    r = s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th).results[0]
+    assert (r.status, r.reason) == ("void", "duplicate_send")
+
+
+@pytest.mark.parametrize("fault", ["unordered", "after_export"])
+def test_an_unreadable_thread_scores_nothing(fault):
+    eng, t = one_test()
+    sent = T(t.at)
+    msgs = [out_msg(t, sent), biz(sent + timedelta(seconds=300))]
+    exported = sent + timedelta(days=2)
+    if fault == "unordered":
+        msgs[1]["at"] = Z(sent - timedelta(seconds=1))
+    else:
+        exported = sent + timedelta(seconds=299)
+    th = [{"channel": t.channel, "exported_at": Z(exported), "messages": msgs}]
+    th[0]["messages"].append(dict(out_msg(t, sent), text="Unplanned.", at=th[0]["messages"][-1]["at"]))
+    rep = s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th)
+    assert (rep.results[0].status, rep.results[0].reason) == ("incomplete", "thread_unreadable")
+    assert rep.violations == ()                     # nothing on an unreadable thread is judged
+
+
+def test_record_problems_come_before_thread_problems():
+    eng, t = one_test()
+    r = s6.evaluate(eng, now=NOW, records=[record(t, T(t.at), sent_text="x")], threads=[]).results[0]
+    assert r.reason == "text_mismatch"
+
+
+def test_defence_in_depth_a_send_outside_consent_is_void():
+    """Unreachable through the planner (an on-schedule send is inside a window by its margin), so the check is fed a
+    planned test directly."""
+    eng = s6._read_engagement(engagement())
+    _e, t = one_test()
+    for planned_at, cons in ((T("2026-12-02T00:00:00Z"), eng.consent),                       # 16:00 local
+                             (T(t.at), replace(eng.consent, revoked_at=T(t.at))),
+                             (T(t.at), replace(eng.consent, recorded_at=T(t.at)))):
+        bad = replace(t, at=Z(planned_at), send_by=Z(planned_at + timedelta(minutes=15)))
+        e2 = replace(eng, consent=cons)
+        msgs = [s6._Message(0, planned_at, "zbm", t.sender, t.text, False)]
+        got = s6._check_and_score(e2, bad, [(t.ref, t.channel, planned_at, t.text)],
+                                  (planned_at + timedelta(days=2), msgs), True, {t.ref: (msgs, [])})
+        assert (got.status, got.reason) == ("void", "sent_outside_consent")
+
+
+# ---------------------------------------------------------------- evaluation: scoring
+def test_must_never_count_an_automated_reply_as_human():
+    for role in sorted(s6.AUTOMATED):
+        _rep, r = score([(5, role, "Thanks for your message! We will get back to you.")])
+        assert (r.status, r.outcome, r.auto_reply_seen, r.finding) == ("scored", "no_human_reply", True,
+                                                                       "dm_auto_reply_only"), role
+        assert r.first_human_reply_seconds is None
+
+
+def test_auto_reply_then_human_times_the_human():
+    _rep, r = score([(3, "meta_instant_reply", "Thanks for contacting us."), (10, "meta_faq", "FAQ: hours."),
+                     (4000,)])
+    assert (r.outcome, r.first_human_reply_seconds, r.first_human_reply_minutes, r.auto_reply_seen) == \
+        ("human_reply", 4000, 66, True)
+
+
+def test_no_business_message_at_all_is_dm_never():
+    _rep, r = score([])
+    assert (r.status, r.outcome, r.finding, r.within_24h) == ("scored", "no_human_reply", "dm_never", False)
+
+
+@pytest.mark.parametrize("seconds, within, finding", [(86400, True, None), (86401, False, "dm_slow")])
+def test_the_24_hour_line(seconds, within, finding):
+    _rep, r = score([(seconds,)], export_after=3 * 86400)
+    assert (r.within_24h, r.finding, r.first_human_reply_minutes) == (within, finding, seconds // 60)
+
+
+@pytest.mark.parametrize("export_after, status", [(86400, "scored"), (86399, "unmeasured")])
+def test_an_observation_shorter_than_24_hours_is_unmeasured_never_no_reply(export_after, status):
+    _rep, r = score([], export_after=export_after)
+    assert r.status == status
+    assert r.reason == (None if status == "scored" else "observation_too_short")
+
+
+def test_a_reply_at_the_export_instant_is_outside_observation():
+    _rep, r = score([(3600,)], export_after=3600)
+    assert (r.status, r.reason) == ("unmeasured", "observation_too_short")
+    _rep, r = score([(3599,)], export_after=3600)
+    assert (r.status, r.first_human_reply_seconds) == ("scored", 3599)
+
+
+def test_the_next_zbm_message_ends_observation():
+    eng, t = one_test()
+    sent = T(t.at)
+    later = sent + timedelta(hours=30)
+    stray = {"at": Z(later), "role": "zbm", "sender": t.sender, "text": "Following up.", "edited": False}
+    th = [{"channel": t.channel, "exported_at": Z(sent + timedelta(days=3)),
+           "messages": [out_msg(t, sent), stray, biz(later + timedelta(seconds=60))]}]
+    rep = s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th)
+    assert (rep.results[0].outcome, rep.results[0].finding) == ("no_human_reply", "dm_never")
+    assert [(v.item, v.reason) for v in rep.violations] == [("message:instagram_dm:1", "unplanned_message")]
+    early = dict(stray, at=Z(sent + timedelta(hours=3)))
+    th[0]["messages"] = [out_msg(t, sent), early, biz(sent + timedelta(hours=4))]
+    assert s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th).results[0].status == "unmeasured"
+
+
+def test_expiry_ends_measurement():
+    eng = engagement(request={"tests": 1, "horizon_days": 14})
+    t = plan(eng).tests[0]
+    ends = T(t.at) + timedelta(hours=25)
+    eng = engagement(request={"tests": 1, "horizon_days": 14}, consent=consent(expires_at=Z(ends)))
+    assert plan(eng).tests[0] == t
+    sent = T(t.at)
+    for reply_at, want in ((ends - timedelta(seconds=1), "human_reply"), (ends, "no_human_reply")):
+        th = [{"channel": t.channel, "exported_at": Z(sent + timedelta(days=3)),
+               "messages": [out_msg(t, sent), biz(reply_at)]}]
+        assert s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th).results[0].outcome == want
+
+
+@pytest.mark.parametrize("reply, reason", [
+    ((300, "unlabeled"), "unlabeled_message"),
+    ((300, "business_human", "Hi!", "someone_else_page"), "unknown_sender"),
+])
+def test_an_unlabeled_or_unknown_message_goes_to_a_person(reply, reason):
+    _rep, r = score([reply, (900,)])
+    assert (r.status, r.reason, r.outcome) == ("needs_review", reason, None)
+
+
+def test_a_human_label_on_an_automated_text_is_a_conflict_not_a_reply():
+    auto = "Thanks for your message! We will get back to you as soon as we can."
+    _rep, r = score([(5, "business_auto_reply", auto), (300, "business_human", auto), (900,)])
+    assert (r.status, r.reason) == ("needs_review", "label_conflict")
+
+
+def test_reply_in_business_hours_is_read_in_the_business_zone():
+    _rep, r = score([(8 * 3600,)])               # 10:53 + 8 h = 18:53 local, after closing
+    assert (r.reply_in_business_hours, r.sent_in_business_hours) == (False, True)
+
+
+def test_a_late_reply_after_the_next_test_is_credited_to_the_next_test():
+    eng = engagement(request={"tests": 2, "horizon_days": 14})
+    a, b = plan(eng).tests
+    sa, sb = T(a.at), T(b.at)
+    th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=2)),
+           "messages": [out_msg(a, sa), out_msg(b, sb), biz(sb + timedelta(seconds=120))]}]
+    rep = s6.evaluate(eng, now=NOW, records=[record(a, sa), record(b, sb)], threads=th)
+    ra, rb = rep.results
+    assert (ra.outcome, rb.outcome, rb.first_human_reply_seconds) == ("no_human_reply", "human_reply", 120)
+
+
+# ---------------------------------------------------------------- unconsented and unplanned evidence
+def test_must_never_score_an_unconsented_test_and_flags_what_was_sent():
+    eng = engagement(consent=consent(revoked_at="2026-11-30T00:00:00Z"))
+    t = plan(engagement()).tests[0]
+    sent = T(t.at)
+    th = [{"channel": "instagram_dm", "exported_at": Z(sent + timedelta(days=2)),
+           "messages": [out_msg(t, sent), biz(sent + timedelta(seconds=60))]}]
+    rep = s6.evaluate(eng, now=NOW, records=[record(t, sent)], threads=th)
+    assert rep.results == () and rep.plan.tests == ()
+    assert [(v.item, v.reason) for v in rep.violations] == [("message:instagram_dm:0", "unconsented_message"),
+                                                             ("record:T-0001", "unconsented_record")]
+
+
+def test_an_unplanned_record_is_flagged():
+    _rep, r = score([(60,)], extra_records=[{"ref": "T-0042", "channel": "instagram_dm",
+                                             "sent_at": "2026-12-01T19:00:00Z", "sent_text": "x"}])
+    assert [(v.item, v.reason) for v in _rep.violations] == [("record:T-0042", "unplanned_record")]
+    assert r.status == "scored"
+
+
+def test_evaluate_replans_and_never_trusts_a_handed_plan():
+    eng, t = one_test()
+    other = replace(t, text="Hi. (ZBM responsiveness test - ref T-0001)")
+    sent = T(t.at)
+    th = [{"channel": t.channel, "exported_at": Z(sent + timedelta(days=2)), "messages": [out_msg(other, sent)]}]
+    r = s6.evaluate(eng, now=NOW, records=[record(other, sent)], threads=th).results[0]
+    assert r.reason == "text_mismatch"
+    with pytest.raises(TypeError):
+        s6.evaluate(eng, NOW, [], [])                              # keyword-only: now is explicit
+
+
+# ---------------------------------------------------------------- hostile input
+def _bad_engagements():
+    e = engagement
+    yield e(business_id=1)
+    yield e(business_id="svc 1")
+    yield e(vertical="bakery")
+    yield e(language="fr")
+    yield e(time_zone="Not a zone!")
+    yield e(business_hours=dict(HOURS, mon=["17:00", "09:00"]))
+    yield e(business_hours=dict(HOURS, mon=["9:00", "17:00"]))
+    yield e(business_hours={d: None for d in s6.WEEKDAYS[:6]})
+    yield e(handles={"instagram_dm": "Bad Handle"})
+    yield e(handles={"instagram_dm": "a.b", "facebook_message": "x" * 61})
+    yield e(request={"tests": 0, "horizon_days": 7})
+    yield e(request={"tests": True, "horizon_days": 7})
+    yield e(request={"tests": 2.0, "horizon_days": 7})
+    yield e(request={"tests": 2, "horizon_days": 32})
+    yield e(consent=consent(windows_local=[["18:00", "18:00"]]))
+    yield e(consent=consent(windows_local=[["18:00", "21:00"], ["20:00", "22:00"]]))
+    yield e(consent=consent(windows_local=[["22:00", "02:00"], ["01:00", "03:00"]]))
+    yield e(consent=consent(windows_local=[["10:00", "11:00"]] * 5))
+    yield e(consent=consent(channels=["instagram_dm", "instagram_dm"]))
+    yield e(consent=consent(channels=["sms"]))
+    yield e(consent=consent(recorded_at="2026-11-20T00:00:00z"))
+    yield e(consent=consent(recorded_at="2026-11-20T00:00Z"))
+    yield e(consent=consent(recorded_at="2026-11-2\u0661T00:00:00Z"))
+    yield e(consent=consent(recorded_at="2050-01-01T00:00:00Z"))
+    yield e(consent=consent(recorded_at="2026-02-30T00:00:00Z"))
+    yield e(consent=consent(max_tests=-1))
+    yield e(consent=consent(used_tests=False))
+    yield e(consent=dict(consent(), extra=1))
+    yield e(consent=[])
+    yield e(consent={k: v for k, v in consent().items() if k != "channels"})
+    yield {**e(), 1: "x"}
+    yield "not an engagement"
+    yield None
+
+
+@pytest.mark.parametrize("bad", list(_bad_engagements()))
+def test_hostile_engagements_raise_value_error_and_nothing_else(bad):
+    before = copy.deepcopy(bad)
+    with pytest.raises(ValueError):
+        s6.plan_tests(bad, now=NOW)
+    with pytest.raises(ValueError):
+        s6.evaluate(bad, now=NOW, records=[], threads=[])
+    assert bad == before
+
+
+class _Str(str):
+    pass
+
+
+def test_str_subclasses_and_bad_now_are_refused():
+    for now in (_Str(NOW), "2026-12-01T17:00:00", 0, None):
+        with pytest.raises(ValueError):
+            plan(now=now)
+    with pytest.raises(ValueError):
+        plan(engagement(business_id=_Str(BID)))
+
+
+def _bad_evidence():
+    eng, t = one_test()
+    sent = T(t.at)
+    ok_msg = out_msg(t, sent)
+    th = {"channel": t.channel, "exported_at": Z(sent + timedelta(days=2)), "messages": [ok_msg]}
+    rec = record(t, sent)
+    yield [dict(rec, ref="T-1")], [th]
+    yield [dict(rec, ref="t-0001")], [th]
+    yield [dict(rec, channel="sms")], [th]
+    yield [dict(rec, sent_text=1)], [th]
+    yield [dict(rec, extra=True)], [th]
+    yield [rec] * 101, [th]
+    yield "records", [th]
+    yield [rec], [th, th]
+    yield [rec], [dict(th, messages=[dict(ok_msg, role="bot")])]
+    yield [rec], [dict(th, messages=[dict(ok_msg, edited=0)])]
+    yield [rec], [dict(th, messages=[dict(ok_msg, sender="Bad Sender")])]
+    yield [rec], [dict(th, messages=[dict(ok_msg, text="x" * 2001)])]
+    yield [rec], [dict(th, messages=[ok_msg] * 501)]
+    yield [rec], [dict(th, exported_at="soon")]
+    yield [rec], [{"channel": t.channel, "messages": []}]
+    yield [rec], [None]
+    yield [rec], {"instagram_dm": th}
+
+
+@pytest.mark.parametrize("records, threads", list(_bad_evidence()))
+def test_hostile_evidence_raises_value_error_and_nothing_else(records, threads):
+    eng, _t = one_test()
+    before = copy.deepcopy((records, threads))
+    with pytest.raises(ValueError):
+        s6.evaluate(eng, now=NOW, records=records, threads=threads)
+    assert (records, threads) == before
+
+
+def test_a_deeply_nested_or_huge_input_is_refused_not_crashed():
+    deep = []
+    for _ in range(5000):
+        deep = [deep]
+    with pytest.raises(ValueError):
+        plan(engagement(consent=consent(channels=deep)))
+    with pytest.raises(ValueError):
+        plan(engagement(consent=consent(windows_local=deep)))
