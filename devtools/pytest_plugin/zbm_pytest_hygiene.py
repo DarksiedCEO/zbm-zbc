@@ -8,9 +8,9 @@ also be used by hand from a service directory::
                sys.exit(pytest.main(['-q', '-p', 'zbm_pytest_hygiene']))"
 
 What it does (stdlib + pytest only):
-  - records how many tests were collected and every test's outcome, and the reason of every skip/xfail, and writes
-    them as JSON to ``$ZBM_HYGIENE_RESULTS`` when that is set (the wrapper compares the count with
-    docs/test-counts.md and the skip reasons with the suite's allowlist);
+  - records how many tests were collected, their node ids, every test's outcome, and the reason of every
+    skip/xfail, and writes them as JSON to ``$ZBM_HYGIENE_RESULTS`` when that is set (the wrapper compares the node
+    ids with the same suite collected on the base commit, ADR 0054, and the skip reasons with the suite's allowlist);
   - asks pytest to keep NO tmp_path directories after the session (``tmp_path_retention_policy = none``): the suite's
     private TMPDIR must be empty at the end, and pytest's own retention (the last three basetemps) would otherwise
     fill it by design;
@@ -77,6 +77,8 @@ def pytest_configure(config):
 
 def pytest_collection_finish(session):
     _STATE["collected"] = len(session.items)
+    # the test IDENTITIES (ADR 0054): the wrapper compares them with the same suite collected on the base commit
+    _STATE["nodeids"] = [item.nodeid for item in session.items]
 
 
 def pytest_runtest_logreport(report):
@@ -103,8 +105,9 @@ def pytest_sessionfinish(session, exitstatus):
     counts: dict[str, int] = {}
     for o in _STATE["outcomes"].values():
         counts[o] = counts.get(o, 0) + 1
-    result = {"collected": _STATE["collected"], "counts": counts, "skips": _STATE["skips"],
-              "exitstatus": int(exitstatus)}
+    # outcomes per node id: the wrapper requires every test of the suite's full listing to have one (ADR 0054)
+    result = {"collected": _STATE["collected"], "nodeids": _STATE.get("nodeids", []), "counts": counts,
+              "outcomes": _STATE["outcomes"], "skips": _STATE["skips"], "exitstatus": int(exitstatus)}
     path = os.environ.get("ZBM_HYGIENE_RESULTS")
     if path:
         Path(path).write_text(json.dumps(result, indent=1, sort_keys=True))

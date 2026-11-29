@@ -120,7 +120,7 @@ install stable`, which floats with the stable channel (scout C3-12; a new stable
 | `audit-rust` | `cargo install cargo-audit --locked --version 0.22.2` → `cargo audit` | no RustSec advisory against `Cargo.lock` (70 crates). |
 | `audit-node` | `npm audit --audit-level=high` | no high or critical advisory against `package-lock.json`. |
 | `secret-scan` | gitleaks 8.30.1 release binary (sha256 `551f6fc8…` verified before use) → `gitleaks git --no-banner --redact --exit-code 1 --config .gitleaks.toml .` over the full history | no secret in any commit. `.gitleaks.toml` allowlists exact strings only: four (two fake `AKIA…` shapes, one fake token, one fake cued password) that onboarding-py's redaction tests use as inputs, two fake Stripe test-key shapes used by finance-py's simulated Stripe, the retired test-only PII hash key still in sales-py's history (`tests/helpers.py`, replaced in 6072160), and the fake tax id still in bizdev-py's history (`tests/test_aegis_r1.py` in 22fe413, built from parts since); it exempts no file and no path. |
-| `hygiene-static` | Python 3.13 (setup-python) + `pip install pytest==9.1.1` (the services' pin; the self-test drives a planted pytest suite through the plugin) → `python -B -m unittest devtools/test_hygiene_check.py` (and `devtools/test_ci_docker_args.py`, `devtools/test_deploy_config.py` — the Railway Dockerfiles, lock, entrypoint, IaC, CI job and `docs/deploy/railway.md` agree, including every environment variable the deployed code reads —, `devtools/test_ci_annotate.py`; `-B`: no `devtools/__pycache__/` left in a developer's checkout, F-11) → `python devtools/hygiene_check.py lint --strict-allowlist` → `python devtools/hygiene_check.py counts --check` | the checker's self-test (each rule fails on a planted violation in a throwaway repository, the clean probe passes), then the static hygiene rules over the whole tree (below), then one row per suite in `docs/test-counts.md`; always runs. |
+| `hygiene-static` | Python 3.13 (setup-python) + `pip install pytest==9.1.1` (the services' pin; the self-test drives a planted pytest suite through the plugin) → `python -B -m unittest devtools/test_hygiene_check.py` (and `devtools/test_ci_docker_args.py`, `devtools/test_deploy_config.py` — the Railway Dockerfiles, lock, entrypoint, IaC, CI job and `docs/deploy/railway.md` agree, including every environment variable the deployed code reads —, `devtools/test_ci_annotate.py`; `-B`: no `devtools/__pycache__/` left in a developer's checkout, F-11) → `python devtools/hygiene_check.py lint --strict-allowlist` → `python devtools/hygiene_check.py counts --check` | the checker's self-test (each rule fails on a planted violation in a throwaway repository, the clean probe passes), then the static hygiene rules over the whole tree (below), then one well-formed row per suite in `docs/test-counts.md` (a format check: the counts there are an informational snapshot, ADR 0054); always runs. |
 | `warroom` | Python 3.13 + the pinned requirements of service-py, sales-py, verification-py, clipper-network-py, onboarding-py, seo-py and ooh-py → `python -B -m unittest devtools/test_warroom.py` → `python devtools/warroom/run.py --all --seed 1 --out $RUNNER_TEMP/warroom` under the hygiene check (`--kind none`) | the war room launch gate (ADR 0018): every seeded public-facing department, driven through its own in-process harness in a sealed sandbox with its scenario library, seeded chaos variants and the replay library, holds every MUST invariant (a triaged known failure in `devtools/warroom/findings.md` excepted) and no case ERRORs; the engine's own self-test passes first. Runs when the Python cluster or a shared path changed. |
 | `required` | reads the result of every job above | one green check for branch protection; red if any job failed or was cancelled; a job skipped by the path filter is fine. |
 
@@ -182,7 +182,7 @@ and on Linux the wrapper is its child subreaper. The job fails when, for that ru
 | R3 tmp | the private TMPDIR is not empty at the end, or a new entry appeared directly in `/tmp` |
 | R4 procs | a process of the suite is still alive after its command exited (it is then listed and killed by PID) |
 | R5 skips | a test was skipped (Python), skipped (Go `--- SKIP`), ignored (cargo) or skipped (node) for a reason not on the suite's `expected_skips` list in `devtools/hygiene_allowlist.json` — scout C3-5: before, `-rs` only printed skips |
-| R6 counts | the suite's test count differs from its row in `docs/test-counts.md` (regenerate with `--counts write`), less the platform-only tests named for other OSes (below), which must be absent by name |
+| R6 tests | (ADR 0054) the suite collected no test, or executed none (every test skipped); or — pytest, cargo and go suites, `--base "$BASE_SHA"` — a test of the suite's FULL listing on the base commit is missing from HEAD's full listing and no line the branch adds to `docs/test-removals/*.md` lists it with a reason (`R6-identity`), or a test of HEAD's full listing has no outcome in the run (`R6-coverage`: the run was narrowed or stopped early; additions need no edit; format and rules in `docs/test-removals/README.md`); a platform-only test (below) runs where it should not or is missing where it should run. The dashboard (`node --test` cannot list tests without running them) still compares its count with its row in `docs/test-counts.md` |
 
 `lint` (job `hygiene-static`): L1 a test asserting an upper bound on a wall-clock delta against a literal — or
 against a name bound only to a literal (`PROMPT = 1.0`, `const PROMPT: Duration = Duration::from_secs(1)`, `const
@@ -202,10 +202,30 @@ one test fewer. (Fix wave 26a, W26-5: this replaced `count_os_delta`, an anonymo
 word in the output — CI #2's macOS ledger-rust job counted one fewer and R6 rightly passed, but nothing said why,
 and a lost test would have been hidden had the platform gate been removed at the same time.)
 
-The test counts are a committed, generated file: after a change that adds or removes tests, run the suite under
-`hygiene_check.py run … --counts write` and commit the changed row. Every CI test job checks its row; when two
-branches that each changed tests are merged, the merge commit regenerates the rows (CI says which row and the new
-number).
+Test identity (ADR 0054; it replaced the per-suite count, which made every branch that added a test edit the same
+row of `docs/test-counts.md`, so any two such branches conflicted). Each pytest, cargo and go job first resolves its
+base commit (`hygiene_check.py base`: a pull request's merge commit's first parent, i.e. the base tip it was merged
+onto; a push to main's `github.event.before`, fetched at depth 1 if the clone lacks it; any other event
+merge-base(HEAD, origin/main); checkouts use `fetch-depth: 2`). The suite is listed in full on both sides with a fixed
+command that takes none of the run's selection (ADR 0054 "Full listings"); pytest listings load no plugin from the
+job (autoload off, `PYTEST_PLUGINS` / `PYTEST_ADDOPTS` cleared, `PYTHONPATH` the listing's own directory; only the
+allowlist's `listing_plugins`; `-s`, no user site, no `PYTHONUSERBASE` / `PYTHONSTARTUP` / `PYTHONHOME`; every `.pth`
+on its site-packages paths allowlisted in `pth_files` by name and sha256, with the modules it imports
+pinned; no `sitecustomize` / `usercustomize` on its path but the stdlib's own), every listing has a timeout, and
+the base is extracted into a fresh directory, verified by hash before and after its listing, and listed before any
+HEAD code runs. Dependency changes are a trust boundary of this check (ADR 0054). In every job a suite's base
+listing comes before any HEAD code (lint rule L5): the cold-ledger-shutdown suite runs in its own job,
+`ledger-cold-shutdown`, and delivery-py's lint and orchestrator-go's `go vet` follow their test steps. Every
+Python invocation before a hygiene run is isolated (`python -I -m pip`, `python3 -I devtools/hygiene_check.py
+base`), and the base step fails closed when the branch adds or changes a `rust-toolchain*` / `.cargo/config*` file
+(allowlist `toolchain_files`). L5 reads ci.yml strictly and fails closed on any non-canonical form (ADR 0054 round 10). The run then extracts that commit with `git archive` into its work directory, lists the same suite
+there with its own runner (pytest `--collect-only` through the plugin, `cargo test --locked -- --list`, `go test -list
+.`) before the R1-R4 window opens, and compares: a test on the base and not in the run fails unless the branch's own
+`docs/test-removals/<branch-slug>.md` lists it. A pytest function keeping at least as many parametrized cases may
+change their ids (some ids are not reproducible). Anything that prevents listing the base fails the job (fail
+closed), and in GitHub Actions a pytest, cargo or go run without `--base` fails. `docs/test-counts.md` is now a
+generated, informational snapshot (`--counts write` rewrites a row; nobody has to); `counts --check` checks its
+shape only.
 
 What the static rules cannot see (fix wave 26b, H9-R3m / F-9 — stated, not fixed): L1 in Python follows clock readings through this module's imports (`import time as tm`, `from time import monotonic as now`), names, and helpers that `return` a clock delta; it does not follow a delta stored in an attribute or a container, passed to another function, or a bound held in a local name computed from a constant (`bound = TIMEOUT + 2`). L1 for Rust, Go and TypeScript is line patterns over `elapsed`, `time.Since`, `open` and `Date.now()` only — a delta in another name is not seen. L2 finds a port literal, or a name bound to one, at a bind/connect, in a PORT-named place or a literal address; a port computed at run time or passed as an argument is not seen. L3 reads English count phrases (`N tests`, `N passed`, `N unit`, `N integration`, `N/M passed`) and lets a resolvable commit id pin the counts of its own sentence only.
 

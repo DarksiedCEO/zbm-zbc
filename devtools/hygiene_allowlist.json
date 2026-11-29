@@ -97,6 +97,74 @@
       }
     ]
   },
+  "_listing_plugins_doc": "ADR 0054 (AEGIS rt-counterfeit round 2): the full listings run with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, PYTEST_PLUGINS and PYTEST_ADDOPTS cleared and PYTHONPATH set to the listing's own directory, so a plugin a branch installs (a pytest11 entry point from a requirements.txt) or injects through the job environment cannot shape them. 'listing_plugins' names the only third-party plugins they load, each with -p and a reason. Empty on purpose: every Python suite pins pytest alone; anyio (a dependency of httpx/starlette) installs a pytest11 entry point, but no suite uses the anyio marker or the anyio_backend fixture, so it changes no collection (checked Nov 28 2026: every suite collects the same test functions with the same case counts with autoload on and off; sales-py, service-py and seo-py have a few parameter ids that differ between ANY two collections, random or time-based bytes).",
+  "listing_plugins": [],
+  "_pth_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 3): before any full listing, every .pth file on the listing interpreter's site-packages paths must be named here with a reason AND match one of its listed sha256 values, whether it holds an `import` line or not (round 5: a BOM before an import line hid it from a byte-level test, and site.py on 3.13+ decodes .pth files as utf-8-sig). Anything else fails the listing closed. Set computed Nov 28 2026 from what is known: the services' requirements install no .pth; setup-python's interpreters ship pip only; uv's venv (delivery-py) adds _virtualenv.pth; setuptools, where present, adds distutils-precedence.pth; uno.pth is this development machine's system Python only. Round 4: an allowlisted .pth that imports a non-stdlib module also pins that module (each copy on the path) by sha256 in 'modules'; and no sitecustomize/usercustomize may exist on the listing interpreter's path except the stdlib one in 'stdlib_customize'.",
+  "pth_files": [
+    {
+      "name": "_virtualenv.pth",
+      "sha256": [
+        "69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d"
+      ],
+      "why": "uv venv (delivery-py's .venv, uv sync): one line `import _virtualenv` (the same bytes in uv 0.8.17, CI's setup-uv pin, and 0.11.32, this machine's), uv's own venv shim. _virtualenv.py pinned by sha256: 6cf30c56... is uv 0.8.17's (crates/uv-virtualenv/src/_virtualenv.py of the PyPI sdist uv-0.8.17.tar.gz, sha256 2afd4525...; uv writes it verbatim), cfb3db86... is uv 0.11.32's",
+      "modules": {
+        "_virtualenv": [
+          "6cf30c56faf2a55228914dbbd17f8088ed371ebb08f5e7fa6fd931f913fcaf1d",
+          "cfb3db86aaa53bb62b5ff764970bec2d71c9228590a0ebec57f6ec926cc0bf1a"
+        ]
+      }
+    },
+    {
+      "name": "distutils-precedence.pth",
+      "sha256": [
+        "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
+      ],
+      "why": "setuptools' distutils shim (imports os, reads SETUPTOOLS_USE_DISTUTILS); present wherever setuptools is installed; the _distutils_hack package it imports pinned by sha256: 2aa5c04b... is setuptools 84.0.0's (delivery-py's uv.lock pin; wheel from PyPI, the same digest as this machine's /usr/local setuptools), 6a3fa687... is this machine's Debian /usr/lib/python3 setuptools; the .pth itself is byte-identical in setuptools 84.0.0; 87ef0099... is setuptools 80.10.2's (the Google Cloud SDK's bundled Python 3.14 on this development machine, found when the scan was widened to every base prefix, round 6)",
+      "modules": {
+        "_distutils_hack": [
+          "2aa5c04bbb6c7f76155558e9e2b0b376334e9740d6dba578d0eeb8f3af922eae",
+          "6a3fa687035dd86c616ec1682db586ffc82bc2f857bec26769e6e63267d4c81d",
+          "87ef0099f24f7233391c71c5f0f8553b4e085b769611905d1bfccdf0730bce6a"
+        ]
+      }
+    },
+    {
+      "name": "zz-distutils-precedence.pth",
+      "sha256": [
+        "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
+      ],
+      "why": "the same setuptools shim under the name newer setuptools / Debian's python3-setuptools give it; the _distutils_hack package it imports pinned by sha256: 2aa5c04b... is setuptools 84.0.0's (delivery-py's uv.lock pin; wheel from PyPI, the same digest as this machine's /usr/local setuptools), 6a3fa687... is this machine's Debian /usr/lib/python3 setuptools; the .pth itself is byte-identical in setuptools 84.0.0",
+      "modules": {
+        "_distutils_hack": [
+          "2aa5c04bbb6c7f76155558e9e2b0b376334e9740d6dba578d0eeb8f3af922eae",
+          "6a3fa687035dd86c616ec1682db586ffc82bc2f857bec26769e6e63267d4c81d",
+          "87ef0099f24f7233391c71c5f0f8553b4e085b769611905d1bfccdf0730bce6a"
+        ]
+      }
+    },
+    {
+      "name": "uno.pth",
+      "why": "path line only (/usr/lib/python3/dist-packages, LibreOffice python3-uno) on the development machine's system Python; no import line",
+      "sha256": [
+        "442291ba22e04b8bee0cf1a2a7105672d708479c7d8a48ac7e4895f0719b584e"
+      ]
+    },
+    {
+      "name": "coloredlogs.pth",
+      "sha256": [
+        "dda83a855986efa5cd87f0248b0199c0086eb0e8e7fece7d6741959c5ce39536"
+      ],
+      "modules": {
+        "coloredlogs": [
+          "cbc4d3653e18e708456f1cbcb2a4c2273da2bdd657cc22a081519a9c7220fbb9"
+        ],
+        "humanfriendly": [
+          "f559e4aaa0ba3b0b3409842a3cbca493975886b8048d40b6f7df06824e0156fe"
+        ]
+      },
+      "why": "coloredlogs 15.0.1 (delivery-py's uv.lock; wheel coloredlogs-15.0.1-py2.py3-none-any.whl, sha256 612ee75c... = the lock's hash). One line: `import os; exec('try: __import__(\"coloredlogs\").auto_install() if os.environ.get(\"COLOREDLOGS_AUTO_INSTALL\") else None\\nexcept ImportError: pass')` - it imports coloredlogs and installs a log handler only when COLOREDLOGS_AUTO_INSTALL is set, which the listings drop (LISTING_ENV_DROP). The coloredlogs package and the humanfriendly package it imports (humanfriendly 10.0, wheel humanfriendly-10.0-py2.py3-none-any.whl, sha256 1697e1a8... = the lock's hash) are pinned by sha256 of their package directories. Found by PR #83's first CI run (delivery-py failed closed on it, round 12)."
+    }
+  ],
   "platform_only_tests": {
     "rust:ledger-rust": [
       {
@@ -107,5 +175,17 @@
         "why": "tests/server_hardening.rs f5_real_sigxfsz_kill_mid_write_leaves_a_torn_tail_that_recovers is #[cfg(target_os = \"linux\")] (XNU rejects the whole over-limit write, so the torn tail cannot be produced; the deterministic test beside it covers macOS)"
       }
     ]
-  }
+  },
+  "stdlib_customize": [
+    {
+      "sha256": [
+        "9e54c351f6265137c46dd1dfe0a4fab3f17c3175199f123d70f4b22959d83e7a"
+      ],
+      "why": "the development sandbox image's /usr/local/lib/python3.13/sitecustomize.py (makes zlib load from lib-dynload); setup-python's interpreters ship none. Matched only by path under the interpreter's own stdlib directory AND this sha256."
+    }
+  ],
+  "_path_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 8): a sys.path entry or a .pth path-line target that exists but is not a directory (a zip, an egg) is not scanned for start-up code, so it fails the listings closed unless its sha256 is pinned here with a reason. Empty on purpose: no interpreter CI uses has one (the stdlib pythonXY.zip entry is normally absent).",
+  "path_files": [],
+  "_toolchain_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 10): `hygiene_check.py base` (the first step of every test job after checkout) fails closed when the branch adds, changes or removes a rust-toolchain, rust-toolchain.toml, .cargo/config or .cargo/config.toml anywhere in the tree, unless the file's path and the sha256 of HEAD's copy are pinned here with a reason. rustup and cargo read those from the working directory at the first cargo / rustc call, so a branch's copy (a toolchain `path`, a `rustc-wrapper`, a target `runner`) would run the branch's code before the base listing. Empty: the tree has none today.",
+  "toolchain_files": []
 }
