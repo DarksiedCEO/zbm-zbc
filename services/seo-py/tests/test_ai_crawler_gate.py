@@ -246,7 +246,8 @@ def worst_case():
 
 def test_matching_cost_is_linear_not_backtracking():
     """Wave 1's per-rule regex backtracks (35.8 s on this case in AEGIS round 1); the gate's octet matcher uses
-    str.startswith / find / endswith only. CPU time, not wall-clock: the bound is generous (measured 0.25-0.32 s with round 8's two readings)."""
+    str.startswith / find / endswith only. CPU time, not wall-clock: the bound is generous (measured 0.25-0.32 s with
+    round 8's two readings)."""
     text, paths = worst_case()
     assert 230_000 < len(text) <= gate.MAX_BYTES
     start = time.process_time()
@@ -784,6 +785,59 @@ def test_robotscc8_cases_are_review_never_reachable_or_ok(text, path, want, reas
     (["Disallow:"], "/a", False)])
 def test_the_robots_cc_reading_on_its_own(rules, path, blocked):
     assert gate.rcc_blocked([(r.startswith("Allow"), r.split(":", 1)[1].strip()) for r in rules], path) is blocked
+
+
+# AEGIS round 9: robots.cc derives "<dir>/$" from an allow whose text from its last "/" STARTS WITH "/index.htm"
+# (rcc9_index.py, 11 allows x 5 crawlers), and only the literal path /robots.txt is exempt (rcc9_robotstxt.py)
+RCC9_INDEX = [("/shop/index.html$", True), ("/shop/index.html?", True), ("/shop/index.htm*", True),
+              ("/shop/index.html*", True), ("/shop/index.htmlx", True), ("/shop/index.html5", True),
+              ("/shop/index.htm$", True), ("/shop/index.html?lang=en", True), ("/shop/index.html.gz", True),
+              ("/*/index.html$", False),       # derived "/*/$" (4) loses to "/shop/" (6): robots.cc blocks too
+              ("/shop/index.html", True)]
+
+
+def _one_crawler(crawler, text, path, want):
+    e = {"want": want} if crawler in gate.POLICY_ONLY else {"want": want, "probe": copy.deepcopy(OK), "edge": []}
+    return run(cfg(text, paths=(path,), crawlers={crawler: e}))[crawler]
+
+
+@pytest.mark.parametrize("crawler", gate.CRAWLERS)
+@pytest.mark.parametrize("allow, robots_cc_allows", RCC9_INDEX)
+def test_rcc9_index_rule_is_starts_with_and_never_a_false_ok(crawler, allow, robots_cc_allows):
+    text = f"User-agent: {crawler}\nDisallow: /shop/\nAllow: {allow}\n"
+    assert gate.rcc_blocked([(False, "/shop/"), (True, allow)], "/shop/") is not robots_cc_allows
+    v = _one_crawler(crawler, text, "/shop/", "block")
+    if robots_cc_allows:
+        assert (v.verdict, v.finding, v.reasons) == ("review", "person_checks", ("reader_disagreement",))
+    else:
+        assert (v.verdict, v.finding, v.reasons) == ("blocked", "ok", ("robots_disallowed",))
+
+
+@pytest.mark.parametrize("allow, path, blocked", [
+    ("/x/index.htmlfoo", "/x/", False), ("/x/index.htm/a", "/x/", True),     # "/a" is the last segment
+    ("/x/index.html$", "/x/a", True), ("/x/Index.html", "/x/", True), ("/x/index.ht", "/x/", True),
+    ("/index.html", "/", False), ("/x/index.html?", "/x/?", True)])
+def test_the_index_rule_edges(allow, path, blocked):
+    assert gate.rcc_blocked([(False, "/x/" if path != "/" else "/"), (True, allow)], path) is blocked
+
+
+RCC9_ROBOTSTXT = ["/%72obots.txt", "/robots%2Etxt", "/%72%6F%62%6F%74%73%2E%74%78%74", "/robots.tx%74", "/robots.txt"]
+
+
+@pytest.mark.parametrize("crawler", gate.CRAWLERS)
+@pytest.mark.parametrize("path", RCC9_ROBOTSTXT)
+def test_rcc9_only_the_literal_robots_txt_is_exempt(crawler, path):
+    v = _one_crawler(crawler, f"User-agent: {crawler}\nDisallow: /\n", path, "allow")
+    if path == "/robots.txt":
+        assert (v.verdict, v.finding) == ("reachable", "ok")
+    else:
+        assert (v.verdict, v.finding, v.reasons) == ("blocked", "blocked_but_wanted", ("robots_disallowed",))
+
+
+@pytest.mark.parametrize("path", RCC9_ROBOTSTXT[:4])
+def test_a_spelling_of_robots_txt_goes_through_the_disagreement_guard(path):
+    v = _one_crawler("ClaudeBot", "User-agent: ClaudeBot\nDisallow: /robots.txt\n", path, "allow")
+    assert (v.verdict, v.finding, v.reasons) == ("review", "person_checks", ("reader_disagreement",))
 
 
 def test_a_path_where_the_readings_disagree_is_never_ok_with_want_block():

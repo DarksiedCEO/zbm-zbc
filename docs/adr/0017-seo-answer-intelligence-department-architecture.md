@@ -1883,3 +1883,19 @@ Googlebot note. The reviewer's scripts now show 0 false allows and 0 false oks i
 tokens8 (72 before). Seven hand mutations of the new rules each fail a test. C3 pins regenerated (C3 files only);
 DEV seeds: 0 mismatches.
 
+AEGIS round 9 for SEO-C3 (Nov 28 2026, on f5c482a1): fresh seeds, the must-nevers, the 78-reading grid and the long
+exhaustive reruns held. Two Highs, both in the robots.cc-style reading. **Index rule:** robots.cc derives `<dir>/$`
+for an allow whose text from its last `/` STARTS WITH `/index.htm` (`index.html$`, `index.html?x`, `index.htm*`,
+`index.htmlx`, `index.html.gz`), not only one that ends with `index.htm(l)`; the gate and the oracle used the
+narrower rule, giving 45 false oks out of 55 in rcc9_index under want=block. Both now use the starts-with rule (the
+derived pattern ranks by its own escaped length, so `/*/index.html$` gives `/*/$` and still loses to `/shop/`).
+**/robots.txt exemption:** it matched on decoded octets, so `/%72obots.txt` and the like were exempt from both
+readings (20 false allows in rcc9_robotstxt). Only the literal path `/robots.txt` is exempt now; every other
+spelling goes through both readings, so `Disallow: /` blocks it and `Disallow: /robots.txt` sends it to
+`reader_disagreement` review. **Timing (review, accepted, not optimised):** the reviewer measured 0.70 s CPU
+(timing9 worst, 0.696 s, long escaped rules, 499,014 bytes) and 1.61 s CPU on the round-5 timing5 cases with the two
+readings of round 8. Tests: all 55 rcc9_index cases (50 review, 5 blocked / ok where robots.cc blocks too), index-rule
+edges, all 20 rcc9_robotstxt cases and the disagreement guard on a decoded spelling. Pool: `robots_cc_differs` gains
+three index-rule allows and a `/%72obots.txt` case. The reviewer's scripts now show 0 false oks and 0 false allows.
+C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+

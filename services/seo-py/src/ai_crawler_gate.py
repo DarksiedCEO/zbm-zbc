@@ -73,14 +73,15 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   encoded form (``encoded_length``: an unreserved escape 1, every other octet 3, "*" and "$" 1); the longest
   matching rule wins, allow on a tie. The same winner is also computed with the decoded count and the as-written
   count; when the three readings disagree on allow or block, the path is review ``specificity_ambiguous``, never a
-  guess. An empty disallow matches nothing, /robots.txt is always allowed; a disallowed path is
+  guess. An empty disallow matches nothing, the literal path /robots.txt is always allowed (a spelling that only
+  decodes to it, "/%72obots.txt", is judged like any other path); a disallowed path is
   ``robots_disallowed``;
 - a robots.cc-style reading is computed beside it (``rcc_blocked``, written from the reviewer's description of
   Google's parser, UNVERIFIED against its source): rules compared literally with their hex upper-cased and raw
-  non-ASCII as %XX, unreserved escapes NOT decoded, the path exactly as given; an allow ending in /index.htm(l) also
-  allows its directory ("/x/$"); the longest rule by escaped length wins, allow on a tie. A path where it decides
-  otherwise than the gate is ``reader_disagreement`` (review); like the other per-path reviews it makes a want=block
-  crawler review, never ok;
+  non-ASCII as %XX, unreserved escapes NOT decoded, the path exactly as given; an allow whose last segment starts with
+  index.htm also allows its directory ("/x/$"); the longest rule by escaped length wins, allow on a tie. A path where
+  it decides otherwise than the gate is ``reader_disagreement`` (review); like the other per-path reviews it makes a
+  want=block crawler review, never ok;
 - review ``long_line`` for every crawler when any line is longer than 16,663 UTF-8 bytes (Google's parser cuts it
   there); this review comes before any path is judged, so the robots.cc-style reading never needs to model the cut.
 
@@ -577,19 +578,18 @@ def rcc_form(text: str) -> str:
 
 def rcc_blocked(rules: list, path: str) -> bool:
     """Is ``path`` blocked under the robots.cc-style reading: literal comparison of ``rcc_form`` rules against the
-    path as given, with "*" and "$"; an allow ending in "/index.htm" or "/index.html" also allows its directory
-    exactly ("/x/$"); the longest rule by escaped length wins, allow on a tie; an empty disallow matches nothing."""
+    path as given, with "*" and "$"; an allow whose last "/"-segment starts with "index.htm" ("index.html",
+    "index.html$", "index.html?x", "index.htm*", "index.html.gz") also allows its directory exactly ("/x/$"); the
+    longest rule by escaped length wins, allow on a tie; an empty disallow matches nothing."""
     best = None
     for allow, pattern in rules:
         if pattern == "" and not allow:
             continue
         form = rcc_form(pattern)
         forms = [form]
-        if allow:
-            for tail in ("/index.html", "/index.htm"):
-                if form.endswith(tail):
-                    forms.append(form[:len(form) - len(tail) + 1] + "$")
-                    break
+        slash = form.rfind("/")
+        if allow and slash >= 0 and form.startswith("/index.htm", slash):    # "index.html$", "index.html?x", ...
+            forms.append(form[:slash + 1] + "$")
         for f in forms:
             anchored = f.endswith("$")
             if not matches((tuple((f[:-1] if anchored else f).split("*")), anchored), path):
@@ -611,10 +611,10 @@ def _winner(matching: list, measure) -> Optional[str]:
 def _decide(view: _View, rules: list, path: str) -> tuple:
     """("allowed", None), ("blocked", winning disallow pattern) or ("ambiguous", None) for ``path``. The longest
     matching rule wins, allow on a tie, under each of ``READINGS``; when the readings do not all give the same
-    allow / block answer the path is ambiguous. An empty disallow matches nothing; /robots.txt is always allowed.
-    Matching is ``matches`` on octets, never Wave 1's regex matcher."""
+    allow / block answer the path is ambiguous. An empty disallow matches nothing; the literal path /robots.txt is
+    always allowed. Matching is ``matches`` on octets, never Wave 1's regex matcher."""
     p = octets(path)
-    if p == _ROBOTS_TXT:
+    if path == _ROBOTS_TXT:                     # the literal path only; "/%72obots.txt" is judged like any path
         return "allowed", None
     matching = []
     for allow, pattern in rules:
@@ -676,7 +676,7 @@ def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, path
         if key not in view.cache:
             view.cache[key] = _decide(view, rules, path)
         outcome, rule = view.cache[key]
-        if outcome != "ambiguous" and octets(path) != _ROBOTS_TXT:       # /robots.txt: always allowed in both
+        if outcome != "ambiguous" and path != _ROBOTS_TXT:     # the literal /robots.txt: allowed in both
             rkey = ("rcc", mine, path)
             if rkey not in view.cache:
                 view.cache[rkey] = rcc_blocked(rules, path)

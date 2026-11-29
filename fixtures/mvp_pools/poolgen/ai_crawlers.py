@@ -78,7 +78,12 @@ def _part_of(prefix: str) -> tuple:
 ROBOTS_CC_CASES = ((("Disallow: /", "Allow: /%7A"), "/z", True), (("Disallow: /", "Allow: /z"), "/%7A", True),
                    (("Disallow: /", "Allow: /%c3%a9"), "/%c3%a9", True), (("Disallow: /%7A",), "/z", False),
                    (("Allow: /shop/index.html", "Disallow: /shop/"), "/shop/", False),
-                   (("Disallow: /%7A\u00e9", "Allow: /*xxxxxxx"), "/%7A%C3%A9xxxxxxx", False))
+                   (("Disallow: /%7A\u00e9", "Allow: /*xxxxxxx"), "/%7A%C3%A9xxxxxxx", False),
+                   # round 9: the index rule is "last segment starts with index.htm"; a decoded /robots.txt is judged
+                   (("Allow: /shop/index.html$", "Disallow: /shop/"), "/shop/", False),
+                   (("Allow: /shop/index.html?lang=en", "Disallow: /shop/"), "/shop/", False),
+                   (("Allow: /shop/index.htm*", "Disallow: /shop/"), "/shop/", False),
+                   (("Disallow: /robots.txt",), "/%72obots.txt", False))
 # (group token, crawlers it is a proper part of): none of them has an exact group in this scenario
 PARTIAL_AGENTS = (("Claude", ("ClaudeBot",)), ("SearchBot", ("OAI-SearchBot",)), ("OAI", ("OAI-SearchBot",)),
                   ("Perplexity", ("PerplexityBot",)), ("Bing", ("Bingbot",)), ("Google", ("Google-Extended",)),

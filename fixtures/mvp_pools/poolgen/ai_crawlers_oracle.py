@@ -33,12 +33,13 @@ robots.txt
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else the crawler's named groups
   (merged), or the ``*`` groups, or none; specificity is the canonical encoded length (unreserved escape 1, every
   other octet 3), allow on a tie, and when the decoded or as-written count gives another answer the path is
-  ``specificity_ambiguous``; an empty disallow matches nothing (matching is octet by octet), /robots.txt is always
-  allowed; a disallowed path is ``robots_disallowed``; a path the robots.cc-style reading (``robots_cc_blocks``:
-  literal characters, upper-case rule hex, raw non-ASCII as %XX, nothing decoded, /index.htm(l) allows its
-  directory, escaped length ranks, allow on a tie) decides otherwise is ``reader_disagreement``. A line over 16,663
-  UTF-8 bytes: ``long_line`` for every crawler. A malformed user-agent value's leading [A-Za-z_-] run is a partial
-  token when its letters are a proper part of a crawler's;
+  ``specificity_ambiguous``; an empty disallow matches nothing (matching is octet by octet), the literal path
+  /robots.txt is always allowed (not "/%72obots.txt"); a disallowed path is ``robots_disallowed``; a path the
+  robots.cc-style reading (``robots_cc_blocks``: literal characters, upper-case rule hex, raw non-ASCII as %XX,
+  nothing decoded, an allow whose last segment starts with index.htm allows its directory, escaped length ranks, allow
+  on a tie) decides otherwise is ``reader_disagreement``. A line over 16,663 UTF-8 bytes: ``long_line`` for every
+  crawler. A malformed user-agent value's leading [A-Za-z_-] run is a partial token when its letters are a proper
+  part of a crawler's;
 HTTP (not Google-Extended, which sends no requests)
 - no baseline: ``baseline_not_fetched``; a baseline that is not 2xx: ``baseline_not_ok`` (nothing else is judged);
 - no probe: ``probe_not_fetched``; no edge results: ``edge_not_reported`` (nothing else is judged);
@@ -193,19 +194,17 @@ def cc_match(pattern: list, path: str) -> bool:
 
 def robots_cc_blocks(rules: list, path: str) -> bool:
     """The robots.cc-style reading of one path: literal matching of ``cc_text`` rules against the path as given; an
-    allow ending in /index.htm or /index.html also allows its directory exactly; the longest rule by escaped length
-    wins, allow on a tie; an empty disallow matches nothing."""
+    allow whose text from its last "/" starts with /index.htm also allows its directory exactly; the longest rule by
+    escaped length wins, allow on a tie; an empty disallow matches nothing."""
     best = None
     for allow, value in rules:
         if value == "" and not allow:
             continue
         candidates = [cc_text(value)]
-        if allow:
-            joined = "".join(candidates[0])
-            for tail in ("/index.html", "/index.htm"):
-                if joined.endswith(tail):
-                    candidates.append(list(joined[:len(joined) - len(tail) + 1]) + ["$"])
-                    break
+        joined = "".join(candidates[0])
+        cut = joined.rfind("/")
+        if allow and cut != -1 and joined[cut:cut + 10] == "/index.htm":
+            candidates.append(list(joined[:cut + 1]) + ["$"])
         for pat in candidates:
             if cc_match(pat, path) and (best is None or len(pat) > best[0] or (len(pat) == best[0] and allow)):
                 best = (len(pat), allow)
@@ -312,7 +311,7 @@ def robots_reasons(cfg: dict, name: str) -> tuple[set, set]:
         if bad_escape(path):
             reasons.add("path_ambiguous_encoding")
             continue
-        if norm(path) == norm("/robots.txt"):
+        if path == "/robots.txt":                          # as written; "/%72obots.txt" is judged
             continue
         hits = [(allow, value) for allow, value, _odd in (rule for g in mine for rule in g[1])
                 if not (value == "" and not allow) and glob(value, path)]
