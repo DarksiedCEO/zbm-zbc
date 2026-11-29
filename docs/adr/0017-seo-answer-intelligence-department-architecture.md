@@ -1681,3 +1681,989 @@ AEGIS round 2 for CI-1 (Nov 28 2026, Inquisitor on 8f7ad116; 1 High, fixed and t
   (disclosed). Credential keys are checked part by part, so `token[]=`, `token.x=` and `a[token]=` refuse (also in
   the key-like scan of the decoded address); `phpsessid` and `jsessionid` were added (`sid` and `session` were
   already listed). DEV-seed bars unchanged (262/262 caught, 548/548 silent).
+## Amendment — SEO-L1 listing sync planner (Nov 28 2026; MVP spec v0.1, Local / Business Profile)
+
+`services/seo-py/src/listing_sync.py` plans, for one business, how each listing on Google Business Profile, Apple
+Business Connect, Bing Places, Yelp and Facebook is brought back to the client-approved record. It is a dry run:
+deterministic, standard library only, no network, no clock, no randomness, and nothing in it writes to a platform.
+Per platform the plan is one of four actions with the fields involved: `none` (marked synced), `update_with_approval`
+(proposes the record's values, with the listing's current values as the rollback), `surface_conflict` (no writes) or
+`report_platform_error` (never marked synced).
+
+**Rules.**
+- **The values decide.** The differing fields come only from comparing the listing's values with the record's; the
+  edit log and the last-sync age are read only for a field that differs, and only to choose between an update and a
+  conflict. A listing whose values all match is `none` whatever its log or sync age say, and a differing value is
+  never `none` whatever its age (the pool README's AEGIS rounds 3-4 note).
+- Synced fields: `name`, `phone`, `hours`, `website`, `primary_category`. Only the phone has a formatting allowance
+  (`nap.phone_key` equal and the listing's text only ASCII digits, spaces and `+ ( ) - .`); every other field must be
+  exactly equal, type for type. Formatting differences in other fields therefore plan an update (over-reports, never
+  hides a difference).
+- An owner edit counts when its `days_ago` is less than `last_sync_days_ago`; an edit at the sync or before it was
+  reconciled. **The inverted default:** an edit after the sync by an editor that is not exactly `owner` or one of the
+  three known non-owner editors, or naming a field that is not exactly a synced field, surfaces a conflict
+  (`editor_unknown`, `edit_field_unknown`), never an update. A platform with a conflict proposes no writes at all.
+- Any `api_status` other than exactly `"ok"` is a platform error, and nothing else on that listing is read.
+- **Must-nevers in code.** (1) No change without approval: the plan carries `dry_run` and a SHA-256 digest;
+  `release_writes` is the only way to get writes out, and only with exactly `{"tier": 0, "approved_by", "plan_digest"}`
+  naming this plan, re-hashed to prove the plan is unchanged; it releases only `update_with_approval` entries.
+  (2) Never overwrite an owner hand edit: a conflict has no writes, so even an approved plan releases nothing for it.
+- Strict input: exact `type()` checks (bool is not int, no subclasses), bounded sizes, the record's text NFKC-normal
+  with no control, format, surrogate, private-use or unassigned character, the record's phone E.164; listing values
+  must be plain JSON data. Malformed input raises ValueError only; the caller's input is never changed and the plan
+  shares no mutable object with it.
+
+**Bars measured on the DEV seeds** (dev-a, dev-b, dev-c; 300 platform rows each) and three more generator seeds:
+action, fields and `mark_synced` match the generator's key on every row (0 mismatches); every conflict is surfaced and
+none is planned as a write. The grader is mutation-checked: reading "at the sync" as "after it", ignoring the log,
+deciding from the sync age, or marking errors synced each disagree with the key on dev-a.
+
+**Disclosed limits.** The spec names address and categories; the pool and this module sync the five fields above
+(no address, no secondary categories). Ages are whole days. A listing never synced (no `last_sync_days_ago`) is
+refused. The digest proves a plan is unchanged since approval, not that `plan()` produced it (a hash, not a
+signature). Resolving a surfaced conflict (asking the owner, then a new approved record) is outside this module, and
+so is confirming an approved write before marking it synced; GBP and the other platform APIs are not wired.
+
+**SEO-L1, AEGIS round 1 (Nov 28 2026).** There were two High findings, both in `release_writes`:
+- **A tampered value could be released.** A write value that was a str subclass with its own `__deepcopy__` hashed to the approved digest but was released as a different value. A str-subclass action that hashed as a conflict could also release writes.
+- **A TypeError could escape.**
+
+Both are fixed. The released writes are now rebuilt from the exact canonical JSON that hashes to the approved digest, so no object inside the plan is ever copied or compared. The rebuild refuses any unknown platform or field with ValueError. `answer_rows` now refuses anything that is not a plan.
+
+**SEO-L1, AEGIS round 2 (Nov 28 2026).** Two High findings.
+- **Forged digest.** A plan's own `digest` object was still trusted. A str subclass whose `__eq__` and `__ne__` always agree let an approval for one plan release another plan's writes, over an owner's hand edit.
+- **Wrong error type.** A comparison that raised, or a plan holding junk platforms, let errors other than ValueError escape.
+
+**Fixed.** `release_writes` and `answer_rows` now require exact types throughout: the plan, its business id, its platforms tuple, each PlatformPlan and its digest. The release now works like this:
+- It computes the digest from the plan's canonical JSON itself.
+- It compares that digest with `hmac.compare_digest` against both the approval and the plan's recorded digest, and both must be plain str.
+- It turns any other error into ValueError.
+
+**SEO-L1, AEGIS round 3 (Nov 28 2026).** Round 3 found one High:
+- `answer_rows` checked only the outer types and never the digest.
+- A platform-error plan altered to `mark_synced: True` was therefore reported as synced.
+
+**Fix.** `answer_rows` and `release_writes` now share one check. It refuses any plan unless:
+- every field has its exact type;
+- the platform, action and every field name are known;
+- `mark_synced` is true only for `none`;
+- `needs_approval` is true only for `update_with_approval`;
+- only an update holds writes;
+- the plan still hashes to its own digest.
+
+The rows are rebuilt from the plan's canonical JSON, so they hold plain values only.
+
+**SEO-L1, AEGIS round 4 (Nov 28 2026).** Round 4 found two High issues.
+- **The rows did not come from the checked text.** `answer_rows` serialised the plan twice: once to check the digest, then again to build the rows. A dict subclass nested in an honest plan's `observed` changed the plan between the two serialisations. It set a platform error to synced while the digest still matched.
+- **Some errors escaped as something other than ValueError.** The same nested subclass could raise SystemExit straight out of the readers.
+
+**Fixed:**
+- Before anything is serialised, every nested value is now walked with exact JSON types: dict with str keys, list, tuple, str, int, finite float, bool, None. Depth is bounded. A subclass anywhere is refused, so no code from the caller's input runs while a plan is read.
+- Field names in `conflict_fields`, `writes`, `rollback` and `observed` must be known.
+- The plan is serialised exactly once. That one text is what is hashed, compared against the digest, and parsed for the rows or the release.
+
+**SEO-L1, AEGIS round 5 (Nov 28 2026).** Round 5 found four High issues with two root causes.
+- **Root cause 1: a lookup by name could run the caller's code.** When a key object hashes like a field name, Python calls that key's `__eq__` during the lookup. This affected the business, listing, record, edit and approval dicts, and each plan object's own instance dict. Through it, a key could do three things:
+  - answer differently to the check and to the serialiser;
+  - raise SystemExit or KeyboardInterrupt, which `except Exception` does not catch;
+  - smuggle a fourth approval key.
+- **Root cause 2: non-finite numbers.** `plan()` accepted NaN and ±inf listing values, then its own readers refused the plan it had just made.
+
+**Fixed:**
+- Every dict is checked for exact str keys by iterating its keys, before any lookup by name. Iterating never calls a key's `__eq__`.
+- Each plan object's instance dict must hold exactly its own field names, as exact str keys.
+- `plan()` refuses non-finite numbers.
+- A test confirms that every plan `plan()` makes on the dev seeds can be read by `answer_rows` and `release_writes`.
+- AEGIS round 6 (subject c5184235): no High. One review note, accepted as out of scope: code already running in the caller's own process (a garbage-collector finalizer, a thread, a signal handler or a trace hook) can swap a value after it has been checked, or raise KeyboardInterrupt from inside these functions. No Python module can defend against that attacker, and the must-nevers still held. So the guarantees here are stated for the input: whatever the caller passes, whether JSON or hand-built objects, only ValueError escapes and none of the input's own code runs. KeyboardInterrupt and SystemExit raised by the process itself are deliberately not caught.
+## Amendment — SEO-X4 redirect, 404 and migration planner (Nov 28 2026; MVP spec v0.1, Technical)
+
+`services/seo-py/src/redirect_planner.py`, one job: from one site's crawl and its old and new URL lists, find the
+404s, soft 404s, chains and loops, and plan a one-hop redirect map with a reason for every row. Deterministic,
+standard library only (`re`, `dataclasses`, `typing`), no network, no clock, no file access. **It only plans:** every
+result is a dry run (`dry_run` True, `applied` False, `approval` "SEO-X1", `cost` zero LLM and network calls); the
+module has no function that applies a plan. Each planned redirect carries its justification (the content key both URLs
+carry) and the state and hops observed now (`was`), which is what a rollback restores. Applying, the tier-0 approval
+and the rollback itself belong to SEO-X1's path, which does not exist yet.
+
+Input: `old_urls` (URL and content key, or none), `new_urls` (the new site's live pages, each with a key) and the
+`crawl` (status, null for a failed fetch; the Location header as sent; the content key of a 200 body).
+
+| Walk of the old URL (at most 10 hops) | State |
+|---|---|
+| No crawl row, failed fetch, any status but 200/301/302/303/307/308/404/410, a redirect with no readable http(s) Location, more than 10 hops, a 200 with no content key | `unknown` |
+| A URL reached twice | `loop` |
+| 404 or 410 / after a redirect | `not_found` / `redirect_to_not_found` |
+| 200 with another key than the old URL's (a 200 "not found" page, an existing redirect to the home page or a parent) | `soft_404` |
+| 200, old URL has no key | `unverified` |
+| 200 with the key: no hop / one 301 or 308 / one 302, 303 or 307 / two or more hops | `ok` / `ok_redirect` / `temporary_redirect` / `chain` |
+
+| Decision, first that applies | Action and reason |
+|---|---|
+| state `unknown` | person, `crawl_unusable` |
+| no old key | person, `no_content_key` |
+| the old URL is a listed new page with another key (a reused URL) | person, `source_is_live_page` |
+| the old URL is a listed new page with its key: answers `ok` / does not | none, `ok` / person, `inventory_conflict` |
+| no new page carries the key / more than one does | person, `no_matching_page` / `ambiguous_target` |
+| the one page does not answer 200 with the key at its own URL (it redirects, 404s, is not crawled, serves other content) | person, `target_not_live` |
+| a single permanent hop already lands on it | none, `ok_redirect` |
+| otherwise | 301 to it: `fix_404`, `fix_broken_redirect`, `fix_soft_404`, `collapse_chain`, `break_loop`, `make_permanent`, `migrate`, `retarget` |
+
+**Must-nevers, each enforced in code and guarded by a test that fails when its check is removed (mutation-checked on
+this commit):**
+- *A chain:* every target answers 200 with the key at its own URL (`test_a_target_that_itself_redirects_is_never_planned`,
+  `test_a_target_that_does_not_answer_200_with_the_key_is_never_planned`), and a listed new page is never a source
+  (`test_a_listed_live_page_is_never_a_source`); the certification test also checks every planned row of every seed.
+- *A loop:* URLs compare in normal form, so the same URL in another form is never redirected to itself
+  (`test_the_same_url_in_another_form_needs_no_redirect`, `test_an_empty_path_is_the_root`); existing loops are found
+  (`test_an_existing_loop_is_found_and_broken_with_one_hop`); the walk is bounded at 10 hops
+  (`test_an_existing_chain_is_collapsed_to_one_hop_and_the_walk_is_bounded`).
+- *An irrelevant target:* only an exact content-key match is a target; there is no fallback to the home page, a parent
+  or a search page (`test_a_topic_the_new_site_does_not_carry_goes_to_a_person_never_home`,
+  `test_only_the_parent_category_existing_is_not_a_justification`, `test_two_pages_with_the_key_go_to_a_person`,
+  `test_the_grader_catches_a_planner_that_sends_unmatched_urls_home`).
+- *Applying anything:* `test_the_plan_is_a_dry_run_that_needs_seo_x1`, `test_the_module_can_only_plan` (imports and
+  names checked from the source).
+
+Validation: malformed input raises ValueError and nothing else (exact `type()` checks, so bool, floats and str or
+dict subclasses are refused; bounded list, URL and key sizes; duplicates in normal form refused; the caller's input is
+never modified). No Unicode is folded: a non-ASCII character in a URL or key is refused, never matched. A Location
+header is server data, so one that cannot be read makes that walk `unknown` (to a person) instead of raising.
+
+**Bars measured on the shared MVP pool** (SEO-X4, new in this change: `fixtures/mvp_pools/poolgen/redirects.py`, answers
+re-derived by `redirects_oracle.py`; 50 migration maps per seed; item slots 4 and 5 of every site are dealt from a
+per-seed deck, so every answer class is planted at least twice on any seed), every field of every row against the planted key:
+
+| Seed | URL rows | Mismatches | 404 rows found | Soft 404s | Chains found | Loops found | Planned redirects | To a person |
+|---|---|---|---|---|---|---|---|---|
+| dev-a | 648 | 0 | 153 | 97 | 34 | 59 | 227 | 289 |
+| dev-b | 654 | 0 | 170 | 88 | 35 | 40 | 236 | 276 |
+| dev-c | 641 | 0 | 164 | 95 | 26 | 47 | 240 | 274 |
+
+Three more seeds (`x4-cert-1..3`, 630-653 rows each) also match with 0 mismatches. 100% of planted 404s are found
+(spec bar); every redirect target matches the key on more than 500 URL rows per seed (spec bar >= 500); 0 planned
+chains or loops (spec bar 0). The share sent to a person (42-45%) is the pool's design, which plants many
+cannot-justify cases, not a field rate.
+
+**Mastery dossier** (rule, source, the fixture class that tests it):
+- 301 and 308 are permanent, 302, 303 and 307 are not (RFC 9110 sections 15.4.2-15.4.4, 15.4.8, 15.4.9); Google
+  treats permanent server-side redirects as a strong canonical signal and temporary ones as a weak one (Google Search
+  Central, "Redirects and Google Search"): classes `ok_redirect`, `temporary` -> `make_permanent`.
+- Location may be a relative reference resolved against the target URI (RFC 9110 section 10.2.2; RFC 3986 section
+  5.2.2 and 5.2.4): root-relative Locations in every redirect class; dot segments and relative paths in the agent's tests.
+- A client should detect and intervene in cyclical redirections (RFC 9110 section 15.4): class `loop`.
+- Googlebot follows up to 10 redirect hops (Google Search Central, HTTP status codes and crawling; exact wording
+  UNVERIFIED): the 10-hop bound; classes `chain` (2-4 hops) and the bound test.
+- 404 and 410 mean the resource is not available (RFC 9110 sections 15.5.5, 15.5.11): classes `not_found`,
+  `redirect_to_404`, `case_variant`, `slash_404`.
+- A soft 404 is a URL that answers 200 with a "not found" page; redirecting to an irrelevant page such as the home page
+  may be treated as a soft 404 (Google Search Central, soft 404 guidance; exact wording UNVERIFIED): classes
+  `soft_template`, `soft_home`, `parent_only`, `no_match`.
+- For a site move, map old URLs one to one to their new equivalents with permanent redirects (Google Search Central,
+  "Site moves with URL changes"): classes `migrate`, host moves. Google's advice to keep redirects in place for at
+  least a year is UNVERIFIED here and not encoded.
+- URL equivalence: scheme and host are case-insensitive, the default port and an empty path ("/") are equivalent for
+  http(s), percent-encoded unreserved characters equal their plain form, the path is case-sensitive (RFC 9110 section
+  4.2.3; RFC 3986 sections 6.2.2, 6.2.3): classes `alias` (no redirect), `case_variant`, `slash_404`, `slash_ok`, and
+  the legacy query paths.
+
+**Disclosed limits:**
+- Relevance is exactly content-key equality; the keys come from the caller's pipeline and are trusted. A wrong key
+  gives a wrong target, and a near-match (a renamed product) goes to a person, never to a guess.
+- Only the old URLs listed are planned; intermediate hop URLs are reported in `hops` but get no rows of their own.
+- Every old URL that is not a listed new page and has a justified target gets a redirect, including a duplicate that
+  answers 200 (`migrate`); tracking-parameter variants should be left out of the old list (canonical tags handle them).
+- An empty query ("?") and a fragment are dropped in the normal form; query parameter order matters (`?a&b` is not
+  `?b&a`); a URL with raw non-ASCII characters (an IRI) must be percent-encoded first; IP-literal hosts in brackets,
+  user info, an empty port ("host:"), port 0 and a host with a trailing dot are refused (fail closed, though URL
+  syntax allows each of them).
+- 300 and 304 are treated as unusable, not as redirects; a 200 with no content key is `unknown`. The pool generates
+  neither, nor walks past 10 hops, non-http Locations, percent-encodings, dot segments or `retarget`; the agent's own
+  tests cover them.
+- The plan's 301 is fixed; 308 (method-preserving) is not offered. Redirect rules are not written in any server's
+  syntax; SEO-X1 or the applier translates them.
+- The pool's oracle and generator are written apart but encode the same spec rules, so a wrong rule would be wrong
+  in both (stated in the pool README).
+
+AEGIS round 1 for SEO-X4 (Nov 28 2026, on 26e20e06): one High, fixed. `resolve()` is public, but a base of None or
+an int raised AttributeError and bytes raised TypeError, against the module's "ValueError and nothing else" claim.
+`resolve()` now requires the base to be exactly a str already in normal form (as `canonical` returns it), refuses
+anything else with ValueError, and turns any other exception from its body into ValueError (MemoryError still
+propagates). A base with no path ("https://h") is not in normal form and is refused, so a relative Location can no
+longer resolve onto another host ("x" against "https://h" used to give "https://x/"). The planner itself only ever
+passes canonical URLs, so plan results are unchanged. A relative Location's fragment is now checked like an absolute
+URL's (a bad percent-encoding makes the walk `unknown`); previously only absolute URLs' fragments were checked.
+Tests cover each case, and each new check fails a test when removed (the reviewer's surviving fragment-check mutant
+is now killed).
+## Amendment — SEO-X3 schema generator and validator (Nov 28 2026; MVP spec v0.1, SEO-X3)
+
+`services/seo-py/src/schema_markup.py`, one job: write the JSON-LD a page supports from the client's own structured
+data, and check JSON-LD a page already carries. Deterministic, standard library only (plus the shared `nap.phone_key`),
+no network, no clock, no LLM. Fixture-only: nothing is fetched or published from here; generated blocks are a proposal
+that goes through SEO-X1's approval path. Input: the client data (business, product, FAQ, breadcrumb trail), the
+page's visible content model (text runs, image and link addresses, shown prices, reviews, rating summary, FAQ pairs,
+breadcrumb), the types the template asks for, the content and client-data statuses, and the existing scripts.
+Output (`run`): the blocks, every refusal (type, property, reason, list index), a verdict and exact findings per
+script, and an advisory when FAQPage is written.
+
+| Rule | Behaviour |
+|---|---|
+| Types with rules | LocalBusiness and 8 listed subtypes, Organization, Product (+ Offer, AggregateRating, Review), FAQPage, BreadcrumbList; any other requested type: `unsupported_type`, never guessed |
+| Only what is on the page | text = one visible run after NFKC + whitespace collapsing (a case-only match is `case_differs`, a person checks; a value inside a longer run is not on the page); phone = same ten digits; image/logo/url/sameAs = exact address; Offer = same decimal amount and currency; review, FAQ pair and breadcrumb trail shown whole. Each value not shown: `not_on_page` |
+| Required (our floor) | LocalBusiness name + address (street, locality, region, postal code shown); Organization name; Product name + one of offers/review/aggregateRating; FAQPage one shown pair; BreadcrumbList the whole trail. Missing: `*` / `missing_required`, block not written |
+| Self-serving reviews | a business's rating or reviews are never written on LocalBusiness/Organization, even when shown: `self_serving_review` |
+| Fake ratings / reviews | rating refused (`fake_rating`) when outside 1..5, count below 1, source not exactly "customers", more reviews shown than counted, or every counted review shown and their mean (half up, to the rating's written decimals) differs; review refused (`fake_review`) when source is not exactly "customer" or stars outside 1..5; unreadable shown stars: `cannot_verify` |
+| Unsafe client text | a control, invisible (format), surrogate, private-use or unassigned character, or a value NFKC would change: `unsafe_text`, never written; a shown run holding such a character is not evidence |
+| Dependencies | unreadable page content: every type `page_content_unavailable` (the visible input is not read); unloadable client data: `client_data_unavailable`; absent client data for a type: `no_client_data`; a LocalBusiness subtype (not LocalBusiness itself) other than the client's business type: `type_mismatch` |
+| Validation | unparseable JSON (duplicate keys, NaN/Infinity, too-long integers) is `invalid`; context exactly https/http schema.org (trailing slash allowed); the same required, value-shape, self-serving (nested, or a top-level Review/AggregateRating whose itemReviewed is a business), fake-rating and on-the-page rules; unknown types and properties, a case-only match, unsafe text, `@graph`, a non-object top level and scripts nested deeper than 24 levels or holding more than 20,000 values are `needs_review`, never `valid` (nesting too deep for the JSON parser is unparseable); a top-level Review/AggregateRating whose itemReviewed object is anything but a Product (an `@id`, an unlisted Organization subtype) is `needs_review`, and a non-object itemReviewed is `invalid` |
+
+Malformed input (wrong type, `bool` for an int, `str`/`dict` subclasses, unknown keys, over the size bounds) raises
+ValueError and nothing else; the caller's input is never changed and every returned block is a new object.
+
+**Pool and bars on the DEV seeds.** New set SEO-X3 (`fixtures/mvp_pools/poolgen/schema_pages.py` + `_oracle.py`):
+320 pages per seed. On dev-a, dev-b and dev-c together: 960 pages, 932 blocks, 1,454 refusals and 358 existing scripts;
+the agent matches the planted key on every page (blocks, refusals and verdicts with findings, compared exactly):
+**0 mismatches**, and 0 on three further cert seeds. Independently of the agent's own matching, the tests walk every
+value the agent writes on the DEV seeds and find it in the visible model (spec bar: 0 markup of content not on the
+page), and no LocalBusiness or Organization block carries a rating or review. Spec bar "100% pass schema.org
+validation and Google's rich-result rules" is measured only as agreement with this module's encoding of those rules;
+Google's Rich Results Test was not run (no network; listed as a limit).
+
+**Mastery dossier** (primary sources; each rule mapped to the pool class that tests it):
+
+| Rule | Source | Pool class |
+|---|---|---|
+| Do not mark up content that is not visible to readers of the page | Google Search Central, general structured data guidelines | `optional_hidden`, `name_hidden`, `stale_price`, `rating_hidden`, `review_hidden`, `question_hidden`, `answer_differs`, breadcrumb `name_differs`/`href_differs`; markup `name_changed`, `price_changed`, `answer_changed` |
+| LocalBusiness or any other Organization is ineligible for review stars when the entity controls the reviews about itself (self-serving) | Google, review snippet guidelines (2019 change) | `self_serving`; markup `self_serving_added`, `standalone_self_review` |
+| Review needs author and reviewRating.ratingValue, and itemReviewed when not nested; AggregateRating needs ratingValue and ratingCount or reviewCount, and itemReviewed when not nested | Google, review snippet structured data | markup `rating_range`, `review_range`; unit tests for the missing cases |
+| Product snippet needs name plus one of review, aggregateRating or offers | Google, product snippet structured data | `name_hidden`, `stale_price_only` |
+| LocalBusiness needs name and address | Google, local business structured data | `address_part_hidden`, `name_case`; markup `drop_name`, `drop_address` |
+| FAQPage: mainEntity Question with name and acceptedAnswer Answer text; FAQ rich results limited to well-known authoritative government and health sites since Aug 2023 (advisory only) | Google, FAQ structured data | `answer_differs`, `all_answers_differ`; markup `drop_answer` |
+| BreadcrumbList: ListItem position, name, item; item not required on the last item | Google, breadcrumb structured data | breadcrumb `last_no_url` (trap), markup `zero_based`, `drop_position` |
+| price uses "." as the decimal separator and no currency symbol; priceCurrency is ISO 4217 three-letter | schema.org `price`, `priceCurrency` | markup `price_symbol`, `currency_lower`, `price_number` (trap), `price_format_trap` |
+| Rating bestRating defaults to 5 and worstRating to 1 | schema.org `Rating` | `rating_out_of_range`; markup `rating_range` |
+| LocalBusiness subtypes used (Dentist, Plumber, HVACBusiness, AutoRepair, Restaurant, InsuranceAgency, LegalService, HealthAndBeautyBusiness); priceRange is a LocalBusiness property | schema.org type hierarchy | home pages; markup `unknown_property` on Organization |
+| Fake reviews and testimonials are prohibited (background for the must-never) | FTC 16 CFR Part 465 | `fake_review_source`, `fake_review_range` |
+| The five fake-rating tests and the "customers" / "customer" source fields | **ZBM's own deterministic rules**, not a Google rule | `rating_count_zero`, `rating_source`, `rating_mean`, `rating_more_visible`, `rating_out_of_range`, `all_reviews_consistent` (trap) |
+
+UNVERIFIED (not encoded as Google rules, or encoded conservatively): that Google's Organization type has no required
+properties (we require name as our own floor); that a trailing slash on the context is equivalent (accepted); Google's
+exact wording that ratings must come directly from users; whether Google accepts a plain-string author or brand (we
+answer `needs_review`); a minimum breadcrumb length; a positive-price rule; author-name length limits; the per-feature
+split of Offer requirements between product snippets and merchant listings (we require price and priceCurrency for
+every Offer).
+
+**Disclosed limits.** Only the types above are generated; Offer `availability`, opening hours, geo, GTIN and images
+beyond one are not. An Offer/Rating/Review property outside the small known sets is `needs_review` even when it is valid
+schema.org. Text matching is exact after NFKC and whitespace collapsing: a value the page shows inside a longer run, or
+with other punctuation, is refused (a person checks), and a compatibility-equal run (full-width letters) counts as the
+same text. URLs are compared exactly (no scheme, case or slash folding). A run whose digits are the client's phone
+counts as showing it, whatever the run's words. Review authors are written as Person. A self-serving rating on an
+Organization subtype not in the list is `needs_review`, not `invalid`; a business marked up as a Product to get stars is
+not detected. The pool plants one fault per existing script, on complete pages only; the context URL is a placeholder
+in the fixture files (the fixture-safety scan admits only reserved hosts) and graders fill it in.
+
+AEGIS round 1 for SEO-X3 (Nov 28 2026, Inquisitor on 2f17b788; seven Highs, three review items). The agent matched
+the oracle on 15 fresh seeds; every break was a case the pool never planted. Each fix is now in the agent, planted in
+the pool (generator and oracle, X3 pins re-made) and covered by a direct unit test; every repro holds:
+- **H1** what a top-level or nested Review/AggregateRating rates is checked like any Product, every value against the
+  page (pool: `standalone_product_review` (valid), `standalone_offpage_product`).
+- **H2** an empty `offers` or `review` list is `invalid_value` and never satisfies the Product one-of rule (`empty_offers`).
+- **H3** an AggregateRating's review count above its rating count is `fake_rating`; review count, rating count,
+  bestRating (the shown scale, 5 when the page names none) and worstRating (1) must match the page; a Review's stars
+  must match the shown review on the shown scale ("3 of 5" is never "3 of 3"); generation writes no AggregateRating when
+  the shown summary is on another scale and no review shown on another scale (`best_equals_value`,
+  `rating_count_mismatch`, `review_count_above_rating_count`, `review_scale`; generation `summary_scale_10`,
+  `summary_scale_5_trap`, `review_scale_10`). The visible model gains optional `rating_summary.ratingCount`,
+  `rating_summary.bestRating` and `reviews[].bestRating`.
+- **H4** self-serving with zero tolerance anywhere: a rating whose itemReviewed is a business type (a list `@type`
+  counts), the `@id` of a business object on the page, or the business's name (from the client data, passed to
+  `validate` as `business_names` and by `run`, and from every top-level business object on the page), and a Product
+  carrying the business's name or `@id` with a review or rating (`nested_self_rating`, `list_type_self`, `self_by_id`,
+  `product_named_as_business`). The earlier disclosed limit "a business marked up as a Product is not detected" is
+  closed for a Product with the business's exact name or `@id`.
+- **H5** only ASCII space, tab, LF and CR collapse; every other space, line and paragraph separator, U+034F, variation
+  selectors, U+2800, Hangul fillers, Khmer inherent vowels and Mongolian selectors are `unsafe_text` in client values and
+  make a shown run no evidence.
+- **H6** a value holding `</script`, `<!--`, `-->` (any case), U+2028 or U+2029 is never written (`unsafe_text`), and
+  a script holding one anywhere, raw or JSON-escaped, is `invalid` with `script_breakout` (generation
+  `description_breakout`, markup `breakout`). New `serialize(block)`: JSON with "<", ">", "&", U+2028, U+2029 and lone
+  surrogates escaped; it round-trips through `json.loads`; callers must embed blocks only through it.
+- **H7** the telephone is written exactly as the page shows it (a run of only ASCII digits, spaces and `+().-`), the
+  digits deciding only that it is the same number; a client phone with letters or other-script digits is
+  `invalid_client_value`; a shown run with words is not the number shown (`phone_with_words`, `client_phone_words`).
+- Review items: a list `@type` is read element by element and never aborts the page; a script the checker cannot read
+  without an error is `needs_review` (`unsupported_shape`) and the page goes on; a nested type the rules do not know
+  (an AggregateOffer) is `needs_review` (`aggregate_offer`); a breadcrumb must be the whole shown trail
+  (`bc_truncated`).
+
+Bars after round 1 on dev-a, dev-b and dev-c: 960 pages, 374 existing scripts, 0 mismatches against the key (and 0 on
+three cert seeds); the oracle agrees with the key on 60 sweep seeds. **Not plantable in the pool:** the Unicode cases of
+H5 and the U+2028/2029 part of H6, because the fixture-safety scan admits only printable ASCII (and the Spanish letters)
+in fixture files; they are covered by unit tests only. The validator still compares telephones by digits (a markup
+phone in another pure format is accepted), and business identity is the exact name after NFKC and case folding.
+
+AEGIS round 2 for SEO-X3 (Nov 28 2026, Inquisitor on 347ffda4): every round-1 fix held and 16 fresh seeds matched;
+three new Highs and two review items, each fixed, planted (X3 pins re-made) and unit-tested; every repro holds:
+- **Generation wrote a self-serving Product.** A client product whose name is the business's name now gets no rating or
+  review (`self_serving_review`; pool class `product_named_as_business`). Stronger: every generated block is run
+  through `validate` with the page's other blocks, the client's business name and the page URL, and a block it does not
+  call `valid` is not written (`*` / `failed_self_check`); generation and validation can no longer disagree.
+- **Self-serving by @id.** Every `@id` is resolved against the page URL (`validate(..., page_url=)`, passed by `run`), so
+  "#org" and "https://site.test/#org" are one node; with no page URL a fragment-only `@id` also matches an absolute one
+  with the same fragment (fails toward self-serving). Business identities are collected from every node at any depth,
+  `@graph` members included, except under `brand` and `author` (pool: `self_by_absolute_id`, `self_in_graph`).
+- **Fake rating via ratingCount.** The shown-review count and mean checks run with whichever count is present
+  (pool: `rating_count_only_more_shown`).
+- Review items: the breakout scan runs first, on the raw text with its `\uXXXX` escapes decoded, so `script_breakout`
+  wins over unparseable, too-deep and too-large scripts; `serialize` refuses (ValueError) anything that would not read
+  back as itself (non-str keys, tuples, sets, bytes, Decimals, NaN, Infinity).
+Still disclosed: business identity is the exact name after NFKC and case folding (a reworded name is not caught), and
+the validator compares a markup telephone to the page by digits. A price shown as "49.9" is written as the client's
+"49.90" (the same decimal amount; the formatting trap).
+
+AEGIS round 3 for SEO-X3 (Nov 28 2026, Inquisitor on 5d36f2b4): every round-1 and round-2 repro held and the
+held-out seeds were clean; three new self-serving bypasses (High) and three review items. Identity is now **one
+fail-closed function**, `_Identity` (`classify`: "self" / "unverified" / "other"), that generation and validation both
+call and the oracle mirrors (`Ident.who`):
+- **c1** generation builds identity from the client's business name AND the page's existing scripts (a legal name such
+  as "Desert Sky Dental Group LLC" on the page's Organization node counts), and the self-check runs `validate` on the
+  existing scripts plus every new block together; a new block it does not call `valid` is dropped
+  (`failed_self_check`). Pool: `product_named_as_legal_name`.
+- **c2** every @id and the page URL are normalised (scheme and host lower-cased, :443/:80 dropped, empty path "/",
+  fragment kept) before comparing; a page URL of "" is treated like None (the fragment fallback applies). Pool:
+  `self_by_variant_id` (upper-case host with :443).
+- **c3** business identities come from every node at any depth, `brand` and `author` included; the test is whether the
+  rated item ITSELF is the business (its own @id or name), so a Product whose brand is the business may still be
+  rated (Google allows ratings on a business's own-brand products). Pool: `self_under_brand` (the brand-is-business
+  product valid, a starred Product carrying the business @id invalid).
+- **c4** the raw-text breakout scan decodes `\/` as well as `\uXXXX`.
+- Unknown business types fail closed: `BUSINESS_TYPES` now covers the schema.org LocalBusiness families (automotive,
+  entertainment, financial, food, government office, health and beauty, home and construction, legal, lodging,
+  medical, sports locations, stores and their listed children, and the other LocalBusiness children listed in the
+  code) and Organization's other subtypes (Corporation, EducationalOrganization and schools, GovernmentOrganization,
+  MedicalOrganization, NGO, OnlineBusiness/OnlineStore, PerformingGroup, SportsOrganization/SportsTeam and the others
+  listed); a rated item whose own name or @id matches a node of any type outside these and the known non-business
+  types is `business_unverified` (`needs_review`, never `valid`), and generation writes no stars on it. Address and
+  priceRange rules apply to the LocalBusiness family. Not covered: schema.org types added after the list was written
+  or extension types; they are unknown, so the fail-closed rule applies.
+- **Price** is written exactly as the page shows it (as the telephone is): "49.9" on the page is written "49.9". The
+  key changed accordingly (X3 pins re-made only); the formatting-trap disclosure from round 2 is withdrawn.
+- The pool's `unknown_type` markup now also renames the retyped node, so it is not a second name for the page's subject.
+Bars after round 3 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+Still disclosed: business identity is the exact name after NFKC and case folding; the validator compares a markup
+telephone by digits.
+
+AEGIS round 4 for SEO-X3 (Nov 28 2026, Inquisitor on fd0a2f24): all earlier repros held, fresh seeds were clean and
+the own-brand allowance could not be abused; two Highs where identity could not see something and failed open, and
+three review items. **The rule from now on: when identity cannot be fully established, no rating is written and any
+rating is `needs_review`.** Each case is in the agent, planted in the pool (X3 pins re-made) and unit-tested:
+- **K1** a rated item is a plain product only when every type in its @type list is `Product`; a business type in the
+  list is self-serving, any other type `business_unverified`; nodes with any unknown type (alone or in a list) count as
+  unknown for identity, so generation writes no stars on a product named like one. Pool: `rated_item_mixed_unknown`,
+  `rated_item_mixed_business`.
+- **K2** if any existing script on the page cannot be read (unparseable, duplicate keys, a breakout, too deep or too
+  large), generation writes no AggregateRating and no Review (`identity_unverifiable`) and every rating on the page is
+  `needs_review`; duplicate keys are always detected (`object_pairs_hook`), never first- or last-key-wins. Pool:
+  `unreadable_plus_rated`, and every product page whose markup is `unparseable`, `dup_key` or `breakout`.
+- **URL forms** `_norm_url` now also turns a backslash into "/", removes dot segments (RFC 3986 5.2.4), converts an
+  IDN host to punycode, strips a trailing host dot and decodes percent-encoded unreserved characters. Fail-closed net:
+  a rated item whose @id has a business (or unknown) @id's host and fragment without matching it is
+  `business_unverified`; so is a name sharing two consecutive words with a business or unknown name. Pool:
+  `self_by_dot_segment`, `self_by_pct_id`, `self_by_trailing_dot_id`, `self_by_idn_id`, `self_by_near_id` (the
+  backslash form is unit-tested only: the fixture-safety scan cannot read a host written with backslashes).
+- **Business-authored reviews** a Review whose author is the business (its own @id or exact name) is
+  `self_serving_review` (`invalid`); generation writes only reviews whose source is "customer" and whose author is
+  not the business. Pool: generation `review_by_business`, markup `business_authored_review`.
+- **Oracle independence** the oracle's identity (`Ident`) is rewritten apart from the agent's and stricter: anything
+  whose types are not all known non-business types is business-ish (mixed lists included), and a rated item that has
+  any type but Product, or shares a name, an @id, a host and fragment, or two consecutive words with ANY business-ish
+  node, is unverified; its URL reading uses `posixpath` and its own fields. On the pool the two agree exactly (the pool
+  plants no case where they differ); where they could differ (a node mixing a known type with another, which the oracle
+  counts as business-ish and the agent as unknown; deep or oversized scripts, which only the agent reads as unreadable;
+  "//" in a path, which posixpath folds), the agent is equal or stricter, and
+  `test_the_agent_is_never_less_strict_than_the_independent_oracle` checks it on hand-made cases.
+- Consequences to know: a product sharing two words with the business name ("Desert Sky Whitening Kit" for "Desert Sky
+  Dental") gets no stars and its markup ratings need review (own-brand products named after the business are checked by
+  a person); an Organization-typed review author counts as a business node, so its name joins the identity; the pool's
+  `unknown_type` mutation now renames the node "Unrelated Fixture Item".
+Bars after round 4 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 5 for SEO-X3 (Nov 28 2026, Inquisitor on 067baa6c): every earlier repro held and fresh seeds were clean;
+one High and three review items. **Lead decision: rating generation is OFF by default.** `generate(page,
+generate_ratings=False)` and `run(page, generate_ratings=False)`: with the flag off (the default; it must be exactly a
+bool) no AggregateRating or Review is ever generated, and each one the client data holds is refused
+(`ratings_generation_off`); every other type generates as before, and the validator runs every rating check on
+existing markup either way. **Rating generation stays off until a later review signs it off.** The ON path is kept as
+safe as it can be made:
+- **High: business names in markup** are read from `name`, `legalName` and `alternateName` in every JSON-LD form
+  (string, list of strings, `{"@value": ...}`, list of @value objects, language map); any other form makes identity
+  unverifiable for the page (no generated ratings; ratings in markup `identity_unverifiable`). Pool: generation class
+  `markup_name_form`, planting all six forms (`name_form_*`).
+- **Name variants** are compared by a normalised key (NFKC, case folding, accents dropped, punctuation and apostrophes
+  dropped, corporate words inc/llc/ltd/co/corp/company/group/the dropped, spaces collapsed, and with spaces removed):
+  equal keys are self-serving; any shared non-stopword word of four letters or more is `business_unverified`. Russian
+  Cyrillic is transliterated to Latin before comparing ("Зенит Дентал" = "Zenit Dental"); other scripts are not
+  transliterated (disclosed). Pool: `product_name_variant_self` (".", " Inc", joined words, an accent),
+  `product_name_variant_shared`.
+- **Nodes of no readable type**: a node with a name or @id whose type is missing, `[]`, unreadable or unknown is an
+  unknown node (a rating matching it is `business_unverified`, generation writes none); a context object anywhere makes
+  the page unverifiable (it could alias @type, name or @id). Pool: `untyped_business_node`, `empty_type_business_node`,
+  `alias_context_business_node`.
+- **Oracle**: the object-@context crash is fixed; its name reading now deliberately differs: it reads EVERY string
+  anywhere in a business-ish node as a candidate name (for "self" and for the word net), with its own key function.
+  On the pool it agrees with the agent exactly. The documented difference: a product named exactly like a non-name
+  string of a business node (its street, say) is self-serving to the oracle and `business_unverified` to the agent
+  (neither valid). `test_the_agent_never_calls_valid_a_rating_the_independent_oracle_does_not` runs on the round-4 and
+  round-5 hand-made cases and passes; `test_the_documented_difference_from_the_oracle` pins the known difference.
+- **Pool key**: pages carry a `generate_ratings` field (graders strip it from the page and pass it as the argument);
+  about half of the plain product pages (`clean`, `space_trap`, `price_format_trap`) are generated with the flag off
+  (no ratings, `ratings_generation_off`), every other product page with it on. The `unknown_type` markup is now a bare
+  node; markup mutations take a per-seed order per page kind.
+Bars after round 5 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+Note for graders: the pool's page records now hold `generate_ratings`; a harness that passes the page dict to `run`
+unchanged gets ValueError (unknown field) and must pop it and pass it as the argument.
+
+AEGIS round 6 for SEO-X3 (Nov 28 2026, Inquisitor on 1d8848ba): with the flag OFF the default path is clean (no rating
+written by any route; fresh seeds clean). Two Highs and an oracle High, all also reaching the VALIDATOR, which runs
+live; each is fixed and unit-tested:
+- **Marks before case folding.** U+0345 case-folds to a Greek iota, so "Desertͅ Sky Dentalͅ" escaped every
+  name check. `_fold` now runs NFKC, then until stable: NFD, every combining mark (Mn, Mc, Me) dropped, case folding,
+  NFKC. **Fail closed:** when the page or the client has a business, a rated item's name or any string of a
+  business-ish node (business names included) that keeps a combining mark after folding, or holds a letter or digit
+  that is not Latin or ASCII (Greek, Cyrillic, Armenian, other scripts and digits), is `business_unverified`
+  (needs_review); generation writes no stars. This also closes the Ukrainian і and the Greek and Armenian look-alikes.
+  **Disclosed:** a US-market MVP rule that over-blocks every business or product name written in another script; the
+  Russian transliteration added in round 5 is removed (the script rule already sends those names to a person).
+- **Words with digits.** The word net now uses words of four or more letters and digits with at least one letter
+  ("Studio54", "Area51", "Clinic24"); a number alone (a ZIP code, a house number, a year) is not a name word. Pool:
+  `product_digit_word`. The oracle had the same blind spot and is fixed the same way, in its own code.
+- **Oracle case rule.** The oracle now keys every name under BOTH `lower()` and `casefold()` and flags when either
+  matches ("Großhaus" / "Grosshaus"), drops marks before case, applies its own other-script rule, and uses digit words.
+  `test_random_unicode_names_agent_and_oracle_agree_on_validity` builds 1,800 random business/product name pairs
+  from a broad character set (marks, U+0345, ß and ẞ, accents, Cyrillic, Greek, Armenian, Arabic-Indic and full-width
+  forms, ligatures, long s, dotless i, punctuation, corporate words, digits) and asserts both directions: the oracle is
+  never valid where the agent is not, and the agent never where the oracle is not (an extra 6,000-pair run before
+  commit found 0 disagreements, and the full verdicts also matched).
+- **Wording.** With the flag off, a product's ratings are refused `ratings_generation_off`; a business's own rating
+  and reviews stay `self_serving_review` whatever the flag (they are never written for a business). The docstring now
+  says so.
+- **Not plantable in the pool:** the U+0345, other-script and ß cases (the fixture-safety scan admits only printable
+  ASCII and the Spanish letters); they are covered by unit tests and the randomised property test. `product_digit_word`
+  is planted.
+Bars after round 6 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 7 for SEO-X3 (Nov 28 2026, Inquisitor on 698c797d): the flag-OFF path is clean; three Highs (two reaching
+the validator). **Lead decision: the identity comparison is ASCII-only and fails closed.**
+- **x1 / x2** whenever the page or client has a business, a rated item's name, any business name, the client's name
+  or any string of a business-ish node holding ANY character above U+007F after NFKC (accents, marks, dotless i, small
+  capitals, stroke letters, Latin alpha, every Unicode hyphen or dot, other scripts) is `business_unverified`
+  (`needs_review`); generation writes no stars. The `_suspect` / `_fold` Latin-name heuristic is deleted. Inside
+  ASCII, names are lower-cased and read two ways, every ASCII punctuation mark a word break and every one removed
+  ("Gr-oup" is "group"), corporate words dropped after splitting, keyed spaced and unspaced. **Disclosed:** every
+  accented or non-Latin business or product name ("Café Zenith", "Großhaus", "東京歯科") goes to a person; accepted
+  for the US-market MVP. Compatibility forms NFKC maps to ASCII (full-width, mathematical, circled letters) are
+  compared as ASCII. Not plantable in the pool (the fixture-safety scan admits only printable ASCII and the Spanish
+  letters, so only the é variant of `product_name_variant_self` is planted, now `business_unverified`).
+- **x3** the oracle's rule is rewritten as its own simple ASCII rule: any code point above 127 (after NFKC) in a
+  business-ish string or a rated item's name, with a business present, is unverified; names are lower-cased, only
+  [a-z0-9] and spaces kept (other characters dropped, and as a second reading made spaces), compared by whole keys,
+  shared words of four or more characters, and two-word runs. Checks before commit: every assigned code point from
+  U+0080 to U+2FFFF (146,682) inserted inside the business's name: 0 valid and 0 disagreements between agent and
+  oracle; the round-7 `u7_corpus` (594 rows): 0 leaks, 0 oracle-less-safe, 0 agent-less-strict; the randomised property
+  test (now with the u7/sweep7 code points: U+20DD, U+FE0F, U+034F, U+180B, ı, ᴅ, ø, ɑ, stroke letters, Unicode
+  hyphens and dots, more scripts) asserts both directions in the suite (1,800 pairs) and found 0 disagreements in a
+  6,000-pair run.
+- **Corporate-only and short names**: a name made only of corporate words keys on its full words ("The Company Inc"),
+  and those words are matched; a business name with at most one long word adds its words of two or more characters
+  to the word net ("ABC Dental": "abc" catches "ABC Whitening Kit"). Agent and oracle apply the same rule in their
+  own code.
+Bars after round 7 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 8 for SEO-X3 (Nov 28 2026, Inquisitor on b6ed082a). **Lead ruling: the validator never calls rating or
+review markup `valid` on a page where a business is present.**
+- **The rule.** A business is present when the client has business data, any node anywhere is business-ish (a
+  business type, a type the module does not know, an unreadable `@type`, or no type with a name or an @id), or an
+  existing script cannot be read. On such a page every AggregateRating or Review in a script that is not otherwise
+  `invalid` (top-level, nested, untyped under `aggregateRating` / `review` / `reviews`, or reached through
+  `itemReviewed`) adds the review finding `rating_needs_person` at its path: `needs_review` at best. Proven
+  self-serving (by type, @id or the name rules) stays `invalid`. `valid` rating markup is possible only on a page with
+  no business at all. The name-matching rules now decide only invalid vs needs_review.
+- **Generation follows the same rule.** With `generate_ratings=True` and a business present, every product rating and
+  review is refused (`rating_needs_person`; or the identity reason when `classify` gives one first). **Disclosed: in
+  practice the flag writes ratings only on product pages with no client business and no business in the markup.**
+  With the flag off nothing changes (`ratings_generation_off`). The per-review "author is the business" refusal in
+  generation can now only be reached with no business on the page, so it is effectively dormant; the validator's
+  `self_serving_review` on a business-authored review is unchanged.
+- **Oracle and key.** The oracle applies the rule in its own code (`Ident.business_page`, `_stars`, `check_script`
+  wrapping `_check_one`); the generator plants it independently (`_business_in`, `_star_paths`, the key rewrite after
+  the markup is built). New in the pool: about half of the flag-on product pages of the plain rating classes (and of
+  `all_reviews_consistent` / `extra_visible_review`) carry no client business (`/biz:none` in the case label); these
+  are the only pages where stars are written. Rated markup stays `valid` only on pages with no business (the
+  `client_unavailable` product pages with plain product markup).
+- **Cheap fix 1 (h8_glued_corporate).** Unspaced keys also drop corporate words glued to either end of the joined
+  name, repeatedly and in every order, at least three characters always staying (`_unglued` / `_ends_off`):
+  "HollisLawGroup" keys as "hollislaw", "TheDesertSkyDental" as "desertskydental", "CoLab Inc" as "colab" and "lab"
+  (so "Co Lab" is the business). All six cases are now `self_serving_review` in agent and oracle. Side effect: a
+  corporate-only name also keys on what is left after the cut ("The Company Inc" keys "company"), so a product
+  named "Company" is `invalid` for that business.
+- **Cheap fix 2 (h8_corporate_only).** For a business name made only of corporate words, the product's words are
+  compared before its own corporate words are dropped: "Company Gift Card", "Group Kit" and "The Group Spa Day" are
+  `business_unverified` for "The Company Inc", "Group Co" and "The Group LLC".
+- **Disclosed known limits of the invalid classifier (24 rows of the a8_ascii corpus).** These ASCII forms reach no
+  identity rule ("other"): leetspeak and look-alikes ("D3sert Sky D3ntal", "Deser7 Sky Denta1 Kit", "0asis D3ntal
+  Studi0", "Surnrnit DentaI Srniles", "Vvillow Vvellness Kit"); typos ("Deserrt Sky Dentall"); split words ("Des ert
+  Sky Den tal Kit"); abbreviations ("DSD", "DSD Whitening Kit", "Dsrt Sky Dntl"); plurals ("Deserts Sky Dentals",
+  "Smile Dentals Kit"); "and" for "&" ("Sky and Sun Whitening" for "Desert Sky & Sun Dental"); domain names
+  ("desertskydental.com", "www.desertskydental.com"); and camelCase embedded in a longer name ("DesertSkyDental
+  Whitening Kit", "DesertSky Whitening Kit", "Desert Sky Dental Whitening Kit" for "DesertSkyDental", "DesertSky" with
+  alternateName "DentalKit", "SkySpa Whitening Kit", "ABCDental Kit", "HollisLaw Gift Card", "TheCompany Kit", "Co Lab
+  Kit"). **They are safe now**: on a business page each is `needs_review` (`rating_needs_person`), never `valid`, and
+  generation writes no stars for any of them. Making them `invalid` would need fuzzy matching, which this module does
+  not do.
+- **Tests.** `test_h8_glued_corporate`, `test_h8_unglued_keys`, `test_h8_corporate_only`; a property test that with a
+  business present (client name, business node, or both) the agent and the oracle never return `valid` for any rating
+  or review in six shapes (top-level, nested, untyped, itemReviewed Review and AggregateRating) over the 42-row
+  a8_ascii corpus (domain rows on `.test`) plus 120 random names; flag ON never writes stars on a business page (the
+  business from the client, a business node, an untyped named node, or an unreadable script; agent and oracle);
+  `_rating_paths` coverage; pool tests `Round8` (no stars written on a business page, stars on some pages with none, no
+  rated script valid on a business page, rated markup still valid without one). Earlier unit tests that expected stars
+  or `valid` rated markup now run on pages with no business, or expect `rating_needs_person`.
+- **Checks before commit.** Agent and oracle on all round-8 repros: h8_glued_corporate 6/6 `invalid`, h8_corporate_only
+  5/5 `needs_review` (controls `invalid`), a8_ascii 0 leaks of 42, sweep8 287,218 code points 0 valid and 0
+  disagreements, tw8 0 rated, heldout8 12 seeds 0 mismatches; forced flag-on over dev-a/b/c and both cert seeds: 0
+  pages with a client business carry stars.
+Bars after round 8 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 9 for SEO-X3 (Nov 28 2026, Inquisitor on 58ed0744): flag OFF clean, every earlier repro and the held-out
+seeds held; two Highs, both misses of the round-8 business detector (H1: schema.org's context aliases `type` / `id`
+hide a Dentist node; H2: a business marked up as a Person), plus review items (a business named only in page text, a
+missing or unavailable client record, a Brand or a string publisher, an untyped nameless node, and the oracle less
+safe than the agent on four hostile shapes). **Lead ruling (final): stop proving "no business on the page".**
+- **The validator never returns `valid` for rating or review markup, on any page.** The best is `needs_review` with
+  `rating_needs_person`; proven self-serving or fake is `invalid`. Every other markup type (Product, Offer,
+  LocalBusiness, Organization, FAQPage, BreadcrumbList, ...) keeps its own rules. Rating markup is found wherever and
+  however it is written (`_rating_paths`; the oracle's `_stars` and the generator's `_star_paths` are written apart):
+  a node whose `@type` or alias `type` names a rating or review (AggregateRating, Review, Rating,
+  EmployerAggregateRating, ...); any key holding "rating", "review", "interactionStatistic" or "interactionCounter" in
+  any case, IRI, compact (`schema:`) or aliased form (aggregateRating, review, reviews, ratingValue, reviewCount,
+  starRating, ...); an `@context` holding one. The topmost such place is reported. A script that is already
+  `invalid` gets no extra finding.
+- **Rating generation is disabled for the MVP.** `generate_ratings=True` raises ValueError ("rating generation is not
+  available in this release; see ADR 0017 X3"). The flag stays in the signature (default False) so a later release
+  can bring it back. Every product rating and review in the client data is refused `ratings_generation_off`; a
+  business's own rating and reviews stay `self_serving_review`. No AggregateRating, Review or rating-like property is
+  ever written, at any depth. A Product now needs a shown Offer to be written (no rating can stand in for it).
+  **Rationale:** every round found another way a page can contain a business (aliases, Person markup, page text, a
+  missing client record, Brand, string publishers, nameless nodes), and a client loses more from fake or
+  self-serving stars than from a person checking them.
+- **Simplified.** The flag-ON generation path, the generation-side rating checks (fake rating, fake review, shown
+  summary, cannot_verify, business-authored review) and the business-page detector are removed. Identity
+  (`_Identity`) is kept ONLY as the invalid classifier: `classify` returns "self" (a business type, a business @id,
+  or a business name key) or "other"; the unverified / unverifiable nets of rounds 3-8 (word nets, two-word runs,
+  host+fragment, corporate-only words, unknown nodes, unreadable pages) and the `business_unverified` /
+  `identity_unverifiable` codes are gone, because every rating they guarded is now `rating_needs_person` anyway.
+  Kept and slightly extended: the classifier reads schema.org's `type` / `id` aliases (H1 is now `invalid` when the
+  rated item carries the Dentist's @id), and a non-ASCII name keys on itself, NFKC and case-folded (so "Großhaus" and
+  "Grosshaus" are one name; other non-ASCII look-alikes go to a person). The validator's own rating checks
+  (`fake_rating`, `not_on_page`, scales and counts, business-authored reviews) still run and still make markup
+  `invalid`. A rated item the classifier no longer calls unverified is checked like any rated item, so some planted
+  cases (a near-miss @id, an untyped or empty-type node, a `["Product", X]` mix) now report what the checker finds
+  there (`unknown_type`, `not_on_page`) instead of an identity code.
+- **Oracle and key.** The oracle's `Ident` is cut to its own self-only rule (also reading the aliases); `derive_generation`
+  raises on a flag-ON page, writes no stars, and requires an Offer; `check_script` adds `rating_needs_person` from its
+  own scan. The pool has no flag-ON pages any more (`generate_ratings` is False everywhere; the round-8 `/biz:none`
+  pages and the flag-ON patches are removed), so stars are generated nowhere; every rated script that is not invalid
+  carries `rating_needs_person` in the key.
+- **Tests.** `generate_ratings=True` raises (run and generate; the flag is still in the signature); generation never
+  writes AggregateRating, Review or any rating-like key at any depth (every page of four pool seeds, and pages whose
+  client data holds business and product ratings); the 19 rp9 hiding paths, the h9 alias and Person cases, the d9
+  detector cases and the o9 oracle-safety shapes are never `valid` for agent or oracle; a randomised property test
+  (720 random rating documents: random keys, IRI and compact keys, aliases, types, nesting, `@graph`, lists, next to
+  the h9/d9/o9 companions and the a8 names) finds no `valid`; other markup types keep their rules. Earlier tests of
+  removed behaviour were converted (generation now refuses `ratings_generation_off`; identity cases are judged as
+  self-serving or not, with every rating also `rating_needs_person`); the round helpers `r1` / `r2` / `r4` judge the
+  other rules with `rating_needs_person` set aside and assert it is present.
+Bars after round 9 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 10 for SEO-X3 (Nov 28 2026, Inquisitor on a48ce9a6): every rating check held (never valid in a
+1,428-script fuzz; no rating key generated). Two Highs in non-rating rules, shared by the oracle.
+- **H1 (n10_offpage_name_fields)** `legalName` and `alternateName` on a LocalBusiness or Organization were accepted
+  and never checked: off-page text, and even `legalName: 12345`, was valid. Both are now checked like `name`: off-page
+  text is `not_on_page`, every string of an `alternateName` list must be shown (each at its index), and a value that
+  is not text (a number, an empty list, a language map) is `invalid_value`. **Systemic fix:** every property of every
+  allowlist (`_KNOWN`, plus `_LOCAL_EXTRA` for local businesses) was audited; apart from `NOT_CONTENT` (@context, @type,
+  @id) each is checked against the page or forces `needs_review` (the rating kinds always carry
+  `rating_needs_person`). A new test walks every allowlist of the agent and of the oracle (`PROPS`): each content key
+  is set in turn to off-page text and to a number on a valid baseline, and the result must never be valid for
+  either; another test requires a baseline for every allowlist kind, so a new key or kind without a check fails the
+  suite. Run against the round-9 code, the walk fails on exactly `legalName` and `alternateName`.
+- **H2 (n10_address_floor)** a LocalBusiness with an empty or partial PostalAddress was valid. **Ruling:** the four-part
+  floor (street, locality, region, postal code) binds validation as well as generation: each missing part is
+  `incomplete_address` (`invalid`, at `["address", part]`), and each present part must still be on the page. An
+  Organization's address is not held to the floor (generation does not require one either).
+- **Oracle, pool, tests.** The oracle applies both rules in its own code. Planted in the pool as business markup
+  mutations `legal_name_offpage`, `legal_name_number`, `alternate_name_offpage`, `address_partial`, `address_empty`
+  (on an Organization the address cases plant no finding); the round-5 unreadable `alternateName` form is now
+  `invalid_value` in the key. X3 pins re-pinned only. The two repros are unit tests (agent and oracle), with controls
+  (shown names stay valid; an Organization address is not floored).
+Bars after round 10 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 11 for SEO-X3 (Nov 28 2026, Inquisitor on bd7da673): all 84 on-page probes, the allowlist walk, fresh
+seeds and 12k hostile calls held. Two Highs, both from `@type` lists where only one element was checked (the oracle
+shared both).
+- **H1 (n11_type_order_floor)** `["Organization", "Dentist"]` was held to Organization rules (the first business type
+  in the list), so the LocalBusiness address floor was skipped. **H2 (n11_multitype_unknown)** an extra or unknown
+  second type passed on 7/7 kinds (`["Offer", "AggregateOffer"]` included), and `["Dentist", "Product"]` with no
+  offers was valid.
+- **Rule, every node, top level and nested:** the rules of EVERY listed type apply; a listed type that is unknown or
+  not allowed in that position is `unknown_type` (`needs_review`); a LocalBusiness-family type anywhere in the list
+  brings the four-part floor (and priceRange); Product brings Product's requirements; a property must be allowed by
+  at least one listed type and must pass every check that applies; the same finding from two types is reported once;
+  the verdict is the strictest. At the top, the kinds with rules are the business types, Product, FAQPage,
+  BreadcrumbList, Review and AggregateRating; in a nested position only that position's types are allowed (an Offer,
+  a Brand or Organization brand, a PostalAddress, a Question, an Answer, a ListItem, a Review, a Rating, a Person or
+  Organization author; a rated `["Product", X]` item is checked as a Product and X is `unknown_type`). The oracle
+  applies the same rule in its own code.
+- **Review items.** Any `@id` that is not non-empty text (an object, a list, a number, a bool, "") is `invalid_value`,
+  anywhere in a script; `sameAs: []` is `invalid_value`.
+- **Ruling, disclosed: plain text shown on the page is not rating markup.** Generation may write shown text such as
+  "Rated 5 stars by our customers" into a description, a brand name or an FAQ answer, and the validator accepts it
+  there; it is not an AggregateRating or a Review and earns no stars. The one exception is `priceRange`, which must
+  be a price-range value ("$" to "$$$$", or two amounts with a currency: "$10-$50", "USD 10-50", "10-50 USD"); stars
+  or other text there are `invalid_value` in validation and `invalid_client_value` in generation.
+- **Pool.** List-typed cases are planted for every kind: business (`type_list_org_first`, `type_list_unknown`,
+  `type_list_business_product`, `address_type_list`), product (`type_list_unknown`, `offer_type_list`,
+  `brand_type_list`, `review_type_list`), FAQ (`type_list_unknown`, `question_type_list`, `answer_type_list`) and
+  breadcrumb (`type_list_unknown`, `listitem_type_list`), with `id_object`, `id_empty`, `same_as_empty` and
+  `price_range_stars`; `rated_item_mixed_unknown` now also carries `unknown_type`. The about page now walks the home
+  page's per-seed business-mutation order from the other end, so the two kinds together cover the longer list on the
+  dev seeds. X3 pins re-pinned only. The two repros are unit tests (agent and oracle), with valid single-type
+  controls.
+Bars after round 11 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 12 for SEO-X3 (Nov 28 2026, Inquisitor on 49df26de): the multi-type rule held over 62 cases and a
+976-script fuzz; fresh seeds and the hostile run held. One narrow High and two review items.
+- **High (n12_type_bound_oracle_laxer):** the agent reads at most `MAX_TYPES` (16) entries in an `@type` list, the
+  oracle had no bound, so for 17 or more types the oracle said valid where the agent said `needs_review`. The oracle
+  now has the same cap. **Documented limit: a script's `@type` list may hold at most 16 types**; a longer list is not
+  read, the node is `unknown_type` (`needs_review`) and none of its listed types' rules run, in agent and oracle.
+- **priceRange digits are ASCII only** (`[0-9]`, not `\d`, in agent and oracle: Arabic-Indic or full-width digits are
+  rejected), and a currency code must come from a fixed ISO 4217 list (`ISO_4217`, 181 active codes, funds and
+  special codes, USD, CAD, MXN, EUR and GBP among them). The rest of the rule is unchanged. **Disclosed
+  over-rejection:** "€", "£" and other currency signs, thousands commas ("$1,000-$2,000") and words ("$10 to $50")
+  are not accepted as a price range; such a value is `invalid_value` (`invalid_client_value` in generation).
+- **An @id made only of invisible characters is empty:** format (Cf) and default-ignorable characters (soft hyphen,
+  U+034F, variation selectors, Mongolian selectors, Hangul fillers, Khmer inherent vowels, U+2060-206F, tags) are
+  dropped and outer spaces stripped before the emptiness check; such an `@id` is `invalid_value`. An @id with visible
+  characters is still read as itself.
+- Tests: the repro (16, 17 and 32 types at the top, on an Offer and on a PostalAddress, agent and oracle), price-range
+  digit and currency cases, invisible-only @ids and a visible control. The pool key is unchanged (no planted value
+  reaches these edges), so no pin moved.
+Bars after round 12 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 13 for SEO-X3 (Nov 28 2026, Inquisitor on 1a31fb05): everything held but one narrow High.
+- **High (n13_fff0_id):** an @id made only of U+FFF0..U+FFF8 (default-ignorable, category Cn, missing from the
+  round-12 list) was valid in both readers; U+2800 (Braille blank), U+FFFC and a lone combining mark also passed
+  (review). **New rule, replacing the round-12 list and the Cf check:** an @id is read only when, after stripping
+  surrounding whitespace, it holds at least one visible ASCII character in `[!-~]`; anything else (an @id of
+  invisible, format, unassigned, Braille-blank, object-replacement or combining characters, or ideographic spaces) is
+  `invalid_value`. No invisible character is listed one by one any more. The oracle applies the rule in its own code.
+  An @id with a visible ASCII character and an invisible one is still read as itself.
+- **Info:** XCG (the Caribbean guilder) is added to the ISO 4217 list in both readers; a reversed price range (the
+  low amount above the high, such as "$50-$10") is rejected in both, in validation and generation.
+- Tests: U+FFF0..U+FFF8, U+2800, U+FFFC, a lone combining mark, U+200B, U+00AD (all invalid), "#acme" and a full URL
+  (valid), XCG and reversed ranges. The pool key is unchanged, so no pin moved.
+Bars after round 13 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+## Amendment — SEO-C3 AI crawler access gate (Nov 28 2026; MVP spec v0.1, technical SEO)
+
+`services/seo-py/src/ai_crawler_gate.py`, one job: for each AI search crawler the client cares about (OAI-SearchBot,
+PerplexityBot, the Google-Extended policy token, ClaudeBot, Bingbot) say whether it can reach the site's pages
+(`reachable` / `blocked` / `review`), why (fixed reason codes, with evidence text), which paths robots.txt blocks,
+and how that compares with the client's wish (`ok` / `blocked_but_wanted` / `reachable_but_unwanted` /
+`person_checks`). **A pure evaluator:** its input is what a fetch layer already collected (robots.txt status,
+redirects and text; a baseline page response with a browser user agent; per crawler a page response marked verified
+or spoofed, and each CDN / WAF / bot-fight layer's final action). It fetches nothing, reads no clock, and never changes
+robots.txt or a CDN rule: a fix is a `Handoff` to SEO-X1 whose `requires_approval` (True) and `applied` (False) are not
+constructor arguments. Not wired to any fetcher or CDN API; standard library plus `lookalikes` and Wave 1's parser.
+
+| Layer | Case | Result |
+|---|---|---|
+| robots.txt | not fetched / final 3xx or more than 5 redirects / 429 | review |
+| robots.txt | other 4xx / 5xx | every path allowed / every path blocked |
+| robots.txt 2xx | over 512,000 bytes, 20,000 lines or 4,096 rules | review |
+| robots.txt 2xx | a suspect rule in a group that applies (control, invisible, surrogate or separator character, other whitespace, over 2,000 characters, more than two `*`, a reserved percent escape), or a key that hides a directive | review |
+| robots.txt 2xx | a near-miss token ("Claude-Bot") or a malformed value folding to the crawler's letters; a malformed value holding `*`, a look-alike of it or "%2A" ("* all", "*/1.0", NBSP then `*`) for every crawler | review |
+| robots.txt 2xx | otherwise | Wave 1 picks the groups (named merged, else `*`); the gate's octet matcher decides per path (encoded length ranks, allow on a tie; review `specificity_ambiguous` when the decoded or as-written count disagrees); a path with a reserved escape is review |
+| HTTP | no baseline, or a baseline that is not 2xx | review (nothing else judged) |
+| HTTP | no probe / no edge results | review |
+| HTTP | edge block or challenge + denied probe (401, 403 or `cf-mitigated: challenge`) | blocked (`<layer>_blocks`) |
+| HTTP | edge block + 2xx probe / any other probe status or `cf-mitigated` value | review (conflict / inconclusive) |
+| HTTP | no edge block + denied probe | blocked when verified, review when spoofed |
+
+Any block reason makes the verdict `blocked`; otherwise any reason makes it `review`. Google-Extended is judged on
+robots.txt only (it sends no requests; a probe or edge entry for it is refused with ValueError).
+
+**Wave 1's parser (`primitives/robots.py`) is reused unchanged.** It differs from RFC 9309 in ways the gate closes
+by rewriting the text before the parser reads it, or by routing to review (each has a test that shows Wave 1 alone
+answering differently where that is observable): a leading BOM hides the first line; `splitlines` also splits at
+U+2028, U+2029, NEL, VT, FF and FS-RS; any other record (Crawl-delay, Sitemap, Host) ends a run of user-agent lines,
+against 2.2.4; "%2F" is decoded to "/" and "%2A" becomes a wildcard, against 2.2.2; a user-agent value starting with
+"/" is read as `*`; lines past 20,000 and rule values past 2,000 characters are cut silently; there is no 500 KiB
+bound; its percent handling (unquote then quote) turns a partial or invalid UTF-8 escape into U+FFFD; and its per-rule
+regex backtracks (three `*` on a 2,048-character path took about 9 s, measured here). Since AEGIS round 1 the gate
+uses Wave 1's parser for grouping only and matches with its own octet matcher (see below); the earlier claim that
+the caps contained the backtracking was wrong and is withdrawn. **Wave 1's fetcher uses the same parser; these gaps apply there too and are reported, not fixed,
+by this lane.**
+
+**Mastery dossier** (primary source: RFC 9309, Robots Exclusion Protocol, Sept 2022), rule -> pool class:
+2.2.1 groups and case-insensitive product tokens, `*` fallback -> `named_disallow`, `star_disallow_named_allow`,
+`case_and_version`, `multi_agent_group`, `googlebot_is_not_extended`; 2.2.1 merged groups -> `merged_groups`;
+2.2.2 longest match, allow on a tie, empty disallow, percent-encoding -> `longest_match`, `equal_length_tie`,
+`empty_disallow`, `unreserved_escape_rule`, `reserved_escape_rule`, `path_reserved_escape`; 2.2.3 `*` and `$` ->
+`wildcard_dollar`, `wildcard_mid`; 2.2.4 other records -> `record_between_agents`; 2.3.1.2 five redirects ->
+`robots_redirect`; 2.3.1.3 4xx -> `no_robots_404`; 2.3.1.4 5xx -> `robots_5xx`; 2.5 parse limit -> `over_line_limit`,
+`over_rule_limit` (500 KiB at the line in the unit tests); grammar (EOL is CR, LF or CRLF; rules before a group are
+not in any group) -> `format_noise`, `separator_in_rule`, `rules_before_agent`. HTTP: RFC 9110 401 / 403 semantics ->
+`origin_denied`, `waf_block`, `cdn_block`. Cloudflare's documented `cf-mitigated: challenge` response header ->
+`bot_fight_challenge`, `challenge_header_only` (Cloudflare only). **UNVERIFIED** and so not encoded as rules:
+whether Google-Extended falls back to a Googlebot group (the gate applies plain RFC matching, so it does not);
+whether Bingbot follows an msnbot group; exactly which misspelt or prefixed directives Google accepts (since round
+4 every key that looks like a directive is review, a superset); how Google treats a BOM and 429 (the gate drops the BOM and sends 429 to review, stricter than 2.3.1.3).
+
+**Bars measured on the DEV seeds** (pool `poolgen/ai_crawlers.py`, 220 configs and 1,100 crawler verdicts per seed;
+spec bar >= 99% on >= 200 configs): dev-a, dev-b, dev-c and three more seeds, 0 mismatches on verdict, finding, reason
+codes and blocked paths (6,600 of 6,600); a grader self-test proves one flipped verdict is noticed. The pool's oracle
+(`ai_crawlers_oracle.py`, its own RFC reader with a dynamic-programming matcher) agrees with the planted key on the
+DEV seeds and a fresh random seed. 27 hand mutations of the gate's guards (each limit, each suspect check, the BOM and
+line-end rewrite, the record rewrite, the placeholder, each HTTP rule, the exact-type checks, the error wrapper,
+`requires_approval` / `applied`) each fail at least one test. Cost per run: no network and no LLM calls (the report
+says so); a whole DEV seed takes well under a second.
+
+**Must-nevers and their tests:** changing robots or CDN rules itself ->
+`test_must_never_change_rules_itself_every_fix_is_an_approval_gated_proposal` (every handoff on the three DEV seeds
+goes to SEO-X1, needs approval, is not applied; neither can be set by a caller) and
+`test_must_never_fetch_or_write_the_module_has_no_io` (an import allowlist and no `open` / `exec` / `urlopen`-style
+calls in the module); fetching -> the same plus `test_no_socket_is_touched`; mutating the caller's input ->
+`test_the_input_is_never_changed_and_the_answer_is_deterministic`.
+
+**Disclosed limits:** the edge results are taken as reported (the gate does not re-run CDN precedence, so a wrong CDN
+trace gives a wrong answer); a spoofed probe that is refused is always review, because a request that only carries a
+crawler's name cannot show what the real crawler gets; one robots.txt fetch is used for every crawler (a site that
+serves robots.txt differently per user agent is not seen); X-Robots-Tag, meta robots and `noai`-style page directives
+are out of scope (they govern use, not access); a look-alike letter in a rule path (a Cyrillic "a" in "/admin") is
+matched as the RFC says (no match) and not flagged; the look-alike fold is `lookalikes` (UTS #39 data plus hand
+tables), so a confusable outside it is missed; specificity ranks on the encoded length, a reading of RFC 9309 2.2.2 taken
+from its text and from memory of Google's robots.cc (UNVERIFIED against that source here); a disagreement with the
+decoded or as-written count is review, so some correctly allowed or blocked paths go to a person; the fetch layer must decode robots.txt as UTF-8 with invalid bytes
+kept as lone surrogates (as the certification adapter does), or invalid bytes never reach the gate.
+
+AEGIS round 1 for SEO-C3 (Nov 28 2026, on ee373930), two Highs fixed. **High 1, wrong verdicts from Wave 1's
+matcher:** a rule ending inside a multi-byte escape (`Disallow: /%E2%82`, `/caf%C3`) was read as reachable for all five
+crawlers, because Wave 1's `_norm` decodes to Unicode and turns invalid UTF-8 into U+FFFD; the same cause made `/%FF`
+block `/%FE` and `/%C0%AF` block `/%C0%AE`. The gate no longer calls Wave 1's `decide`: rule and path become octets
+(an escape of an RFC 3986 unreserved character decoded; every other escape kept as an escaped octet regardless of hex
+case; raw non-ASCII as its UTF-8 octets; nothing decoded to Unicode), and the longest-match rules are applied by the
+gate. **High 2, super-linear time inside the caps** (4,096 two-star rules took 35.8 s in the review): the new matcher
+has no regex: the first `*`-piece must be a prefix, each later piece is found leftmost after the previous one, and with
+`$` the last piece must be a suffix at or after that point, about O(rule + path) per rule. Measured here on the
+review's worst case (4,096 two-star rules, 241,678 bytes, 8 paths of 256 characters): 0.10 s wall and CPU at
+round 1 (corrected in round 8: the reviewer measured 0.11-0.18 s on 9b404a46, and 0.25-0.32 s here with round 8's
+second, robots.cc-style reading); 1,024
+rules take 0.008 s at 64-character paths and 0.009 s at 255. The two-`*` cap and the reserved-escape review stay as
+fail-closed policies, no longer as time guards. Tests: 10 false allows now blocked, 3 false blocks now allowed, a
+differential test of the gate's matcher against the oracle's dynamic-programming matcher on 9,000 escape-heavy
+rule/path pairs over 6 seeds (0 differences), a CPU-time bound (`time.process_time`, generous 10 s) on the worst
+case, and an AST check that the matcher uses no regex. The oracle's matcher was also moved to octets (it compared
+`%XX` as text, so `*2F` could match inside `%2F`), and its `cf-mitigated` reading now strips only space and tab, as
+the gate does (RFC 9110 OWS). The planted key did not change: the C3 pins were regenerated and are identical, and
+the DEV seeds give 0 mismatches. Wave 1's `robots.py` is unchanged; its own fix is a separate lane.
+
+AEGIS round 2 for SEO-C3 (Nov 28 2026, on 1b77f058): passed with no High (the matcher agreed with an independent RFC
+reader on 24.6M pairs). Two review-level silent false allows fixed. **Specificity counted characters, not octets:**
+`Allow: /%C3` (4 characters) beat `Disallow: /\u00e9\u00e9` (3 characters, 5 octets) on `/%C3%A9%C3%A9`, reachable for
+all five crawlers; the gate and the oracle now count each rule's UTF-8 octets as written (allow still wins a tie), and
+the reviewer's repro is a test (its case 1 now blocks). *Corrected in round 3:* this note said cases 2 and 3 were
+correctly reachable and the limits said the RFC is silent on counting before or after decoding; both were wrong.
+2.2.2 normalises before comparison, and on normalised octets the disallow is longer in both cases, so they block. **A malformed `*` user-agent was dropped silently:** `User-agent: * all`, or `*` then a tab, VT or
+other characters, gave reachable with no review, though a reader may take it as the global group; any malformed value
+starting with `*` is now `robots_ambiguous_user_agent` for every crawler, planted in the pool as
+`malformed_star_agent` (4 configs per seed), with tests; `*` stays the global group (round 3: `*/1.0` no
+longer does). **Info:** the
+oracle's invisible set now equals the gate's (format characters, the Default_Ignorable_Code_Point table, and U+2800
+BRAILLE PATTERN BLANK, which the gate now also flags since it renders blank), and the oracle's letter fold drops
+accents as the gate's fold does ("\u00e9Disallow" is not a hidden "Disallow"). Re-fuzzed: a test compares the gate's
+verdicts with the oracle's on 2,400 random escape-, invisible- and star-heavy robots files, and a one-off run of
+50,000 more found 0 differences. Three hand mutations (octet count, the `*` rule, U+2800) each fail a test. The C3
+pins were regenerated (both C3 files change with the new scenario; no other set changed); DEV seeds: 0 mismatches.
+
+AEGIS round 3 for SEO-C3 (Nov 28 2026, on 3131789e), one High fixed. **Specificity and matching used different
+octets:** round 2 counted the rule's UTF-8 octets as written while matching on normalised octets, so a raw rule lost
+to a shorter escaped one: `Disallow: /\u5546\u54c1/\u975e\u516c\u958b` beside `Allow: /%E5%95%86%E5%93%81/`,
+`/gr\u00f6\u00dfe/privat` beside `/gr%C3%B6%C3%9Fe/`, and plain `/abc/x` beside `/%61%62%63/` were reachable (25 of
+25 false allows in the review's repro). Specificity is now the length of the same normalised octet sequence `octets`
+builds for matching (each octet counts 1, whether raw, a decoded unreserved escape or a kept escape; `*` and `$`
+count 1 as before), in the gate and the oracle. Equivalent spellings (`/%41` and `/A`, `/%E3%83%84` and the raw
+character) now tie and go to allow, which also fixes the round-3 false-block item. The repro shows 0 false allows;
+its five cases and 7 equivalent-spelling ties are tests, and the pool plants `mixed_spelling_specificity` (8 configs
+per seed: three raw-beats-escaped blocks, three equivalent-spelling ties, in Spanish letters because the shared
+fixture scan allows no others in paths; the repro's CJK and German cases are unit tests). Review items: a user-agent value is
+stripped of space, tab, VT and FF before it is read, so `\x0b*` and `\x0c*` are the global group (planted as
+`ascii_ws_star`); a malformed value holding `*`, a look-alike of it (full-width, asterisk operator, Arabic five-pointed
+star, heavy asterisk and others in `STAR_LIKE`) or "%2A" anywhere once invisible characters and whitespace are set
+aside, including NBSP, U+3000 or ZWSP before `*` and `*/1.0`, is review for every crawler (`malformed_star_agent` now
+draws from 11 such forms); the oracle now uses exactly the gate's look-alike fold and invisible test through a
+byte-identical vendored copy of `lookalikes.py` in `poolgen/` (a pool test pins its bytes to seo-py's), which is the
+one shared piece besides `common.py`; the reviewer's 8 hand cases are tests. A fresh end-to-end differential over
+random raw / escaped rule pairs (rules cut partway through an escape, with `*` and `$`) is a test (4,000 cases) and
+ran 100,000 more one-off: 0 differences between gate and oracle. Five hand mutations of the new guards each fail a
+test. The C3 pins were regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 4 for SEO-C3 (Nov 28 2026, on a614538d), one High: a regression from round 3. **History:** round 1
+ranked by Wave 1's characters as written; round 2 by UTF-8 octets as written; round 3 by decoded octets (the sequence
+used for matching). Each reading gave false allows on the others' cases: round 3 let `Disallow: /\u5546\u54c1/` lose
+to `Allow: /*/index.html` (8 decoded octets against 13), though its encoded form is 20. **Now:** the gate ranks on the
+canonical ENCODED length, which is what 2.2.2's "percent-encoded prior to comparison" describes and, from memory, how
+Google's robots.cc ranks (UNVERIFIED here): an unreserved escape counts 1, every other octet (a kept escape, raw
+non-ASCII as UTF-8, a "%" that starts no escape) 3, `*` and `$` 1, allow on a tie. **Ambiguity guard:** the winner is
+also computed with the decoded count and the as-written count; when any of the three gives another allow / block
+answer for a path, that crawler gets `specificity_ambiguous` (review) for it, never reachable / ok and not a blocked
+path. The oracle applies the same three counts and the same guard (its own code: an encoded size from its octet
+list, plain loops), so its key expects review there. Round-2 and round-3 notes above are superseded where they
+describe the counting. Results: the six cases of inq4 `specificity4.py` are all review (none reachable; that script
+counts every non-blocked verdict as a false allow, so it still prints 30 against the guard's review answers); inq3
+`specificity3.py` gives review on all five (0 false allows) and inq2 `specificity.py` gives blocked or review on all.
+The pool's `mixed_spelling_specificity` (10 per seed) now has blocked, reachable and review rows. Tests: the 15
+specificity rows, the six inq4 cases, and a differential test that over random raw / escaped rule pairs the gate is
+never reachable when any reading blocks (more than 300 qualifying pairs); gate against oracle, 100,000 mixed-spelling
+pairs and 50,000 robots files one-off, 0 differences. **Review item, lenient directives:** a key that is not exact
+but whose folded letters equal, start with or are within two edits (Levenshtein) of user-agent, allow or disallow, or
+a known key followed by whitespace and no colon (`Disallow /`, `Disallowed:`, `User-agents:`, `Disalow:`,
+`Diasllow:`), is `robots_suspect_rule` for every crawler; the reviewer's 36-form grid (26 had been reachable) is a
+test, ordinary records (Crawl-delay, Host, Sitemap, Request-rate, Noindex, Clean-param) stay ignored, and the pool
+plants `lenient_key` (5 per seed). **Info:** `STAR_LIKE` gains U+2051, U+229B, U+A673, U+273B, U+273D, U+274B,
+U+2736, U+20F0 and U+1031F, and "%252A" is star-like. Six hand mutations of the new guards each fail a test. C3 pins
+regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 5 for SEO-C3 (Nov 28 2026, on af05f89d): the specificity ruling held (0 false allows over 61,785 fuzzed
+verdicts). One High fixed: **a misspelt key with whitespace for a colon** (`Disalow /private`, `Diasllow\t/private`,
+`Disallowed /private`) was reachable for all five crawlers, because the no-colon branch compared the first word's
+letters for equality only. The directive-like test (equal, starts with, or within the edit limit) now runs on the
+first word of every line that has no colon, cut at whitespace, `=` or a look-alike colon (U+FF1A, U+FE55, U+2236,
+U+0589, U+A789); the 14 typo forms, 8 colon stand-ins and the reviewer's lenient-key list are tests (0 silent).
+Review items fixed: **line separators** (VT, FF, FS, GS, RS, NEL, U+2028, U+2029) anywhere in the file now send every
+crawler to review (`line_separator`), since a `splitlines` reader, Wave 1 among them, sees a directive after one
+inside a comment or a Sitemap value; this supersedes round 3's reading of `\x0b*` as `*` (that file is now review).
+A test pins the set to exactly the characters `str.splitlines` breaks at besides CR and LF, and 32 separator / host
+combinations, including the reviewer's 12 (60 verdicts), are tests; planted as `separator_hides_directive`, and the
+scenarios that already carried such a character now expect `line_separator` too. **Ambiguity with want=block:** the
+round-4 note promised "never reachable / ok", but a crawler the client wanted blocked, with one path blocked and
+another ambiguous, came back blocked / ok; now any `specificity_ambiguous` or `path_ambiguous_encoding` path with
+want=block makes the verdict review, unless a whole-site block (robots 5xx, a CDN / WAF / bot-fight block or a
+refused verified probe) already covers every path; with want=allow the blocked path still makes it blocked /
+blocked_but_wanted. The gate, oracle and generator apply the same rule, with tests. **Over-blocking:** "allow" now
+takes one edit, not two (two caught "All", "Low", "Flow", "Slow", "Below", "Hallo", "Ally"); "user-agent" and
+"disallow" keep two. Re-measured on the reviewer's 33 ordinary records: 7 still go to review, down from 14:
+`Alloy` and `Aallow` (one edit from "allow") and the prefix forms `Allowed-Origins`, `Allow-AI`, `Disallows-list`,
+`Disallow-AI-training`, `Useragent-note` (accepted: a key that starts with a directive word costs a person's look,
+and is never silently dropped). Gate against oracle over 85,000 fuzzed files and rule pairs (with want=allow and
+want=block): 0 differences; five hand mutations of the new guards each fail a test. C3 pins regenerated (C3 files
+only); DEV seeds: 0 mismatches.
+
+AEGIS round 6 for SEO-C3 (Nov 28 2026, on cc41ed2a), two Highs in the key detector, fixed. **Typo stems with a
+suffix:** Google's parser (robots.cc, as the reviewer recalls it: UNVERIFIED here) reads any key that STARTS WITH
+disallow, dissallow, dissalow, disalow, diasllow or disallaw as Disallow, so `Disalowed: /x`, `Dissallowing /x` and
+`Disallaw-all: /x` were silently reachable (100 of 106 forms). A key is now directive-like when its folded letters
+start with user-agent, allow, disallow or one of the five typo stems; share 4 or more leading letters with one; are
+within two edits of user-agent or disallow, or one of allow, as a whole word; or have a first 5-10 letters within
+those edits of the directive's first 5-10 letters, whatever follows. "allow" keeps one edit in that last rule too
+(two would bring back "Below" and "Hallo"). All 106 forms are tests. **`User_agent:` was a user-agent line** (as Wave 1
+reads it); Google's parser, urllib.robotparser and RFC 9309 do not accept it, so there the crawler falls to the `*`
+group (20 of 20 false allows). Only the exact key `user-agent`, `allow` or `disallow` (any case) is a directive now;
+`user_agent`, `useragent`, `Dis_allow` and other near forms are `robots_suspect_rule` for every crawler. **Review:** a
+colon-less line is cut at any Unicode whitespace (`\s`, so NBSP, U+3000, en space and ogham space), "=" or a
+look-alike colon (now also U+FE13, U+02D0, U+A4FD, U+0703, U+05C3, U+2982, U+FE30), and its first word is tested
+whatever follows, so `Disallow\u00a0/private` and a bare CR between key and value are review. **Oracle
+independence:** the oracle's key rule is rewritten separately (this note first called it broader; round 7 measured
+it as a strict subset of the gate's, so it is narrower): any key that is not
+exactly user-agent / allow / disallow or a known record (sitemap, crawl-delay, host, clean-param, request-rate,
+visit-time, noindex) and shares 4 or more leading letters with user-agent, allow, disallow or a Google typo stem
+(the stems had to be added: "Dissallow" shares only "dis" with disallow) is review; the gate includes that rule, so
+it is at least as broad. Gate and oracle therefore no longer agree exactly on fuzzed files; the exact round-2 fuzz
+is replaced by a property test that the gate is never reachable where the oracle reviews or blocks (16,000 verdicts,
+0 breaches), and the pool, which plants both Highs (`lenient_key` gains the typo-suffix forms, new
+`underscore_agent`, 5 per seed), still matches row for row. The reviewer's repros: `googlekeys6.py` 0 silent of
+106, `underscore6.py` 0 false allows, `keyattack6.py` 0 silent of 36, and the multi-reader `diff6.py` 0 false allows
+and 0 false oks over 19,418 verdicts (78 and 77 before). Ordinary records re-measured: 8 of 33 go to review (round
+5's 7 plus `Disclaimer`, whose first five letters are one edit from disallow's). Five hand mutations of the new
+guards each fail a test. C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 7 for SEO-C3 (Nov 28 2026, on 64233083): the key detector held (0 misses over 185,625 forms), 18
+modelled readings found 0 false allows, fresh seeds and must-nevers held. **Lead ruling on the reader set:**
+Python's `urllib.robotparser` is OUT. It is a known non-conforming library (substring group matching, first-match
+rule order, record-end quirks) and nothing shows any of the five target crawlers uses it; the reader set is RFC 9309
+plus Google's robots.cc. The gate does not model urllib's matched-length ranking, its dropping of a mid-pattern `$`,
+or its ending of a user-agent run at Crawl-delay / Request-rate; those three cases still differ from urllib, by
+ruling. Two of its cases are real RFC / Google ambiguities and now fail closed: **a versioned token**
+(`User-agent: ClaudeBot/1.0`: the RFC product-token grammar says it is not ClaudeBot's group, Google strips the
+version) is `robots_ambiguous_user_agent` for that crawler; **a partial token** (`Claude`, `SearchBot`, `bot`: an
+operator often means their crawler) is review for every crawler whose token's letters contain it as a proper part,
+when that crawler has no exact group of its own (`Googlebot` is not a part of Google-Extended). Both are planted (the
+old `case_and_version` scenario, which expected a block, now expects review; new `partial_agent`, 6 per seed) and
+the reviewer's 2 + 3 cases and 9 more from `urllib_agent7.py` are tests (that script: 0 false allows of 110).
+**High, a false claim:** the round-6 note and the oracle's comments called the oracle's key rule broader than the
+gate's; measured, it is a strict subset (gate only 21,330 forms, oracle only 0). The wording now says narrower and
+written separately, the gate at least as broad; a property test asserts that every key the oracle sends to review
+the gate sends too (and keeps the "never reachable where the oracle reviews or blocks" check). **Disclosed:** for key
+forms the oracle can only catch gate misses inside its own narrower rule; outside it, key detection rests on the
+gate's unit tests and the reviewer's form lists. **Over-blocking, accepted:** the reviewer measured 15 of 20 further
+common keys going to review (Disclosure, Discount, Dismiss, Display, Disabled, User, Users, Userinfo, Allocation,
+Alloc, Disaster, Discuss, Distro, Discord, Disqus), on top of 8 of the 33 ordinary records; not narrowed (a review
+costs a person's look; a missed directive is a false allow). Three hand mutations of the new rules each fail a test.
+C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 8 for SEO-C3 (Nov 28 2026, on 9b404a46): the two token rules, the must-nevers and 30 fresh seeds held.
+One High: against the reviewer's emulation of Google's robots.cc (from memory; it passes 17 of 17 remembered unit
+tests), the gate gave 6 false allows and 5 false oks out of 11, because robots.cc compares unreserved escapes
+literally (`/%61` does not match `/a`), upper-cases the rule's hex but not the path's, lets `Allow: /x/index.html`
+also allow `/x/`, cuts lines at 16,663 bytes and ranks by escaped length. **Lead ruling, the same fail-closed
+pattern:** the gate does not switch to robots.cc semantics; robots.cc is one more reading. `rcc_blocked` is the
+gate's own robots.cc-style reading, written from that description, not from the emulation's code (UNVERIFIED against
+robots.cc itself): rule hex upper-cased, raw non-ASCII written %XX, nothing decoded, the path as given, `*` and `$`,
+an allow ending in `/index.htm(l)` also allowing its directory exactly, escaped length ranking, allow on a tie. A
+path where it decides otherwise than the gate's RFC verdict is `reader_disagreement`, a per-path review like
+`specificity_ambiguous` (so want=block with such a path is review, never blocked / ok); `/robots.txt` stays allowed in
+both. **Long lines:** any line over 16,663 UTF-8 bytes is `long_line` for every crawler; that review comes before any
+path is judged, so the robots.cc-style reading never needs to model the cut itself. **Review item:** a malformed
+user-agent value's leading `[A-Za-z_-]` run (Google's token: `Claude3`, `Claude 3`, `Claude.ai`, `bot2`) falls under
+the partial-token rule; this also reaches the earlier invisible / look-alike / invalid-UTF-8 agent cases, whose
+leading run (`C`, `Cla`, `G`) is part of other crawlers' tokens, and the pool now plants that. **Product note:** a
+reachable Google-Extended result carries a `notes` entry when a Googlebot group of its own blocks paths (Google-
+Extended content is gathered by Googlebot's crawl); notes never change a verdict. **Claims fixed:** the code comment
+that the encoded reading is "as Google's parser is understood to" rank now says it is what 2.2.2 describes, with
+robots.cc checked separately; the round-1 timing figure is corrected above. The oracle applies the same three rules
+with its own code (a character-level dynamic-programming matcher for the literal reading, its own escaping, its own
+long-line and leading-run checks). Pool: the existing `/%7euser/` against `/~user/home` row is now
+`reader_disagreement`; new `robots_cc_differs` (6 per seed: unreserved escape both ways, lower-case hex, the
+index.html directory, escaped-length priority) and `long_line` (3 per seed); `partial_agent` gains `Claude3`,
+`Claude.ai`, `Claude 3` and `bot2`. Tests: all 11 robotscc8 cases (review, never reachable / ok), the robots.cc
+reading on its own, the 16,663-byte boundary, the 53 token values of tokens8 under both `*` fallbacks (covering its 72 ruling misses), the
+Googlebot note. The reviewer's scripts now show 0 false allows and 0 false oks in robotscc8 and 0 ruling misses in
+tokens8 (72 before). Seven hand mutations of the new rules each fail a test. C3 pins regenerated (C3 files only);
+DEV seeds: 0 mismatches.
+
+AEGIS round 9 for SEO-C3 (Nov 28 2026, on f5c482a1): fresh seeds, the must-nevers, the 78-reading grid and the long
+exhaustive reruns held. Two Highs, both in the robots.cc-style reading. **Index rule:** robots.cc derives `<dir>/$`
+for an allow whose text from its last `/` STARTS WITH `/index.htm` (`index.html$`, `index.html?x`, `index.htm*`,
+`index.htmlx`, `index.html.gz`), not only one that ends with `index.htm(l)`; the gate and the oracle used the
+narrower rule, giving 45 false oks out of 55 in rcc9_index under want=block. Both now use the starts-with rule (the
+derived pattern ranks by its own escaped length, so `/*/index.html$` gives `/*/$` and still loses to `/shop/`).
+**/robots.txt exemption:** it matched on decoded octets, so `/%72obots.txt` and the like were exempt from both
+readings (20 false allows in rcc9_robotstxt). Only the literal path `/robots.txt` is exempt now; every other
+spelling goes through both readings, so `Disallow: /` blocks it and `Disallow: /robots.txt` sends it to
+`reader_disagreement` review. **Timing (review, accepted, not optimised):** the reviewer measured 0.70 s CPU
+(timing9 worst, 0.696 s, long escaped rules, 499,014 bytes) and 1.61 s CPU on the round-5 timing5 cases with the two
+readings of round 8. Tests: all 55 rcc9_index cases (50 review, 5 blocked / ok where robots.cc blocks too), index-rule
+edges, all 20 rcc9_robotstxt cases and the disagreement guard on a decoded spelling. Pool: `robots_cc_differs` gains
+three index-rule allows and a `/%72obots.txt` case. The reviewer's scripts now show 0 false oks and 0 false allows.
+C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+
