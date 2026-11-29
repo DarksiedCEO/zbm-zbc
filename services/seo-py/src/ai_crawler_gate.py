@@ -40,9 +40,11 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   longer than 2,000 characters (the parser cuts it), has more than two ``*`` (a fail-closed cap; matching itself is
   linear), or has a percent escape of a reserved or other non-unreserved ASCII character (a fail-closed policy: the
   gate matches these octet by octet as 2.2.2 says, but Wave 1 decodes "%2F" to "/" and "%2A" to a wildcard, so
-  readers disagree); and for every crawler when a key that is not user-agent, allow or disallow reads as one
-  once invisible characters and look-alikes are folded and everything but letters is set aside ("Dis" + soft hyphen
-  + "allow", "User agent");
+  readers disagree); and for every crawler when a key that is not user-agent, allow or disallow looks like one once
+  invisible characters and look-alikes are folded and everything but letters is set aside: its letters equal one
+  ("Dis" + soft hyphen + "allow", "User agent"), start with one ("Disallowed", "User-agents") or are within two
+  edits of one ("Disalow", "Diasllow"), or a known key is followed by whitespace with no colon ("Disallow /"),
+  since a lenient reader takes these as the directive;
 - a user-agent value is stripped of space, tab, VT and FF (as Google's parser strips ASCII whitespace), then is valid
   when it is exactly ``*`` or a token of letters, "_" and "-" with an optional "/version";
 - review ``robots_ambiguous_user_agent`` when a valid token has the crawler's letters but is not its token
@@ -54,8 +56,12 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   groups (named groups merged, else ``*``) and the gate matches rules itself, never with Wave 1's regex matcher:
   rule and path become octets (``octets``: an escape of an unreserved character decoded, every other escape and raw
   non-ASCII kept as escaped octets, nothing decoded to Unicode), ``matches`` compares them with prefix / leftmost
-  find / suffix only, the rule with the most normalised octets wins, allow on a tie (so equivalent spellings go to
-  allow), an empty disallow matches nothing, /robots.txt is always allowed; a disallowed path is ``robots_disallowed``.
+  find / suffix only. Specificity (2.2.2, "percent-encoded prior to comparison") is the length of the canonical
+  encoded form (``encoded_length``: an unreserved escape 1, every other octet 3, "*" and "$" 1); the longest
+  matching rule wins, allow on a tie. The same winner is also computed with the decoded count and the as-written
+  count; when the three readings disagree on allow or block, the path is review ``specificity_ambiguous``, never a
+  guess. An empty disallow matches nothing, /robots.txt is always allowed; a disallowed path is
+  ``robots_disallowed``.
 
 HTTP (not Google-Extended): no baseline ``baseline_not_fetched``, a baseline that is not 2xx ``baseline_not_ok``
 (nothing else is judged: the site is not answering anyone); no probe ``probe_not_fetched``, no edge results
@@ -88,7 +94,8 @@ BLOCKING = frozenset({"robots_disallowed", "robots_unreachable", "cdn_blocks", "
                       "probe_denied"})
 REVIEW_REASONS = frozenset({"robots_not_fetched", "robots_redirect_unresolved", "robots_rate_limited",
                             "robots_over_limits", "robots_suspect_rule", "robots_ambiguous_user_agent",
-                            "path_ambiguous_encoding", "baseline_not_fetched", "baseline_not_ok", "probe_not_fetched",
+                            "path_ambiguous_encoding", "specificity_ambiguous", "baseline_not_fetched",
+                            "baseline_not_ok", "probe_not_fetched",
                             "edge_not_reported", "probe_inconclusive", "probe_conflict", "spoofed_probe_denied"})
 FIX_LAYER = {"robots_disallowed": "robots", "robots_unreachable": "robots", "cdn_blocks": "cdn", "waf_blocks": "waf",
              "bot_fight_blocks": "bot_fight", "probe_denied": "origin"}
@@ -107,7 +114,8 @@ _EOL = re.compile(r"\r\n|\r|\n")
 _AGENT = re.compile(r"\*|([A-Za-z_-]+)(?:/[!-~]*)?")      # a bare "*", or a token with an optional "/version"
 _UA_STRIP = " \t\x0b\x0c"                      # ASCII whitespace a reader strips around a user-agent value
 # "*" and the characters that look like it; a malformed value holding any of these may be read as the global group
-STAR_LIKE = frozenset("*\uff0a\ufe61\u2217\u204e\u066d\u2731\u2732\u2733\u273a\u2722\u22c6\u2055\u2042")
+STAR_LIKE = frozenset("*\uff0a\ufe61\u2217\u204e\u066d\u2731\u2732\u2733\u273a\u2722\u22c6\u2055\u2042"
+                      "\u2051\u229b\ua673\u273b\u273d\u274b\u2736\u20f0\U0001031f")
 _ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 _HEX2 = re.compile(r"[0-9A-Fa-f]{2}")
 _PATH = re.compile(r"/(?:[!-\"$-~]){0,%d}" % (MAX_PATH - 1))
@@ -334,11 +342,32 @@ def matches(rule: tuple, path: str) -> bool:
 _ROBOTS_TXT = "/robots.txt"
 
 
+_DIRECTIVE_LETTERS = ("useragent", "allow", "disallow")
+
+
+def _within_two_edits(a: str, b: str) -> bool:
+    """Levenshtein distance of at most 2 (insert, delete, substitute), with an early length cut."""
+    if abs(len(a) - len(b)) > 2:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] <= 2
+
+
+def _looks_like_directive(letters: str) -> bool:
+    """An unknown key whose letters equal, start with, or are within two edits of user-agent, allow or disallow."""
+    return bool(letters) and any(letters.startswith(d) or _within_two_edits(letters, d) for d in _DIRECTIVE_LETTERS)
+
+
 def _star_like(value: str) -> bool:
     """A malformed user-agent value with "*" or a look-alike of it anywhere once invisible characters and whitespace
     are set aside, or a "%2A" escape."""
     t = "".join(c for c in unicodedata.normalize("NFKC", value) if not (_odd(c) or c.isspace()))
-    return any(c in STAR_LIKE for c in t) or "%2a" in t.lower()
+    return any(c in STAR_LIKE for c in t) or "%2a" in t.lower() or "%252a" in t.lower()
 
 
 def _letters(text: str) -> str:
@@ -375,7 +404,12 @@ def _read(text: str) -> _View:
     out, groups, in_agents, rule_lines = [], 0, False, 0
     for raw in lines:
         body = raw.split("#", 1)[0].strip(" \t")
-        if not body or ":" not in body:
+        if not body:
+            continue
+        if ":" not in body:
+            first = body.split(None, 1)
+            if len(first) == 2 and _letters(first[0]) in _DIRECTIVE_LETTERS:
+                view.suspect_all = True        # "Disallow /": a lenient reader takes it as the directive
             continue
         key, value = body.split(":", 1)
         key, value = key.strip(" \t"), value.strip(" \t")
@@ -410,8 +444,8 @@ def _read(text: str) -> _View:
                 out.append("allow:")           # a no-op rule keeps the group structure
             else:
                 out.append(f"{kind}: {value}")
-        elif _letters(key) in ("useragent", "allow", "disallow"):
-            view.suspect_all = True            # a key hiding behind invisible or look-alike letters
+        elif _looks_like_directive(_letters(key)):
+            view.suspect_all = True            # hidden, prefixed or misspelt: "Dis\u00adallow", "Disallowed", "Disalow"
     if rule_lines > MAX_RULE_LINES:
         view.over_limits = True
         return view
@@ -421,28 +455,59 @@ def _read(text: str) -> _View:
     return view
 
 
-def _decide(view: _View, rules: list, path: str) -> Optional[str]:
-    """The disallow pattern that wins for ``path``, or None when the path is allowed: the longest matching rule
-    (RFC 9309 2.2.2: the most octets, counted on the same normalised octets ``octets`` builds for matching, so
-    "/%41" and "/A" are equal) wins, allow on a tie; an
-    empty disallow matches nothing; /robots.txt is always allowed. Matching is ``matches`` on
-    octets, never Wave 1's regex matcher."""
+def encoded_length(pattern: str) -> int:
+    """Specificity, RFC 9309 2.2.2 ("percent-encoded prior to comparison"): the length of the canonical encoded form.
+    An escape of an unreserved character decodes to 1; every other octet (a kept %XX escape, raw non-ASCII as UTF-8, a
+    "%" that starts no escape) is written %XX and counts 3; raw ASCII, "*" and "$" count 1."""
+    n, i, size = len(pattern), 0, 0
+    while i < n:
+        ch = pattern[i]
+        if ch == "%" and i + 3 <= n and _HEX2.fullmatch(pattern, i + 1, i + 3):
+            b = int(pattern[i + 1:i + 3], 16)
+            size += 1 if b < 0x80 and chr(b) in _UNRESERVED else 3
+            i += 3
+            continue
+        size += 3 if ch == "%" else 1 if ch.isascii() else 3 * len(ch.encode("utf-8", "surrogatepass"))
+        i += 1
+    return size
+
+
+# The specificity readings: the encoded one ranks (as Google's parser is understood to, UNVERIFIED); the decoded one
+# (AEGIS round 3) and the as-written one (round 2) are checked, and any disagreement is review, never a guess.
+READINGS = (("encoded", encoded_length), ("decoded", lambda p: len(octets(p))),
+            ("written", lambda p: len(p.encode("utf-8", "surrogatepass"))))
+
+
+def _winner(matching: list, measure) -> Optional[str]:
+    best = None
+    for allow, pattern in matching:
+        size = measure(pattern)
+        if best is None or size > best[0] or (size == best[0] and allow and not best[1]):
+            best = (size, allow, pattern)
+    return None if best is None or best[1] else best[2]
+
+
+def _decide(view: _View, rules: list, path: str) -> tuple:
+    """("allowed", None), ("blocked", winning disallow pattern) or ("ambiguous", None) for ``path``. The longest
+    matching rule wins, allow on a tie, under each of ``READINGS``; when the readings do not all give the same
+    allow / block answer the path is ambiguous. An empty disallow matches nothing; /robots.txt is always allowed.
+    Matching is ``matches`` on octets, never Wave 1's regex matcher."""
     p = octets(path)
     if p == _ROBOTS_TXT:
-        return None
-    best = None
+        return "allowed", None
+    matching = []
     for allow, pattern in rules:
         if pattern == "" and not allow:
             continue
         compiled = view.compiled.get(pattern)
         if compiled is None:
             compiled = view.compiled[pattern] = compile_rule(pattern)
-        if not matches(compiled, p):
-            continue
-        size = len(octets(pattern))     # RFC 9309 2.2.2: the most octets, counted after the same normalisation
-        if best is None or size > best[0] or (size == best[0] and allow and not best[1]):
-            best = (size, allow, pattern)
-    return None if best is None or best[1] else best[2]
+        if matches(compiled, p):
+            matching.append((allow, pattern))
+    winners = [_winner(matching, measure) for _name, measure in READINGS]
+    if len({w is None for w in winners}) > 1:
+        return "ambiguous", None
+    return ("allowed", None) if winners[0] is None else ("blocked", winners[0])
 
 
 def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, paths: tuple) -> tuple:
@@ -483,10 +548,13 @@ def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, path
         key = (mine, path)
         if key not in view.cache:
             view.cache[key] = _decide(view, rules, path)
-        rule = view.cache[key]
-        if rule is not None:
+        outcome, rule = view.cache[key]
+        if outcome == "blocked":
             blocked.add(path)
             evidence.append(f"robots.txt {path}: disallow: {rule} ({kind} group)")
+        elif outcome == "ambiguous":
+            reasons.add("specificity_ambiguous")
+            evidence.append(f"robots.txt {path}: the winning rule depends on how octets are counted")
     if blocked:
         reasons.add("robots_disallowed")
     return reasons, blocked, evidence

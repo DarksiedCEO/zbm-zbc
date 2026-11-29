@@ -62,7 +62,7 @@ class Corpus(unittest.TestCase):
             "robots_redirect_unresolved", "robots_over_limits", "robots_suspect_rule", "robots_ambiguous_user_agent",
             "path_ambiguous_encoding", "cdn_blocks", "waf_blocks", "bot_fight_blocks", "probe_denied",
             "spoofed_probe_denied", "probe_conflict", "probe_inconclusive", "baseline_not_ok",
-            "baseline_not_fetched", "probe_not_fetched", "edge_not_reported"})
+            "baseline_not_fetched", "probe_not_fetched", "edge_not_reported", "specificity_ambiguous"})
         self.assertGreaterEqual(min(reasons.values()), 5, reasons)
 
     def test_every_scenario_is_scheduled_exactly(self):

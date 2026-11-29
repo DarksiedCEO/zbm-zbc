@@ -225,7 +225,7 @@ def test_a_key_that_hides_a_directive_is_review_for_everyone(key):
 
 
 def test_an_unknown_ordinary_record_is_ignored():
-    assert one("User-agent: *\nCrawl-delay: 5\nDisalow: /\nNoindex: /\n").verdict == "reachable"
+    assert one("User-agent: *\nCrawl-delay: 5\nNoindex: /\n").verdict == "reachable"   # misspelt keys: review
 
 
 def worst_case():
@@ -305,45 +305,114 @@ def test_the_matcher_agrees_with_the_oracle_matcher_on_escape_heavy_rules():
 
 
 # AEGIS round 2: specificity is the most octets (RFC 9309 2.2.2), counted as UTF-8 octets of the pattern as written
-# AEGIS rounds 2-3: specificity is counted on the same normalised octets the rule is matched on (RFC 9309 2.2.2:
-# octets are normalised before comparison), so a raw and an escaped spelling of one octet count the same
+# AEGIS rounds 2-4: the encoded reading of RFC 9309 2.2.2 ranks (unreserved escape 1, every other octet 3); when the
+# decoded (round 3) or as-written (round 2) count would give another answer the path is review, never reachable
 SPECIFICITY = [
-    ("Disallow: /\u00e9\u00e9\nAllow: /%C3\n", "/%C3%A9%C3%A9", "blocked"),            # 5 octets beat 2
-    ("Disallow: /\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC", "blocked"),                   # 4 beat 3
-    ("Disallow: /a\u00e9\nAllow: /a%C3\n", "/a%C3%A9x", "blocked"),                     # 4 beat 3
-    ("Disallow: /\u20ac\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC%E2%82%AC", "blocked"),    # 7 beat 3
-    # the five cases of inq3-c3 specificity3.py (25 false allows before the fix)
+    ("Disallow: /\u00e9\u00e9\nAllow: /%C3\n", "/%C3%A9%C3%A9", "blocked"),            # 13/7, 5/2, 5/4
+    ("Disallow: /\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC", "review"),                    # written 4/7
+    ("Disallow: /a\u00e9\nAllow: /a%C3\n", "/a%C3%A9x", "review"),                      # written 4/5
+    ("Disallow: /\u20ac\u20ac\nAllow: /%E2%82\n", "/%E2%82%AC%E2%82%AC", "review"),     # written 7/7 tie
     ("Disallow: /\u5546\u54c1/\u975e\u516c\u958b\nAllow: /%E5%95%86%E5%93%81/\n",
-     "/%E5%95%86%E5%93%81/%E9%9D%9E%E5%85%AC%E9%96%8B/a", "blocked"),
-    ("Disallow: /gr\u00f6\u00dfe/privat\nAllow: /gr%C3%B6%C3%9Fe/\n", "/gr%C3%B6%C3%9Fe/privat/x", "blocked"),
-    ("Disallow: /abc/x\nAllow: /%61%62%63/\n", "/abc/x", "blocked"),
-    # equivalent spellings: equal length, allow wins the tie (the round-3 false-block item)
-    ("Disallow: /%41\nAllow: /A\n", "/A", "reachable"),
-    ("Disallow: /A\nAllow: /%41\n", "/A", "reachable"),
-    ("Disallow: /%E3%83%84\nAllow: /\u30c4\n", "/%E3%83%84", "reachable"),
+     "/%E5%95%86%E5%93%81/%E9%9D%9E%E5%85%AC%E9%96%8B/a", "review"),                     # written 17/20
+    ("Disallow: /gr\u00f6\u00dfe/privat\nAllow: /gr%C3%B6%C3%9Fe/\n", "/gr%C3%B6%C3%9Fe/privat/x", "review"),
+    ("Disallow: /abc/x\nAllow: /%61%62%63/\n", "/abc/x", "review"),                      # written 6/11
+    ("Disallow: /%41\nAllow: /A\n", "/A", "review"),                                     # written 4/2
+    ("Disallow: /A\nAllow: /%41\n", "/A", "reachable"),                                  # every reading ties or allows
+    ("Disallow: /%E3%83%84\nAllow: /\u30c4\n", "/%E3%83%84", "review"),                 # written 10/4
     ("Disallow: /\u30c4\nAllow: /%E3%83%84\n", "/%E3%83%84", "reachable"),
     ("Disallow: /\u20ac\u20ac\nAllow: /%E2%82%AC%E2%82%AC\n", "/%E2%82%AC%E2%82%AC", "reachable"),
-    ("Disallow: /%e2%82%ac\nAllow: /%E2%82%AC\n", "/%E2%82%AC", "reachable"),
-    ("Disallow: /%61*$\nAllow: /a*$\n", "/ab", "reachable"),                           # "*" and "$" count 1
+    ("Disallow: /%e2%82%ac\nAllow: /%E2%82%AC\n", "/%E2%82%AC", "reachable"),            # equal in every reading
+    ("Disallow: /%61*$\nAllow: /a*$\n", "/ab", "review"),                                # written 6/4
+    ("Disallow: /%C3%B1o/x\nAllow: /%C3%B1\n", "/%C3%B1o/x/y", "blocked"),               # every reading blocks
 ]
 
 
 @pytest.mark.parametrize("rules, path, verdict", SPECIFICITY)
-def test_the_rule_with_more_normalised_octets_wins(rules, path, verdict):
+def test_specificity_ranks_encoded_and_disagreement_is_review(rules, path, verdict):
     out = run(cfg("User-agent: *\n" + rules, paths=(path,)))
     assert {v.verdict for v in out.values()} == {verdict}
+    if verdict == "review":
+        assert {v.reasons for v in out.values()} == {("specificity_ambiguous",)}
 
 
-def test_the_inq3_repro_has_no_false_allow():
-    rows = [r for r in SPECIFICITY[4:7]] + [SPECIFICITY[1], SPECIFICITY[2]]
-    for rules, path, _v in rows:
-        assert all(v.verdict == "blocked" for v in run(cfg("User-agent: *\n" + rules, paths=(path,))).values())
+# inq4-c3 specificity4.py: the encoded reading blocks, the decoded one allows, so each is review (never reachable)
+INQ4 = [("/\u5546\u54c1/", "/*/index.html", "/%E5%95%86%E5%93%81/index.html"),
+        ("/gr\u00f6\u00dfe/", "/*/index.html", "/gr%C3%B6%C3%9Fe/index.html"),
+        ("/caf\u00e9", "/*.html$", "/caf%C3%A9.html"), ("/\u00e9", "/*$", "/%C3%A9"),
+        ("/%E5%95%86%E5%93%81/", "/*/index.html", "/%E5%95%86%E5%93%81/index.html"),
+        ("/gr%C3%B6%C3%9Fe/", "/*/index.html", "/gr%C3%B6%C3%9Fe/index.html")]
+
+
+@pytest.mark.parametrize("disallow, allow, path", INQ4)
+def test_inq4_cases_are_never_reachable(disallow, allow, path):
+    out = run(cfg(f"User-agent: *\nDisallow: {disallow}\nAllow: {allow}\n", paths=(path,)))
+    assert {(v.verdict, v.reasons) for v in out.values()} == {("review", ("specificity_ambiguous",))}
+
+
+def three_readings(rule):
+    """The test's own counts: (encoded, decoded, as written)."""
+    enc = dec = 0
+    i = 0
+    while i < len(rule):
+        if rule[i] == "%" and len(rule) >= i + 3 and all(c in "0123456789abcdefABCDEF" for c in rule[i + 1:i + 3]):
+            b = int(rule[i + 1:i + 3], 16)
+            enc += 1 if chr(b) in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~" else 3
+            dec += 1
+            i += 3
+            continue
+        k = len(rule[i].encode("utf-8"))
+        enc += 3 if rule[i] == "%" else 1 if k == 1 else 3 * k
+        dec += k
+        i += 1
+    return enc, dec, len(rule.encode("utf-8"))
+
+
+def test_never_reachable_when_any_reading_blocks():
+    """Differential (round 4): over random raw / escaped rule pairs, whenever any of the three readings of 2.2.2
+    makes the disallow win, the gate's answer is blocked or review, never reachable."""
+    checked = 0
+    for seed in range(5):
+        rnd = random.Random(41000 + seed)
+        for _ in range(800):
+            text, path = mixed_spelling_case(rnd)
+            d, a = (line.split(": ", 1)[1] for line in text.splitlines()[1:])
+            p = gate.octets(path)
+            if not (gate.matches(gate.compile_rule(d), p) and gate.matches(gate.compile_rule(a), p)):
+                continue
+            if d == "" or not any(x > y for x, y in zip(three_readings(d), three_readings(a))):
+                continue
+            checked += 1
+            assert run(cfg(text, paths=(path,)))["ClaudeBot"].verdict != "reachable", (text, path)
+    assert checked > 300
+
+
+LENIENT_UA = ["User-agent: Google-Extended", "User-agent Google-Extended", "User agent: Google-Extended",
+              "User-agents: Google-Extended"]
+LENIENT_RULE = ["Disallow /", "Disallowed: /", "Disallow-all: /", "Disalow: /", "Dissallow: /", "Dissalow: /",
+                "Diasllow: /", "Disallaw: /", "Disallow: /"]
+
+
+@pytest.mark.parametrize("ua", LENIENT_UA)
+@pytest.mark.parametrize("rule", LENIENT_RULE)
+def test_google_lenient_directive_forms_are_never_reachable(ua, rule):
+    """inq4-c3 key_lenient.out: 26 forms came out reachable; a lenient reader takes them as directives."""
+    v = run(cfg(f"{ua}\n{rule}\n"))["Google-Extended"]
+    if (ua, rule) == (LENIENT_UA[0], LENIENT_RULE[-1]):
+        assert v.verdict == "blocked"
+    else:
+        assert v.verdict == "review" and "robots_suspect_rule" in v.reasons
+
+
+@pytest.mark.parametrize("key", ["Crawl-delay", "Host", "Sitemap", "Request-rate", "Noindex", "Clean-param"])
+def test_ordinary_other_records_stay_ignored(key):
+    assert one(f"User-agent: *\n{key}: 5\nDisallow: /admin/\n").verdict == "reachable"
 
 
 @pytest.mark.parametrize("agent", ["* all", "*\tall crawlers", "*\x0bcrawlers", "*bot", "*(any)", "*/1.0", "*/",
                                    "\u00a0*", "\u3000*", "\u200b*", "\ufeff*", "\u2028*", "\uff0a", "\u2217",
                                    "\u204e", "\u066d", "\ufe61", "\u2731", "*\u0301", "Claude*", "%2A", "%2a",
-                                   "\\*", "'*'", '"*"', "*\u00a0all"])
+                                   "\\*", "'*'", '"*"', "*\u00a0all", "\u2051", "\u229b", "\ua673", "\u273b",
+                                   "\u273d", "\u274b", "\u2736", "x\u20f0", "\U0001031f", "%252A", "%252a"])
 def test_a_malformed_star_user_agent_is_review_for_everyone(agent):
     out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
     assert {v.reasons for v in out.values()} == {("robots_ambiguous_user_agent",)}

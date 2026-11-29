@@ -47,16 +47,22 @@ NEAR_MISS = {"OAI-SearchBot": ("OAISearchBot", "OAI_SearchBot"), "PerplexityBot"
 LOOKALIKE = {"OAI-SearchBot": (5, "\u0435"), "PerplexityBot": (1, "\u0435"), "Google-Extended": (1, "\u043e"),
              "ClaudeBot": (2, "\u0430"), "Bingbot": (5, "\u03bf")}
 INVISIBLES = ("\u200b", "\u2060", "\ufeff", "\u00ad")
-# (disallow, allow, path, blocked): a raw and an escaped spelling side by side; specificity is counted on the
-# normalised octets both are matched on, so equivalent spellings tie and go to allow (AEGIS C3 round 3)
-MIXED_SPELLING = (      # Spanish letters only: the shared fixture scan percent-decodes paths and allows no others
-    ("/canci\u00f3n/privado", "/canci%C3%B3n/", "/canci%C3%B3n/privado/a", True),
-    ("/a\u00f1o/privado", "/a%C3%B1o/", "/a%C3%B1o/privado/x", True),
-    ("/abc/x", "/%61%62%63/", "/abc/x", True),
-    ("/%C3%BC", "/\u00fc", "/%C3%BC", False),
-    ("/%41", "/A", "/A", False),
-    ("/\u00fc", "/%C3%BC", "/%C3%BC", False),
+# (disallow, allow, path, outcome): a raw and an escaped spelling side by side. The encoded reading of RFC 9309 2.2.2
+# ranks; when the decoded or as-written count would give another answer the outcome is review (AEGIS C3 round 4).
+# Spanish letters only: the shared fixture scan percent-decodes paths and allows no others.
+MIXED_SPELLING = (
+    ("/canci\u00f3n/privado", "/canci%C3%B3n/", "/canci%C3%B3n/privado/a", "blocked"),
+    ("/a\u00f1o/privado", "/a%C3%B1o/", "/a%C3%B1o/privado/x", "blocked"),
+    ("/%C3%B1o/x", "/%C3%B1", "/%C3%B1o/x/y", "blocked"),
+    ("/\u00fc", "/%C3%BC", "/%C3%BC", "reachable"),
+    ("/abc/x", "/%61%62%63/", "/abc/x", "review"),            # written: the allow is longer
+    ("/%C3%BC", "/\u00fc", "/%C3%BC", "review"),              # written: the disallow is longer
+    ("/%41", "/A", "/A", "review"),
+    ("/\u00e9", "/*$", "/%C3%A9", "review"),                  # encoded 7 vs 3; decoded and written tie
+    ("/a\u00f1o/", "/*/index", "/a%C3%B1o/index", "review"),   # encoded 10 vs 8; decoded 6 vs 8
 )
+LENIENT_KEYS = ("Disallow /", "Disallowed: /", "Disalow: /", "Dissallow: /", "Disallow-all: /", "Diasllow: /",
+                "Disallaw: /", "User-agents: *")
 # malformed user-agent values a reader may take as the global group
 STAR_FORMS = ("* all", "*\tall crawlers", "*\x0bcrawlers", "*bot", "*/1.0", "\u00a0*", "\u3000*", "\u200b*",
               "\uff0a", "\u2217", "%2A")
@@ -76,7 +82,7 @@ ROBOTS_SCENARIOS = (
     ("robots_5xx", 5), ("robots_429", 4), ("robots_redirect", 5), ("robots_not_fetched", 4),
     ("rules_before_agent", 4), ("empty_disallow", 5), ("googlebot_is_not_extended", 5),
     ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4), ("malformed_star_agent", 6),
-    ("mixed_spelling_specificity", 8), ("ascii_ws_star", 3),
+    ("mixed_spelling_specificity", 10), ("lenient_key", 5), ("ascii_ws_star", 3),
 )
 HTTP_SCENARIOS = (
     ("waf_block", 12), ("cdn_block", 8), ("bot_fight_challenge", 12), ("bot_fight_verified_exempt", 10),
@@ -256,11 +262,17 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
         for c in CRAWLERS:
             out[c]["reasons"].add("robots_ambiguous_user_agent")   # a reader may take it as the global group
     elif scenario == "mixed_spelling_specificity":
-        disallow, allow, path, blocked = s.pick(MIXED_SPELLING)
+        disallow, allow, path, outcome = s.pick(MIXED_SPELLING)
         need(path)
         lines += ["", f"User-agent: {t}", *s.shuffled([f"Disallow: {disallow}", f"Allow: {allow}"])]
-        if blocked:
+        if outcome == "blocked":
             block(t, path)
+        elif outcome == "review":
+            out[t]["reasons"].add("specificity_ambiguous")
+    elif scenario == "lenient_key":
+        lines += ["", f"User-agent: {t}", s.pick(LENIENT_KEYS)]
+        for c in CRAWLERS:
+            out[c]["reasons"].add("robots_suspect_rule")
     elif scenario == "ascii_ws_star":
         lines = ["User-agent: " + s.pick(["\x0b*", "\x0c*", "\x0b* \x0c"]), "Disallow: /"]   # stripped: "*"
         for c in CRAWLERS:

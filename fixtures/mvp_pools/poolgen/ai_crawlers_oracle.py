@@ -10,25 +10,26 @@ robots.txt
   (``robots_redirect_unresolved``; RFC 9309 2.3.1.2 asks crawlers to follow at least five); 429: review
   (``robots_rate_limited``); any other 4xx: every path allowed (2.3.1.3); 5xx: every path blocked
   (``robots_unreachable``, 2.3.1.4);
-- 2xx: the body is UTF-8 (invalid bytes arrive as lone surrogates). Over 512,000 bytes, over 20,000 lines or over 4,096
-  allow / disallow lines: review (``robots_over_limits``). A leading BOM is ignored. Lines end at CR, LF or CRLF only.
-  ``#`` starts a comment. Keys: user-agent (also "useragent", "_" for "-", any case), allow, disallow; any other
-  record is ignored and does not end a run of user-agent lines (2.2.4). A key that is none of these but reads as one
-  once invisible characters and look-alikes are folded: review for every crawler (``robots_suspect_rule``);
+- 2xx: the body is UTF-8 (invalid bytes arrive as lone surrogates). Over 512,000 bytes, over 20,000 lines or over
+  4,096 allow / disallow lines: review (``robots_over_limits``). A leading BOM is ignored. Lines end at CR, LF or CRLF
+  only. ``#`` starts a comment. Keys: user-agent (also "useragent", "_" for "-", any case), allow, disallow; any other
+  record is ignored and does not end a run of user-agent lines (2.2.4). A key that is none of these but whose folded
+  letters equal, start with or are within two edits of one, or a known key then whitespace and no colon: review for
+  every crawler (``robots_suspect_rule``);
 - a user-agent value, stripped of space, tab, VT and FF, is exactly ``*`` or a token of letters, "_" and "-",
   optionally followed by "/version". A token that is not the crawler's but has the crawler's letters (case, "-" and
   "_" aside), or a malformed value whose folded letters (the gate's look-alike fold, vendored as ``lookalikes.py``)
-  contain the crawler's, or a malformed value holding ``*``, a look-alike of it or "%2A" (every crawler): review
+  contain the crawler's, or a malformed value holding ``*``, a look-alike of it, "%2A" or "%252A" (every crawler): review
   (``robots_ambiguous_user_agent``). A malformed value addresses no crawler;
 - a rule holding a control, line-separator, invisible (format or default-ignorable) or surrogate character, U+2800,
   or any whitespace but space and tab, longer than 2,000 characters, with more
   than two ``*``, or with a percent escape of a reserved or other non-unreserved ASCII character, in a group that
   applies to the crawler: review (``robots_suspect_rule``);
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else the crawler's named groups
-  (merged), or the ``*`` groups, or none; the matching rule with the most normalised octets wins (equivalent spellings
-  tie), allow on a tie, an empty disallow matches nothing (matching is octet by octet: unreserved escapes decoded,
-  every other escape and raw non-ASCII kept as escaped octets), /robots.txt is always allowed; a disallowed path is
-  ``robots_disallowed``.
+  (merged), or the ``*`` groups, or none; specificity is the canonical encoded length (unreserved escape 1, every
+  other octet 3), allow on a tie, and when the decoded or as-written count gives another answer the path is
+  ``specificity_ambiguous``; an empty disallow matches nothing (matching is octet by octet), /robots.txt is always
+  allowed; a disallowed path is ``robots_disallowed``.
 HTTP (not Google-Extended, which sends no requests)
 - no baseline: ``baseline_not_fetched``; a baseline that is not 2xx: ``baseline_not_ok`` (nothing else is judged);
 - no probe: ``probe_not_fetched``; no edge results: ``edge_not_reported`` (nothing else is judged);
@@ -53,7 +54,8 @@ UNRESERVED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 TOKEN = re.compile(r"(\*)|([A-Za-z_-]+)(/[!-~]*)?")
 ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 FOLD = lookalikes.Table()          # the gate's fold, from a byte-identical vendored copy (tests pin the bytes)
-STARS = "*\uff0a\ufe61\u2217\u204e\u066d\u2731\u2732\u2733\u273a\u2722\u22c6\u2055\u2042"
+STARS = ("*\uff0a\ufe61\u2217\u204e\u066d\u2731\u2732\u2733\u273a\u2722\u22c6\u2055\u2042\u2051\u229b\ua673\u273b"
+         "\u273d\u274b\u2736\u20f0\U0001031f")
 
 
 def letters(text: str) -> str:
@@ -67,9 +69,24 @@ def odd_char(ch: str) -> bool:
         lookalikes.is_invisible(ch)
 
 
+def edits(a: str, b: str) -> int:
+    """Levenshtein distance, plain dynamic programming."""
+    row = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        diag, row[0] = row[0], i
+        for j in range(1, len(b) + 1):
+            diag, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, diag + (a[i - 1] != b[j - 1]))
+    return row[-1]
+
+
+def directive_like(word: str) -> bool:
+    return word != "" and any(word.startswith(d) or edits(word, d) <= 2 for d in ("useragent", "allow", "disallow"))
+
+
 def starry(value: str) -> bool:
     kept = [ch for ch in unicodedata.normalize("NFKC", value) if not odd_char(ch) and not ch.isspace()]
-    return any(ch in STARS for ch in kept) or "%2a" in "".join(kept).lower()
+    flat = "".join(kept).lower()
+    return any(ch in STARS for ch in kept) or "%2a" in flat or "%252a" in flat
 
 
 def bad_escape(text: str) -> bool:
@@ -96,6 +113,11 @@ def norm(text: str) -> list:
             out.extend(256 + b for b in ch.encode("utf-8", "surrogatepass"))
         i += 1
     return out
+
+
+def encoded_size(value: str) -> int:
+    """The canonical percent-encoded form's length: an unreserved escape is 1 character, every other octet 3."""
+    return sum(1 if o < 256 else 3 for o in norm(value))     # norm marks every escaped octet as 256 + octet
 
 
 def glob(pattern: str, path: str) -> bool:
@@ -130,7 +152,12 @@ def read_robots(text: str):
     groups, ambiguous, suspect_all, rule_lines, in_agents = [], {n: False for n in NAMES}, False, 0, False
     for raw in lines:
         body = raw.split("#", 1)[0].strip(" \t")
-        if not body or ":" not in body:
+        if not body:
+            continue
+        if ":" not in body:
+            parts = body.split(None, 1)
+            if len(parts) == 2 and letters(parts[0]) in ("useragent", "allow", "disallow"):
+                suspect_all = True
             continue
         key, value = body.split(":", 1)
         key, value = key.strip(" \t"), value.strip(" \t")
@@ -155,7 +182,7 @@ def read_robots(text: str):
                 odd = any(odd_char(ch) for ch in value) or len(value) > 2000 or value.count("*") > 2 \
                     or bad_escape(value)
                 groups[-1][1].append((k == "allow", value, odd))
-        elif letters(key) in ("useragent", "allow", "disallow"):
+        elif directive_like(letters(key)):
             suspect_all = True
     if rule_lines > 4096:
         return True, False, [], {}
@@ -195,14 +222,19 @@ def robots_reasons(cfg: dict, name: str) -> tuple[set, set]:
             continue
         if norm(path) == norm("/robots.txt"):
             continue
-        best = None
-        for allow, value, _odd in (rule for g in mine for rule in g[1]):
-            if (value == "" and not allow) or not glob(value, path):
-                continue
-            size = len(norm(value))                       # the most octets after normalisation (2.2.2)
-            if best is None or size > best[0] or (size == best[0] and allow):
-                best = (size, allow)
-        if best is not None and not best[1]:
+        hits = [(allow, value) for allow, value, _odd in (rule for g in mine for rule in g[1])
+                if not (value == "" and not allow) and glob(value, path)]
+        outcomes = set()
+        for measure in (encoded_size, lambda v: len(norm(v)), lambda v: len(v.encode("utf-8", "surrogatepass"))):
+            best = None
+            for allow, value in hits:
+                size = measure(value)
+                if best is None or size > best[0] or (size == best[0] and allow):
+                    best = (size, allow)
+            outcomes.add(best is not None and not best[1])
+        if len(outcomes) > 1:
+            reasons.add("specificity_ambiguous")          # the readings of 2.2.2 disagree: a person checks
+        elif outcomes == {True}:
             blocked.add(path)
     if blocked:
         reasons.add("robots_disallowed")
