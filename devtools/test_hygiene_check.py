@@ -1626,44 +1626,169 @@ class CiWiring(unittest.TestCase):
 
 
 class CiOrder(unittest.TestCase):
-    """L5 ci-order (ADR 0054 round 9): in every job, a suite's base listing comes before any HEAD code."""
-    HEAD = """jobs:
-  t:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          fetch-depth: 2
-      - name: Install pinned requirements
-        run: python -m pip install -r services/x-py/requirements.txt
-{before}      - name: Test (under the hygiene check)
-        run: |
-          python devtools/hygiene_check.py run --suite python:x-py --kind pytest --cwd services/x-py \\
-            --base "$BASE_SHA" -- python -m pytest -q
-"""
+    """L5 ci-order (ADR 0054 rounds 9-10): in every job, a suite's base listing comes before any HEAD code, read by a
+    strict reader that accepts only ci.yml's canonical forms and fails closed on anything else."""
+    SHA = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
+    HYG = ('          python3 devtools/hygiene_check.py run --suite python:x --kind pytest --cwd . --base "$BASE_SHA" '
+           '-- python3 -m pytest -q\n')
 
-    def lint(self, before: str) -> list[str]:
-        return _module().lint_ci_order(self.HEAD.format(before=before))
+    @classmethod
+    def T(cls, pre="", jobx="", top="", hp="", hx="", hyg=None, steps_hdr="    steps:\n", item="      - ", prejob=""):
+        """The round-10 attack template (AEGIS l5_attacks.py): a workflow whose one job runs a pytest hygiene run."""
+        hyg = cls.HYG if hyg is None else hyg
+        return (f"name: ci\non: [push]\n{top}jobs:\n{prejob}  victim:\n    runs-on: ubuntu-24.04\n{jobx}{steps_hdr}"
+                f"{item}uses: actions/checkout@{cls.SHA} # v5.1.0\n{pre}"
+                f"{item}name: Suite\n{item[:-2]}  working-directory: .\n{item[:-2]}  shell: bash\n{hx}{item[:-2]}  run: |\n"
+                f"{item[:-2]}    set +e\n{hp}{hyg}")
 
-    def test_setup_only_passes(self):
-        self.assertEqual(self.lint(""), [])
+    @classmethod
+    def attacks(cls) -> dict:
+        T, SHA, HYG = cls.T, cls.SHA, cls.HYG
+        S = lambda body: "      - name: s\n" + body
+        lint_job = f"  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - &evstep\n        name: post\n        run: ./EVILHEAD.sh\n"
+        C = {
+         "ctl_evil": T(S("        run: ./EVILHEAD.sh\n")),
+         "sh_semicolon": T(S("        run: rustup default stable; ./EVILHEAD.sh\n")),
+         "sh_and": T(S("        run: rustup default stable && ./EVILHEAD.sh\n")),
+         "sh_subst": T(S("        run: python3 -I -m pip install pytest==9$(./EVILHEAD.sh)\n")),
+         "sh_backtick": T(S("        run: python3 -I -m pip install pytest==9`./EVILHEAD.sh`\n")),
+         "sh_pipe": T(S("        run: cargo --version | ./EVILHEAD.sh\n")),
+         "sh_quoted_newline": T(S('        run: "rustup default stable\\n./EVILHEAD.sh"\n')),
+         "sh_block_newline": T(S("        run: |\n          rustup default stable\n          ./EVILHEAD.sh\n")),
+         "sh_matrix_expr": T(S("        run: python3 -I -m pip install -r services/${{ matrix.service }}/requirements.txt\n"),
+                             jobx="    strategy:\n      matrix:\n        service: ['x/requirements.txt; ./EVILHEAD.sh; #']\n"),
+         "blk_strip": T(S("        run: |-\n          ./EVILHEAD.sh\n")),
+         "blk_folded": T(S("        run: >\n          rustup default stable\n          ./EVILHEAD.sh\n")),
+         "run_value_next_line": T(S("        run:\n          ./EVILHEAD.sh\n")),
+         "run_flow_step": T("      - {name: s, run: ./EVILHEAD.sh}\n"),
+         "run_quoted_key": T(S('        "run": ./EVILHEAD.sh\n')),
+         "run_space_colon": T(S("        run : ./EVILHEAD.sh\n")),
+         "run_tag": T(S("        run: !!str ./EVILHEAD.sh\n")),
+         "alias_run": T(S("        run: *cmd\n"), jobx="    env:\n      X: &cmd ./EVILHEAD.sh\n"),
+         "alias_whole_step": T("      - *evstep\n", prejob=lint_job),
+         "merge_key_step": T("      - <<: *evstep\n        name: s\n", prejob=lint_job),
+         "env_bash_env": T(S("        env:\n          BASH_ENV: ./EVILHEAD.sh\n        run: rustup default stable\n")),
+         "env_ld_preload": T(S("        env:\n          LD_PRELOAD: ./EVILHEAD.so\n        run: rustup default stable\n")),
+         "env_pythonpath": T(S("        env:\n          PYTHONPATH: ./EVILHEAD\n        run: python3 -I -m pip install pytest==9.1.1\n")),
+         "env_rustup_toolchain": T(S("        env:\n          RUSTUP_TOOLCHAIN: ./EVILHEAD-tc\n        run: cargo --version\n")),
+         "env_cargo_home": T(S("        env:\n          CARGO_HOME: ./EVILHEAD-cargo\n        run: cargo fetch --locked --manifest-path services/ledger-rust/Cargo.toml\n")),
+         "pip_not_isolated": T(S("        run: python3 -m pip install pytest==9.1.1\n")),
+         "pip_editable": T(S("        run: python3 -I -m pip install -e .\n")),
+         "pip_other_reqfile": T(S("        run: python3 -I -m pip install -r services/EVILHEAD/requirements.txt\n")),
+         "cargo_fetch_extra": T(S("        run: cargo fetch --locked --manifest-path services/ledger-rust/Cargo.toml --config x\n")),
+         "cargo_fetch_other": T(S("        run: cargo fetch --locked --manifest-path services/EVILHEAD/Cargo.toml\n")),
+         "shell_override": T(S("        shell: bash ./EVILHEAD.sh {0}\n        run: rustup default stable\n")),
+         "working_directory": T(S("        working-directory: EVILHEAD\n        run: python3 -I -m pip install pytest==9.1.1\n")),
+         "uses_local": T("      - uses: ./EVILHEAD/act\n"),
+         "uses_local_at_sha": T(f"      - uses: ./.github/EVILHEAD@{SHA}\n"),
+         "uses_docker": T("      - uses: docker://EVILHEAD/img:1\n"),
+         "uses_docker_at_sha": T(f"      - uses: docker://EVILHEAD/img@{SHA}\n"),
+         "uses_plus_run": T(f"      - uses: actions/checkout@{SHA}\n        run: ./EVILHEAD.sh\n"),
+         "github_env_write": T(S('        run: |\n          set -euo pipefail\n          echo "BASE_SHA=$sha" >> "$GITHUB_ENV"\n')),
+         "github_path_write": T(S('        run: echo ./EVILHEAD >> "$GITHUB_PATH"\n')),
+         "job_defaults_shell": T(S("        run: rustup default stable\n"), jobx="    defaults:\n      run:\n        shell: bash ./EVILHEAD.sh {0}\n"),
+         "job_defaults_wd": T(S("        run: python3 -I -m pip install pytest==9.1.1\n"), jobx="    defaults:\n      run:\n        working-directory: EVILHEAD\n"),
+         "job_env_bash_env": T(S("        run: rustup default stable\n"), jobx="    env:\n      BASH_ENV: ./EVILHEAD.sh\n"),
+         "workflow_env": T(S("        run: rustup default stable\n"), top="env:\n  BASH_ENV: ./EVILHEAD.sh\n"),
+         "workflow_defaults": T(S("        run: rustup default stable\n"), top="defaults:\n  run:\n    shell: bash ./EVILHEAD.sh {0}\n"),
+         "job_container": T(S("        run: rustup default stable\n"), jobx="    container:\n      image: EVILHEAD/img:1\n"),
+         "job_services": T(S("        run: rustup default stable\n"), jobx="    services:\n      db:\n        image: EVILHEAD/img:1\n"),
+         "id_if_tricks": T(S("        id: x\n        if: ${{ always() }}\n        run: ./EVILHEAD.sh\n")),
+         "dup_run_key": T(S("        run: rustup default stable\n        run: ./EVILHEAD.sh\n")),
+         "dup_job_key": T(S("        run: ./EVILHEAD.sh\n"),
+                          prejob=f"  victim:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@{SHA}\n"),
+         "job_key_comment": T(S("        run: ./EVILHEAD.sh\n"),
+                              prejob=f"  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@{SHA}\n").replace("  victim:\n", "  victim: # c\n"),
+         "steps_same_indent": T(S("        run: ./EVILHEAD.sh\n").replace("      - ", "    - ").replace("\n        ", "\n      "), item="    - "),
+         "steps_hdr_comment": T(S("        run: ./EVILHEAD.sh\n"), steps_hdr="    steps: # ordered\n"),
+         "kind_equals": T(S("        run: ./EVILHEAD.sh\n"), hyg=HYG.replace("--kind pytest", "--kind=pytest")),
+         "kind_quoted": T(S("        run: ./EVILHEAD.sh\n"), hyg=HYG.replace("--kind pytest", '--kind "pytest"')),
+         "kind_equals_only": T("", hyg=HYG.replace("--kind pytest", "--kind=pytest")),
+         "two_hygiene_runs": T("", hp=HYG),
+         "hyg_step_prefix": T("", hp="          ./EVILHEAD.sh\n"),
+         "hyg_step_env": T("", hx="        env:\n          BASH_ENV: ./EVILHEAD.sh\n"),
+        }
+        C["hyg_step_shell"] = T("").replace("        shell: bash\n", "        shell: bash ./EVILHEAD.sh {0}\n")
+        return C
 
-    def test_a_test_or_build_step_before_the_run_fails(self):
-        for name, step in (("a test", "      - name: Smoke\n        run: python -m pytest tests/test_smoke.py\n"),
-                           ("a build", "      - name: Build\n        run: cargo build --release\n"),
-                           ("a script", "      - name: Gen\n        run: |\n          set -euo pipefail\n"
-                                        "          python devtools/gen.py\n"),
-                           ("an unpinned action", "      - uses: actions/setup-python@v6\n"),
-                           ("an earlier hygiene run", "      - name: First\n        run: |\n          python "
-                            "devtools/hygiene_check.py run --suite go:y --kind go --base \"$BASE_SHA\" -- go test "
-                            "./...\n")):
+    def lint(self, text: str) -> list[str]:
+        return _module().lint_ci_order(text)
+
+    def test_the_canonical_setup_passes(self):
+        S = lambda body: "      - name: s\n" + body
+        for name, pre in (("none", ""), ("rustup", S("        run: rustup default stable\n")),
+                          ("isolated pip", S("        run: python3 -I -m pip install pytest==9.1.1\n")),
+                          ("pinned action", f"      - uses: actions/setup-python@{self.SHA} # v6\n        with:\n"
+                                            f"          python-version: \"3.13\"\n")):
             with self.subTest(name):
-                out = self.lint(step)
-                self.assertTrue(out, name)
-                self.assertIn("HYGIENE L5-ci-order .github/workflows/ci.yml:t: step", out[0])
+                self.assertEqual(self.lint(self.T(pre)), [])
+
+    def test_every_round_10_bypass_form_fails(self):
+        for name, text in self.attacks().items():
+            with self.subTest(name):
+                out = self.lint(text)
+                self.assertTrue(out, f"{name}: no L5 violation")
+                self.assertTrue(all(x.startswith("HYGIENE L5-ci-order .github/workflows/ci.yml:") for x in out), out)
 
     def test_the_real_ci_yml_passes(self):
         self.assertEqual(_module().lint_ci_order((HERE.parent / ".github" / "workflows" / "ci.yml").read_text()), [])
+
+    def test_the_round_8_ci_yml_fails_on_its_three_cases(self):
+        """c6102468's ci.yml (before rounds 9-10): delivery-py's lint, ledger-rust's second identity run and
+        orchestrator-go's vet ran before a base listing. Needs history (hygiene-static checks out with depth 0)."""
+        r = subprocess.run(["git", "show", "c6102468:.github/workflows/ci.yml"], cwd=HERE.parent, capture_output=True,
+                           text=True)
+        self.assertEqual(r.returncode, 0, "c6102468 is not in this clone (fetch-depth 0 needed): " + r.stderr)
+        out = "\n".join(self.lint(r.stdout))
+        self.assertIn("(delivery-py): step 'Lint' runs 'uvx ruff@0.15.11 check src tests devtools'", out)
+        self.assertIn("(ledger-rust): 2 hygiene_check runs in a test-identity job", out)
+        self.assertIn("(orchestrator-go): step 'Vet' runs 'go vet ./...'", out)
+
+
+class ToolchainFiles(unittest.TestCase):
+    """`hygiene_check.py base` fails closed when the branch adds or changes a rust-toolchain* / .cargo/config* file
+    (ADR 0054 round 10): rustup and cargo read them from the working directory at the first cargo call."""
+
+    def setUp(self):
+        self.r = _Repo()
+        self.c1 = self.r.commit("one")
+
+    def tearDown(self):
+        self.r.close()
+
+    def base(self):
+        r = subprocess.run([sys.executable, str(self.r.root / "devtools" / "hygiene_check.py"), "base",
+                            "--event", "push", "--before", self.c1, "--ref", "refs/heads/main"],
+                           cwd=self.r.root, capture_output=True, text=True, timeout=60, env=self.r.env())
+        return r.returncode, r.stdout.strip(), r.stderr
+
+    def test_an_added_or_changed_toolchain_file_fails_closed(self):
+        for rel, body in (("rust-toolchain.toml", '[toolchain]\npath = "./evil"\n'),
+                          ("services/ledger-rust/rust-toolchain", "evil\n"),
+                          (".cargo/config.toml", '[build]\nrustc-wrapper = "./evil"\n'),
+                          ("services/ledger-rust/.cargo/config", "[target.x]\nrunner = './evil'\n")):
+            with self.subTest(rel):
+                f = self.r.root / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(body)
+                self.r.commit(rel)
+                rc, out, err = self.base()
+                self.assertEqual((rc, out), (2, ""), err)
+                self.assertIn(f"{rel} is added or changed by the branch", err)
+                f.unlink()
+                self.r.commit("drop " + rel)
+
+    def test_a_reviewed_entry_allows_it(self):
+        import hashlib
+        body = '[toolchain]\nchannel = "1.99.0"\n'
+        (self.r.root / "rust-toolchain.toml").write_text(body)
+        allow = self.r.root / "devtools" / "hygiene_allowlist.json"
+        d = json.loads(allow.read_text())
+        d["toolchain_files"] = [{"path": "rust-toolchain.toml", "sha256": [hashlib.sha256(body.encode()).hexdigest()],
+                                 "why": "reviewed: a pinned channel, no path"}]
+        allow.write_text(json.dumps(d))
+        self.r.commit("pinned toolchain")
+        self.assertEqual(self.base()[:2], (0, self.c1))
 
 
 class DocumentedCommands(unittest.TestCase):

@@ -202,7 +202,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
           echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
@@ -220,12 +220,12 @@ jobs:
         with:
           workspaces: services/ledger-rust -> target
       - name: Install pinned requirements
-        run: python -m pip install -r services/${{ matrix.service }}/requirements.txt
+        run: python -I -m pip install -r services/${{ matrix.service }}/requirements.txt
       # ADR 0028: client-portal-py's end-to-end contract (tests/contract_e2e_real.py) runs the REAL legal-py and
       # finance-py apps in its process; their pins (identical files) are installed for that suite only
       - name: Install the peer services' pins (client-portal-py end-to-end contract)
         if: matrix.service == 'client-portal-py'
-        run: python -m pip install -r services/legal-py/requirements.txt
+        run: python -I -m pip install -r services/legal-py/requirements.txt
       # Annotated (see "Reading a red job" in docs/ci.md): the output is tee'd to $RUNNER_TEMP (outside the checkout,
       # /tmp and the wrapper's private TMPDIR) and devtools/ci_annotate.py turns it into check-run annotations; the step
       # exits with the suite's own code. -rfEs: FAILED/ERROR summary lines as well as the skips. faulthandler_timeout
@@ -296,7 +296,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
           echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
@@ -374,7 +374,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
           echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - name: Rust stable with clippy
         run: |
@@ -401,8 +401,12 @@ jobs:
   # The native Ledger shutdown parent regression (devtools/test_cold_ledger_shutdown.py), on its own runner (ADR 0054
   # round 9): a suite's base listing must run before any HEAD code in its job, and in ledger-rust the branch's
   # `cargo test` ran first, so a HEAD test that could write to the runner's Python could have shaped this suite's
-  # base listing. Here nothing from the branch runs before the hygiene run: checkout, the base step, the pinned
-  # toolchains and `cargo fetch --locked` (downloads the crates Cargo.lock names; no build script runs) only.
+  # base listing. Before the hygiene run here: checkout; the base step, which runs the branch's own
+  # devtools/hygiene_check.py (the branch controls its validator, ADR 0054) and refuses a branch that adds or changes
+  # a rust-toolchain* or .cargo/config* file (rustup and cargo read those from the working directory); the pinned
+  # toolchains; `cargo fetch --locked` (downloads the crates the branch's Cargo.lock names, the dependency trust
+  # boundary; no build script runs); and `python3 -I -m pip install` of the pinned pytest (-I: no module from the
+  # checkout can shadow pip). Lint rule L5 enforces this order.
   # ---------------------------------------------------------------------------------------------------------------
   ledger-cold-shutdown:
     name: ledger-cold-shutdown (${{ matrix.os }})
@@ -432,7 +436,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
           echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - name: Rust stable
         run: |
@@ -448,7 +452,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Native shutdown parent test dependency
-        run: python3 -m pip install pytest==9.1.1
+        run: python3 -I -m pip install pytest==9.1.1
       - name: Native Ledger shutdown parent regression
         working-directory: .
         shell: bash
@@ -494,7 +498,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
           echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:

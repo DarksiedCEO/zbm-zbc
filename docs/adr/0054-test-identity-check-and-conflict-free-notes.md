@@ -8,7 +8,8 @@ the cheap hardening below and the limits disclosed); round 5 on 3109cfb4 (one Hi
 borderline High and a review item: the `.pth` scan could miss the base interpreter's site-packages); round 7
 on da1bbb66 (a High and a review item: a `pyvenv.cfg` in `bin/`, and directories added by `.pth` path lines); round 8 on
 b44eec3b (three review items, closed by structural fail-closed rules below); round 9 on c6102468 (one High: a base
-listing ran after HEAD code in the same job; two review items).
+listing ran after HEAD code in the same job; two review items); round 10 on 4de2a66f (two Highs: `python -m
+pip` from the checkout root could be shadowed, and L5 parsed layout, not meaning).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -220,6 +221,35 @@ integrity cannot be scanned for, so the fix is ordering, made a rule:
   read before the interpreter runs (it may not start with one), named in the error; and the round-8 fixed-point
   loop, which could never iterate (site.py reads `.pth` files in site directories only), is one sweep now. The race
   (R2) stays the disclosed limit.
+
+## Round 10: nothing before the base listing can load code from the checkout; L5 reads strictly
+
+- H1: `python -m pip` puts the working directory first on `sys.path`, so a branch's top-level `pip/__main__.py` ran
+  in the steps before the base listing (python-tests, ledger-cold-shutdown). Every Python invocation before a
+  hygiene run now uses isolated mode: `python -I -m pip install …` (no cwd or script directory on `sys.path`, no
+  `PYTHON*` variables) and `python3 -I devtools/hygiene_check.py base …`. Audit of the other pre-hygiene tools:
+  `uv sync --frozen` uses the branch's lockfile and project (the dependency trust boundary below; `uv` itself is
+  the setup-uv binary on PATH, which holds no checkout directory); `cargo --version` / `cargo fetch` and rustup
+  read `rust-toolchain`, `rust-toolchain.toml`, `.cargo/config` and `.cargo/config.toml` from the working directory
+  and its parents, where a toolchain `path`, a `rustc-wrapper` or a target `runner` would run a branch binary —
+  so `hygiene_check.py base`, the first step after checkout in every test job, now fails closed when the branch
+  adds, changes or removes any such file, unless its path and sha256 are pinned in the allowlist's
+  `toolchain_files` (empty: the tree has none). `go version` / `node --version` read no checkout file that can run
+  code (a `go.mod` `toolchain` line can only select an official, checksummed Go release).
+- H2: L5 now reads ci.yml with a strict reader (no YAML library is a devtools dependency, so none is used) that
+  accepts only the canonical forms ci.yml uses, and fails closed — naming the job and line — on anything else in a
+  job that lists a base: flow-style steps, quoted keys, `|-` / `>` / next-line `run`, other indents, trailing
+  comments on structural keys, anchors / aliases / merge keys / tags anywhere in the file, duplicate keys, `run :`,
+  `--kind=` or a quoted kind, more than one hygiene run in the job or in its step. Before the hygiene run it also
+  fails on any `env:` / `shell:` / `working-directory:` (except in the byte-for-byte canonical base step), job or
+  workflow `defaults:` other than an allowlisted `run: working-directory: services/<svc>`, workflow `env:` other
+  than its exact block, `container:` / `services:`, a matrix that is not plain tokens, a `${{ }}` expression
+  outside the two allowlisted exact setup forms, a local (`./`) or `docker://` action even with a SHA, an action
+  step with `run`, and any `GITHUB_ENV` / `GITHUB_PATH` write outside the canonical base step. The hygiene step
+  itself must be `set +e` and then the canonical command, with only `shell: bash`, `working-directory: .` and its
+  allowlisted `env` entries. All 57 round-10 bypass forms fail it (self-test `CiOrder`); the real ci.yml passes;
+  c6102468's ci.yml fails on its three cases (and on the non-isolated pip / base step forms).
+- A ci.yml edit is reviewer-visible, so H2 is defense in depth; it is closed this way all the same.
 
 ## Same visibility as the old check: dependency changes are a trust boundary
 

@@ -215,7 +215,10 @@ pinned; no `sitecustomize` / `usercustomize` on its path but the stdlib's own), 
 the base is extracted into a fresh directory, verified by hash before and after its listing, and listed before any
 HEAD code runs. Dependency changes are a trust boundary of this check (ADR 0054). In every job a suite's base
 listing comes before any HEAD code (lint rule L5): the cold-ledger-shutdown suite runs in its own job,
-`ledger-cold-shutdown`, and delivery-py's lint and orchestrator-go's `go vet` follow their test steps. The run then extracts that commit with `git archive` into its work directory, lists the same suite
+`ledger-cold-shutdown`, and delivery-py's lint and orchestrator-go's `go vet` follow their test steps. Every
+Python invocation before a hygiene run is isolated (`python -I -m pip`, `python3 -I devtools/hygiene_check.py
+base`), and the base step fails closed when the branch adds or changes a `rust-toolchain*` / `.cargo/config*` file
+(allowlist `toolchain_files`). L5 reads ci.yml strictly and fails closed on any non-canonical form (ADR 0054 round 10). The run then extracts that commit with `git archive` into its work directory, lists the same suite
 there with its own runner (pytest `--collect-only` through the plugin, `cargo test --locked -- --list`, `go test -list
 .`) before the R1-R4 window opens, and compares: a test on the base and not in the run fails unless the branch's own
 `docs/test-removals/<branch-slug>.md` lists it. A pytest function keeping at least as many parametrized cases may

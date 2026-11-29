@@ -62,10 +62,11 @@ Two halves:
                helper, tests/test_procinfo.py, tests/test_shared_ports.py, src/launch_guard.py — the launchers'
                switch-interval check and SIGTERM handling — and src/lookalikes.py, the shared lookalike fold) and graceful_close.py matches the sha256 the tests pin.
 
-  L5 ci-order  (ADR 0054 round 9) in a ci.yml job, a step other than an action pinned by commit SHA or a known setup
-               command (toolchain install, base step, pinned `pip install` / `uv sync`, `cargo fetch --locked`)
-               comes before a pytest / cargo / go ``hygiene_check.py run``: a suite's base listing must happen before
-               any HEAD-controlled code runs in its job.
+  L5 ci-order  (ADR 0054 rounds 9-10) in a ci.yml job that lists a base, anything but the canonical forms, or a
+               step other than an action pinned by commit SHA, the canonical base step or an exact setup command
+               (toolchain install, isolated `pip install`, `uv sync --frozen`, `cargo fetch --locked`), comes before
+               its one pytest / cargo / go ``hygiene_check.py run``: a suite's base listing must happen before any
+               HEAD-controlled code runs in its job. Read strictly; fails closed on any other form.
 
 ``counts`` — prints docs/test-counts.md's table, or (``--check``) verifies every suite row is well-formed.
 
@@ -2018,88 +2019,310 @@ def lint_shared() -> list[str]:
     return problems
 
 
-# L5 ci-order (ADR 0054 round 9): in every CI job, a suite's BASE listing (inside its pytest / cargo / go
-# `hygiene_check.py run`) must happen before any HEAD-controlled code runs in that job. The steps before each such
-# run may only be actions pinned by commit SHA, or `run:` steps every line of which is a known setup command.
-# `pip install` / `uv sync` of the branch's pinned requirements run build backends from its lockfiles: that is a
-# dependency change, an equal-visibility limit (ADR 0054 "dependency changes are a trust boundary").
-CI_SETUP_LINES = [re.compile(x) for x in (
-    r"set -euo pipefail",
-    r'sha=\$\(python3 devtools/hygiene_check\.py base --event "\$EVENT_NAME" --before "\$PUSH_BEFORE" '
-    r'--pr-base "\$PR_BASE" --ref "\$REF"\)',
-    r'echo "BASE_SHA=\$sha" >> "\$GITHUB_ENV"',
-    r"rustup toolchain install stable --profile minimal(?: --component clippy)?",
-    r"rustup default stable",
-    r"(?:cargo --version|cargo clippy --version|go version|node --version)"
-    r"(?: && (?:cargo --version|cargo clippy --version|go version|node --version))*",
-    r"cargo fetch --locked --manifest-path services/[\w-]+/Cargo\.toml",
-    r"python3? -m pip install -r services/(?:[\w-]+|\$\{\{ matrix\.service \}\})/requirements\.txt",
-    r"python3? -m pip install pytest==\d+(?:\.\d+)*",
-    r"uv sync --frozen --python (?:\d+\.\d+|\$\{\{ matrix\.python \}\})",
-)]
-PINNED_USES = re.compile(r"^uses: [\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}(?:\s+#.*)?$")
+# L5 ci-order (ADR 0054 rounds 9-10): in every CI job, a suite's BASE listing (inside its pytest / cargo / go
+# `hygiene_check.py run`) must happen before any HEAD-controlled code runs in that job. Round 10: the rule is read by
+# a STRICT reader that accepts only the canonical forms ci.yml uses and fails closed on anything else in a job that
+# runs the hygiene check (flow-style steps, quoted keys, block-scalar variants, other indents, trailing comments on
+# structural keys, anchors / aliases / merge keys / tags, duplicate keys, `--kind=`), and on any env / shell /
+# working-directory / defaults / container / services, `${{ }}` expression, local or docker action, or
+# GITHUB_ENV / GITHUB_PATH write before the run that is not on its exact allowlist. `pip install -r` and `uv sync`
+# still run build backends of the packages the branch's requirements / lockfiles name: a dependency change, the
+# equal-visibility limit (ADR 0054 "dependency changes are a trust boundary").
+CI_TOP_ENV = ['env:', '  PYTHONDONTWRITEBYTECODE: "1"', '  PIP_DISABLE_PIP_VERSION_CHECK: "1"', '  CARGO_TERM_COLOR: always']
+CI_JOB_KEYS = {"name", "needs", "if", "runs-on", "timeout-minutes", "strategy", "steps", "defaults"}
+CI_DEFAULTS_OK = {"services/delivery-py", "services/ledger-rust", "services/orchestrator-go"}
+CI_STEP_KEYS = {"name", "uses", "with", "if", "id", "run", "env", "shell", "working-directory", "timeout-minutes"}
+CI_TOKEN = r'(?:"[A-Za-z0-9][A-Za-z0-9._-]*"|[A-Za-z0-9][A-Za-z0-9._-]*)'
+CI_BASE_STEP = """      - name: Base commit for the test-identity check
+        working-directory: .
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          echo "BASE_SHA=$sha" >> "$GITHUB_ENV\""""
+CI_HYGIENE_ENV = {"SERVICE": "${{ matrix.service }}",
+                  "FAULTHANDLER_TIMEOUT": "${{ matrix.service == 'onboarding-py' && '1500' || matrix.service == "
+                                          "'clipper-network-py' && '900' || '600' }}",
+                  "GOTELEMETRY": '"off"'}
 
 
-def _ci_steps(job: str) -> list[tuple[str, str]]:
-    """(label, text) of each step of a job block (steps at six spaces, as ci.yml writes them)."""
-    body = job.split("\n    steps:\n", 1)
-    if len(body) < 2:
-        return []
-    parts = re.split(r"(?m)^      - ", body[1])
-    out = []
-    for part in parts[1:]:
-        m = re.match(r"name: (.*)", part) or re.search(r"(?m)^\s*name: (.*)$", part)
-        u = re.match(r"(uses: \S+)", part)
-        out.append(((m.group(1).strip() if m else (u.group(1) if u else part.split("\n", 1)[0])), "- " + part))
+def _ci_setup_commands() -> list[re.Pattern]:
+    svc = "|".join(re.escape(x) for x in PY_SERVICES)
+    return [re.compile(x) for x in (
+        r"rustup toolchain install stable --profile minimal(?: --component clippy)?",
+        r"rustup default stable",
+        r"cargo --version", r"cargo --version && cargo clippy --version", r"cargo --version && go version && node --version",
+        r"cargo fetch --locked --manifest-path services/ledger-rust/Cargo\.toml",
+        rf"python3? -I -m pip install -r services/(?:{svc}|\$\{{\{{ matrix\.service \}}\}})/requirements\.txt",
+        r"python3? -I -m pip install pytest==\d+\.\d+\.\d+",
+        r"uv sync --frozen --python (?:\d+\.\d+|\$\{\{ matrix\.python \}\})",
+    )]
+
+
+def _ci_lines(text: str) -> list[tuple[int, int, str, list[str]]]:
+    """Structural lines (lineno, indent, text, block-scalar content lines); full-line comments and blank lines
+    outside block scalars are skipped."""
+    out: list[tuple[int, int, str, list[str]]] = []
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        i += 1
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        ind = len(ln) - len(ln.lstrip(" "))
+        content: list[str] = []
+        if re.search(r":\s+[|>][-+0-9]*\s*(?:#.*)?$", ln):
+            while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip(" ")) > ind):
+                content.append(lines[i])
+                i += 1
+        out.append((i - len(content), ind, ln, content))
     return out
 
 
-def _run_lines(step: str) -> list[str] | None:
-    """The command lines of a step's `run:`, or None when it has none."""
-    lines = step.splitlines()
-    for i, ln in enumerate(lines):
-        m = re.match(r"^(?:- |\s+)run: (.*)$", ln)
-        if not m:
-            continue
-        if m.group(1).strip() not in ("|", ">"):
-            return [m.group(1).strip()]
-        out = []
-        for nxt in lines[i + 1:]:
-            if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= len(ln) - len(ln.lstrip()):
-                break
-            out.append(nxt.strip())
-        return [x for x in out if x and not x.startswith("#")]
-    return None
-
-
 def lint_ci_order(text: str, where: str = ".github/workflows/ci.yml") -> list[str]:
-    problems = []
-    jobs = re.split(r"(?m)^  (?=[a-z][\w-]*:\n)", text.split("\njobs:\n", 1)[-1])
-    for job in jobs:
-        name = job.split(":", 1)[0].strip()
-        steps = _ci_steps(job)
-        for k, (label, step) in enumerate(steps):
-            if not re.search(r"hygiene_check\.py run (?:[^\n]*\\\n)*[^\n]*--kind (?:pytest|cargo|go)\b", step):
+    problems: list[str] = []
+
+    def bad(job: str, lineno: int, msg: str) -> None:
+        problems.append(violation("L5-ci-order", f"{where}:{lineno}" + (f" ({job})" if job else ""), msg))
+
+    if "\t" in text:
+        bad("", 0, "a tab character: the strict reader accepts spaces only")
+    struct = _ci_lines(text)
+    # whole file: no anchors, aliases, merge keys or tags anywhere outside block scalars
+    for n, ind, ln, _ in struct:
+        if re.search(r"(?:^|[\s:\-\[,{])[&*][A-Za-z0-9_-]+", ln.split(" #", 1)[0]) or "<<:" in ln or re.search(r"(?:^|\s)!", ln.split(" #", 1)[0]):
+            bad("", n, f"YAML anchor, alias, merge key or tag: {ln.strip()[:80]!r}")
+    # top level
+    top = [(n, ln) for n, ind, ln, _ in struct if ind == 0]
+    keys = [re.match(r"^([a-z][\w-]*):", ln) for n, ln in top]
+    if any(k is None for k in keys):
+        for (n, ln), k in zip(top, keys):
+            if k is None:
+                bad("", n, f"not a plain top-level key: {ln[:80]!r}")
+    names = [k.group(1) for k in keys if k]
+    for k in set(names):
+        if names.count(k) > 1:
+            bad("", 0, f"duplicate top-level key {k!r}")
+    jobs_at = next((n for (n, ln), k in zip(top, keys) if k and k.group(1) == "jobs"), None)
+    if jobs_at is None or not any(ln == "jobs:" for n, ln in top):
+        bad("", 0, "no plain `jobs:` key")
+        return problems
+    # split into jobs
+    body = [x for x in struct if x[0] > jobs_at]
+    body = body[:next((i for i, x in enumerate(body) if x[1] == 0), len(body))]
+    jobs: list[tuple[str, int, list]] = []
+    seen = set()
+    for x in body:
+        n, ind, ln, _ = x
+        if ind == 2:
+            m = re.fullmatch(r"  ([a-z][\w-]*):", ln)
+            if not m:
+                bad("", n, f"a job key must be `  <name>:` and nothing else: {ln.strip()[:80]!r}")
+                jobs.append(("?", n, []))
                 continue
-            suite = (re.search(r'--suite "?([^"\s]+)', step) or re.search(r"(?!)", "")).group(1) \
-                if re.search(r'--suite "?([^"\s]+)', step) else "?"
-            for plabel, prev in steps[:k]:
-                first = prev[2:].lstrip()
-                if first.startswith("uses:") or re.search(r"(?m)^\s+uses:", prev):
-                    use = next(ln.strip() for ln in prev.splitlines() if "uses:" in ln)
-                    use = use[2:] if use.startswith("- ") else use
-                    if not PINNED_USES.match(use) or _run_lines(prev) is not None:
-                        problems.append(violation("L5-ci-order", f"{where}:{name}",
-                                                  f"step {plabel!r} before the {suite} run is not an action pinned "
-                                                  "by commit SHA"))
+            if m.group(1) in seen:
+                bad(m.group(1), n, "duplicate job key")
+            seen.add(m.group(1))
+            jobs.append((m.group(1), n, []))
+        elif jobs:
+            jobs[-1][2].append(x)
+        else:
+            bad("", n, f"a line under jobs: before any job: {ln.strip()[:80]!r}")
+    workflow_env = [ln for n, ind, ln, _ in struct if ind <= 2 and n > (next((n2 for (n2, l2), k in zip(top, keys) if k and k.group(1) == "env"), 10**9) - 1)
+                    and n < jobs_at] if "env" in names else []
+    for name, start, lines in jobs:
+        raw = "\n".join(ln + ("\n" + "\n".join(c) if c else "") for _, _, ln, c in lines)
+        hyg_mentions = [l for l in raw.split("\n") if "hygiene_check" in l]
+        canonical_other = re.compile(r'\s*(?:sha=\$\(python3 -I devtools/hygiene_check\.py base .*|'
+                                     r'python3? devtools/hygiene_check\.py run --suite "?[\w:$.-]+"? --kind (?:none|node) .*|'
+                                     r'(?:run: )?python3? devtools/hygiene_check\.py (?:lint|counts)(?: [\w -]*)?(?: 2>&1 \| tee .*)?|'
+                                     r'python3? -B -m unittest devtools/test_hygiene_check\.py -v 2>&1 \| tee .*|'
+                                     r'--suite "devtools:test_hygiene_check"|'
+                                     r'python3 devtools/ci_annotate\.py .*)')
+        if not hyg_mentions or all(canonical_other.fullmatch(l) for l in hyg_mentions):
+            continue                                  # no base listing in this job
+        # --- a job that lists a base: strict
+        if "defaults" in names:
+            bad(name, 0, "workflow-level `defaults:` in a workflow with a test-identity job")
+        if "env" in names:
+            env_block = [ln for n, ind, ln, _ in struct if n >= next(n2 for (n2, l2), k in zip(top, keys) if k and k.group(1) == "env")]
+            env_block = env_block[:1 + next((i for i, l in enumerate(env_block[1:]) if not l.startswith("  ")), len(env_block) - 1)]
+            if env_block != CI_TOP_ENV:
+                bad(name, 0, "workflow-level `env:` is not exactly the allowlisted block")
+        jk: dict[str, int] = {}
+        steps: list[dict] = []
+        i = 0
+        while i < len(lines):
+            n, ind, ln, content = lines[i]
+            i += 1
+            if ind == 4:
+                m = re.fullmatch(r"    ([a-z][\w-]*):(?: (.*))?", ln)
+                if not m or m.group(1) not in CI_JOB_KEYS:
+                    bad(name, n, f"job key not allowed in a test-identity job: {ln.strip()[:80]!r}")
                     continue
-                cmds = _run_lines(prev) or []
-                odd = [c for c in cmds if not any(r.fullmatch(c) for r in CI_SETUP_LINES)]
-                if odd:
-                    problems.append(violation("L5-ci-order", f"{where}:{name}",
-                                              f"step {plabel!r} runs {odd[0]!r} before the {suite} run's base "
-                                              "listing (only pinned actions and setup commands may come first)"))
+                k, v = m.group(1), m.group(2)
+                if k in jk:
+                    bad(name, n, f"duplicate job key {k!r}")
+                jk[k] = n
+                if k in ("steps", "strategy", "defaults"):
+                    if v is not None:
+                        bad(name, n, f"`{k}:` must stand alone on its line: {ln.strip()[:80]!r}")
+                    sub = []
+                    while i < len(lines) and lines[i][1] > 4:
+                        sub.append(lines[i])
+                        i += 1
+                    if k == "defaults":
+                        txt = [l for _, _, l, _ in sub]
+                        if len(txt) != 2 or txt[0] != "      run:" or not re.fullmatch(r"        working-directory: (\S+)", txt[1]) \
+                                or txt[1].split(": ", 1)[1] not in CI_DEFAULTS_OK:
+                            bad(name, n, "job `defaults:` is not an allowlisted `run: working-directory: services/<svc>`")
+                    elif k == "strategy":
+                        for sn, sind, sl, sc in sub:
+                            if sc or not (re.fullmatch(r"      fail-fast: (?:true|false)", sl) or sl == "      matrix:"
+                                          or re.fullmatch(rf"        [a-z][\w-]*: \[{CI_TOKEN}(?:, {CI_TOKEN})*\]", sl)
+                                          or re.fullmatch(r"        [a-z][\w-]*:", sl)
+                                          or re.fullmatch(rf"          - {CI_TOKEN}", sl)
+                                          or re.fullmatch(rf"          - \{{[a-z][\w-]*: {CI_TOKEN}(?:, [a-z][\w-]*: {CI_TOKEN})*\}}", sl)):
+                                bad(name, sn, f"strategy line is not a plain token matrix: {sl.strip()[:80]!r}")
+                    else:
+                        steps = _ci_strict_steps(name, sub, bad)
+                elif v is None or re.match(r"[|>\"'{\[]", v):
+                    bad(name, n, f"job key {k!r} must have a plain one-line value")
+            else:
+                bad(name, n, f"unexpected line in the job: {ln.strip()[:80]!r}")
+        hyg = [s for s in steps if "hygiene_check" in s["text"] and "hygiene_check.py base" not in s["text"]]
+        if len(hyg) != 1:
+            bad(name, start, f"{len(hyg)} hygiene_check runs in a test-identity job (exactly one: a second would "
+                             "list its base after HEAD code ran)")
+            continue
+        h = hyg[0]
+        _ci_hygiene_step(name, h, bad)
+        for s in steps[:steps.index(h)]:
+            _ci_pre_step(name, s, bad)
     return problems
+
+
+def _ci_strict_steps(job: str, sub: list, bad) -> list[dict]:
+    steps: list[dict] = []
+    cur: dict | None = None
+    parent = None
+    for n, ind, ln, content in sub:
+        text = ln + ("\n" + "\n".join(content) if content else "")
+        if ind == 6:
+            m = re.fullmatch(r"      - ([a-z][\w-]*): (.+)", ln)
+            if not m or m.group(1) not in ("name", "uses"):
+                bad(job, n, f"a step must start `      - name: ` or `      - uses: `: {ln.strip()[:80]!r}")
+                cur = None
+                continue
+            cur = {"line": n, "keys": {}, "text": text, "with": {}, "env": {}, "run": None, "raw": [ln]}
+            steps.append(cur)
+            k, v = m.group(1), m.group(2)
+            cur["keys"][k] = v
+            parent = None
+            continue
+        if cur is None:
+            bad(job, n, f"a line outside any step: {ln.strip()[:80]!r}")
+            continue
+        cur["text"] += "\n" + text
+        cur["raw"].append(ln)
+        cur["raw"] += content
+        if ind == 8:
+            m = re.fullmatch(r"        ([a-z][\w-]*):(?: (.*))?", ln)
+            if not m or m.group(1) not in CI_STEP_KEYS:
+                bad(job, n, f"step key not allowed or not plain: {ln.strip()[:80]!r}")
+                continue
+            k, v = m.group(1), m.group(2)
+            if k in cur["keys"]:
+                bad(job, n, f"duplicate step key {k!r}")
+            cur["keys"][k] = v
+            parent = k if k in ("with", "env") and v is None else None
+            if k == "run":
+                if v == "|":
+                    cur["run"] = [c.strip() for c in content if c.strip() and not c.strip().startswith("#")]
+                elif v is None or re.match(r"[|>\"'!&*{\[]", v) or v.endswith(":"):
+                    bad(job, n, f"`run:` must be `run: |` or a plain one-line command: {ln.strip()[:80]!r}")
+                    cur["run"] = ["<invalid>"]
+                else:
+                    cur["run"] = [v.strip()]
+            elif k in ("with", "env") and v is not None:
+                bad(job, n, f"`{k}:` must be a block of `key: value` lines: {ln.strip()[:80]!r}")
+            elif v is not None and content:
+                bad(job, n, f"step key {k!r} has a block-scalar value: {ln.strip()[:80]!r}")
+        elif ind == 10 and parent in ("with", "env"):
+            m = re.fullmatch(r"          ([A-Za-z_][\w-]*): (.+)", ln)
+            if not m or content:
+                bad(job, n, f"`{parent}:` entry not a plain `key: value`: {ln.strip()[:80]!r}")
+                continue
+            if m.group(1) in cur[parent]:
+                bad(job, n, f"duplicate `{parent}:` key {m.group(1)!r}")
+            cur[parent][m.group(1)] = m.group(2)
+        else:
+            bad(job, n, f"line at an unexpected indent in a step: {ln.strip()[:80]!r}")
+    return steps
+
+
+def _ci_hygiene_step(job: str, s: dict, bad) -> None:
+    keys = s["keys"]
+    extra = set(keys) - {"name", "working-directory", "shell", "env", "run"}
+    if extra:
+        bad(job, s["line"], f"the hygiene step has keys {sorted(extra)} (allowed: name, working-directory, shell, env, run)")
+    if keys.get("shell", "bash") != "bash":
+        bad(job, s["line"], f"the hygiene step's shell must be exactly `bash`, not {keys.get('shell')!r}")
+    if keys.get("working-directory", ".") != ".":
+        bad(job, s["line"], "the hygiene step's working-directory must be `.`")
+    for k, v in s["env"].items():
+        if CI_HYGIENE_ENV.get(k) != v:
+            bad(job, s["line"], f"the hygiene step's env {k}={v!r} is not allowlisted")
+    run = s["run"] or []
+    if sum("hygiene_check" in l for l in run) != 1:
+        bad(job, s["line"], "the hygiene step runs hygiene_check more than once (a second run lists its base after "
+                            "HEAD code ran)")
+    first = next((i for i, l in enumerate(run) if "hygiene_check" in l), None)
+    if first is None or run[:first] != ["set +e"]:
+        bad(job, s["line"], "the hygiene step must be `set +e` then the hygiene command, nothing before it")
+        return
+    cmd = []
+    for l in run[first:]:
+        cmd.append(l.rstrip("\\").strip())
+        if not l.endswith("\\"):
+            break
+    cmd_s = " ".join(cmd)
+    if not re.match(r"python3? devtools/hygiene_check\.py run --suite \"?[\w:$.-]+\"? --kind (?:pytest|cargo|go) ", cmd_s) \
+            or len(re.findall(r"--kind\b", cmd_s)) != 1:
+        bad(job, s["line"], f"the hygiene command is not in canonical form: {cmd_s[:100]!r}")
+
+
+def _ci_pre_step(job: str, s: dict, bad) -> None:
+    keys = s["keys"]
+    label = keys.get("name") or keys.get("uses") or "?"
+    if "\n".join(s["raw"]) == CI_BASE_STEP:
+        return
+    if "uses" in keys:
+        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+(?:/[\w./-]+)?@[0-9a-f]{40}(?:\s+#.*)?", keys["uses"]):
+            bad(job, s["line"], f"step {label!r} before the hygiene run: not an action pinned by commit SHA")
+        if set(keys) - {"uses", "with", "if", "name", "id"}:
+            bad(job, s["line"], f"step {label!r} before the hygiene run: an action step with {sorted(set(keys) - {'uses', 'with', 'if', 'name', 'id'})}")
+        for k, v in s["with"].items():
+            v2 = v.split("   #", 1)[0].strip()
+            if "${{ github." in v2 or (re.search(r"\$\{\{", v2) and not re.fullmatch(
+                    r"(?:[\w./\"-]*\$\{\{ matrix\.(?:python|service|os) \}\}[\w./\"-]*|[^$]*)", v2)):
+                bad(job, s["line"], f"step {label!r}: `with: {k}` holds a non-allowlisted expression")
+        return
+    extra = set(keys) - {"name", "run", "if", "id"}
+    if extra:
+        bad(job, s["line"], f"step {label!r} before the hygiene run sets {sorted(extra)} (env / shell / "
+                            "working-directory only in the canonical base step)")
+    cmds = _ci_setup_commands()
+    for c in s["run"] or ["<no run>"]:
+        if not any(r.fullmatch(c) for r in cmds):
+            bad(job, s["line"], f"step {label!r} runs {c[:80]!r} before the hygiene run's base listing (only "
+                                "pinned actions and the exact setup commands may come first)")
 
 
 def cmd_lint(a: argparse.Namespace) -> int:
@@ -2302,8 +2525,49 @@ def cmd_base(a: argparse.Namespace) -> int:
         say("no base commit can be resolved; the identity check fails closed (does the checkout have "
             "fetch-depth: 2?)")
         return 2
+    bad = toolchain_file_changes(sha)
+    if bad:
+        for b in bad:
+            say(b)
+        say("failing closed: rustup and cargo read these from the working directory, so a branch's copy would run "
+            "before the base listing (ADR 0054 round 10); add a reviewed entry to the allowlist's toolchain_files")
+        return 2
     print(sha)
     return 0
+
+
+TOOLCHAIN_FILE = re.compile(r"(?:^|/)(?:rust-toolchain(?:\.toml)?|\.cargo/config(?:\.toml)?)$")
+
+
+def toolchain_file_changes(base: str, allow: dict | None = None) -> list[str]:
+    """Every rust-toolchain / rust-toolchain.toml / .cargo/config / .cargo/config.toml the branch adds, changes or
+    removes relative to ``base`` that the allowlist's ``toolchain_files`` does not pin (path + sha256 of HEAD's
+    copy, with a reason). rustup reads rust-toolchain* and cargo reads .cargo/config* from the working directory and
+    its parents at the first cargo / rustc call: a toolchain `path`, a `rustc-wrapper` or a target `runner` there
+    would run the branch's binary before the base listing (ADR 0054 round 10)."""
+    import hashlib
+    allow = load_allowlist() if allow is None else allow
+    ok = {(e.get("path"), h) for e in allow.get("toolchain_files", []) if e.get("why") for h in e.get("sha256", [])}
+    r = subprocess.run(["git", "diff", "--name-status", "--no-renames", base, "HEAD"], cwd=REPO, capture_output=True,
+                       text=True)
+    if r.returncode != 0:
+        return [f"could not diff the branch against {base}: {r.stderr.strip()}"]
+    out = []
+    for line in r.stdout.splitlines():
+        status, _, path = line.partition("\t")
+        if not TOOLCHAIN_FILE.search(path):
+            continue
+        if status.startswith("D"):
+            out.append(f"{path} is removed by the branch (not allowlisted)")
+            continue
+        try:
+            digest = hashlib.sha256(subprocess.run(["git", "show", f"HEAD:{path}"], cwd=REPO, capture_output=True,
+                                                   check=True).stdout).hexdigest()
+        except subprocess.CalledProcessError:
+            digest = "<unreadable>"
+        if (path, digest) not in ok:
+            out.append(f"{path} is added or changed by the branch (sha256 {digest}; not in toolchain_files)")
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
