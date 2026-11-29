@@ -99,6 +99,13 @@
   },
   "_listing_plugins_doc": "ADR 0054 (AEGIS rt-counterfeit round 2): the full listings run with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, PYTEST_PLUGINS and PYTEST_ADDOPTS cleared and PYTHONPATH set to the listing's own directory, so a plugin a branch installs (a pytest11 entry point from a requirements.txt) or injects through the job environment cannot shape them. 'listing_plugins' names the only third-party plugins they load, each with -p and a reason. Empty on purpose: every Python suite pins pytest alone; anyio (a dependency of httpx/starlette) installs a pytest11 entry point, but no suite uses the anyio marker or the anyio_backend fixture, so it changes no collection (checked Nov 28 2026: every suite collects the same test functions with the same case counts with autoload on and off; sales-py, service-py and seo-py have a few parameter ids that differ between ANY two collections, random or time-based bytes).",
   "listing_plugins": [],
+  "_pth_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 3): before any full listing, every .pth file on the listing interpreter's site-packages paths must be named here with a reason; one holding an `import` line (code Python runs at start-up) must also match a listed sha256. Anything else fails the listing closed. Set computed Nov 28 2026 from what is known: the services' requirements install no .pth; setup-python's interpreters ship pip only; uv's venv (delivery-py) adds _virtualenv.pth; setuptools, where present, adds distutils-precedence.pth; uno.pth is this development machine's system Python only.",
+  "pth_files": [
+    {"name": "_virtualenv.pth", "sha256": ["69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d"], "why": "uv venv (delivery-py's .venv, uv sync): one line `import _virtualenv`, uv's own venv shim"},
+    {"name": "distutils-precedence.pth", "sha256": ["2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"], "why": "setuptools' distutils shim (imports os, reads SETUPTOOLS_USE_DISTUTILS); present wherever setuptools is installed"},
+    {"name": "zz-distutils-precedence.pth", "sha256": ["2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"], "why": "the same setuptools shim under the name newer setuptools / Debian's python3-setuptools give it"},
+    {"name": "uno.pth", "why": "path line only (/usr/lib/python3/dist-packages, LibreOffice python3-uno) on the development machine's system Python; no import line"}
+  ],
   "platform_only_tests": {
     "rust:ledger-rust": [
       {

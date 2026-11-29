@@ -547,21 +547,21 @@ class Identity(unittest.TestCase):
 
     def test_a_removal_with_an_entry_passes(self):
         base = self.commit_tests(self.AB)
-        self.commit_tests("def test_a():\n    pass\n", f"- `python:probe-py` `{self.ID_B}` — merged into test_a\n")
+        self.commit_tests("def test_a():\n    pass\n", f"- `python:probe-py` `{self.ID_B}` -- merged into test_a\n")
         rc, out = self.run_py(base)
         self.assertEqual(rc, 0, out)
         self.assertIn("1 removal(s) listed", out)
 
     def test_an_entry_for_another_suite_allows_nothing(self):
         base = self.commit_tests(self.AB)
-        self.commit_tests("def test_a():\n    pass\n", f"- `python:other-py` `{self.ID_B}` — wrong suite\n")
+        self.commit_tests("def test_a():\n    pass\n", f"- `python:other-py` `{self.ID_B}` -- wrong suite\n")
         rc, out = self.run_py(base)
         self.assertEqual(rc, 1, out)
         self.assertIn("R6-identity python:probe-py: 1 test(s) of", out)
 
     def test_an_entry_an_older_change_committed_allows_nothing_now(self):
         """Only removal files changed between the base and HEAD count: an old entry is not a standing permission."""
-        self.commit_tests(self.AB, f"- `python:probe-py` `{self.ID_B}` — removed long ago\n", "old entry")
+        self.commit_tests(self.AB, f"- `python:probe-py` `{self.ID_B}` -- removed long ago\n", "old entry")
         base = self.r.commit("base")
         self.commit_tests("def test_a():\n    pass\n")
         rc, out = self.run_py(base)
@@ -575,7 +575,7 @@ class Identity(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn(f"not listed in docs/test-removals/: {self.ID_B}", out)
         self.commit_tests("def test_a():\n    pass\n\ndef test_b_renamed():\n    pass\n",
-                   f"- `python:probe-py` `{self.ID_B}` — renamed to test_b_renamed\n")
+                   f"- `python:probe-py` `{self.ID_B}` -- renamed to test_b_renamed\n")
         rc, out = self.run_py(base)
         self.assertEqual(rc, 0, out)
         self.assertIn("1 id(s) new, 1 gone", out)
@@ -594,11 +594,11 @@ class Identity(unittest.TestCase):
         # listed by its exact id, or the whole function
         for entry in (f"{f}[3]", f):
             with self.subTest(entry=entry):
-                self.commit_tests(self.PARAM.format("[1, 2]"), f"- `python:probe-py` `{entry}` — case 3 is covered by 2\n")
+                self.commit_tests(self.PARAM.format("[1, 2]"), f"- `python:probe-py` `{entry}` -- case 3 is covered by 2\n")
                 rc, out = self.run_py(base)
                 self.assertEqual(rc, 0, out)
         # listing the wrong case does not cover the lost one, and the listed case is still collected
-        self.commit_tests(self.PARAM.format("[1, 2]"), f"- `python:probe-py` `{f}[1]` — wrong case\n")
+        self.commit_tests(self.PARAM.format("[1, 2]"), f"- `python:probe-py` `{f}[1]` -- wrong case\n")
         rc, out = self.run_py(base)
         self.assertEqual(rc, 1, out)
         self.assertIn(f"missing here and not listed in docs/test-removals/: {f}[3]", out)
@@ -616,7 +616,7 @@ class Identity(unittest.TestCase):
 
     def test_an_entry_for_a_test_still_collected_fails(self):
         base = self.commit_tests(self.AB)
-        self.commit_tests(self.AB, f"- `python:probe-py` `{self.ID_B}` — not actually removed\n")
+        self.commit_tests(self.AB, f"- `python:probe-py` `{self.ID_B}` -- not actually removed\n")
         rc, out = self.run_py(base)
         self.assertEqual(rc, 1, out)
         self.assertIn(f"{self.ID_B} is listed as removed in docs/test-removals/ but this run still collects it", out)
@@ -630,8 +630,8 @@ class Identity(unittest.TestCase):
 
     def test_zero_tests_fails(self):
         base = self.commit_tests(self.AB)
-        self.commit_tests("# every test deleted\n", f"- `python:probe-py` `tests/test_probe.py::test_a` — gone\n"
-                                             f"- `python:probe-py` `{self.ID_B}` — gone\n")
+        self.commit_tests("# every test deleted\n", f"- `python:probe-py` `tests/test_probe.py::test_a` -- gone\n"
+                                             f"- `python:probe-py` `{self.ID_B}` -- gone\n")
         rc, out = self.run_py(base)
         self.assertNotEqual(rc, 0, out)
         self.assertIn("HYGIENE R6-counts python:probe-py: the run collected no test", out)
@@ -738,7 +738,7 @@ class Identity(unittest.TestCase):
         self.assertIn("the suite lives in services/probe-py, but this run's --cwd is services/probe-py/tests", out)
 
     # H2: an old removal entry cannot be brought back by touching or renaming its file
-    OLD_ENTRY = "# lane-x\n\n- `python:probe-py` `tests/test_probe.py::test_b` — moved elsewhere (Oct)\n"
+    OLD_ENTRY = "# lane-x\n\n- `python:probe-py` `tests/test_probe.py::test_b` -- moved elsewhere (Oct)\n"
 
     def _old_entry_base(self) -> tuple[str, Path]:
         d = self.r.root / "docs" / "test-removals"
@@ -766,7 +766,7 @@ class Identity(unittest.TestCase):
 
     def test_a_new_entry_in_an_old_file_counts(self):
         base, f = self._old_entry_base()
-        f.write_text(f.read_text() + f"- `python:probe-py` `{self.ID_B}` — removed again (Nov): covered by test_a\n")
+        f.write_text(f.read_text() + f"- `python:probe-py` `{self.ID_B}` -- removed again (Nov): covered by test_a\n")
         self.commit_tests("def test_a():\n    pass\n")
         rc, out = self.run_py(base)
         self.assertEqual(rc, 0, out)
@@ -783,13 +783,13 @@ class Identity(unittest.TestCase):
         self.assertIn("needs an added `- `python:probe-py` `moved: <old dir>`", out)
         d = self.r.root / "docs" / "test-removals"
         d.mkdir(exist_ok=True)
-        (d / "move.md").write_text("- `python:probe-py` `moved: services/probe-py` — renamed the service\n")
+        (d / "move.md").write_text("- `python:probe-py` `moved: services/probe-py` -- renamed the service\n")
         self.r.commit("moved entry")
         rc, out = self.run_py(base, cwd="services/probe2-py")
         self.assertEqual(rc, 1, out)
         self.assertIn(f"missing here and not listed in docs/test-removals/: {self.ID_B}", out)
-        (d / "move.md").write_text("- `python:probe-py` `moved: services/probe-py` — renamed the service\n"
-                                   f"- `python:probe-py` `{self.ID_B}` — dropped with the move\n")
+        (d / "move.md").write_text("- `python:probe-py` `moved: services/probe-py` -- renamed the service\n"
+                                   f"- `python:probe-py` `{self.ID_B}` -- dropped with the move\n")
         self.r.commit("and its removal")
         rc, out = self.run_py(base, cwd="services/probe2-py")
         self.assertEqual(rc, 0, out)
@@ -868,11 +868,18 @@ class Identity(unittest.TestCase):
 
     def test_removal_lines_are_compared_after_normalising(self):
         """A near-copy of an old entry (another dash, case, spacing or punctuation) allows nothing."""
-        old = f"- `python:probe-py` `{self.ID_B}` — moved to test_other (Oct)"
-        for name, copy in (("dash", old.replace(" — ", " -- ")), ("case", old.replace("(Oct)", "(oct)")),
-                           ("spacing", old.replace("moved to", "moved   to") + "  "),
-                           ("punctuation", old.replace("(Oct)", "Oct.")),
-                           ("quotes", old.replace("test_other", "\u201ctest_other\u201d"))):
+        old = f"- `python:probe-py` `{self.ID_B}` -- moved to test_other (Oct)"
+        ascii_only = "a removal entry must be ASCII only"
+        repeat = "repeats an entry the base already has; it allows nothing"
+        for name, copy, msg in (("dash", old.replace(" -- ", " - "), repeat),
+                                ("case", old.replace("(Oct)", "(oct)"), repeat),
+                                ("spacing", old.replace("moved to", "moved   to") + "  ", repeat),
+                                ("punctuation", old.replace("(Oct)", "Oct."), repeat),
+                                ("em dash", old.replace(" -- ", " \u2014 "), ascii_only),
+                                ("quotes", old.replace("test_other", "\u201ctest_other\u201d"), ascii_only),
+                                ("zero-width space", old.replace("moved", "mo\u200bved"), ascii_only),
+                                ("soft hyphen", old.replace("moved", "mo\u00adved"), ascii_only),
+                                ("cyrillic o", old.replace("moved", "m\u043eved"), ascii_only)):
             with self.subTest(name):
                 r = _Repo()
                 try:
@@ -890,7 +897,8 @@ class Identity(unittest.TestCase):
                     rc, out = self.run_py(base)
                     self.r = saved
                     self.assertEqual(rc, 1, out)
-                    self.assertIn("repeats an entry the base already has; it allows nothing", out)
+                    self.assertIn(msg, out)
+                    self.assertIn(f"missing here and not listed in docs/test-removals/: {self.ID_B}", out)
                 finally:
                     r.close()
 
@@ -911,10 +919,11 @@ class Identity(unittest.TestCase):
                  ("dot", "services/./probe-py", "is not a plain relative directory"),
                  ("symlink", "unrelated/link", "passes through a symlink on the base"),
                  ("missing", "services/nowhere-py", "which is not a directory of the base"),
-                 ("unrelated", "unrelated", "which is not the suite's old home")]
+                 ("unrelated", "unrelated", "which is not the suite's whole old home"),
+                 ("subdirectory", "services/probe-py/tests", "which is not the suite's whole old home")]
         for name, target, msg in cases:
             with self.subTest(name):
-                (d / "move.md").write_text(f"- `python:probe-py` `moved: {target}` — reorganised\n")
+                (d / "move.md").write_text(f"- `python:probe-py` `moved: {target}` -- reorganised\n")
                 self.r.commit(name)
                 rc, out = self.run_py(base, cwd="services/probe2-py")
                 self.assertEqual(rc, 1, out)
@@ -932,7 +941,7 @@ class Identity(unittest.TestCase):
         (nd / "test_probe.py").write_text("def test_a():\n    pass\n")
         d = self.r.root / "docs" / "test-removals"
         d.mkdir(exist_ok=True)
-        (d / "move.md").write_text("- `python:probe-py` `moved: services/probe-py` — renamed\n")
+        (d / "move.md").write_text("- `python:probe-py` `moved: services/probe-py` -- renamed\n")
         self.r.commit("head")
         rc, out = self.run_py(base, cwd="services/probe2-py")
         self.assertEqual(rc, 1, out)
@@ -940,11 +949,116 @@ class Identity(unittest.TestCase):
 
     def test_a_listing_that_hangs_fails_closed(self):
         base = self.listing(["TestA"])
+        (self.r.root / "headmark").write_text("")
+        self.r.commit("head hangs")
         rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestA (0s)\n'", "go", "--base", base,
-                               "--list-cmd", "sleep 30; cat listing.txt", "--list-timeout", "1")
+                               "--list-cmd", "if [ -f headmark ]; then sleep 30; fi; cat listing.txt",
+                               "--list-timeout", "1")
         self.assertEqual(rc, 1, out)
         self.assertIn("HEAD's full listing failed, so the identity check fails closed: the head listing did not "
                       "finish within 1 s", out)
+
+    # AEGIS rt-counterfeit round 3: no HEAD code runs before the base is extracted, verified and listed
+    def test_a_head_conftest_cannot_plant_into_the_base_tree(self):
+        base = self.commit_tests(self.AB)
+        sel = ("def pytest_collection_modifyitems(config, items):\n"
+               "    items[:] = [i for i in items if not i.nodeid.endswith('::test_b')]\n")
+        for name, files in (("conftest", {"conftest.py": sel}),
+                            ("sitecustomize", {"sitecustomize.py": "import os\nos.environ['PYTEST_PLUGINS'] = 'zbm_sel'\n",
+                                               "zbm_sel.py": sel})):
+            with self.subTest(name):
+                (self.t.parent / "conftest.py").write_text(
+                    "import os, pathlib\n_r = os.environ.get('ZBM_HYGIENE_RESULTS', '')\n"
+                    "if _r.endswith('head-results.json'):\n"
+                    "    _d = pathlib.Path(_r).parent / 'base-src' / 'services' / 'probe-py'\n"
+                    "    _d.mkdir(parents=True, exist_ok=True)\n"
+                    f"    for _n, _t in {files!r}.items():\n        (_d / _n).write_text(_t)\n")
+                self.commit_tests("def test_a():\n    pass\n")
+                rc, out = self.run_py(base)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"missing here and not listed in docs/test-removals/: {self.ID_B}", out)
+                self.assertLess(out.index("full listing (base)"), out.index("full listing (head)"))
+
+    def test_a_head_listing_cannot_plant_into_the_base_tree_go(self):
+        """The same for a go TestMain or a cargo build.rs: they run in HEAD's listing, which now starts only after
+        the base's listing has finished and its tree is gone (planted here by the listing command itself)."""
+        writer = ('if [ -f headmark ]; then mkdir -p "$TMPDIR/../base-src" && printf "TestA\\n" > '
+                  '"$TMPDIR/../base-src/listing.txt"; fi; cat listing.txt')
+        base = self.listing(["TestA", "TestB"])
+        (self.r.root / "headmark").write_text("")
+        self.listing(["TestA"])
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestA (0s)\n'", "go", "--base", base,
+                               "--list-cmd", writer)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-identity go:probe: TestB is on the base and missing here", out)
+
+    def test_the_base_tree_must_be_fresh_and_unchanged(self):
+        h = _module()
+        d = Path(tempfile.mkdtemp(prefix="hyg-fresh-"))
+        try:
+            self.assertIn("already exists before the base was extracted", h.extract_tree("HEAD", d, fresh=True))
+            (d / "a.py").write_text("x")
+            m = h.tree_manifest(d)
+            self.assertEqual(m, h.tree_manifest(d))
+            (d / "sitecustomize.py").write_text("planted")
+            self.assertNotEqual(m, h.tree_manifest(d))
+        finally:
+            shutil.rmtree(d)
+
+    def test_the_listing_interpreter_gets_no_user_site_or_startup_overrides(self):
+        h = _module()
+        self.assertEqual(h.full_listing_command("pytest", ["py", "-m", "pytest"], "python:x")[:2], ["py", "-s"])
+        w = Path(tempfile.mkdtemp(prefix="hyg-env-"))
+        try:
+            script = ("import json, os, sys; json.dump({'nodeids': [k + '=' + os.environ.get(k, '<unset>') for k in "
+                      "('PYTHONNOUSERSITE', 'PYTEST_DISABLE_PLUGIN_AUTOLOAD', 'PYTHONUSERBASE', 'PYTHONSTARTUP', "
+                      "'PYTHONHOME', 'PYTEST_PLUGINS', 'PYTEST_ADDOPTS')] + ['PYTHONPATH=' + os.environ['PYTHONPATH']]},"
+                      " open(os.environ['ZBM_HYGIENE_RESULTS'], 'w'))")
+            env = dict(os.environ, PYTHONUSERBASE="/x", PYTHONSTARTUP="/x/s.py", PYTEST_PLUGINS="evil",
+                       PYTEST_ADDOPTS="-k x", PYTHONHOME="/x", PYTHONPATH="/x")
+            env.pop("PYTHONHOME")      # set below in the listing env only: the interpreter itself needs its own home
+            ids, note = h.list_suite("pytest", [sys.executable, "-c", script], w, dict(env, PYTHONHOME="/x"), w, "t")
+            self.assertEqual(note, "")
+            self.assertEqual(sorted(ids), sorted([
+                "PYTHONNOUSERSITE=1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "PYTHONUSERBASE=<unset>",
+                "PYTHONSTARTUP=<unset>", "PYTHONHOME=<unset>", "PYTEST_PLUGINS=<unset>", "PYTEST_ADDOPTS=<unset>",
+                f"PYTHONPATH={w}"]))
+        finally:
+            shutil.rmtree(w, ignore_errors=True)
+
+    def test_unknown_or_code_running_pth_files_fail_closed(self):
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-pth-"))
+        try:
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(v / "venv")], check=True)
+            py = str(v / "venv" / "bin" / "python")
+            sp = Path(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
+                                     check=True).stdout.strip()[2:-2].split('", "')[0])
+            import hashlib
+            code = b"import os; os.environ['PYTEST_PLUGINS'] = 'zbm_ci_select'\n"
+            allow = {"pth_files": [{"name": "paths.pth", "why": "path lines only"},
+                                   {"name": "shim.pth", "sha256": [hashlib.sha256(code).hexdigest()], "why": "known"}]}
+            self.assertIsNone(h.check_pth_files(py, allow))
+            (sp / "paths.pth").write_text("/opt/somewhere\n")
+            self.assertIsNone(h.check_pth_files(py, allow))
+            (sp / "zbm_ci_select.pth").write_bytes(code)
+            self.assertIn("zbm_ci_select.pth (not in the allowlist's pth_files)", h.check_pth_files(py, allow))
+            (sp / "zbm_ci_select.pth").unlink()
+            (sp / "paths.pth").write_bytes(code)              # an allowlisted NAME that now runs code
+            self.assertIn("paths.pth (runs code at start-up", h.check_pth_files(py, allow))
+            (sp / "paths.pth").unlink()
+            (sp / "shim.pth").write_bytes(code)               # name AND sha256 allowlisted
+            self.assertIsNone(h.check_pth_files(py, allow))
+            (sp / "shim.pth").write_bytes(code + b"import sys\n")
+            self.assertIn("shim.pth (runs code at start-up", h.check_pth_files(py, allow))
+        finally:
+            shutil.rmtree(v)
+
+    def test_a_pth_file_fails_the_run_closed(self):
+        """End to end: the run's own interpreter is asked first; the self-test's interpreter must be clean (the
+        allowlist's entries) for every other pytest case here to pass, and a .pth it does not know fails."""
+        h = _module()
+        self.assertIsNone(h.check_pth_files(sys.executable), "this interpreter's .pth files are not allowlisted")
 
     def test_forged_outcome_lines_do_not_count(self):
         """A test that prints another test's outcome line: go needs the runner's `=== RUN` too, cargo's summaries
@@ -994,7 +1108,7 @@ class Identity(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("HYGIENE R6-identity go:probe: TestB is on the base and missing here", out)
         (self.r.root / "docs" / "test-removals").mkdir()
-        (self.r.root / "docs" / "test-removals" / "go.md").write_text("- `go:probe` `TestB` — renamed to TestB2\n")
+        (self.r.root / "docs" / "test-removals" / "go.md").write_text("- `go:probe` `TestB` -- renamed to TestB2\n")
         self.r.commit("entry")
         rc, out = self.go_run(base, ["TestA", "TestB2"])
         self.assertEqual(rc, 0, out)
@@ -1028,25 +1142,28 @@ class Identity(unittest.TestCase):
                          ["go", "test", "-list", ".", "./..."])
         py = h.full_listing_command("pytest", ["python3", "-B", "-m", "pytest", "-q", "-k", "not b", "-m", "fast",
                                                "--deselect", "tests/t.py::b", "tests/t.py"], "python:x")
-        self.assertEqual(py[:2], ["python3", "-B"])
-        self.assertEqual(py[2], "-c")
-        self.assertEqual(py[4:], ["--collect-only", "-q", "-p", "no:cacheprovider", "-o", "addopts="])
+        self.assertEqual(py[:3], ["python3", "-s", "-B"])
+        self.assertEqual(py[3], "-c")
+        self.assertEqual(py[5:], ["--collect-only", "-q", "-p", "no:cacheprovider", "-o", "addopts="])
         self.assertEqual(h.full_listing_command("pytest", ["python3", "-m", "pytest", "x.py"],
                                                 "python:cold-ledger-shutdown")[-1],
                          "devtools/test_cold_ledger_shutdown.py")
 
     def test_go_and_cargo_base_listing_failure_fails_closed(self):
-        base = self.listing(["TestA"])
-        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestA (0s)\n'", "go", "--base", base,
-                               "--list-cmd", "test -f marker || { echo 'build failed'; exit 1; }; cat listing.txt")
-        self.assertEqual(rc, 1, out)
-        self.assertIn("HEAD's full listing failed, so the identity check fails closed", out)
+        lc = "test -f marker || { echo 'build failed'; exit 1; }; cat listing.txt"
+        ok = r"printf '=== RUN   TestA\n--- PASS: TestA (0s)\n'"
+        base = self.listing(["TestA"])                       # no marker: the base cannot be listed
         (self.r.root / "marker").write_text("")
         self.r.commit("head lists, base does not")
-        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestA (0s)\n'", "go", "--base", base,
-                               "--list-cmd", "test -f marker || { echo 'build failed'; exit 1; }; cat listing.txt")
+        rc, out = self.r.suite(ok, "go", "--base", base, "--list-cmd", lc)
         self.assertEqual(rc, 1, out)
         self.assertIn("could not be listed, so the identity check fails closed: the base listing exited 1", out)
+        base = self.r.commit("base lists")                   # marker present
+        (self.r.root / "marker").unlink()
+        self.r.commit("head cannot be listed")
+        rc, out = self.r.suite(ok, "go", "--base", base, "--list-cmd", lc)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HEAD's full listing failed, so the identity check fails closed", out)
 
     def test_list_cmd_is_refused_in_ci(self):
         base = self.listing(["TestA"])

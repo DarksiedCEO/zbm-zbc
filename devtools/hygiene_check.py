@@ -469,10 +469,12 @@ def _resolve_commit(rev: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
-def extract_tree(sha: str, dest: Path) -> str | None:
+def extract_tree(sha: str, dest: Path, fresh: bool = False) -> str | None:
     """The committed tree of ``sha`` into ``dest`` (``git archive``; nothing in the checkout or .git changes).
-    Returns an error message, or None."""
-    dest.mkdir(parents=True, exist_ok=True)
+    ``fresh``: ``dest`` must not exist yet (nothing may have been planted in it). Returns an error message, or None."""
+    if fresh and os.path.lexists(dest):
+        return f"{dest} already exists before the base was extracted; refusing to list a planted tree"
+    dest.mkdir(parents=True, exist_ok=not fresh)
     p = subprocess.Popen(["git", "archive", "--format=tar", sha], cwd=REPO, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE)
     assert p.stdout is not None
@@ -486,6 +488,84 @@ def extract_tree(sha: str, dest: Path) -> str | None:
     err = p.stderr.read().decode(errors="replace") if p.stderr else ""
     if p.wait() != 0:
         return f"git archive {sha} failed: {err.strip()}"
+    return None
+
+
+def tree_manifest(root: Path) -> dict[str, str]:
+    """Every entry under ``root`` with its sha256 (files), link target (symlinks) or "dir", to verify that the
+    extracted base tree is exactly what ``git archive`` wrote when its listing starts."""
+    import hashlib
+    out: dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for n in dirnames + filenames:
+            p = Path(dirpath) / n
+            rel = str(p.relative_to(root))
+            if p.is_symlink():
+                out[rel] = "link:" + os.readlink(p)
+            elif p.is_dir():
+                out[rel] = "dir"
+            else:
+                try:
+                    out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+                except OSError:
+                    out[rel] = "<unreadable>"
+    return out
+
+
+PTH_QUERY = r"""
+import json, os, site, sys
+d = os.path.dirname(sys.executable)
+cfg = next((c for c in (os.path.join(d, "pyvenv.cfg"), os.path.join(os.path.dirname(d), "pyvenv.cfg"))
+            if os.path.isfile(c)), None)
+prefixes = [sys.prefix, sys.exec_prefix]
+if cfg:
+    system = "false"
+    for line in open(cfg, encoding="utf-8", errors="replace"):
+        k, _, v = line.partition("=")
+        if k.strip().lower() == "include-system-site-packages":
+            system = v.strip().lower()
+    prefixes = [os.path.dirname(cfg)] + (prefixes if system == "true" else [])
+print(json.dumps(site.getsitepackages(prefixes)))
+"""
+
+
+def check_pth_files(python: str, allow: dict | None = None) -> str | None:
+    """Every .pth file on the listing interpreter's site-packages paths must be allowlisted by name ("pth_files");
+    one holding an `import` line (code that runs at interpreter start-up) also by sha256. Asked with ``-I -S`` so no
+    .pth runs while it is asked. Returns an error (the identity check fails closed), or None (AEGIS rt-counterfeit
+    round 3: a package installed from a requirements.txt shipped a .pth that set PYTEST_PLUGINS)."""
+    import hashlib
+    allow = load_allowlist() if allow is None else allow
+    known = {e["name"]: e for e in allow.get("pth_files", []) if e.get("name") and e.get("why")}
+    try:
+        r = subprocess.run([python, "-I", "-S", "-c", PTH_QUERY], capture_output=True, text=True, timeout=60)
+        dirs = json.loads(r.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return f"could not ask {python} for its site-packages paths: {e}"
+    bad = []
+    for d in dirs:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            if not n.endswith(".pth"):
+                continue
+            f = Path(d) / n
+            try:
+                data = f.read_bytes()
+            except OSError:
+                bad.append(f"{f} (unreadable)")
+                continue
+            e = known.get(n)
+            runs_code = any(ln.lstrip().startswith((b"import ", b"import\t")) for ln in data.splitlines())
+            if e is None:
+                bad.append(f"{f} (not in the allowlist's pth_files)")
+            elif runs_code and hashlib.sha256(data).hexdigest() not in e.get("sha256", []):
+                bad.append(f"{f} (runs code at start-up; sha256 {hashlib.sha256(data).hexdigest()} is not allowlisted)")
+    if bad:
+        return ("the listing interpreter's site-packages hold .pth files that are not allowlisted, so the listings "
+                "fail closed: " + "; ".join(bad))
     return None
 
 
@@ -528,7 +608,8 @@ def full_listing_command(kind: str, run_cmd: list[str], suite: str, plugins: lis
     if kind == "pytest":
         i = run_cmd.index("-m")
         extra = [x for name in (listing_plugins() if plugins is None else plugins) for x in ("-p", name)]
-        return run_cmd[:i] + ["-c", PYTEST_BOOT.format(plugin=str(PLUGIN_DIR)), "--collect-only", "-q", "-p",
+        # -s: no user site-packages (with PYTHONNOUSERSITE=1 and PYTHONUSERBASE dropped, round 3)
+        return run_cmd[:1] + ["-s"] + run_cmd[1:i] + ["-c", PYTEST_BOOT.format(plugin=str(PLUGIN_DIR)), "--collect-only", "-q", "-p",
                               "no:cacheprovider", *extra, "-o", "addopts=", *SUITE_PATHS.get(suite, [])]
     if kind == "cargo":
         return [run_cmd[0], "test"] + (["--locked"] if "--locked" in run_cmd else []) + ["--", "--list"]
@@ -536,7 +617,9 @@ def full_listing_command(kind: str, run_cmd: list[str], suite: str, plugins: lis
 
 
 LIST_TIMEOUT = 1800      # seconds: a listing that hangs fails closed (cargo's builds the base from scratch)
-LISTING_ENV_DROP = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "ZBM_HYGIENE_RESULTS")
+LISTING_ENV_DROP = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "ZBM_HYGIENE_RESULTS", "PYTHONUSERBASE",
+                    "PYTHONSTARTUP", "PYTHONHOME", "PYTHONSAFEPATH", "PYTHONINSPECT", "PYTHONPLATLIBDIR",
+                    "PYTHONEXECUTABLE")
 
 
 def list_suite(kind: str, lcmd: list[str], cwd: Path, env: dict, work: Path, tag: str,
@@ -550,7 +633,8 @@ def list_suite(kind: str, lcmd: list[str], cwd: Path, env: dict, work: Path, tag
     lenv.update(TMPDIR=str(ltmp), TMP=str(ltmp), TEMP=str(ltmp), **{MARKER_ENV: uuid.uuid4().hex})
     results = work / f"{tag}-results.json"
     if kind == "pytest":
-        lenv.update(ZBM_HYGIENE_RESULTS=str(results), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONPATH=str(cwd))
+        lenv.update(ZBM_HYGIENE_RESULTS=str(results), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONPATH=str(cwd),
+                    PYTHONNOUSERSITE="1")
     print(f"hygiene_check: full listing ({tag}) in {cwd}: {shlex.join(lcmd)}", flush=True)
     try:
         p = subprocess.Popen(lcmd, cwd=cwd, env=lenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -649,7 +733,7 @@ def suite_on_base(sha: str, suite: str, cwd_rel: str) -> str | None:
     return None
 
 
-REMOVAL_LINE = re.compile(r"^- `([^`]+)` `(.+?)` (?:—|--|-) (\S.*?)\s*$")
+REMOVAL_LINE = re.compile(r"^- `([^`]+)` `(.+?)` (?:--|-) (\S.*?)\s*$")
 MOVED_PREFIX = "moved: "
 _DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
 _QUOTES = dict.fromkeys(map(ord, "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u00ab\u00bb\u2039\u203a\u00b4`\""),
@@ -690,13 +774,11 @@ def validate_moved(moved: str, sha: str, suite: str, cwd_rel: str, root: Path) -
     name = suite.partition(":")[2]
     homes = {SUITE_CWD[suite]} if suite in SUITE_CWD else {f"services/{name}", f"apps/{name}"}
     ci = _git_ok("show", f"{sha}:.github/workflows/ci.yml") or ""
-    renamed = _git_ok("diff", "-M", "--name-status", "--diff-filter=R", sha, "HEAD") or ""
-    from_old = any(f[1].startswith(moved + "/") and (f[2] == cwd_rel or f[2].startswith(cwd_rel + "/"))
-                   for f in (ln.split("\t") for ln in renamed.splitlines() if ln.startswith("R")) if len(f) >= 3)
-    if not (moved in homes or re.search(rf"--cwd \"?{re.escape(moved)}\"?(?:\s|$)", ci) or from_old):
-        return None, (f"the `moved:` entry names {moved}, which is not the suite's old home (not its conventional "
-                      f"directory, no --cwd of the base's ci.yml, and git reports no file renamed from it into "
-                      f"{cwd_rel})")
+    # exactly the suite's whole old home (round 3: a subdirectory of it, which git's rename evidence also matched,
+    # would compare only part of the old suite); rename evidence alone is not enough
+    if not (moved in homes or re.search(rf"--cwd \"?{re.escape(moved)}\"?(?:\s|$)", ci)):
+        return None, (f"the `moved:` entry names {moved}, which is not the suite's whole old home (its conventional "
+                      f"directory {' or '.join(sorted(homes))}, or a --cwd of the base's ci.yml)")
     return cur, ""
 
 
@@ -734,9 +816,14 @@ def read_removals(base_sha: str, suite: str) -> tuple[dict[str, str], str | None
         text = line[1:]
         if not path.endswith(".md") or path.endswith("/README.md") or not text.startswith("- `"):
             continue
+        if not text.isascii():
+            problems.append(violation("R6-identity", f"{path}:{n}", "a removal entry must be ASCII only (a "
+                                                                   "zero-width space, soft hyphen or look-alike letter "
+                                                                   "makes a copy of an old entry look new)"))
+            continue
         m = REMOVAL_LINE.match(text)
         if m is None:
-            problems.append(violation("R6-identity", f"{path}:{n}", "not an entry ``- `<suite>` `<test id>` — "
+            problems.append(violation("R6-identity", f"{path}:{n}", "not an entry ``- `<suite>` `<test id>` -- "
                                                                    "<reason>``"))
             continue
         if removal_key(text) in on_base:
@@ -937,12 +1024,13 @@ def cmd_run(a: argparse.Namespace) -> int:
                         else full_listing_command(kind, run_cmd_orig, suite))
                 if kind == "pytest" and a.list_cmd:
                     early.append(violation("R6-identity", suite, "--list-cmd is for cargo and go suites"))
-                head_full, note = list_suite(kind, lcmd, cwd, env, work, "head", a.list_timeout)
-                if head_full is None:
-                    early.append(violation("R6-identity", suite, f"HEAD's full listing failed, so the identity check "
-                                                                 f"fails closed: {note}"))
+                # ORDER (AEGIS rt-counterfeit round 3): no HEAD code — no HEAD listing, no build, no run — runs until
+                # the base has been extracted into a fresh directory and listed completely; a HEAD conftest, build.rs
+                # or TestMain that writes into the base tree finds it already listed and gone
+                pth_err = check_pth_files(run_cmd_orig[0]) if kind == "pytest" and not a.list_cmd else None
                 root = work / "base-src"
-                err = extract_tree(base_sha, root)
+                err = pth_err or extract_tree(base_sha, root, fresh=True)
+                manifest = tree_manifest(root) if not err else {}
                 bnote = ""
                 used_moved = False
                 try:
@@ -959,7 +1047,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                                       "(its `moved:` entry)", flush=True)
                         elif evidence:
                             err = (f"{cwd_rel} does not exist on the base, but the suite did ({evidence}): a moved "
-                                   f"suite needs an added `- `{suite}` `moved: <old dir>` — <reason>` line in "
+                                   f"suite needs an added `- `{suite}` `moved: <old dir>` -- <reason>` line in "
                                    f"{REMOVALS_DIR}/, and is then compared with the base from there")
                         else:
                             base_ids, bnote = Counter(), (f"the suite {suite} does not exist on the base at all; "
@@ -973,7 +1061,10 @@ def cmd_run(a: argparse.Namespace) -> int:
                             # mtimes, so cargo would find HEAD's test binary fresh and list HEAD again (seen in
                             # the rt-counterfeit cargo-skip probe). The base builds in its own directory.
                             benv["CARGO_TARGET_DIR"] = str(work / "base-target")
-                        base_ids, bnote = list_suite(kind, lcmd_b, bcwd, benv, work, "base", a.list_timeout)
+                        if tree_manifest(root) != manifest:
+                            base_ids, bnote = None, "the extracted base tree changed before its listing"
+                        else:
+                            base_ids, bnote = list_suite(kind, lcmd_b, bcwd, benv, work, "base", a.list_timeout)
                         if used_moved and base_ids is not None and not base_ids:
                             base_ids, bnote = None, (f"the `moved:` entry names {moved}, where the suite has no "
                                                      "test on the base")
@@ -988,6 +1079,11 @@ def cmd_run(a: argparse.Namespace) -> int:
                 else:
                     print(f"hygiene_check: base {base_sha[:12]} has {sum(base_ids.values())} test id(s) in this "
                           f"suite" + (f" ({bnote})" if bnote else ""), flush=True)
+                    # only now does HEAD code run: its full listing
+                    head_full, note = list_suite(kind, lcmd, cwd, env, work, "head", a.list_timeout)
+                    if head_full is None:
+                        early.append(violation("R6-identity", suite, f"HEAD's full listing failed, so the identity "
+                                                                     f"check fails closed: {note}"))
     if kind == "pytest":
         env["ZBM_HYGIENE_RESULTS"] = str(results)
 

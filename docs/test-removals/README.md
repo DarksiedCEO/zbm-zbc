@@ -9,18 +9,21 @@ One file per branch, named after it, so two branches never edit the same file:
 
 Each entry is one line:
 
-    - `<suite>` `<test id>` — <why it is gone, or where it went>
+    - `<suite>` `<test id>` -- <why it is gone, or where it went>
 
 - `<suite>` is the CI suite id: `python:seo-py`, `rust:ledger-rust`, `go:orchestrator-go`,
   `python:cold-ledger-shutdown`.
 - `<test id>` is spelled as the failing job prints it: a pytest node id (`tests/test_x.py::TestY::test_z[case-1]`),
   a cargo test name (`tests::parses_money`, doc tests as `src/lib.rs - money::parse (line 12)`), a top-level go test
   name (`TestServerTimeouts`). A pytest id without its `[…]` (the function) covers every parametrized case of it.
-- The separator is ` — ` (an em dash; ` -- ` or ` - ` also work) and the reason is required.
-- A suite whose directory moved: ``- `<suite>` `moved: <old dir>` — <reason>`` (for example
+- The separator is ` -- ` (or ` - `) and the reason is required. The whole entry must be ASCII: no em dash, curly
+  quote, zero-width space, soft hyphen or look-alike letter (a near-copy of an old entry made with one would look
+  new).
+- A suite whose directory moved: ``- `<suite>` `moved: <old dir>` -- <reason>`` (for example
   `moved: services/creative-py`); the base is then listed from the old directory. It must be a plain relative path
-  (no `..`, no absolute path, no symlink), exist on the base, be the suite's old home (its conventional directory,
-  a `--cwd` of the base's ci.yml, or where git sees the files renamed from), and hold the suite's tests there.
+  (no `..`, no absolute path, no symlink), exist on the base, be exactly the suite's whole old home (its
+  conventional directory or a `--cwd` of the base's ci.yml; not a subdirectory of it), and hold the suite's tests
+  there.
 
 Rules the check applies:
 
