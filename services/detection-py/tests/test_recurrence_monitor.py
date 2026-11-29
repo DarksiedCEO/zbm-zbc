@@ -6,12 +6,13 @@ import ast
 import copy
 import sys
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from agents import recurrence_monitor as p4
+from agents import form_reply_tester as ft
 from agents import tap_to_call
 
 POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
@@ -177,7 +178,7 @@ def test_recurrence_in_a_skipped_month_is_flagged_at_the_next_run():
     assert status_of(reps[0], "fix-cart") == "still_fixed"
     assert status_of(reps[1], "fix-cart") == "unchecked:run_skipped"
     assert reps[1].detected_at == S3_                # the next run that happened notices the gap
-    assert reps[2].recurred == (p4.Recurrence("fix-cart", ("ordleak",)),)
+    assert reps[2].recurred == (p4.Recurrence("fix-cart", ("shopify:ordleak",)),)
 
 
 def test_skipped_last_month_is_detected_at_as_of():
@@ -290,7 +291,7 @@ def test_each_cart_is_judged_once_per_fix():
     r = req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [leak, good]})]),
                                 run(S2, [entry(SHOP, p4.CART, {"orders": [leak, good, order("ordb", "2026-02-20T00:00:00Z")]})])])
     reps = p4.monitor(r).reports
-    assert reps[0].recurred == (p4.Recurrence("fix-cart", ("ordleak",)),)
+    assert reps[0].recurred == (p4.Recurrence("fix-cart", ("shopify:ordleak",)),)
     assert status_of(reps[1], "fix-cart") == "still_fixed"           # the same cart is not alerted twice
 
 
@@ -303,7 +304,7 @@ def test_rate_limited_month_then_carried_leak_is_flagged():
                                 run(S3_, [entry(SHOP, p4.CART, {"orders": [leak, order("ordb", "2026-03-20T00:00:00Z")]})])])
     reps = p4.monitor(r).reports
     assert status_of(reps[1], "fix-cart") == "unchecked:rate_limited"
-    assert reps[2].recurred == (p4.Recurrence("fix-cart", ("ordleak",)),)
+    assert reps[2].recurred == (p4.Recurrence("fix-cart", ("shopify:ordleak",)),)
 
 
 def test_late_synced_cart_is_flagged():
@@ -311,14 +312,14 @@ def test_late_synced_cart_is_flagged():
     late = order("ordlate", "2026-01-25T00:00:00Z", recovered=False)    # before the first read, handed over later
     r = req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [order("orda", "2026-01-20T00:00:00Z")]})]),
                                 run(S2, [entry(SHOP, p4.CART, {"orders": [late]})])])
-    assert p4.monitor(r).reports[1].recurred == (p4.Recurrence("fix-cart", ("ordlate",)),)
+    assert p4.monitor(r).reports[1].recurred == (p4.Recurrence("fix-cart", ("shopify:ordlate",)),)
 
 
 def test_fix_verified_long_before_the_first_run():
     cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY, verified="2025-09-01T00:00:00Z")
     old_leak = order("ordold", "2025-10-15T00:00:00Z", recovered=False)  # post-fix, months before the first run
     rep_ = report(req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [old_leak]})])]))
-    assert rep_.recurred == (p4.Recurrence("fix-cart", ("ordold",)),)
+    assert rep_.recurred == (p4.Recurrence("fix-cart", ("shopify:ordold",)),)
 
 
 # ---------------------------------------------------------------- recovery grace (UNVERIFIED value)
@@ -338,7 +339,7 @@ def _grace_case(placed, later_recovered):
 
 def test_cart_inside_the_grace_is_pending_without_an_alert():
     reps = _grace_case("2026-01-31T09:00:01Z", None)                 # 1 s inside the grace before S1
-    assert reps[0].pending == (p4.Pending("fix-cart", ("ordyoung",)),)
+    assert reps[0].pending == (p4.Pending("fix-cart", ("shopify:ordyoung",)),)
     assert not [a for a in reps[0].alerts if a.subject == "fix-cart"]
     assert status_of(_grace_case("2026-01-31T09:00:01Z", True)[1], "fix-cart") == "still_fixed"
     assert status_of(_grace_case("2026-01-31T09:00:01Z", False)[1], "fix-cart") == "recurred"
@@ -403,11 +404,18 @@ def _contact(revoked=None, granted="2026-01-01T00:00:00Z", det="RR-S1"):
     return f, c
 
 
-def test_contact_fix_with_consent_is_unchecked_detector_unavailable():
-    f, c = _contact()
+def test_rr_s2_fix_with_consent_is_unchecked_detector_unavailable():
+    f, c = _contact(det="RR-S2")
+    f["key"] = "ah_no_answer"
     rep = report(req(fixes=[f], consents=c, runs=[run(S1, [])]))
     assert status_of(rep, "fix-form") == "unchecked:detector_unavailable"
     assert p4.monitor(req(fixes=[f], consents=c, runs=[run(S1, [])])).detector_calls == 0
+    assert p4.NOT_REPLAYED == ("RR-S2", "RR-S6")
+
+
+def test_rr_s1_fix_with_consent_and_no_data_is_missing_data():
+    f, c = _contact()
+    assert status_of(report(req(fixes=[f], consents=c, runs=[run(S1, [])])), "fix-form") == "unchecked:missing_data"
 
 
 @pytest.mark.parametrize("revoked,granted", [("2026-01-15T00:00:00Z", "2026-01-01T00:00:00Z"),
@@ -461,7 +469,7 @@ def test_full_scan_reports_unfixed_businesses_and_other_classes():
                                     entry(SHOP, p4.CART, {"orders": shop})])]))
     assert status_of(rep, "fix-tap") == "still_fixed"
     assert [(f.business_id, f.key, f.evidence, f.known_fix_id) for f in rep.newly_found] == [
-        (BIZ, "tap_target_small", ("390x844",), None), (SHOP, p4.CART_KEY, ("ordx",), None)]
+        (BIZ, "tap_target_small", ("390x844",), None), (SHOP, p4.CART_KEY, ("shopify:ordx",), None)]
 
 
 def test_result_is_deterministic_and_costs_no_external_calls():
@@ -533,7 +541,13 @@ BAD = {
     "two runs one slot": lambda r: r["runs"].append(copy.deepcopy(r["runs"][0])),
     "data dict not list": _set(["runs", 0, "data"], {BIZ: {}}),
     "duplicate entry": lambda r: r["runs"][0]["data"].append(copy.deepcopy(r["runs"][0]["data"][0])),
-    "contact detector in data": _set(["runs", 0, "data", 0, "detector"], "RR-S1"),
+    "unreplayed detector in data": _set(["runs", 0, "data", 0, "detector"], "RR-S2"),
+    "rr-s6 in data": _set(["runs", 0, "data", 0, "detector"], "RR-S6"),
+    "platform not a slug": _set(["runs", 0, "data", 1, "payload", "orders", 0, "source_platform"], "Shopify"),
+    "platform lookalike": _set(["runs", 0, "data", 1, "payload", "orders", 0, "source_platform"], "shopifу"),
+    "attempts on cart": _set(["runs", 0, "data", 1, "payload"], {"attempts": [pages()]}),
+    "wrong key for rr-s1": _set(["fixes", 0], fix(det="RR-S1", key="gbp_missing_field")),
+    "wrong key for rr-s5": _set(["fixes", 0], fix(det="RR-S5", key="Review_slow_reply")),
     "error not in list": _set(["runs", 0, "data", 0, "payload"], {"error": "timeout"}),
     "payload two keys": _set(["runs", 0, "data", 0, "payload"], {"error": "rate_limited", "attempts": []}),
     "orders on tap": _set(["runs", 0, "data", 0, "payload"], {"orders": []}),
@@ -619,7 +633,8 @@ def test_imports_are_stdlib_and_the_replayed_detectors_only():
     assert mods == {"__future__", "re", "dataclasses", "datetime", "typing", "agents", "zbm_schema"}
     names = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "agents"
              for a in n.names}
-    assert names == {"abandoned_cart_coverage", "tap_to_call"}        # never RR-P1 (fix verifier)
+    assert names == {"abandoned_cart_coverage", "form_reply_tester", "gbp_completeness", "review_health",
+                     "tap_to_call"}                                   # never RR-P1 (fix verifier)
 
 
 def test_no_clock_randomness_or_network():
@@ -629,3 +644,359 @@ def test_no_clock_randomness_or_network():
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
     assert not ({"now", "utcnow", "today", "time", "monotonic", "perf_counter"} & (attrs | names))
     assert not ({"open", "eval", "exec", "__import__"} & names)
+
+
+# ================================================================ AEGIS round 2
+
+def test_aegis_r2_high_unknown_status_is_never_consumed():
+    """Copy of the round 2 repro (rt-inquisitor/unknown_status_consumed.py), its evidence check updated to the
+    qualified cart evidence ("shopify:leak"); the original is not edited. Before the fix every case was a hit."""
+    C, SHOP_ = "client-0123456789abcdef", "svc-bbbbbbbbbbbbbbbb"
+    S = ["2026-02-01T09:00:00Z", "2026-03-01T09:00:00Z", "2026-04-01T09:00:00Z"]
+
+    def order_(oid, placed, rec, status="abandoned_cart"):
+        return {"order_id": oid, "customer_id": "cus-" + oid, "placed_at": placed, "status": status,
+                "source_platform": "shopify", "recovery_attempted": rec,
+                "line_items": [{"sku": "sku-a", "unit_price_usd": "20.00", "quantity": 1}]}
+    fix_ = {"fix_id": "fix-cart", "business_id": SHOP_, "detector": p4.CART, "key": p4.CART_KEY,
+            "verified_at": "2026-01-02T00:00:00Z"}
+
+    def run_(i, orders):
+        return {"slot": S[i], "run_at": S[i], "data": [{"business_id": SHOP_, "detector": p4.CART,
+                                                       "payload": {"orders": orders}}]}
+    hits = 0
+    for unk in ("pending", "Abandoned_Cart"):
+        res = p4.monitor({"client_id": C, "schedule": {"first_run": S[0], "as_of": "2026-04-15T00:00:00Z"},
+                          "fixes": [fix_], "consents": [], "runs": [
+            run_(0, [order_("ok1", "2026-01-20T00:00:00Z", True), order_("leak", "2026-01-25T00:00:00Z", False, unk)]),
+            run_(1, [order_("leak", "2026-01-25T00:00:00Z", False), order_("ok2", "2026-02-11T00:00:00Z", True)]),
+            run_(2, [order_("leak", "2026-01-25T00:00:00Z", False), order_("ok3", "2026-03-11T00:00:00Z", True)])]})
+        seen = sum("shopify:leak" in r.evidence for rep in res.reports for r in rep.recurred) + \
+            sum("shopify:leak" in f.evidence for rep in res.reports for f in rep.newly_found)
+        still = [i for i, rep in enumerate(res.reports) if "fix-cart" in rep.still_fixed]
+        if seen == 0 and still and res.recurrence_alerts == 0:
+            hits += 1
+        # the ruling, stated directly: unchecked at the unknown read, judged normally at the next read
+        assert status_of(res.reports[0], "fix-cart") == "unchecked:unknown_order_status"
+        assert res.reports[1].recurred == (p4.Recurrence("fix-cart", ("shopify:leak",)),)
+        assert status_of(res.reports[2], "fix-cart") == "still_fixed" and res.recurrence_alerts == 1
+    assert hits == 0
+
+
+def test_unknown_status_cart_is_rejudged_by_the_scan_too():
+    odd = order("ordodd", "2026-01-20T00:00:00Z", recovered=False, status="Abandoned_Cart")
+    known = dict(odd, status="abandoned_cart")
+    reps = p4.monitor(req(fixes=[], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [odd]})]),
+                                          run(S2, [entry(SHOP, p4.CART, {"orders": [known]})])])).reports
+    assert reps[0].unscanned == (p4.Unscanned(SHOP, p4.CART, "unknown_order_status"),) and reps[0].newly_found == ()
+    assert [(f.key, f.evidence) for f in reps[1].newly_found] == [(p4.CART_KEY, ("shopify:ordodd",))]
+
+
+def test_unknown_status_stays_unchecked_while_it_stays_unknown():
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
+    odd = order("ordodd", "2026-01-20T00:00:00Z", recovered=False, status="checkout_open")
+    reps = p4.monitor(req(fixes=[cart], runs=[run(s, [entry(SHOP, p4.CART, {"orders": [odd]})])
+                                              for s in (S1, S2, S3_)])).reports
+    assert [status_of(r, "fix-cart") for r in reps] == ["unchecked:unknown_order_status"] * 3
+
+
+# ---------------------------------------------------------------- ruling 2: the ledger key carries the platform
+def test_one_order_id_from_two_platforms_is_two_orders():
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
+    mine = order("ordsame", "2026-01-20T00:00:00Z")
+    theirs = dict(order("ordsame", "2026-01-21T00:00:00Z", recovered=False), source_platform="amazon")
+    reps = p4.monitor(req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [mine, theirs]})]),
+                                              run(S2, [entry(SHOP, p4.CART, {"orders": [mine, theirs]})])])).reports
+    assert reps[0].recurred == (p4.Recurrence("fix-cart", ("amazon:ordsame",)),)
+    assert status_of(reps[1], "fix-cart") == "unchecked:no_evidence"   # both judged once: nothing new to read
+    scan = report(req(fixes=[], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [mine, theirs]})])]))
+    assert [(f.key, f.evidence) for f in scan.newly_found] == [(p4.CART_KEY, ("amazon:ordsame",))]
+
+
+def test_the_cart_detector_reads_one_platform_per_call():
+    mine = order("ordsame", "2026-01-20T00:00:00Z", recovered=False)
+    theirs = dict(order("ordsame", "2026-01-21T00:00:00Z"), source_platform="amazon")
+    res = p4.monitor(req(fixes=[], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [mine, theirs]})])]))
+    assert res.detector_calls == 2
+    assert [f.evidence for f in res.reports[0].newly_found] == [("shopify:ordsame",)]   # not amazon's recovered one
+
+
+def test_a_repeat_within_one_platform_is_refused():
+    with pytest.raises(ValueError, match="twice for shopify"):
+        p4.monitor(req(fixes=[], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [
+            order("ordsame", "2026-01-20T00:00:00Z"), order("ordsame", "2026-01-21T00:00:00Z")]})])]))
+
+
+def test_ledgers_are_kept_per_business():
+    """The same (platform, order id) at two stores is two orders: judging one never consumes the other."""
+    a, b = fix("fix-a", SHOP, p4.CART, p4.CART_KEY), fix("fix-b", BIZ, p4.CART, p4.CART_KEY)
+    leak = order("ordsame", "2026-01-20T00:00:00Z", recovered=False)
+    rep = report(req(fixes=[a, b], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [leak]}),
+                                                  entry(BIZ, p4.CART, {"orders": [leak]})])]))
+    assert [r.fix_id for r in rep.recurred] == ["fix-a", "fix-b"]
+
+
+# ---------------------------------------------------------------- ruling 3: leak identity is the family
+def _family_refix(second_key, second_verified="2026-02-10T00:00:00Z", back_in_first=True):
+    a = fix("fix-a", key="tel_missing")
+    b = fix("fix-b", key=second_key, verified=second_verified)
+    first = pages(**{"360x800": page(tel_link="malformed")}) if back_in_first else pages()
+    again = pages(**{"390x844": page(tel_link="missing")})
+    return req(fixes=[a, b], runs=[tap_run(S1, first), tap_run(S2, again), tap_run(S3_)])
+
+
+def test_refix_under_another_class_of_the_family_supersedes_and_alerts_once():
+    reps = p4.monitor(_family_refix("tel_broken")).reports
+    assert status_of(reps[0], "fix-a") == "recurred"
+    assert reps[1].superseded == ("fix-a",) and reps[2].superseded == ("fix-a",)
+    assert [a.subject for a in reps[1].alerts if a.kind == "recurrence"] == ["fix-b"]   # one alert, not two
+    assert status_of(reps[2], "fix-b") == "still_fixed"
+
+
+def test_two_live_unrecurred_fixes_in_one_family_are_refused():
+    with pytest.raises(ValueError, match="both live for one leak"):
+        p4.monitor(_family_refix("image_only_phone", back_in_first=False))
+    with pytest.raises(ValueError, match="both live for one leak"):
+        p4.monitor(_family_refix("tel_broken", second_verified="2026-01-20T00:00:00Z"))
+
+
+def test_fixes_of_different_families_or_businesses_are_both_live():
+    a, b = fix("fix-a", key="tel_missing"), fix("fix-b", key="popup_covers_call")
+    c = fix("fix-c", bid=SHOP, key="tel_broken")
+    r = req(fixes=[a, b, c], runs=[run(S1, [entry(BIZ, p4.TAP, {"attempts": [pages()]}),
+                                           entry(SHOP, p4.TAP, {"attempts": [pages()]})])])
+    assert report(r).still_fixed == ("fix-a", "fix-b", "fix-c")
+
+
+def test_family_of_each_detector():
+    assert p4.family(p4.TAP, "tel_broken") == p4.family(p4.TAP, "image_only_phone")
+    assert p4.family(p4.GBP, "gbp_missing_field") == p4.family(p4.GBP, "gbp_empty_field")
+    assert p4.family(p4.GBP, "gbp_wrong_phone") != p4.family(p4.GBP, "gbp_wrong_hours")
+    assert p4.family("RR-S2", "ah_no_answer") == ("ah_no_answer",)
+    for det, fams in p4.DETECTOR_FAMILIES.items():
+        assert sorted(c for fam in fams for c in fam) == sorted(p4.CLASSES[det]), det
+
+
+# ---------------------------------------------------------------- ruling 4: the surviving mutants
+def test_scan_leaves_a_cart_inside_the_grace_for_the_next_read():
+    """Kills 'scan ignores grace' (docstring: the scan uses the same pending rule)."""
+    young = order("ordyoung", "2026-02-01T08:00:00Z", recovered=False)     # 1 h before the read
+    reps = p4.monitor(req(fixes=[], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [young]})]),
+                                          run(S2, [entry(SHOP, p4.CART, {"orders": [young]})])])).reports
+    assert reps[0].newly_found == () and reps[0].alerts == ()
+    assert [f.evidence for f in reps[1].newly_found] == [("shopify:ordyoung",)]
+    recovered = p4.monitor(req(fixes=[], runs=[
+        run(S1, [entry(SHOP, p4.CART, {"orders": [young]})]),
+        run(S2, [entry(SHOP, p4.CART, {"orders": [dict(young, recovery_attempted=True)]})])])).reports
+    assert recovered[0].newly_found == () and recovered[1].newly_found == ()
+
+
+def test_supersede_boundary_a_recurrence_exactly_at_the_refix_counts():
+    """Kills 'back > verified_at' -> '>=': the newer fix verified at the very run that saw the leak back."""
+    a = fix("fix-a", key="tel_missing")
+    b = fix("fix-b", key="tel_missing", verified=S1)
+    r = req(fixes=[a, b], runs=[tap_run(S1, pages(**{"360x800": page(tel_link="missing")})), tap_run(S2)])
+    reps = p4.monitor(r).reports
+    assert reps[0].recurred[0].fix_id == "fix-a" and reps[0].detected_at == S1
+    assert reps[1].superseded == ("fix-a",) and status_of(reps[1], "fix-b") == "still_fixed"
+    one_second_late = req(fixes=[a, b], runs=[tap_run(S1, pages(**{"360x800": page(tel_link="missing")}),
+                                                      run_at="2026-02-01T09:00:01Z"), tap_run(S2)])
+    with pytest.raises(ValueError):
+        p4.monitor(one_second_late)
+
+
+# ---------------------------------------------------------------- ruling 5: live wiring stays OFF
+def test_connector_statuses_are_not_known_statuses():
+    """The store connector hands over Shopify's financial status lowercased (store_connector/translate.py: it keeps
+    PAID and PARTIALLY_PAID orders); none is a known status here, so a live read would be unchecked, never judged,
+    until a connector-status mapping exists."""
+    from store_connector import translate
+    src = Path(translate.__file__).read_text()
+    assert "status=n.displayFinancialStatus.lower()" in src
+    emitted = {s.lower() for s in translate.ANALYSED_STATUSES}
+    assert emitted == {"paid", "partially_paid"} and not emitted & set(p4.KNOWN_STATUSES)
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
+    live = [dict(order("ordlive", "2026-01-20T00:00:00Z"), status="paid")]
+    assert status_of(report(req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": live})])])),
+                     "fix-cart") == "unchecked:unknown_order_status"
+
+
+# ================================================================ replay of RR-S1, RR-S4 and RR-S5
+EPOCH_S1 = 1769936400                       # S1 as epoch seconds
+FT_NOW = EPOCH_S1 - 5 * 86400               # the harness planned the form test five days before the read
+
+
+def ft_business(leads=None, consent=True, bid=BIZ, planned=FT_NOW):
+    c = {"form_test": consent, "window_local": ["09:00", "17:00"], "max_tests_per_type": 3,
+         "recorded_at": planned - 10}
+    return {"business_id": bid, "website": {"domain": "acme-fixture.test", "forms": [
+        {"form_id": "contact", "page": "/contact", "builder": "wix", "steps": 1, "honeypot_field": False,
+         "fields": ["name", "phone", "email", "message"]}]}, "consent": c, "lead_log": leads or []}
+
+
+def ft_payload(b=None, planned=FT_NOW, **obs_kw):
+    b = ft_business(planned=planned) if b is None else b
+    t = ft.plan_tests(b, now=planned, local_time="10:00", tests_already_sent=0)
+    observations = []
+    if t.refusal is None:
+        t0 = planned + 5
+        o = {"test_id": t.submissions[0].test_id, "submitted_at": t0, "steps_completed": 1, "js_error": False,
+             "captcha": "passed", "http_status": 200, "delivery": "inbox",
+             "replies": [{"at": t0 + 600, "channel": "email", "human": True}], "watch_ended_at": t0 + 72 * 3600}
+        o.update(obs_kw)
+        observations = [o]
+    return {"form_test": {"business": b, "now": planned, "local_time": "10:00", "tests_already_sent": 0,
+                          "observations": observations}}
+
+
+FORM_CONSENT = [{"business_id": BIZ, "detector": "RR-S1", "granted_at": "2026-01-01T00:00:00Z", "revoked_at": None}]
+
+
+def form_case(payload, key="form_dead_endpoint", consents=FORM_CONSENT):
+    f = fix("fix-form", BIZ, "RR-S1", key)
+    return p4.monitor(req(fixes=[f], consents=consents, runs=[run(S1, [entry(BIZ, "RR-S1", payload)])],
+                          as_of="2026-02-15T00:00:00Z"))
+
+
+def test_rr_s1_replay_recurrence_still_fixed_and_newly_found():
+    back = form_case(ft_payload(http_status=500, delivery=None))
+    assert back.reports[0].recurred == (p4.Recurrence("fix-form", ("contact",)),) and back.detector_calls == 2
+    clean = form_case(ft_payload())
+    assert status_of(clean.reports[0], "fix-form") == "still_fixed" and clean.reports[0].newly_found == ()
+    spam = form_case(ft_payload(delivery="spam_folder")).reports[0]
+    assert status_of(spam, "fix-form") == "still_fixed"
+    assert [(f.key, f.evidence) for f in spam.newly_found] == [("form_mail_to_spam", ("contact",))]
+
+
+def test_rr_s1_needs_a_person_is_not_measured_and_a_refused_plan_is_refused():
+    busy = form_case(ft_payload(http_status=429, delivery=None)).reports[0]
+    assert status_of(busy, "fix-form") == "unchecked:not_measured"
+    lost = ft_business(leads=[{"lead_id": "svc-1-L001", "day": 3, "channel": "form", "outcome": "no_reply"}])
+    assert status_of(form_case(ft_payload(lost)).reports[0], "fix-form") == "unchecked:not_measured"
+    refused = form_case(ft_payload(ft_business(consent=False))).reports[0]
+    assert status_of(refused, "fix-form") == "unchecked:detector_refused"
+    assert refused.unscanned == (p4.Unscanned(BIZ, "RR-S1", "detector_refused"),)
+
+
+def test_rr_s1_is_never_run_without_the_monitor_consent():
+    revoked = [dict(FORM_CONSENT[0], revoked_at="2026-01-15T00:00:00Z")]
+    res = form_case(ft_payload(http_status=500, delivery=None), consents=revoked)
+    assert status_of(res.reports[0], "fix-form") == "unchecked:no_consent" and res.detector_calls == 0
+    assert res.reports[0].unscanned == (p4.Unscanned(BIZ, "RR-S1", "no_consent"),)
+    dead = ft_payload(http_status=500, delivery=None)
+    scan_only = p4.monitor(req(fixes=[], runs=[run(S1, [entry(BIZ, "RR-S1", dead)])], as_of="2026-02-15T00:00:00Z"))
+    assert scan_only.detector_calls == 0 and scan_only.reports[0].newly_found == ()
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda p: p["form_test"].update(now=True),
+    lambda p: p["form_test"].pop("observations"),
+    lambda p: p["form_test"]["observations"][0].update(submitted_at=FT_NOW - 100),   # before the plan: a KILL
+])
+def test_rr_s1_malformed_payload_raises_value_error(mutate):
+    p = ft_payload()
+    mutate(p)
+    with pytest.raises(ValueError):
+        form_case(p)
+
+
+def test_rr_s1_test_planned_after_the_read_is_refused():
+    """A form test RR-S1 itself would accept, but planned after the monitor's read: only the monitor refuses it."""
+    assert status_of(form_case(ft_payload(planned=EPOCH_S1)).reports[0], "fix-form") == "still_fixed"
+    with pytest.raises(ValueError, match="not after run_at"):
+        form_case(ft_payload(planned=EPOCH_S1 + 1))
+
+
+def test_rr_s1_test_of_another_business_is_refused():
+    """A consistent RR-S1 test of SHOP handed over under BIZ: only the monitor's business check refuses it."""
+    with pytest.raises(ValueError, match="RR-S1 business must be"):
+        form_case(ft_payload(ft_business(bid=SHOP)))
+
+
+HOURS4 = {"mon_fri": ["09:00", "17:00"], "sat": None, "sun": None}
+
+
+def gbp_payload(**kw):
+    listing = {"name": "Acme (Fixture)", "primary_category": "Plumber", "phone": "+12065550127",
+               "website": "https://acme.test/", "hours": copy.deepcopy(HOURS4), "address": "1 Fixture Way",
+               "service_area_only": False, "photos_count": 4, "booking_link": "https://acme.test/book",
+               "description": "Fixture listing.", "attributes": ["online_appointments"], "services": ["repair"],
+               "seasonal_hours": False}
+    listing.update(kw)
+    for k in [k for k, v in kw.items() if v is _DROP]:
+        del listing[k]
+    return {"profile": {"listing": listing, "client_record": {"main_phone": "+12065550127", "hours": HOURS4}}}
+
+
+_DROP = object()
+
+
+def gbp_case(payload, key="gbp_missing_field", extra_fixes=()):
+    f = fix("fix-gbp", BIZ, p4.GBP, key)
+    return report(req(fixes=[f, *extra_fixes], runs=[run(S1, [entry(BIZ, p4.GBP, payload)])],
+                      as_of="2026-02-15T00:00:00Z"))
+
+
+def test_rr_s4_replay_by_family():
+    assert gbp_case(gbp_payload(description=None)).recurred == (p4.Recurrence("fix-gbp", ("description",)),)
+    assert gbp_case(gbp_payload(description="")).recurred == (p4.Recurrence("fix-gbp", ("description",)),)
+    assert status_of(gbp_case(gbp_payload()), "fix-gbp") == "still_fixed"
+    wrong = gbp_case(gbp_payload(phone="+12065550199"))
+    assert status_of(wrong, "fix-gbp") == "still_fixed"
+    assert [(f.key, f.evidence) for f in wrong.newly_found] == [("gbp_wrong_phone", ("phone",))]
+    assert gbp_case(gbp_payload(phone="+12065550199"), "gbp_wrong_phone").recurred == (
+        p4.Recurrence("fix-gbp", ("phone",)),)
+
+
+def test_rr_s4_unread_or_unjudged_fields_are_not_measured():
+    assert status_of(gbp_case(gbp_payload(services=_DROP)), "fix-gbp") == "unchecked:not_measured"
+    assert status_of(gbp_case(gbp_payload(name="​")), "fix-gbp") == "unchecked:not_measured"
+    missing_phone = gbp_case(gbp_payload(phone=None), "gbp_wrong_phone")
+    assert status_of(missing_phone, "fix-gbp") == "unchecked:not_measured"     # absent is not "not wrong"
+    hours_ok = gbp_case(gbp_payload(services=_DROP), "gbp_wrong_hours")
+    assert status_of(hours_ok, "fix-gbp") == "still_fixed"                     # services do not touch hours
+
+
+def test_rr_s4_missing_then_empty_is_one_leak():
+    newer = fix("fix-gbp2", BIZ, p4.GBP, "gbp_empty_field", verified="2026-02-10T00:00:00Z")
+    r = req(fixes=[fix("fix-gbp", BIZ, p4.GBP, "gbp_missing_field"), newer],
+            runs=[run(S1, [entry(BIZ, p4.GBP, gbp_payload(description=None))]),
+                  run(S2, [entry(BIZ, p4.GBP, gbp_payload())])], as_of="2026-03-15T00:00:00Z")
+    reps = p4.monitor(r).reports
+    assert reps[1].superseded == ("fix-gbp",) and reps[1].still_fixed == ("fix-gbp2",)
+
+
+def review(rid, days, stars=5, reply=1):
+    return {"review_id": rid, "days_ago": days, "stars": stars, "owner_reply_after_days": reply}
+
+
+def s5_case(reviews, key="review_slow_reply"):
+    f = fix("fix-rev", BIZ, p4.REVIEWS, key)
+    return report(req(fixes=[f], runs=[run(S1, [entry(BIZ, p4.REVIEWS, {"reviews": reviews})])],
+                      as_of="2026-02-15T00:00:00Z"))
+
+
+def test_rr_s5_replay():
+    fast = [review(f"r{i}", 10 * i + 1) for i in range(6)]
+    assert status_of(s5_case(fast), "fix-rev") == "still_fixed"
+    slow = [review(f"r{i}", 10 * i + 1, reply=12) for i in range(6)]
+    assert s5_case(slow).recurred == (p4.Recurrence("fix-rev", ("review_slow_reply",)),)
+    none_replied = [review(f"r{i}", 10 * i + 1, reply=None) for i in range(6)]
+    rep = s5_case(none_replied)
+    assert status_of(rep, "fix-rev") == "unchecked:not_measured"
+    assert ("review_low_reply_rate" in [f.key for f in rep.newly_found])
+    assert status_of(s5_case([], "review_star_trend_down"), "fix-rev") == "unchecked:not_measured"
+    assert status_of(s5_case(fast, "review_star_trend_down"), "fix-rev") == "unchecked:not_measured"  # one side only
+    assert status_of(s5_case([], "review_recency_gap"), "fix-rev") == "recurred"
+
+
+def test_rr_s5_unmeasured_map_matches_the_detector():
+    assert set(p4.S5_UNMEASURED) == set(p4.review_detector.NOT_MEASURED_TEXT) - {"competitors_not_measured"}
+
+
+@pytest.mark.parametrize("payload", [{"reviews": "x"}, {"reviews": [review("r1", -1)]}, {"profile": {}},
+                                     {"orders": []}])
+def test_rr_s4_s5_malformed_payload_raises_value_error(payload):
+    det = p4.GBP if "profile" in payload else p4.REVIEWS
+    with pytest.raises(ValueError):
+        p4.monitor(req(fixes=[], runs=[run(S1, [entry(BIZ, det, payload)])], as_of="2026-02-15T00:00:00Z"))

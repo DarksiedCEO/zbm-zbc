@@ -1,11 +1,12 @@
 """
-Agent: RR-P4 recurrence monitor (MVP spec v0.1, wave 2; AEGIS round 1 rulings applied).
+Agent: RR-P4 recurrence monitor (MVP spec v0.1, wave 2; AEGIS rounds 1 and 2 rulings applied).
 Single job: watch every verified fix once a month and alert when the leak comes back; at each monthly run, also scan
 for leaks no verified fix covers.
 
 At MVP the agent is a deterministic planner and evaluator over fixture-shaped input. It imports only the standard
-library, ``zbm_schema`` (to read orders the way the store connector hands them over) and the two detectors on main
-that it replays: ``agents.tap_to_call`` (RR-S3) and ``agents.abandoned_cart_coverage``. It does not import RR-P1 (the
+library, ``zbm_schema`` (to read orders the way the store connector hands them over) and the detectors on main that
+it replays: ``agents.tap_to_call`` (RR-S3), ``agents.abandoned_cart_coverage``, ``agents.form_reply_tester``
+(RR-S1), ``agents.gbp_completeness`` (RR-S4) and ``agents.review_health`` (RR-S5). It does not import RR-P1 (the
 fix verifier, being built in parallel), performs no network I/O, reads no clock (the schedule, every run time and
 "now" are inputs), uses no randomness and makes no LLM call (``external_calls`` is 0).
 
@@ -13,69 +14,103 @@ Input (``monitor(request)``): a dict with exactly ``client_id``, ``schedule``, `
 - ``schedule``: ``{"first_run": T, "as_of": T}``. Runs are monthly on the first run's day of month (1-28) and time,
   planned for every slot at or before ``as_of`` (at most 60 slots).
 - ``fixes``: the fixes RR-P1 verified, each ``{"fix_id", "business_id", "detector", "key", "verified_at": T}``.
-  ``detector`` is ``tap-to-call-v1`` (``key`` one of its five fault classes), ``abandoned-cart-coverage-v1``
-  (``key`` ``abandoned_cart_coverage``), or a contact-type detector ``RR-S1``, ``RR-S2`` or ``RR-S6`` (``key`` a
-  lowercase slug). A fix is due at a slot when it was verified strictly before the slot.
-- ``consents``: ``{"business_id", "detector", "granted_at": T, "revoked_at": T or null}`` for contact-type checks.
+  ``detector`` and ``key``: ``tap-to-call-v1`` (one of its five fault classes), ``abandoned-cart-coverage-v1``
+  (``abandoned_cart_coverage``), ``RR-S1``, ``RR-S4`` or ``RR-S5`` (one of that detector's ``CLASSES``), or
+  ``RR-S2`` / ``RR-S6`` (a lowercase slug). A fix is due at a slot when it was verified strictly before the slot.
+- ``consents``: ``{"business_id", "detector", "granted_at": T, "revoked_at": T or null}`` for the contact-type
+  detectors ``RR-S1``, ``RR-S2`` and ``RR-S6``.
 - ``runs``: the runs that happened, each ``{"slot": T, "run_at": T, "data": [entry, ...]}``, one entry
   ``{"business_id", "detector", "payload"}`` per business and replayed detector (at most one each).
   A run serves one planned slot (``slot <= run_at <`` the next slot, ``run_at <= as_of``); a slot with no run was
-  skipped. Payloads: ``{"attempts": [page model, ...]}`` (1-3 render attempts, each the RR-S3 page model) or
-  ``{"orders": [order, ...]}`` (``zbm_schema.Order`` fields), or ``{"error": "rate_limited" | "fetch_failed"}``.
+  skipped. A payload is ``{"error": "rate_limited" | "fetch_failed"}`` or exactly one of:
+  RR-S3 ``{"attempts": [page model, ...]}`` (1-3 render attempts, each the RR-S3 page model);
+  carts ``{"orders": [order, ...]}`` (``zbm_schema.Order`` fields);
+  RR-S1 ``{"form_test": {"business", "now", "local_time", "tests_already_sent", "observations"}}`` (the inputs of
+  ``form_reply_tester.plan_tests`` and ``evaluate``; ``now`` is an int of epoch seconds, not after ``run_at``, and
+  ``business.business_id`` must be the entry's business);
+  RR-S4 ``{"profile": {"listing", "client_record"}}`` (the inputs of ``gbp_completeness.score``);
+  RR-S5 ``{"reviews": [review, ...]}`` (the reviews ``review_health.detect`` reads, ages counted back from the read).
 Sizes are bounded: at most 60 slots and 60 runs, 500 fixes, 1000 consents, 1000 entries per run, 3 attempts, 5000
-orders per payload and 500 line items per order (zbm_schema bounds them further). T is exactly
+orders per payload and 500 line items per order (zbm_schema and each replayed detector bound the rest). T is exactly
 ``YYYY-MM-DDTHH:MM:SSZ`` (UTC). Client, fix and business ids are 1-128 ASCII characters
-``[A-Za-z0-9][A-Za-z0-9._:-]*`` (order fields follow ``zbm_schema``). Strings are compared exactly (``type(x) is
-str``); no Unicode normalisation is applied, so a look-alike, an NFKC variant or an invisible character is refused.
-Order fields are then validated by ``zbm_schema.Order``; the monitor itself matches the order status exactly as sent
-(see carts below). Any malformed input raises ValueError and nothing else; the caller's input is only read, never
-changed.
+``[A-Za-z0-9][A-Za-z0-9._:-]*`` (order fields follow ``zbm_schema``; an order's ``source_platform`` must be a
+lowercase slug ``[a-z0-9][a-z0-9_]*`` of at most 32 characters). Strings are compared exactly (``type(x) is str``);
+no Unicode normalisation is applied, so a look-alike, an NFKC variant or an invisible character is refused. Order
+fields are then validated by ``zbm_schema.Order``; the monitor itself matches the order status exactly as sent (see
+carts below). A payload a replayed detector refuses (including a business id outside that detector's own id rule)
+raises its ValueError. Any malformed input raises ValueError and nothing else; the caller's input is only read,
+never changed.
 
-Refixes: of the due fixes for one leak (same business, detector and key) the newest by ``verified_at`` (then fix id)
-is live and every older one is ``superseded`` (kept in each report's history, not checked, no alert). An older fix
-may be superseded only if it recurred at a run no later than the newer fix's ``verified_at``; two due fixes for one
-leak where the older never recurred by then are both live and unrecurred, and raise ValueError.
+Leak identity is the fault FAMILY (``family(detector, key)``), the same unit recurrence is judged by: RR-S3
+``FAMILIES`` (one viewport shows at most one of ``image_only_phone``, ``tel_missing``, ``tel_broken``;
+``popup_covers_call`` and ``tap_target_small`` stand alone), RR-S4 (``gbp_missing_field`` with ``gbp_empty_field``;
+``gbp_wrong_phone``; ``gbp_wrong_hours``); every other class is its own family. A fix carries no page, form or field,
+so one leak is (business, detector, family). Refixes: of the due fixes for one leak the newest by ``verified_at``
+(then fix id) is live and every older one is ``superseded`` (kept in each report's history, not checked, no alert),
+so a ``tel_missing`` fix refixed as ``tel_broken`` alerts once per run, not twice. An older fix may be superseded only
+if it recurred at a run no later than the newer fix's ``verified_at`` (a recurrence exactly at it counts); two due
+fixes for one leak where the older never recurred by then are both live and unrecurred, and raise ValueError.
 
 Rules for each live fix at each slot, in this order (the first that applies decides):
 1. the slot's run was skipped -> unchecked ``run_skipped``;
-2. a contact-type check with no consent valid at the run (granted at or before ``run_at`` and not revoked at or
-   before it) -> unchecked ``no_consent``; the consent gate comes before anything else is looked at;
-3. a detector that is not on main (every contact-type detector today) -> unchecked ``detector_unavailable``;
+2. a contact-type check (``RR-S1``, ``RR-S2``, ``RR-S6``) with no consent valid at the run (granted at or before
+   ``run_at`` and not revoked at or before it) -> unchecked ``no_consent``; the consent gate comes before anything
+   else is looked at, and without it the detector is never called, not even by the scan;
+3. a detector that is not replayed (``RR-S2``: its result is a caller's experience, not a leak class, so there is
+   nothing to match a fix against; ``RR-S6``: not on main) -> unchecked ``detector_unavailable``;
 4. no payload for the business and detector -> unchecked ``missing_data``; an error payload -> unchecked with it;
-5. RR-S3, by fault family (``FAMILIES``, read off the detector: one viewport shows at most one of
-   ``image_only_phone``, ``tel_missing``, ``tel_broken``; ``popup_covers_call`` and ``tap_target_small`` stand
-   alone): any class of the fix's family seen at any viewport of any attempt -> recurred (evidence: those
+5. RR-S3: any class of the fix's family seen at any viewport of any attempt -> recurred (evidence: those
    viewports). Otherwise still fixed only when one attempt rendered every viewport it lists, including the three
    required ones (360x800, 390x844, 768x1024), so the detector's verdict on it is not ``needs_review``; otherwise
    unchecked ``not_fully_rendered``. Attempts are never pieced together;
-6. abandoned carts are judged by order id, once per fix. The candidates are the orders in the payload placed after
-   the fix's ``verified_at`` that were not judged for this fix at an earlier run, whatever their ``placed_at``: so a
-   cart from a month whose read failed or was skipped, a cart that synced late, and a post-fix cart older than a
-   month are all judged at the next successful read. An unrecovered cart with status exactly ``abandoned_cart``
-   placed less than ``RECOVERY_GRACE`` before ``run_at`` is pending: not judged now, judged at the next read that
-   hands it over. Of the rest, a detector finding -> recurred (evidence: those order ids); else a status that is not
-   exactly one of ``KNOWN_STATUSES`` -> unchecked ``unknown_order_status`` (case and separator variants included:
-   the detector would read ``Abandoned_Cart`` as an abandoned cart, the monitor refuses to guess); else any pending
-   cart -> ``pending`` (no alert); else still fixed only when a judged cart is an abandoned cart worth more than zero
-   with a recovery attempt; else unchecked ``no_evidence``.
-A fault seen always wins over an incomplete render, so a flaky render never hides a recurrence and never becomes one.
+6. abandoned carts are judged per order, once per fix; an order is (business, ``source_platform``, ``order_id``),
+   so one id from two platforms is two orders and a repeat within one platform raises ValueError. The candidates are
+   the orders in the payload placed after the fix's ``verified_at`` that are not in the fix's judged ledger, whatever
+   their ``placed_at``: so a cart from a month whose read failed or was skipped, a cart that synced late, and a
+   post-fix cart older than a month are all judged at the next successful read. An unrecovered cart with status
+   exactly ``abandoned_cart`` placed less than ``RECOVERY_GRACE`` before ``run_at`` is pending: not judged now,
+   judged at the next read that hands it over. Of the rest, a detector finding -> recurred (evidence:
+   ``<source_platform>:<order_id>`` of those carts); else a status that is not exactly one of ``KNOWN_STATUSES`` ->
+   unchecked ``unknown_order_status`` (case and separator variants included: the detector would read
+   ``Abandoned_Cart`` as an abandoned cart, the monitor refuses to guess); else any pending cart -> ``pending`` (no
+   alert); else still fixed only when a judged cart is an abandoned cart worth more than zero with a recovery
+   attempt; else unchecked ``no_evidence``. Only orders with a known status enter the judged ledger: an order whose
+   status was unknown at this read is judged again, normally, at the next read that hands it over (so an
+   unrecovered ``abandoned_cart`` past the grace is then a recurrence);
+7. RR-S1, RR-S4, RR-S5: the detector's findings of the fix's family -> recurred (evidence: RR-S1 the form ids,
+   RR-S4 the faulty fields, RR-S5 the class). Otherwise still fixed only when the detector measured that family:
+   RR-S1 when the plan was not refused, every planned form was submitted and measured, nothing went to a person
+   (``needs_person`` empty) and no form was left untested; RR-S4 when every field the family reads has a status
+   other than ``needs_review`` and ``not_read`` (``gbp_wrong_phone`` and ``gbp_wrong_hours`` need the phone or the
+   hours to read ``ok`` or ``wrong``); RR-S5 when the class is not left unmeasured (``no_organic_reviews`` leaves the
+   reply rate, reply speed and star trend unmeasured, ``no_replies`` the reply speed, and
+   ``star_trend_needs_both_windows`` the trend). Else unchecked ``not_measured``; a refused RR-S1 plan -> unchecked
+   ``detector_refused``.
+A fault seen always wins over an incomplete check, so a flaky render never hides a recurrence and never becomes one.
 
 The full scan at each run calls each replayed detector once per payload (RR-S3 once per attempt; carts with a known
-status). An RR-S3 finding whose family no live fix of that business covers is ``newly_found``. A cart finding is
-``newly_found`` when the store has no live cart fix; carts are judged by the scan once per order id, from one month
-before the first slot on, with the same pending rule, and an unknown status makes the store ``unscanned``
-(``unknown_order_status``). ``known_fix_id`` names a fix for exactly that class that was not yet due. An error payload
-is ``unscanned``. An RR-S3 leak is listed again at every run while it lasts.
+status once per ``source_platform``; RR-S1 ``plan_tests`` and, unless the plan is refused, ``evaluate``; RR-S1 only
+with a consent valid at the run, else the payload is ``unscanned`` ``no_consent``). A finding whose family no live
+fix of that business and detector covers is ``newly_found``. A cart finding is ``newly_found`` when the store has no
+live cart fix; carts are judged by the scan once per order, from one month before the first slot on, with the same
+pending rule and the same known-status ledger rule, and an unknown status makes the store ``unscanned``
+(``unknown_order_status``). ``known_fix_id`` names a fix for exactly that class that was not yet due. An error
+payload is ``unscanned``, and so is a refused RR-S1 plan (``detector_refused``). A finding of the other detectors is
+listed again at every run while it lasts.
 
 Alerts (never silent): every recurred, unchecked and unscanned entry raises an alert whose deadline is detection time
 + 24 h; pending and superseded entries raise none. Detection time is the run's ``run_at``; for a skipped slot it is
 the next run that happened, or ``as_of``. ``recurrence_alerts`` and ``unchecked_alerts`` are counted separately.
 
-Disclosed limits: RR-S3's page model is the harness's reading of the page (no harness is wired yet);
-``RECOVERY_GRACE`` is a guess (UNVERIFIED) until real recovery-flow timing is known; a pending cart the store never
-hands over again is never judged; the positive "still fixed" test for carts is this module's rule, not the
-detector's; contact-type fixes can never be re-checked until their detectors are on main, so they are always
-unchecked; the cart scan ignores carts older than a month before the first slot.
+Disclosed limits: RR-S3's page model is the harness's reading of the page (no harness is wired yet), and so are the
+RR-S1 observations, the RR-S4 listing and the RR-S5 review list; ``RECOVERY_GRACE`` is a guess (UNVERIFIED) until real
+recovery-flow timing is known; a pending or unknown-status cart the store never hands over again is never judged;
+the positive "still fixed" tests for carts, RR-S1, RR-S4 and RR-S5 are this module's rules, not the detectors';
+RR-S2 and RR-S6 fixes are always unchecked; the cart scan ignores carts older than a month before the first slot;
+RR-S1's own consent record (inside its business input) is checked by RR-S1 as well, in addition to the monitor's
+consent gate. Live wiring is OFF: the store connector's statuses (``pending``, ``paid`` ...) are not in
+``KNOWN_STATUSES``, so until an explicit connector-status mapping exists every live cart read would come back
+unchecked (fail closed).
 """
 
 from __future__ import annotations
@@ -86,6 +121,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from agents import abandoned_cart_coverage as cart_detector
+from agents import form_reply_tester as form_detector
+from agents import gbp_completeness as gbp_detector
+from agents import review_health as review_detector
 from agents import tap_to_call as tap_detector
 from zbm_schema import Order
 
@@ -93,15 +131,31 @@ AGENT = "RR-P4"
 AGENT_ID = "recurrence-monitor-v1"
 TAP = tap_detector.AGENT_ID                     # "tap-to-call-v1"
 CART = cart_detector.AGENT_ID                   # "abandoned-cart-coverage-v1"
+FORM = form_detector.AGENT                      # "RR-S1"
+GBP = gbp_detector.AGENT                        # "RR-S4"
+REVIEWS = review_detector.AGENT                 # "RR-S5"
 CART_KEY = "abandoned_cart_coverage"
-CONTACT_DETECTORS = ("RR-S1", "RR-S2", "RR-S6")  # contact the business: need a consent valid at re-check time
-REPLAYED = (TAP, CART)                          # the detectors on main this monitor replays
-DETECTORS = REPLAYED + CONTACT_DETECTORS
+CONTACT_DETECTORS = (FORM, "RR-S2", "RR-S6")    # contact the business: need a consent valid at re-check time
+REPLAYED = (TAP, CART, FORM, GBP, REVIEWS)      # the detectors on main this monitor replays
+NOT_REPLAYED = ("RR-S2", "RR-S6")
+DETECTORS = REPLAYED + NOT_REPLAYED
+CLASSES = {TAP: tap_detector.FAULTS, CART: (CART_KEY,), FORM: form_detector.CLASSES, GBP: gbp_detector.CLASSES,
+           REVIEWS: review_detector.CLASSES}
+PAYLOAD_KEY = {TAP: "attempts", CART: "orders", FORM: "form_test", GBP: "profile", REVIEWS: "reviews"}
 ERRORS = ("rate_limited", "fetch_failed")
 # RR-S3 fault families, read off tap_to_call._judge: the phone shown as an image, else a missing tel: link, else a
 # malformed one (one viewport shows at most one of the three); the pop-up and the tap target are independent checks.
 FAMILIES = (("image_only_phone", "tel_broken", "tel_missing"), ("popup_covers_call",), ("tap_target_small",))
 FAMILY = {cls: fam for fam in FAMILIES for cls in fam}
+# Every replayed detector's families. RR-S4: a field that was missing and is now empty (or the reverse) is the same
+# leak; the phone and the hours are their own. Every other class is its own family.
+DETECTOR_FAMILIES = {
+    TAP: FAMILIES,
+    CART: ((CART_KEY,),),
+    FORM: tuple((c,) for c in form_detector.CLASSES),
+    GBP: (("gbp_empty_field", "gbp_missing_field"), ("gbp_wrong_hours",), ("gbp_wrong_phone",)),
+    REVIEWS: tuple((c,) for c in review_detector.CLASSES),
+}
 KNOWN_STATUSES = ("abandoned_cart", "cancelled", "completed")
 # UNVERIFIED: how long a store's recovery flow may take to send its first email or text. 24 h is a guess until real
 # recovery-flow timing is measured; an unrecovered cart younger than this is pending, not a leak.
@@ -112,23 +166,42 @@ MAX_LINE_ITEMS = 500
 ORDER_FIELDS = frozenset({"order_id", "customer_id", "placed_at", "status", "line_items", "source_platform",
                           "recovery_attempted"})
 LINE_FIELDS = frozenset({"sku", "unit_price_usd", "quantity"})
+FORM_TEST_FIELDS = frozenset({"business", "now", "local_time", "tests_already_sent", "observations"})
+PROFILE_FIELDS = frozenset({"listing", "client_record"})
+# RR-S5: which classes each not-measured reason leaves unmeasured (read off review_health._judge).
+S5_UNMEASURED = {"no_organic_reviews": ("review_low_reply_rate", "review_slow_reply", "review_star_trend_down"),
+                 "no_replies": ("review_slow_reply",),
+                 "star_trend_needs_both_windows": ("review_star_trend_down",)}
+# RR-S4: the field statuses a family can be judged on.
+_GBP_JUDGED = ("ok", "missing", "empty", "wrong", "not_applicable")
+_GBP_SINGLE = {("gbp_wrong_phone",): "phone", ("gbp_wrong_hours",): "hours"}
+_GBP_EVIDENCE = {"gbp_missing_field": "missing", "gbp_empty_field": "empty"}
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", re.ASCII)
 _SLUG_RE = re.compile(r"[a-z0-9][a-z0-9_]{0,63}", re.ASCII)
+_PLATFORM_RE = re.compile(r"[a-z0-9][a-z0-9_]{0,31}", re.ASCII)
 _TIME_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z", re.ASCII)
 _ISO = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def family(detector: str, key: str) -> tuple:
+    """The fault family of ``key`` for ``detector``: the unit a leak is identified and judged by."""
+    for fam in DETECTOR_FAMILIES.get(detector, ()):
+        if key in fam:
+            return fam
+    return (key,)
 
 
 @dataclass(frozen=True)
 class Recurrence:
     fix_id: str
-    evidence: tuple                     # viewports (RR-S3) or order ids (abandoned carts), sorted
+    evidence: tuple                     # viewports, "<platform>:<order id>"s, form ids, fields or the class; sorted
 
 
 @dataclass(frozen=True)
 class Pending:
     fix_id: str
-    evidence: tuple                     # the carts still inside RECOVERY_GRACE, sorted
+    evidence: tuple                     # the carts still inside RECOVERY_GRACE ("<platform>:<order id>"), sorted
 
 
 @dataclass(frozen=True)
@@ -292,7 +365,7 @@ def _fixes(value: object) -> list[_Fix]:
         if type(det) is not str or det not in DETECTORS:
             raise ValueError(f"fixes[{n}].detector must be exactly one of {DETECTORS}")
         key = f["key"]
-        allowed = (tap_detector.FAULTS if det == TAP else (CART_KEY,) if det == CART else None)
+        allowed = CLASSES.get(det)
         if type(key) is not str or (allowed is not None and key not in allowed) or \
                 (allowed is None and not _SLUG_RE.fullmatch(key)):
             raise ValueError(f"fixes[{n}].key is not a class of {det}")
@@ -320,8 +393,12 @@ def _consents(value: object) -> list[tuple]:
     return out
 
 
+def _consented(consents: list, bid: str, det: str, at: datetime) -> bool:
+    return any(b == bid and d == det and g <= at and (r is None or at < r) for b, d, g, r in consents)
+
+
 def _orders(value: object, run_at: datetime, where: str) -> list[tuple]:
-    """[(Order, the status exactly as the store sent it)]."""
+    """[(Order, the status exactly as the store sent it, the order's key (platform, order id))]."""
     out, seen = [], set()
     for n, o in enumerate(_list(value, MAX_ORDERS, f"{where}.orders")):
         here = f"{where}.orders[{n}]"
@@ -329,6 +406,8 @@ def _orders(value: object, run_at: datetime, where: str) -> list[tuple]:
         for k in ("order_id", "customer_id", "status", "source_platform"):
             if type(o[k]) is not str:
                 raise ValueError(f"{here}.{k} must be text")
+        if not _PLATFORM_RE.fullmatch(o["source_platform"]):
+            raise ValueError(f"{here}.source_platform must be a lowercase slug of at most 32 characters")
         if type(o["recovery_attempted"]) is not bool:
             raise ValueError(f"{here}.recovery_attempted must be true or false")
         placed = _time(o["placed_at"], f"{here}.placed_at")
@@ -342,30 +421,42 @@ def _orders(value: object, run_at: datetime, where: str) -> list[tuple]:
             order = Order.model_validate(o)
         except ValueError as exc:
             raise ValueError(f"{here} is not a valid order: {exc}") from None
-        if order.order_id in seen:
-            raise ValueError(f"{here}: order id {order.order_id} appears twice")
-        seen.add(order.order_id)
-        out.append((order, o["status"]))
+        key = (o["source_platform"], order.order_id)
+        if key in seen:
+            raise ValueError(f"{here}: order id {order.order_id} appears twice for {key[0]}")
+        seen.add(key)
+        out.append((order, o["status"], key))
     return out
 
 
 def _payload(value: object, det: str, run_at: datetime, where: str):
-    """('error', reason) | ('attempts', [mobile pages]) | ('orders', [Order])."""
+    """('error', reason) or (the detector's payload key, the payload read shallowly; the detector reads the rest)."""
     if type(value) is not dict or len(value) != 1:
-        raise ValueError(f"{where} must hold exactly one of attempts, orders or error")
+        raise ValueError(f"{where} must hold exactly one field")
     (k,) = value
     if k == "error":
         if type(value[k]) is not str or value[k] not in ERRORS:
             raise ValueError(f"{where}.error must be exactly one of {ERRORS}")
         return "error", value[k]
-    if det == TAP and k == "attempts":
-        attempts = _list(value[k], MAX_ATTEMPTS, f"{where}.attempts")
+    if k != PAYLOAD_KEY[det]:
+        raise ValueError(f"{where} must hold {PAYLOAD_KEY[det]} or error")
+    body = value[k]
+    if det == TAP:
+        attempts = _list(body, MAX_ATTEMPTS, f"{where}.attempts")
         if not attempts:
             raise ValueError(f"{where}.attempts must hold at least one render attempt")
-        return "attempts", attempts
-    if det == CART and k == "orders":
-        return "orders", _orders(value[k], run_at, where)
-    raise ValueError(f"{where} must hold {'attempts' if det == TAP else 'orders'} or error")
+        return k, attempts
+    if det == CART:
+        return k, _orders(body, run_at, where)
+    if det == FORM:
+        body = _obj(body, FORM_TEST_FIELDS, f"{where}.form_test")
+        planned = body["now"]
+        if type(planned) is not int or not 0 <= planned <= int(run_at.timestamp()):
+            raise ValueError(f"{where}.form_test.now must be an int of epoch seconds, not after run_at")
+        return k, body
+    if det == GBP:
+        return k, _obj(body, PROFILE_FIELDS, f"{where}.profile")
+    return k, _list(body, review_detector.MAX_REVIEWS, f"{where}.reviews")
 
 
 # ------------------------------------------------------------------ the plan
@@ -418,16 +509,84 @@ def _scan_tap(attempts: list, bid: str, calls: _Calls) -> tuple[dict, bool]:
     return seen, full
 
 
+def _scan_cart(body: list, client_id: str, calls: _Calls) -> set:
+    """The keys (platform, order id) of the carts the detector flags; it reads one platform's orders per call, since
+    its finding names the order id only."""
+    by_platform: dict = {}
+    for o, raw, key in body:
+        if raw in KNOWN_STATUSES:
+            by_platform.setdefault(key[0], []).append(o)
+    leaking = set()
+    for platform in sorted(by_platform):
+        calls.n += 1
+        leaking.update((platform, f.entity_id) for f in cart_detector.detect(by_platform[platform],
+                                                                             client_id=client_id))
+    return leaking
+
+
+def _scan_form(body: dict, bid: str, calls: _Calls):
+    """RR-S1: ('refused', reason) or ('classes', class -> form ids, the families it measured)."""
+    business = body["business"]
+    if type(business) is not dict or business.get("business_id") != bid:
+        raise ValueError(f"the RR-S1 business must be {bid}")
+    calls.n += 1
+    test_plan = form_detector.plan_tests(business, now=body["now"], local_time=body["local_time"],
+                                         tests_already_sent=body["tests_already_sent"])
+    if test_plan.refusal is not None:
+        return "refused", test_plan.refusal
+    calls.n += 1
+    report = form_detector.evaluate(business, test_plan, body["observations"])
+    found: dict = {}
+    for f in report.findings:
+        found.setdefault(f.cls, set()).add(f.form_id)
+    complete = (not report.needs_person and not test_plan.not_tested and test_plan.submissions
+                and len(report.measurements) == len(test_plan.submissions))
+    return "classes", {c: tuple(sorted(v)) for c, v in found.items()}, \
+        (set(DETECTOR_FAMILIES[FORM]) if complete else set())
+
+
+def _scan_gbp(body: dict, bid: str, calls: _Calls):
+    """RR-S4: ('classes', class -> faulty fields, the families it measured)."""
+    calls.n += 1
+    out = gbp_detector.score(body["listing"], body["client_record"], business_id=bid)
+    status = {f: out["fields"][f]["status"] for f in gbp_detector.FIELD_ORDER}
+    found = {}
+    for f in out["findings"]:
+        cls = f["class"]
+        want = _GBP_EVIDENCE.get(cls)
+        found[cls] = (tuple(x for x in gbp_detector.FIELD_ORDER if status[x] == want) if want is not None
+                      else (_GBP_SINGLE[(cls,)],))
+    measured = set()
+    for fam in DETECTOR_FAMILIES[GBP]:
+        field = _GBP_SINGLE.get(fam)
+        if field is None:
+            if all(s in _GBP_JUDGED for s in status.values()):
+                measured.add(fam)
+        elif status[field] in ("ok", "wrong"):
+            measured.add(fam)
+    return "classes", found, measured
+
+
+def _scan_reviews(body: list, bid: str, calls: _Calls):
+    """RR-S5: ('classes', class -> (class,), the families it measured)."""
+    calls.n += 1
+    health = review_detector.detect({"business_id": bid, "reviews": body})
+    found = {f.cls: (f.cls,) for f in health.findings}
+    unmeasured = {c for reason, _text in health.not_measured for c in S5_UNMEASURED.get(reason, ())}
+    return "classes", found, {(c,) for c in review_detector.CLASSES if c not in unmeasured}
+
+
 def _waiting(order: Order, raw: str, run_at: datetime) -> bool:
     return raw == "abandoned_cart" and order.recovery_attempted is False and run_at - order.placed_at < RECOVERY_GRACE
 
 
 def _live(due: list[_Fix], first_back: dict) -> tuple[list[_Fix], list[str]]:
-    """The newest due fix per leak is live; older ones are superseded, and must have recurred in time."""
+    """The newest due fix per leak (business, detector, family) is live; older ones are superseded, and must have
+    recurred in time."""
     newest: dict = {}
     superseded = []
     for f in sorted(due, key=lambda f: (f.verified_at, f.fix_id)):
-        leak = (f.business_id, f.detector, f.key)
+        leak = (f.business_id, f.detector, family(f.detector, f.key))
         old = newest.get(leak)
         if old is not None:
             back = first_back.get(old.fix_id)
@@ -437,6 +596,10 @@ def _live(due: list[_Fix], first_back: dict) -> tuple[list[_Fix], list[str]]:
             superseded.append(old.fix_id)
         newest[leak] = f
     return list(newest.values()), superseded
+
+
+def _ref(key: tuple) -> str:
+    return f"{key[0]}:{key[1]}"
 
 
 def _monitor(request: object) -> MonitorResult:
@@ -473,8 +636,8 @@ def _monitor(request: object) -> MonitorResult:
         runs[slot] = (run_at, parsed)
 
     by_id = {f.fix_id: f for f in fixes}
-    judged = {f.fix_id: set() for f in fixes}   # order ids judged for each cart fix
-    scanned: dict = {}                          # order ids judged by the cart scan, per store
+    judged = {f.fix_id: set() for f in fixes}   # (business, platform, order id) judged for each cart fix
+    scanned: set = set()                        # (business, platform, order id) judged by the cart scan
     first_back: dict = {}                       # fix id -> run_at of its first recurrence
     scan_floor = _add_months(slots[0], -1)
     calls, checks, n_rec, n_unc, reports = _Calls(), 0, 0, 0, []
@@ -488,7 +651,7 @@ def _monitor(request: object) -> MonitorResult:
         live, superseded = _live([by_id[i] for i in planned[k].due], first_back)
         families: dict = {}
         for f in live:
-            families.setdefault((f.business_id, f.detector), set()).add(FAMILY.get(f.key, (f.key,)))
+            families.setdefault((f.business_id, f.detector), set()).add(family(f.detector, f.key))
         still, recurred, pending, unchecked, newly, unscanned = [], [], [], [], [], []
 
         scans: dict = {}
@@ -498,22 +661,25 @@ def _monitor(request: object) -> MonitorResult:
                 for det, (kind, body) in per.items():
                     if kind == "error":
                         unscanned.append(Unscanned(bid, det, body))
-                    elif kind == "attempts":
+                    elif det in CONTACT_DETECTORS and not _consented(consents, bid, det, run_at):
+                        unscanned.append(Unscanned(bid, det, "no_consent"))     # never run without consent
+                    elif det == TAP:
                         scans[(bid, det)] = _scan_tap(body, bid, calls)
+                    elif det == CART:
+                        scans[(bid, det)] = (body, _scan_cart(body, client_id, calls))
+                    elif det == FORM:
+                        scans[(bid, det)] = _scan_form(body, bid, calls)
+                    elif det == GBP:
+                        scans[(bid, det)] = _scan_gbp(body, bid, calls)
                     else:
-                        calls.n += 1
-                        found = cart_detector.detect([o for o, raw in body if raw in KNOWN_STATUSES],
-                                                     client_id=client_id)
-                        scans[(bid, det)] = (body, {f.entity_id for f in found})
+                        scans[(bid, det)] = _scan_reviews(body, bid, calls)
 
         for fix in live:
             checks += 1
             if not held:
                 unchecked.append(Unchecked(fix.fix_id, "run_skipped"))
                 continue
-            if fix.detector in CONTACT_DETECTORS and not any(
-                    b == fix.business_id and d == fix.detector and g <= run_at and (r is None or run_at < r)
-                    for b, d, g, r in consents):
+            if fix.detector in CONTACT_DETECTORS and not _consented(consents, fix.business_id, fix.detector, run_at):
                 unchecked.append(Unchecked(fix.fix_id, "no_consent"))   # consent gate first: nothing is run
                 continue
             if fix.detector not in REPLAYED:
@@ -527,9 +693,10 @@ def _monitor(request: object) -> MonitorResult:
                 unchecked.append(Unchecked(fix.fix_id, entry[1]))
                 continue
             scan = scans[(fix.business_id, fix.detector)]
+            fam = family(fix.detector, fix.key)
             if fix.detector == TAP:
                 seen, full = scan
-                back = {vp for cls in FAMILY[fix.key] for vp in seen.get(cls, ())}
+                back = {vp for cls in fam for vp in seen.get(cls, ())}
                 if back:
                     recurred.append(Recurrence(fix.fix_id, tuple(sorted(back))))
                 elif full:
@@ -537,20 +704,35 @@ def _monitor(request: object) -> MonitorResult:
                 else:
                     unchecked.append(Unchecked(fix.fix_id, "not_fully_rendered"))
                 continue
+            if fix.detector != CART:
+                if scan[0] == "refused":
+                    unchecked.append(Unchecked(fix.fix_id, "detector_refused"))
+                    continue
+                _kind, found, measured = scan
+                back = {e for cls in fam for e in found.get(cls, ())}
+                if back:
+                    recurred.append(Recurrence(fix.fix_id, tuple(sorted(back))))
+                elif fam in measured:
+                    still.append(fix.fix_id)
+                else:
+                    unchecked.append(Unchecked(fix.fix_id, "not_measured"))
+                continue
             orders, leaking = scan
-            fresh = [(o, raw) for o, raw in orders if o.order_id not in judged[fix.fix_id]
+            ledger = judged[fix.fix_id]
+            fresh = [(o, raw, key) for o, raw, key in orders if (fix.business_id,) + key not in ledger
                      and o.placed_at > fix.verified_at]
-            wait = [o.order_id for o, raw in fresh if _waiting(o, raw, run_at)]
-            ripe = [(o, raw) for o, raw in fresh if o.order_id not in wait]
-            judged[fix.fix_id].update(o.order_id for o, _raw in ripe)
-            lost = sorted(o.order_id for o, _raw in ripe if o.order_id in leaking)
+            wait = [key for o, raw, key in fresh if _waiting(o, raw, run_at)]
+            ripe = [(o, raw, key) for o, raw, key in fresh if key not in wait]
+            # only a known status is judged: an unknown one is judged again at the next read (fail closed)
+            ledger.update((fix.business_id,) + key for _o, raw, key in ripe if raw in KNOWN_STATUSES)
+            lost = sorted(_ref(key) for _o, _raw, key in ripe if key in leaking)
             if lost:
                 recurred.append(Recurrence(fix.fix_id, tuple(lost)))
-            elif any(raw not in KNOWN_STATUSES for _o, raw in ripe):
+            elif any(raw not in KNOWN_STATUSES for _o, raw, _key in ripe):
                 unchecked.append(Unchecked(fix.fix_id, "unknown_order_status"))
             elif wait:
-                pending.append(Pending(fix.fix_id, tuple(sorted(wait))))
-            elif any(raw == "abandoned_cart" and o.recovery_attempted and o.subtotal_usd > 0 for o, raw in ripe):
+                pending.append(Pending(fix.fix_id, tuple(sorted(_ref(key) for key in wait))))
+            elif any(raw == "abandoned_cart" and o.recovery_attempted and o.subtotal_usd > 0 for o, raw, _k in ripe):
                 still.append(fix.fix_id)
             else:
                 unchecked.append(Unchecked(fix.fix_id, "no_evidence"))
@@ -561,17 +743,21 @@ def _monitor(request: object) -> MonitorResult:
         for (bid, det), scan in scans.items():
             covered = families.get((bid, det), set())
             if det == TAP:
-                found = {cls: tuple(sorted(vps)) for cls, vps in scan[0].items() if FAMILY[cls] not in covered}
-            else:
+                found = {cls: tuple(sorted(vps)) for cls, vps in scan[0].items() if family(det, cls) not in covered}
+            elif det == CART:
                 orders, leaking = scan
-                prior = scanned.setdefault(bid, set())
-                fresh = [(o, raw) for o, raw in orders if o.order_id not in prior and o.placed_at > scan_floor
-                         and not _waiting(o, raw, run_at)]
-                prior.update(o.order_id for o, _raw in fresh)
-                if any(raw not in KNOWN_STATUSES for _o, raw in fresh):
+                fresh = [(o, raw, key) for o, raw, key in orders if (bid,) + key not in scanned
+                         and o.placed_at > scan_floor and not _waiting(o, raw, run_at)]
+                scanned.update((bid,) + key for _o, raw, key in fresh if raw in KNOWN_STATUSES)
+                if any(raw not in KNOWN_STATUSES for _o, raw, _key in fresh):
                     unscanned.append(Unscanned(bid, det, "unknown_order_status"))
-                lost = tuple(sorted(o.order_id for o, _raw in fresh if o.order_id in leaking))
+                lost = tuple(sorted(_ref(key) for _o, _raw, key in fresh if key in leaking))
                 found = {CART_KEY: lost} if lost and (CART_KEY,) not in covered else {}
+            elif scan[0] == "refused":
+                unscanned.append(Unscanned(bid, det, "detector_refused"))
+                found = {}
+            else:
+                found = {cls: ev for cls, ev in scan[1].items() if family(det, cls) not in covered}
             for cls, evidence in found.items():
                 known = next((f.fix_id for f in fixes if f.fix_id in planned[k].not_yet_due
                               and (f.business_id, f.detector, f.key) == (bid, det, cls)), None)

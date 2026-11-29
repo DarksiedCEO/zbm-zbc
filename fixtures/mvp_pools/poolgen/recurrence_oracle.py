@@ -1,14 +1,16 @@
 """Independent re-derivation of the RR-P4 answers from the timeline data alone (no planted state, no generator code).
 
 Its own reading of the rules: monthly slots from the schedule; a fix is due at a slot when it was verified before the
-slot, and of two due fixes for one leak the older is superseded (it must have recurred, at a run no later than the
-newer fix's verification); a skipped slot leaves every live fix unchecked; a contact-type fix needs a consent valid
-at the run and a detector on main (neither RR-S1 nor RR-S2 is); RR-S3 faults are read off the page model with the
+slot, and of two due fixes for one leak (business, detector and fault family) the older is superseded (it must have
+recurred, at a run no later than the newer fix's verification); a skipped slot leaves every live fix unchecked; a
+contact-type fix needs a consent valid at the run and a replayed detector (RR-S2 is not; RR-S1 is, and with no RR-S1
+data in the pool its check reads missing data); RR-S3 faults are read off the page model with the
 tap-to-call rules written out here again, by family (phone: image, tel missing, tel broken; pop-up; tap target), and
 an attempt counts as a full render only when every viewport it lists rendered and the three required ones are there;
-carts are judged by order id, once per fix, after the fix's verification and whatever the order's date, with
-unrecovered abandoned carts younger than the 24 h grace left pending. It shares nothing with the generator but
-``common``.
+carts are judged once per fix per (platform, order id), after the fix's verification and whatever the order's date,
+with unrecovered abandoned carts younger than the 24 h grace left pending and an order of an unknown status judged
+again at the next read (only a known status is ever recorded as judged); cart evidence is ``platform:order id``. It
+shares nothing with the generator but ``common``.
 """
 
 from __future__ import annotations
@@ -64,6 +66,18 @@ def _lost(o: dict) -> bool:
     return o["status"] == "abandoned_cart" and o["recovery_attempted"] is False and len(o["line_items"]) > 0
 
 
+def _oid(o: dict) -> tuple:
+    return o["source_platform"], o["order_id"]
+
+
+def _cite(o: dict) -> str:
+    return o["source_platform"] + ":" + o["order_id"]
+
+
+def _leak(f: dict) -> tuple:
+    return f["business_id"], f["detector"], GROUP.get(f["key"], f["key"])
+
+
 def _waiting(o: dict, at: datetime) -> bool:
     return o["status"] == "abandoned_cart" and o["recovery_attempted"] is False and at - _t(o["placed_at"]) < WAIT
 
@@ -94,8 +108,7 @@ def derive(tl: dict) -> list[dict]:
         rep["not_yet_due"] = sorted(f["fix_id"] for f in tl["fixes"] if f not in due)
         live = []
         for f in due:
-            same = [g for g in due if (g["business_id"], g["detector"], g["key"]) ==
-                    (f["business_id"], f["detector"], f["key"])]
+            same = [g for g in due if _leak(g) == _leak(f)]
             later = [g for g in same if (g["verified_at"], g["fix_id"]) > (f["verified_at"], f["fix_id"])]
             if later:
                 nxt = min(later, key=lambda g: (g["verified_at"], g["fix_id"]))
@@ -115,9 +128,15 @@ def derive(tl: dict) -> list[dict]:
             if det in CONTACT:
                 ok = any(c["business_id"] == bid and c["detector"] == det and _t(c["granted_at"]) <= at
                          and (c["revoked_at"] is None or at < _t(c["revoked_at"])) for c in tl["consents"])
-                rep["unchecked"].append({"fix_id": fid, "reason": "detector_unavailable" if ok else "no_consent"})
-                continue
+                if not ok:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "no_consent"})
+                    continue
+                if det != "RR-S1":
+                    rep["unchecked"].append({"fix_id": fid, "reason": "detector_unavailable"})
+                    continue
             payload = data.get(bid, {}).get(det)
+            if det == "RR-S1" and payload is not None:
+                raise ValueError("RR-S1 data in the pool: this oracle does not read it")
             if payload is None:
                 rep["unchecked"].append({"fix_id": fid, "reason": "missing_data"})
             elif "error" in payload:
@@ -135,19 +154,19 @@ def derive(tl: dict) -> list[dict]:
                 else:
                     rep["unchecked"].append({"fix_id": fid, "reason": "not_fully_rendered"})
             else:
-                fresh = [o for o in payload["orders"] if o["order_id"] not in judged[fid]
+                fresh = [o for o in payload["orders"] if _oid(o) not in judged[fid]
                          and _t(o["placed_at"]) > _t(f["verified_at"])]
                 wait = [o for o in fresh if _waiting(o, at)]
                 done = [o for o in fresh if not _waiting(o, at)]
-                judged[fid].update(o["order_id"] for o in done)
-                lost = [o["order_id"] for o in done if _lost(o)]
+                judged[fid].update(_oid(o) for o in done if o["status"] in STATUSES)
+                lost = [_cite(o) for o in done if _lost(o)]
                 if lost:
                     rep["recurred"].append({"fix_id": fid, "evidence": sorted(lost)})
                     back.setdefault(fid, at)
                 elif any(o["status"] not in STATUSES for o in done):
                     rep["unchecked"].append({"fix_id": fid, "reason": "unknown_order_status"})
                 elif wait:
-                    rep["pending"].append({"fix_id": fid, "evidence": sorted(o["order_id"] for o in wait)})
+                    rep["pending"].append({"fix_id": fid, "evidence": sorted(_cite(o) for o in wait)})
                 elif any(o["status"] == "abandoned_cart" and o["recovery_attempted"] is True and o["line_items"]
                          for o in done):
                     rep["still_fixed"].append(fid)
@@ -164,13 +183,13 @@ def derive(tl: dict) -> list[dict]:
                     found = {c: sorted(v) for c, v in _seen(payload["attempts"]).items() if GROUP[c] not in groups}
                 else:
                     prior = scanned.setdefault(bid, set())
-                    fresh = [o for o in payload["orders"] if o["order_id"] not in prior
+                    fresh = [o for o in payload["orders"] if _oid(o) not in prior
                              and _t(o["placed_at"]) > floor and not _waiting(o, at)]
-                    prior.update(o["order_id"] for o in fresh)
+                    prior.update(_oid(o) for o in fresh if o["status"] in STATUSES)
                     if any(o["status"] not in STATUSES for o in fresh):
                         rep["unscanned"].append({"business_id": bid, "detector": det,
                                                  "reason": "unknown_order_status"})
-                    lost = sorted(o["order_id"] for o in fresh if _lost(o))
+                    lost = sorted(_cite(o) for o in fresh if _lost(o))
                     found = {"abandoned_cart_coverage": lost} if lost and GROUP["abandoned_cart_coverage"] not in \
                         groups else {}
                 for cls, ev in found.items():
@@ -197,6 +216,9 @@ def check(timelines: list[dict], key: list[dict]) -> list[str]:
         k = by.get(tl["timeline_id"])
         if any(len({(e["business_id"], e["detector"]) for e in r["data"]}) != len(r["data"]) for r in tl["runs"]):
             errors.append(f"{tl['timeline_id']}: a run holds two entries for one business and detector")
+        if any(len({_oid(o) for o in e["payload"].get("orders", [])}) != len(e["payload"].get("orders", []))
+               for r in tl["runs"] for e in r["data"]):
+            errors.append(f"{tl['timeline_id']}: a read holds one platform's order id twice")
         try:
             want = derive(tl)
         except ValueError as exc:

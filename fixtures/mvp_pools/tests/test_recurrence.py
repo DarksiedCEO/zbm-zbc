@@ -154,7 +154,7 @@ class Traps(unittest.TestCase):
 
     def test_refix_supersedes_the_recurred_fix(self):
         hits = 0
-        for k, fid, lab in self._each("refix_new"):
+        for k, fid, lab in [x for sc in recurrence.REFIX for x in self._each(sc)]:
             if "supersedes" in lab:
                 old = lab["supersedes"]
                 first = next(j for j, r in enumerate(k["runs"]) if old in r["superseded"])
@@ -162,6 +162,83 @@ class Traps(unittest.TestCase):
                 self.assertTrue(all(old in r["superseded"] for r in k["runs"][first:]))
                 hits += 1
         self.assertGreater(hits, 5)
+
+    # ------------------------------------------------------------ AEGIS round 2
+    def test_unknown_status_then_known_is_unchecked_then_a_recurrence(self):
+        hits = 0
+        for seed in SEEDS:
+            for k in recurrence.generate(seed)[1]:
+                for fid, lab in k["planted"].items():
+                    if lab["scenario"] == "ac_unknown_then_known":
+                        self.assertEqual(self._status(k["runs"][lab["unknown_slot"]], fid), "unknown_order_status")
+                        self.assertEqual(self._status(k["runs"][lab["onset_slot"]], fid), "recurred")
+                        hits += 1
+        self.assertGreaterEqual(hits, 30)
+
+    def test_one_order_id_on_two_platforms_is_two_orders(self):
+        by = {t["timeline_id"]: t for t in SUBJECTS}
+        twins = noise = 0
+        for k in KEY:
+            for r in by[k["timeline_id"]]["runs"]:
+                for e in r["data"]:
+                    ids = Counter(o["order_id"] for o in e["payload"].get("orders", []))
+                    noise += sum(n > 1 for n in ids.values())
+            for fid, lab in k["planted"].items():
+                if lab["scenario"] == "ac_twin_platform":
+                    rep = k["runs"][lab["onset_slot"]]
+                    if rep["ran"]:
+                        (hit,) = [x for x in rep["recurred"] if x["fix_id"] == fid]
+                        self.assertTrue(all(e.startswith(recurrence.TWIN_PLATFORM + ":") for e in hit["evidence"]))
+                        twins += 1
+        self.assertGreaterEqual(twins, 8)
+        self.assertGreater(noise, twins)            # twin ids also appear outside the scenario (completed orders)
+
+    def test_refix_under_another_class_of_the_family_alerts_once(self):
+        hits = 0
+        for k, fid, lab in self._each("refix_family"):
+            if "supersedes" not in lab:
+                continue
+            old = lab["supersedes"]
+            for r in k["runs"]:
+                self.assertLessEqual(sum(x["fix_id"] in (old, fid) for x in r["recurred"]), 1)
+                self.assertFalse(old in r["superseded"] and old in [u["fix_id"] for u in r["unchecked"]])
+            self.assertTrue(any(old in r["superseded"] for r in k["runs"]))
+            hits += 1
+        self.assertGreater(hits, 5)
+
+    def test_oracle_on_aegis_r2_crafted_inputs(self):
+        """The round 2 repro timeline (unknown status, then exactly abandoned_cart unrecovered past the grace), one id
+        on two platforms, and two live unrecurred fixes in one family."""
+        def order(oid, placed, rec, status="abandoned_cart", platform="shopify"):
+            return {"order_id": oid, "customer_id": "cus-" + oid, "placed_at": placed, "status": status,
+                    "source_platform": platform, "recovery_attempted": rec,
+                    "line_items": [{"sku": "sku-a", "unit_price_usd": "20.00", "quantity": 1}]}
+        shop = "svc-bbbbbbbbbbbbbbbb"
+        slots = ["2026-02-01T09:00:00Z", "2026-03-01T09:00:00Z", "2026-04-01T09:00:00Z"]
+        cart = {"fix_id": "fix-cart", "business_id": shop, "detector": recurrence.AC, "key": recurrence.AC_KEY,
+                "verified_at": "2026-01-02T00:00:00Z"}
+
+        def tl(*orders_per_run, fixes=(cart,)):
+            return {"client_id": "client-0123456789abcdef", "consents": [], "fixes": list(fixes),
+                    "schedule": {"first_run": slots[0], "as_of": "2026-04-15T00:00:00Z"},
+                    "runs": [{"slot": slots[i], "run_at": slots[i], "data": [
+                        {"business_id": shop, "detector": recurrence.AC, "payload": {"orders": list(o)}}]}
+                        for i, o in enumerate(orders_per_run)]}
+        for unk in ("pending", "Abandoned_Cart"):
+            reps = recurrence_oracle.derive(tl(
+                [order("ok1", "2026-01-20T00:00:00Z", True), order("leak", "2026-01-25T00:00:00Z", False, unk)],
+                [order("leak", "2026-01-25T00:00:00Z", False), order("ok2", "2026-02-11T00:00:00Z", True)],
+                [order("leak", "2026-01-25T00:00:00Z", False), order("ok3", "2026-03-11T00:00:00Z", True)]))
+            self.assertEqual(reps[0]["unchecked"], [{"fix_id": "fix-cart", "reason": "unknown_order_status"}])
+            self.assertEqual(reps[1]["recurred"], [{"fix_id": "fix-cart", "evidence": ["shopify:leak"]}])
+            self.assertEqual(reps[2]["still_fixed"], ["fix-cart"])
+        two = recurrence_oracle.derive(tl([order("same", "2026-01-20T00:00:00Z", True),
+                                           order("same", "2026-01-21T00:00:00Z", False, platform="amazon")]))
+        self.assertEqual(two[0]["recurred"], [{"fix_id": "fix-cart", "evidence": ["amazon:same"]}])
+        tap = {"business_id": shop, "detector": recurrence.S3, "verified_at": "2026-01-02T00:00:00Z"}
+        with self.assertRaises(ValueError):
+            recurrence_oracle.derive(tl([], fixes=[dict(tap, fix_id="fix-a", key="tel_missing"),
+                                                   dict(tap, fix_id="fix-b", key="tel_broken")]))
 
     def test_oracle_on_crafted_inputs(self):
         """Parity cases from AEGIS round 1: a phone image on an extra viewport, and status case variants."""

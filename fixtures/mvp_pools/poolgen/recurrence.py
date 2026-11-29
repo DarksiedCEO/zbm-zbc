@@ -16,13 +16,19 @@ Planted, per fix (``SCENARIOS``). RR-S3: a fix that holds; a recurrence after a 
 staff edit; a recurrence that goes away again; a recurrence followed by a NEW verified fix for the same leak (the old
 fix is superseded); a flaky first render with a clean retry (NOT a recurrence); a page never fully rendered; an extra
 viewport not rendered, or a phone image on an extra viewport; a rate-limited read; a business missing from a run; a
-different class of the same family (phone shown as an image after a tel fix: a recurrence); a fault of another family
-(newly found, not a recurrence); a fix verified mid-timeline. Carts: a fix that holds; a recurrence after an app
-reinstall or a staff edit; a month with no evidence; stale pre-fix orders; a rate-limited read followed by the
+different class of the same family (phone shown as an image after a tel fix: a recurrence); a recurrence as another
+class of the family refixed under that class (the refix supersedes the first fix: one leak, one alert); a fault of
+another family (newly found, not a recurrence); a fix verified mid-timeline. Carts: a fix that holds; a recurrence
+after an app reinstall or a staff edit; a month with no evidence; stale pre-fix orders; a rate-limited read followed by the
 carried leak; a late-synced cart (placed before the store's last read, first seen now); a fix verified long before
 the first run, with a post-fix leak older than a month; a cart still inside the recovery grace (pending, then
 recovered or not; one exactly on the grace line); an order status that is not exactly a known one; a zero-value
-recovered cart; a fix verified mid-timeline. Consent: revoked or valid for a contact-type fix. About half the stores'
+recovered cart; a fix verified mid-timeline; a cart handed over first with an unknown status and at the next read
+as exactly ``abandoned_cart``, unrecovered past the grace (unchecked, then a recurrence: an unknown status is never
+judged); one order id from two platforms in one read (two orders: the other platform's unrecovered cart is the
+leak). Some stores also hand over a completed order on a second platform with an id the first platform uses.
+Consent: revoked or valid for a contact-type fix (RR-S1 is replayed, but the pool holds no RR-S1 data, so a valid
+consent reads ``missing_data``; RR-S2 is never replayed: ``detector_unavailable``). About half the stores'
 payloads repeat earlier orders. Per timeline: about a third skip one scheduled month, and unfixed businesses (clean or
 leaking) give the full scan something to find.
 
@@ -55,14 +61,17 @@ AC_KEY = "abandoned_cart_coverage"
 KNOWN_STATUS = ("abandoned_cart", "completed", "cancelled")
 ODD_STATUS = ("Abandoned_Cart", "abandoned-cart", "ABANDONED_CART", "checkout_open")
 GRACE = timedelta(hours=24)          # the monitor's RECOVERY_GRACE; planted on both sides of the line
-RECURRING = ("theme_update", "app_reinstall", "staff_edit", "refixed", "refix_new", "phone_family",
+RECURRING = ("theme_update", "app_reinstall", "staff_edit", "refixed", "refix_new", "refix_family", "phone_family",
              "extra_viewport", "ac_app_reinstall", "ac_staff_edit")
-SCENARIOS = ("holds", "theme_update", "app_reinstall", "staff_edit", "refixed", "refix_new", "flaky_ok",
+REFIX = ("refix_new", "refix_family")      # the leak is back for one month, then fixed again and re-verified
+PHONE = ("image_only_phone", "tel_missing", "tel_broken")
+TWIN_PLATFORM = "tiktok_shop"
+SCENARIOS = ("holds", "theme_update", "app_reinstall", "staff_edit", "refixed", "refix_new", "refix_family", "flaky_ok",
              "flaky_unrendered", "extra_viewport", "rate_limited", "missing_data", "phone_family", "other_fault",
              "verified_mid",
              "ac_holds", "ac_app_reinstall", "ac_staff_edit", "ac_no_evidence", "ac_stale", "ac_rate_limited",
              "ac_late_sync", "ac_verified_early", "ac_pending", "ac_odd_status", "ac_zero_recovered",
-             "ac_verified_mid", "consent_revoked", "consent_valid")
+             "ac_verified_mid", "ac_unknown_then_known", "ac_twin_platform", "consent_revoked", "consent_valid")
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 _LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
@@ -213,12 +222,16 @@ class Store:
         self.late = [False] * n             # plant a late-synced unrecovered cart at the next read that can hold one
         self.pending = [None] * n           # None | "recovers" | "leaks" | "boundary"
         self.odd = [False] * n
+        self.flip = [False] * n             # an unknown status now, exactly abandoned_cart (unrecovered) next read
+        self.twin = [False] * n             # one order id on two platforms: recovered here, a leak on the other
+        self.twin_noise = False             # completed orders on a second platform reusing this platform's ids
         self.stale = False
         self.early = 0                      # post-fix leaks older than the month before the first run
         self.residue = None
         self.carry = False
-        self.rows: dict = {}                # order id -> row (planted state as last handed over)
-        self.fates: dict = {}               # pending order id -> "recovers" | "leaks"
+        self.rows: dict = {}                # (platform, order id) -> row (planted state as last handed over)
+        self.fates: dict = {}               # pending (platform, order id) -> "recovers" | "leaks"
+        self.flips: dict = {}               # (platform, order id) handed over with an unknown status, to flip
         self.last_ok = None                 # (index, run_at) of the last successful read
         self.late_due = False
         self.stale_ids: list = []
@@ -226,16 +239,20 @@ class Store:
 
 
 def _row(s: Stream, seed: str, bid: str, store: Store, placed: datetime, status: str, recovered: bool,
-         items: int = 1) -> dict:
+         items: int = 1, platform: str = "shopify", order_id: str | None = None) -> dict:
     store.counter += 1
     n = store.counter
-    row = {"order_id": letters_id("ord", seed, bid, n), "customer_id": letters_id("cus", seed, bid, n),
-           "placed_at": iso(placed), "status": status, "source_platform": "shopify", "recovery_attempted": recovered,
+    row = {"order_id": order_id or letters_id("ord", seed, bid, n), "customer_id": letters_id("cus", seed, bid, n),
+           "placed_at": iso(placed), "status": status, "source_platform": platform, "recovery_attempted": recovered,
            "line_items": [{"sku": letters_id("sku", seed, bid, n, j),
                            "unit_price_usd": f"{s.between(5, 240)}.{s.between(0, 99):02d}",
                            "quantity": s.between(1, 3)} for j in range(items)]}
-    store.rows[row["order_id"]] = row
+    store.rows[_key(row)] = row
     return row
+
+
+def _key(row: dict) -> tuple:
+    return row["source_platform"], row["order_id"]
 
 
 def _read(s: Stream, seed: str, bid: str, store: Store, k: int, hi: datetime, window0: datetime,
@@ -261,13 +278,26 @@ def _read(s: Stream, seed: str, bid: str, store: Store, k: int, hi: datetime, wi
             new.append(_row(s, seed, bid, store, _within(s, after, hi), "abandoned_cart", True, 0))
         if store.odd[m]:
             new.append(_row(s, seed, bid, store, _within(s, after, leak_hi), s.pick(ODD_STATUS), s.chance(1, 2)))
+        if store.flip[m] and m == k:                    # unknown now; exactly abandoned_cart at the next read
+            row = _row(s, seed, bid, store, _within(s, after, leak_hi), s.pick(ODD_STATUS), False)
+            store.flips[_key(row)] = True
+            new.append(row)
+        if store.twin[m]:                               # one id, two platforms: a recovered cart and a leak
+            mine = _row(s, seed, bid, store, _within(s, after, hi), "abandoned_cart", True)
+            new += [mine, _row(s, seed, bid, store, _within(s, after, leak_hi), "abandoned_cart", False,
+                               platform=TWIN_PLATFORM, order_id=mine["order_id"])]
+        if store.twin_noise and s.chance(1, 3):         # a completed order on a second platform reusing an id
+            base = next((r for r in new if r["source_platform"] == "shopify"), None)
+            if base is not None and (TWIN_PLATFORM, base["order_id"]) not in store.rows:
+                new.append(_row(s, seed, bid, store, _within(s, lo, hi), "completed", False, platform=TWIN_PLATFORM,
+                                order_id=base["order_id"]))
         store.late_due = store.late_due or store.late[m]
         fate = store.pending[m]
         if fate == "boundary":                          # exactly on the grace line: judged now, a leak
             new.append(_row(s, seed, bid, store, leak_hi, "abandoned_cart", False))
         elif fate is not None and m == k:               # inside the grace: pending, re-judged at the next read
             row = _row(s, seed, bid, store, leak_hi + timedelta(minutes=s.between(1, 1440)), "abandoned_cart", False)
-            store.fates[row["order_id"]] = fate
+            store.fates[_key(row)] = fate
             new.append(row)
     if store.late_due and store.last_ok is not None and verified is not None and \
             store.last_ok[1] - timedelta(days=2) > verified:
@@ -279,17 +309,22 @@ def _read(s: Stream, seed: str, bid: str, store: Store, k: int, hi: datetime, wi
         if store.stale:
             for _ in range(s.between(1, 2)):
                 row = _row(s, seed, bid, store, verified - timedelta(days=s.between(2, 20)), "abandoned_cart", False)
-                store.stale_ids.append(row["order_id"])
+                store.stale_ids.append(_key(row))
         for _ in range(store.early):
             new.append(_row(s, seed, bid, store, _within(s, verified, add_months(window0, -1)), "abandoned_cart",
                             False))
     if store.residue == k and verified is not None:
         new.append(_row(s, seed, bid, store, verified - timedelta(minutes=5), "abandoned_cart", False))
-    ids = [r["order_id"] for r in new]
+    ids = [_key(r) for r in new]
     for oid, fate in list(store.fates.items()):
         if oid not in ids:                              # a cart pending at the last read, now with its outcome
             store.rows[oid]["recovery_attempted"] = fate == "recovers"
             del store.fates[oid]
+            ids.append(oid)
+    for oid in list(store.flips):
+        if oid not in ids:                              # read with an unknown status last time; exact now
+            store.rows[oid]["status"] = "abandoned_cart"
+            del store.flips[oid]
             ids.append(oid)
     for oid in store.rows:
         if oid not in ids and (store.carry or oid in store.stale_ids):
@@ -323,7 +358,7 @@ def _timeline(seed: str, i: int, deck: list[str]):
         fs = s.child(f"fix{j}")
         bid = common.opaque_id("svc", seed, POOL_ID, i, j)
         fid = letters_id("fix", seed, i, j)
-        onset = (skip if skip is not None and sc in RECURRING and sc != "refix_new" and fs.chance(1, 2)
+        onset = (skip if skip is not None and sc in RECURRING and sc not in REFIX and fs.chance(1, 2)
                  else fs.between(1, n - 1))
         verified = window0 + timedelta(days=fs.between(1, 25), minutes=fs.between(0, 1439))
         labels[fid] = {"scenario": sc}
@@ -335,7 +370,7 @@ def _timeline(seed: str, i: int, deck: list[str]):
             labels[fid]["verified_slot"] = mid
         if sc == "ac_verified_early":
             verified = add_months(first, -fs.between(3, 6)) + timedelta(minutes=fs.between(0, 9000))
-        if sc == "refix_new":
+        if sc in REFIX:
             onset = _pick_free(fs, n, skip, 0, n - 2, need_next=True)
         if sc.startswith("consent"):
             det = CONTACT[fs.below(2)]
@@ -352,6 +387,7 @@ def _timeline(seed: str, i: int, deck: list[str]):
             det, key = AC, AC_KEY
             st = Store(n)
             st.carry = fs.chance(1, 2)
+            st.twin_noise = fs.chance(1, 4)
             for k in range(n):
                 st.recovered[k] = fs.between(1, 3)
                 st.zero_sub[k] = fs.chance(1, 6)
@@ -399,6 +435,14 @@ def _timeline(seed: str, i: int, deck: list[str]):
                 k = _pick_free(fs, n, skip)
                 st.odd[k] = True
                 labels[fid]["odd_slot"] = k
+            elif sc == "ac_unknown_then_known":
+                m = _pick_free(fs, n, skip, 0, n - 2, need_next=True)
+                st.flip[m] = True
+                labels[fid].update(unknown_slot=m, onset_slot=m + 1)
+            elif sc == "ac_twin_platform":
+                m = _pick_free(fs, n, skip)
+                st.twin[m] = True
+                labels[fid]["onset_slot"] = m
             elif sc == "ac_verified_mid":
                 mid = labels[fid]["verified_slot"]
                 for k in range(mid):
@@ -418,8 +462,13 @@ def _timeline(seed: str, i: int, deck: list[str]):
                 key = fs.pick(("image_only_phone", "tel_broken"))
             elif sc == "phone_family":
                 key = fs.pick(("tel_missing", "tel_broken", "image_only_phone"))
+            elif sc == "refix_family":
+                key = fs.pick(PHONE)
             plan = S3Plan(n)
             _s3_scenario(fs, plan, sc, key, n, onset, skip, run_at)
+            if sc == "refix_family":                     # back as another class of the family for one month
+                refix_key = fs.pick([c for c in PHONE if c != key])
+                plan.add(onset, refix_key, [fs.pick(VIEWPORTS)])
             if sc == "verified_mid":
                 for k in range(labels[fid]["verified_slot"]):
                     plan.add(k, key, VIEWPORTS)              # the open leak before the fix
@@ -431,11 +480,12 @@ def _timeline(seed: str, i: int, deck: list[str]):
                     EXTRA_VP in v for v in plan.faults[onset].values())):
                 labels[fid]["onset_slot"] = onset
         fixes.append({"fix_id": fid, "business_id": bid, "detector": det, "key": key, "verified_at": iso(verified)})
-        if sc == "refix_new":                            # the leak came back, was fixed again and re-verified
+        if sc in REFIX:                                  # the leak came back, was fixed again and re-verified
             fid2 = letters_id("fix", seed, i, j, "refix")
             v2 = run_at[onset] + timedelta(minutes=fs.between(60, 60 * 24 * 10))
-            fixes.append({"fix_id": fid2, "business_id": bid, "detector": det, "key": key, "verified_at": iso(v2)})
-            labels[fid2] = {"scenario": "refix_new", "supersedes": fid}
+            fixes.append({"fix_id": fid2, "business_id": bid, "detector": det,
+                          "key": refix_key if sc == "refix_family" else key, "verified_at": iso(v2)})
+            labels[fid2] = {"scenario": sc, "supersedes": fid}
 
     for u in range(s.between(0, 2)):
         us = s.child(f"unfixed{u}")
@@ -493,6 +543,10 @@ def _t(text: str) -> datetime:
     return datetime.strptime(text, ISO).replace(tzinfo=timezone.utc)
 
 
+def _ref(row: dict) -> str:
+    return f"{row['source_platform']}:{row['order_id']}"
+
+
 def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads) -> list[dict]:
     """The key, by bookkeeping over the planted state: RR-S3 from the planted faults and render modes, carts from the
     planted rows each read handed over."""
@@ -512,7 +566,7 @@ def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads) 
         rep["not_yet_due"] = sorted(f["fix_id"] for f in fixes if f not in due)
         newest: dict = {}
         for f in sorted(due, key=lambda f: (f["verified_at"], f["fix_id"])):
-            leak = (f["business_id"], f["detector"], f["key"])
+            leak = (f["business_id"], f["detector"], FAMILY.get(f["key"], f["key"]))     # one leak per family
             if leak in newest:
                 old = newest[leak]
                 assert old["fix_id"] in first_back and first_back[old["fix_id"]] <= _t(f["verified_at"])
@@ -529,9 +583,11 @@ def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads) 
             if det in CONTACT:
                 c = next(c for c in consents if c["business_id"] == bid and c["detector"] == det)
                 ok = _t(c["granted_at"]) <= hi and (c["revoked_at"] is None or hi < _t(c["revoked_at"]))
-                rep["unchecked"].append({"fix_id": fid, "reason": "detector_unavailable" if ok else "no_consent"})
-                continue
-            payload = entries.get((bid, det))
+                if not ok or det != "RR-S1":
+                    rep["unchecked"].append({"fix_id": fid,
+                                             "reason": "no_consent" if not ok else "detector_unavailable"})
+                    continue
+            payload = entries.get((bid, det))       # the pool plants no RR-S1 data: an RR-S1 check is missing_data
             if payload is None:
                 rep["unchecked"].append({"fix_id": fid, "reason": "missing_data"})
                 continue
@@ -550,12 +606,12 @@ def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads) 
                     rep["still_fixed"].append(fid)
                 continue
             v = _t(f["verified_at"])
-            cand = [r for r in payload["orders"] if r["order_id"] not in fix_judged[fid] and _t(r["placed_at"]) > v]
+            cand = [r for r in payload["orders"] if _key(r) not in fix_judged[fid] and _t(r["placed_at"]) > v]
             pend = [r for r in cand if r["status"] == "abandoned_cart" and r["recovery_attempted"] is False
                     and _t(r["placed_at"]) > hi - GRACE]
             now = [r for r in cand if r not in pend]
-            fix_judged[fid] |= {r["order_id"] for r in now}
-            leaks = sorted(r["order_id"] for r in now if r["status"] == "abandoned_cart"
+            fix_judged[fid] |= {_key(r) for r in now if r["status"] in KNOWN_STATUS}     # unknown: judged again
+            leaks = sorted(_ref(r) for r in now if r["status"] == "abandoned_cart"
                            and r["recovery_attempted"] is False and r["line_items"])
             if leaks:
                 rep["recurred"].append({"fix_id": fid, "evidence": leaks})
@@ -563,7 +619,7 @@ def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads) 
             elif any(r["status"] not in KNOWN_STATUS for r in now):
                 rep["unchecked"].append({"fix_id": fid, "reason": "unknown_order_status"})
             elif pend:
-                rep["pending"].append({"fix_id": fid, "evidence": sorted(r["order_id"] for r in pend)})
+                rep["pending"].append({"fix_id": fid, "evidence": sorted(_ref(r) for r in pend)})
             elif any(r["status"] == "abandoned_cart" and r["recovery_attempted"] and r["line_items"] for r in now):
                 rep["still_fixed"].append(fid)
             else:
@@ -580,13 +636,13 @@ def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads) 
                 found = {c: sorted(v) for c, v in s3_plans[bid].faults[k].items() if FAMILY[c] not in fams}
             else:
                 seen = scan_judged.setdefault(bid, set())
-                new = [r for r in payload["orders"] if r["order_id"] not in seen and _t(r["placed_at"]) > window0
+                new = [r for r in payload["orders"] if _key(r) not in seen and _t(r["placed_at"]) > window0
                        and not (r["status"] == "abandoned_cart" and r["recovery_attempted"] is False
                                 and _t(r["placed_at"]) > hi - GRACE)]
-                seen |= {r["order_id"] for r in new}
+                seen |= {_key(r) for r in new if r["status"] in KNOWN_STATUS}
                 if any(r["status"] not in KNOWN_STATUS for r in new):
                     rep["unscanned"].append({"business_id": bid, "detector": det, "reason": "unknown_order_status"})
-                leaks = sorted(r["order_id"] for r in new if r["status"] == "abandoned_cart"
+                leaks = sorted(_ref(r) for r in new if r["status"] == "abandoned_cart"
                                and r["recovery_attempted"] is False and r["line_items"])
                 found = {AC_KEY: leaks} if leaks and AC_KEY not in fams else {}
             for cls, ev in found.items():
