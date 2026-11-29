@@ -63,7 +63,8 @@ MIXED_SPELLING = (
 )
 LENIENT_KEYS = ("Disallow /", "Disallowed: /", "Disalow: /", "Dissallow: /", "Disallow-all: /", "Diasllow: /",
                 "Disallaw: /", "User-agents: *", "Disalow /", "Diasllow\t/", "Disallowed /", "Disallow=/",
-                "Disallow\uff1a/")
+                "Disallow\uff1a/", "Disalowed: /", "Dissallowing /", "Disallaw-all: /", "Diasllowing: /",
+                "DISALLAW_ALL: /", "Disallow\u00a0/")
 # characters other readers end a line at (Python's splitlines); any of them anywhere is review for every crawler
 LINE_SEPARATORS = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 # malformed user-agent values a reader may take as the global group
@@ -87,7 +88,8 @@ ROBOTS_SCENARIOS = (
     ("robots_5xx", 5), ("robots_429", 4), ("robots_redirect", 5), ("robots_not_fetched", 4),
     ("rules_before_agent", 4), ("empty_disallow", 5), ("googlebot_is_not_extended", 5),
     ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4), ("malformed_star_agent", 6),
-    ("mixed_spelling_specificity", 10), ("lenient_key", 6), ("separator_hides_directive", 5), ("ascii_ws_star", 3),
+    ("mixed_spelling_specificity", 10), ("lenient_key", 6), ("separator_hides_directive", 5), ("underscore_agent", 5),
+    ("ascii_ws_star", 3),
 )
 HTTP_SCENARIOS = (
     ("waf_block", 12), ("cdn_block", 8), ("bot_fight_challenge", 12), ("bot_fight_verified_exempt", 10),
@@ -293,6 +295,11 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
         lines += [host.format(s.pick(sorted(LINE_SEPARATORS)))]
         for c in CRAWLERS:
             out[c]["reasons"].add("line_separator")
+    elif scenario == "underscore_agent":
+        lines += ["", s.pick(["User_agent", "user_agent", "USER_AGENT", "Useragent", "useragent"]) + f": {t}",
+                  "Allow: /"]
+        for c in CRAWLERS:
+            out[c]["reasons"].add("robots_suspect_rule")     # readers disagree on the key: every crawler, review
     elif scenario == "invalid_agent_unrelated":
         lines += ["", s.pick(["User-agent: Some Other Bot", "User-agent: (fixture crawler)", "User-agent: /tools"]),
                   "Disallow: /"]

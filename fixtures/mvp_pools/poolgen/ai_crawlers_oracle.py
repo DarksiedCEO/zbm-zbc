@@ -12,10 +12,11 @@ robots.txt
   (``robots_unreachable``, 2.3.1.4);
 - 2xx: the body is UTF-8 (invalid bytes arrive as lone surrogates). Over 512,000 bytes, over 20,000 lines or over
   4,096 allow / disallow lines: review (``robots_over_limits``). A leading BOM is ignored. Lines end at CR, LF or CRLF
-  only. ``#`` starts a comment. Keys: user-agent (also "useragent", "_" for "-", any case), allow, disallow; any other
-  record is ignored and does not end a run of user-agent lines (2.2.4). A key that is none of these but whose folded
-  letters equal or start with one, or are within two edits of user-agent / disallow or one of allow, also as the
-  first word of a line with no colon (cut at whitespace, "=" or a look-alike colon): review for every crawler
+  only. ``#`` starts a comment. Keys: exactly user-agent, allow, disallow (any case); any other
+  record is ignored and does not end a run of user-agent lines (2.2.4). A key that is none of these nor a known record
+  (``KNOWN_RECORDS``) but whose folded letters share 4 or more leading letters with user-agent, allow, disallow or a
+  Google typo stem (``near_directive``: broader than the gate's rule and written separately), also as the first word
+  of a line with no colon (cut at any whitespace, "=" or a look-alike colon): review for every crawler
   (``robots_suspect_rule``). VT, FF, FS, GS, RS, NEL, U+2028 or U+2029 anywhere: review for every crawler
   (``line_separator``);
 - a user-agent value, stripped of space, tab, VT and FF, is exactly ``*`` or a token of letters, "_" and "-",
@@ -73,19 +74,21 @@ def odd_char(ch: str) -> bool:
         lookalikes.is_invisible(ch)
 
 
-def edits(a: str, b: str) -> int:
-    """Levenshtein distance, plain dynamic programming."""
-    row = list(range(len(b) + 1))
-    for i in range(1, len(a) + 1):
-        diag, row[0] = row[0], i
-        for j in range(1, len(b) + 1):
-            diag, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, diag + (a[i - 1] != b[j - 1]))
-    return row[-1]
+# The oracle's key rule (AEGIS C3 round 6) is written to be BROADER than the gate's and differently: any key that is
+# not exactly user-agent / allow / disallow or a known other record, and shares 4 or more leading letters with a
+# directive or one of Google's typo stems once non-letters are removed, is review for every crawler.
+STEMS = ("useragent", "allow", "disallow", "dissallow", "dissalow", "disalow", "diasllow", "disallaw")
+KNOWN_RECORDS = ("sitemap", "crawl-delay", "host", "clean-param", "request-rate", "visit-time", "noindex")
 
 
-def directive_like(word: str) -> bool:
-    return word != "" and any(word.startswith(d) or edits(word, d) <= n
-                              for d, n in (("useragent", 2), ("allow", 1), ("disallow", 2)))
+def near_directive(word: str) -> bool:
+    for stem in STEMS:
+        shared = 0
+        while shared < min(len(word), len(stem)) and word[shared] == stem[shared]:
+            shared += 1
+        if shared >= 4:
+            return True
+    return False
 
 
 def starry(value: str) -> bool:
@@ -160,14 +163,14 @@ def read_robots(text: str):
         if not body:
             continue
         if ":" not in body:
-            parts = re.split("[ \t=\uff1a\ufe55\u2236\u0589\ua789]+", body, maxsplit=1)
-            if len(parts) == 2 and directive_like(letters(parts[0])):
+            words = [w for w in re.split(r"[\s=\uff1a\ufe55\u2236\u0589\ua789]+", body) if w]
+            if words and near_directive(letters(words[0])):
                 suspect_all = True
             continue
         key, value = body.split(":", 1)
         key, value = key.strip(" \t"), value.strip(" \t")
-        k = key.lower().replace("_", "-") if key.isascii() else None
-        if k in ("user-agent", "useragent"):
+        k = key.lower() if key.isascii() else None
+        if k == "user-agent":
             value = value.strip(" \t\x0b\x0c")
             m = TOKEN.fullmatch(value)
             agent = (m.group(1) or m.group(2)) if m else None
@@ -187,7 +190,7 @@ def read_robots(text: str):
                 odd = any(odd_char(ch) for ch in value) or len(value) > 2000 or value.count("*") > 2 \
                     or bad_escape(value)
                 groups[-1][1].append((k == "allow", value, odd))
-        elif directive_like(letters(key)):
+        elif k not in KNOWN_RECORDS and near_directive(letters(key)):
             suspect_all = True
     if rule_lines > 4096:
         return True, False, [], {}

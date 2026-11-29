@@ -454,30 +454,41 @@ def test_blank_rendering_characters_in_a_rule_are_review(ch):
     assert one(f"User-agent: ClaudeBot\nDisallow: /bl{ch}og/\n").reasons == ("robots_suspect_rule",)
 
 
-def test_gate_and_oracle_agree_on_fuzzed_robots_files():
-    """Re-fuzz after round 2: random robots.txt texts heavy in invisible, blank, separator, look-alike, escape and
-    star-agent forms; the gate's verdicts must equal the pool oracle's (only its derive is imported)."""
-    _pool()
-    from poolgen import ai_crawlers_oracle as oracle
-    atoms = ["User-agent: ", "Disallow: ", "Allow: ", "\n", "\r\n", "*", "* all", "$", "/", "a", "%C3", "%A9",
+KEY_ATOMS = ["User-agent: ", "Disallow: ", "Allow: ", "\n", "\r\n", "*", "* all", "$", "/", "a", "%C3", "%A9",
              "\u00e9", "%2F", "%7E", "ClaudeBot", "Claude-Bot", "Bingbot", "Google-Extended", "#c", " ", "\t",
              "\u3164", "\u2800", "\u200b", "\u00ad", "\u2028", "\x85", "\x0b", "Crawl-delay: 1", "Dis\u00adallow: ",
-             "Cl\u0430udeBot", "\udcff", ":", "\ufeff"]
-    paths = ["/", "/a", "/%C3%A9", "/a/b", "/%C3%A9a"]
-    diffs, n = [], 0
+             "Cl\u0430udeBot", "\udcff", ":", "\ufeff", "Disalowed", "Dissallowing ", "Disallaw-", "User_agent: ",
+             "useragent: ", "Disa", "Allo", "Usera", "\u00a0", "\u3000", "=", "\uff1a", "Disallow ", "Dixallow",
+             "Sitemap: ", "Host: ", "Noindex: ", "ed", "ing", "_all", "-ai", "Below", "Flow"]
+
+
+def _gate_and_oracle(text, paths, want):
+    _pool()
+    from poolgen import ai_crawlers_oracle as oracle
+    c = cfg(text, paths=paths, ClaudeBot={"want": want})
+    got = {v.crawler: v for v in gate.evaluate(c).verdicts}
+    body = base64.b64encode(text.encode("utf-8", "surrogateescape")).decode()
+    o = dict(copy.deepcopy(c), robots={"status": 200, "redirects": 0, "body_b64_lines": [body]})
+    return got, oracle.derive(o)
+
+
+def test_the_gate_is_never_reachable_where_the_oracle_is_not():
+    """Round 6 property: the oracle's key rule is broader and written separately, so the two need not agree; but on
+    fuzzed robots files heavy in key, typo, invisible, separator and escape forms, the gate never says reachable /
+    ok for a crawler the oracle reviews or blocks."""
+    breaches, n, oracle_review = [], 0, 0
     for seed in range(4):
-        rnd = random.Random(1000 + seed)
-        for _ in range(600):
-            text = "".join(rnd.choice(atoms) for _ in range(rnd.randint(1, 40)))
-            c = cfg(text, paths=tuple(rnd.sample(paths, 2)))
-            got = {v.crawler: {"verdict": v.verdict, "finding": v.finding, "reasons": list(v.reasons),
-                               "blocked_paths": list(v.blocked_paths)} for v in gate.evaluate(c).verdicts}
-            body = base64.b64encode(text.encode("utf-8", "surrogateescape")).decode()
-            o = dict(copy.deepcopy(c), robots={"status": 200, "redirects": 0, "body_b64_lines": [body]})
-            n += 1
-            if got != oracle.derive(o):
-                diffs.append(repr(text))
-    assert n == 2400 and diffs == [], diffs[:3]
+        rnd = random.Random(6000 + seed)
+        for _ in range(800):
+            text = "".join(rnd.choice(KEY_ATOMS) for _ in range(rnd.randint(1, 40)))
+            got, want = _gate_and_oracle(text, tuple(rnd.sample(["/", "/a", "/%C3%A9", "/a/b", "/x"], 2)),
+                                         rnd.choice(["allow", "block"]))
+            for name, v in got.items():
+                n += 1
+                oracle_review += want[name]["verdict"] != "reachable"
+                if want[name]["verdict"] != "reachable" and v.verdict == "reachable":
+                    breaches.append((text, name))
+    assert n == 16000 and oracle_review > 2000 and breaches == [], breaches[:3]
 
 
 MIXED = [("\u00e9", "%C3%A9"), ("\u20ac", "%E2%82%AC"), ("\u30c4", "%E3%83%84"), ("a", "%61"), ("A", "%41"),
@@ -596,13 +607,72 @@ ORDINARY_33 = ["Crawl-delay: 5", "Host: example.com", "Sitemap: https://e.test/s
                "Noarchive: /x", "Allow-AI: no", "Disallow-AI-training: /", "Cache-delay: 1", "Default: x", "Hallo: x",
                "Slow: x", "Ally: x", "Alias: x", "Low: x", "Aallow: x", "Disallows-list: x", "Preferred-host: x"]
 STILL_REVIEW = {"Allowed-Origins: *", "Useragent-note: x", "Allow-AI: no", "Disallow-AI-training: /",
-                "Disallows-list: x", "Alloy: x", "Aallow: x"}      # prefix forms, and one edit from "allow"
+                "Disallows-list: x", "Alloy: x", "Aallow: x",      # prefix forms, and one edit from "allow"
+                "Disclaimer: x"}       # round 6: "discl" is one edit from "disal", disallow's first five letters
 
 
 @pytest.mark.parametrize("record", ORDINARY_33)
 def test_ordinary_records_and_the_remaining_over_blocks(record):
     v = one("User-agent: *\nAllow: /\n" + record + "\n")
     assert (v.verdict == "review") is (record in STILL_REVIEW), (record, v.reasons)
+
+
+# AEGIS round 6 High 1: Google's typo stems with a suffix (googlekeys6.py, 106 forms)
+GOOGLE_TYPOS = ("dissallow", "dissalow", "disalow", "diasllow", "disallaw")
+GOOGLE_SUFFIXES = ["ed", "ing", "s-list", "-all", "_all", "-ai", "ment", "ance", "ed-paths", "x2"]
+GOOGLE_FORMS = [t[0].upper() + t[1:] + suf + sep + "/private" for t in GOOGLE_TYPOS for suf in GOOGLE_SUFFIXES
+                for sep in (": ", " ")] + ["Dissallowed: /private", "Disalowed: /private", "DISALOWED: /private",
+                                           "Diasllowing /private", "Disallaw-AI /private", "Dissalowance: /private"]
+
+
+def test_the_google_form_list_has_106_entries():
+    assert len(GOOGLE_FORMS) == 106
+
+
+@pytest.mark.parametrize("line", GOOGLE_FORMS)
+def test_google_typo_stems_with_a_suffix_are_review(line):
+    out = run(cfg(f"User-agent: *\n{line}\n", paths=("/private/a",)))
+    assert {(v.verdict, v.reasons) for v in out.values()} == {("review", ("robots_suspect_rule",))}
+
+
+# AEGIS round 6 High 2: only the exact key user-agent starts a group (underscore6.py, 20 verdicts)
+@pytest.mark.parametrize("key", ["User_agent", "user_agent", "USER_AGENT", "User_Agent", "useragent", "UserAgent",
+                                 "User-agent_", "User--agent"])
+def test_a_near_user_agent_key_is_review_for_every_crawler(key):
+    for name in gate.CRAWLERS:
+        out = run(cfg(f"User-agent: *\nDisallow: /\n\n{key}: {name}\nAllow: /public\n", paths=("/private/a",)))
+        assert {(v.verdict, v.reasons) for v in out.values()} == {("review", ("robots_suspect_rule",))}, name
+
+
+@pytest.mark.parametrize("key", ["Dis_allow", "Disallow_", "_Disallow", "Al_low", "Allow_"])
+def test_underscores_in_any_directive_key_are_review(key):
+    assert one(f"User-agent: *\n{key}: /x\n", paths=("/x",)).verdict == "review"
+
+
+@pytest.mark.parametrize("key", ["User-agent", "USER-AGENT", "user-AGENT"])
+def test_the_exact_user_agent_key_in_any_case_still_starts_a_group(key):
+    assert one(f"{key}: ClaudeBot\nDisallow: /blog/\n").blocked_paths == ("/blog/post-1",)
+
+
+# AEGIS round 6 review: a colon-less line cuts at any Unicode whitespace (keyattack6.out)
+@pytest.mark.parametrize("ws", ["\u00a0", "\u3000", "\u2002", "\u1680", "\u2009", "\u202f", "\u205f"])
+def test_unicode_whitespace_for_a_colon_is_review(ws):
+    out = run(cfg(f"User-agent: *\nDisallow{ws}/private\n", paths=("/private/a",)))
+    assert {v.verdict for v in out.values()} == {"review"}
+
+
+@pytest.mark.parametrize("line", ["Disallow\r/private", "Disallow", "Disalow0 /private", "DISALLAW_ALL: /private",
+                                  "Disalowed /private", "Diasllowing: /private", "Disallow\ufe13/private",
+                                  "Disallow\u02d0/private", "Disallow\ua4fd/private", "Disallow\u0703/private",
+                                  "Disallow\u05c3/private", "Disallow\u2982/private", "Disallow\ufe30/private"])
+def test_keyattack6_silent_forms_are_review(line):
+    out = run(cfg(f"User-agent: *\n{line}\n", paths=("/private/a",)))
+    assert {v.verdict for v in out.values()} == {"review"}
+
+
+@pytest.mark.parametrize("key", ["Disa", "Allox", "Usera", "Dixalow-all", "Disallowx", "Dsallow"])
+def test_prefix_and_first_letters_rules(key):
+    assert one(f"User-agent: *\nAllow: /\n{key}: /x\n").verdict == "review"
 
 
 # ---------------------------------------------------------------- HTTP and edge

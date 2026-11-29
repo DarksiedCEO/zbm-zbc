@@ -31,7 +31,8 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   lines: review ``robots_over_limits``. Otherwise the text is rewritten before Wave 1's parser reads it, to close what
   that parser does differently from the RFC: a leading BOM is dropped; lines end at CR, LF or CRLF only (the parser's
   ``splitlines`` also splits at U+2028, NEL and other separators); only user-agent / allow / disallow lines are kept
-  (keys in any case, "useragent" and "_" for "-" accepted as Wave 1 accepts them), so another record between
+  (the exact keys only, in any case: "useragent", "User_agent" and other near forms, which Wave 1 accepts and
+  Google's parser, urllib.robotparser and the RFC do not, go to review instead), so another record between
   user-agent lines no longer splits the group (2.2.4); a malformed user-agent value is replaced by a token no crawler
   has (the parser read "/tools" as ``*``);
 - review ``robots_suspect_rule`` for a crawler when a rule in a group that applies to it holds a control, format or
@@ -42,10 +43,13 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   gate matches these octet by octet as 2.2.2 says, but Wave 1 decodes "%2F" to "/" and "%2A" to a wildcard, so
   readers disagree); and for every crawler when a key that is not user-agent, allow or disallow looks like one once
   invisible characters and look-alikes are folded and everything but letters is set aside: its letters equal one
-  ("Dis" + soft hyphen + "allow", "User agent"), start with one ("Disallowed", "User-agents"), or are within two
-  edits of user-agent or disallow or one edit of allow ("Disalow", "Diasllow", "Aallow"); the same test runs on the
-  first word of a line with no colon, cut at whitespace, "=" or a look-alike colon ("Disalow /x", "Disallow=/x",
-  full-width colon), since a lenient reader takes these as the directive;
+  ("Dis" + soft hyphen + "allow", "User agent", "User_agent"), start with one or with one of Google's typo stems
+  ("Disallowed", "Disalowed", "Dissallowing"), share 4 leading letters with one ("Disa"), are within two edits of
+  user-agent or disallow or one edit of allow ("Disalow", "Aallow"), or have a first 5-10 letters within those edits
+  of the directive's first 5-10 letters, whatever follows ("Dixalow-all"; see ``_looks_like_directive``); the same
+  test runs on the first word of a line with no colon, cut at any Unicode whitespace, "=" or a look-alike colon
+  ("Disalow /x", "Disallow=/x", NBSP or a full-width colon), whatever follows it, since a lenient reader takes these
+  as the directive;
 - review ``line_separator`` for every crawler when the file holds VT, FF, FS, GS, RS, NEL, U+2028 or U+2029
   anywhere (Python's ``splitlines`` readers, Wave 1 among them, end a line there, so a comment or Sitemap value can
   hide a directive; RFC 9309 does not). This also covers VT or FF around a user-agent value;
@@ -134,7 +138,7 @@ _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}")
 _PRINTABLE = re.compile(r"[ -~]{1,%d}" % MAX_ID)
 _UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 _PLACEHOLDER = "zbm-unaddressed-agent"           # stands in for a malformed user-agent value: no crawler has it
-_KEYS = {"user-agent": "user-agent", "useragent": "user-agent", "allow": "allow", "disallow": "disallow"}
+_KEYS = {"user-agent": "user-agent", "allow": "allow", "disallow": "disallow"}   # exact keys only (any case)
 _FOLD = lookalikes.Table()
 
 
@@ -355,7 +359,10 @@ _ROBOTS_TXT = "/robots.txt"
 # how many edits from each directive still read as it: 1 for the short "allow" (2 caught "All", "Flow", "Below")
 _DIRECTIVE_EDITS = {"useragent": 2, "allow": 1, "disallow": 2}
 # what may stand for the colon on a line that has none: whitespace, "=", and look-alike colons
-_NO_COLON_SPLIT = re.compile("[ \t=\uff1a\ufe55\u2236\u0589\ua789]+")
+_NO_COLON_SPLIT = re.compile("[\\s=\uff1a\ufe55\u2236\u0589\ua789\ufe13\u02d0\ua4fd\u0703\u05c3\u2982\ufe30]+")
+# what a lenient reader takes a key that STARTS with these for (Google's robots.cc typo list, from the reviewer's
+# memory of it: UNVERIFIED here)
+_DIRECTIVE_STEMS = ("useragent", "allow", "disallow", "dissallow", "dissalow", "disalow", "diasllow", "disallaw")
 # characters other readers (Python's splitlines: Wave 1, urllib.robotparser) end a line at; RFC 9309 does not
 LINE_SEPARATORS = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
@@ -374,10 +381,30 @@ def _within_edits(a: str, b: str, limit: int) -> bool:
 
 
 def _looks_like_directive(letters: str) -> bool:
-    """An unknown key whose letters equal or start with user-agent, allow or disallow, or are within two edits of
-    user-agent or disallow, or one edit of allow."""
-    return bool(letters) and any(letters.startswith(d) or _within_edits(letters, d, n)
-                                 for d, n in _DIRECTIVE_EDITS.items())
+    """An unknown key that a lenient reader may take as user-agent, allow or disallow. Its letters (folded, letters
+    only) match when they: start with a directive or a known typo stem (``_DIRECTIVE_STEMS``: "Disalowed",
+    "Dissallowing"); share 4 or more leading letters with a stem ("Disa", "Allox"); are within two edits of
+    user-agent or disallow, or one of allow, as a whole word ("Disalow"); or have a first 5-10 letters within those
+    edits of the directive's first 5-10 letters, whatever follows ("Dixalow-all")."""
+    if not letters:
+        return False
+    if any(letters.startswith(d) or _common_prefix(letters, d) >= 4 for d in _DIRECTIVE_STEMS):
+        return True
+    for d, n in _DIRECTIVE_EDITS.items():
+        if _within_edits(letters, d, n):
+            return True
+        if any(_within_edits(letters[:k], d[:k], n) for k in range(5, min(10, len(d), len(letters)) + 1)):
+            return True
+    return False
+
+
+def _common_prefix(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
 
 
 def _star_like(value: str) -> bool:
@@ -426,13 +453,13 @@ def _read(text: str) -> _View:
         if not body:
             continue
         if ":" not in body:
-            first = _NO_COLON_SPLIT.split(body, 1)
-            if len(first) == 2 and _looks_like_directive(_letters(first[0])):
+            first = [w for w in _NO_COLON_SPLIT.split(body, 1) if w]
+            if first and _looks_like_directive(_letters(first[0])):
                 view.suspect_all = True        # "Disallow /", "Disalow /x", "Disallow=/x": a lenient reader's directive
             continue
         key, value = body.split(":", 1)
         key, value = key.strip(" \t"), value.strip(" \t")
-        kind = _KEYS.get(key.lower().replace("_", "-")) if key.isascii() else None
+        kind = _KEYS.get(key.lower()) if key.isascii() else None
         if kind == "user-agent":
             value = value.strip(_UA_STRIP)
             m = _AGENT.fullmatch(value)

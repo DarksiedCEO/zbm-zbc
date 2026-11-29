@@ -1799,3 +1799,30 @@ and is never silently dropped). Gate against oracle over 85,000 fuzzed files and
 want=block): 0 differences; five hand mutations of the new guards each fail a test. C3 pins regenerated (C3 files
 only); DEV seeds: 0 mismatches.
 
+AEGIS round 6 for SEO-C3 (Nov 28 2026, on cc41ed2a), two Highs in the key detector, fixed. **Typo stems with a
+suffix:** Google's parser (robots.cc, as the reviewer recalls it: UNVERIFIED here) reads any key that STARTS WITH
+disallow, dissallow, dissalow, disalow, diasllow or disallaw as Disallow, so `Disalowed: /x`, `Dissallowing /x` and
+`Disallaw-all: /x` were silently reachable (100 of 106 forms). A key is now directive-like when its folded letters
+start with user-agent, allow, disallow or one of the five typo stems; share 4 or more leading letters with one; are
+within two edits of user-agent or disallow, or one of allow, as a whole word; or have a first 5-10 letters within
+those edits of the directive's first 5-10 letters, whatever follows. "allow" keeps one edit in that last rule too
+(two would bring back "Below" and "Hallo"). All 106 forms are tests. **`User_agent:` was a user-agent line** (as Wave 1
+reads it); Google's parser, urllib.robotparser and RFC 9309 do not accept it, so there the crawler falls to the `*`
+group (20 of 20 false allows). Only the exact key `user-agent`, `allow` or `disallow` (any case) is a directive now;
+`user_agent`, `useragent`, `Dis_allow` and other near forms are `robots_suspect_rule` for every crawler. **Review:** a
+colon-less line is cut at any Unicode whitespace (`\s`, so NBSP, U+3000, en space and ogham space), "=" or a
+look-alike colon (now also U+FE13, U+02D0, U+A4FD, U+0703, U+05C3, U+2982, U+FE30), and its first word is tested
+whatever follows, so `Disallow\u00a0/private` and a bare CR between key and value are review. **Oracle
+independence:** the oracle's key rule is rewritten to be broader and written separately: any key that is not
+exactly user-agent / allow / disallow or a known record (sitemap, crawl-delay, host, clean-param, request-rate,
+visit-time, noindex) and shares 4 or more leading letters with user-agent, allow, disallow or a Google typo stem
+(the stems had to be added: "Dissallow" shares only "dis" with disallow) is review; the gate includes that rule, so
+it is at least as broad. Gate and oracle therefore no longer agree exactly on fuzzed files; the exact round-2 fuzz
+is replaced by a property test that the gate is never reachable where the oracle reviews or blocks (16,000 verdicts,
+0 breaches), and the pool, which plants both Highs (`lenient_key` gains the typo-suffix forms, new
+`underscore_agent`, 5 per seed), still matches row for row. The reviewer's repros: `googlekeys6.py` 0 silent of
+106, `underscore6.py` 0 false allows, `keyattack6.py` 0 silent of 36, and the multi-reader `diff6.py` 0 false allows
+and 0 false oks over 19,418 verdicts (78 and 77 before). Ordinary records re-measured: 8 of 33 go to review (round
+5's 7 plus `Disclaimer`, whose first five letters are one edit from disallow's). Five hand mutations of the new
+guards each fail a test. C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+
