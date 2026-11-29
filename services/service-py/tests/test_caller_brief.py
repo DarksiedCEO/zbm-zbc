@@ -1137,9 +1137,10 @@ def test_r4_a_reference_the_check_matches_is_withheld_and_its_type_is_dropped(mo
 
 
 @pytest.mark.parametrize("name", ["Ana Prediabetes", "Ana Di A Be Tes", "Maria Cancerina", "Jo Insulinez",
-                                  "Rosa Asthmaticus", "Luz Chemotti", "Ana Bloodthinner", "Bo Hivel"])
+                                  "Rosa Asthmaticus", "Luz Chemotti", "Ana Bloodthinner", "Thomas Marshall"])
 def test_r4_a_stem_anywhere_inside_a_name_withholds_it(name):
-    """Ruling 2: substring on the folded letters-only form, not only at word starts."""
+    """Ruling 2: a stem of 4 or more letters, anywhere in the folded letters-only form ("Thomas Marshall" holds
+    "asma" across the space)."""
     page = cb.render(brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=None))
     assert f'"{name}"' not in page and "name on record withheld" in page
     b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=name)
@@ -1147,10 +1148,43 @@ def test_r4_a_stem_anywhere_inside_a_name_withholds_it(name):
 
 
 def test_r4_every_stem_inside_a_name_withholds_it():
-    """The class, not the case: every stem between other letters, any case, with a separator inside the stem."""
-    for w in _stems():
+    """The class, not the case: every stem of 4 or more letters between other letters, any case, with a separator
+    inside the stem; every stem of at most 3 letters as a whole token (spaced, upper case, after a case change)."""
+    long_ = [w for w in _stems() if len(w) > cb.SHORT_STEM_MAX]
+    short = [w for w in _stems() if len(w) <= cb.SHORT_STEM_MAX]
+    assert sorted(short) == ["ets", "hiv", "ivf", "ocd", "std", "sti", "vih"] and len(long_) > 150
+    for w in long_:
         for name in ("Ana Mo" + w + "ez", "Ana " + w.upper() + "X", "Ana " + w[:2] + "-" + w[2:] + "a"):
             assert cb._shown_name(name) is None, name
+    for w in short:
+        for name in ("Ana " + w.capitalize(), w.upper() + " Ruiz", "Ana Mo" + w.capitalize(), "Ana-" + w + ".Ruiz",
+                     "Ana " + w.capitalize() + "Ref"):
+            assert cb._shown_name(name) is None, name
+        for name in ("Ana Mo" + w + "ez", "Ana " + w.capitalize() + "ez", "Mo" + w + " Ruiz"):
+            assert cb._shown_name(name) == name, name               # inside a token: not a match
+
+
+@pytest.mark.parametrize("name", ["Castillo", "Bettis", "Mostdale", "Ana Castillo", "Christina Lopez", "Justin Kim",
+                                  "Betsy Ross", "Sebastian Cruz", "Bo Hivel", "Kristin Ocdenwald"])
+def test_r4_a_short_stem_inside_a_word_does_not_withhold_the_name(name):
+    """Lead ruling on the false-withhold rate: a stem of at most 3 letters matches a name only as a whole token."""
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=name)
+    assert f'name on record "{name}"' in cb.render(b)
+
+
+@pytest.mark.parametrize("name", ["STI clinic", "Hiv Martinez", "OcdRef", "Ana Std", "Kim Ets", "Mo IVF-Ruiz",
+                                  "Ana VihLopez"])
+def test_r4_a_short_stem_as_a_whole_token_withholds_the_name(name):
+    page = cb.render(brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=None))
+    assert f'"{name}"' not in page and "name on record withheld" in page
+
+
+def test_r4_name_tokens_split_at_separators_digits_and_lower_to_upper_changes():
+    assert cb.name_tokens("OcdRef") == ["Ocd", "Ref"]
+    assert cb.name_tokens("STI clinic") == ["STI", "clinic"]
+    assert cb.name_tokens("a.b-c'd e2f") == ["a", "b", "c", "d", "e", "f"]
+    assert cb.name_tokens("McDonald O'Neil") == ["Mc", "Donald", "O", "Neil"]
+    assert cb.name_tokens("ABCdef") == ["ABCdef"] and cb.name_tokens("") == []
 
 
 @pytest.mark.parametrize("mode", ["possible", "long"])
@@ -1196,10 +1230,18 @@ def test_r4_non_ascii_text_the_full_check_matches_holds_a_stem_inside():
             assert h.stem_inside(t), t
 
 
-def test_r4_on_a_shown_name_the_substring_rule_covers_the_deep_check():
-    """Why removing the deep check on names changes no answer (an equivalent mutant, kept as a second check): a name
-    that reaches the check folds to a-z, space, "'", "." and "-" only, so by the shortcut's argument every match of
-    the deep check is a stem inside its letters. Checked on 6,000 generated names around every stem."""
+def test_r4_the_deep_check_on_names_still_withholds_split_short_stems():
+    """With short stems matched only as whole tokens, the deep check on names is no longer covered by the name rule:
+    a short stem split across tokens ("Ana Hi V", "Ana S-T-D") is caught only by the deep check (a word boundary
+    where the parts end)."""
+    h = cb._Health()
+    for name in ("Ana Hi V", "Ana S-T-D", "Ana O.C.D"):
+        assert not h.name_stem(name) and h(name) and cb._shown_name(name) is None, name
+
+
+def test_r4_every_deep_match_on_a_name_holds_a_stem_inside_its_letters():
+    """The ASCII shortcut's argument on names: every deep match is a stem (of any length) inside the letters.
+    Checked on 6,000 generated names around every stem."""
     rnd = random.Random(7)
     stems, h = _stems(), cb._Health()
     for _ in range(6000):
@@ -1221,8 +1263,14 @@ def test_r4_ordinary_names_are_still_shown(name):
     assert f'name on record "{name}"' in cb.render(b)
 
 
+def test_r4_stem_inside_answers_true_without_a_stem_tree():
+    h = cb._Health()
+    h._stems = None
+    assert h.stem_inside("a routine visit") and h._stem_inside("x", None)
+
+
 def test_r4_names_are_all_withheld_when_the_stem_tree_cannot_be_built(monkeypatch):
-    monkeypatch.setattr(cb, "_letter_stems", lambda tree: None)
+    monkeypatch.setattr(cb, "_letter_stems", lambda tree, min_len=1: None)
     assert cb._shown_name("Ana Reyes") is None
     assert cb.has_health_term("a diabetes visit") and not cb.has_health_term("a routine visit")
 

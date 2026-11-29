@@ -72,9 +72,11 @@ Rules:
   prints is checked deep: every line's text when the line is made, every name, every need label, every reference
   (alone, and with its type and date) and the heading; ``render`` reuses the brief's cache, so it checks only what
   the brief did not. No record id is checked: none is printed. A name over ``NAME_CHECKED_MAX`` (40) characters is
-  never displayed and not checked; nor is a name the check matches, one holding a health stem anywhere inside its
-  letters-only form (``_Health.stem_inside``: every separator, space and case change removed, no word boundary
-  needed; AEGIS round 4, ruling 2), one with a letter that does not fold to a-z, or one equal to a record id of
+  never displayed and not checked; nor is a name the check matches, one holding a health stem of 4 or more
+  letters anywhere inside its letters-only form (every separator, space and case change removed, no word boundary
+  needed; AEGIS round 4, ruling 2), one with a token (split at separators, spaces, digits and lower-to-upper case
+  changes) that is a stem of at most 3 letters ("Hiv", "STI"; ``_Health.name_stem``, the lead's short-stem
+  ruling), one with a letter that does not fold to a-z, or one equal to a record id of
   this client (case and every character other than a letter or digit ignored). A need label it matches, or one
   outside RR-F3's label lists, is shown as "appointment request"; a line it still matches is dropped (counted in
   ``withheld_lines``); ``render`` prints a line it matches as "line withheld".
@@ -97,7 +99,7 @@ Rules:
   answered without its readings (``_Health._quick``); a lower-case ASCII reading is walked through a letter tree of
   every string the patterns can match (``_trie``), at most the patterns' greatest width (22) per start, so a text
   of n characters costs O(n) walks of at most 22 steps per reading; any other reading goes through the regular
-  expression. ``stem_inside`` walks the stem tree from every letter of a name (at most 40 characters).
+  expression. ``name_stem`` walks the stem tree from every letter of a name (at most 40 characters).
 """
 
 from __future__ import annotations
@@ -269,8 +271,9 @@ def _shown_name(raw: object, check: Optional["_Health"] = None, ids: frozenset =
     withheld without a check); readable by the name rule; every letter, after ``_fold``, a plain Latin letter a-z
     (any other letter, such as "ŋ", or a letter of another script, means the check is unsure: withheld); not equal to
     a record id of this client (``_id_key``: case and every character other than a letter or digit ignored); free of
-    health terms (``has_health_term``, deep); and holding no health stem anywhere inside its letters-only form
-    (``_Health.stem_inside``: every separator, space and case change removed; AEGIS round 4, ruling 2)."""
+    health terms (``has_health_term``, deep); and with no health stem under the name rule (``_Health.name_stem``:
+    a stem of 4 or more letters anywhere inside its letters-only form; a stem of at most 3 letters only as a whole
+    token; AEGIS round 4, ruling 2 and the lead's short-stem ruling)."""
     if type(raw) is not str or len(raw) > NAME_CHECKED_MAX:
         return None
     shown = display_form(raw)
@@ -278,7 +281,7 @@ def _shown_name(raw: object, check: Optional["_Health"] = None, ids: frozenset =
             not _PLAIN_NAME.fullmatch(_fold(shown, True)) or _id_key(shown) in ids:
         return None
     check = check or _Health()
-    return None if check(shown) or check.stem_inside(shown) else shown
+    return None if check(shown) or check.name_stem(shown) else shown
 
 
 def _id_key(text: str) -> str:
@@ -533,10 +536,13 @@ def _trie(pats: tuple, matcher: re.Pattern) -> Optional[dict]:
     return root
 
 
-def _letter_stems(tree: Optional[dict]) -> Optional[dict]:
+SHORT_STEM_MAX = 3           # a stem this short matches a name only as a whole token (lead ruling, round 4)
+
+
+def _letter_stems(tree: Optional[dict], min_len: int = 1) -> Optional[dict]:
     """A letter tree of every string of ``tree`` (``_trie``) with every character other than a-z removed ("blood
-    thinner" -> "bloodthinner", "i'm diagnos" -> "imdiagnos"); a node's "$" marks the end of one. None when ``tree``
-    is None or a string has no letter left."""
+    thinner" -> "bloodthinner", "i'm diagnos" -> "imdiagnos") and at least ``min_len`` letters left; a node's "$"
+    marks the end of one. None when ``tree`` is None or a string has no letter left."""
     if tree is None:
         return None
     root: dict = {}
@@ -550,11 +556,50 @@ def _letter_stems(tree: Optional[dict]) -> Optional[dict]:
             word = "".join(c for c in pre if "a" <= c <= "z")
             if not word:
                 return None
+            if len(word) < min_len:
+                continue
             at = root
             for c in word:
                 at = at.setdefault(c, {})
             at["$"] = 1
     return root
+
+
+def _short_stems(tree: Optional[dict]) -> Optional[frozenset]:
+    """Every stem of ``_letter_stems(tree)`` of at most SHORT_STEM_MAX letters ("hiv", "sti", "ocd", ...)."""
+    stems = _letter_stems(tree)
+    if stems is None:
+        return None
+    out, stack = set(), [(stems, "")]
+    while stack:
+        node, pre = stack.pop()
+        for k, v in node.items():
+            if k == "$":
+                if len(pre) <= SHORT_STEM_MAX:
+                    out.add(pre)
+            elif len(pre) < SHORT_STEM_MAX:
+                stack.append((v, pre + k))
+    return frozenset(out)
+
+
+def name_tokens(text: str) -> list:
+    """The tokens of a name: runs of letters, split at every character that is not a letter (separators, spaces,
+    digits) and where a lower-case letter is followed by an upper-case one ("OcdRef" -> "Ocd", "Ref")."""
+    out, cur, prev = [], "", ""
+    for c in text:
+        if not c.isalpha():
+            if cur:
+                out.append(cur)
+            cur = ""
+        elif cur and prev.islower() and c.isupper():
+            out.append(cur)
+            cur = c
+        else:
+            cur += c
+        prev = c
+    if cur:
+        out.append(cur)
+    return out
 
 
 class _Health:
@@ -580,7 +625,10 @@ class _Health:
         self._case_blind = all(p.flags & re.IGNORECASE for p in base)
         self._tree = _trie(pats, self._any)
         self._stems = _letter_stems(self._tree)
+        self._long_stems = _letter_stems(self._tree, SHORT_STEM_MAX + 1)
+        self._short = _short_stems(self._tree)
         self._inside: dict[str, bool] = {}
+        self._in_name: dict[str, bool] = {}
         # A shortcut for ASCII text (AEGIS round 4, budget): with the tree built and every pattern case-blind, every
         # reading of an ASCII text is lower-case ASCII and walks the tree, every match is a string of the tree, and
         # its letters stand together in the text's letters-only form (readings and deep windows only replace or
@@ -609,13 +657,36 @@ class _Health:
             hit = self._inside[text] = self._stem_inside(text)
         return hit
 
-    def _stem_inside(self, text: str) -> bool:
-        if self._stems is None:
+    def name_stem(self, text: str) -> bool:
+        """The name rule (lead ruling, AEGIS round 4): True when a stem of SHORT_STEM_MAX + 1 or more letters occurs
+        anywhere inside the letters-only form of a fold of ``text`` (as ``stem_inside``), or when a token of the
+        name (``name_tokens``), folded to its letters, is a stem of at most SHORT_STEM_MAX letters ("Hiv Martinez",
+        "STI clinic", "OcdRef"; not "Castillo", "Mostdale"). True (withhold) when either stem set could not be
+        built. Cached per text."""
+        hit = self._in_name.get(text)
+        if hit is None:
+            hit = self._in_name[text] = self._name_stem(text)
+        return hit
+
+    def _name_stem(self, text: str) -> bool:
+        if self._long_stems is None or self._short is None:
+            return True
+        if self._stem_inside(text, self._long_stems):
+            return True
+        for tok in name_tokens(text):
+            for f in self.folds(tok):
+                if "".join(c for c in f if "a" <= c <= "z") in self._short:
+                    return True
+        return False
+
+    def _stem_inside(self, text: str, stems: Optional[dict] = None) -> bool:
+        stems = self._stems if stems is None else stems
+        if stems is None:
             return True
         for f in self.folds(text):
             v = "".join(c for c in f if "a" <= c <= "z")
             for i in range(len(v)):
-                node, j = self._stems, i
+                node, j = stems, i
                 while j < len(v):
                     node = node.get(v[j])
                     if node is None:
