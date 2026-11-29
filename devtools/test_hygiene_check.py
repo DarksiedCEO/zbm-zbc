@@ -54,6 +54,11 @@ def _module():
     return m
 
 
+def sysconfig_stdlib() -> str:
+    import sysconfig
+    return sysconfig.get_paths()["stdlib"]
+
+
 def _own_site(py: str, tmp: Path) -> Path:
     """The private venv's OWN site-packages, under ``tmp``: never a directory the scan reports first (since round
     7 that can be the base interpreter's shared site-packages, which a test must not write to)."""
@@ -1330,6 +1335,49 @@ class Identity(unittest.TestCase):
         finally:
             shutil.rmtree(v)
 
+    def test_a_dot_underscore_pth_beside_the_base_executable_fails_closed(self):
+        """Round 9 (kills the pth-exedirs-off mutant): a ._pth beside the base executable that pyvenv.cfg's `home`
+        names, which is neither the listing interpreter's directory nor its resolved one (a --copies venv)."""
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-dpth-home-"))
+        try:
+            subprocess.run([sys.executable, "-m", "venv", "--copies", "--without-pip", str(v / "venv")], check=True)
+            ver = "python%d.%d" % sys.version_info[:2]
+            (v / "fh" / "bin").mkdir(parents=True)
+            (v / "fh" / "lib").mkdir()
+            (v / "fh" / "lib" / ver).symlink_to(Path(sysconfig_stdlib()))
+            cfg = v / "venv" / "pyvenv.cfg"
+            cfg.write_text("".join((f"home = {v / 'fh' / 'bin'}\n" if ln.startswith("home") else ln + "\n")
+                                   for ln in cfg.read_text().splitlines()))
+            py = str(v / "venv" / "bin" / "python")
+            self.assertIsNone(h.check_pth_files(py, {"pth_files": self.REAL_PTH, "stdlib_customize": self.STDLIB_OK}))
+            (v / "fh" / "bin" / "python._pth").write_text(".\n")
+            self.assertIn(f"{v / 'fh' / 'bin' / 'python._pth'} (a ._pth file replaces sys.path)",
+                          h.check_pth_files(py, {"pth_files": self.REAL_PTH, "stdlib_customize": self.STDLIB_OK})
+                          or "")
+        finally:
+            shutil.rmtree(v)
+
+    def test_a_path_line_starting_with_import_but_no_space_is_a_directory(self):
+        """Round 9: site.py execs only lines starting with "import " or "import\\t"; `importdir` is a path line,
+        so the directory it adds is scanned for sitecustomize."""
+        import hashlib
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-importdir-"))
+        try:
+            py, sp = self._plain_venv(sys.executable, v / "venv")
+            body = b"importdir\n"
+            allow = {"pth_files": self.REAL_PTH + [{"name": "p.pth", "sha256": [hashlib.sha256(body).hexdigest()],
+                                                   "why": "path line"}], "stdlib_customize": self.STDLIB_OK}
+            (sp / "p.pth").write_bytes(body)
+            (sp / "importdir").mkdir()
+            self.assertIsNone(h.check_pth_files(py, allow))
+            (sp / "importdir" / "sitecustomize.py").write_text("x = 1\n")
+            self.assertIn(f"{sp / 'importdir' / 'sitecustomize.py'} (a sitecustomize module runs at start-up)",
+                          h.check_pth_files(py, allow) or "")
+        finally:
+            shutil.rmtree(v)
+
     def test_a_pth_file_fails_the_run_closed(self):
         """End to end: the run's own interpreter is asked first; the self-test's interpreter must be clean (the
         allowlist's entries) for every other pytest case here to pass, and a .pth it does not know fails."""
@@ -1575,6 +1623,47 @@ class CiWiring(unittest.TestCase):
             self.assertIn('BASE_SHA=$sha" >> "$GITHUB_ENV"', job, name)
             self.assertRegex(job, r"uses: actions/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+fetch-depth: [02](?:\s+#[^\n]*)?\n", name)
         self.assertGreaterEqual(seen, 5)
+
+
+class CiOrder(unittest.TestCase):
+    """L5 ci-order (ADR 0054 round 9): in every job, a suite's base listing comes before any HEAD code."""
+    HEAD = """jobs:
+  t:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+      - name: Install pinned requirements
+        run: python -m pip install -r services/x-py/requirements.txt
+{before}      - name: Test (under the hygiene check)
+        run: |
+          python devtools/hygiene_check.py run --suite python:x-py --kind pytest --cwd services/x-py \\
+            --base "$BASE_SHA" -- python -m pytest -q
+"""
+
+    def lint(self, before: str) -> list[str]:
+        return _module().lint_ci_order(self.HEAD.format(before=before))
+
+    def test_setup_only_passes(self):
+        self.assertEqual(self.lint(""), [])
+
+    def test_a_test_or_build_step_before_the_run_fails(self):
+        for name, step in (("a test", "      - name: Smoke\n        run: python -m pytest tests/test_smoke.py\n"),
+                           ("a build", "      - name: Build\n        run: cargo build --release\n"),
+                           ("a script", "      - name: Gen\n        run: |\n          set -euo pipefail\n"
+                                        "          python devtools/gen.py\n"),
+                           ("an unpinned action", "      - uses: actions/setup-python@v6\n"),
+                           ("an earlier hygiene run", "      - name: First\n        run: |\n          python "
+                            "devtools/hygiene_check.py run --suite go:y --kind go --base \"$BASE_SHA\" -- go test "
+                            "./...\n")):
+            with self.subTest(name):
+                out = self.lint(step)
+                self.assertTrue(out, name)
+                self.assertIn("HYGIENE L5-ci-order .github/workflows/ci.yml:t: step", out[0])
+
+    def test_the_real_ci_yml_passes(self):
+        self.assertEqual(_module().lint_ci_order((HERE.parent / ".github" / "workflows" / "ci.yml").read_text()), [])
 
 
 class DocumentedCommands(unittest.TestCase):

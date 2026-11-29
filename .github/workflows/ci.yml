@@ -320,8 +320,6 @@ jobs:
           cache-dependency-glob: services/delivery-py/uv.lock
       - name: Sync the locked environment
         run: uv sync --frozen --python ${{ matrix.python }}
-      - name: Lint
-        run: uvx ruff@0.15.11 check src tests devtools
       # Annotated like python-tests. faulthandler_timeout 2100 s: tests/test_live_tracked_files.py runs the live modules
       # in a nested pytest with a 1800 s subprocess timeout, the longest any test here allows.
       - name: Test (under the hygiene check)
@@ -336,6 +334,9 @@ jobs:
           code=${PIPESTATUS[0]}
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test.log" --code "$code" --suite "python:delivery-py"
           exit "$code"
+      # after the test step (ADR 0054 round 9): no HEAD-reading tool runs before the suite's base listing
+      - name: Lint
+        run: uvx ruff@0.15.11 check src tests devtools
 
   # ---------------------------------------------------------------------------------------------------------------
   # ledger-rust: root README "Testing" — `cargo test` (unit tests plus integration tests that spawn the compiled
@@ -393,6 +394,56 @@ jobs:
           code=${PIPESTATUS[0]}
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test.log" --code "$code" --suite "rust:ledger-rust"
           exit "$code"
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # The native Ledger shutdown parent regression (devtools/test_cold_ledger_shutdown.py), on its own runner (ADR 0054
+  # round 9): a suite's base listing must run before any HEAD code in its job, and in ledger-rust the branch's
+  # `cargo test` ran first, so a HEAD test that could write to the runner's Python could have shaped this suite's
+  # base listing. Here nothing from the branch runs before the hygiene run: checkout, the base step, the pinned
+  # toolchains and `cargo fetch --locked` (downloads the crates Cargo.lock names; no build script runs) only.
+  # ---------------------------------------------------------------------------------------------------------------
+  ledger-cold-shutdown:
+    name: ledger-cold-shutdown (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2   # the merge commit (or pushed commit) and its parents: the base the test ids are compared with
+      # ADR 0054 (R6 identity): the commit this job's test ids are compared with — a pull request's merge commit's
+      # first parent; a push to main's previous tip (fetched when deeper than the clone); anything else (dispatch,
+      # pushes to other branches) merge-base(HEAD, origin/main). The step fails (exit 2) when there is none, and the
+      # test step fails without --base in CI: fail closed either way.
+      - name: Base commit for the test-identity check
+        working-directory: .
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: services/ledger-rust -> target
+      - name: Fetch the locked crates (the suite builds the server with --offline)
+        run: cargo fetch --locked --manifest-path services/ledger-rust/Cargo.toml
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
@@ -408,8 +459,6 @@ jobs:
           code=${PIPESTATUS[0]}
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/cold-ledger.log" --code "$code" --suite "python:cold-ledger-shutdown"
           exit "$code"
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
 
   # ---------------------------------------------------------------------------------------------------------------
   # orchestrator-go: root README "Testing" — `go vet ./... && go test -count=1 ./...`, with the race detector on.
@@ -451,8 +500,6 @@ jobs:
         with:
           go-version-file: services/orchestrator-go/go.mod
           cache: false   # no go.sum (no module dependencies); nothing to key a cache on
-      - name: Vet
-        run: go vet ./...
       - name: Test (race detector, under the hygiene check; -v so every test and skip is counted)
         working-directory: .
         shell: bash
@@ -465,6 +512,9 @@ jobs:
           code=${PIPESTATUS[0]}
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test.log" --code "$code" --suite "go:orchestrator-go"
           exit "$code"
+      # after the test step (ADR 0054 round 9): `go vet` compiles HEAD's code, so it waits for the base listing
+      - name: Vet
+        run: go vet ./...
 
   # ---------------------------------------------------------------------------------------------------------------
   # Dashboard: root README "Testing" — `npm ci && npm run lint (tsc --noEmit) && npm run build && npm test` (the
@@ -1064,6 +1114,7 @@ jobs:
       - python-tests
       - delivery-py
       - ledger-rust
+      - ledger-cold-shutdown
       - orchestrator-go
       - dashboard-ts
       - live-runs

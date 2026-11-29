@@ -62,6 +62,11 @@ Two halves:
                helper, tests/test_procinfo.py, tests/test_shared_ports.py, src/launch_guard.py — the launchers'
                switch-interval check and SIGTERM handling — and src/lookalikes.py, the shared lookalike fold) and graceful_close.py matches the sha256 the tests pin.
 
+  L5 ci-order  (ADR 0054 round 9) in a ci.yml job, a step other than an action pinned by commit SHA or a known setup
+               command (toolchain install, base step, pinned `pip install` / `uv sync`, `cargo fetch --locked`)
+               comes before a pytest / cargo / go ``hygiene_check.py run``: a suite's base listing must happen before
+               any HEAD-controlled code runs in its job.
+
 ``counts`` — prints docs/test-counts.md's table, or (``--check``) verifies every suite row is well-formed.
 
 ``base`` — prints the commit a CI test job compares its test ids with (ADR 0054): a pull request's merge commit's
@@ -640,6 +645,17 @@ def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = 
         given = os.path.abspath(given)
         # a ._pth beside the interpreter is checked BEFORE it is run (it may not even start with one)
         pre_dirs = [os.path.dirname(given), os.path.dirname(os.path.realpath(given))]
+        # and the base executable's directory that a pyvenv.cfg beside it names (`home`): CPython honours a ._pth
+        # there too, and the interpreter may then not start, so it is read here, before the interpreter runs
+        exe_dir = os.path.dirname(given)
+        for cfg in (os.path.join(exe_dir, "pyvenv.cfg"), os.path.join(os.path.dirname(exe_dir), "pyvenv.cfg")):
+            try:
+                for line in open(cfg, encoding="utf-8", errors="replace"):
+                    k, _, v = line.partition("=")
+                    if k.strip().lower() == "home" and v.strip():
+                        pre_dirs += [v.strip(), os.path.realpath(v.strip())]
+            except OSError:
+                pass
         bad = [f"{Path(d) / n} (a ._pth file replaces sys.path)" for d in dict.fromkeys(pre_dirs)
                for n in (sorted(os.listdir(d)) if os.path.isdir(d) else []) if n.endswith("._pth")]
         r = subprocess.run([given, "-I", "-S", "-c", PTH_QUERY, given], capture_output=True, text=True, timeout=60)
@@ -694,35 +710,36 @@ def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = 
         add(str(x), "the listing's directory")
     pinned_pth: list[tuple[Path, bytes, dict]] = []
     seen_pth: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for d in [x for x in sitedirs if os.path.isdir(x)]:
-            for n in sorted(os.listdir(d)):
-                if not n.endswith(".pth") or str(Path(d) / n) in seen_pth:
-                    continue
-                f = Path(d) / n
-                seen_pth.add(str(f))
-                try:
-                    data = f.read_bytes()
-                except OSError:
-                    bad.append(f"{f} (unreadable)")
-                    continue
-                e = known.get(n)
-                # EVERY allowlisted .pth is pinned by sha256, code or not (round 5)
-                if e is None:
-                    bad.append(f"{f} (not in the allowlist's pth_files)")
-                    continue
-                if sha(data) not in e.get("sha256", []):
-                    bad.append(f"{f} (sha256 {sha(data)} is not allowlisted for {n})")
-                    continue
-                pinned_pth.append((f, data, e))
-                # path lines, read as site.addpackage reads them (relative to the site dir; `#` / blank skipped)
-                for t in {data.decode(enc, errors="replace") for enc in ("utf-8-sig", "latin-1")}:
-                    for ln in t.splitlines():
-                        if not ln.strip() or ln.startswith("#") or ln.lstrip(" \t\ufeff").startswith("import"):
-                            continue
-                        changed |= add(os.path.join(d, ln.rstrip()), f"a path line of {n}")
+    # site.py reads .pth files in site directories only (never in a directory a path line adds), so one sweep over
+    # the site directories gathers every directory (round 9: the earlier fixed-point loop could never iterate)
+    for d in [x for x in sitedirs if os.path.isdir(x)]:
+        for n in sorted(os.listdir(d)):
+            if not n.endswith(".pth") or str(Path(d) / n) in seen_pth:
+                continue
+            f = Path(d) / n
+            seen_pth.add(str(f))
+            try:
+                data = f.read_bytes()
+            except OSError:
+                bad.append(f"{f} (unreadable)")
+                continue
+            e = known.get(n)
+            # EVERY allowlisted .pth is pinned by sha256, code or not (round 5)
+            if e is None:
+                bad.append(f"{f} (not in the allowlist's pth_files)")
+                continue
+            if sha(data) not in e.get("sha256", []):
+                bad.append(f"{f} (sha256 {sha(data)} is not allowlisted for {n})")
+                continue
+            pinned_pth.append((f, data, e))
+            # path lines, read EXACTLY as site.addpackage reads them (round 9): relative to the site dir, `#` and
+            # blank lines skipped, and only a line starting with "import " or "import\t" is code — `importdir` is
+            # a directory
+            for t in {data.decode(enc, errors="replace") for enc in ("utf-8-sig", "utf-8", "latin-1")}:
+                for ln in t.splitlines():
+                    if not ln.strip() or ln.startswith("#") or ln.startswith(("import ", "import\t")):
+                        continue
+                    add(os.path.join(d, ln.rstrip()), f"a path line of {n}")
 
     # PASS 2: module pins and sitecustomize / usercustomize against the complete set
     for f, data, e in pinned_pth:
@@ -2001,12 +2018,96 @@ def lint_shared() -> list[str]:
     return problems
 
 
+# L5 ci-order (ADR 0054 round 9): in every CI job, a suite's BASE listing (inside its pytest / cargo / go
+# `hygiene_check.py run`) must happen before any HEAD-controlled code runs in that job. The steps before each such
+# run may only be actions pinned by commit SHA, or `run:` steps every line of which is a known setup command.
+# `pip install` / `uv sync` of the branch's pinned requirements run build backends from its lockfiles: that is a
+# dependency change, an equal-visibility limit (ADR 0054 "dependency changes are a trust boundary").
+CI_SETUP_LINES = [re.compile(x) for x in (
+    r"set -euo pipefail",
+    r'sha=\$\(python3 devtools/hygiene_check\.py base --event "\$EVENT_NAME" --before "\$PUSH_BEFORE" '
+    r'--pr-base "\$PR_BASE" --ref "\$REF"\)',
+    r'echo "BASE_SHA=\$sha" >> "\$GITHUB_ENV"',
+    r"rustup toolchain install stable --profile minimal(?: --component clippy)?",
+    r"rustup default stable",
+    r"(?:cargo --version|cargo clippy --version|go version|node --version)"
+    r"(?: && (?:cargo --version|cargo clippy --version|go version|node --version))*",
+    r"cargo fetch --locked --manifest-path services/[\w-]+/Cargo\.toml",
+    r"python3? -m pip install -r services/(?:[\w-]+|\$\{\{ matrix\.service \}\})/requirements\.txt",
+    r"python3? -m pip install pytest==\d+(?:\.\d+)*",
+    r"uv sync --frozen --python (?:\d+\.\d+|\$\{\{ matrix\.python \}\})",
+)]
+PINNED_USES = re.compile(r"^uses: [\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}(?:\s+#.*)?$")
+
+
+def _ci_steps(job: str) -> list[tuple[str, str]]:
+    """(label, text) of each step of a job block (steps at six spaces, as ci.yml writes them)."""
+    body = job.split("\n    steps:\n", 1)
+    if len(body) < 2:
+        return []
+    parts = re.split(r"(?m)^      - ", body[1])
+    out = []
+    for part in parts[1:]:
+        m = re.match(r"name: (.*)", part) or re.search(r"(?m)^\s*name: (.*)$", part)
+        u = re.match(r"(uses: \S+)", part)
+        out.append(((m.group(1).strip() if m else (u.group(1) if u else part.split("\n", 1)[0])), "- " + part))
+    return out
+
+
+def _run_lines(step: str) -> list[str] | None:
+    """The command lines of a step's `run:`, or None when it has none."""
+    lines = step.splitlines()
+    for i, ln in enumerate(lines):
+        m = re.match(r"^(?:- |\s+)run: (.*)$", ln)
+        if not m:
+            continue
+        if m.group(1).strip() not in ("|", ">"):
+            return [m.group(1).strip()]
+        out = []
+        for nxt in lines[i + 1:]:
+            if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= len(ln) - len(ln.lstrip()):
+                break
+            out.append(nxt.strip())
+        return [x for x in out if x and not x.startswith("#")]
+    return None
+
+
+def lint_ci_order(text: str, where: str = ".github/workflows/ci.yml") -> list[str]:
+    problems = []
+    jobs = re.split(r"(?m)^  (?=[a-z][\w-]*:\n)", text.split("\njobs:\n", 1)[-1])
+    for job in jobs:
+        name = job.split(":", 1)[0].strip()
+        steps = _ci_steps(job)
+        for k, (label, step) in enumerate(steps):
+            if not re.search(r"hygiene_check\.py run (?:[^\n]*\\\n)*[^\n]*--kind (?:pytest|cargo|go)\b", step):
+                continue
+            suite = (re.search(r'--suite "?([^"\s]+)', step) or re.search(r"(?!)", "")).group(1) \
+                if re.search(r'--suite "?([^"\s]+)', step) else "?"
+            for plabel, prev in steps[:k]:
+                first = prev[2:].lstrip()
+                if first.startswith("uses:") or re.search(r"(?m)^\s+uses:", prev):
+                    use = next(ln.strip() for ln in prev.splitlines() if "uses:" in ln)
+                    use = use[2:] if use.startswith("- ") else use
+                    if not PINNED_USES.match(use) or _run_lines(prev) is not None:
+                        problems.append(violation("L5-ci-order", f"{where}:{name}",
+                                                  f"step {plabel!r} before the {suite} run is not an action pinned "
+                                                  "by commit SHA"))
+                    continue
+                cmds = _run_lines(prev) or []
+                odd = [c for c in cmds if not any(r.fullmatch(c) for r in CI_SETUP_LINES)]
+                if odd:
+                    problems.append(violation("L5-ci-order", f"{where}:{name}",
+                                              f"step {plabel!r} runs {odd[0]!r} before the {suite} run's base "
+                                              "listing (only pinned actions and setup commands may come first)"))
+    return problems
+
+
 def cmd_lint(a: argparse.Namespace) -> int:
     allow = load_allowlist()
     entries = allow.get("allow", [])
     problems: list[str] = []
     used: set[int] = set()
-    rules = set(a.rules.split(",")) if a.rules else {"L1", "L2", "L3", "L4"}
+    rules = set(a.rules.split(",")) if a.rules else {"L1", "L2", "L3", "L4", "L5"}
     for rel in _test_files():
         path = REPO / rel
         try:
@@ -2059,6 +2160,9 @@ def cmd_lint(a: argparse.Namespace) -> int:
         problems += lint_counts(allow)
     if "L4" in rules:
         problems += lint_shared()
+    ci = REPO / ".github" / "workflows" / "ci.yml"
+    if "L5" in rules and ci.exists():
+        problems += lint_ci_order(ci.read_text())
     if a.strict_allowlist:
         for e in entries:
             if e.get("rule") in ("L1-wallclock", "L2-ports") and id(e) not in used:

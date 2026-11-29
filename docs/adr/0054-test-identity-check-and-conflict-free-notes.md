@@ -7,7 +7,8 @@ review item), closed below; round 4 on a57cd5e4 (three findings the lead ruled e
 the cheap hardening below and the limits disclosed); round 5 on 3109cfb4 (one High: a BOM-prefixed `.pth` import line); round 6 on fd7e4f75 (a
 borderline High and a review item: the `.pth` scan could miss the base interpreter's site-packages); round 7
 on da1bbb66 (a High and a review item: a `pyvenv.cfg` in `bin/`, and directories added by `.pth` path lines); round 8 on
-b44eec3b (three review items, closed by structural fail-closed rules below).
+b44eec3b (three review items, closed by structural fail-closed rules below); round 9 on c6102468 (one High: a base
+listing ran after HEAD code in the same job; two review items).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -192,6 +193,33 @@ Three review items, each closed by a rule rather than one more pattern:
   passes: pass 1 gathers every directory (site directories, the `-I -S` `sys.path`, the listing's directory and
   every path-line directory, to a fixed point); pass 2 checks every module copy and every `sitecustomize` /
   `usercustomize` against that complete set.
+
+## Round 9: a suite's base listing comes before any HEAD code in its job
+
+The High: in the ledger-rust job the branch's `cargo test` ran before the cold-ledger-shutdown pytest suite's
+hygiene run, so a HEAD test able to write to the runner's toolcache Python (a stdlib module such as
+`encodings/__init__.py`) could have poisoned that suite's base listing and its HEAD listing alike. Interpreter
+integrity cannot be scanned for, so the fix is ordering, made a rule:
+
+- In every CI job, a suite's base listing (inside its pytest / cargo / go `hygiene_check.py run`) happens before
+  any HEAD-controlled code runs in that job. The cold-ledger-shutdown suite moved to its own job,
+  `ledger-cold-shutdown` (a fresh runner; chosen over reordering because ledger-rust holds two identity runs, and
+  only one of them can be first in a job); its crates come from `cargo fetch --locked` (no build script runs).
+  delivery-py's `ruff check` and orchestrator-go's `go vet` (which compiles HEAD's code) now run after their test
+  steps.
+- Lint rule L5 (`hygiene_check.py lint`) parses ci.yml and fails any job where a step before a pytest / cargo / go
+  run is not an action pinned by commit SHA or a run step made only of known setup commands (toolchain install, the
+  base step, `pip install` of the pinned requirements or pytest, `uv sync --frozen`, `cargo fetch --locked`), naming
+  the job and the step. It flagged exactly the three cases above on the previous ci.yml.
+- Honesty about "setup": `pip install -r` and `uv sync` run build backends of the packages the branch's
+  requirements / lockfiles name, which is HEAD-controlled code. It is a dependency change, the equal-visibility
+  limit above; the lint does not pretend otherwise. The base step and the hygiene run themselves run the branch's
+  own `devtools/` (the branch controls its validator, also disclosed).
+- Review items: a `.pth` line counts as code exactly as site.py decides (`import ` or `import\t`; `importdir` is a
+  path line and its directory is scanned); a `._pth` beside the base executable named by `pyvenv.cfg`'s `home` is
+  read before the interpreter runs (it may not start with one), named in the error; and the round-8 fixed-point
+  loop, which could never iterate (site.py reads `.pth` files in site directories only), is one sweep now. The race
+  (R2) stays the disclosed limit.
 
 ## Same visibility as the old check: dependency changes are a trust boundary
 
