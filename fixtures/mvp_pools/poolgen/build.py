@@ -29,6 +29,7 @@ from . import (
     f3_transcripts,
     feed_products,
     feed_page,
+    fix_exec,
     frontdesk_sets,
     local_ops,
     pool_b,
@@ -60,6 +61,7 @@ SETS = (
     ("seo_c3_crawler_configs.jsonl", "seo_c3_answers.jsonl", ai_crawlers.generate),
     ("seo_c1_feed_stores.jsonl", "seo_c1_answers.jsonl", feed_products.generate),
     ("seo_c2_feed_page_pairs.jsonl", "seo_c2_answers.jsonl", feed_page.generate),
+    ("fix_exec_scenarios.jsonl", "fix_exec_answers.jsonl", fix_exec.generate),
 )
 
 
