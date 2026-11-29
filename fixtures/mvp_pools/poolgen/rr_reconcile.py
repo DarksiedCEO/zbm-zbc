@@ -13,9 +13,13 @@ How a timeline is made (integer arithmetic only, from the SHA-256 counter stream
 - a fix's planted lift is ``counterfactual * pct / 1000`` on its segments from its go-live day on; ``pct`` is 0 for a
   null case, 120-400 for a lift, 15-40 for a faint lift and -300..-150 for a decline. The planted lift of every cell
   is written to the key, so the truth is known to the cent;
-- missing data: rows left out, or rows marked ``complete: false`` (a partial sync) with only part of the revenue.
+- missing data: rows left out, or rows marked ``complete: false`` (a partial sync) with only part of the revenue;
+- AEGIS round 1 classes: heavy tails (on 3% of cells one order worth 2-5 average days), one big order (5-15 average
+  days on a treated post day or a control pre day), a fix on a control that ramps in over 20-40 days and goes live
+  1-57 days before the treated span (56: still inside the lookback; 57: just outside it), and a control that collapses
+  to a few cents on 3-6 post days (or, as a trap, dips to 50-70%, which stays above the quarter floor).
 
-Classes (per seed, 360 stores): see CLASSES. The key gives, per store, every reconciliation unit (a fix, or a group
+Classes (per seed, 420 stores): see CLASSES. The key gives, per store, every reconciliation unit (a fix, or a group
 of overlapping fixes measured once), its expected structural answer, the control it must use, the number of pre and
 post days it can measure, and the planted truth on exactly those days. The oracle (``rr_reconcile_oracle.py``)
 re-derives all of that from the subject data and the stated rules, without this module.
@@ -46,7 +50,11 @@ CLASSES = (
     ("overlap_group", 20), ("overlap_unverified", 10), ("contaminated_control", 16), ("missing_light", 15),
     ("missing_heavy", 10), ("not_verified", 10), ("window_not_complete", 10), ("decline", 10), ("faint", 10),
     ("separate_fixes", 9),
+    # AEGIS round 1: heavy tails, one big order, a ramping fix on a control, a control that collapses
+    ("heavy_tail_null", 15), ("heavy_tail_lift", 10), ("big_order_null", 10), ("big_order_lift", 5),
+    ("ramp_control", 12), ("near_zero_control", 8),
 )
+CONTROL_LOOKBACK = 56  # a control must have had no fix go live in the 56 days before the span (nor inside it)
 STORES = sum(n for _c, n in CLASSES)
 
 F_LO = date(2026, 2, 2).toordinal()
@@ -102,13 +110,15 @@ def _base_plan(s: Stream, seed: str, idx: int, n_seg: int) -> dict:
         "season": (s.between(0, 150), s.between(F_LO - 200, F_HI + 200), s.between(20, 60)),
         "growth": s.between(0, 150),
         "aov": s.between(3500, 9000),
-        "fixes": [], "promos": [], "drop": set(), "partial": set(), "prior": False,
+        "fixes": [], "promos": [], "drop": set(), "partial": set(), "prior": False, "heavy": False, "big": {},
+        "collapse": {},
         "pre_extra": s.between(0, 14),
     }
 
 
-def _fix(seed: str, idx: int, j: int, status: str, f: int, segs: list, pct: int) -> dict:
-    return {"fix_id": lid("fix", seed, idx, j), "status": status, "F": f, "segs": list(segs), "pct": pct}
+def _fix(seed: str, idx: int, j: int, status: str, f: int, segs: list, pct: int, ramp: int = 0) -> dict:
+    return {"fix_id": lid("fix", seed, idx, j), "status": status, "F": f, "segs": list(segs), "pct": pct,
+            "ramp": ramp}
 
 
 def _as_of_after(s: Stream, last_f: int) -> int:
@@ -179,6 +189,40 @@ def _plan_store(cls: str, s: Stream, seed: str, idx: int) -> dict:
         p["as_of"] = _as_of_after(s, f2)
         p["prior"] = s.chance(1, 3)
         return p
+    if cls in ("heavy_tail_null", "heavy_tail_lift", "big_order_null", "big_order_lift", "near_zero_control"):
+        p = _base_plan(s, seed, idx, 3 if cls == "near_zero_control" else s.between(2, 4))
+        f = s.between(F_LO, F_HI)
+        x = s.pick(p["segs"])
+        kind = "null" if cls.endswith("null") else "lift" if cls != "near_zero_control" else s.pick(("lift", "null"))
+        pct = s.between(200, 400) if cls == "big_order_lift" else _pct(s, kind)
+        p["fixes"].append(_fix(seed, idx, 0, VERIFIED, f, [x], pct))
+        p["as_of"] = _as_of_after(s, f)
+        others = [g for g in p["segs"] if g != x]
+        if cls.startswith("heavy"):
+            p["heavy"] = True               # on 3% of cells, one big order worth 2-5 average days
+        elif cls.startswith("big"):
+            where = s.pick(("treated_post", "treated_post", "control_pre"))
+            cell = (x, f + s.below(POST_DAYS)) if where == "treated_post" else (s.pick(others), f - 1 - s.below(PRE_DAYS))
+            p["big"][cell] = s.between(5000, 15000)          # one order worth 5-15 average days, per mille
+        else:
+            p["variant"] = "dip" if s.chance(1, 3) else "collapse"
+            start = f + s.below(POST_DAYS - 6)
+            for g in others:
+                for t in range(start, start + s.between(3, 6)):
+                    p["collapse"][(g, t)] = s.between(500, 700) if p["variant"] == "dip" else -s.between(1, 30)
+        return p
+    if cls == "ramp_control":
+        variant = idx % 2                   # 0: two segments, 1: three
+        p = _base_plan(s, seed, idx, 2 + variant)
+        f = s.between(F_LO + 120, F_HI)
+        gap = s.pick((CONTROL_LOOKBACK, CONTROL_LOOKBACK + 1, s.between(1, CONTROL_LOOKBACK - 1)))
+        x, y = p["segs"][0], p["segs"][1]
+        g_day = f - PRE_DAYS - gap           # the control's fix goes live `gap` days before the treated span
+        p["fixes"].append(_fix(seed, idx, 0, VERIFIED, f, [x], _pct(s, s.pick(("lift", "null")))))
+        p["fixes"].append(_fix(seed, idx, 1, VERIFIED, g_day, [y], s.between(200, 300), ramp=s.between(20, 40)))
+        p["as_of"] = _as_of_after(s, f)
+        p["gap"] = gap
+        return p
     if cls == "contaminated_control":
         variant = idx % 4
         p = _base_plan(s, seed, idx, 3 if variant == 3 else 2)
@@ -228,11 +272,22 @@ def _render(p: dict, s: Stream) -> tuple[list, dict]:
             for pr in p["promos"]:
                 if g in pr["segs"] and pr["start"] <= t <= pr["end"]:
                     rev = rev * (1000 + pr["boost"]) // 1000
+            if p["heavy"] and s.child(f"heavy|{g}|{t}").chance(3, 100):
+                rev += mu * s.child(f"heavy-size|{g}|{t}").between(2000, 5000) // 1000
+            if (g, t) in p["big"]:
+                rev += mu * p["big"][(g, t)] // 1000
             for f in p["fixes"]:
                 if g in f["segs"] and t >= f["F"] and f["pct"]:
                     lift = cf * f["pct"] // 1000
+                    if f["ramp"]:
+                        lift = lift * min(t - f["F"], f["ramp"]) // f["ramp"]
+                    if not lift:
+                        continue
                     lifts[f["fix_id"]].setdefault(g, {})[iso(t)] = lift
                     rev += lift
+            if (g, t) in p["collapse"]:
+                c = p["collapse"][(g, t)]
+                rev = -c if c < 0 else rev * c // 1000          # collapse: a few cents; dip: 50-70% of the day
             if (g, t) in p["drop"]:
                 continue
             complete = (g, t) not in p["partial"]
@@ -296,6 +351,8 @@ def _expect(cls: str, p: dict) -> list[dict]:
                 controls = []                       # the only other segment was touched inside the window
             elif cls == "contaminated_control":
                 controls = [p["segs"][2]]
+            elif cls == "ramp_control" and grp[0]["ramp"] == 0 and p["gap"] <= CONTROL_LOOKBACK:
+                controls = p["segs"][2:]            # the ramping control's fix went live inside the lookback
             if controls:
                 control, prior = {"kind": "segments", "segments": sorted(controls)}, False
             elif p["prior"]:
@@ -310,6 +367,8 @@ def _expect(cls: str, p: dict) -> list[dict]:
                 unit.update(control=control, pre_days=len(pre_d), post_days=len(post_d))
                 if len(pre_d) < MIN_DAYS or len(post_d) < MIN_DAYS:
                     unit.update(expect="unmeasured", reason="insufficient_data")
+                elif cls == "near_zero_control" and p["variant"] == "collapse":
+                    unit.update(expect="unmeasured", reason="control_collapsed")
                 else:
                     unit["true_recovered_cents"] = 0      # filled from the renderer's recorded lift
         units.append(unit)

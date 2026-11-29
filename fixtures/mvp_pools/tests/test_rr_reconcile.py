@@ -47,7 +47,8 @@ class Shape(unittest.TestCase):
         for want in (("measurable", None, "lift"), ("measurable", None, "null"), ("measurable", None, "faint"),
                      ("measurable", None, "decline"), ("not_reconciled", "not_verified", None),
                      ("refused", "overlap_unverified", None), ("unmeasured", "window_not_complete", None),
-                     ("unmeasured", "no_same_season_control", None), ("unmeasured", "insufficient_data", None)):
+                     ("unmeasured", "no_same_season_control", None), ("unmeasured", "insufficient_data", None),
+                     ("unmeasured", "control_collapsed", None)):
             self.assertGreater(seen[want], 0, want)
         self.assertGreaterEqual(sum(v for (e, _r, kind), v in seen.items() if kind == "null"), 300)
         self.assertGreaterEqual(sum(v for (e, _r, kind), v in seen.items() if kind == "lift"), 300)
@@ -201,6 +202,34 @@ class Lines(unittest.TestCase):
         self.assertEqual(seen, {"as_of on the line: measured", "as_of one short: not complete",
                                 "55 days apart: one unit", "56 days apart: two units", "14 days: measured",
                                 "13 days: insufficient"})
+
+
+class RoundOneLines(unittest.TestCase):
+    def test_control_lookback_line_on_both_sides(self):
+        """A control's ramping fix 56 days before the span disqualifies it; 57 days does not."""
+        seen = set()
+        for stores, key in POOLS.values():
+            for s, k in zip(stores, key):
+                u = min(k["units"], key=lambda x: x["fix_ids"])
+                if u["class"] != "ramp_control":
+                    continue
+                fixes = s["store"]["fixes"]
+                by_id = {f["fix_id"]: f for f in fixes}
+                for unit in k["units"]:
+                    f = by_id[unit["fix_ids"][0]]
+                    other = next(o for o in fixes if o["fix_id"] != f["fix_id"])
+                    gap = _o(f["fixed_on"]) - 28 - _o(other["fixed_on"])
+                    if gap == 56 and other["segments"][0] not in ((unit["control"] or {}).get("segments") or []):
+                        seen.add("56: not a control")
+                    if gap == 57 and other["segments"][0] in ((unit["control"] or {}).get("segments") or []):
+                        seen.add("57: a control")
+        self.assertEqual(seen, {"56: not a control", "57: a control"})
+
+    def test_round_one_classes_present(self):
+        names = Counter(min(k["units"], key=lambda u: u["fix_ids"])["class"] for k in K)
+        for cls in ("heavy_tail_null", "heavy_tail_lift", "big_order_null", "big_order_lift", "ramp_control",
+                    "near_zero_control"):
+            self.assertGreater(names[cls], 0, cls)
 
 
 class Traps(unittest.TestCase):

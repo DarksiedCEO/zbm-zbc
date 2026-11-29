@@ -6,7 +6,10 @@ What is re-derived for every store, field by field, and compared type-strictly w
 - the units: fixes that share a segment and whose 56-day spans meet are one unit (closed transitively);
 - each unit's structural answer: not_reconciled / refused / unmeasured (window_not_complete, no_same_season_control,
   insufficient_data) / measurable, from the verify statuses, as_of, the other fixes, the rows and the calendar;
-- the control (untouched same-dates segments, else the 52-week prior year, else none);
+- the control (same-dates segments with no fix inside the span or in the 56 days before it, else the 52-week prior
+  year under the same rule, else none);
+- a collapsed control: any measured post day whose control revenue is under a quarter of the control's mean over the
+  measured pre days;
 - the number of measurable pre and post days;
 - the truth: the key's planted lift summed over exactly the unit's measurable post cells;
 - ``lift_kind`` from the planted lift (null: none planted; decline: only negative; faint: every positive fix planted
@@ -23,10 +26,12 @@ from datetime import date
 from . import common
 
 PRE, POST, MIN_KEEP, SHIFT = 28, 28, 14, 364
+LOOKBACK = 56      # AEGIS round 1: no fix on a control in the 56 days before the span (nor inside it)
 KNOWN_CLASSES = frozenset({
     "lift", "null", "seasonal_null", "seasonal_lift", "promo_null", "promo_lift", "prior_year_lift",
     "prior_year_null", "no_same_season", "overlap_group", "overlap_unverified", "contaminated_control",
-    "missing_light", "missing_heavy", "not_verified", "window_not_complete", "decline", "faint", "separate_fixes"})
+    "missing_light", "missing_heavy", "not_verified", "window_not_complete", "decline", "faint", "separate_fixes",
+    "heavy_tail_null", "heavy_tail_lift", "big_order_null", "big_order_lift", "ramp_control", "near_zero_control"})
 
 
 def _o(text: str) -> int:
@@ -78,12 +83,12 @@ def derive(record: dict, planted: dict) -> list[dict]:
         def touched(g: str, a: int, b: int) -> bool:
             return any(g in f["segments"] and a <= _o(f["fixed_on"]) <= b for f in fixes)
 
-        controls = [g for g in store["segments"] if g not in treated and not touched(g, lo, hi)
+        controls = [g for g in store["segments"] if g not in treated and not touched(g, lo - LOOKBACK, hi)
                     and any((g, t) in rows for t in range(lo, hi + 1))]
         prior = False
         if not controls:
             windows = ((lo, lo + PRE - 1), (hi - POST + 1, hi))
-            prior = not any(touched(g, lo - SHIFT, hi - SHIFT) for g in treated) and all(
+            prior = not any(touched(g, lo - SHIFT - LOOKBACK, hi - SHIFT) for g in treated) and all(
                 any((g, t - SHIFT) in rows and rows[(g, t - SHIFT)]["complete"] for t in range(a, b + 1))
                 for g in treated for a, b in windows)
             if not prior:
@@ -115,6 +120,15 @@ def derive(record: dict, planted: dict) -> list[dict]:
         ans.update(pre_days=len(pre_days), post_days=len(post_days))
         if len(pre_days) < MIN_KEEP or len(post_days) < MIN_KEEP:
             ans.update(expect="unmeasured", reason="insufficient_data")
+            continue
+
+        def control_on(t: int) -> int:
+            return sum(rows[(g, t - SHIFT)]["revenue_cents"] for g in treated) if prior else \
+                sum(rows[(g, t)]["revenue_cents"] for g in controls)
+
+        pre_total = sum(control_on(t) for t in pre_days)
+        if any(4 * len(pre_days) * control_on(t) < pre_total for t in post_days):   # under a quarter of the pre mean
+            ans.update(expect="unmeasured", reason="control_collapsed")
             continue
         ans["true_recovered_cents"] = sum(planted.get(fid, {}).get(g, {}).get(date.fromordinal(t).isoformat(), 0)
                                           for fid in ids for g in treated for t in post_days)

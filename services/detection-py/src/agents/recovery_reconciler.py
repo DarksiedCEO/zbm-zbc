@@ -29,7 +29,7 @@ unused). Strings must be exactly ASCII
 ints (bool refused); a missing or extra key, a duplicate id or row, or an unknown segment raises ValueError, and no
 other exception escapes. The caller's input is only read, never changed.
 
-Method (ratio-adjusted difference-in-differences, nominal 98% range):
+Method (ratio-adjusted difference-in-differences, nominal 98% range, robust-claim rules of AEGIS round 1):
 1. Units. Two fixes overlap when they share a segment and their spans [fixed_on - 28, fixed_on + 27] intersect.
    Overlap is closed transitively; each connected set is ONE unit, measured once. A unit's pre window is the 28 days
    before its earliest fix; its post window the 28 days from its latest fix (days between are not measured).
@@ -37,28 +37,38 @@ Method (ratio-adjusted difference-in-differences, nominal 98% range):
    FAILED or INCONCLUSIVE fix in the unit -> ``refused`` (``overlap_unverified``); the post window is not over before
    ``as_of`` -> ``unmeasured`` (``window_not_complete``).
 3. Control (it must cover the same season). First choice: every segment outside the unit that no fix (of any
-   status) touched with a go-live day inside the unit's span, and that has at least one row in the span; their
-   revenue is summed per day. Otherwise, the same treated segments 364 days earlier (52 weeks, same weekday), usable
-   when no fix touched them inside that earlier span and both earlier windows hold at least one complete row for
-   every treated segment. Otherwise ``unmeasured`` (``no_same_season_control``): a before/after comparison with no
+   status) touched with a go-live day inside the unit's span or in the CONTROL_LOOKBACK (56) days before it (a fix
+   that ramps in may still be moving the control), and that has at least one row in the span; their revenue is summed
+   per day. Otherwise, the same treated segments 364 days earlier (52 weeks, same weekday), usable when no fix touched
+   them inside that earlier span or the 56 days before it, and both earlier windows hold at least one complete row
+   for every treated segment. Otherwise ``unmeasured`` (``no_same_season_control``): a before/after comparison with no
    same-season control would present seasonality as recovery, so it is never made.
 4. Days. A window day is measured only when every treated and control segment has a complete row that day (for a
    prior-year control: also on the day 364 earlier), no promotion on the calendar touches a treated or control
    segment that day (or, for a prior-year control, 364 days earlier), and the control's revenue is above zero. Fewer
    than 14 measured days in either window -> ``unmeasured`` (``insufficient_data``); no treated revenue in the pre
-   window -> ``unmeasured`` (``no_baseline``).
-5. Estimate. T and C are the treated and control revenue per measured day; P the pre days, Q the post days.
-   k = sum_P T / sum_P C. E = sum_Q T - k * sum_Q C (the change beyond what the control predicts).
-   s2 = sum_P ((T - kC) / (kC))^2 / (|P| - 1) (relative daily residual variance, so the range scales with the level
-   of each day). V = s2 * (sum_Q (kC)^2 + (sum_Q C / sum_P C)^2 * sum_P (kC)^2) (post-day noise plus the error of k).
-   Half-width h = t * sqrt(V), t the two-sided 98% Student-t value for |P| - 1 degrees of freedom (three-decimal
-   table, 13 to 27). low = floor(E - h), high = ceil(E + h), in cents. 98% rather than 95%: recovery is claimed
-   only when low > 0, so on a fix with no real effect a claim is made about 1% of the time instead of 2.5%.
-6. Verdict (inverted default). ``recovery_measured`` only when low > 0 and low < high: the ledger records the RANGE
-   [low, high], never one number. If the range would collapse (every pre residual is exactly zero, decided in
-   integers: the pre window fits exactly, so no noise can be estimated) the unit is ``unmeasured``
-   (``no_variation``). Otherwise ``no_measurable_recovery`` (``range_includes_zero`` or
-   ``range_below_zero``): nothing enters the ledger (the computed bounds stay in ``evidence`` for audit only;
+   window -> ``unmeasured`` (``no_baseline``); any measured post day whose control revenue is under a quarter of the
+   control's mean over the measured pre days (decided in integers) -> ``unmeasured`` (``control_collapsed``).
+5. Estimate. T and C are the treated and control revenue per measured day; P the pre days, Q the post days;
+   r = T / C per day. k = sum_P T / sum_P C. E = sum_Q T - k * sum_Q C (the change beyond what the control predicts).
+   Pooled variance (AEGIS round 1): the relative residual z = (T - kC) / kC of every pre AND post day, about its own
+   window's mean, df = |P| + |Q| - 2; with SSr = sum r^2 - (sum r)^2 / n per window this is
+   V = (SSr_P + SSr_Q) / df * (sum_Q C^2 + (sum_Q C / sum_P C)^2 * sum_P C^2) (k cancels). SE = sqrt(V).
+   t is the two-sided 98% Student-t value and t80 the one-tail 20% value (for 80% power), each for the nearest
+   tabulated df at or below df (a larger value: conservative). low = floor(E - t SE), high = ceil(E + t SE) in cents;
+   MDE = (t + t80) * SE, the minimum detectable effect: the true lift the low > 0 test finds with about 80% power.
+6. Verdict (inverted default), first match wins; every unit past ``no_variation`` states its MDE in ``evidence``
+   (``mde_cents``, rounded up):
+   - every day's T / C the same within each window (decided exactly in integers: no noise can be estimated, the
+     range would collapse to one number) -> ``unmeasured`` (``no_variation``);
+   - E <= 0 -> ``no_measurable_recovery`` (``range_below_zero`` or ``range_includes_zero``);
+   - 0 < E < MDE, or low <= 0 -> ``below_detectable`` (``under_mde``): a lift this unit cannot reliably detect;
+   - dropping any one measured day (pre or post) moves E by more than MAX_DAY_SHARE (15%) of E ->
+     ``outlier_driven`` (``single_day_share``); for a post day that is its own share of the lift;
+   - dropping any one measured day (pre or post) leaves a range with low <= 0, or no variance ->
+     ``fragile_claim`` (``leave_one_out``). Leave-two-out is not done;
+   - otherwise ``recovery_measured``: the ledger records the RANGE [low, high] (low > 0, low < high), never one number.
+   For every status but the last, nothing enters the ledger (the computed bounds stay in ``evidence`` for audit only;
    ``low_usd`` / ``high_usd`` stay None).
 7. Double counting. Every measured unit claims the (segment, day) cells of its post window. Units are built so these
    never meet; a final check still refuses (``double_count_guard``) any measured units whose cells meet, so the same dollars
@@ -71,7 +81,8 @@ the sum, so conservative); both are None when nothing was measured.
 Disclosed limits: parallel trends between treated and control is assumed, not tested; a promotion that is not on the
 calendar, or segments that are not really disjoint, mislead the estimate; lead data is not joined (this version
 measures revenue only: a lead has no observed dollar value here); the range is nominal 98% under roughly independent,
-level-proportional daily noise, and strong autocorrelation would make it too narrow; the prior-year control assumes
+level-proportional daily noise, and strong autocorrelation would make it too narrow; heavy-tailed revenue (big orders)
+makes most real lifts unclaimable (``below_detectable`` / ``outlier_driven``): the rules trade recall for no false claims; the prior-year control assumes
 the season repeats on the 52-week calendar.
 """
 
@@ -95,9 +106,11 @@ from decimal import (
 from typing import Optional
 
 AGENT = "RR-P2"
-AGENT_ID = "recovery-reconciler-v1"
+AGENT_ID = "recovery-reconciler-v2"
 METHOD = ("ratio-adjusted difference-in-differences, untouched same-dates segment control or 52-week prior-year "
-          "control, nominal 98% Student-t range, outward-rounded cents; docs/adr/0001-amendments/2026-11-29-rr-p2.md")
+          "control, pooled pre+post variance, nominal 98% Student-t range, outward-rounded cents; a claim needs the "
+          "estimate at or above the unit's MDE, no day moving it by more than 15%, and every leave-one-day-out range "
+          "above zero; docs/adr/0001-amendments/2026-11-29-rr-p2.md")
 
 PRE_DAYS = 28
 POST_DAYS = 28
@@ -119,10 +132,19 @@ ROW_KEYS = frozenset({"segment", "date", "revenue_cents", "orders", "complete"})
 FIX_KEYS = frozenset({"fix_id", "verify_status", "fixed_on", "segments"})
 PROMO_KEYS = frozenset({"promo_id", "start", "end", "segments"})
 
-# Two-sided 98% Student-t critical values (the one-tail 0.01 column of the standard three-decimal table), by
-# degrees of freedom (|P| - 1 is 13..27). tests/test_recovery_reconciler.py re-derives each by numerical integration.
-T98 = {13: "2.650", 14: "2.624", 15: "2.602", 16: "2.583", 17: "2.567", 18: "2.552", 19: "2.539", 20: "2.528",
-       21: "2.518", 22: "2.508", 23: "2.500", 24: "2.492", 25: "2.485", 26: "2.479", 27: "2.473"}
+# Student-t critical values from the standard three-decimal table, by degrees of freedom: T98 is the one-tail 0.01
+# column (two-sided 98%, the claim level), T80 the one-tail 0.20 column (80% power, for the MDE). A df that is not in
+# the table uses the nearest tabulated df BELOW it, whose value is larger (conservative). tests/test_recovery_reconciler.py
+# re-derives every entry by numerical integration and checks the step-down is never below the true value.
+T98 = {24: "2.492", 25: "2.485", 26: "2.479", 27: "2.473", 28: "2.467", 29: "2.462", 30: "2.457", 40: "2.423",
+       50: "2.403"}
+T80 = {24: "0.857", 25: "0.856", 26: "0.856", 27: "0.855", 28: "0.855", 29: "0.854", 30: "0.854", 40: "0.851",
+       50: "0.849"}
+
+# AEGIS round 1 (docs/adr/0001-amendments/2026-11-29-rr-p2.md): robustness of a claim.
+MAX_DAY_SHARE = Decimal("0.15")   # no single day (pre or post) may move the estimate by more than 15% of it
+CONTROL_LOOKBACK = 56             # a control segment must have had no fix go live in the 56 days before the span
+CONTROL_FLOOR_NUM, CONTROL_FLOOR_DEN = 1, 4   # every post day's control >= 1/4 of the control's pre-window mean
 
 # The private context for the statistics (never the ambient one).
 _STATS = Context(prec=50, rounding=ROUND_HALF_EVEN, traps=[InvalidOperation, DivisionByZero, Overflow])
@@ -136,7 +158,8 @@ class LedgerUnit:
     unit_id: str
     fix_ids: tuple                  # sorted
     treated_segments: tuple         # sorted
-    status: str                     # recovery_measured | no_measurable_recovery | unmeasured | refused | not_reconciled
+    status: str                     # recovery_measured | no_measurable_recovery | below_detectable | outlier_driven |
+                                    # fragile_claim | unmeasured | refused | not_reconciled
     reason: Optional[str]           # None only for recovery_measured
     control: Optional[tuple]        # ("segments", (ids...)) or ("prior_year", ()) or None
     pre_window: Optional[tuple]     # (first, last) ISO dates
@@ -332,14 +355,14 @@ def _complete(cells: dict, segment: str, t: int) -> bool:
 def _choose_control(store, unit_fixes, treated, span):
     _sid, _as_of, seg_list, cells, fixes, _promos = store
     lo, hi = span
-    controls = tuple(sorted(g for g in seg_list if g not in treated and not _touched(fixes, g, lo, hi)
-                            and _has_row(cells, g, lo, hi)))
+    controls = tuple(sorted(g for g in seg_list if g not in treated
+                            and not _touched(fixes, g, lo - CONTROL_LOOKBACK, hi) and _has_row(cells, g, lo, hi)))
     if controls:
         return ("segments", controls)
     plo, phi = lo - YEAR_DAYS, hi - YEAR_DAYS
     pre_lo, pre_hi = lo, lo + PRE_DAYS - 1
     post_lo, post_hi = hi - POST_DAYS + 1, hi
-    usable = not any(_touched(fixes, g, plo, phi) for g in treated) and all(
+    usable = not any(_touched(fixes, g, plo - CONTROL_LOOKBACK, phi) for g in treated) and all(
         any(_complete(cells, g, t - YEAR_DAYS) for t in range(a, b + 1))
         for g in treated for a, b in ((pre_lo, pre_hi), (post_lo, post_hi)))
     return ("prior_year", ()) if usable else None
@@ -371,37 +394,95 @@ def _select(store, treated, control, window):
     return kept, excluded
 
 
-def _estimate(pre: list, post: list):
-    """(low_cents, high_cents) by the stated method, or None when the variance is zero. Exact integer sums; the
-    statistics under _STATS only.
+def _t(table: dict, df: int) -> Decimal:
+    """The tabulated value for the nearest tabulated df at or below ``df`` (larger t: conservative)."""
+    usable = [d for d in table if d <= df]
+    if not usable:
+        raise ValueError("too few measured days for the t table")      # unreachable: windows keep >= 14 days
+    return Decimal(table[max(usable)])
 
-    Zero variance is decided exactly, in integers, before any Decimal arithmetic: every pre residual T - kC is zero
-    exactly when T * sum_P C == sum_P T * C for every pre day. (Tested on Decimal output instead, a ratio such as 5/13
-    that does not terminate leaves residuals near 1e-48 and a "range" one cent wide: a single number in disguise.)"""
-    sum_t, sum_c = sum(x[1] for x in pre), sum(x[2] for x in pre)
-    if all(tv * sum_c == sum_t * cv for _t, tv, cv, _o in pre):
+
+def _sums(days: list) -> list:
+    """Per window: [n, sum T, sum C, sum C^2 (ints, exact), sum r, sum r^2 (Decimal)], r = T / C per day."""
+    n, st, sc, sc2, sr, sr2 = 0, 0, 0, 0, Decimal(0), Decimal(0)
+    for _t, tv, cv, _o in days:
+        r = Decimal(tv) / Decimal(cv)
+        n, st, sc, sc2, sr, sr2 = n + 1, st + tv, sc + cv, sc2 + cv * cv, sr + r, sr2 + r * r
+    return [n, st, sc, sc2, sr, sr2]
+
+
+def _without(s: list, day: tuple) -> list:
+    _t, tv, cv, _o = day
+    r = Decimal(tv) / Decimal(cv)
+    return [s[0] - 1, s[1] - tv, s[2] - cv, s[3] - cv * cv, s[4] - r, s[5] - r * r]
+
+
+def _bounds(p: list, q: list):
+    """(e, low, high, mde, df, t) for window sums p (pre) and q (post), or None when the pooled variance is not > 0.
+    Must run under _STATS.
+
+    k = sum_P T / sum_P C; e = sum_Q T - k sum_Q C. The pooled variance of the relative residual z = (T - kC) / kC,
+    taken about each window's own mean, is (SSr_P + SSr_Q) / (k^2 df) with SSr = sum r^2 - (sum r)^2 / n and
+    df = |P| + |Q| - 2, so V = s2 * k^2 * (sum_Q C^2 + (sum_Q C / sum_P C)^2 sum_P C^2) = (SSr_P + SSr_Q) / df *
+    (sum_Q C^2 + (sum_Q C / sum_P C)^2 sum_P C^2): k cancels."""
+    if p[0] < 2 or q[0] < 2 or p[1] <= 0:
         return None
+    k = Decimal(p[1]) / Decimal(p[2])
+    e = Decimal(q[1]) - k * Decimal(q[2])
+    ss = (p[5] - p[4] * p[4] / p[0]) + (q[5] - q[4] * q[4] / q[0])
+    df = p[0] + q[0] - 2
+    ratio = Decimal(q[2]) / Decimal(p[2])
+    v = ss / df * (Decimal(q[3]) + ratio * ratio * Decimal(p[3]))
+    if v <= 0:
+        return None
+    se = v.sqrt()
+    t = _t(T98, df)
+    low = int((e - t * se).to_integral_value(rounding=ROUND_FLOOR))
+    high = int((e + t * se).to_integral_value(rounding=ROUND_CEILING))
+    mde = (t + _t(T80, df)) * se
+    return e, low, high, mde, df, t
+
+
+def _constant_ratio(days: list) -> bool:
+    """True when T / C is the same on every day of the window, decided exactly in integers."""
+    _t0, t0, c0, _o0 = days[0]
+    return all(tv * c0 == t0 * cv for _t, tv, cv, _o in days)
+
+
+def _verdict(pre: list, post: list):
+    """(status, reason, extra evidence, (low, high) or None) by the stated method and the AEGIS round 1 rules."""
+    if _constant_ratio(pre) and _constant_ratio(post):
+        return "unmeasured", "no_variation", (), None
     with localcontext(_STATS):
-        sp_t = Decimal(sum(x[1] for x in pre))
-        sp_c = Decimal(sum(x[2] for x in pre))
-        sq_t = Decimal(sum(x[1] for x in post))
-        sq_c = Decimal(sum(x[2] for x in post))
-        k = sp_t / sp_c
-        e = sq_t - k * sq_c
-        ss = Decimal(0)
-        for _t, tv, cv, _o in pre:
-            kc = k * Decimal(cv)
-            ss += ((Decimal(tv) - kc) / kc) ** 2
-        s2 = ss / Decimal(len(pre) - 1)
-        q2 = sum((k * Decimal(x[2])) ** 2 for x in post)
-        p2 = sum((k * Decimal(x[2])) ** 2 for x in pre)
-        v = s2 * (q2 + (sq_c / sp_c) ** 2 * p2)
-        if v <= 0:                      # cannot happen once a residual is non-zero; kept as a fail-closed check
-            return None
-        h = Decimal(T98[len(pre) - 1]) * v.sqrt()
-        low = int((e - h).to_integral_value(rounding=ROUND_FLOOR))
-        high = int((e + h).to_integral_value(rounding=ROUND_CEILING))
-    return low, high
+        p, q = _sums(pre), _sums(post)
+        full = _bounds(p, q)
+        if full is None:
+            return "unmeasured", "no_variation", (), None
+        e, low, high, mde, df, t = full
+        mde_cents = int(mde.to_integral_value(rounding=ROUND_CEILING))
+        ev = (("computed_low_cents", low), ("computed_high_cents", high), ("mde_cents", mde_cents),
+              ("degrees_of_freedom", df), ("t_value", f"{t}"))
+        if e <= 0:
+            return "no_measurable_recovery", "range_below_zero" if high < 0 else "range_includes_zero", ev, None
+        if e < mde or low <= 0:
+            return "below_detectable", "under_mde", ev, None
+        # every measured day is dropped in turn (pre and post): its influence on the estimate, and the range without it
+        drops = [(_without(p, day), q, day) for day in pre] + [(p, _without(q, day), day) for day in post]
+        influence = []
+        for p2, q2, day in drops:
+            k2 = Decimal(p2[1]) / Decimal(p2[2]) if p2[2] > 0 else None
+            e2 = None if k2 is None else Decimal(q2[1]) - k2 * Decimal(q2[2])
+            influence.append((None if e2 is None else (e - e2).copy_abs(), day))
+        for size, day in influence:
+            if size is None or size > MAX_DAY_SHARE * e:
+                return "outlier_driven", "single_day_share", ev + (("dominant_day", _iso(day[0])),), None
+        for p2, q2, day in drops:
+            alt = _bounds(p2, q2)
+            if alt is None or alt[1] <= 0:
+                return "fragile_claim", "leave_one_out", ev + (("fragile_without_day", _iso(day[0])),), None
+    if not 0 < low < high:
+        return "unmeasured", "no_variation", ev, None      # fail closed: never a collapsed range
+    return "recovery_measured", None, ev, (low, high)
 
 
 def _measure(store, fix_group):
@@ -440,16 +521,17 @@ def _measure(store, fix_group):
         return done("unmeasured", "insufficient_data", **kw)
     if sums[0][1] == 0:
         return done("unmeasured", "no_baseline", **kw)
-    bounds = _estimate(pre, post)
-    if bounds is None or bounds[0] >= bounds[1]:
-        return done("unmeasured", "no_variation", **kw)
+    pre_c = sums[1][1]
+    for d, _tv, cv, _o in post:
+        if CONTROL_FLOOR_DEN * cv * len(pre) < CONTROL_FLOOR_NUM * pre_c:
+            kw["evidence"] = sums + (("collapsed_control_day", _iso(d)),)
+            return done("unmeasured", "control_collapsed", **kw)
+    status, reason, extra, bounds = _verdict(pre, post)
+    kw["evidence"] = sums + extra
+    if bounds is None:
+        return done(status, reason, **kw)
     low, high = bounds
-    kw["evidence"] = sums + (("computed_low_cents", low), ("computed_high_cents", high),
-                             ("t_value", T98[len(pre) - 1]))
-    if low > 0:
-        return done("recovery_measured", None, low_cents=low, high_cents=high, low_usd=_usd(low),
-                    high_usd=_usd(high), **kw)
-    return done("no_measurable_recovery", "range_below_zero" if high < 0 else "range_includes_zero", **kw)
+    return done(status, reason, low_cents=low, high_cents=high, low_usd=_usd(low), high_usd=_usd(high), **kw)
 
 
 def _claimed_cells(unit: LedgerUnit) -> set:
