@@ -527,3 +527,199 @@ only and says nothing about one-tap booking (a spec duty left open until the pag
 the harness's reading of the rendered page (no harness exists yet: live rendering is not wired and fails closed by not
 existing), so a misreading harness misleads the agent; tap target size is the one call control the model reports;
 the 360x800 / 390x844 / 768x1024 set is the pool's and is fixed in code.
+## Amendment — RR-S5 review health (Nov 28 2026; MVP spec v0.1, Service-business detection)
+
+Module: `services/detection-py/src/agents/review_health.py`; tests: `services/detection-py/tests/test_review_health.py`.
+
+**Job.** From one business's public review list, measure review recency, the owner's reply rate and reply speed, and
+the star trend, and report which is a leak. Deterministic, standard library only, no network, no clock (each review's
+`days_ago` is counted back from the scan). RR-S5 contacts no one, so it needs no consent record.
+
+**Input.** Exactly `business_id` and `reviews`; each review exactly `review_id`, `days_ago` (int 0..36500), `stars`
+(int 1..5) and `owner_reply_after_days` (None or int 0..36500). Ids are 1-64 characters from `A-Z a-z 0-9 . _ -`
+(so look-alikes, invisibles, lone surrogates and full-width forms are refused), review ids are unique, at most 10,000
+reviews. Types are exact (bool is not int, str/dict/list subclasses are refused). Anything malformed raises ValueError
+and nothing else; the input is never changed. A `competitors` field is refused with its own reason, not ignored.
+
+**Rules** (the pool B definitions, written independently of the oracle). Window: reviews at most 730 days old. Burst:
+10 or more reviews whose ages differ by less than 3 days; every review on a burst day is set aside and the business
+gets `review_burst` with action `flag_not_score`. Gap: no organic review within 90 days (91 is a gap). Low reply
+rate: replied organic reviews under 30% (exactly 30% is not). Slow reply: median reply delay over 7 days. Star trend
+down: organic reviews of the last 180 days average 2.5 or fewer and older organic reviews average 4.0 or more, both
+sides non-empty. Decisions use integer arithmetic only; rounded display figures never decide.
+
+**Must never: suggest review gating or incentives (16 CFR Part 465).** Every emitted sentence is one of a fixed set
+(`ALLOWED_TEXTS`) with no input value interpolated. The set is screened at import by `ftc_screen` (gating, incentive
+and suppression wording) and the import fails if one trips it; each result is re-checked before it is returned, and a
+sentence outside the set, or one that trips the screen, raises RuntimeError. Guarding tests:
+`test_the_import_check_refuses_a_sentence_that_trips_the_screen`, `test_a_sentence_outside_the_fixed_set_is_never_emitted`,
+`test_an_incentive_sentence_is_never_emitted_even_if_added_to_the_set`, `test_no_input_value_ever_reaches_a_sentence`,
+`test_the_screen_catches_gating_incentive_and_suppression_wording` (22 positive controls) and
+`test_every_fixed_sentence_passes_the_ftc_screen`. Each of the guard's checks was removed in turn and a named test failed; the import-time call itself is pinned by `test_the_text_screen_runs_when_the_module_is_imported` (AEGIS RR-S5 round 1 found it untested).
+
+**Bars on the DEV seeds** (dev-a, dev-b, dev-c; 140 businesses each, 119 planted S5 findings in all: 40 / 36 / 43):
+the S5 classes and actions equal the answer key on every business, 0 mismatches; every planted trap (newest review
+at 90 and 91 days, reply delays of 7 and 8 days, a reply rate of exactly 30%, a burst of exactly 10, a replied review
+900 days old) is present and judged right.
+
+**Disclosed limits.**
+- **Competitor comparison is not built.** Pool B holds no competitor or map-pack data, so the spec bar "the
+  competitor set matches the map-pack top 3" cannot be measured; every result carries `competitors_not_measured`.
+- **The "±1 review" metric bar is not checked against a key:** pool B's key holds classes and actions, not metric
+  values. The metrics are reported (counts, newest organic age, reply rate, median reply delay, 180-day and older
+  averages) and the unit tests pin them on hand-built cases only.
+- Recency is judged on organic reviews only, so a burst never hides a gap; the pool oracle judges recency on every
+  review in the window. They differ only when a burst is the only activity inside 90 days, which pool B never
+  generates (it never plants a gap and a burst together).
+- No review in the window at all is reported as a recency gap, with the other metrics listed as not measured (pool B
+  never generates it).
+- A genuine review on a burst day is set aside with the burst. Reviews older than 730 days are never read, so a burst
+  straddling day 730 is judged on its in-window part only.
+- Pool B generates owner replies dated after the scan (a reply delay longer than the review's age: 18 / 16 / 28
+  reviews on dev-a / b / c). They are counted as replies, as the key expects, and listed under
+  `reply_dated_after_scan` for a person to check.
+- `ftc_screen` is a word list and misses wording it does not know; the fixed sentence set is the guard.
+
+## Amendment — RR-S1 form-works and reply-time tester (Nov 28 2026; MVP spec v0.1, service-business detection)
+
+`services/detection-py/src/agents/form_reply_tester.py`, one job: with the business's recorded consent, plan one
+tagged test lead per web form, then classify what the test run observed (did it submit, did the notification reach a
+watched inbox, how fast did a human reply). At MVP it is the deterministic evaluator only: standard library, pure
+functions, no network, no clock reads (`now` and the business's local time are inputs). The harness that submits
+forms and watches the ZBM test inbox and phone is not built; nothing here sends anything, and live wiring is off.
+
+Two calls: `plan_tests(business, now=, local_time=, tests_already_sent=)` decides what to submit or refuses;
+`evaluate(business, plan, observations)` classifies the observed run for that plan.
+
+| Must-never (spec) | Enforced by |
+|---|---|
+| Submit without recorded consent | The plan refuses `consent_missing` unless `consent.form_test is True` and `consent.recorded_at` is an int strictly before `now`; `consent_recorded_after_start` when it is at or after `now`; `outside_consent_window` outside the consented `[start, end)` local window. Consent for calls or DMs never covers a form test |
+| Submit more than the agreed number | At most `max_tests_per_type - tests_already_sent`, one per form (`test_limit_reached` when none remain; forms past the limit are listed, not submitted) |
+| Use a real person's identity | Every field comes from a fixed fictional persona (an `example.com` address carrying the test's tag, a 555-01xx number); no input can set an identity, and a form with a field the persona cannot fill is not submitted (`unknown_field`). The message says it is a consented ZBM test, so it is never a fake lead |
+| (Kill) a test sent without consent | `evaluate` rebuilds the plan from the business and the plan's exact-typed inputs, compares canonical forms, and uses only the rebuilt submissions; it raises ValueError for a plan it did not make (including consent withdrawn since planning), for any observation of a refused plan ("KILL"), for an observation of a test the plan does not hold, and ("KILL") for a test submitted at or before the consent record, before the plan's instant or outside the consented window (AEGIS round 1, below) |
+
+Classification, first rule that applies: `form_js_error` > `form_captcha_loop` > HTTP 429 (a person checks:
+`rate_limited`) > other 4xx/5xx `form_dead_endpoint` > a status outside 2xx, 302, 303 (a person checks) > fewer steps
+than the form has (a person checks) > `form_mail_to_spam` > `form_wrong_inbox` > no notification found (a person
+checks) > first human reply later than 240 minutes, measured in seconds (`form_slow_reply`; exactly 240 is not slow) >
+no human reply in a watch of at least 72 hours (`form_never_replied`; a shorter watch is for a person). Auto-replies
+are recorded and never count. Not faults: a passed checkbox or invisible captcha, a multi-step form (every step is
+completed), a honeypot (only listed, persona-allowlisted fields are filled; never a listed honeypot). Lost leads: the lead log's `form` rows not `handled`, the
+effect of the single finding; with two or more faulty forms they are not split (a person checks); with no finding they
+are surfaced for a person. Inputs are exact types, ASCII fixed forms and bounded sizes; malformed input raises
+ValueError only; inputs are never mutated.
+
+**Bars on the DEV seeds** (`services/detection-py/tests/test_form_reply_tester.py`, RR pool B, dev-a/b/c, 140
+businesses each): 0 mismatches against the answer key on 420 businesses: 151 RR-S1 findings (all seven classes; the
+broken-form classes js error 29, captcha loop 25, dead endpoint 20, spam folder 23, all detected), 18 consent
+refusals, 60 controls with no false finding (one of them correctly refuses for missing consent), 0 needing a person. Reply time equals the planted minute on all 308 measured replies
+(the 240 and 241 minute lines both occur). A second pass with two tests already sent fails closed on every site that
+rate-limits after two submits; a pass past the agreed three refuses every dev-a business. Mutants that fill the honeypot, stop
+at step one, or move the slow line to 239 or 241 minutes each disagree with the key.
+
+**Disclosed limits.** The pool carries no consent timestamp: the test harness records the world's on-file consent one
+day before the run. The caller supplies the business's local time (no time-zone arithmetic here) and the agent trusts
+it (AEGIS round 1: each `submitted_at` is now re-checked against every consent bound, below). Matching replies to a test (by the tag) and reading the
+business's notification folder are the harness's job; the agent classifies what it is given. "Never replied" means
+none within the 72-hour watch. Reported minutes are whole minutes rounded down from exact seconds. A silent failure
+(accepted, nothing delivered) is not a named class: a person checks. Unknown builders are not submitted. The
+classification order is the pool's: a form with two faults shows only the first. Cost per run is not measured here
+(the evaluator makes no paid call; the harness's cost will be).
+
+AEGIS round 1 for RR-S1 (Nov 28 2026, on 25795708; two Highs, fixed in the next commit, both probes replayed and
+refused):
+- **High: a forged plan defeated the agreed count.** `evaluate` compared the caller's plan with `!=`, so a tuple
+  subclass whose `__eq__` always said True passed six tests where consent allowed one (a `Submission` subclass
+  carried a filled honeypot and a non-persona email the same way). `evaluate` now never trusts the caller's
+  objects: it requires `type(plan) is TestPlan`, reduces the plan to nested tuples of exact built-in values (every
+  container and value checked with `type(x) is` before it is touched, so no caller method runs), rebuilds the plan
+  from the business and those exact inputs, refuses unless the two canonical forms are equal, and from then on uses
+  only the rebuilt plan's submissions. Dict keys are checked to be exact text by iteration before any key is hashed
+  or compared, so a key with a hostile `__eq__` cannot run either (the review's KeyboardInterrupt item).
+- **High: a test submitted before consent was recorded was accepted.** Every consent bound is now re-checked against
+  each observation's `submitted_at`, and a breach refuses the run as a "KILL": at or before `consent.recorded_at`,
+  before the plan's `now`, or outside the consented local window (the submission's local time is the plan's local
+  time plus the seconds since `now`; no time-zone change is assumed in between, and a later local day is outside).
+  Tests sit at -1, 0 and +1 s of each line. The `recorded_at` check is defence in depth: the plan already requires
+  `recorded_at < now <= submitted_at`, so removing that one check alone changes no test.
+- `honeypot_left_empty` is now derived from the filled fields against the listed honeypots (an optional
+  `hidden_fields` list on the form, which needs `honeypot_field` true) and the persona's allowlist. A listed field
+  that is also a listed honeypot is not submitted (`honeypot_ambiguous`); a honeypot named like a fillable field
+  (`phone`) is never filled. The pool's forms carry only the `honeypot_field` flag, so there only listed fields are
+  filled.
+- **Disclosed limit:** the agreed count is enforced against the caller's `tests_already_sent`. Keeping the ledger of
+  tests already sent under a consent is the harness's job, not this module's; a caller that understates it gets
+  more tests planned.
+## Amendment — RR-S4 Business Profile completeness scorer (Nov 28 2026; MVP spec v0.1, Revenue Recovery)
+
+`services/detection-py/src/agents/gbp_completeness.py` scores one business's Business-Profile-like listing, field by
+field, for what a caller or Google would find missing, empty or wrong (the revenue view, not the rank view).
+Deterministic, standard library only, pure (`score(listing, client_record, *, business_id)` returns a new dict); no
+network, clock or randomness; it never contacts the business, so it needs no test consent and never refuses on it.
+
+**Inputs (a fixed form).** The listing has exactly the twelve pool-B profile keys (`services` optional; when absent the
+field is `not_read`, never missing). The owner's record has exactly `main_phone` and `hours` (`also_answered_phones`
+optional: up to 10 numbers the owner confirmed ring the business, such as a call-tracking number). Anything outside the
+form raises `ValueError` and no other Exception except `MemoryError`: exact `type(x) is` checks (bool is not int; str, dict and list subclasses
+are refused), text at most 4096 characters, lists at most 200 items, photo counts 0..10^7, lone surrogates refused, a
+system id for `business_id`. An unreadable owner record refuses the whole run: nothing is judged against an unknown
+truth. The caller's input is never mutated.
+
+**Rules.**
+- *Missing* is exactly `None`; *empty* is exactly `""`, `[]`, a photo count of 0, or an hours object with no keys.
+  Every other value is present. A string (or a list entry) holding only spaces, format characters, combining marks or
+  blank fillers (Hangul fillers, the braille blank), after NFKC, is `needs_review`: a person checks, and it never
+  appears in a finding. This enforces the kill bar (0 false "missing" flags on present fields).
+- A service-area business with no address (None, "" or blank) is `not_applicable`, reported as
+  `not_a_fault: service_area_no_address`. Seasonal hours are reported as `not_a_fault: seasonal_hours` and never
+  excuse regular hours that differ from the owner's.
+- Phone: the shared NAP phone key (see below), so punctuation, spaces and a leading 1 are never a wrong phone. A key
+  that is neither the main phone's nor an `also_answered_phones` key is `wrong`. A phone the key cannot read, or one
+  holding any character that is not an ASCII digit, ASCII punctuation or the ASCII space after NFKC, is
+  `needs_review` (AEGIS round 1).
+- Hours: exactly `mon_fri`, `sat`, `sun`, each None or two "HH:MM" strings (a close of 24:00 allowed; open equal to
+  close refused). Any day that differs from the owner's is `wrong`.
+- Name, category, website, booking link, description, photos, attributes and services are scored for presence only.
+- Findings use pool B's classes (`gbp_missing_field`, `gbp_empty_field`, `gbp_wrong_phone`, `gbp_wrong_hours`), action
+  `report`, each carrying every faulty field (missing, then empty, then wrong, in `FIELD_ORDER`), the answer key's form.
+
+**Shared code with SEO-L4 (decision).** detection-py cannot import seo-py, and S4 needs exactly one NAP key, the phone
+key. `services/detection-py/src/agents/_nap_phone.py` holds `_fold` and `phone_key` copied verbatim from
+`services/seo-py/src/nap.py` and nothing else. `tests/test_gbp_completeness.py` fails if either function's source text
+differs from seo-py's (it names the function that drifted) and runs both copies over the same phone corpus. A change
+to the phone key is made in seo-py first and re-copied. A shared package was the alternative; it would need a
+packaging and deploy change for both services, which is out of scope for a fixture-only lane. The name, address and
+website keys are not copied: S4 does not compare those fields' content.
+
+**Bars measured on RR pool B** (DEV seeds dev-a, dev-b, dev-c, plus three sweep seeds s4-sweep-1..3; 140 profiles
+each, 840 profiles, 8400 pool fields): field-level accuracy 100% (0 field errors), 0 false "missing" or "empty"
+flags, 0 `needs_review` on pool data, every RR-S4 answer-key entry and both not-a-fault traps matched exactly
+(0 mismatches). The grader is shown to catch one planted false "missing" flag and a blind phone check. The test runs
+the generator and reads only `profile`, `main_phone` and the vertical pack's hours (the owner's onboarding hours in the
+pool); it never imports the oracle.
+
+**Disclosed limits.**
+- The owner's hours in the pool come from the vertical pack, the same table the generator plants from (the pool
+  README's known limit), so a wrong pack table would be wrong in both places.
+- Services, special-hours content, Q&A, posts, products, and photo quality or recency are not scored; the pool has no
+  such fields. Content of the website and booking link is not checked (a dead booking link reads as present).
+- The weighting is flat (`completeness` is a count of ok fields over scored fields); no field is weighted by revenue
+  impact, and no claim of parity with BrightLocal or Local Falcon audits is made.
+- A tracking number the owner did not list in `also_answered_phones` reads as a wrong phone.
+- Pool observation (not a blocker, never generated): the pool oracle flags `gbp_missing_field` for a non-service-area
+  profile with no address but leaves `address` out of its field list, and it does not flag a missing name; S4 lists
+  `address` and `name` when they are missing.
+
+AEGIS round 1 for RR-S4 (Nov 28 2026, Inquisitor on 6f79355a):
+- **High, fixed:** the hours check compared a dict's keys as a set before checking they were exact str, so a key that
+  hashed like "mon_fri" and raised inside `__eq__` let a RuntimeError escape, through the listing and the record.
+  Every dict (listing, record, both hours objects) now has its key types checked before any key comparison, and
+  `score` re-raises any other Exception from reading the input as `ValueError` (chained). `MemoryError` and the
+  BaseExceptions that are not Exceptions (KeyboardInterrupt, SystemExit, GeneratorExit) are never caught. Tests: a
+  hash-colliding key in the hours and at the top level of both the listing and the record, and the catch-all both ways.
+- **Review 1, fixed:** seven invisible non-Cf characters inside a phone (U+034F, U+FE0F, U+180B, U+3164, U+2800,
+  U+E0100, U+0085) scored ok. The phone is now judged only when, after NFKC, every character is an ASCII digit,
+  ASCII punctuation or the ASCII space; anything else, letters included ("Call 206-555-0127"), is `needs_review`.
+  A test runs every code point through the phone check.
+- **Review 2, fixed (wording):** `_blank` counts visible spacing accents (NFKC turns them into a space and a
+  combining mark) as blank; its docstring now says so. This fails safe: such a value goes to `needs_review`.
