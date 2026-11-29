@@ -253,7 +253,7 @@ class NegativeControls(unittest.TestCase):
     def test_every_planted_unreadable_form_is_unreadable_to_the_oracle(self):
         readers = {"hours": lambda t: ask_maps_oracle.read_hours(t, "America/Los_Angeles"),
                    "holiday_hours": lambda t: ask_maps_oracle.read_holiday(t, __import__("datetime").date(2026, 11, 20)),
-                   "price": ask_maps_oracle.read_price, "wait_time": ask_maps_oracle.read_wait,
+                   "price": lambda t: ask_maps_oracle.read_price(t, "tune_up"), "wait_time": ask_maps_oracle.read_wait,
                    "service_area": ask_maps_oracle.read_area}
         for topic, forms in ask_maps.UNREADABLE.items():
             for lang, texts in forms.items():
@@ -264,6 +264,76 @@ class NegativeControls(unittest.TestCase):
                             self.assertIs(ask_maps_oracle.read_yes_no(text, t), ask_maps_oracle.UNREAD, text)
                     else:
                         self.assertIs(readers[topic](text), ask_maps_oracle.UNREAD, text)
+
+
+class RoundOneTraps(unittest.TestCase):
+    """AEGIS SEO-L3 round 1: labelled prices, qualifier prices, the same start and end on a special day, and negated
+    service areas are planted, read as the rules say, and an oracle without the rule disagrees with the key."""
+
+    def test_the_round_one_cases_are_planted_with_their_verdicts(self):
+        want = {"price_label": "answered", "price_label_other": "needs_review", "price_qualifier": "needs_review",
+                "holiday_same_start_end": "needs_review", "area_negated": "needs_review"}
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            _subjects, key = ask_maps.generate(seed)
+            for q in _rows(key):
+                if q["case"] in want:
+                    self.assertEqual(q["verdict"], want[q["case"]], (seed, q))
+            seen = {q["case"] for q in _rows(key)}
+            self.assertTrue(set(want) <= seen, seed)
+
+    def test_the_oracle_holds_the_same_service_names_as_the_generator(self):
+        for svc, names in ask_maps.LABELS.items():
+            got = ask_maps_oracle._SERVICE_LABELS[svc].split("|")
+            self.assertEqual(set(got), {n.casefold() for n in names}, svc)
+
+    def test_a_service_label_is_read_and_any_other_label_or_qualifier_is_not(self):
+        for svc, (en, es) in ask_maps.LABELS.items():
+            for name in (en, es):
+                self.assertEqual(ask_maps_oracle.read_price(f"{name}: $179", svc), ("exact", 17900), name)
+                self.assertEqual(ask_maps_oracle.read_price(f"{name}: From $179", svc), ("from", 17900), name)
+        for lang in ("en", "es"):
+            for form in ask_maps.OTHER_LABELS[lang] + ask_maps.QUALIFIED_PRICES[lang]:
+                for svc in ask_maps.LABELS:
+                    self.assertIs(ask_maps_oracle.read_price(form.format(p="$179"), svc), ask_maps_oracle.UNREAD,
+                                  form)
+        self.assertIs(ask_maps_oracle.read_price("Oil change: $179", "tune_up"), ask_maps_oracle.UNREAD)
+
+    def test_every_negated_area_form_is_unreadable_to_the_oracle(self):
+        for lang in ("en", "es"):
+            for form in ask_maps.NEGATED_AREAS[lang]:
+                text = form.format(a="Phoenix", b="Tempe", c="Mesa")
+                self.assertIs(ask_maps_oracle.read_area(text), ask_maps_oracle.UNREAD, text)
+
+    def test_an_oracle_that_drops_any_label_disagrees(self):
+        real = ask_maps_oracle.read_price
+
+        def loose(text, service):
+            head, sep, tail = text.partition(":")
+            return real(tail.strip() if sep else text, service)
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "read_price", loose):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
+
+    def test_an_oracle_that_reads_the_same_start_and_end_as_a_day_disagrees(self):
+        real = ask_maps_oracle._special_value
+
+        def loose(periods):
+            a = ask_maps_oracle._hhmm(periods[0]["open"])
+            return (a, a + 1440) if periods[0]["open"] == periods[0]["close"] else real(periods)
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "_special_value", loose):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
+
+    def test_an_oracle_without_the_negation_words_disagrees(self):
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "_NEGATE", set()):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
 
 
 if __name__ == "__main__":

@@ -695,35 +695,68 @@ _PRICE_FORMS = (
 )
 
 
+# The names a price label may carry, per service id (English, Spanish). A label that is not one of its own service's
+# names is unreadable. The same table is held, separately, by the pool's generator and oracle.
+SERVICE_NAMES = {
+    "botox_consult": ("Botox consult", "Consulta de bótox"), "hydrafacial": ("HydraFacial",),
+    "laser_hair_removal_session": ("Laser hair removal", "Depilación láser"),
+    "cleaning": ("Cleaning", "Limpieza dental"), "new_patient_exam": ("New patient exam", "Examen inicial"),
+    "whitening": ("Whitening", "Blanqueamiento"), "free_case_review": ("Case review", "Revisión del caso"),
+    "diagnostic_visit": ("Diagnostic visit", "Visita de diagnóstico"), "tune_up": ("Tune-up", "Afinación"),
+    "after_hours_call_fee": ("After-hours call", "Llamada fuera de horario"),
+    "service_call": ("Service call", "Visita de servicio"),
+    "drain_cleaning": ("Drain cleaning", "Limpieza de drenajes"),
+    "water_heater_flush": ("Water heater flush", "Purga del calentador"),
+    "oil_change": ("Oil change", "Cambio de aceite"), "tire_rotation": ("Tire rotation", "Rotación de llantas"),
+    "multipoint_inspection": ("Inspection", "Inspección"),
+    "private_event_deposit": ("Private event deposit", "Depósito para eventos"),
+    "quote_review": ("Quote review", "Revisión de cotización"),
+}
+_LABELS = {k: frozenset(_norm(n) for n in v) for k, v in SERVICE_NAMES.items()}
+
+
 def _cents(n: str) -> int:
     whole, _, frac = n.replace(",", "").partition(".")
     return int(whole) * 100 + (int(frac) if frac else 0)
 
 
-def read_price(text: str):
+def read_price(text: str, service: Optional[str] = None):
     """("exact", cents), ("from", cents) or ("range", low, high); or the unreadable / declines markers. Amounts are
     US dollars written "$179", "$1,250.00", "US$179", "179 USD", "USD 179" or "179 dólares"; a decimal comma, three decimals
-    ("$1.790"), another currency, a unit ("/hr", "por hora") or a bare number is unreadable."""
+    ("$1.790"), another currency, a unit ("/hr", "por hora") or a bare number is unreadable.
+
+    A "label: price" claim is read only when the text before the first colon, after normalisation, is exactly one of
+    the names ``SERVICE_NAMES`` holds for ``service`` (the question's service); any other label makes the claim
+    unreadable, so no text is ever dropped to reach an answer. What follows the label must then be one of the forms
+    above as a whole string. Those forms hold no words but their own leads and joins ("from", "starting at",
+    "starts at", "starting from", "desde", "a partir de", "and up", "between ... and", "entre ... y", "de ... a",
+    "desde ... hasta", "to"), the currency words ("usd", "us$", "dólares") and the free forms (``_FREE``), and no
+    service name holds a qualifier, so a qualifier word anywhere else ("up to", "minimum", "per hour", "plus", "más",
+    "old", "approx." ...) leaves the claim unreadable. The fixed non-answers
+    ("Call for pricing", "Depende") are read as declines first."""
     t = _norm(text)
     if t is None:
         return _UNREAD
     t = _strip_end(t)
     if t in _NON_ANSWERS:
         return _DECLINE
-    m = re.fullmatch(r"([^\d$:]+):\s*(.+)", t)          # a label: "Drain cleaning: $179"
-    if m:
-        t = m.group(2)
+    label, sep, rest = t.partition(":")
+    if sep:
+        if label.strip() not in _LABELS.get(service, frozenset()):
+            return _UNREAD
+        t = rest.strip()
     if t in _FREE:
         return ("exact", 0)
     for kind, pat in _PRICE_FORMS:
         m = pat.fullmatch(t)
-        if m:
-            amounts = [_cents(g) for g in m.groups() if g is not None]
-            if kind == "range":
-                if len(amounts) != 2 or amounts[0] >= amounts[1]:
-                    return _UNREAD
-                return ("range", amounts[0], amounts[1])
-            return (kind, amounts[0])
+        if not m:
+            continue
+        amounts = [_cents(g) for g in m.groups() if g is not None]
+        if kind == "range":
+            if len(amounts) != 2 or amounts[0] >= amounts[1]:
+                return _UNREAD
+            return ("range", amounts[0], amounts[1])
+        return (kind, amounts[0])
     return _UNREAD
 
 
@@ -771,12 +804,28 @@ _AREA_STOP = frozenset({"area", "areas", "área", "áreas", "valley", "county", 
                         "etc", "zona", "zonas", "alrededores", "condado", "valle", "región", "region", "toda", "todo",
                         "todas", "todos", "cercanas", "más", "mas", "including", "incluyendo"})
 _CITY = re.compile(r"[a-záéíóúñü][a-záéíóúñü.' \-]*")
+# An area item with one of these words limits or negates the list ("Phoenix only", "but not Tempe"): unreadable.
+_AREA_NEGATION = frozenset({"not", "except", "but", "only", "excluding", "no", "excepto", "pero", "solo", "sólo",
+                            "menos"})
+AREA_MAX_WORDS = 4
+
+
+def _area_item_ok(item: str) -> bool:
+    """A city name: letters, dots, apostrophes, spaces and hyphens, at most ``AREA_MAX_WORDS`` words, and no region,
+    negation or qualifier word."""
+    if not item or not _CITY.fullmatch(item) or len(item.split()) > AREA_MAX_WORDS:
+        return False
+    words = set(re.split(r"[ .\-]+", item))
+    return not (words & _AREA_STOP or words & _AREA_NEGATION)
 
 
 def read_area(text: str):
     """A frozenset of city keys (``nap.city_key``: "St." and "Saint", "Ft." and "Fort" read alike), or the
     unreadable / declines markers. The list must follow a fixed lead ("We serve", "Servimos", "Service area:" ...);
-    an item that is a region rather than a city ("the whole valley", "greater Phoenix area") is unreadable."""
+    an item that is a region rather than a city ("the whole valley", "greater Phoenix area"), an item with a negation
+    or qualifier word (``_AREA_NEGATION``: "Phoenix only", "Phoenix but not Tempe", "excepto Mesa") and an item of
+    more than ``AREA_MAX_WORDS`` words are unreadable, never a city. Business Profile place names pass the same item
+    check (``_gbp``)."""
     t = _norm(text)
     if t is None:
         return _UNREAD
@@ -790,8 +839,7 @@ def read_area(text: str):
     keys = set()
     for item in items:
         item = item.strip()
-        if not item or not _CITY.fullmatch(item) or len(item.split()) > 5 or set(re.split(r"[ .\-]+", item)) & \
-                _AREA_STOP:
+        if not _area_item_ok(item):
             return _UNREAD
         key = nap.city_key(item, "", "")[0]
         if not key:
@@ -942,6 +990,8 @@ def _hours_periods(periods: list, what: str):
         o, c, d = _WEEK.index(od), _WEEK.index(cd), None
         s = int(ot[:2]) * 60 + int(ot[3:])
         e = 1440 if ct == "24:00" else int(ct[:2]) * 60 + int(ct[3:])
+        if e == s:
+            return _UNREAD                      # the same open and close time, on any days: never read as 24 hours
         if c == o and e > s:
             d = e
         elif c == (o + 1) % 7 and e <= s and ct != "24:00":
@@ -969,10 +1019,10 @@ def _special(f: dict, what: str):
             raise ValueError(f"{what}.periods[{n}]: times must be HH:MM")
         s = int(o[:2]) * 60 + int(o[3:])
         e = 1440 if c == "24:00" else int(c[:2]) * 60 + int(c[3:])
-        if e <= s:
-            e += 1440
         if e == s:
-            return _UNREAD
+            return _UNREAD                      # "09:00 to 09:00": checked before any next-day reading
+        if e < s:
+            e += 1440
         out.append((s, e))
     return _merge(out)
 
@@ -1042,7 +1092,8 @@ def _gbp(src: dict, ids: _Ids) -> list[_Claim]:
                 place = _obj(place, f"{what}.places[{m}]", {"city", "state"})
                 city = _str(place["city"], f"{what}.places[{m}].city", 200)
                 state = _str(place["state"], f"{what}.places[{m}].state", 64)
-                key = nap.city_key(city, state, "")[0] if _norm(city) is not None else ""
+                n_city = _norm(city)
+                key = nap.city_key(city, state, "")[0] if n_city is not None and _area_item_ok(n_city) else ""
                 if not key:
                     bad = True
                 keys.add(key)
@@ -1140,7 +1191,8 @@ def _value(c: _Claim, q: dict, home: str, as_of: date):
         return got.get(date.fromisoformat(q["date"]))
     if c.text is None:
         return c.structured
-    reader = {"hours": lambda t: read_hours(t, home), "price": read_price, "wait_time": read_wait,
+    reader = {"hours": lambda t: read_hours(t, home), "price": lambda t: read_price(t, c.param),
+              "wait_time": read_wait,
               "service_area": read_area}.get(c.topic)
     return reader(c.text) if reader else read_yes_no(c.text, c.topic)
 

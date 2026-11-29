@@ -1,9 +1,13 @@
 """Independent oracle for the SEO-L3 Ask-Maps readiness set.
 
 Re-derives every field of every answer row (verdict, reason, cited claim ids, and the fix with its action, targets,
-fact, fact source and priority) from the business record alone. It shares nothing with the generator or the agent
-beyond ``common``: its readers are whole-string patterns written for the forms this set renders (English and Spanish),
-and anything else is unreadable. The rule order it applies:
+fact, fact source and priority) from the business record alone. It imports nothing from the generator or the agent,
+only ``common``; its readers are whole-string patterns written for the forms this set renders (English and Spanish),
+and anything else is unreadable. It does hold its own copies of the same fixed vocabularies the generator and the agent
+hold (the service names a price label may carry, the yes / no sentences, the non-answers, the zone labels), and some
+patterns are written in the same shape as the agent's (the dollar amount), so a form missing from all three copies
+would be missed by all three; the price-label rule and the qualifier rule are written differently from the agent's
+(a split on the colon and a word scan here, a partition and one regular expression there). The rule order it applies:
 
 1. Two answers that disagree: ``stale`` / ``contradicted_by_newer`` when nothing is unavailable or unreadable and every
    disagreeing pair is an old profile claim against a fresh profile claim; otherwise ``conflicting``.
@@ -38,8 +42,9 @@ CASES = frozenset({
     "conflicting_owner_reply", "conflicting_threads_only", "stale_old_only", "stale_contradicted",
     "unsafe_review_only", "unsafe_owner_reply_only", "needs_review_unreadable", "hours_overnight", "hours_tz_shift",
     "hours_tz_conflict", "hours_tz_seasonal", "hours_appt", "hours_appt_conflict", "hours_24h", "hours_incomplete",
-    "holiday_last_year", "holiday_named", "price_from", "price_range", "price_thousands", "price_free",
-    "price_from_vs_exact", "area_abbrev", "area_subset", "wait_hour", "wait_range", "dep_conflict", "dep_agree",
+    "holiday_last_year", "holiday_named", "holiday_same_start_end", "price_from", "price_range", "price_thousands",
+    "price_free", "price_from_vs_exact", "price_label", "price_label_other", "price_qualifier", "area_abbrev",
+    "area_subset", "area_negated", "wait_hour", "wait_range", "dep_conflict", "dep_agree",
     "dep_none"})
 
 UNREAD = object()      # a claim on the topic that cannot be read
@@ -231,13 +236,25 @@ def _hhmm(v: str) -> int:
     return int(v[:2]) * 60 + int(v[3:])
 
 
-def gbp_hours(periods: list) -> dict:
+def gbp_hours(periods: list):
     out = {d: [] for d in range(7)}
     for p in periods:
+        if p["open_time"] == p["close_time"]:
+            return UNREAD                       # the same open and close time is never read as 24 hours
         d, s = _WEEKDAY[p["open_day"]], _hhmm(p["open_time"])
         e = _hhmm(p["close_time"]) + (1440 if p["close_day"] != p["open_day"] else 0)
         out[d].append((s, e))
     return {d: tuple(sorted(v)) for d, v in out.items()}
+
+
+def _special_value(periods: list):
+    """A special-hours day's openings; the same open and close time is unreadable, checked before any next day."""
+    if len(periods) != 1:
+        return UNREAD
+    a, b = _hhmm(periods[0]["open"]), _hhmm(periods[0]["close"])
+    if a == b:
+        return UNREAD
+    return (a, b) if b > a else (a, b + 1440)
 
 
 # ---------------------------------------------------------------- holidays
@@ -304,13 +321,44 @@ def _cents(n: str) -> int:
     return int(whole) * 100 + int(frac or 0)
 
 
-def read_price(text: str):
+_SERVICE_LABELS = {   # service id -> the names a price label may carry (English, Spanish)
+    "botox_consult": "botox consult|consulta de bótox", "hydrafacial": "hydrafacial",
+    "laser_hair_removal_session": "laser hair removal|depilación láser", "cleaning": "cleaning|limpieza dental",
+    "new_patient_exam": "new patient exam|examen inicial", "whitening": "whitening|blanqueamiento",
+    "free_case_review": "case review|revisión del caso", "diagnostic_visit": "diagnostic visit|visita de diagnóstico",
+    "tune_up": "tune-up|afinación", "after_hours_call_fee": "after-hours call|llamada fuera de horario",
+    "service_call": "service call|visita de servicio", "drain_cleaning": "drain cleaning|limpieza de drenajes",
+    "water_heater_flush": "water heater flush|purga del calentador", "oil_change": "oil change|cambio de aceite",
+    "tire_rotation": "tire rotation|rotación de llantas", "multipoint_inspection": "inspection|inspección",
+    "private_event_deposit": "private event deposit|depósito para eventos",
+    "quote_review": "quote review|revisión de cotización"}
+_QUAL_WORDS = {"from", "desde", "hasta", "minimum", "mínimo", "minimo", "plus", "más", "mas", "llame", "old",
+               "anterior", "around", "alrededor", "varies", "depende"}
+_QUAL_PAIRS = {("starting", "at"), ("starts", "at"), ("starting", "from"), ("up", "to"), ("per", "hour"),
+               ("per", "hr"), ("per", "day"), ("per", "visit"), ("por", "hora"), ("call", "for"), ("a", "partir")}
+
+
+def _qualified(t: str) -> bool:
+    """Any qualifier word in the text (a word scan; "approx." and "aprox." by prefix)."""
+    words = re.findall(r"[a-z0-9áéíóúñü]+", t)
+    return any(w in _QUAL_WORDS or w.startswith(("approx", "aprox")) for w in words) or \
+        any(pair in _QUAL_PAIRS for pair in zip(words, words[1:]))
+
+
+def read_price(text: str, service: str):
     t = _clean(text)
     if t in _DECLINE:
         return DECLINES
-    lm = re.fullmatch(r"([^\d:$]+): (.+)", t)
-    if lm:
-        t = lm.group(2)
+    parts = t.split(":")
+    if len(parts) > 2:
+        return UNREAD
+    if len(parts) == 2:
+        if parts[0].strip() not in _SERVICE_LABELS.get(service, "").split("|"):
+            return UNREAD                       # only the service's own name may label a price
+        t = parts[1].strip()
+    lead = re.match(r"(from|starting at|desde|a partir de) (?=\$)", t)
+    if _qualified(t[lead.end():] if lead else t):
+        return UNREAD
     if t in ("free", "no charge", "gratis", "sin costo"):
         return ("exact", 0)
     for pat, kind in ((rf"(?:from|starting at|desde|a partir de) \${_N}", "from"), (rf"\${_N}\+", "from"),
@@ -352,7 +400,14 @@ def read_wait(text: str):
 
 _STOP = {"area", "área", "valley", "whole", "greater", "toda", "zona", "metropolitana", "county", "region",
          "surrounding", "all", "entire"}
+_NEGATE = {"not", "except", "but", "only", "excluding", "no", "excepto", "pero", "solo", "sólo", "menos"}
 _CITY_ABBR = {"ft": "fort", "mt": "mount", "st": "saint", "n": "north"}
+
+
+def _city_item(x: str) -> bool:
+    """A list item that can be a city: at most four words, none a region or negation word."""
+    words = set(x.replace(".", " ").replace("-", " ").split())
+    return bool(x) and len(x.split()) <= 4 and not words & (_STOP | _NEGATE)
 
 
 def _city(name: str) -> str:
@@ -373,7 +428,7 @@ def read_area(text: str):
     else:
         return UNREAD
     items = [x for x in re.split(r",\s*(?:and\s+)?|\s+(?:and|&|y)\s+", t)]
-    if not items or any(not x or set(x.split()) & _STOP for x in items):
+    if not items or not all(_city_item(x) for x in items):
         return UNREAD
     return frozenset(_city(x) for x in items)
 
@@ -416,7 +471,7 @@ def _claims(b: dict, q: dict) -> list[dict]:
                 return r
             return r[1] if r[0].isoformat() == q["date"] else None
         if topic == "price":
-            return read_price(t)
+            return read_price(t, q["service"])
         if topic == "wait_time":
             return read_wait(t)
         if topic == "service_area":
@@ -432,14 +487,15 @@ def _claims(b: dict, q: dict) -> list[dict]:
             if topic == "hours" and f["kind"] == "regular_hours":
                 v = gbp_hours(f["periods"])
             elif topic == "holiday_hours" and f["kind"] == "special_hours" and f["date"] == q["date"]:
-                v = "closed" if f["closed"] else (_hhmm(f["periods"][0]["open"]), _hhmm(f["periods"][0]["close"]))
+                v = "closed" if f["closed"] else _special_value(f["periods"])
             elif topic == "price" and f["kind"] == "service" and f["service"] == q["service"] and f["price"]:
                 p = f["price"]
                 v = ("exact", p["units"] * 100 + p["nanos"] // 10_000_000) if p["currency_code"] == "USD" else UNREAD
             elif topic == "service_offered" and f["kind"] == "service" and f["service"] == q["service"]:
                 v = True
             elif topic == "service_area" and f["kind"] == "service_area":
-                v = frozenset(_city(p["city"]) for p in f["places"]) if f["places"] else DECLINES
+                v = (frozenset(_city(p["city"]) for p in f["places"]) if all(
+                    _city_item(p["city"].casefold()) for p in f["places"]) else UNREAD) if f["places"] else DECLINES
             elif f["kind"] == "attribute" and ATTR_TOPIC.get(f["attribute"]) == topic:
                 v = f["value"]
             if v is not None:

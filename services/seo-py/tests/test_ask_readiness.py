@@ -226,6 +226,187 @@ def test_a_holiday_form_not_read_exactly_matches_the_holiday_question_and_is_unr
     assert (v.verdict, v.cited) == ("needs_review", ("web:p1:s1",))
 
 
+# ---------------------------------------------------------------- AEGIS round 1: labels, qualifiers, equal times, areas
+def _price(text, service="tune_up", gbp_cents=None):
+    gbp = [] if gbp_cents is None else [{"id": "gbp:svc", "kind": "service", "updated_days_ago": 10,
+                                         "service": service, "price": {"currency_code": "USD",
+                                                                       "units": gbp_cents // 100,
+                                                                       "nanos": gbp_cents % 100 * 10_000_000}}]
+    return biz(questions=[{"question_id": "q1", "topic": "price", "service": service}], gbp=gbp,
+               web=[("price", text, 3, service)])
+
+
+def test_inquisitor_repro_a_label_never_drops_a_qualifier():
+    """The round 1 repro (price_label.py), copied: "Starting at $179" against a $179 profile price is a from-price
+    against an exact price; adding a colon after the qualifier must not turn it into an answer."""
+    def v(text):
+        return one(_price(text, "drain", 17900)).verdict
+    plain, colon = v("Starting at $179"), v("Starting at: $179")
+    upto_plain, upto_colon = v("Up to $179"), v("Up to: $179")
+    unit_plain, unit_colon = v("$179/hr"), v("Per hour: $179")
+    assert not (plain == "conflicting" and colon == "answered")          # the repro's CLAIM_FALSIFIED condition
+    assert (plain, colon, upto_plain, upto_colon, unit_plain, unit_colon) == \
+        ("conflicting", "needs_review", "needs_review", "needs_review", "needs_review", "needs_review")
+
+
+@pytest.mark.parametrize("text, want", [
+    ("Tune-up: $179", ("exact", 17900)), ("TUNE-UP:   $179.00", ("exact", 17900)),
+    ("Afinación: $179", ("exact", 17900)),
+    ("Tune-up: From $179", ("from", 17900)), ("Afinación: Desde $179", ("from", 17900)),
+    ("Tune-up: $150-$200", ("range", 15000, 20000)), ("Tune-up: Free", ("exact", 0))])
+def test_a_label_that_is_the_services_own_name_is_read(text, want):
+    assert ar.read_price(text, "tune_up") == want
+    assert verdict(_price(text, gbp_cents=want[1] if want[0] == "exact" else None)) == ("answered", "consistent")
+
+
+@pytest.mark.parametrize("text", [
+    "Starting at: $179", "Up to: $179", "Per hour: $179", "Plus parts: $179", "Desde: $179", "Call for pricing. Old "
+    "rate: $179", "Old rate: $179", "Special offer: $179", "Precio anterior: $179", "Oil change: $179",
+    "Tune-up special: $179", "Tune up: $179", "Tune-up: Up to $179", "Tune-up: $179: parts", "Tune-up (old): $179",
+    ": $179", "Tune-up: Call for pricing"])
+def test_a_label_that_is_not_the_services_own_name_is_unreadable(text):
+    assert ar.read_price(text, "tune_up") is ar._UNREAD
+    assert verdict(_price(text, gbp_cents=17900)) == ("needs_review", "unreadable")
+
+
+def test_a_label_without_a_known_service_is_never_read():
+    assert ar.read_price("Tune-up: $179") is ar._UNREAD
+    assert ar.read_price("Tune-up: $179", "made_up_service") is ar._UNREAD
+    assert ar.read_price("$179") == ("exact", 17900)
+
+
+@pytest.mark.parametrize("text", [
+    "Up to $179", "$179 plus parts", "Minimum $179", "Mínimo $179", "Minimo $179", "Hasta $179", "$179 más IVA",
+    "$179 mas IVA", "Approx. $179", "Approximately $179", "Aprox. $179", "Around $179", "Alrededor de $179",
+    "Varies: $179", "Depende: $179", "$179 per visit", "$179 per day", "$179 por hora", "Call for $179",
+    "Llame: $179", "Old $179", "$179 anterior", "From $179 plus parts", "Desde $179 más IVA", "From from $179",
+    "Starting at $179 per hour", "Desde $179 hasta $250 más IVA"])
+def test_a_qualifier_anywhere_in_a_price_is_unreadable(text):
+    assert ar.read_price(text, "tune_up") is ar._UNREAD
+    assert verdict(_price(text, gbp_cents=17900)) == ("needs_review", "unreadable")
+
+
+QUALIFIERS = ("starting at", "from", "desde", "a partir de", "up to", "hasta", "minimum", "mínimo", "per hour",
+              "per hr", "per day", "per visit", "por hora", "plus", "más", "call for", "llame", "old", "anterior",
+              "approx.", "aprox.", "around", "alrededor", "varies", "depende")
+BASE_PRICES = ("$179", "Tune-up: $179", "$179 USD", "$150-$200", "Free", "Tune-up: From $179", "Desde $179",
+               "Between $150 and $200")
+
+
+def test_no_service_name_holds_a_qualifier_word():
+    for names in ar.SERVICE_NAMES.values():
+        for name in names:
+            words = ar._norm(name).replace("-", " ").split()
+            assert not any(q in words or " ".join(words).startswith(q + " ") for q in QUALIFIERS), name
+
+
+@pytest.mark.parametrize("qualifier", QUALIFIERS)
+def test_a_qualifier_added_anywhere_to_a_read_form_is_unreadable(qualifier):
+    """Every form is read as a whole string, so a qualifier before, after or inside it is never dropped."""
+    for base in BASE_PRICES:
+        assert ar.read_price(base, "tune_up") not in (ar._UNREAD, ar._DECLINE), base
+        label, sep, rest = base.rpartition(": ")
+        variants = [f"{qualifier} {base}", f"{base} {qualifier}", f"{base} ({qualifier})", f"{qualifier}: {base}"]
+        if sep:
+            variants += [f"{label} {qualifier}: {rest}", f"{label}: {qualifier} {rest}"]
+        for text in variants:
+            if qualifier in ("starting at", "from", "desde", "a partir de") and \
+                    text in (f"{qualifier} $179", f"{qualifier} $179 USD", f"Tune-up: {qualifier} $179"):
+                assert ar.read_price(text, "tune_up") == ("from", 17900), text      # the from form itself
+                continue
+            assert ar.read_price(text, "tune_up") is ar._UNREAD, text
+
+
+@pytest.mark.parametrize("text, want", [
+    ("From $179", ("from", 17900)), ("Starting at $179", ("from", 17900)), ("Starts at $179", ("from", 17900)),
+    ("Starting from $179", ("from", 17900)), ("Desde $179", ("from", 17900)), ("A partir de $179", ("from", 17900)),
+    ("Desde $179 hasta $250", ("range", 17900, 25000)), ("$179 and up", ("from", 17900)),
+    ("Call for pricing", ar._DECLINE), ("Depende", ar._DECLINE), ("Llame para cotizar", ar._DECLINE)])
+def test_the_forms_read_exactly_keep_their_lead(text, want):
+    assert ar.read_price(text, "tune_up") == want
+
+
+@pytest.mark.parametrize("periods", [[{"open": "09:00", "close": "09:00"}], [{"open": "00:00", "close": "00:00"}],
+                                     [{"open": "09:00", "close": "12:00"}, {"open": "14:00", "close": "14:00"}]])
+def test_special_hours_with_the_same_open_and_close_are_unreadable(periods):
+    """Mutant killed: checking equality after the next-day reading (the round 1 finding: 09:00-09:00 read as 24 h)."""
+    q = [{"question_id": "q1", "topic": "holiday_hours", "date": "2026-12-24"}]
+    sp = {"id": "gbp:special_hours:2026-12-24", "kind": "special_hours", "date": "2026-12-24", "closed": False,
+          "periods": periods, "updated_days_ago": 3}
+    v = one(biz(questions=q, gbp=[sp]))
+    assert (v.verdict, v.reason, v.fix.targets) == ("needs_review", "unreadable", ("gbp:special_hours:2026-12-24",))
+
+
+def test_special_hours_past_midnight_and_to_24_00_are_still_read():
+    q = [{"question_id": "q1", "topic": "holiday_hours", "date": "2026-12-31"}]
+    for periods, text in (([{"open": "18:00", "close": "02:00"}], "Dec 31: 6pm-2am"),
+                          ([{"open": "09:00", "close": "24:00"}], "Dec 31: 9am-midnight")):
+        sp = {"id": "gbp:sp", "kind": "special_hours", "date": "2026-12-31", "closed": False, "periods": periods,
+              "updated_days_ago": 3}
+        assert verdict(biz(questions=q, gbp=[sp], web=[("holiday_hours", text, 3)])) == ("answered", "consistent")
+
+
+@pytest.mark.parametrize("close_day", ["MONDAY", "TUESDAY"])
+def test_regular_hours_with_the_same_open_and_close_are_unreadable(close_day):
+    """Every hours reader: the same time on the next day is not read as 24 hours either."""
+    periods = GBP_9_5[1:] + [{"open_day": "MONDAY", "open_time": "09:00", "close_day": close_day,
+                              "close_time": "09:00"}]
+    v = one(biz(gbp=[hours_field(periods)]))
+    assert (v.verdict, v.reason, v.fix.targets) == ("needs_review", "unreadable", ("gbp:regular_hours",))
+    whole_day = [{"open_day": "TUESDAY", "open_time": "00:00", "close_day": "TUESDAY", "close_time": "24:00"}]
+    assert ar._hours_periods(whole_day, "periods")[1] == ((0, 1440),)       # 00:00 to 24:00 is still a whole day
+
+
+@pytest.mark.parametrize("text", ["Mon-Sun 9am-9am", "Daily 09:00-09:00", "Dec 24: 9am-9am", "24 de diciembre: de 9:00 "
+                                  "a 9:00", "Mon-Sun 12am-12am"])
+def test_text_hours_with_the_same_start_and_end_are_unreadable(text):
+    topic = "holiday_hours" if "24" in text.split(":")[0] else "hours"
+    q = [{"question_id": "q1", "topic": topic, **({"date": "2026-12-24"} if topic == "holiday_hours" else {})}]
+    assert verdict(biz(questions=q, web=[(topic, text, 3)])) == ("needs_review", "unreadable")
+
+
+@pytest.mark.parametrize("text", [
+    "We serve Phoenix only", "We serve Phoenix but not Tempe", "We serve Phoenix and Tempe, but not Mesa",
+    "We serve Phoenix, except Tempe", "Serving Phoenix and Tempe, excluding Mesa", "We serve only Phoenix",
+    "We serve Phoenix, no Tempe", "We serve Phoenix and not Tempe", "Servimos solo Phoenix", "Servimos sólo Phoenix",
+    "Servimos Phoenix y Tempe, pero no Mesa", "Servimos Phoenix, excepto Tempe", "Atendemos Phoenix menos Tempe",
+    "We serve Phoenix-only", "We serve Phoenix and the lake towns up north",
+    "Servimos Phoenix y los pueblos junto al lago"])
+def test_a_negated_or_qualified_area_item_is_never_a_city(text):
+    gbp = [{"id": "gbp:area", "kind": "service_area", "updated_days_ago": 10,
+            "places": [{"city": "Phoenix", "state": "AZ"}]}]
+    b = biz(questions=[{"question_id": "q1", "topic": "service_area"}], gbp=gbp, web=[("service_area", text, 3)])
+    assert verdict(b) == ("needs_review", "unreadable")
+    assert ar.read_area(text) is ar._UNREAD
+
+
+def test_an_area_item_of_four_words_is_read_and_five_is_not():
+    assert ar.read_area("We serve Phoenix and Rancho Palos Verdes Estates") == \
+        frozenset({"phoenix", "rancho palos verdes estates"})
+    assert ar.read_area("We serve Phoenix and Rancho Palos Verdes Estates West") is ar._UNREAD
+
+
+@pytest.mark.parametrize("city", ["Phoenix only", "Not Tempe", "Mesa excepto Gilbert", "One Two Three Four Five"])
+def test_a_negated_profile_place_is_never_a_city(city):
+    gbp = [{"id": "gbp:area", "kind": "service_area", "updated_days_ago": 10,
+            "places": [{"city": "Phoenix", "state": "AZ"}, {"city": city, "state": "AZ"}]}]
+    assert verdict(biz(questions=[{"question_id": "q1", "topic": "service_area"}], gbp=gbp)) == \
+        ("needs_review", "unreadable")
+
+
+def test_an_unreadable_claim_keeps_old_against_new_a_conflict():
+    """Mutant killed: dropping ``not unread`` from the superseded rule. Old profile against fresh profile is stale only
+    when no claim on the question is unreadable; an unreadable claim could be the one that disagrees."""
+    q = [{"question_id": "q1", "topic": "parking"}]
+    web = [("parking", "There is no parking on site", 900)]
+    faq = [("parking", "There is parking on site", 10)]
+    assert verdict(biz(questions=q, web=web, faq=faq)) == ("stale", "contradicted_by_newer")
+    b = biz(questions=q, web=web + [("parking", "No problem!", 5)], faq=faq)
+    v = one(b)
+    assert (v.verdict, v.reason) == ("conflicting", "sources_disagree")
+    assert v.cited == ("faq:1", "web:p1:s1", "web:p2:s1")
+
+
 # ---------------------------------------------------------------- formatting is never a disagreement
 SAME_WEEK = ["Mon-Fri 9am-5pm; Sat-Sun closed", "Mon–Fri 09:00–17:00; Sat–Sun closed",
              "Weekdays 9 AM - 5 PM; Closed weekends", "Monday through Friday: 9:00 a.m. to 5:00 p.m.; Saturday: closed; "
@@ -696,7 +877,8 @@ def test_the_spec_bars_on_the_dev_seeds_in_english_and_in_spanish():
              for lg in ("en", "es")}
     traps = {"hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal", "hours_overnight", "hours_appt",
              "hours_appt_conflict", "hours_24h", "holiday_named", "holiday_last_year", "price_from", "price_range",
-             "price_thousands", "price_free", "price_from_vs_exact"}
+             "price_thousands", "price_free", "price_from_vs_exact", "price_label", "price_label_other",
+             "price_qualifier", "holiday_same_start_end", "area_negated"}
     for seed in ("dev-a", "dev-b", "dev-c"):
         subjects, key = _pool().generate(seed)
         by_id = {k["business_id"]: k for k in key}

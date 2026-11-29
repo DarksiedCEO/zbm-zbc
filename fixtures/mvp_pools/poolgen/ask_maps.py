@@ -62,9 +62,10 @@ GENERIC = ("answered_single", "answered_multi", "answered_format", "answered_old
 EXTRA = {
     "hours": ("hours_overnight", "hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal", "hours_appt",
               "hours_appt_conflict", "hours_24h", "hours_incomplete"),
-    "holiday_hours": ("holiday_last_year", "holiday_named"),
-    "price": ("price_from", "price_range", "price_thousands", "price_free", "price_from_vs_exact"),
-    "service_area": ("area_abbrev", "area_subset"),
+    "holiday_hours": ("holiday_last_year", "holiday_named", "holiday_same_start_end"),
+    "price": ("price_from", "price_range", "price_thousands", "price_free", "price_from_vs_exact", "price_label",
+              "price_label_other", "price_qualifier"),
+    "service_area": ("area_abbrev", "area_subset", "area_negated"),
     "wait_time": ("wait_hour", "wait_range"),
 }
 DEP_CASES = ("dep_conflict", "dep_agree", "dep_none")
@@ -145,6 +146,19 @@ BOOL_FORMS = {   # topic -> lang -> (affirmative forms, negative forms)
                           "es": (("Servicio de emergencia 24/7", "Ofrecemos servicio de emergencia"),
                                  ("No ofrecemos servicio de emergencia", "Sin servicio de emergencia"))},
 }
+# Round 1 traps (AEGIS SEO-L3 r1). A label that is not the service's own name, and a qualifier word anywhere in a price,
+# make the price unreadable: nothing is dropped to reach an answer. {p} is the price as "$179".
+OTHER_LABELS = {"en": ("Special offer: {p}", "Old rate: {p}", "Starting at: {p}", "Parts and labor: {p}"),
+                "es": ("Oferta: {p}", "Precio anterior: {p}", "Desde: {p}", "Mano de obra: {p}")}
+QUALIFIED_PRICES = {"en": ("Up to {p}", "{p} plus parts", "Minimum {p}", "Around {p}", "Approx. {p}",
+                           "{p} per hour"),
+                    "es": ("Hasta {p}", "Mínimo {p}", "{p} más materiales", "Aprox. {p}", "Alrededor de {p}",
+                           "{p} por hora")}
+# A service-area list limited or negated by a word, or an item longer than four words: never a city.
+NEGATED_AREAS = {"en": ("We serve {a} only", "We serve {a} and {b}, but not {c}", "We serve {a}, except {c}",
+                        "Serving {a} and {b}, excluding {c}", "We serve {a} and the lake towns up north"),
+                 "es": ("Servimos solo {a}", "Servimos {a} y {b}, pero no {c}", "Servimos {a}, excepto {c}",
+                        "Atendemos {a} menos {c}", "Servimos {a} y los pueblos junto al lago")}
 UNREADABLE = {
     "hours": {"en": ("Mon-Fri 9-5", "Mon-Fri 9:00-5:00", "Mon-Fri 9am-5pm PST", "Usually open mornings"),
               "es": ("Lun-Vie 9-5", "Lun-Vie 9:00-5:00", "Normalmente abierto por las mañanas")},
@@ -762,6 +776,19 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         q.add("web", "A", ctx.fresh(s), text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang,
                                                              "h_closed_first" if a == "closed" else "h_named", False))
         return done("answered", "consistent")
+    if case == "holiday_same_start_end":
+        (m, d), y = ctx.holiday
+        x = s.pick((540, 600, 720))
+        if s.chance(1, 2):
+            iso = f"{y}-{m:02d}-{d:02d}"
+            q.add("gbp", "X", ctx.fresh(s), gbp={"id": f"gbp:special_hours:{iso}", "kind": "special_hours",
+                                                  "date": iso, "closed": False,
+                                                  "periods": [{"open": _h24(x, True), "close": _h24(x, True)}]})
+        else:
+            text = (f"{MONTH_SHORT[m]} {d}: {_ampm(x, 'compact')}-{_ampm(x, 'compact')}" if lang == "en" else
+                    f"{d} de {MONTH_LONG[m][1]}: de {_h24(x, False)} a {_h24(x, False)}")
+            q.add(s.pick(("web", "faq")), "X", ctx.fresh(s), text=text)
+        return done("needs_review", "unreadable")
     if case in ("price_from", "price_range", "price_thousands", "price_free"):
         kinds = ctx.profile_kinds(topic, _gbp_ok(topic, a))
         if "gbp" in kinds:
@@ -771,10 +798,32 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
             kind = s.pick([k for k in kinds if k != "gbp"])
             q.add(kind, "A", ctx.fresh(s), text=render_price(a, lang, st, None, case == "price_thousands" and st % 2 == 0))
         return done("answered", "consistent")
+    if case == "price_label":
+        kinds = ctx.profile_kinds(topic, _gbp_ok(topic, a))
+        if "gbp" in kinds and s.chance(1, 2):
+            profile(a, "A", kinds=["gbp"])
+        label = LABELS[ctx.price_service][lang == "es"]
+        for st in s.shuffled(range(3))[: s.between(1, 2)]:
+            q.add(s.pick(("web", "faq")), "A", ctx.fresh(s), text=render_price(a, lang, st, label, False))
+        return done("answered", "consistent")
+    if case in ("price_label_other", "price_qualifier"):
+        amt = "$" + _money(a[1] or 9900, False)
+        forms = (OTHER_LABELS if case == "price_label_other" else QUALIFIED_PRICES)[lang]
+        q.add(s.pick(("web", "faq", "review")), "X", ctx.fresh(s), text=s.pick(forms).format(p=amt))
+        if s.chance(1, 2):
+            profile(a, "A", kinds=["gbp"])
+        return done("needs_review", "unreadable")
     if case == "price_from_vs_exact":
         profile(a, "A", kinds=["gbp"])
         q.add(s.pick(("web", "faq")), "B", ctx.fresh(s), text=render_price(b, lang, s.below(3), None, False))
         return done("conflicting", "sources_disagree")
+    if case == "area_negated":
+        cities = s.shuffled(CITIES[ctx.state])
+        text = s.pick(NEGATED_AREAS[lang]).format(a=cities[0], b=cities[1], c=cities[2])
+        q.add(s.pick(("web", "faq")), "X", ctx.fresh(s), text=text)
+        if s.chance(1, 2):
+            profile(a, "A", kinds=["gbp"])
+        return done("needs_review", "unreadable")
     if case == "area_abbrev":
         profile(a, "A", kinds=["gbp"])
         q.add(s.pick(("web", "faq")), "A", ctx.fresh(s), text=render_area(tuple(s.shuffled(a)), lang, s.below(3),
