@@ -65,11 +65,27 @@ LENIENT_KEYS = ("Disallow /", "Disallowed: /", "Disalow: /", "Dissallow: /", "Di
                 "Disallaw: /", "User-agents: *", "Disalow /", "Diasllow\t/", "Disallowed /", "Disallow=/",
                 "Disallow\uff1a/", "Disalowed: /", "Dissallowing /", "Disallaw-all: /", "Diasllowing: /",
                 "DISALLAW_ALL: /", "Disallow\u00a0/")
+def _part_of(prefix: str) -> tuple:
+    """The crawlers whose token letters contain the letters of ``prefix`` as a proper part (no crawler has an exact
+    group in the scenarios that use this)."""
+    lead = "".join(ch for ch in prefix.lower() if "a" <= ch <= "z")
+    return tuple(c for c in CRAWLERS if lead and lead != "".join(ch for ch in c.lower() if "a" <= ch <= "z")
+                 and lead in "".join(ch for ch in c.lower() if "a" <= ch <= "z"))
+
+
+# (rules, path) where a robots.cc-style reader and the RFC reading decide differently (AEGIS C3 round 8)
+# ("z" / "%7A": no base path starts with it); the flag says "Disallow: /" also blocks every other path
+ROBOTS_CC_CASES = ((("Disallow: /", "Allow: /%7A"), "/z", True), (("Disallow: /", "Allow: /z"), "/%7A", True),
+                   (("Disallow: /", "Allow: /%c3%a9"), "/%c3%a9", True), (("Disallow: /%7A",), "/z", False),
+                   (("Allow: /shop/index.html", "Disallow: /shop/"), "/shop/", False),
+                   (("Disallow: /%7A\u00e9", "Allow: /*xxxxxxx"), "/%7A%C3%A9xxxxxxx", False))
 # (group token, crawlers it is a proper part of): none of them has an exact group in this scenario
 PARTIAL_AGENTS = (("Claude", ("ClaudeBot",)), ("SearchBot", ("OAI-SearchBot",)), ("OAI", ("OAI-SearchBot",)),
                   ("Perplexity", ("PerplexityBot",)), ("Bing", ("Bingbot",)), ("Google", ("Google-Extended",)),
                   ("Extended", ("Google-Extended",)),
                   ("bot", ("OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Bingbot")),
+                  ("Claude3", ("ClaudeBot",)), ("Claude.ai", ("ClaudeBot",)), ("Claude 3", ("ClaudeBot",)),
+                  ("bot2", ("OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Bingbot")),
                   ("Bot", ("OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Bingbot")))
 # characters other readers end a line at (Python's splitlines); any of them anywhere is review for every crawler
 LINE_SEPARATORS = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
@@ -78,7 +94,7 @@ STAR_FORMS = ("* all", "*\tall crawlers", "*\x0bcrawlers", "*bot", "*/1.0", "\u0
               "\uff0a", "\u2217", "%2A")
 SEPARATORS = ("\u2028", "\u2029", "\x85", "\x0b", "\x0c")
 
-PER_PATH = frozenset({"specificity_ambiguous", "path_ambiguous_encoding"})
+PER_PATH = frozenset({"specificity_ambiguous", "path_ambiguous_encoding", "reader_disagreement"})
 WHOLE_SITE = frozenset({"robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks", "probe_denied"})
 BLOCKING = frozenset({"robots_disallowed", "robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks",
                       "probe_denied"})
@@ -95,7 +111,7 @@ ROBOTS_SCENARIOS = (
     ("rules_before_agent", 4), ("empty_disallow", 5), ("googlebot_is_not_extended", 5),
     ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4), ("malformed_star_agent", 6),
     ("mixed_spelling_specificity", 10), ("lenient_key", 6), ("separator_hides_directive", 5), ("underscore_agent", 5),
-    ("partial_agent", 6),
+    ("partial_agent", 6), ("robots_cc_differs", 6), ("long_line", 3),
     ("ascii_ws_star", 3),
 )
 HTTP_SCENARIOS = (
@@ -204,14 +220,20 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
         cut = s.between(1, len(t) - 1)
         lines += ["", f"User-agent: {t[:cut]}{s.pick(INVISIBLES)}{t[cut:]}", "Disallow: /"]
         out[t]["reasons"].add("robots_ambiguous_user_agent")
+        for c in _part_of(t[:cut]):
+            out[c]["reasons"].add("robots_ambiguous_user_agent")   # Google reads the leading run as the token
     elif scenario == "lookalike_agent":
         i, ch = LOOKALIKE[t]
         lines += ["", f"User-agent: {t[:i]}{ch}{t[i + 1:]}", "Disallow: /"]
         out[t]["reasons"].add("robots_ambiguous_user_agent")
+        for c in _part_of(t[:i]):
+            out[c]["reasons"].add("robots_ambiguous_user_agent")
     elif scenario == "invalid_utf8_agent":
         cut = s.between(1, len(t) - 1)
         lines += ["", f"User-agent: {t[:cut]}\udcff{t[cut:]}", "Disallow: /"]    # the byte 0xFF on the wire
         out[t]["reasons"].add("robots_ambiguous_user_agent")
+        for c in _part_of(t[:cut]):
+            out[c]["reasons"].add("robots_ambiguous_user_agent")
     elif scenario == "separator_in_rule":
         need("/blog/post-1")
         lines += ["", f"User-agent: {t}", f"Disallow: /blog/{s.pick(SEPARATORS)}Allow: /"]
@@ -226,7 +248,7 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
     elif scenario == "unreserved_escape_rule":
         need("/~user/home")
         lines += ["", f"User-agent: {t}", s.pick(["Disallow: /%7Euser/", "Disallow: /%7euser/"])]
-        block(t, "/~user/home")
+        out[t]["reasons"].add("reader_disagreement")   # RFC decodes %7E and blocks; robots.cc compares literally
     elif scenario == "wildcard_bomb":
         lines += ["", f"User-agent: {t}", "Disallow: /*a*b*c*d", "Allow: /"]
         out[t]["reasons"].add("robots_suspect_rule")
@@ -312,6 +334,17 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
                   "Allow: /"]
         for c in CRAWLERS:
             out[c]["reasons"].add("robots_suspect_rule")     # readers disagree on the key: every crawler, review
+    elif scenario == "robots_cc_differs":
+        rules, path, others_blocked = s.pick(ROBOTS_CC_CASES)
+        need(path)
+        lines += ["", f"User-agent: {t}", *rules]
+        out[t]["reasons"].add("reader_disagreement")
+        if others_blocked:
+            block(t, *[p for p in paths if p != path])
+    elif scenario == "long_line":
+        lines += ["", f"User-agent: {t}", "Disallow:" + " " * (16_664 + s.below(50)) + "/private"]
+        for c in CRAWLERS:
+            out[c]["reasons"].add("long_line")
     elif scenario == "invalid_agent_unrelated":
         lines += ["", s.pick(["User-agent: Some Other Bot", "User-agent: (fixture crawler)", "User-agent: /tools"]),
                   "Disallow: /"]

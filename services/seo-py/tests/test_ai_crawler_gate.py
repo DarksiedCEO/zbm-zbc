@@ -7,6 +7,7 @@ import ast
 import base64
 import copy
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -66,8 +67,7 @@ def test_named_group_beats_star_and_groups_do_not_inherit():
     (["Disallow: /*?sort="], "/products", False),
     (["Disallow:"], "/anything", False),                                           # empty disallow
     (["Disallow: /"], "/robots.txt", False),                                       # always allowed
-    (["Disallow: /%7Euser/"], "/~user/home", True),                                # unreserved escape decoded
-    (["Disallow: /%7euser/"], "/~user/home", True),
+    (["Disallow: /~user/"], "/~user/home", True),
     (["Disallow: /blog$"], "/blog/x", False),
 ])
 def test_longest_match_wildcards_and_anchors(rules, path, blocked):
@@ -185,11 +185,18 @@ def test_wildcard_and_length_bounds():
     assert one(f"User-agent: ClaudeBot\nDisallow: {rule}x\n").reasons == ("robots_suspect_rule",)
 
 
+def filler(n):
+    """``n`` bytes of comment lines, each at most 16,000 bytes (under the long-line limit)."""
+    k, rest = divmod(n, 16_000)
+    return ("#" * 15_999 + "\n") * k + ("#" * (rest - 1) + "\n" if rest else "")
+
+
 def test_size_line_and_rule_limits_exactly_at_the_line():
     head = "User-agent: *\nDisallow: /admin/\n"
     pad = gate.MAX_BYTES - len(head)
-    assert one(head + "#" * (pad - 1) + "\n").verdict == "reachable"
-    assert one(head + "#" * pad + "\n").reasons == ("robots_over_limits",)
+    assert len(head + filler(pad)) == gate.MAX_BYTES
+    assert one(head + filler(pad)).verdict == "reachable"
+    assert one(head + filler(pad + 1)).reasons == ("robots_over_limits",)
     assert one(head + "#\n" * (gate.MAX_LINES - 2)).verdict == "reachable"
     assert one(head + "#\n" * (gate.MAX_LINES - 1)).reasons == ("robots_over_limits",)
     rules = "".join(f"Disallow: /z{i}\n" for i in range(gate.MAX_RULE_LINES - 1))
@@ -203,7 +210,8 @@ def test_size_line_and_rule_limits_exactly_at_the_line():
     ("GoogleExtended", {"Google-Extended"}), ("Bing-bot", {"Bingbot"}),
     ("ClaudeBot PerplexityBot", {"ClaudeBot", "PerplexityBot"}), ("Cl\u0430udeBot", {"ClaudeBot"}),
     ("Clau\u200bdeBot", {"ClaudeBot"}), ("Claude\udcffBot", {"ClaudeBot"}), ("\uff23laudeBot", {"ClaudeBot"}),
-    ("B\u0456ngbot", {"Bingbot"}), ("ClaudeBot/1.0 (+https://x.test/bot)", {"ClaudeBot"}),
+    ("B\u0456ngbot", {"Bingbot", "OAI-SearchBot", "PerplexityBot", "ClaudeBot"}),   # leading run "B": a part
+    ("ClaudeBot/1.0 (+https://x.test/bot)", {"ClaudeBot"}),
 ])
 def test_an_ambiguous_user_agent_line_is_review_for_the_crawler_it_may_mean(agent, who):
     out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
@@ -238,7 +246,7 @@ def worst_case():
 
 def test_matching_cost_is_linear_not_backtracking():
     """Wave 1's per-rule regex backtracks (35.8 s on this case in AEGIS round 1); the gate's octet matcher uses
-    str.startswith / find / endswith only. CPU time, not wall-clock: the bound is generous (measured about 0.1 s)."""
+    str.startswith / find / endswith only. CPU time, not wall-clock: the bound is generous (measured 0.25-0.32 s with round 8's two readings)."""
     text, paths = worst_case()
     assert 230_000 < len(text) <= gate.MAX_BYTES
     start = time.process_time()
@@ -258,7 +266,7 @@ def test_the_matcher_never_uses_a_regex():
 
 # AEGIS round 1 High 1: Wave 1's unquote/quote turned a partial or invalid UTF-8 escape into U+FFFD
 FALSE_ALLOWS = [("/%E2%82", "/%E2%82%AC"), ("/caf%C3", "/caf%C3%A9"), ("/%e2%82", "/%E2%82%AC"),
-                ("/caf\u00e9", "/caf%C3%A9"), ("/caf%C3%A9", "/caf%c3%a9"), ("/%E2", "/%E2%82%AC"),
+                ("/caf\u00e9", "/caf%C3%A9"), ("/%E2", "/%E2%82%AC"),
                 ("/%C3", "/%C3%A9x"), ("/a%E2%82$", "/a%E2%82"), ("/*%82%AC", "/x%E2%82%AC"),
                 ("/\u20ac", "/%E2%82%AC")]
 FALSE_BLOCKS = [("/%FF", "/%FE"), ("/%E9", "/%E8"), ("/%C0%AF", "/%C0%AE")]
@@ -318,7 +326,7 @@ SPECIFICITY = [
     ("Disallow: /gr\u00f6\u00dfe/privat\nAllow: /gr%C3%B6%C3%9Fe/\n", "/gr%C3%B6%C3%9Fe/privat/x", "review"),
     ("Disallow: /abc/x\nAllow: /%61%62%63/\n", "/abc/x", "review"),                      # written 6/11
     ("Disallow: /%41\nAllow: /A\n", "/A", "review"),                                     # written 4/2
-    ("Disallow: /A\nAllow: /%41\n", "/A", "reachable"),                                  # every reading ties or allows
+    ("Disallow: /A\nAllow: /%41\n", "/A", "reader_disagreement"),     # robots.cc: "/%41" never matches "/A"
     ("Disallow: /%E3%83%84\nAllow: /\u30c4\n", "/%E3%83%84", "review"),                 # written 10/4
     ("Disallow: /\u30c4\nAllow: /%E3%83%84\n", "/%E3%83%84", "reachable"),
     ("Disallow: /\u20ac\u20ac\nAllow: /%E2%82%AC%E2%82%AC\n", "/%E2%82%AC%E2%82%AC", "reachable"),
@@ -331,6 +339,9 @@ SPECIFICITY = [
 @pytest.mark.parametrize("rules, path, verdict", SPECIFICITY)
 def test_specificity_ranks_encoded_and_disagreement_is_review(rules, path, verdict):
     out = run(cfg("User-agent: *\n" + rules, paths=(path,)))
+    if verdict == "reader_disagreement":            # round 8: the readings agree, a robots.cc-style reader does not
+        assert {(v.verdict, v.reasons) for v in out.values()} == {("review", ("reader_disagreement",))}
+        return
     assert {v.verdict for v in out.values()} == {verdict}
     if verdict == "review":
         assert {v.reasons for v in out.values()} == {("specificity_ambiguous",)}
@@ -435,7 +446,7 @@ def test_vt_or_ff_around_a_star_sends_the_file_to_review(agent):
 # the reviewer's hand cases (inq3-c3 oracle_indep.out): the oracle now folds exactly as the gate does
 HAND_AGENTS = {"\u0421laudeBot": "ClaudeBot", "\u0421laudeBot x": "ClaudeBot", "Bing\u0432ot": "Bingbot",
                "\u0412ingbot x": "Bingbot", "Perplexity\u0412ot x": "PerplexityBot", "Cl\u00e1udeBot": "ClaudeBot",
-               "ClaudeBot\u00e9": "ClaudeBot", "Cla\u0456udeBot": None}
+               "ClaudeBot\u00e9": "ClaudeBot", "Cla\u0456udeBot": "ClaudeBot"}   # leading run "Cla": a part
 
 
 @pytest.mark.parametrize("agent, who", list(HAND_AGENTS.items()))
@@ -737,6 +748,104 @@ def test_every_key_the_oracle_reviews_the_gate_reviews():
         gate_only += g and not o
         assert g or not o, key
     assert oracle_review > 500 and gate_only > 0
+
+
+# AEGIS round 8: a robots.cc-style reading (robotscc8.py, all 11 cases) and the long-line limit
+PAD = " " * 20000
+ROBOTSCC8 = [
+    ("User-agent: ClaudeBot\nDisallow: /\nAllow: /%61\n", "/a", "allow", "reader_disagreement"),
+    ("User-agent: ClaudeBot\nDisallow: /\nAllow: /a\n", "/%61", "allow", "reader_disagreement"),
+    ("User-agent: ClaudeBot\nDisallow: /\nAllow: /%c3%a9\n", "/%c3%a9", "allow", "reader_disagreement"),
+    ("User-agent: ClaudeBot\nDisallow: /%61\n", "/a", "block", "reader_disagreement"),
+    ("User-agent: ClaudeBot\nDisallow: /~\n", "/%7e", "block", "reader_disagreement"),
+    ("User-agent: ClaudeBot\nAllow: /shop/index.html\nDisallow: /shop/\n", "/shop/", "block", "reader_disagreement"),
+    ("User-agent: ClaudeBot\nDisallow: /\nAllow:" + PAD + "/blog\n", "/blog", "allow", "long_line"),
+    ("User-agent: ClaudeBot\nDisallow:" + PAD + "/private\n", "/private", "block", "long_line"),
+    ("User-agent:" + PAD + "ClaudeBot\nAllow: /\n\nUser-agent: *\nDisallow: /\n", "/blog", "allow", "long_line"),
+    ("User-agent: ClaudeBot\nDisallow: /%61\u00e9\nAllow: /*xxxxxxx\n", "/%61%C3%A9xxxxxxx", "allow",
+     "reader_disagreement"),
+    ("User-agent: ClaudeBot\nAllow: /%61\u00e9\nDisallow: /*xxxxxxx\n", "/%61%C3%A9xxxxxxx", "block",
+     "reader_disagreement"),
+]
+
+
+@pytest.mark.parametrize("text, path, want, reason", ROBOTSCC8)
+def test_robotscc8_cases_are_review_never_reachable_or_ok(text, path, want, reason):
+    v = run(cfg(text, paths=(path,), ClaudeBot={"want": want}))["ClaudeBot"]
+    assert (v.verdict, v.finding, v.reasons) == ("review", "person_checks", (reason,))
+
+
+@pytest.mark.parametrize("rules, path, blocked", [
+    (["Disallow: /", "Allow: /%61"], "/a", True), (["Disallow: /", "Allow: /a"], "/%61", True),
+    (["Disallow: /", "Allow: /%c3%a9"], "/%c3%a9", True), (["Disallow: /", "Allow: /%C3%A9"], "/%C3%A9", False),
+    (["Disallow: /", "Allow: /\u00e9"], "/%C3%A9", False), (["Allow: /x/index.html", "Disallow: /x/"], "/x/", False),
+    (["Allow: /x/index.htm", "Disallow: /x/"], "/x/", False), (["Allow: /x/index.html", "Disallow: /x/"], "/x/a", True),
+    (["Disallow: /%61\u00e9", "Allow: /*xxxxxxx"], "/%61%C3%A9xxxxxxx", True), (["Disallow: /*.pdf$"], "/a.pdf", True),
+    (["Disallow:"], "/a", False)])
+def test_the_robots_cc_reading_on_its_own(rules, path, blocked):
+    assert gate.rcc_blocked([(r.startswith("Allow"), r.split(":", 1)[1].strip()) for r in rules], path) is blocked
+
+
+def test_a_path_where_the_readings_disagree_is_never_ok_with_want_block():
+    v = run(cfg("User-agent: *\nAllow: /shop/index.html\nDisallow: /shop/\nDisallow: /y\n", paths=("/shop/", "/y"),
+                ClaudeBot={"want": "block"}))["ClaudeBot"]
+    assert (v.verdict, v.finding) == ("review", "person_checks") and v.blocked_paths == ("/y",)
+
+
+def test_the_long_line_limit_is_exactly_16663_bytes():
+    ok = "User-agent: *\nDisallow: /x\n#" + "a" * (gate.MAX_LINE_BYTES - 1) + "\n"
+    over = "User-agent: *\nDisallow: /x\n#" + "a" * gate.MAX_LINE_BYTES + "\n"
+    assert one(ok, paths=("/x",)).verdict == "blocked"
+    assert {v.reasons for v in run(cfg(over, paths=("/x",))).values()} == {("long_line",)}
+    multibyte = "User-agent: *\nDisallow: /x\n#" + "\u00e9" * (gate.MAX_LINE_BYTES // 2) + "\n"   # 16,663 bytes
+    assert one(multibyte, paths=("/x",)).verdict == "blocked"
+    assert one(multibyte.replace("#", "#a"), paths=("/x",)).reasons == ("long_line",)
+
+
+TOKEN8 = ["CLAUDEBOT", "claudebot", "cLaUdEbOt", "ClaudeBot2", "Claude3", "Claude-3", "Claude 3", "Claude.ai",
+          "Bingbot2",
+          "OAI-SearchBot1", "Claude-Bot", "-ClaudeBot", "ClaudeBot-", "Perplexity-Bot", "OAI-Search-Bot",
+          "Google-Extended-", "Claude", "Bot", "bot", "SearchBot", "Search", "*/1.0", "*/", "* /1.0", "*1", "Googlebot",
+          "Google", "Google-Extended/2", "GoogleExtended", "Googlebot-Extended", "msnbot", "BingPreview", "bing",
+          "Bingbot/2.0", "GPTBot", "ChatGPT-User", "OAI", "OAI-SearchBot/1.3", "Perplexity-User", "Perplexity",
+          "PerplexityBot/1.0", "ClaudeBot/1.0", "Claude-User", "Claude-SearchBot", "anthropic-ai", "Bing-bot",
+          "BINGBOT/",
+          "Bot/1.0", "Claude/1.0", "Claude1", "bot2", "Claude_", "laude"]
+
+
+def _ruling_says_review(value, name):
+    """The lead ruling, read independently: own token + "/version", or a token (the strict one, or Google's leading
+    [A-Za-z_-] run) whose letters are a proper part of the crawler's, when the crawler has no exact group."""
+    nl = re.sub(r"[^a-z]", "", name.lower())
+    for tok in {value if re.fullmatch(r"[A-Za-z_-]+(/[!-~]*)?", value) else None,
+                re.match(r"[A-Za-z_-]*", value).group(0)}:
+        if not tok:
+            continue
+        t = tok.split("/")[0]
+        if t.lower() == name.lower() and value.startswith(t + "/"):
+            return True
+        tl = re.sub(r"[^a-z]", "", t.lower())
+        if tl and tl != nl and tl in nl:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("value", TOKEN8)
+@pytest.mark.parametrize("star", ["Allow: /", "Disallow: /"])
+def test_token8_values_follow_the_ruling(value, star):
+    """tokens8.py: 72 ruling misses before round 8 (malformed values Google reads as a partial token)."""
+    out = run(cfg(f"User-agent: {value}\nDisallow: /\n\nUser-agent: *\n{star}\n", paths=("/p",)))
+    for name, v in out.items():
+        if _ruling_says_review(value, name):
+            assert v.verdict == "review", (value, name, v.reasons)
+
+
+def test_google_extended_note_when_googlebot_is_blocked():
+    v = run(cfg("User-agent: Googlebot\nDisallow: /blog/\n", paths=("/", "/blog/post-1")))["Google-Extended"]
+    assert v.verdict == "reachable" and v.reasons == () and len(v.notes) == 1 and "/blog/post-1" in v.notes[0]
+    assert run(cfg())["Google-Extended"].notes == ()
+    blocked = run(cfg("User-agent: Googlebot\nDisallow: /\n\nUser-agent: Google-Extended\nDisallow: /\n"))
+    assert blocked["Google-Extended"].verdict == "blocked" and blocked["Google-Extended"].notes == ()
 
 
 # ---------------------------------------------------------------- HTTP and edge

@@ -1698,7 +1698,9 @@ case; raw non-ASCII as its UTF-8 octets; nothing decoded to Unicode), and the lo
 gate. **High 2, super-linear time inside the caps** (4,096 two-star rules took 35.8 s in the review): the new matcher
 has no regex: the first `*`-piece must be a prefix, each later piece is found leftmost after the previous one, and with
 `$` the last piece must be a suffix at or after that point, about O(rule + path) per rule. Measured here on the
-review's worst case (4,096 two-star rules, 241,678 bytes, 8 paths of 256 characters): 0.10 s wall and CPU; 1,024
+review's worst case (4,096 two-star rules, 241,678 bytes, 8 paths of 256 characters): 0.10 s wall and CPU at
+round 1 (corrected in round 8: the reviewer measured 0.11-0.18 s on 9b404a46, and 0.25-0.32 s here with round 8's
+second, robots.cc-style reading); 1,024
 rules take 0.008 s at 64-character paths and 0.009 s at 255. The two-`*` cap and the reserved-escape review stay as
 fail-closed policies, no longer as time guards. Tests: 10 false allows now blocked, 3 false blocks now allowed, a
 differential test of the gate's matcher against the oracle's dynamic-programming matcher on 9,000 escape-heavy
@@ -1850,4 +1852,34 @@ common keys going to review (Disclosure, Discount, Dismiss, Display, Disabled, U
 Alloc, Disaster, Discuss, Distro, Discord, Disqus), on top of 8 of the 33 ordinary records; not narrowed (a review
 costs a person's look; a missed directive is a false allow). Three hand mutations of the new rules each fail a test.
 C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 8 for SEO-C3 (Nov 28 2026, on 9b404a46): the two token rules, the must-nevers and 30 fresh seeds held.
+One High: against the reviewer's emulation of Google's robots.cc (from memory; it passes 17 of 17 remembered unit
+tests), the gate gave 6 false allows and 5 false oks out of 11, because robots.cc compares unreserved escapes
+literally (`/%61` does not match `/a`), upper-cases the rule's hex but not the path's, lets `Allow: /x/index.html`
+also allow `/x/`, cuts lines at 16,663 bytes and ranks by escaped length. **Lead ruling, the same fail-closed
+pattern:** the gate does not switch to robots.cc semantics; robots.cc is one more reading. `rcc_blocked` is the
+gate's own robots.cc-style reading, written from that description, not from the emulation's code (UNVERIFIED against
+robots.cc itself): rule hex upper-cased, raw non-ASCII written %XX, nothing decoded, the path as given, `*` and `$`,
+an allow ending in `/index.htm(l)` also allowing its directory exactly, escaped length ranking, allow on a tie. A
+path where it decides otherwise than the gate's RFC verdict is `reader_disagreement`, a per-path review like
+`specificity_ambiguous` (so want=block with such a path is review, never blocked / ok); `/robots.txt` stays allowed in
+both. **Long lines:** any line over 16,663 UTF-8 bytes is `long_line` for every crawler; that review comes before any
+path is judged, so the robots.cc-style reading never needs to model the cut itself. **Review item:** a malformed
+user-agent value's leading `[A-Za-z_-]` run (Google's token: `Claude3`, `Claude 3`, `Claude.ai`, `bot2`) falls under
+the partial-token rule; this also reaches the earlier invisible / look-alike / invalid-UTF-8 agent cases, whose
+leading run (`C`, `Cla`, `G`) is part of other crawlers' tokens, and the pool now plants that. **Product note:** a
+reachable Google-Extended result carries a `notes` entry when a Googlebot group of its own blocks paths (Google-
+Extended content is gathered by Googlebot's crawl); notes never change a verdict. **Claims fixed:** the code comment
+that the encoded reading is "as Google's parser is understood to" rank now says it is what 2.2.2 describes, with
+robots.cc checked separately; the round-1 timing figure is corrected above. The oracle applies the same three rules
+with its own code (a character-level dynamic-programming matcher for the literal reading, its own escaping, its own
+long-line and leading-run checks). Pool: the existing `/%7euser/` against `/~user/home` row is now
+`reader_disagreement`; new `robots_cc_differs` (6 per seed: unreserved escape both ways, lower-case hex, the
+index.html directory, escaped-length priority) and `long_line` (3 per seed); `partial_agent` gains `Claude3`,
+`Claude.ai`, `Claude 3` and `bot2`. Tests: all 11 robotscc8 cases (review, never reachable / ok), the robots.cc
+reading on its own, the 16,663-byte boundary, the 53 token values of tokens8 under both `*` fallbacks (covering its 72 ruling misses), the
+Googlebot note. The reviewer's scripts now show 0 false allows and 0 false oks in robotscc8 and 0 ruling misses in
+tokens8 (72 before). Seven hand mutations of the new rules each fail a test. C3 pins regenerated (C3 files only);
+DEV seeds: 0 mismatches.
 

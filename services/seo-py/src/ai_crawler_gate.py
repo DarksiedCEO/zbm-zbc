@@ -50,6 +50,8 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   test runs on the first word of a line with no colon, cut at any Unicode whitespace, "=" or a look-alike colon
   ("Disalow /x", "Disallow=/x", NBSP or a full-width colon), whatever follows it, since a lenient reader takes these
   as the directive;
+- a malformed user-agent value's leading [A-Za-z_-] run (what Google reads as the token: "Claude3", "Claude 3",
+  "Claude.ai", "bot2") is a partial token under the rule below when its letters are a proper part of a crawler's;
 - review ``line_separator`` for every crawler when the file holds VT, FF, FS, GS, RS, NEL, U+2028 or U+2029
   anywhere (Python's ``splitlines`` readers, Wave 1 among them, end a line there, so a comment or Sitemap value can
   hide a directive; RFC 9309 does not). This also covers VT or FF around a user-agent value;
@@ -72,7 +74,15 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   matching rule wins, allow on a tie. The same winner is also computed with the decoded count and the as-written
   count; when the three readings disagree on allow or block, the path is review ``specificity_ambiguous``, never a
   guess. An empty disallow matches nothing, /robots.txt is always allowed; a disallowed path is
-  ``robots_disallowed``.
+  ``robots_disallowed``;
+- a robots.cc-style reading is computed beside it (``rcc_blocked``, written from the reviewer's description of
+  Google's parser, UNVERIFIED against its source): rules compared literally with their hex upper-cased and raw
+  non-ASCII as %XX, unreserved escapes NOT decoded, the path exactly as given; an allow ending in /index.htm(l) also
+  allows its directory ("/x/$"); the longest rule by escaped length wins, allow on a tie. A path where it decides
+  otherwise than the gate is ``reader_disagreement`` (review); like the other per-path reviews it makes a want=block
+  crawler review, never ok;
+- review ``long_line`` for every crawler when any line is longer than 16,663 UTF-8 bytes (Google's parser cuts it
+  there); this review comes before any path is judged, so the robots.cc-style reading never needs to model the cut.
 
 HTTP (not Google-Extended): no baseline ``baseline_not_fetched``, a baseline that is not 2xx ``baseline_not_ok``
 (nothing else is judged: the site is not answering anyone); no probe ``probe_not_fetched``, no edge results
@@ -87,6 +97,8 @@ When the client wants the crawler blocked and a path is ``specificity_ambiguous`
 verdict is ``review`` even if another path is blocked, unless a whole-site block (robots 5xx, a CDN / WAF /
 bot-fight block or a refused verified probe) already covers every path: an ambiguous path may be reachable.
 Finding against the client's wish: ``ok``, ``blocked_but_wanted``, ``reachable_but_unwanted`` or ``person_checks``.
+Notes (information only, never a verdict): a reachable Google-Extended result says when a Googlebot group of its own
+blocks paths, since Google-Extended content is gathered by Googlebot's crawl.
 """
 
 from __future__ import annotations
@@ -109,10 +121,11 @@ BLOCKING = frozenset({"robots_disallowed", "robots_unreachable", "cdn_blocks", "
 REVIEW_REASONS = frozenset({"robots_not_fetched", "robots_redirect_unresolved", "robots_rate_limited",
                             "robots_over_limits", "robots_suspect_rule", "robots_ambiguous_user_agent",
                             "path_ambiguous_encoding", "specificity_ambiguous", "line_separator",
+                            "reader_disagreement", "long_line",
                             "baseline_not_fetched",
                             "baseline_not_ok", "probe_not_fetched",
                             "edge_not_reported", "probe_inconclusive", "probe_conflict", "spoofed_probe_denied"})
-PER_PATH_REVIEW = frozenset({"specificity_ambiguous", "path_ambiguous_encoding"})
+PER_PATH_REVIEW = frozenset({"specificity_ambiguous", "path_ambiguous_encoding", "reader_disagreement"})
 WHOLE_SITE_BLOCKS = frozenset({"robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks", "probe_denied"})
 FIX_LAYER = {"robots_disallowed": "robots", "robots_unreachable": "robots", "cdn_blocks": "cdn", "waf_blocks": "waf",
              "bot_fight_blocks": "bot_fight", "probe_denied": "origin"}
@@ -130,6 +143,7 @@ MAX_REDIRECTS_FOLLOWED = 5
 _EOL = re.compile(r"\r\n|\r|\n")
 _AGENT = re.compile(r"\*|([A-Za-z_-]+)(?:/[!-~]*)?")      # a bare "*", or a token with an optional "/version"
 _UA_STRIP = " \t\x0b\x0c"                      # ASCII whitespace a reader strips around a user-agent value
+_LEADING_TOKEN = re.compile(r"[A-Za-z_-]*")      # the run Google's parser reads as the product token
 # "*" and the characters that look like it; a malformed value holding any of these may be read as the global group
 STAR_LIKE = frozenset("*\uff0a\ufe61\u2217\u204e\u066d\u2731\u2732\u2733\u273a\u2722\u22c6\u2055\u2042"
                       "\u2051\u229b\ua673\u273b\u273d\u274b\u2736\u20f0\U0001031f")
@@ -167,6 +181,7 @@ class CrawlerVerdict:
     blocked_paths: tuple        # sorted paths robots.txt blocks
     evidence: tuple             # what each reason rests on, as text
     handoff: Optional[Handoff]
+    notes: tuple = ()           # information that does not change the verdict
 
 
 @dataclass(frozen=True)
@@ -429,6 +444,7 @@ class _View:
     over_limits: bool = False
     suspect_all: bool = False
     line_separator: bool = False
+    long_line: bool = False
     parsed: Optional[robots_parser.Robots] = None
     suspect_groups: set = field(default_factory=set)
     ambiguous: set = field(default_factory=set)
@@ -451,6 +467,8 @@ def _read(text: str) -> _View:
     if len(lines) > MAX_LINES:
         view.over_limits = True
         return view
+    view.long_line = any(len(line) > MAX_LINE_BYTES // 4 and len(line.encode("utf-8", "surrogatepass")) > MAX_LINE_BYTES
+                         for line in lines)
     out, groups, in_agents, rule_lines = [], 0, False, 0
     for raw in lines:
         body = raw.split("#", 1)[0].strip(" \t")
@@ -483,6 +501,9 @@ def _read(text: str) -> _View:
             else:
                 folded = _letters(value)
                 view.ambiguous.update(n for n in CRAWLERS if _TOKEN_LETTERS[n] in folded)
+                run = _letters(_LEADING_TOKEN.match(value).group(0))   # Google reads the leading [A-Za-z_-] run
+                view.partial.update(n for n in CRAWLERS
+                                    if run and run != _TOKEN_LETTERS[n] and run in _TOKEN_LETTERS[n])
                 if _star_like(value):
                     view.ambiguous.update(CRAWLERS)    # "* all", "*/1.0", NBSP + "*": may be the global group
                 out.append("user-agent: " + _PLACEHOLDER)
@@ -528,10 +549,54 @@ def encoded_length(pattern: str) -> int:
     return size
 
 
-# The specificity readings: the encoded one ranks (as Google's parser is understood to, UNVERIFIED); the decoded one
+# The specificity readings: the encoded one ranks (it is what 2.2.2's "percent-encoded prior to comparison" describes;
+# robots.cc itself is checked separately as its own reading, ``rcc_blocked``); the decoded one
 # (AEGIS round 3) and the as-written one (round 2) are checked, and any disagreement is review, never a guess.
 READINGS = (("encoded", encoded_length), ("decoded", lambda p: len(octets(p))),
             ("written", lambda p: len(p.encode("utf-8", "surrogatepass"))))
+
+
+MAX_LINE_BYTES = 16_663       # Google's parser cuts a line there (reviewer's emulation of robots.cc: UNVERIFIED)
+
+
+def rcc_form(text: str) -> str:
+    """A rule as a robots.cc-style reader compares it: raw non-ASCII written %XX (UTF-8), every existing escape's hex
+    upper-cased, nothing decoded (so "%61" stays "%61", not "a"); raw ASCII, "*" and "$" as they are. A path is
+    compared exactly as given (its escapes are not upper-cased)."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "%" and i + 3 <= n and _HEX2.fullmatch(text, i + 1, i + 3):
+            out.append("%" + text[i + 1:i + 3].upper())
+            i += 3
+            continue
+        out.append(ch if ch.isascii() else "".join(f"%{b:02X}" for b in ch.encode("utf-8", "surrogatepass")))
+        i += 1
+    return "".join(out)
+
+
+def rcc_blocked(rules: list, path: str) -> bool:
+    """Is ``path`` blocked under the robots.cc-style reading: literal comparison of ``rcc_form`` rules against the
+    path as given, with "*" and "$"; an allow ending in "/index.htm" or "/index.html" also allows its directory
+    exactly ("/x/$"); the longest rule by escaped length wins, allow on a tie; an empty disallow matches nothing."""
+    best = None
+    for allow, pattern in rules:
+        if pattern == "" and not allow:
+            continue
+        form = rcc_form(pattern)
+        forms = [form]
+        if allow:
+            for tail in ("/index.html", "/index.htm"):
+                if form.endswith(tail):
+                    forms.append(form[:len(form) - len(tail) + 1] + "$")
+                    break
+        for f in forms:
+            anchored = f.endswith("$")
+            if not matches((tuple((f[:-1] if anchored else f).split("*")), anchored), path):
+                continue
+            if best is None or len(f) > best[0] or (len(f) == best[0] and allow and not best[1]):
+                best = (len(f), allow)
+    return best is not None and not best[1]
 
 
 def _winner(matching: list, measure) -> Optional[str]:
@@ -587,6 +652,9 @@ def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, path
                  if (kind == "named" and any(a.lower() == name.lower() for a in g.agents))
                  or (kind == "star" and "*" in g.agents))
     reasons, evidence = set(), []
+    if view.long_line:
+        reasons.add("long_line")
+        evidence.append(f"robots.txt has a line over {MAX_LINE_BYTES} bytes, which Google's parser cuts")
     if view.line_separator:
         reasons.add("line_separator")
         evidence.append("robots.txt holds a character other readers end a line at (VT, FF, FS-RS, NEL, U+2028/9)")
@@ -608,6 +676,14 @@ def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, path
         if key not in view.cache:
             view.cache[key] = _decide(view, rules, path)
         outcome, rule = view.cache[key]
+        if outcome != "ambiguous" and octets(path) != _ROBOTS_TXT:       # /robots.txt: always allowed in both
+            rkey = ("rcc", mine, path)
+            if rkey not in view.cache:
+                view.cache[rkey] = rcc_blocked(rules, path)
+            if view.cache[rkey] != (outcome == "blocked"):
+                reasons.add("reader_disagreement")
+                evidence.append(f"robots.txt {path}: a robots.cc-style reader decides the other way")
+                continue
         if outcome == "blocked":
             blocked.add(path)
             evidence.append(f"robots.txt {path}: disallow: {rule} ({kind} group)")
@@ -658,6 +734,19 @@ def _http_layer(baseline: Optional[dict], entry: dict) -> tuple:
 
 
 # ---------------------------------------------------------------- the gate
+def _googlebot_note(view: Optional[_View], paths: tuple) -> tuple:
+    """Information only: Google-Extended is a policy token and its content comes from Googlebot's crawl, so when a
+    Googlebot group of its own blocks a path, say so beside a reachable Google-Extended result."""
+    if view is None or view.parsed is None or view.over_limits:
+        return ()
+    rules, kind = view.parsed.group_for("Googlebot")
+    if kind != "named":
+        return ()
+    held = [p for p in paths if not _bad_escape(p) and _decide(view, rules, p)[0] == "blocked"]
+    return (f"Googlebot is blocked on {', '.join(sorted(held))}: Google-Extended content comes from Googlebot's "
+            "crawl, so those paths are not gathered",) if held else ()
+
+
 def _finding(want: str, verdict: str) -> str:
     if verdict == "review":
         return "person_checks"
@@ -708,6 +797,7 @@ def _evaluate(config: dict) -> GateReport:
             handoff = Handoff(name, "block", ("robots",))
         if handoff:
             handoffs.append(handoff)
+        notes = _googlebot_note(view, paths) if name == "Google-Extended" and verdict == "reachable" else ()
         verdicts.append(CrawlerVerdict(name, entry["want"], verdict, finding, tuple(sorted(reasons)),
-                                       tuple(sorted(blocked)), tuple(evidence), handoff))
+                                       tuple(sorted(blocked)), tuple(evidence), handoff, notes))
     return GateReport(cid, tuple(verdicts), tuple(handoffs))

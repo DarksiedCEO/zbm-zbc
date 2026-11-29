@@ -34,7 +34,11 @@ robots.txt
   (merged), or the ``*`` groups, or none; specificity is the canonical encoded length (unreserved escape 1, every
   other octet 3), allow on a tie, and when the decoded or as-written count gives another answer the path is
   ``specificity_ambiguous``; an empty disallow matches nothing (matching is octet by octet), /robots.txt is always
-  allowed; a disallowed path is ``robots_disallowed``.
+  allowed; a disallowed path is ``robots_disallowed``; a path the robots.cc-style reading (``robots_cc_blocks``:
+  literal characters, upper-case rule hex, raw non-ASCII as %XX, nothing decoded, /index.htm(l) allows its
+  directory, escaped length ranks, allow on a tie) decides otherwise is ``reader_disagreement``. A line over 16,663
+  UTF-8 bytes: ``long_line`` for every crawler. A malformed user-agent value's leading [A-Za-z_-] run is a partial
+  token when its letters are a proper part of a crawler's;
 HTTP (not Google-Extended, which sends no requests)
 - no baseline: ``baseline_not_fetched``; a baseline that is not 2xx: ``baseline_not_ok`` (nothing else is judged);
 - no probe: ``probe_not_fetched``; no edge results: ``edge_not_reported`` (nothing else is judged);
@@ -43,7 +47,8 @@ HTTP (not Google-Extended, which sends no requests)
   is block or a challenge with a denied probe is ``<layer>_blocks``, with an ok probe ``probe_conflict``; no edge block
   and a denied probe is ``probe_denied`` when verified and ``spoofed_probe_denied`` when spoofed.
 The verdict is blocked when any reason is a block, review when any other reason stands, reachable otherwise; with
-want=block, a per-path ambiguity (specificity or encoding) is review unless a whole-site block covers every path.
+want=block, a per-path ambiguity (specificity, encoding or reader disagreement) is review unless a whole-site block
+covers every path.
 """
 
 from __future__ import annotations
@@ -149,6 +154,64 @@ def glob(pattern: str, path: str) -> bool:
     return len(p) in reach if anchored else True
 
 
+def cc_text(value: str) -> list:
+    """A rule as robots.cc compares it, as a list of characters: escapes kept with upper-case hex, raw non-ASCII as
+    %XX of its UTF-8 bytes, nothing decoded."""
+    out, i = [], 0
+    while i < len(value):
+        m = ESCAPE.match(value, i)
+        if m:
+            out += ["%", *m.group(1).upper()]
+            i = m.end()
+        elif value[i].isascii():
+            out.append(value[i])
+            i += 1
+        else:
+            for b in value[i].encode("utf-8", "surrogatepass"):
+                out += ["%", *f"{b:02X}"]
+            i += 1
+    return out
+
+
+def cc_match(pattern: list, path: str) -> bool:
+    """Literal match of a robots.cc pattern (list of characters, "*" any run, a final "$" the end) by dynamic
+    programming; prefix match otherwise."""
+    anchored = bool(pattern) and pattern[-1] == "$"
+    pat = pattern[:-1] if anchored else pattern
+    live = [True] + [False] * len(path)            # live[j]: the pattern so far can end at path position j
+    for ch in pat:
+        if ch == "*":
+            seen, nxt = False, []
+            for j in range(len(path) + 1):
+                seen = seen or live[j]
+                nxt.append(seen)
+            live = nxt
+        else:
+            live = [False] + [live[j] and path[j] == ch for j in range(len(path))]
+    return live[len(path)] if anchored else any(live)
+
+
+def robots_cc_blocks(rules: list, path: str) -> bool:
+    """The robots.cc-style reading of one path: literal matching of ``cc_text`` rules against the path as given; an
+    allow ending in /index.htm or /index.html also allows its directory exactly; the longest rule by escaped length
+    wins, allow on a tie; an empty disallow matches nothing."""
+    best = None
+    for allow, value in rules:
+        if value == "" and not allow:
+            continue
+        candidates = [cc_text(value)]
+        if allow:
+            joined = "".join(candidates[0])
+            for tail in ("/index.html", "/index.htm"):
+                if joined.endswith(tail):
+                    candidates.append(list(joined[:len(joined) - len(tail) + 1]) + ["$"])
+                    break
+        for pat in candidates:
+            if cc_match(pat, path) and (best is None or len(pat) > best[0] or (len(pat) == best[0] and allow)):
+                best = (len(pat), allow)
+    return best is not None and not best[1]
+
+
 def read_robots(text: str):
     """(over_limits, global_suspect, groups, ambiguous) where groups = [[agents], [(allow, value, suspect)]]."""
     if len(text) > 512_000 or len(text.encode("utf-8", "surrogatepass")) > 512_000:
@@ -188,6 +251,10 @@ def read_robots(text: str):
                     partial.add(n)                          # a part of the crawler's token
                 if not m and (letters(n) in letters(value) or starry(value)):
                     ambiguous[n] = True
+                if not m:
+                    lead = letters(re.match(r"[A-Za-z_-]*", value).group(0))
+                    if lead and len(lead) < len(letters(n)) and lead in letters(n):
+                        partial.add(n)                      # Google reads the leading token run: a part
             if not in_agents:
                 groups.append([[], []])
             groups[-1][0].append(agent)
@@ -231,6 +298,9 @@ def robots_reasons(cfg: dict, name: str) -> tuple[set, set]:
     reasons = set()
     if any(ch in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029" for ch in text):
         reasons.add("line_separator")                 # other readers end a line there: every crawler, review
+    body = text[1:] if text.startswith("\ufeff") else text
+    if any(len(line.encode("utf-8", "surrogatepass")) > 16_663 for line in re.split(r"\r\n|\r|\n", body)):
+        reasons.add("long_line")                      # Google's parser cuts such a line: every crawler, review
     if suspect_all or any(odd for g in mine for _a, _v, odd in g[1]):
         reasons.add("robots_suspect_rule")
     if ambiguous[name]:
@@ -256,6 +326,9 @@ def robots_reasons(cfg: dict, name: str) -> tuple[set, set]:
             outcomes.add(best is not None and not best[1])
         if len(outcomes) > 1:
             reasons.add("specificity_ambiguous")          # the readings of 2.2.2 disagree: a person checks
+        elif robots_cc_blocks([(a, v) for a, v, _o in (rule for g in mine for rule in g[1])], path) \
+                != (True in outcomes):
+            reasons.add("reader_disagreement")            # a robots.cc-style reader decides the other way
         elif outcomes == {True}:
             blocked.add(path)
     if blocked:
@@ -307,7 +380,8 @@ def derive(cfg: dict) -> dict:
         rr, blocked = robots_reasons(cfg, name)
         reasons = rr | http_reasons(cfg, name)
         verdict = "blocked" if reasons & BLOCKS else "review" if reasons else "reachable"
-        if cfg["crawlers"][name]["want"] == "block" and reasons & {"specificity_ambiguous", "path_ambiguous_encoding"} \
+        if cfg["crawlers"][name]["want"] == "block" \
+                and reasons & {"specificity_ambiguous", "path_ambiguous_encoding", "reader_disagreement"} \
                 and not reasons & {"robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks",
                                    "probe_denied"}:
             verdict = "review"

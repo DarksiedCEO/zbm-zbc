@@ -21,7 +21,8 @@ PLANTED_ODD = set(ai_crawlers.INVISIBLES) | set(ai_crawlers.SEPARATORS) | {"\udc
     {ch for _i, ch in ai_crawlers.LOOKALIKE.values()} | \
     {ch for row in ai_crawlers.MIXED_SPELLING for ch in "".join(row[:2]) if not ch.isascii()} | \
     {ch for form in ai_crawlers.STAR_FORMS for ch in form if not ch.isascii()} | set(ai_crawlers.LINE_SEPARATORS) | \
-    {ch for key in ai_crawlers.LENIENT_KEYS for ch in key if not ch.isascii()}
+    {ch for key in ai_crawlers.LENIENT_KEYS for ch in key if not ch.isascii()} | \
+    {ch for rules, _p, _o in ai_crawlers.ROBOTS_CC_CASES for ch in "".join(rules) if not ch.isascii()}
 
 
 def body(cfg: dict) -> str:
@@ -64,7 +65,7 @@ class Corpus(unittest.TestCase):
             "path_ambiguous_encoding", "cdn_blocks", "waf_blocks", "bot_fight_blocks", "probe_denied",
             "spoofed_probe_denied", "probe_conflict", "probe_inconclusive", "baseline_not_ok",
             "baseline_not_fetched", "probe_not_fetched", "edge_not_reported", "specificity_ambiguous",
-            "line_separator"})
+            "line_separator", "reader_disagreement", "long_line"})
         self.assertGreaterEqual(min(reasons.values()), 5, reasons)
 
     def test_every_scenario_is_scheduled_exactly(self):
