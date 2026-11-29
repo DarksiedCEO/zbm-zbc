@@ -10,9 +10,9 @@ What is re-derived for every store, field by field, and compared type-strictly w
   year under the same rule, else none);
 - a fix on a TREATED segment, not in the unit, live in the 56 days before the pre window or inside the span
   (prior_fix_ramping);
-- promotion days and the 14 days after each promotion ends are not measured;
-- sync gaps: any treated or control series (prior-year: also the treated segments a year back) missing or partial on
-  more than 10% of a window's days;
+- promotion days, the 14 days after each promotion ends and the 14 days before each one starts are not measured;
+- sync gaps: more than 10% of a window's days are gap days, a gap day being one on which any treated or control series
+  (prior-year: also the treated segments a year back) is missing or partial, or the control revenue is zero;
 - weekday imbalance: the measured pre and post days' counts of any weekday differ by more than one;
 - a collapsed control: any measured post day whose control revenue is under a quarter of the control's mean over the
   measured pre days;
@@ -34,7 +34,8 @@ from . import common
 PRE, POST, MIN_KEEP, SHIFT = 28, 28, 14, 364
 LOOKBACK = 56      # AEGIS round 1: no fix on a control in the 56 days before the span (nor inside it)
 BUFFER = 14        # AEGIS round 3: the 14 days after a promotion ends count as promotion days
-GAP_SHARE = 10     # AEGIS round 3: a series missing or partial on more than 1/10 of a window's days -> sync_gaps
+GAP_SHARE = 10     # AEGIS rounds 3-4: more than 1/10 of a window's days are gap days -> sync_gaps
+LEAD_IN = 14       # AEGIS round 4: the 14 days before a promotion starts count as promotion days
 KNOWN_CLASSES = frozenset({
     "lift", "null", "seasonal_null", "seasonal_lift", "promo_null", "promo_lift", "prior_year_lift",
     "prior_year_null", "no_same_season", "overlap_group", "overlap_unverified", "contaminated_control",
@@ -121,7 +122,8 @@ def derive(record: dict, planted: dict) -> list[dict]:
                     if r is None or r["complete"] is not True:
                         return False
             for p in store["promotions"]:
-                if set(p["segments"]) & watch and any(_o(p["start"]) <= d <= _o(p["end"]) + BUFFER for d in stamps):
+                if set(p["segments"]) & watch and any(_o(p["start"]) - LEAD_IN <= d <= _o(p["end"]) + BUFFER
+                                                      for d in stamps):
                     return False
             ctl = sum(rows[(g, t - SHIFT)]["revenue_cents"] for g in treated) if prior else \
                 sum(rows[(g, t)]["revenue_cents"] for g in controls)
@@ -133,10 +135,21 @@ def derive(record: dict, planted: dict) -> list[dict]:
         if len(pre_days) < MIN_KEEP or len(post_days) < MIN_KEEP:
             ans.update(expect="unmeasured", reason="insufficient_data")
             continue
+
+        def control_on(t: int) -> int:
+            return sum(rows[(g, t - SHIFT)]["revenue_cents"] for g in treated) if prior else \
+                sum(rows[(g, t)]["revenue_cents"] for g in controls)
+
         streams = [(g, 0) for g in sorted(watch)] + ([(g, SHIFT) for g in treated] if prior else [])
         windows = (range(lo, lo + PRE), range(hi - POST + 1, hi + 1))
-        if any(GAP_SHARE * sum(rows.get((g, t - back)) is None or rows[(g, t - back)]["complete"] is not True
-                               for t in w) > len(w) for w in windows for g, back in streams):
+
+        def gap(t: int) -> bool:
+            # round 4: a day counts once if ANY series is missing or partial, or the control was zero-filled
+            if any(rows.get((g, t - back)) is None or rows[(g, t - back)]["complete"] is not True for g, back in streams):
+                return True
+            return control_on(t) == 0
+
+        if any(GAP_SHARE * sum(gap(t) for t in w) > len(w) for w in windows):
             ans.update(expect="unmeasured", reason="sync_gaps")             # round 3: too many missing days
             continue
         weekday = lambda d: date.fromordinal(d).weekday()
@@ -144,10 +157,6 @@ def derive(record: dict, planted: dict) -> list[dict]:
                for w in range(7)):
             ans.update(expect="unmeasured", reason="weekday_imbalance")       # round 2: weekdays unbalanced
             continue
-
-        def control_on(t: int) -> int:
-            return sum(rows[(g, t - SHIFT)]["revenue_cents"] for g in treated) if prior else \
-                sum(rows[(g, t)]["revenue_cents"] for g in controls)
 
         pre_total = sum(control_on(t) for t in pre_days)
         if any(4 * len(pre_days) * control_on(t) < pre_total for t in post_days):   # under a quarter of the pre mean

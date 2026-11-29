@@ -1,5 +1,5 @@
 """RR-P2 recovered-revenue reconciler: certification against the RR-P2 store-timeline pool (fixtures/mvp_pools,
-360 stores per seed), the method's rules one by one, every must-never, money exactness under a hostile ambient Decimal
+420 stores per seed), the method's rules one by one, every must-never, money exactness under a hostile ambient Decimal
 context, and hostile input. The pool is imported from its generator; this test never imports the pool's oracle, and
 the agent is given only the store record and as_of (never the key)."""
 
@@ -340,12 +340,13 @@ def test_a_control_segment_with_no_rows_in_the_span_is_not_used():
 
 # ---------------------------------------------------------------- days: promotions, missing data, lines
 def test_promotion_days_are_excluded_from_both_windows():
-    """Promotion days and the 14 days after a promotion ends (round 3) are excluded, in both windows."""
-    store = make_store(promos=(("p1", 85, 86, ("a",)), ("p2", 24, 24, ("b", "c"))), lift={"f1": 300})
+    """Promotion days, the 14 days after (round 3) and the 14 days before (round 4) are excluded, in both windows."""
+    store = make_store(promos=(("p1", 87, 87, ("a",)), ("p2", 24, 24, ("b", "c"))), lift={"f1": 300})
     u = unit(run(store), "f1")
-    assert len(u.post_days) == 25 and len(u.pre_days) == 21
-    assert (iso(D0 + 85), "promotion") in u.excluded_days and (iso(D0 + 87), "post_promotion") in u.excluded_days
-    assert (iso(D0 + 38), "post_promotion") in u.excluded_days and iso(D0 + 39) in u.pre_days   # 24 + 14 = 38
+    ex = dict(u.excluded_days)
+    assert ex[iso(D0 + 87)] == "promotion" and ex[iso(D0 + 73)] == "pre_promotion" and iso(D0 + 72) in u.post_days
+    assert ex[iso(D0 + 38)] == "post_promotion" and iso(D0 + 39) in u.pre_days      # 24 + 14 = 38
+    assert len(u.post_days) == 13 and len(u.pre_days) == 21
 
 
 def test_a_promotion_on_an_unrelated_segment_does_not_exclude_days():
@@ -361,8 +362,9 @@ def test_prior_year_promotion_a_year_back_excludes_the_day():
     store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), prior=True,
                        promos=(("p1", 85 - 364, 86 - 364, ("a",)),))
     u = unit(run(store), "f1")
-    assert len(u.post_days) == 25 and (iso(D0 + 85), "promotion") in u.excluded_days
-    assert (iso(D0 + 87), "post_promotion") in u.excluded_days
+    ex = dict(u.excluded_days)
+    assert ex[iso(D0 + 85)] == "promotion" and ex[iso(D0 + 87)] == "post_promotion"
+    assert ex[iso(D0 + 71)] == "pre_promotion" and iso(D0 + 70) in u.post_days
 
 
 def test_missing_and_partial_rows_drop_the_day_for_every_segment():
@@ -374,16 +376,11 @@ def test_missing_and_partial_rows_drop_the_day_for_every_segment():
 
 @pytest.mark.parametrize("keep,status", [(14, "recovery_measured"), (13, "unmeasured")])
 def test_minimum_days_line(keep, status):
-    # 14 kept: the last two weeks of both windows lose their control revenue (complete rows at zero: not sync gaps,
-    # weekdays balanced); 13: one more post day does
-    lost = {D0 + 60 + i for i in range(14, 28)} | {D0 + 32 + i for i in range(14, 28)}
-    if keep == 13:
-        lost.add(D0 + 60)
-    store = make_store(lift={"f1": 400})
-    for r in store["daily"]:
-        if r["segment"] in ("b", "c") and date.fromisoformat(r["date"]).toordinal() in lost:
-            r["revenue_cents"] = 0
-    u = unit(run(store), "f1")
+    # 14 kept: promotion buffers (not gaps) take two weeks of each window: a promotion ending the day before the pre
+    # window and one starting the day after the post window; 13: one post row also missing (one gap day, allowed)
+    promos = (("p1", 29, 31, ("a",)), ("p2", 88, 90, ("a",)))
+    drop = {("a", D0 + 60)} if keep == 13 else set()
+    u = unit(run(make_store(lift={"f1": 400}, promos=promos, drop=drop)), "f1")
     assert u.status == status and len(u.post_days) == keep
     if status == "unmeasured":
         assert u.reason == "insufficient_data"
@@ -512,7 +509,7 @@ def test_step_down_lookup_is_never_below_the_true_value():
 def test_estimate_matches_an_independent_exact_rational_computation():
     """E, the pooled variance (pre and post residuals about their own window means, df = |P| + |Q| - 2) and the MDE,
     recomputed in exact rationals straight from the residual definition (no algebraic shortcut), bracket the agent."""
-    store = make_store(lift={"f1": 250}, promos=(("p", 86, 87, ("a",)),), drop={("b", D0 + 45)})
+    store = make_store(lift={"f1": 250}, drop={("b", D0 + 45)})
     u = unit(run(store), "f1")
     assert u.status == "recovery_measured"
     rows = {(r["segment"], r["date"]): r["revenue_cents"] for r in store["daily"]}
@@ -1021,3 +1018,137 @@ def test_sync_gaps_count_the_prior_year_series_too():
     store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), prior=True, drop=drop)
     u = unit(run(store), "f1")
     assert u.control == ("prior_year", ()) and u.reason == "sync_gaps"
+
+
+# ---------------------------------------------------------------- AEGIS round 4
+def _r4_ratio_picks(rev, lo, top, per_wd, tr=("tr",)):
+    d0 = date(2026, 3, 2).toordinal()
+
+    def ratio(d):
+        return sum(rev[(g, iso(d0 + d))] for g in tr) / (rev[("ca", iso(d0 + d))] + rev[("cb", iso(d0 + d))])
+
+    picks = []
+    for w in range(7):
+        picks += sorted((d for d in range(lo, lo + 28) if d % 7 == w), key=ratio, reverse=top)[:per_wd]
+    return picks, ratio
+
+
+def test_reviewer_three_series_two_gaps_each_is_sync_gaps():
+    """three_series_mnar.py: each of tr, ca, cb partial on 2 days per window (7% each), 6 different days in all."""
+    f1 = 120
+    pre0 = f1 - 28
+    claims = 0
+    for i in range(40):
+        mk = lambda inc=(): r3_store(random.Random(f"r4-3s-{i}"), sigma=0.08, fixes=[("f1", "VERIFIED", f1, ["tr"])],
+                                     incomplete=inc)[1]
+        rev = {(r["segment"], r["date"]): r["revenue_cents"] for r in mk()["daily"]}
+        _p, ratio = _r4_ratio_picks(rev, pre0, True, 1)
+        inc = set()
+        for lo, top in ((pre0, True), (f1, False)):
+            sign = 1 if top else -1
+            picks = sorted((max((d for d in range(lo, lo + 28) if d % 7 == w), key=lambda d: sign * ratio(d))
+                            for w in range(7)), key=lambda d: sign * ratio(d), reverse=True)[:6]
+            for j, d in enumerate(picks):
+                inc.add((("tr", "ca", "cb")[j % 3], d))
+        u = unit(rr.reconcile(mk(inc), as_of=iso(date(2026, 3, 2).toordinal() + 200)), "f1")
+        assert u.reason == "sync_gaps"
+        claims += u.status == "recovery_measured"
+    assert claims <= 2
+
+
+@pytest.mark.parametrize("nseg,per_wd", [(7, 2), (4, 1), (3, 1)])
+def test_reviewer_gaps_split_over_many_treated_segments_are_sync_gaps(nseg, per_wd):
+    """multi_series_mnar.py: each treated segment has at most 2 gap days per window, but together they drop 7-14."""
+    f1 = 120
+    pre0 = f1 - 28
+    tr = tuple(f"t{j}" for j in range(nseg))
+    claims = 0
+    for i in range(40):
+        mk = lambda inc=(): r3_store(random.Random(f"r4-msm-{nseg}-{i}"), segs=tr + ("ca", "cb"), sigma=0.08,
+                                     fixes=[("f1", "VERIFIED", f1, list(tr))], incomplete=inc)[1]
+        rev = {(r["segment"], r["date"]): r["revenue_cents"] for r in mk()["daily"]}
+        inc = set()
+        for lo, top in ((pre0, True), (f1, False)):
+            picks, _ratio = _r4_ratio_picks(rev, lo, top, per_wd, tr)
+            for j, d in enumerate(picks):
+                inc.add((tr[j % nseg], d))
+        u = unit(rr.reconcile(mk(inc), as_of=iso(date(2026, 3, 2).toordinal() + 200)), "f1")
+        assert u.reason == "sync_gaps"
+        claims += u.status == "recovery_measured"
+    assert claims <= 2
+
+
+@pytest.mark.parametrize("depth,length", [(0.10, 14), (0.20, 7), (0.20, 14)])
+def test_reviewer_pre_promotion_lull_is_not_recovery(depth, length):
+    """pre_promo_lull.py: the controls dip while shoppers wait for a promotion that starts the day after the post
+    window. Was up to 8 of 40 null claims (round 3 agent)."""
+    f1 = 120
+    start = f1 + 28
+
+    def tw(g, d, v):
+        if g == "tr":
+            return v
+        if start - length <= d < start:
+            return v * (1 - depth * (d - (start - length) + 1) / length)
+        if start <= d < start + 7:
+            return v * 1.4
+        return v
+
+    claims = 0
+    for i in range(40):
+        d0, s = r3_store(random.Random(f"r4-lull-ctl-{depth}-{length}-{i}"), tweak=tw,
+                         fixes=[("f1", "VERIFIED", f1, ["tr"])], promos=[("p", start, start + 6, ["ca", "cb"])])
+        claims += unit(rr.reconcile(s, as_of=iso(d0 + 200)), "f1").status == "recovery_measured"
+    assert claims <= 2
+
+
+@pytest.mark.parametrize("per_wd", [1, 2])
+def test_reviewer_zero_filled_controls_are_sync_gaps(per_wd):
+    """zero_control_mnar.py: the mnar_sync days, but as complete control rows at zero revenue."""
+    f1 = 120
+    pre0 = f1 - 28
+    claims = 0
+    for i in range(40):
+        _d0, s0 = r3_store(random.Random(f"a7-{i}"), sigma=0.08, fixes=[("f1", "VERIFIED", f1, ["tr"])])
+        rev = {(r["segment"], r["date"]): r["revenue_cents"] for r in s0["daily"]}
+        zero = set()
+        for lo, top in ((pre0, True), (f1, False)):
+            zero |= set(_r4_ratio_picks(rev, lo, top, per_wd)[0])
+        d0, s = r3_store(random.Random(f"a7-{i}"), sigma=0.08,
+                         tweak=lambda g, d, v: 0 if g != "tr" and d in zero else v,
+                         fixes=[("f1", "VERIFIED", f1, ["tr"])])
+        u = unit(rr.reconcile(s, as_of=iso(d0 + 200)), "f1")
+        assert u.reason == "sync_gaps"
+        claims += u.status == "recovery_measured"
+    assert claims <= 2
+
+
+@pytest.mark.parametrize("starts_after,excluded", [(14, True), (15, False)])
+def test_pre_promotion_buffer_line(starts_after, excluded):
+    """A promotion starting 14 days after the post window's last day still covers that day; 15 days after does not."""
+    start = 87 + starts_after
+    u = unit(run(make_store(promos=(("p", start, start + 1, ("b",)),), lift={"f1": 300}, days=130)), "f1")
+    assert ((iso(D0 + 87), "pre_promotion") in u.excluded_days) is excluded
+
+
+@pytest.mark.parametrize("gaps,blocked", [(2, False), (3, True)])
+def test_union_gap_line_across_series(gaps, blocked):
+    """Gap days on DIFFERENT series count once each toward one window's share: 2 allowed, 3 (one a zero-filled control
+    day) not."""
+    store = make_store(drop={("a", D0 + 61)}, partial={("b", D0 + 63)}, lift={"f1": 300})
+    if gaps == 3:
+        for r in store["daily"]:
+            if r["segment"] in ("b", "c") and r["date"] == iso(D0 + 66):
+                r["revenue_cents"] = 0
+    u = unit(run(store), "f1")
+    assert (u.reason == "sync_gaps") is blocked
+
+
+def test_a_zero_filled_promotion_day_is_still_a_gap_day():
+    """A zero-control day counts as a gap even when a promotion was the reason it was excluded."""
+    store = make_store(drop={("a", D0 + 40)}, promos=(("p", 28, 30, ("b",)),), lift={"f1": 300})
+    for r in store["daily"]:
+        if r["segment"] in ("b", "c") and r["date"] in (iso(D0 + 33), iso(D0 + 34)):
+            r["revenue_cents"] = 0
+    u = unit(run(store), "f1")
+    assert dict(u.excluded_days)[iso(D0 + 33)] == "post_promotion" and u.reason == "sync_gaps"

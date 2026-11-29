@@ -262,15 +262,49 @@ class RoundOneLines(unittest.TestCase):
                 if u["class"] == "missing_light":
                     rows = {(r["segment"], r["date"]): r for r in s["store"]["daily"]}
                     f = _o(fix["fixed_on"])
-                    worst = max(sum((g, date.fromordinal(t).isoformat()) not in rows or
-                                    not rows[(g, date.fromordinal(t).isoformat())]["complete"] for t in w)
-                                for g in s["store"]["segments"] for w in (range(f - 28, f), range(f, f + 28)))
+                    others = [g for g in s["store"]["segments"] if g not in fix["segments"]]
+
+                    def gap(t):      # round 4: the union of series, zero-filled controls included
+                        d = date.fromordinal(t).isoformat()
+                        if any((g, d) not in rows or not rows[(g, d)]["complete"] for g in s["store"]["segments"]):
+                            return True
+                        return sum(rows[(g, d)]["revenue_cents"] for g in others) == 0
+
+                    worst = max(sum(gap(t) for t in w) for w in (range(f - 28, f), range(f, f + 28)))
                     if worst == 2 and u["reason"] != "sync_gaps":
                         seen.add("2 gaps: allowed")
                     if worst == 3 and u["reason"] == "sync_gaps":
                         seen.add("3 gaps: sync_gaps")
         self.assertEqual(seen, {"buffer 14: first pre day excluded", "buffer 15: clear", "2 gaps: allowed",
                                 "3 gaps: sync_gaps"})
+
+    def test_round_four_lines_on_both_sides(self):
+        """Round 4: a promotion starting 14 days after the post window's last day (its lead-in still covers it) or 15
+        days after (clear), on measurable units; union gap days including a zero-filled control day, 2 and 3."""
+        seen = set()
+        for stores, key in POOLS.values():
+            for s, k in zip(stores, key):
+                u = min(k["units"], key=lambda x: x["fix_ids"])
+                fix = next(f for f in s["store"]["fixes"] if f["fix_id"] == u["fix_ids"][0])
+                post_end = _o(fix["fixed_on"]) + 27
+                for pr in s["store"]["promotions"]:
+                    if pr["segments"] == fix["segments"] and u["expect"] == "measurable":
+                        if _o(pr["start"]) - post_end == 14 and u["post_days"] <= 27:
+                            seen.add("lead-in 14: last post day excluded")
+                        if _o(pr["start"]) - post_end == 15 and u["post_days"] == 28:
+                            seen.add("lead-in 15: clear")
+                if u["class"] == "missing_light":
+                    rows = {(r["segment"], r["date"]): r for r in s["store"]["daily"]}
+                    others = [g for g in s["store"]["segments"] if g not in fix["segments"]]
+                    zero_days = {r["date"] for r in s["store"]["daily"] if r["segment"] in others
+                                 and all(rows.get((g, r["date"]), {"revenue_cents": 1})["revenue_cents"] == 0
+                                         for g in others)}
+                    if zero_days and u["reason"] == "sync_gaps":
+                        seen.add("zero-filled control in a sync_gaps unit")
+                    if zero_days and u["reason"] != "sync_gaps":
+                        seen.add("zero-filled control in an allowed unit")
+        self.assertEqual(seen, {"lead-in 14: last post day excluded", "lead-in 15: clear",
+                                "zero-filled control in a sync_gaps unit", "zero-filled control in an allowed unit"})
 
     def test_round_one_classes_present(self):
         names = Counter(min(k["units"], key=lambda u: u["fix_ids"])["class"] for k in K)
