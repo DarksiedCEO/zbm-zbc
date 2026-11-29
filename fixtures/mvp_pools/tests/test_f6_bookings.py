@@ -1,0 +1,169 @@
+"""RR-F6 booking pool: determinism, the class counts, every planted trap, and the independent oracle agreeing with
+the planted key (and noticing every tampered field)."""
+
+from __future__ import annotations
+
+import copy
+import secrets
+import sys
+import unittest
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from poolgen import build, common, f6_bookings, f6_bookings_oracle  # noqa: E402
+
+SUBJECT, KEY = f6_bookings.generate("dev-a")
+FRESH = secrets.token_hex(16)
+
+
+class Shape(unittest.TestCase):
+    def test_deterministic_and_seed_dependent(self):
+        self.assertEqual(f6_bookings.generate("dev-a"), (SUBJECT, KEY))
+        self.assertNotEqual(f6_bookings.generate("dev-b")[1], KEY)
+
+    def test_at_least_300_requests_and_the_class_counts(self):
+        self.assertGreaterEqual(len(KEY), 300)
+        self.assertEqual(len(SUBJECT), sum(n for _c, n in f6_bookings.CLASSES))
+        per_class = Counter(k["class"] for k in KEY)
+        self.assertEqual(set(per_class), {c for c, _n in f6_bookings.CLASSES})
+        self.assertEqual(per_class["concurrent"], 27)              # 12 batches: three of 3 requests, nine of 2
+        self.assertEqual(Counter(len(b["requests"]) for b in SUBJECT)[1], len(SUBJECT) - 16)
+
+    def test_every_outcome_and_reason_is_present(self):
+        outcomes = Counter(k["outcome"] for k in KEY)
+        self.assertEqual(set(outcomes), {"booked", "offer_alternatives", "take_message"})
+        reasons = {r for k in KEY for r in k["reasons"]}
+        for r in ("slot_taken", "outside_hours", "lead_time", "service_not_in_pack", "price_not_in_pack",
+                  "caller_price_differs_from_pack", "authority_missing", "authority_wrong_tier", "authority_revoked",
+                  "authority_not_yet_granted", "authority_wrong_client", "authority_wrong_action",
+                  "authority_granter_unnamed", "local_time_ambiguous", "local_time_nonexistent", "off_grid",
+                  "unknown_time_zone", "request_id_conflict", "calendar_unreadable", "vendor_write_failed",
+                  "rollback_failed", "readback_failed", "readback_conflict"):
+            self.assertIn(r, reasons)
+        self.assertTrue(any(k["idempotent_replay"] for k in KEY))
+        self.assertTrue(any(k["needs_person"] for k in KEY))
+
+    def test_null_and_not_a_fault_cases(self):
+        """Null cases book cleanly; the traps that look like faults but are not are booked too."""
+        booked = Counter(k["class"] for k in KEY if k["outcome"] == "booked")
+        for c in ("clean", "buffer", "hours", "lead_time", "overnight", "dst", "price", "authority", "duplicate_id",
+                  "concurrent", "vendor_fault", "stale_read"):
+            self.assertGreater(booked[c], 0, c)
+        self.assertEqual(Counter(k["outcome"] for k in KEY if k["class"] == "clean"), {"booked": 40})
+
+    def test_concurrent_batches_book_each_slot_once(self):
+        for b in SUBJECT:
+            rows = [k for k in KEY if k["scenario_id"] == b["scenario_id"]]
+            if rows[0]["class"] != "concurrent":
+                continue
+            starts = Counter((tuple(k["booked_resources"]), k["start_utc"]) for k in rows if k["outcome"] == "booked")
+            self.assertTrue(all(n == 1 for n in starts.values()))
+            self.assertEqual(sum(k["outcome"] == "booked" for k in rows) + sum(k["reasons"] == ["slot_taken"]
+                                                                               for k in rows), len(rows))
+
+    def test_dst_traps_are_on_transition_nights(self):
+        dst = {k["scenario_id"] for k in KEY if k["class"] == "dst"}
+        on_night = 0
+        for b in SUBJECT:
+            if b["scenario_id"] not in dst:
+                continue
+            for q in b["requests"]:
+                if q["start_local"][5:10] in ("03-08", "03-14", "11-01", "11-07"):
+                    break
+            else:
+                continue
+            on_night += 1
+            self.assertEqual(b["pack"]["hours"]["sat"], [["18:00", "03:00"]])
+        self.assertEqual(on_night, 18)              # all but the two summer lead-time cases
+
+    def test_ids_hold_no_digits_and_the_seed_never_appears(self):
+        text = "".join(common.canonical_json(r) for r in f6_bookings.generate(FRESH)[0])
+        self.assertNotIn(FRESH, text)
+        self.assertNotIn(FRESH[:8], text)
+        for b in SUBJECT:
+            self.assertTrue(b["scenario_id"][5:].isalpha())
+            for q in b["requests"]:
+                self.assertTrue(q["booking_request_id"][5:].isalpha())
+
+    def test_the_subject_carries_no_answer_fields(self):
+        for b in SUBJECT:
+            self.assertEqual(set(b), {"fixture", "pool", "scenario_id", "now", "pack", "authority", "vendor", "requests"})
+            for q in b["requests"]:
+                self.assertEqual(set(q), {"booking_request_id", "received_at", "service_id", "start_local", "asks_price",
+                                          "caller_stated_price"})
+
+    def test_registered_and_pinned(self):
+        self.assertIn(("f6_booking_requests.jsonl", "f6_answers.jsonl", f6_bookings.generate), build.SETS)
+        for seed, pins in build.load_seeds()["dev_seeds"].items():
+            self.assertIn("f6_booking_requests.jsonl", pins)
+            self.assertIn("f6_answers.jsonl", pins)
+
+
+class Oracle(unittest.TestCase):
+    def test_dev_and_fresh_seeds_are_proven(self):
+        for seed in ("dev-a", "dev-b", "dev-c", FRESH):
+            with self.subTest(seed=seed):
+                self.assertEqual(f6_bookings_oracle.check(*f6_bookings.generate(seed)), [])
+
+    def test_every_field_change_is_caught(self):
+        swaps = {"outcome": lambda v: "booked" if v != "booked" else "take_message",
+                 "reasons": lambda v: v[1:] if v else ["slot_taken"],
+                 "start_utc": lambda v: None if v else "2026-01-01T00:00Z",
+                 "booked_resources": lambda v: v[::-1] if len(v) > 1 else (v + ["x"]),
+                 "booking_id": lambda v: None if v else "bk-x",
+                 "alternatives": lambda v: v[1:] if v else ["2026-01-01T00:00Z"],
+                 "price_quote": lambda v: None if v else "1",
+                 "idempotent_replay": lambda v: not v, "needs_person": lambda v: not v,
+                 "row": lambda v: v + 7, "booking_request_id": lambda v: v + "x", "class": lambda v: "nonsense"}
+        for name, fn in swaps.items():
+            for i in (0, 57, 180, len(KEY) - 1):
+                key = copy.deepcopy(KEY)
+                key[i][name] = fn(key[i][name])
+                with self.subTest(field=name, row=i):
+                    self.assertNotEqual(f6_bookings_oracle.check(SUBJECT, key), [])
+
+    def test_a_yes_no_answer_stored_as_a_number_is_caught(self):
+        key = copy.deepcopy(KEY)
+        key[3]["needs_person"] = int(key[3]["needs_person"])
+        self.assertNotEqual(f6_bookings_oracle.check(SUBJECT, key), [])
+
+    def test_extra_and_missing_rows_are_caught(self):
+        self.assertNotEqual(f6_bookings_oracle.check(SUBJECT, KEY[:-1]), [])
+        self.assertNotEqual(f6_bookings_oracle.check(SUBJECT, KEY + [KEY[0]]), [])
+
+    def test_negative_controls_a_changed_world_disagrees_with_the_key(self):
+        """Damaging the subject (not the key) must be noticed: the key follows from the world, not from labels."""
+        cases = 0
+        for b_i, b in enumerate(SUBJECT):
+            klass = next(k["class"] for k in KEY if k["scenario_id"] == b["scenario_id"])
+            world = copy.deepcopy(SUBJECT)
+            if klass == "buffer":
+                for s in world[b_i]["pack"]["services"].values():
+                    s["buffer_minutes"] = 0
+            elif klass == "authority" and world[b_i]["authority"] is not None:
+                world[b_i]["authority"] = None
+            elif klass == "dst":
+                world[b_i]["pack"]["time_zone"] = "America/Phoenix" if world[b_i]["pack"]["time_zone"] != \
+                    "America/Phoenix" else "America/Los_Angeles"
+            elif klass == "vendor_fault" and any(k["outcome"] != "booked" for k in KEY
+                                                 if k["scenario_id"] == b["scenario_id"]):
+                world[b_i]["vendor"]["faults"] = []     # a fault that changed the outcome
+            else:
+                continue
+            got = f6_bookings_oracle.check(world, KEY)
+            if klass in ("authority", "vendor_fault"):
+                self.assertNotEqual(got, [], klass)
+            cases += bool(got)
+        self.assertGreater(cases, 40)
+
+    def test_the_oracle_reads_the_clock_from_tzdata_not_the_generators_rule(self):
+        src = (Path(f6_bookings_oracle.__file__)).read_text(encoding="utf-8")
+        self.assertIn("from zoneinfo import ZoneInfo", src)
+        self.assertNotIn("f6_bookings import", src)
+        self.assertNotIn("from . import f6_bookings", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

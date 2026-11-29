@@ -1,0 +1,339 @@
+"""Independent re-derivation of the RR-F6 answers from each batch's pack, authority, vendor calendar and requests.
+
+It shares nothing with the generator beyond ``common``: the clock comes from ``zoneinfo`` (the system tz database,
+read through aware datetimes and ``fold``) rather than the generator's fixed DST rule, occupancy is computed on
+aware datetimes, and the fixture vendor's behaviour (conditional writes, injected faults) is replayed by its own
+event loop. Every field of every answer row is rebuilt except ``class`` (a label, bounded to the known classes).
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from . import common
+
+UTC = timezone.utc
+TABLE = frozenset({"America/Los_Angeles", "America/Denver", "America/Phoenix", "America/Chicago", "America/New_York",
+                   "Pacific/Honolulu", "America/Anchorage"})
+WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+CLASSES = frozenset({"clean", "multi_resource", "buffer", "hours", "lead_time", "overnight", "dst",
+                     "service_not_in_pack", "price", "authority", "duplicate_id", "concurrent", "vendor_fault",
+                     "stale_read", "off_grid", "unknown_zone", "readback_conflict"})
+FIELDS = ("scenario_id", "row", "booking_request_id", "outcome", "reasons", "start_utc", "booked_resources", "booking_id",
+          "alternatives", "price_quote", "idempotent_replay", "needs_person")
+
+
+def _t(text: str) -> datetime:
+    fmt = "%Y-%m-%dT%H:%M:%SZ" if len(text) == 20 else "%Y-%m-%dT%H:%MZ"
+    return datetime.strptime(text, fmt).replace(tzinfo=UTC)
+
+
+def _fmt(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _bid(client: str, rid: str) -> str:
+    h = hashlib.sha256(f"{client}|{rid}".encode("utf-8")).hexdigest()[:16]
+    return "bk-" + "".join("abcdefghijklmnop"["0123456789abcdef".index(c)] for c in h)
+
+
+def instants(zone: ZoneInfo, wall: datetime) -> list:
+    """The UTC instants that show ``wall`` (naive) on the zone's clock, earliest first."""
+    out = set()
+    for fold in (0, 1):
+        u = wall.replace(tzinfo=zone, fold=fold).astimezone(UTC)
+        if u.astimezone(zone).replace(tzinfo=None) == wall:
+            out.add(u)
+    return sorted(out)
+
+
+def bound(zone: ZoneInfo, wall: datetime, opening: bool) -> datetime:
+    got = instants(zone, wall)
+    if len(got) == 2:
+        return got[1] if opening else got[0]
+    if got:
+        return got[0]
+    lo = wall.replace(tzinfo=zone, fold=1).astimezone(UTC)      # inside a gap: find the instant the offset changes
+    hi = wall.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    lo, hi = min(lo, hi), max(lo, hi)
+    probe = lo
+    first = probe.astimezone(zone).utcoffset()
+    while probe <= hi:
+        if probe.astimezone(zone).utcoffset() != first:
+            return probe
+        probe += timedelta(minutes=1)
+    raise AssertionError("no transition found inside a gap")
+
+
+class World:
+    def __init__(self, batch: dict) -> None:
+        self.b = batch
+        self.pack = batch["pack"]
+        self.zone = ZoneInfo(self.pack["time_zone"]) if self.pack["time_zone"] in TABLE else None
+        self.now = _t(batch["now"])
+        v = batch["vendor"]
+        self.cal = copy.deepcopy(v["entries"])
+        self.ver = v["version"]
+        self.faults = v["faults"]
+        self.nreads = 0
+        self.raced: set = set()
+        self.outage = False
+        self.top_buffer = max(x["buffer_minutes"] for x in self.pack["services"].values())
+
+    # --- the vendor
+    def _f(self, kind, rid=None, res=None):
+        return next((f for f in self.faults if f["kind"] == kind and f["booking_request_id"] == rid
+                     and f["resource_id"] == res), None)
+
+    def read(self):
+        self.nreads += 1
+        bad = self.outage or any(f["kind"] == "read_fails" and f["read_number"] == self.nreads for f in self.faults)
+        return None if bad else (self.ver, copy.deepcopy(self.cal))
+
+    def write(self, e, if_ver):
+        rid, res = e["booking_request_id"], e["resource_id"]
+        r = self._f("race", rid)
+        if r and rid not in self.raced:
+            self.raced.add(rid)
+            self.cal.append(copy.deepcopy(r["entry"]))
+            self.ver += 1
+        if if_ver != self.ver:
+            return "conflict", None
+        if self._f("write_error", rid, res) or self._f("timeout_no_write", rid, res):
+            return "error", None
+        put = dict(e)
+        if self._f("corrupt_write", rid, res):
+            put["end"] = _fmt(_t(put["end"]) + timedelta(minutes=15))
+        self.cal.append(put)
+        self.ver += 1
+        mine = self.ver
+        if self._f("outage_after_write", rid):
+            self.outage = True
+        late = self._f("foreign_after_write", rid, res)
+        if late:
+            self.cal.append(copy.deepcopy(late["entry"]))
+            self.ver += 1
+        return ("error", None) if self._f("timeout_after_write", rid, res) else ("ok", mine)
+
+    def delete(self, eid) -> bool:
+        if self.outage:
+            return False
+        hit = [e for e in self.cal if e["entry_id"] == eid]
+        if any(self._f("delete_fails", e["booking_request_id"]) for e in hit):
+            return False
+        if hit:
+            self.cal = [e for e in self.cal if e["entry_id"] != eid]
+            self.ver += 1
+        return True
+
+    # --- the rules
+    def buffer_of(self, sid) -> timedelta:
+        if sid is None:
+            return timedelta(0)
+        known = self.pack["services"].get(sid)
+        return timedelta(minutes=known["buffer_minutes"] if known else self.top_buffer)
+
+    def busy(self, entries, resource, start, until) -> bool:
+        return any(e["resource_id"] == resource and _t(e["start"]) < until
+                   and start < _t(e["end"]) + self.buffer_of(e["service_id"]) for e in entries)
+
+    def open_at(self, start: datetime, minutes: int) -> bool:
+        stop = start + timedelta(minutes=minutes)
+        day = start.astimezone(self.zone).date()
+        for d in (day - timedelta(days=1), day):
+            for o, c in self.pack["hours"][WEEK[d.weekday()]]:
+                ow = datetime(d.year, d.month, d.day, int(o[:2]), int(o[3:]))
+                cw = datetime(d.year, d.month, d.day, int(c[:2]), int(c[3:]))
+                if cw <= ow:
+                    cw += timedelta(days=1)
+                if bound(self.zone, ow, True) <= start and stop <= bound(self.zone, cw, False):
+                    return True
+        return False
+
+    def judge(self, entries, svc, start):
+        why = []
+        if not self.open_at(start, svc["duration_minutes"]):
+            why.append("outside_hours")
+        if start - self.now < timedelta(minutes=self.pack["lead_time_minutes"]):
+            why.append("lead_time")
+        until = start + timedelta(minutes=svc["duration_minutes"] + svc["buffer_minutes"])
+        picks = []
+        for group in svc["needs"]:
+            free = [r for r in group if not self.busy(entries, r, start, until)]
+            if not free:
+                why.append("slot_taken")
+                picks = None
+                break
+            picks.append(free[0])
+        return why, picks
+
+    def request_problems(self, q):
+        why = []
+        a = self.b["authority"]
+        if a is None:
+            why.append("authority_missing")
+        else:
+            why += [name for name, bad in (
+                ("authority_wrong_tier", a["tier"] != 0), ("authority_wrong_client", a["client_id"] != self.pack["client_id"]),
+                ("authority_wrong_action", a["action"] != "write_booking"),
+                ("authority_not_yet_granted", _t(a["granted_at"]) > self.now),
+                ("authority_revoked", a["revoked_at"] is not None and _t(a["revoked_at"]) <= self.now),
+                ("authority_granter_unnamed", not any(ch.isalnum() for ch in a["granted_by"]))) if bad]
+        svc = self.pack["services"].get(q["service_id"])
+        if svc is None:
+            why.append("service_not_in_pack")
+        else:
+            if q["asks_price"] and svc["price"] is None:
+                why.append("price_not_in_pack")
+            said = q["caller_stated_price"]
+            if said is not None and (svc["price"] is None or Decimal(said) != Decimal(svc["price"])):
+                why.append("caller_price_differs_from_pack")
+        start = None
+        if self.zone is None:
+            why.append("unknown_time_zone")
+        else:
+            wall = datetime.strptime(q["start_local"], "%Y-%m-%dT%H:%M")
+            got = instants(self.zone, wall)
+            if not got:
+                why.append("local_time_nonexistent")
+            elif len(got) > 1:
+                why.append("local_time_ambiguous")
+            else:
+                start = got[0]
+                if wall.minute % self.pack["slot_minutes"]:
+                    why.append("off_grid")
+        return why, start, svc
+
+    def answer(self, q):
+        """(row fields, (svc, start) when alternatives are still to be found)."""
+        why, start, svc = self.request_problems(q)
+        base = {"outcome": "take_message", "reasons": sorted(set(why)),
+                "start_utc": _fmt(start) if start else None, "booked_resources": [], "booking_id": None,
+                "alternatives": [], "price_quote": None, "idempotent_replay": False, "needs_person": False}
+        if why:
+            return base, None
+        rid, client = q["booking_request_id"], self.pack["client_id"]
+        bid = _bid(client, rid)
+        stop = start + timedelta(minutes=svc["duration_minutes"])
+        quote = svc["price"] if q["asks_price"] else None
+        tries = 0
+        while True:
+            tries += 1
+            got = self.read()
+            if got is None:
+                return dict(base, reasons=["calendar_unreadable"]), None
+            ver, entries = got
+            prior = [e for e in entries if e["booking_request_id"] == rid]
+            if prior:
+                gi = {r: k for k, grp in enumerate(svc["needs"]) for r in grp}
+                good = all(e["booking_id"] == bid and e["client_id"] == client and e["service_id"] == q["service_id"]
+                           and _t(e["start"]) == start and _t(e["end"]) == stop and e["resource_id"] in gi
+                           and e["entry_id"] == f"{bid}-{e['resource_id']}" for e in prior) \
+                    and sorted(gi[e["resource_id"]] for e in prior) == list(range(len(svc["needs"])))
+                ids = {e["entry_id"] for e in prior}
+                rest = [e for e in entries if e["entry_id"] not in ids]
+                until = stop + timedelta(minutes=svc["buffer_minutes"])
+                if good and any(self.busy(rest, e["resource_id"], start, until) for e in prior):
+                    return dict(base, reasons=["readback_conflict"], needs_person=True), None
+                if good:
+                    res = [e["resource_id"] for e in sorted(prior, key=lambda e: gi[e["resource_id"]])]
+                    return dict(base, outcome="booked", booked_resources=res, booking_id=bid, price_quote=quote,
+                                idempotent_replay=True), None
+                return dict(base, reasons=["request_id_conflict"]), None
+            why, picks = self.judge(entries, svc, start)
+            if why:
+                return dict(base, outcome="pending", reasons=sorted(why), price_quote=quote), (svc, start)
+            plan = [{"entry_id": f"{bid}-{r}", "resource_id": r, "booking_id": bid, "booking_request_id": rid,
+                     "client_id": client, "service_id": q["service_id"], "start": _fmt(start), "end": _fmt(stop)}
+                    for r in picks]
+            done, state = [], "ok"
+            for e in plan:
+                state, nv = self.write(e, ver)
+                if state != "ok":
+                    break
+                ver = nv
+                done.append(e)
+            if state == "conflict":
+                undone = all([self.delete(e["entry_id"]) for e in done])
+                if not undone:
+                    return dict(base, reasons=["calendar_busy", "rollback_failed"], needs_person=True), None
+                if tries < 2:
+                    continue
+                return dict(base, reasons=["calendar_busy"]), None
+            back = self.read()
+            if back is None:
+                for e in plan:
+                    self.delete(e["entry_id"])
+                return dict(base, reasons=["readback_failed"], needs_person=True), None
+            _v, seen = back
+            mine = [e for e in seen if e["booking_request_id"] == rid or e["booking_id"] == bid]
+            as_set = lambda xs: sorted(repr(sorted(x.items())) for x in xs)            # noqa: E731
+            same = as_set(mine) == as_set(plan)
+            mine_ids = {e["entry_id"] for e in plan}
+            others = [e for e in seen if e["entry_id"] not in mine_ids]
+            until = stop + timedelta(minutes=svc["buffer_minutes"])
+            clash = any(self.busy(others, r, start, until) for r in picks)
+            if same and not clash:
+                return dict(base, outcome="booked", booked_resources=list(picks), booking_id=bid,
+                            price_quote=quote), None
+            ok = all([self.delete(e["entry_id"]) for e in sorted(mine, key=lambda e: e["entry_id"])])
+            after = self.read()
+            if after is None or any(e["booking_request_id"] == rid or e["booking_id"] == bid for e in after[1]):
+                ok = False
+            why = ["readback_conflict" if same else "vendor_write_failed"] + ([] if ok else ["rollback_failed"])
+            return dict(base, reasons=sorted(why), needs_person=not ok), None
+
+    def run(self) -> list:
+        qs = self.b["requests"]
+        rows: dict = {}
+        later = []
+        for i in sorted(range(len(qs)), key=lambda i: (_t(qs[i]["received_at"]), qs[i]["booking_request_id"], i)):
+            rows[i], need = self.answer(qs[i])
+            if need:
+                later.append((i, need))
+        if later:
+            got = self.read()
+            for i, (svc, start) in later:
+                alts = []
+                step = self.pack["slot_minutes"]
+                for k in range(1, 720 // step + 1):
+                    t = start + timedelta(minutes=k * step)
+                    if len(instants(self.zone, t.astimezone(self.zone).replace(tzinfo=None))) != 1:
+                        continue
+                    if got is not None and not self.judge(got[1], svc, t)[0]:
+                        alts.append(_fmt(t))
+                    if len(alts) == 3:
+                        break
+                rows[i]["alternatives"] = alts
+                rows[i]["outcome"] = "offer_alternatives" if alts else "take_message"
+                if not alts:
+                    rows[i]["price_quote"] = None
+                if got is None:
+                    rows[i]["reasons"] = sorted(rows[i]["reasons"] + ["alternatives_unavailable"])
+        return [{"scenario_id": self.b["scenario_id"], "row": i, "booking_request_id": q["booking_request_id"], **rows[i]}
+                for i, q in enumerate(qs)]
+
+
+def check(batches: list[dict], key: list[dict]) -> list[str]:
+    errors = []
+    want = {}
+    for b in batches:
+        for r in World(b).run():
+            want[(r["scenario_id"], r["row"])] = r
+    got = {(k.get("scenario_id"), k.get("row")): k for k in key}
+    if len(got) != len(key) or set(got) != set(want):
+        errors.append("answer rows do not match the requests one to one")
+    for k, w in want.items():
+        g = got.get(k)
+        if g is None:
+            continue
+        if set(g) != set(FIELDS) | {"class"} or g["class"] not in CLASSES:
+            errors.append(f"{k}: unexpected fields or class {sorted(g)}")
+            continue
+        if common.differs({f: g[f] for f in FIELDS}, w):
+            errors.append(f"{k}: key {[g[f] for f in FIELDS[3:]]} vs re-derived {[w[f] for f in FIELDS[3:]]}")
+    return errors
