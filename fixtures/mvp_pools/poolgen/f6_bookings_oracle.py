@@ -24,7 +24,8 @@ WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 CLASSES = frozenset({"clean", "multi_resource", "buffer", "hours", "lead_time", "overnight", "dst",
                      "service_not_in_pack", "price", "authority", "duplicate_id", "concurrent", "vendor_fault",
                      "stale_read", "off_grid", "unknown_zone", "readback_conflict", "in_progress",
-                     "booked_previously", "cross_client_id", "confirm_fault"})
+                     "booked_previously", "cross_client_id", "confirm_fault", "id_collision", "late_overlap",
+                     "vendor_altered"})
 FIELDS = ("scenario_id", "row", "booking_request_id", "outcome", "reasons", "start_utc", "booked_resources", "booking_id",
           "alternatives", "price_quote", "idempotent_replay", "needs_person")
 
@@ -114,11 +115,16 @@ class World:
             self.ver += 1
         if if_ver != self.ver:
             return "conflict", None
+        if e["entry_id"] in {x["entry_id"] for x in self.cal}:
+            return "taken", None
         if self._f("write_error", rid, res) or self._f("timeout_no_write", rid, res):
             return "error", None
         put = dict(e)
         if self._f("corrupt_write", rid, res):
             put["end"] = _fmt(_t(put["end"]) + timedelta(minutes=15))
+        rewrite = self._f("client_altered", rid, res)
+        if rewrite:
+            put["client_id"] = rewrite["client_id"]
         self.cal.append(put)
         self.ver += 1
         mine = self.ver
@@ -134,6 +140,11 @@ class World:
         hit = [e for e in self.cal if e["entry_id"] == eid]
         if self.outage or not hit or any(self._f("confirm_fails", e["booking_request_id"]) for e in hit):
             return False
+        intruder = self._f("foreign_before_confirm", hit[0]["booking_request_id"])
+        if intruder and ("before-confirm", hit[0]["booking_request_id"]) not in self.raced:
+            self.raced.add(("before-confirm", hit[0]["booking_request_id"]))
+            self.cal.append(copy.deepcopy(intruder["entry"]))
+            self.ver += 1
         for e in hit:
             e["status"] = "confirmed"
         self.ver += 1
@@ -275,6 +286,8 @@ class World:
             plan = [{"entry_id": f"{bid}-{r}", "resource_id": r, "booking_id": bid, "booking_request_id": rid,
                      "client_id": client, "service_id": q["service_id"], "start": _fmt(start), "end": _fmt(stop),
                      "status": "pending", "held_at": self.b["now"]} for r in picks]
+            if {e["entry_id"] for e in plan} & {e["entry_id"] for e in entries}:
+                return dict(base, reasons=["entry_id_collision"], needs_person=True), None
             done, state = [], "ok"
             for e in plan:
                 state, nv = self.write(e, ver)
@@ -282,39 +295,49 @@ class World:
                     break
                 ver = nv
                 done.append(e)
-            if state == "conflict":
-                undone = all([self.delete(e["entry_id"]) for e in done])
-                if not undone:
-                    return dict(base, reasons=["calendar_busy", "rollback_failed"], needs_person=True), None
+            as_set = lambda xs: sorted(repr(sorted(x.items())) for x in xs)            # noqa: E731
+            if state in ("conflict", "taken"):
+                ok, moved = self.clean_up(done, rid, bid, None) if done else (True, False)
+                tail = ([] if ok else ["rollback_failed"]) + (["vendor_altered_entry"] if moved else [])
+                if state == "taken":
+                    return dict(base, reasons=sorted(["entry_id_collision"] + tail), needs_person=True), None
+                if tail:
+                    return dict(base, reasons=sorted(["calendar_busy"] + tail), needs_person=True), None
                 if tries < 2:
                     continue
                 return dict(base, reasons=["calendar_busy"]), None
             back = self.read()
             if back is None:
-                for e in plan:
-                    self.delete(e["entry_id"])
                 return dict(base, reasons=["readback_failed"], needs_person=True), None
-            _v, seen = back
-            mine = [e for e in seen if self.is_ours(e, rid, bid)]
-            as_set = lambda xs: sorted(repr(sorted(x.items())) for x in xs)            # noqa: E731
+            seen = back[1]
+            mine = self.mine_in(seen, rid, bid, done)
+            moved = self.moved(seen, done)
             same = as_set(mine) == as_set(plan)
-            mine_ids = {e["entry_id"] for e in plan}
-            others = [e for e in seen if e["entry_id"] not in mine_ids]
             until = stop + timedelta(minutes=svc["buffer_minutes"])
-            clash = any(self.busy(others, r, start, until) for r in picks)
-            if same and not clash:
+            plan_ids = {e["entry_id"] for e in plan}
+
+            def overlapped(entries_now):
+                rest = [e for e in entries_now if e["entry_id"] not in plan_ids]
+                return any(self.busy(rest, r, start, until) for r in picks)
+
+            if same and not overlapped(seen):
                 if not all(self.confirm(e["entry_id"]) for e in plan):
-                    ok = self.clean_up(mine, rid, bid)
+                    ok, _m = self.clean_up(done, rid, bid, seen)
                     return dict(base, reasons=sorted(["confirm_failed"] + ([] if ok else ["rollback_failed"])),
                                 needs_person=True), None
                 last = self.read()
-                if last is None or as_set([e for e in last[1] if self.is_ours(e, rid, bid)]) != \
-                        as_set([dict(e, status="confirmed") for e in plan]):
+                if last is None:
                     return dict(base, reasons=["readback_failed"], needs_person=True), None
+                if as_set(self.mine_in(last[1], rid, bid, done)) != as_set([dict(e, status="confirmed") for e in plan]):
+                    why = "vendor_altered_entry" if self.moved(last[1], done) else "readback_failed"
+                    return dict(base, reasons=[why], needs_person=True), None
+                if overlapped(last[1]):
+                    return dict(base, reasons=["readback_conflict"], needs_person=True), None
                 return dict(base, outcome="booked", booked_resources=list(picks), booking_id=bid,
                             price_quote=quote), None
-            ok = self.clean_up(mine, rid, bid)
-            why = ["readback_conflict" if same else "vendor_write_failed"] + ([] if ok else ["rollback_failed"])
+            ok, _m = self.clean_up(done, rid, bid, seen)
+            why = ["readback_conflict" if same else "vendor_write_failed"] + (["vendor_altered_entry"] if moved else []) \
+                + ([] if ok else ["rollback_failed"])
             return dict(base, reasons=sorted(why), needs_person=True), None
 
     def is_ours(self, e, rid, bid) -> bool:
@@ -323,10 +346,36 @@ class World:
             return False
         return e["booking_request_id"] == rid or e["booking_id"] == bid
 
-    def clean_up(self, mine, rid, bid) -> bool:
-        ok = all([self.delete(e["entry_id"]) for e in sorted(mine, key=lambda e: e["entry_id"])])
+    def mine_in(self, entries, rid, bid, done) -> list:
+        """Ours in a read: client-scoped, or an id this run wrote with success (whatever the vendor did to it)."""
+        wrote = {e["entry_id"] for e in done}
+        return [e for e in entries if self.is_ours(e, rid, bid) or e["entry_id"] in wrote]
+
+    @staticmethod
+    def moved(entries, done) -> bool:
+        """An entry this run wrote is back with something other than its status changed."""
+        for e in entries:
+            for w in done:
+                if e["entry_id"] == w["entry_id"] and {k: v for k, v in e.items() if k != "status"} != \
+                        {k: v for k, v in w.items() if k != "status"}:
+                    return True
+        return False
+
+    def clean_up(self, done, rid, bid, seen):
+        """(calendar left clean, a written entry was changed). Deletes only entries a read shows as this client's,
+        for this request, still pending, and written with success by this run; without a read, nothing."""
+        if seen is None:
+            got = self.read()
+            if got is None:
+                return False, False
+            seen = got[1]
+        wrote = {e["entry_id"] for e in done}
+        targets = sorted((e for e in seen if e["entry_id"] in wrote and self.is_ours(e, rid, bid)
+                          and e["status"] == "pending"), key=lambda e: e["entry_id"])
+        ok = all([self.delete(e["entry_id"]) for e in targets])
         after = self.read()
-        return ok and after is not None and not any(self.is_ours(e, rid, bid) for e in after[1])
+        ok = ok and after is not None and not self.mine_in(after[1], rid, bid, done)
+        return ok, self.moved(seen, done)
 
     def run(self) -> list:
         qs = self.b["requests"]

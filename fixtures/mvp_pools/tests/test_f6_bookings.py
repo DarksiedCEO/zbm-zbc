@@ -41,7 +41,8 @@ class Shape(unittest.TestCase):
                   "authority_not_yet_granted", "authority_wrong_client", "authority_wrong_action",
                   "authority_granter_unnamed", "local_time_ambiguous", "local_time_nonexistent", "off_grid",
                   "unknown_time_zone", "request_id_conflict", "calendar_unreadable", "vendor_write_failed",
-                  "rollback_failed", "readback_failed", "readback_conflict", "confirm_failed", "booking_in_progress"):
+                  "rollback_failed", "readback_failed", "readback_conflict", "confirm_failed", "booking_in_progress",
+                  "entry_id_collision", "vendor_altered_entry"):
             self.assertIn(r, reasons)
         self.assertTrue(any(k["idempotent_replay"] for k in KEY))
         self.assertTrue(any(k["needs_person"] for k in KEY))
@@ -151,6 +152,39 @@ class RoundOne(unittest.TestCase):
         self.assertTrue(w.is_ours(mine, "r", "bk-y"))
         self.assertTrue(w.is_ours(dict(mine, booking_request_id="q"), "r", "bk-x"))
         self.assertFalse(w.is_ours(dict(mine, client_id="client-other"), "r", "bk-x"))
+
+
+class RoundTwo(unittest.TestCase):
+    """AEGIS round 2 (d7197a7e): collisions, no read no delete, altered entries, a late overlap."""
+
+    def test_a_collision_never_writes_or_deletes(self):
+        rows = [k for k in KEY if k["class"] == "id_collision"]
+        self.assertEqual(len(rows), 6)
+        self.assertTrue(all(k["reasons"] == ["entry_id_collision"] and k["needs_person"] for k in rows))
+
+    def test_the_colliding_entry_belongs_to_another_client(self):
+        for b in SUBJECT:
+            rows = [k for k in KEY if k["scenario_id"] == b["scenario_id"]]
+            if rows[0]["class"] != "id_collision":
+                continue
+            bid = f6_bookings.booking_id(b["pack"]["client_id"], b["requests"][0]["booking_request_id"])
+            taken = [e for e in b["vendor"]["entries"] + [f["entry"] for f in b["vendor"]["faults"] if "entry" in f]
+                     if e["entry_id"].startswith(bid)]
+            self.assertEqual(len(taken), 1)
+            self.assertNotEqual(taken[0]["client_id"], b["pack"]["client_id"])
+
+    def test_late_overlaps_and_altered_entries(self):
+        late = Counter(k["outcome"] for k in KEY if k["class"] == "late_overlap")
+        self.assertEqual(late, {"take_message": 4, "booked": 2})
+        for k in KEY:
+            if k["class"] == "vendor_altered":
+                self.assertEqual(k["reasons"], ["rollback_failed", "vendor_altered_entry", "vendor_write_failed"])
+                self.assertTrue(k["needs_person"])
+
+    def test_a_failed_read_back_asks_a_person(self):
+        for k in KEY:
+            if "readback_failed" in k["reasons"]:
+                self.assertTrue(k["needs_person"])
 
 
 class Oracle(unittest.TestCase):

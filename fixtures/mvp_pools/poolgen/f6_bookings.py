@@ -208,6 +208,10 @@ class VendorTimeout(Exception):
     pass
 
 
+class IdTaken(Exception):
+    pass
+
+
 class VersionConflict(Exception):
     pass
 
@@ -244,6 +248,8 @@ class Vendor:
             self.version += 1
         if if_version != self.version:
             raise VersionConflict()
+        if any(e["entry_id"] == entry["entry_id"] for e in self.entries):
+            raise IdTaken()
         if self._fault("write_error", rid, res):
             raise VendorError("write failed")
         if self._fault("timeout_no_write", rid, res):
@@ -251,6 +257,9 @@ class Vendor:
         stored = copy.deepcopy(entry)
         if self._fault("corrupt_write", rid, res):
             stored["end"] = utc_text(_minutes(datetime.strptime(stored["end"], "%Y-%m-%dT%H:%MZ")) + SLOT)
+        owner = self._fault("client_altered", rid, res)
+        if owner is not None:
+            stored["client_id"] = owner["client_id"]
         self.entries.append(stored)
         self.version += 1
         mine = self.version
@@ -268,6 +277,12 @@ class Vendor:
         hit = [e for e in self.entries if e["entry_id"] == eid]
         if self.down or not hit or any(self._fault("confirm_fails", e["booking_request_id"]) for e in hit):
             raise VendorError("confirm failed")
+        rid = hit[0]["booking_request_id"]
+        late = self._fault("foreign_before_confirm", rid)
+        if late is not None and ("c", rid) not in self.raced:
+            self.raced.add(("c", rid))
+            self.entries.append(copy.deepcopy(late["entry"]))
+            self.version += 1
         for e in hit:
             e["status"] = "confirmed"
         self.version += 1
@@ -496,62 +511,61 @@ class Sim:
             planned = [{"entry_id": entry_id(bid, r), "resource_id": r, "booking_id": bid, "booking_request_id": rid,
                         "client_id": client, "service_id": req["service_id"], "start": utc_text(s),
                         "end": utc_text(e_end), "status": "pending", "held_at": self.row["now"]} for r in chosen]
-            written, conflict = [], False
+            pids = {e["entry_id"] for e in planned}
+            if any(e["entry_id"] in pids for e in entries):
+                return self._result("take_message", ["entry_id_collision"], s, person=True), None
+            written, stop = [], None
             for e in planned:
                 try:
                     version = vendor.write(e, version)
                     written.append(e)
                 except VersionConflict:
-                    conflict = True
+                    stop = "conflict"
+                    break
+                except IdTaken:
+                    stop = "collision"
                     break
                 except (VendorError, VendorTimeout):
                     break                   # stop writing: the read-back decides what happened
-            if conflict:
-                failed = False
-                for e in written:
-                    try:
-                        vendor.delete(e["entry_id"])
-                    except VendorError:
-                        failed = True
-                if failed:
-                    return self._result("take_message", ["calendar_busy", "rollback_failed"], s, person=True), None
+            if stop:
+                clean, changed = self._undo(vendor, written, rid, bid, None) if written else (True, False)
+                more = ([] if clean else ["rollback_failed"]) + (["vendor_altered_entry"] if changed else [])
+                if stop == "collision":
+                    return self._result("take_message", ["entry_id_collision"] + more, s, person=True), None
+                if more:
+                    return self._result("take_message", ["calendar_busy"] + more, s, person=True), None
                 if attempt == 1:
                     continue
                 return self._result("take_message", ["calendar_busy"], s), None
             try:
                 _v, back = vendor.read()
             except VendorError:
-                for e in planned:
-                    try:
-                        vendor.delete(e["entry_id"])
-                    except VendorError:
-                        pass
                 return self._result("take_message", ["readback_failed"], s, person=True), None
-            ours = self.ours(back, rid, bid)
-            exact = sorted(map(_key, ours)) == sorted(map(_key, planned))
-            clash = any(o["resource_id"] == p["resource_id"] and o["entry_id"] != p["entry_id"]
-                        and _em(p["start"]) < _em(o["end"]) + self.buf(o["service_id"])
-                        and _em(o["start"]) < _em(p["end"]) + svc["buffer_minutes"]
-                        for p in planned for o in back)
-            if exact and not clash:
+            held = self.held(back, rid, bid, written)
+            changed = self.changed(back, written)
+            exact = sorted(map(_key, held)) == sorted(map(_key, planned))
+            if exact and not self.clash(back, planned, svc):
                 for e in planned:
                     try:
                         vendor.confirm(e["entry_id"])
                     except VendorError:
-                        clean = self._undo(vendor, ours, rid, bid)
+                        clean, _c = self._undo(vendor, written, rid, bid, back)
                         return self._result("take_message", ["confirm_failed"] + ([] if clean else ["rollback_failed"]),
                                             s, person=True), None
                 try:
                     _v, final = vendor.read()
                 except VendorError:
                     return self._result("take_message", ["readback_failed"], s, person=True), None
-                if sorted(map(_key, self.ours(final, rid, bid))) != sorted(_key(dict(e, status="confirmed"))
-                                                                         for e in planned):
-                    return self._result("take_message", ["readback_failed"], s, person=True), None
+                if sorted(map(_key, self.held(final, rid, bid, written))) != sorted(_key(dict(e, status="confirmed"))
+                                                                                  for e in planned):
+                    why = "vendor_altered_entry" if self.changed(final, written) else "readback_failed"
+                    return self._result("take_message", [why], s, person=True), None
+                if self.clash(final, planned, svc):
+                    return self._result("take_message", ["readback_conflict"], s, person=True), None
                 return self._result("booked", (), s, chosen, bid, price), None
-            why = "readback_conflict" if exact and clash else "vendor_write_failed"
-            clean = self._undo(vendor, ours, rid, bid)
-            return self._result("take_message", [why] + ([] if clean else ["rollback_failed"]), s, person=True), None
+            why = ["readback_conflict" if exact else "vendor_write_failed"] + (["vendor_altered_entry"] if changed else [])
+            clean, _c = self._undo(vendor, written, rid, bid, back)
+            return self._result("take_message", why + ([] if clean else ["rollback_failed"]), s, person=True), None
         raise AssertionError("unreachable")
 
     def ours(self, entries: list, rid: str, bid: str) -> list:
@@ -559,20 +573,48 @@ class Sim:
         return [e for e in entries if e["client_id"] == self.pack["client_id"]
                 and (e["booking_request_id"] == rid or e["booking_id"] == bid)]
 
-    def _undo(self, vendor: Vendor, ours: list, rid: str, bid: str) -> bool:
-        clean = True
-        for e in sorted(ours, key=lambda x: x["entry_id"]):
+    def held(self, entries: list, rid: str, bid: str, written: list) -> list:
+        """Ours in a read: client-scoped matches, plus any entry whose id we wrote successfully in this run."""
+        ids = {e["entry_id"] for e in written}
+        mine = {e["entry_id"] for e in self.ours(entries, rid, bid)}
+        return [e for e in entries if e["entry_id"] in ids or e["entry_id"] in mine]
+
+    @staticmethod
+    def changed(entries: list, written: list) -> bool:
+        sent = {e["entry_id"]: _key(dict(e, status="-")) for e in written}
+        return any(e["entry_id"] in sent and _key(dict(e, status="-")) != sent[e["entry_id"]] for e in entries)
+
+    def clash(self, entries: list, planned: list, svc: dict) -> bool:
+        ids = {p["entry_id"] for p in planned}
+        return any(o["resource_id"] == p["resource_id"] and o["entry_id"] not in ids
+                   and _em(p["start"]) < _em(o["end"]) + self.buf(o["service_id"])
+                   and _em(o["start"]) < _em(p["end"]) + svc["buffer_minutes"]
+                   for p in planned for o in entries)
+
+    def _undo(self, vendor: Vendor, written: list, rid: str, bid: str, seen) -> tuple[bool, bool]:
+        """Delete only what a read shows as ours: written successfully in this run, pending, client-scoped."""
+        if seen is None:
             try:
-                vendor.delete(e["entry_id"])
+                _v, seen = vendor.read()
             except VendorError:
-                clean = False
+                return False, False
+        changed = self.changed(seen, written)
+        ids = {e["entry_id"] for e in written}
+        mine = {e["entry_id"] for e in self.ours(seen, rid, bid)}
+        clean = True
+        for e in sorted(seen, key=lambda x: x["entry_id"]):
+            if e["entry_id"] in ids and e["entry_id"] in mine and e["status"] == "pending":
+                try:
+                    vendor.delete(e["entry_id"])
+                except VendorError:
+                    clean = False
         try:
             _v, after = vendor.read()
-            if self.ours(after, rid, bid):
+            if self.held(after, rid, bid, written):
                 clean = False
         except VendorError:
             clean = False
-        return clean
+        return clean, changed
 
     @staticmethod
     def _group_sorted(mine, svc):
@@ -606,7 +648,7 @@ CLASSES = (
     ("dst", 20), ("service_not_in_pack", 15), ("price", 20), ("authority", 20), ("duplicate_id", 10),
     ("concurrent", 12), ("vendor_fault", 30), ("stale_read", 12), ("off_grid", 5), ("unknown_zone", 5),
     ("readback_conflict", 3), ("in_progress", 10), ("booked_previously", 8), ("cross_client_id", 10),
-    ("confirm_fault", 6),
+    ("confirm_fault", 6), ("id_collision", 6), ("late_overlap", 6), ("vendor_altered", 4),
 )
 
 
@@ -1074,8 +1116,9 @@ def b_fault(ctx: Ctx) -> None:
          8: [{"kind": "read_fails", "read_number": 1}],
          9: [{"kind": "read_fails", "read_number": 2}]}[variant]
     intent = {0: ("take_message", ("vendor_write_failed",)), 1: ("take_message", ("vendor_write_failed",)),
-              2: ("booked", ()), 3: ("take_message", ("vendor_write_failed",)),
-              4: ("take_message", ("vendor_write_failed",)), 5: ("take_message", ("vendor_write_failed",)),
+              2: ("booked", ()), 3: ("take_message", ("rollback_failed", "vendor_write_failed")),
+              4: ("take_message", ("vendor_write_failed",)),
+              5: ("take_message", ("vendor_altered_entry", "vendor_write_failed")),
               6: ("take_message", ("rollback_failed", "vendor_write_failed")),
               7: ("take_message", ("readback_failed",)), 8: ("take_message", ("calendar_unreadable",)),
               9: ("take_message", ("readback_failed",))}[variant]
@@ -1268,7 +1311,75 @@ def b_confirm_fault(ctx: Ctx) -> None:
     ctx.request(sid, lm, _received(ctx), rid=rid, intent=intent)
 
 
-BUILDERS = {"in_progress": b_in_progress, "booked_previously": b_booked_previously, "cross_client_id": b_cross_client,
+def b_id_collision(ctx: Ctx) -> None:
+    """Another client's entry already carries an entry id we would write. It is never ours: nothing is written,
+    nothing deleted, a person checks (AEGIS round 2)."""
+    s = ctx.s
+    variant = ctx.variant % 3
+    sid = MULTI[ctx.template] if variant == 1 else SINGLE[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc)
+    st = _start_utc(ctx, lm)
+    _set_now(ctx, st)
+    rid = ctx.rid(0)
+    target = svc["needs"][-1][0]
+    eid = entry_id(booking_id(ctx.client, rid), target)
+    spare = [r for r in ctx.pack["resources"] if all(r not in g for g in svc["needs"])][0]
+    taken = {"entry_id": eid, "resource_id": spare, "booking_id": letters_id("bk", ctx.seed, ctx.uid, "taken"),
+             "booking_request_id": letters_id("breq", ctx.seed, ctx.uid, "theirs"), "client_id": ctx.other,
+             "service_id": None, "start": utc_text(st + 2880), "end": utc_text(st + 2940), "status": "pending",
+             "held_at": utc_text_s(ctx.now_s - 20)}
+    if variant == 2:                              # it arrives between our read and our write: refused, then seen
+        ctx.faults.append({"kind": "race", "booking_request_id": rid, "resource_id": None, "entry": taken})
+    else:
+        ctx.entries.append(taken)
+        if variant == 0:                          # the Inquisitor's probe: and the read-back would fail
+            ctx.faults.append({"kind": "read_fails", "read_number": 2, "booking_request_id": None, "resource_id": None})
+    ctx.request(sid, lm, _received(ctx), rid=rid, intent=("take_message", ("entry_id_collision",)))
+
+
+def b_late_overlap(ctx: Ctx) -> None:
+    """Another system stores an entry after our exact read-back, just before we confirm. On our resource and time:
+    never "booked" (the final read re-checks overlaps); elsewhere: booked (not a fault)."""
+    s = ctx.s
+    variant = ctx.variant % 3
+    sid = MULTI[ctx.template] if variant == 2 else SINGLE[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc)
+    st = _start_utc(ctx, lm)
+    _set_now(ctx, st)
+    rid = ctx.rid(0)
+    when = st + (1440 * 3 if variant == 1 else 15)
+    late = {"entry_id": letters_id("ent", ctx.seed, ctx.uid, "late"), "resource_id": svc["needs"][0][0],
+            "booking_id": letters_id("bk", ctx.seed, ctx.uid, "late"), "booking_request_id": None,
+            "client_id": ctx.other, "service_id": None, "start": utc_text(when), "end": utc_text(when + 30),
+            "status": "pending", "held_at": utc_text_s(ctx.now_s)}
+    ctx.faults.append({"kind": "foreign_before_confirm", "booking_request_id": rid, "resource_id": None, "entry": late})
+    intent = ("booked", ()) if variant == 1 else ("take_message", ("readback_conflict",))
+    ctx.request(sid, lm, _received(ctx), rid=rid, intent=intent)
+
+
+def b_vendor_altered(ctx: Ctx) -> None:
+    """The vendor stores our entry under another client id. It stays ours (we wrote that id) but no longer looks it:
+    never deleted on that evidence, never silently left either (AEGIS round 2)."""
+    s = ctx.s
+    variant = ctx.variant % 2
+    sid = MULTI[ctx.template] if variant == 1 else SINGLE[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc)
+    _set_now(ctx, _start_utc(ctx, lm))
+    rid = ctx.rid(0)
+    ctx.faults.append({"kind": "client_altered", "booking_request_id": rid, "resource_id": svc["needs"][0][0],
+                       "client_id": ctx.other})
+    ctx.request(sid, lm, _received(ctx), rid=rid,
+                intent=("take_message", ("rollback_failed", "vendor_altered_entry", "vendor_write_failed")))
+
+
+BUILDERS = {"id_collision": b_id_collision, "late_overlap": b_late_overlap, "vendor_altered": b_vendor_altered,
+            "in_progress": b_in_progress, "booked_previously": b_booked_previously, "cross_client_id": b_cross_client,
             "confirm_fault": b_confirm_fault, "clean": b_clean, "multi_resource": b_multi, "buffer": b_buffer, "hours": b_hours, "lead_time": b_lead,
             "overnight": b_overnight, "dst": b_dst, "service_not_in_pack": b_unknown_service, "price": b_price,
             "authority": b_authority, "duplicate_id": b_duplicate, "concurrent": b_concurrent, "vendor_fault": b_fault,

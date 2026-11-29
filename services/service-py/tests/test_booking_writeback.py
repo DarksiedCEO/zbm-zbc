@@ -1,4 +1,4 @@
-"""RR-F6 booking write-back: certification against the RR-F6 fixture pool (319 requests per seed) plus the must-never,
+"""RR-F6 booking write-back: certification against every request in the RR-F6 fixture pool, plus the must-never,
 boundary, validation and hostile-input tests. The key is the generator's planted answer; this test never imports the
 pool's oracle."""
 
@@ -382,7 +382,9 @@ def test_a_write_that_times_out_without_storing_is_not_booked():
 
 def test_a_corrupted_write_is_found_by_the_read_back_and_removed():
     d, _, c = one([req()], faults=[{"kind": "corrupt_write", "booking_request_id": "r1", "resource_id": "dr-a"}])
-    assert (d.outcome, d.reasons) == ("take_message", ("vendor_write_failed",)) and c.snapshot()["entries"] == []
+    assert (d.outcome, d.reasons, d.needs_person) == \
+        ("take_message", ("vendor_altered_entry", "vendor_write_failed"), True)
+    assert c.snapshot()["entries"] == []          # still this client's, ours by a successful write: removed
 
 
 def test_an_outage_after_the_write_is_never_told_booked_and_a_person_is_asked():
@@ -427,8 +429,9 @@ def test_a_conflict_after_our_own_write_removes_it_and_decides_again():
     d, res, c = one([req(service="clean")], faults=[{"kind": "foreign_after_write", "booking_request_id": "r1",
                                                      "resource_id": "hyg-a", "entry": late}])
     assert (d.outcome, d.booked_resources) == ("booked", ("hyg-b", "room-a"))
-    assert [(e["op"], e["result"]) for e in res.evidence][:4] == [
-        ("read:before_write", "ok"), ("write", "ok"), ("write", "conflict"), ("delete", "ok")]
+    assert [(e["op"], e["result"]) for e in res.evidence][:5] == [
+        ("read:before_write", "ok"), ("write", "ok"), ("write", "conflict"), ("read:before_cleanup", "ok"),
+        ("delete", "ok")]
     assert sorted(e["resource_id"] for e in c.snapshot()["entries"]) == ["hyg-a", "hyg-b", "room-a"]
 
 
@@ -453,10 +456,12 @@ def test_a_conflict_whose_rollback_cannot_delete_asks_a_person():
     assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("calendar_busy", "rollback_failed"), True)
 
 
-def test_a_first_write_that_times_out_after_storing_on_a_two_resource_booking_is_rolled_back():
+def test_a_first_write_that_times_out_after_storing_on_a_two_resource_booking_is_left_for_a_person():
     d, _, c = one([req(service="clean")], faults=[{"kind": "timeout_after_write", "booking_request_id": "r1",
                                                    "resource_id": "hyg-a"}])
-    assert (d.outcome, d.reasons) == ("take_message", ("vendor_write_failed",)) and c.snapshot()["entries"] == []
+    # a write that did not return success is never ours to delete (AEGIS round 2): the hold stays, a person checks
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("rollback_failed", "vendor_write_failed"), True)
+    assert [(e["resource_id"], e["status"]) for e in c.snapshot()["entries"]] == [("hyg-a", "pending")]
 
 
 def test_a_pre_read_that_fails_writes_nothing():
@@ -798,7 +803,8 @@ def test_h1_a_second_run_never_says_booked_for_a_hold_the_first_run_then_removes
     assert not (told and left == 0)
     assert (b.outcome, b.reasons, b.needs_person, b.caller_line) == \
         ("in_progress", ("booking_in_progress",), False, bw.IN_PROGRESS_LINE)
-    assert (a.outcome, a.reasons, left) == ("take_message", ("readback_failed",), 0)
+    assert (a.outcome, a.reasons, a.needs_person, left) == ("take_message", ("readback_failed",), True, 1)
+    # round 2: with no read nothing is deleted; the pending hold stays for a person
 
 
 def test_h1_a_run_that_finished_confirms_its_entries_and_a_later_run_replays_them():
@@ -884,7 +890,8 @@ def test_h2_another_clients_entry_with_our_request_id_survives_our_rollback():
     c = bw.FixtureCalendar({"version": 1, "entries": [other], "faults": [
         {"kind": "corrupt_write", "booking_request_id": "breq-x", "resource_id": "chair-1"}]})
     d = bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW).decisions[0]
-    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("vendor_write_failed",), True)
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("vendor_altered_entry", "vendor_write_failed"),
+                                                      True)
     assert [e["entry_id"] for e in c.snapshot()["entries"]] == ["clientb-appt-1"]
 
 
@@ -933,3 +940,121 @@ def test_replay_one_minute_before_its_start_is_still_booked():
 def test_a_granter_of_only_blank_or_modifier_letters_is_unnamed(name):
     d, res, _ = one([req()], auth=dict(AUTH, granted_by=name))
     assert (d.outcome, d.reasons) == ("take_message", ("authority_granter_unnamed",)) and res.evidence == ()
+
+
+# ------------------------------------------------------------------------------------------------ AEGIS round 2
+# The Inquisitor's round-2 probes (scratchpad inq2-f6/ev/rt-inquisitor), copied unchanged into test form.
+PROBE1_PACK = dict(PROBE_PACK, resources=["chair-1"])
+
+
+def test_r2_readback_failed_never_deletes_another_clients_entry_under_our_planned_id():
+    eid = bw.booking_id("client-a", "breq-x") + "-chair-1"
+    other = {"entry_id": eid, "resource_id": "chair-2", "booking_id": "bk-clientb", "booking_request_id": "breq-b7",
+             "client_id": "client-b", "service_id": "cleaning", "start": "2026-06-03T20:00Z", "end": "2026-06-03T21:00Z",
+             "status": "pending", "held_at": PROBE_NOW}
+    c = bw.FixtureCalendar({"version": 1, "entries": [other], "faults": [
+        {"kind": "read_fails", "read_number": 2, "booking_request_id": None, "resource_id": None}]})
+    res = bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW)
+    d = res.decisions[0]
+    left = sum(1 for e in c.snapshot()["entries"] if e["client_id"] == "client-b")
+    dels = [x for x in res.evidence if x["op"] == "delete" and x["result"] == "ok"]
+    assert not (left == 0 and dels)
+    assert (d.outcome, d.reasons, d.needs_person, left) == ("take_message", ("entry_id_collision",), True, 1)
+    assert [x["op"] for x in res.evidence] == ["read:before_write"]       # nothing written, nothing deleted
+
+
+def test_r2_a_write_refused_because_the_id_exists_is_a_collision_never_ours():
+    eid = bw.booking_id("client-aa", "r1") + "-room-a"
+    taken = entry(eid, "room-b", "2026-06-05T17:00Z", "2026-06-05T18:00Z", status="pending", held_at=NOW)
+    c = cal()
+    real, calls = c.write, []
+
+    def taken_before_our_second_write(e, v):
+        calls.append(e["entry_id"])
+        if len(calls) == 2:
+            c._entries.append(dict(taken))       # an unconditional writer: the version does not move
+        return real(e, v)
+
+    c.write = taken_before_our_second_write
+    res = bw.execute(c, pack(), AUTH, [req(service="clean")], NOW)
+    d = res.decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("entry_id_collision",), True)
+    assert ("write", "collision") in [(e["op"], e["result"]) for e in res.evidence]
+    assert [e["entry_id"] for e in c.snapshot()["entries"]] == [eid]       # ours removed, theirs untouched
+
+
+def test_r2_no_read_no_delete_after_a_failed_read_back():
+    d, res, c = one([req()], faults=[{"kind": "read_fails", "read_number": 2, "booking_request_id": None,
+                                      "resource_id": None}])
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_failed",), True)
+    assert not [e for e in res.evidence if e["op"] == "delete"]
+    assert [e["status"] for e in c.snapshot()["entries"]] == ["pending"]
+
+
+def test_r2_an_overlap_that_lands_after_the_read_back_is_never_booked():
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": []})
+    real = c.confirm
+
+    def confirm_after_foreign(eid):
+        c._entries.append({"entry_id": "intruder", "resource_id": "chair-1", "booking_id": "bk-q",
+                           "booking_request_id": "breq-q", "client_id": "client-b", "service_id": "cleaning",
+                           "start": "2026-06-02T17:00Z", "end": "2026-06-02T18:00Z", "status": "pending",
+                           "held_at": PROBE_NOW})
+        c._version += 1
+        return real(eid)
+
+    c.confirm = confirm_after_foreign
+    d = bw.execute(c, PROBE1_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW).decisions[0]
+    on = [e for e in c.snapshot()["entries"] if e["resource_id"] == "chair-1" and e["start"] == "2026-06-02T17:00Z"]
+    assert not (d.outcome == "booked" and len(on) >= 2 and not d.needs_person)
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_conflict",), True)
+    assert "booked" not in d.caller_line
+
+
+def test_r2_the_fixture_fault_for_a_late_overlap():
+    late = entry("late", "dr-a", "2026-06-02T17:15Z", "2026-06-02T17:45Z", status="pending", held_at=NOW)
+    d, _, _ = one([req()], faults=[{"kind": "foreign_before_confirm", "booking_request_id": "r1", "resource_id": None,
+                                    "entry": late}])
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_conflict",), True)
+    elsewhere = dict(late, start="2026-06-05T17:15Z", end="2026-06-05T17:45Z")
+    d, _, _ = one([req()], faults=[{"kind": "foreign_before_confirm", "booking_request_id": "r1", "resource_id": None,
+                                    "entry": elsewhere}])
+    assert d.outcome == "booked"
+
+
+def test_r2_an_entry_the_vendor_rewrote_to_another_client_is_still_ours_and_never_silently_left():
+    d, res, c = one([req()], faults=[{"kind": "client_altered", "booking_request_id": "r1", "resource_id": "dr-a",
+                                      "client_id": "client-zz"}])
+    assert (d.outcome, d.needs_person) == ("take_message", True)
+    assert set(d.reasons) == {"vendor_altered_entry", "vendor_write_failed", "rollback_failed"}
+    assert not [e for e in res.evidence if e["op"] == "delete"]           # no longer looks ours: not deleted
+    assert [e["client_id"] for e in c.snapshot()["entries"]] == ["client-zz"]
+
+
+def test_r2_the_rollback_r2_probe_keeps_the_other_clients_booking():
+    other = {"entry_id": "clientb-appt-1", "resource_id": "chair-2", "booking_id": "bk-clientb",
+             "booking_request_id": "breq-x", "client_id": "client-b", "service_id": "cleaning",
+             "start": "2026-06-02T20:00Z", "end": "2026-06-02T21:00Z", "status": "pending",
+             "held_at": "2026-06-01T15:00:00Z"}
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "foreign_after_write", "booking_request_id": "breq-x", "resource_id": "chair-1", "entry": other}]})
+    bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW)
+    assert sum(1 for e in c.snapshot()["entries"] if e["client_id"] == "client-b") == 1
+
+
+def test_r2_a_confirm_the_vendor_reports_but_did_not_apply_is_never_booked():
+    c = cal()
+    c.confirm = lambda entry_id: c._version + 1          # says yes, changes nothing
+    d = bw.execute(c, pack(), AUTH, [req()], NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_failed",), True)
+    assert [e["status"] for e in c.snapshot()["entries"]] == ["pending"]
+
+
+def test_r2_a_clean_up_whose_read_fails_deletes_nothing():
+    late = entry("late", "hyg-a", "2026-06-02T16:45Z", "2026-06-02T17:30Z")
+    d, res, c = one([req(service="clean")], faults=[
+        {"kind": "foreign_after_write", "booking_request_id": "r1", "resource_id": "hyg-a", "entry": late},
+        {"kind": "read_fails", "read_number": 2, "booking_request_id": None, "resource_id": None}])
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("calendar_busy", "rollback_failed"), True)
+    assert not [e for e in res.evidence if e["op"] == "delete"]
+    assert sorted(e["entry_id"] for e in c.snapshot()["entries"]) == sorted(["late", f"{bw.booking_id('client-aa', 'r1')}-hyg-a"])
