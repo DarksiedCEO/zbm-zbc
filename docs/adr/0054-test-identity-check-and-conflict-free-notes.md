@@ -9,7 +9,8 @@ borderline High and a review item: the `.pth` scan could miss the base interpret
 on da1bbb66 (a High and a review item: a `pyvenv.cfg` in `bin/`, and directories added by `.pth` path lines); round 8 on
 b44eec3b (three review items, closed by structural fail-closed rules below); round 9 on c6102468 (one High: a base
 listing ran after HEAD code in the same job; two review items); round 10 on 4de2a66f (two Highs: `python -m
-pip` from the checkout root could be shadowed, and L5 parsed layout, not meaning).
+pip` from the checkout root could be shadowed, and L5 parsed layout, not meaning); round 11: the first real CI run
+(PR #83).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -250,6 +251,23 @@ integrity cannot be scanned for, so the fix is ordering, made a rule:
   allowlisted `env` entries. All 57 round-10 bypass forms fail it (self-test `CiOrder`); the real ci.yml passes;
   c6102468's ci.yml fails on its three cases (and on the non-isolated pip / base step forms).
 - A ci.yml edit is reviewer-visible, so H2 is defense in depth; it is closed this way all the same.
+
+## Round 11: the first real CI run — outcomes are read from stdout only
+
+On PR #83's first CI run, `ledger-rust (ubuntu-24.04)` failed R6-coverage on a test that had run: the suite's
+stderr (the spawned server's log, `ledger-rust: EVENT `) was written without its newline yet when libtest's stdout
+outcome line `test persistence::tests::opening_a_fresh_path_starts_empty_and_valid ... ok` arrived, and the two
+landed on one line of the merged output, so the line-anchored outcome parser saw no outcome. It failed closed (a
+false red, nothing slipped through). Fix, structural: `hygiene_check.py run` reads the child's stdout and stderr
+from separate pipes, echoes both to the job log as they arrive, and parses outcome lines (cargo `test … ok`,
+`test result:` summaries, go `=== RUN` / `--- PASS`, node TAP) from stdout only — where libtest, `go test -v` and
+`node --test` write them. The full listings read stdout only as well (stderr goes into the failure tail). pytest is
+unaffected: its outcomes come from the plugin's results file. The parser stays anchored at line start (matching
+mid-line would widen results forging), and R6-coverage is exactly as strict: a forged outcome or summary line
+written to stderr is not counted. libtest captures a test's own `print!` / `eprint!` (no `--nocapture` is used), so
+the stdout-only rule changes nothing for them; what remains is a process a test spawns that writes to the INHERITED
+stdout without a newline — that can still split an outcome line and fail the run closed (a false red, never a
+false green).
 
 ## Same visibility as the old check: dependency changes are a trust boundary
 

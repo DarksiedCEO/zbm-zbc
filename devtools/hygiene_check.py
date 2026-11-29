@@ -850,11 +850,13 @@ def list_suite(kind: str, lcmd: list[str], cwd: Path, env: dict, work: Path, tag
                     PYTHONNOUSERSITE="1")
     print(f"hygiene_check: full listing ({tag}) in {cwd}: {shlex.join(lcmd)}", flush=True)
     try:
-        p = subprocess.Popen(lcmd, cwd=cwd, env=lenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        # stdout and stderr apart (ADR 0054 round 11): the listing is parsed from stdout only, so nothing a build
+        # script or the suite writes to stderr can split, join or add a listing line
+        p = subprocess.Popen(lcmd, cwd=cwd, env=lenv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              start_new_session=True)
         timed_out = False
         try:
-            out_b, _ = p.communicate(timeout=timeout)
+            out_b, err_b = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
         try:
@@ -862,14 +864,14 @@ def list_suite(kind: str, lcmd: list[str], cwd: Path, env: dict, work: Path, tag
         except (ProcessLookupError, PermissionError):
             pass
         if timed_out:
-            out_b, _ = p.communicate()
+            out_b, err_b = p.communicate()
             return None, f"the {tag} listing did not finish within {timeout:g} s"
     except OSError as e:
         return None, f"the {tag} listing could not start: {e}"
     finally:
         shutil.rmtree(ltmp, ignore_errors=True)
     text = out_b.decode(errors="replace")
-    tail = "\n".join(text.splitlines()[-25:])
+    tail = "\n".join((text + "\n" + err_b.decode(errors="replace")).splitlines()[-25:])
     if kind == "pytest":
         try:
             res = json.loads(results.read_text())
@@ -1311,18 +1313,36 @@ def cmd_run(a: argparse.Namespace) -> int:
     subreaper = _set_subreaper()
     print(f"hygiene_check: suite {suite} in {cwd}\n  private TMPDIR {private_tmp}\n  subreaper {subreaper}\n"
           f"  command {shlex.join(cmd)}", flush=True)
-    with open(log_path, "wb") as log:
-        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    # The child's stdout and stderr are read from SEPARATE pipes (ADR 0054 round 11: on the first CI run a suite's
+    # stderr wrote "ledger-rust: EVENT " without a newline and libtest's stdout outcome line landed after it on the
+    # same merged line, so a test that ran had no outcome). Both are echoed to the job log as they arrive; outcome
+    # lines are parsed from stdout ONLY (libtest, go test -v and node --test write them there), so nothing the suite
+    # writes to stderr can split, join, hide or add an outcome line. pytest's outcomes come from the plugin.
+    import threading
+    stdout_path = work / "stdout.log"
+    lock = threading.Lock()
+    with open(log_path, "wb") as log, open(stdout_path, "wb") as only_out:
+        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              start_new_session=True)
-        assert p.stdout is not None
-        for chunk in iter(lambda: p.stdout.read1(65536), b""):
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-            log.write(chunk)
+        assert p.stdout is not None and p.stderr is not None
+
+        def pump(src, dst, keep) -> None:
+            for chunk in iter(lambda: src.read1(65536), b""):
+                with lock:
+                    dst.write(chunk)
+                    dst.flush()
+                    log.write(chunk)
+                    if keep is not None:
+                        keep.write(chunk)
+
+        t_err = threading.Thread(target=pump, args=(p.stderr, sys.stderr.buffer, None), daemon=True)
+        t_err.start()
+        pump(p.stdout, sys.stdout.buffer, only_out)
+        t_err.join()
         rc = p.wait()
     leader = p.pid
     _reap_zombies()
-    out_text = log_path.read_text(errors="replace")
+    out_text = stdout_path.read_text(errors="replace")
 
     problems: list[str] = list(early)
     # R4 first, so a leftover process cannot keep writing while the rest is checked

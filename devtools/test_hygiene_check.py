@@ -1384,6 +1384,31 @@ class Identity(unittest.TestCase):
         h = _module()
         self.assertIsNone(h.check_pth_files(sys.executable), "this interpreter's .pth files are not allowlisted")
 
+    def test_stderr_without_a_newline_cannot_hide_an_outcome_line(self):
+        """Round 11 (PR #83's first CI run): the suite's stderr wrote `ledger-rust: EVENT ` with no newline, libtest's
+        stdout outcome line landed after it on the same merged line, and a test that ran had no outcome. Outcomes are
+        read from the child's stdout only; the parser stays anchored at line start."""
+        base = self.listing(["a: test", "b: test"])
+        child = ("printf 'ledger-rust: EVENT ' >&2; sleep 0.2; echo 'test a ... ok'; sleep 0.1; "
+                 "printf 'ledger-rust: EVENT ' >&2; sleep 0.2; echo 'test b ... ok'; printf '\\n' >&2; "
+                 "echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'")
+        rc, out = self.r.suite(child, "cargo", "--base", base, "--list-cmd", "cat listing.txt")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ledger-rust: EVENT ", out)                  # stderr still reaches the job log
+        self.assertNotIn("R6-coverage", out)
+        # and stderr cannot ADD an outcome: a forged line there is not counted
+        child = ("echo 'test a ... ok'; echo 'test b ... ok' >&2; "
+                 "echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' >&2")
+        rc, out = self.r.suite(child, "cargo", "--base", base, "--list-cmd", "cat listing.txt")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("R6-coverage go:probe: 1 test(s) of the suite's full listing did not run", out)
+
+    def test_go_outcomes_are_read_from_stdout_only(self):
+        base = self.listing(["TestA"])
+        child = r"printf 'EVENT ' >&2; sleep 0.2; printf '=== RUN   TestA\n--- PASS: TestA (0.00s)\n'; printf '\n' >&2"
+        rc, out = self.r.suite(child, "go", "--base", base, "--list-cmd", "cat listing.txt")
+        self.assertEqual(rc, 0, out)
+
     def test_forged_outcome_lines_do_not_count(self):
         """A test that prints another test's outcome line: go needs the runner's `=== RUN` too, cargo's summaries
         must count the whole listing (both caught by the old count check)."""
