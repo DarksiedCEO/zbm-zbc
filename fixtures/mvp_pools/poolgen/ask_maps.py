@@ -63,10 +63,11 @@ EXTRA = {
     "hours": ("hours_overnight", "hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal", "hours_appt",
               "hours_appt_conflict", "hours_24h", "hours_incomplete", "hours_empty_periods"),
     "holiday_hours": ("holiday_last_year", "holiday_named", "holiday_same_start_end", "holiday_last_year_yearless",
-                      "holiday_last_year_faq"),
+                      "holiday_last_year_faq", "holiday_list_last_year", "holiday_list_this_year",
+                      "holiday_two_years", "holiday_yearless_inside", "holiday_yearless_outside"),
     "price": ("price_from", "price_range", "price_thousands", "price_free", "price_from_vs_exact", "price_label",
               "price_label_other", "price_qualifier"),
-    "service_area": ("area_abbrev", "area_subset", "area_negated", "area_negated_word"),
+    "service_area": ("area_abbrev", "area_subset", "area_negated", "area_negated_word", "area_negated_r3"),
     "wait_time": ("wait_hour", "wait_range"),
 }
 DEP_CASES = ("dep_conflict", "dep_agree", "dep_none")
@@ -166,6 +167,19 @@ NEGATED_AREAS_R2 = {"en": ("We serve {a} and {b}, never {c}", "We serve {a} and 
                            "We serve {a} and {b}, {c} by request", "Serving {a}, {c} on request"),
                     "es": ("Servimos {a} y {b}, sin {c}", "Servimos {a} y {b}, fuera de {c}",
                            "Atendemos {a}, {c} bajo pedido", "Servimos {a} y {b}, nunca {c}")}
+# Round 3 traps (AEGIS SEO-L3 r3): a closed, paused or not-yet-served item, capitalised so that only the word list
+# (not the capital-letter rule) can catch it, and the same words in lower case.
+NEGATED_AREAS_R3 = {"en": ("We serve {a} and {b}, {c} Excluded", "We serve {a} and {b}, {c} Closed",
+                           "We serve {a} and {b}, {c} Coming Soon", "We serve {a}, {b} Soon",
+                           "We serve {a} and {b}, {c} Pending", "We serve {a}, {c} Temporarily Paused",
+                           "We serve {a} and {b}, {c} temporarily paused", "We serve {a}, {c} coming soon"),
+                    "es": ("Servimos {a} y {b}, {c} Cerrado", "Servimos {a} y {b}, {c} Próximamente",
+                           "Atendemos {a}, {c} Pronto", "Servimos {a} y {b}, {c} Pausado",
+                           "Servimos {a}, {c} Temporalmente", "Atendemos {a} y {b}, {c} cerrado temporalmente",
+                           "Servimos {a}, {c} próximamente")}
+HOLIDAY_WINDOW = 45      # a year-less notice answers a date only when written at most this many days before it
+HOLIDAY_PAIR = {(12, 24): ((12, 24), (12, 25)), (12, 25): ((12, 24), (12, 25)), (12, 31): ((12, 24), (12, 31)),
+                (1, 1): ((12, 31), (1, 1))}      # a list naming the asked holiday; the last spans the year's end
 UNREADABLE = {
     "hours": {"en": ("Mon-Fri 9-5", "Mon-Fri 9:00-5:00", "Mon-Fri 9am-5pm PST", "Usually open mornings"),
               "es": ("Lun-Vie 9-5", "Lun-Vie 9:00-5:00", "Normalmente abierto por las mañanas")},
@@ -316,6 +330,12 @@ def render_holiday(value, when: tuple[int, int], year: int, lang: str, style: st
                f"{_ampm(value[0], 'compact')}-{_ampm(value[1], 'compact')}" if style != "h_named" else
                f"{_h24(value[0], True)}-{_h24(value[1], True)}")
         if explicit_year:
+            if style == "h_closed_first" and value == "closed":
+                return f"Closed on {name_en} {year}"
+            if style == "h_named":       # am/pm here: "2026: 09:00-13:00" reads as a phone number to the fixture scan
+                ampm = ("closed" if value == "closed" else "open 24 hours" if value == (0, 1440) else
+                        f"{_ampm(value[0], 'compact')}-{_ampm(value[1], 'compact')}")
+                return f"{name_en} {year}: {ampm}"
             return f"{MONTH_SHORT[m]} {d}, {year}: {val}"
         if style == "h_short":
             return f"{MONTH_SHORT[m]} {d}: {val}"
@@ -327,6 +347,10 @@ def render_holiday(value, when: tuple[int, int], year: int, lang: str, style: st
     val = ("cerrado" if value == "closed" else "abierto 24 horas" if value == (0, 1440) else
            f"de {_h24(value[0], False)} a {_h24(value[1], False)}")
     if explicit_year:
+        if style == "h_closed_first" and value == "closed":
+            return f"Cerrado el {d} de {MONTH_LONG[m][1]} de {year}"
+        if style == "h_named":
+            return f"{name_es} {year}: {val}"
         return f"{d} de {MONTH_LONG[m][1]} de {year}: {val}"
     if style in ("h_short", "h_long"):
         return f"{d} de {MONTH_LONG[m][1]}: {val}"
@@ -338,16 +362,35 @@ def render_holiday(value, when: tuple[int, int], year: int, lang: str, style: st
 HOLIDAY_STYLES = ("h_short", "h_long", "h_named", "h_closed_first")
 
 
-def render_holiday_review(value, when: tuple[int, int], lang: str) -> str:
+def render_holiday_review(value, when: tuple[int, int], lang: str, year: int | None = None) -> str:
     m, d = when
     if lang == "en":
-        name = HOLIDAYS[when][0]
+        name = HOLIDAYS[when][0] + (f" {year}" if year else "")
         if value == "closed":
             return f"They are closed on {name}."
         return f"Open on {name} from {_ampm(value[0], 'compact')} to {_ampm(value[1], 'compact')}."
+    day = f"{d} de {MONTH_LONG[m][1]}" + (f" de {year}" if year else "")
     if value == "closed":
-        return f"Están cerrados el {d} de {MONTH_LONG[m][1]}."
-    return f"Abierto el {d} de {MONTH_LONG[m][1]} de {_h24(value[0], False)} a {_h24(value[1], False)}."
+        return f"Están cerrados el {day}."
+    return f"Abierto el {day} de {_h24(value[0], False)} a {_h24(value[1], False)}."
+
+
+def render_holiday_list(value, mds: tuple, year: int, lang: str, style: int) -> str:
+    """Two dates with the year written once, at the end ("Closed Dec 24 and Dec 25, 2025")."""
+    (m1, d1), (m2, d2) = mds
+    if lang == "en":
+        if value == "closed" and style == 0:
+            return f"Closed {HOLIDAYS[mds[0]][0]} and {HOLIDAYS[mds[1]][0]} {year}"
+        if value == "closed" and style == 1:
+            return f"Closed {MONTH_SHORT[m1]} {d1} and {MONTH_SHORT[m2]} {d2}, {year}"
+        val = "closed" if value == "closed" else f"{_ampm(value[0], 'compact')}-{_ampm(value[1], 'compact')}"
+        return f"{MONTH_SHORT[m1]} {d1} and {MONTH_SHORT[m2]} {d2}, {year}: {val}"
+    if value == "closed" and style == 0:
+        return f"Cerrado {HOLIDAYS[mds[0]][1]} y {HOLIDAYS[mds[1]][1]} {year}"
+    if value == "closed" and style == 1:
+        return f"Cerrado el {d1} de {MONTH_LONG[m1][1]} y el {d2} de {MONTH_LONG[m2][1]} de {year}"
+    val = "cerrado" if value == "closed" else f"de {_h24(value[0], False)} a {_h24(value[1], False)}"
+    return f"{d1} de {MONTH_LONG[m1][1]} y {d2} de {MONTH_LONG[m2][1]} de {year}: {val}"
 
 
 def _money(cents: int, thousands: bool) -> str:
@@ -464,10 +507,12 @@ class _Ctx:
         when = s.pick(tuple(HOLIDAYS))
         y = self.as_of.year if date(self.as_of.year, *when) >= self.as_of else self.as_of.year + 1
         self.holiday = (when, y)
-        # A date written without a year means the next one on or after the date of the source that states it. A
-        # year-less claim names this year's holiday only when its source is dated after last year's holiday, so its
-        # age is at most ``holiday_max_age``; an older year-less claim names last year's (or an earlier) holiday.
+        # A year-less holiday claim answers the asked date only when its source is dated on or before that date and
+        # at most ``HOLIDAY_WINDOW`` days before it, so its age is at most ``window_age`` (negative when no age is);
+        # an older year-less claim is unreadable (a person checks it). ``holiday_max_age``: dated after last year's
+        # holiday.
         last, before = date(y - 1, *when), date(y - 2, *when)
+        self.window_age = HOLIDAY_WINDOW - (date(y, *when) - self.as_of).days
         self.holiday_max_age = (self.as_of - last).days - 1
         self.last_year_ages = ((self.as_of - last).days, (self.as_of - before).days - 1)
         self.area_code = area
@@ -594,11 +639,11 @@ def _text(ctx: _Ctx, s: Stream, topic: str, value, kind: str, style: int, *, par
         text = render_hours(value, lang, HOURS_STYLES[lang][style % 4])
         return f"{text} ({tz_label})" if tz_label else text
     if topic == "holiday_hours":
+        # a claim older than the 45-day window writes its year, so that it still names this year's holiday
         if thread:
-            return render_holiday_review(value, ctx.holiday[0], lang)
-        # a claim older than the holiday window writes its year, so that it still names this year's holiday
+            return render_holiday_review(value, ctx.holiday[0], lang, ctx.holiday[1] if days > ctx.window_age else None)
         return render_holiday(value, ctx.holiday[0], ctx.holiday[1], lang, HOLIDAY_STYLES[style % 4],
-                              days > ctx.holiday_max_age)
+                              days > ctx.window_age)
     if topic == "price":
         label = LABELS[ctx.price_service][lang == "es"] if style % 3 == 2 and not thread else None
         return render_price(value, lang, style, label, False)
@@ -634,9 +679,11 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
 
     def thread(value, tag, kind=None, partial=None, style=None):
         kind = kind or s.pick(("review", "reply"))
-        # a review's holiday sentence has no year, so its review is dated inside this year's holiday window
-        q.add(kind, tag, s.between(1, ctx.holiday_max_age if topic == "holiday_hours" else 1500),
-              text=_text(ctx, s, topic, value, kind, s.below(12) if style is None else style, partial=partial))
+        # a review about a holiday is dated after last year's holiday; outside the window its sentence has the year
+        days = s.between(1, ctx.holiday_max_age if topic == "holiday_hours" else 1500)
+        q.add(kind, tag, days,
+              text=_text(ctx, s, topic, value, kind, s.below(12) if style is None else style, partial=partial,
+                         days=days))
 
     def agreeing_partial():
         """A review sentence about some days only, consistent with A (hours; A is a weekly schedule here)."""
@@ -794,25 +841,84 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         q.add("web", "Y", ctx.fresh(s), text=render_holiday(a, (m, d), y - 1, lang, "", True))
         return done("missing", "no_source")
     if case == "holiday_last_year_yearless":
-        # last year's notice with no year written, dated before last year's holiday: it names last year's date
+        # last year's notice with no year written, dated before last year's holiday: far outside the 45-day window,
+        # so a person checks whether it is current (round 3; round 2 read it as last year's date)
         lo, hi = ctx.last_year_ages
-        q.add(s.pick(("web", "faq")), "Y", s.between(lo, hi),
+        q.add(s.pick(("web", "faq")), "X", s.between(lo, hi),
               text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang, s.pick(HOLIDAY_STYLES), False))
-        return done("missing", "no_source")
+        return done("needs_review", "unreadable")
     if case == "holiday_last_year_faq":
-        # this year's profile special hours, and a year-less FAQ entry from last year that disagrees: the entry names
-        # last year's date, so it neither conflicts nor becomes a fix fact
-        fresh = s.chance(1, 2)
-        profile(a, "A", "fresh" if fresh else "old", kinds=["gbp"])
+        # this year's profile special hours, and a year-less FAQ entry from last year that disagrees: outside the
+        # window it is unreadable, so it neither conflicts nor becomes a fix fact; a person checks it
+        profile(a, "A", "fresh" if s.chance(1, 2) else "old", kinds=["gbp"])
         lo, hi = ctx.last_year_ages
-        q.add("faq", "Y", s.between(lo, hi),
+        q.add("faq", "X", s.between(lo, hi),
               text=render_holiday(b, ctx.holiday[0], ctx.holiday[1], lang, s.pick(HOLIDAY_STYLES), False))
-        return done("answered", "consistent") if fresh else done("stale", "only_old_content")
+        return done("needs_review", "unreadable")
+    if case in ("holiday_list_last_year", "holiday_list_this_year"):
+        # two dates with the year written once: the year applies to both. A list spanning the year's end (Dec 31 and
+        # Jan 1) with one year is unreadable, as the year may belong to either date.
+        (m, d), y = ctx.holiday
+        mds = HOLIDAY_PAIR[(m, d)]
+        spans = {md[0] for md in mds} == {12, 1}
+        last = case == "holiday_list_last_year"
+        with_gbp = s.chance(1, 2)
+        if with_gbp:
+            profile(a, "A", kinds=["gbp"])
+        tag = "X" if spans else "Y" if last else "A"
+        q.add(s.pick(("web", "faq")), tag, ctx.fresh(s),
+              text=render_holiday_list(a, mds, y - 1 if last else y, lang, s.below(4)))
+        if spans:
+            return done("needs_review", "unreadable")
+        if last and not with_gbp:
+            return done("missing", "no_source")
+        return done("answered", "consistent")
+    if case == "holiday_two_years":
+        # last year's date and this year's in one claim: two years, so a person checks it
+        (m, d), y = ctx.holiday
+        if s.chance(1, 2):
+            # last year's date and this year's in two parts
+            if lang == "en":
+                day = f"{MONTH_SHORT[m]} {d}"
+                text = f"{day}, {y - 1}: closed; {day}, {y}: {_ampm(540, 'compact')}-{_ampm(780, 'compact')}"
+            else:
+                day = f"{d} de {MONTH_LONG[m][1]}"
+                text = f"{day} de {y - 1}: cerrado; {day} de {y}: de 9:00 a 13:00"
+        else:
+            # a list with a year on each date: the asked date's own year, and the other date's year before it
+            (m1, d1), (m2, d2) = HOLIDAY_PAIR[(m, d)]
+            y1, y2 = (y, y - 1) if (m1, d1) == (m, d) else (y - 1, y)
+            if lang == "en":
+                text = f"Closed {MONTH_SHORT[m1]} {d1}, {y1} and {MONTH_SHORT[m2]} {d2}, {y2}"
+            else:
+                text = f"Cerrado el {d1} de {MONTH_LONG[m1][1]} de {y1} y el {d2} de {MONTH_LONG[m2][1]} de {y2}"
+        if s.chance(1, 2):
+            profile(a, "A", kinds=["gbp"])
+        q.add(s.pick(("web", "faq")), "X", ctx.fresh(s), text=text)
+        return done("needs_review", "unreadable")
+    if case == "holiday_yearless_inside":
+        # a year-less notice written just inside the window (where the run date allows one; else it writes the year)
+        w = ctx.window_age
+        days = s.between(max(0, w - 3), w) if w >= 0 else ctx.fresh(s)
+        q.add(s.pick(("web", "faq")), "A", days,
+              text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang, s.pick(HOLIDAY_STYLES), w < 0))
+        if s.chance(1, 2):
+            profile(a, "A", kinds=["gbp"])
+        return done("answered", "consistent")
+    if case == "holiday_yearless_outside":
+        # a year-less notice written just outside the window: a person checks whether it is current
+        days = max(0, ctx.window_age + 1) + s.below(3)
+        q.add(s.pick(("web", "faq")), "X", days,
+              text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang, s.pick(HOLIDAY_STYLES), False))
+        if s.chance(1, 2):
+            profile(a, "A", kinds=["gbp"])
+        return done("needs_review", "unreadable")
     if case == "holiday_named":
         profile(a, "A", kinds=["gbp"])
-        q.add("web", "A", s.between(0, min(ctx.limit - 1, ctx.holiday_max_age)),
-              text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang,
-                                  "h_closed_first" if a == "closed" else "h_named", False))
+        days = s.between(0, min(ctx.limit - 1, ctx.holiday_max_age))
+        q.add("web", "A", days, text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang,
+                                                    "h_closed_first" if a == "closed" else "h_named",
+                                                    days > ctx.window_age))
         return done("answered", "consistent")
     if case == "holiday_same_start_end":
         (m, d), y = ctx.holiday
@@ -823,9 +929,11 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
                                                   "date": iso, "closed": False,
                                                   "periods": [{"open": _h24(x, True), "close": _h24(x, True)}]})
         else:
-            text = (f"{MONTH_SHORT[m]} {d}: {_ampm(x, 'compact')}-{_ampm(x, 'compact')}" if lang == "en" else
-                    f"{d} de {MONTH_LONG[m][1]}: de {_h24(x, False)} a {_h24(x, False)}")
-            q.add(s.pick(("web", "faq")), "X", s.between(0, min(ctx.limit - 1, ctx.holiday_max_age)), text=text)
+            days = s.between(0, min(ctx.limit - 1, ctx.holiday_max_age))
+            yr = (f", {y}" if lang == "en" else f" de {y}") if days > ctx.window_age else ""
+            text = (f"{MONTH_SHORT[m]} {d}{yr}: {_ampm(x, 'compact')}-{_ampm(x, 'compact')}" if lang == "en" else
+                    f"{d} de {MONTH_LONG[m][1]}{yr}: de {_h24(x, False)} a {_h24(x, False)}")
+            q.add(s.pick(("web", "faq")), "X", days, text=text)
         return done("needs_review", "unreadable")
     if case in ("price_from", "price_range", "price_thousands", "price_free"):
         kinds = ctx.profile_kinds(topic, _gbp_ok(topic, a))
@@ -862,9 +970,10 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         if s.chance(1, 2):
             profile(a, "A", kinds=["gbp"])
         return done("needs_review", "unreadable")
-    if case == "area_negated_word":
+    if case in ("area_negated_word", "area_negated_r3"):
         cities = s.shuffled(CITIES[ctx.state])
-        text = s.pick(NEGATED_AREAS_R2[lang]).format(a=cities[0], b=cities[1], c=cities[2])
+        forms = NEGATED_AREAS_R2 if case == "area_negated_word" else NEGATED_AREAS_R3
+        text = s.pick(forms[lang]).format(a=cities[0], b=cities[1], c=cities[2])
         q.add(s.pick(("web", "faq")), "X", ctx.fresh(s), text=text)
         if s.chance(1, 2):
             profile(a, "A", kinds=["gbp"])

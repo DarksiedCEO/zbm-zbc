@@ -7,9 +7,10 @@ and anything else is unreadable. It does hold its own copies of the same fixed v
 hold (the service names a price label may carry, the yes / no sentences, the non-answers, the zone labels), and some
 patterns are written in the same shape as the agent's (the dollar amount), so a form missing from all three copies
 would be missed by all three; the price-label rule and the qualifier rule are written differently from the agent's
-(a split on the colon and a word scan here, a partition and one regular expression there). Round 2: a year-less
-holiday date is the first occurrence not before the date of the source that states it (``as_of`` minus the claim's age),
-a regular-hours field with no periods is unreadable, and a service-area item is a city only when each word starts with
+(a split on the colon and a word scan here, a partition and one regular expression there). Round 3: a year written
+anywhere in a holiday claim belongs to every date in it, two different years make it unreadable, and a year-less
+claim answers only when its source (``as_of`` minus the claim's age) is dated 0 to 45 days before the asked date
+(``holiday_answer``). Round 2: a regular-hours field with no periods is unreadable, and a service-area item is a city only when each word starts with
 a capital letter (``str.isupper`` here, a fixed letter set there) or is a lowercase joiner between two words before a
 capitalised one. The rule order it applies:
 
@@ -47,7 +48,9 @@ CASES = frozenset({
     "unsafe_review_only", "unsafe_owner_reply_only", "needs_review_unreadable", "hours_overnight", "hours_tz_shift",
     "hours_tz_conflict", "hours_tz_seasonal", "hours_appt", "hours_appt_conflict", "hours_24h", "hours_incomplete",
     "holiday_last_year", "holiday_named", "holiday_same_start_end", "holiday_last_year_yearless",
-    "holiday_last_year_faq", "hours_empty_periods", "area_negated_word", "price_from", "price_range", "price_thousands",
+    "holiday_last_year_faq", "hours_empty_periods", "area_negated_word", "holiday_list_last_year",
+    "holiday_list_this_year", "holiday_two_years", "holiday_yearless_inside", "holiday_yearless_outside",
+    "area_negated_r3", "price_from", "price_range", "price_thousands",
     "price_free", "price_from_vs_exact", "price_label", "price_label_other", "price_qualifier", "area_abbrev",
     "area_subset", "area_negated", "wait_hour", "wait_range", "dep_conflict", "dep_agree",
     "dep_none"})
@@ -270,37 +273,50 @@ _NAMED = {"christmas eve": (12, 24), "christmas day": (12, 25), "new year's eve"
 _MON = {"dec": 12, "december": 12, "jan": 1, "january": 1, "diciembre": 12, "enero": 1}
 
 
-def _when(expr: str, posted):
-    """The date ``expr`` names. A year-less date is the first occurrence that is not before ``posted`` (the date of the
-    source stating it); with no source date it names nothing."""
-    expr = expr.strip()
-    md, year = None, None
-    if expr in _NAMED:
-        md = _NAMED[expr]
-    m = re.fullmatch(r"([a-z]+) (\d{1,2})(?:, (\d{4}))?", expr)
+_FOUR_DIGITS = re.compile(r"(?<![0-9])[0-9]{4}(?![0-9])")
+WINDOW = 45     # days: the longest a year-less notice may be written before the date it answers
+
+
+def _when(expr: str):
+    """((month, day), "YYYY" or None) for one date expression, or None."""
+    m = re.fullmatch(r"(.+?)(?:,? ([0-9]{4})| de ([0-9]{4}))?", expr.strip())
+    base, year = m.group(1), m.group(2) or m.group(3)
+    md = _NAMED.get(base)
+    m = re.fullmatch(r"([a-z]+) (\d{1,2})", base)
     if m and m.group(1) in _MON:
-        md, year = (_MON[m.group(1)], int(m.group(2))), m.group(3)
-    m = re.fullmatch(r"(\d{1,2}) de ([a-z]+)(?: de (\d{4}))?", expr)
+        md = (_MON[m.group(1)], int(m.group(2)))
+    m = re.fullmatch(r"(\d{1,2}) de ([a-z]+)", base)
     if m and m.group(2) in _MON:
-        md, year = (_MON[m.group(2)], int(m.group(1))), m.group(3)
+        md = (_MON[m.group(2)], int(m.group(1)))
     if md is None:
         return None
     try:
-        if year:
-            return date(int(year), *md)
-        if posted is None:
-            return None
-        return min(c for c in (date(posted.year, *md), date(posted.year + 1, *md)) if c >= posted)
+        date(2000, *md)
     except ValueError:
         return None
+    return md, year
 
 
-def read_holiday(text: str, posted):
-    """(date, value) where value is "closed" or (open, close); or UNREAD / DECLINES."""
+def _when_list(expr: str):
+    out = []
+    for part in re.split(r" and | y el | y ", expr):
+        w = _when(part)
+        if w is None:
+            return None
+        out.append(w)
+    return out
+
+
+def read_holiday(text: str):
+    """(dates, value): dates as [((month, day), "YYYY" or None)], value "closed" or (open, close); or UNREAD /
+    DECLINES. Two different four-digit years anywhere in the text: UNREAD."""
     t = _clean(text)
     if t in _DECLINE:
         return DECLINES
+    if len(set(_FOUR_DIGITS.findall(t))) > 1:
+        return UNREAD
     pats = ((r"(?:they are )?closed on (?P<w>.+)", None), (r"(?:están cerrados|cerrado) el (?P<w>.+)", None),
+            (r"(?:closed|cerrado) (?P<w>.+)", None),
             (r"open on (?P<w>.+) from (?P<a>.+) to (?P<b>.+)", 1),
             (r"abierto el (?P<w>.+?) de (?P<a>[\d:]+) a (?P<b>[\d:]+)", 1),
             (r"(?P<w>.+): (?P<v>closed|cerrado|open 24 hours|abierto 24 horas)", 2),
@@ -309,7 +325,7 @@ def read_holiday(text: str, posted):
         m = re.fullmatch(pat, t)
         if not m:
             continue
-        when = _when(m.group("w"), posted)
+        when = _when_list(m.group("w"))
         if when is None:
             continue
         if kind is None:
@@ -320,6 +336,27 @@ def read_holiday(text: str, posted):
         if r is not None:
             return when, r
     return UNREAD
+
+
+def holiday_answer(parsed, asked: date, posted: date):
+    """What a read holiday claim says about ``asked``: its value, None (nothing), or UNREAD.
+    A written year belongs to every date of the claim; if it is not the asked year the claim says nothing, and a year
+    written on part of a list that runs from December into January is UNREAD. A claim with no year answers only when
+    its source is dated 0 to ``WINDOW`` days before ``asked``; otherwise it is UNREAD if it names that day."""
+    dates, value = parsed
+    years = [y for _md, y in dates if y is not None]
+    days = [md for md, _y in dates]
+    if len(days) != len(set(days)):
+        return UNREAD
+    if (asked.month, asked.day) not in days and not years:
+        return None
+    if years:
+        if len(years) < len(dates) and 12 in [d[0] for d in days] and 1 in [d[0] for d in days]:
+            return UNREAD
+        if int(years[0]) != asked.year:
+            return None
+        return value if (asked.month, asked.day) in days else None
+    return value if timedelta(0) <= asked - posted <= timedelta(days=WINDOW) else UNREAD
 
 
 # ---------------------------------------------------------------- prices, waits, areas, yes/no
@@ -411,6 +448,9 @@ def read_wait(text: str):
 _STOP = {"area", "área", "valley", "whole", "greater", "toda", "zona", "metropolitana", "county", "region",
          "surrounding", "all", "entire"}
 _NEGATE = {"not", "except", "but", "only", "excluding", "no", "excepto", "pero", "solo", "sólo", "menos"}
+# round 3: an item that is closed, paused or not yet served (a pattern here, a word set in the agent)
+_PAUSED = re.compile(r"\b(?:excluded|closed|coming|soon|pending|temporarily|paused|cerrad[oa]|pr[oó]ximamente|pronto|"
+                     r"pausad[oa]|temporalmente)\b")
 _CITY_ABBR = {"ft": "fort", "mt": "mount", "st": "saint", "n": "north"}
 
 
@@ -430,7 +470,7 @@ def _city_item(raw: str) -> bool:
         if not (capital or joiner):
             return False
     words = set(raw.casefold().replace(".", " ").replace("-", " ").split())
-    return not words & (_STOP | _NEGATE)
+    return not words & (_STOP | _NEGATE) and not _PAUSED.search(raw.casefold())
 
 
 def _city(name: str) -> str:
@@ -490,10 +530,10 @@ def _claims(b: dict, q: dict) -> list[dict]:
         if topic == "hours":
             return read_hours(t, home)
         if topic == "holiday_hours":
-            r = read_holiday(t, as_of - timedelta(days=days))      # a year-less date counts from its source's date
+            r = read_holiday(t)
             if r is UNREAD or r is DECLINES:
                 return r
-            return r[1] if r[0].isoformat() == q["date"] else None
+            return holiday_answer(r, date.fromisoformat(q["date"]), as_of - timedelta(days=days))
         if topic == "price":
             return read_price(t, q["service"])
         if topic == "wait_time":

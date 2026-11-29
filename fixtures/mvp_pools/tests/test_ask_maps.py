@@ -10,6 +10,7 @@ import sys
 import unittest
 from collections import Counter
 from pathlib import Path
+from datetime import timedelta
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -252,7 +253,7 @@ class NegativeControls(unittest.TestCase):
 
     def test_every_planted_unreadable_form_is_unreadable_to_the_oracle(self):
         readers = {"hours": lambda t: ask_maps_oracle.read_hours(t, "America/Los_Angeles"),
-                   "holiday_hours": lambda t: ask_maps_oracle.read_holiday(t, __import__("datetime").date(2026, 11, 20)),
+                   "holiday_hours": ask_maps_oracle.read_holiday,
                    "price": lambda t: ask_maps_oracle.read_price(t, "tune_up"), "wait_time": ask_maps_oracle.read_wait,
                    "service_area": ask_maps_oracle.read_area}
         for topic, forms in ask_maps.UNREADABLE.items():
@@ -343,11 +344,12 @@ class RoundOneTraps(unittest.TestCase):
 
 
 class RoundTwo(unittest.TestCase):
-    """AEGIS SEO-L3 round 2: a year-less date counts from its source's own date (last year's notice, EN and ES, and a
-    last-year FAQ entry beside this year's profile), negated service areas outside the round-1 word list, and a
-    Business Profile regular-hours field with no periods are planted, and an oracle without each rule disagrees."""
+    """AEGIS SEO-L3 round 2: last year's year-less notice (EN and ES, and a last-year FAQ entry beside this year's
+    profile), negated service areas outside the round-1 word list, and a Business Profile regular-hours field with no
+    periods are planted, and an oracle without each rule disagrees. Round 3 changed the two holiday rows: a
+    year-less notice that far from the date is now needs_review (a person checks it), never an answer or a fact."""
 
-    WANT = {"holiday_last_year_yearless": {"missing"}, "holiday_last_year_faq": {"answered", "stale"},
+    WANT = {"holiday_last_year_yearless": {"needs_review"}, "holiday_last_year_faq": {"needs_review"},
             "hours_empty_periods": {"needs_review"}, "area_negated_word": {"needs_review"}}
 
     def test_the_round_two_cases_are_planted_in_both_languages_with_their_verdicts(self):
@@ -362,7 +364,7 @@ class RoundTwo(unittest.TestCase):
                         seen.add((q["case"], lang[k["business_id"]]))
             self.assertEqual(seen, {(c, lg) for c in self.WANT for lg in ("en", "es")}, seed)
 
-    def test_a_last_year_notice_is_dated_before_last_years_holiday_and_never_cited_or_a_fact(self):
+    def test_a_last_year_notice_is_dated_before_last_years_holiday_and_checked_never_a_fact(self):
         for seed in ("dev-a", "dev-b", "dev-c"):
             subjects, key = ask_maps.generate(seed)
             by = _by_id(subjects)
@@ -381,12 +383,13 @@ class RoundTwo(unittest.TestCase):
                     self.assertTrue(posted, q)
                     for cid, days in posted:
                         self.assertLessEqual((as_of - last).days, days, (seed, cid))
-                        self.assertNotIn(cid, q["cited"])
-                        self.assertFalse(q["fix"] and q["fix"]["fact_from"] == cid)
+                        self.assertIn(cid, q["cited"])
+                        self.assertEqual((q["fix"]["action"], q["fix"]["fact"]), ("person_checks", None))
+                        self.assertIn(cid, q["fix"]["targets"])
 
-    def test_every_year_less_holiday_claim_in_the_pool_is_dated_inside_its_window_or_planted_as_last_year(self):
-        """The generator writes the year on any holiday claim older than this year's window, so a year-less claim
-        outside the window is only ever a planted last-year notice."""
+    def test_every_year_less_holiday_claim_in_the_pool_is_inside_its_window_or_planted_to_be_checked(self):
+        """The generator writes the year on any holiday claim older than the 45-day window, so a year-less claim
+        outside the window is only ever a planted one (last year's notice, or one just outside the window)."""
         found = 0
         for seed in ("dev-a", "dev-b", "dev-c"):
             subjects, key = ask_maps.generate(seed)
@@ -394,21 +397,17 @@ class RoundTwo(unittest.TestCase):
             for b in subjects:
                 as_of = common_date(b["as_of"])
                 asked = common_date(next(x["date"] for x in b["questions"] if x["topic"] == "holiday_hours"))
-                last = asked.replace(year=asked.year - 1)
                 for cid, text in _claim_texts(b).items():
                     days = _age(b, cid)
-                    if days is None:
-                        continue
-                    # a year-less date: read with a source date, unreadable without one
-                    dated = ask_maps_oracle.read_holiday(text, as_of)
-                    if dated is ask_maps_oracle.UNREAD or dated is ask_maps_oracle.DECLINES or \
-                            ask_maps_oracle.read_holiday(text, None) is not ask_maps_oracle.UNREAD:
+                    parsed = ask_maps_oracle.read_holiday(text)
+                    if days is None or not isinstance(parsed, tuple) or any(y for _md, y in parsed[0]):
                         continue
                     found += 1
-                    if (as_of - last).days <= days:
+                    if (asked - (as_of - timedelta(days=days))).days > ask_maps_oracle.WINDOW:
                         self.assertTrue(planted[b["business_id"]] & {"holiday_last_year_yearless",
-                                                                     "holiday_last_year_faq"}, (seed, cid, text))
-        self.assertGreater(found, 50)
+                                                                     "holiday_last_year_faq",
+                                                                     "holiday_yearless_outside"}, (seed, cid, text))
+        self.assertGreater(found, 30)
 
     def test_every_round_two_area_form_is_unreadable_to_the_oracle(self):
         for lang in ("en", "es"):
@@ -418,22 +417,22 @@ class RoundTwo(unittest.TestCase):
         self.assertEqual(ask_maps_oracle.read_area("Servimos Ciudad de Mexico y North Las Vegas"),
                          frozenset({"ciudad de mexico", "north las vegas"}))
 
-    def test_an_oracle_that_resolves_a_year_less_date_against_the_run_date_disagrees(self):
-        real = ask_maps_oracle.read_holiday
-        cases = {"holiday_last_year_yearless", "holiday_last_year_faq"}
+    def test_an_oracle_that_counts_a_year_less_date_from_the_run_date_disagrees(self):
+        real = ask_maps_oracle.holiday_answer
+        cases = {"holiday_yearless_inside", "holiday_yearless_outside"}
+        errors = []
         for seed in ("dev-a", "dev-b", "dev-c"):
             subjects, key = ask_maps.generate(seed)
             by = _by_id(subjects)
-            run_dates = {s["business_id"]: s["as_of"] for s in subjects}
-            errors = []
             for k in key:
                 b = by[k["business_id"]]
-                with mock.patch.object(ask_maps_oracle, "read_holiday",
-                                       lambda t, _posted, d=run_dates[k["business_id"]]: real(t, common_date(d))):
+                run = common_date(b["as_of"])
+                with mock.patch.object(ask_maps_oracle, "holiday_answer",
+                                       lambda parsed, asked, _posted, d=run: real(parsed, asked, d)):
                     got = ask_maps_oracle.derive(b)
                 errors += [q["case"] for q, g in zip(k["questions"], got) if q["case"] in cases and
                            g["verdict"] != q["verdict"]]
-            self.assertTrue(errors, seed)
+        self.assertTrue(errors)
 
     def test_an_oracle_that_reads_empty_periods_as_closed_all_week_disagrees(self):
         real = ask_maps_oracle.gbp_hours
@@ -453,6 +452,113 @@ class RoundTwo(unittest.TestCase):
             for seed in ("dev-a", "dev-b", "dev-c"):
                 errors += ask_maps_oracle.check(*ask_maps.generate(seed))
         self.assertTrue(errors)
+
+
+class RoundThree(unittest.TestCase):
+    """AEGIS SEO-L3 round 3: a year written once applies to every date of the claim (EN and ES lists, last year's
+    and this year's), two years in one claim, a year-less notice just inside and just outside the 45-day window, and
+    service-area items that are closed, paused or not yet served are planted; an oracle without each rule disagrees."""
+
+    WANT = {"holiday_list_last_year": {"missing", "answered", "needs_review"},
+            "holiday_list_this_year": {"answered", "needs_review"}, "holiday_two_years": {"needs_review"},
+            "holiday_yearless_inside": {"answered"}, "holiday_yearless_outside": {"needs_review"},
+            "area_negated_r3": {"needs_review"}}
+
+    def _errors_with(self, name, fake):
+        errors = []
+        with mock.patch.object(ask_maps_oracle, name, fake):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        return errors
+
+    def test_the_round_three_cases_are_planted_in_both_languages_with_their_verdicts(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            lang = {s["business_id"]: s["language"] for s in subjects}
+            seen = set()
+            for k in key:
+                for q in k["questions"]:
+                    if q["case"] in self.WANT:
+                        self.assertIn(q["verdict"], self.WANT[q["case"]], (seed, q))
+                        seen.add((q["case"], lang[k["business_id"]]))
+            self.assertEqual(seen, {(c, lg) for c in self.WANT for lg in ("en", "es")}, seed)
+
+    def test_a_list_spanning_the_years_end_is_checked_and_a_last_year_list_is_never_cited(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            by = _by_id(subjects)
+            for k in key:
+                b = by[k["business_id"]]
+                asked = next(x["date"] for x in b["questions"] if x["topic"] == "holiday_hours")
+                for q in k["questions"]:
+                    if q["case"] in ("holiday_list_last_year", "holiday_list_this_year"):
+                        self.assertEqual(q["verdict"] == "needs_review", asked.endswith("-01-01"), (seed, q))
+                        texts = [cid for cid in _claim_texts(b) if cid in q["cited"]]
+                        if q["case"] == "holiday_list_last_year" and q["verdict"] != "needs_review":
+                            self.assertEqual(texts, [], (seed, q))
+                        self.assertFalse(q["fix"] and q["fix"]["fact"], (seed, q))
+
+    def test_the_inside_and_outside_notices_sit_at_the_window_edge(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            by = _by_id(subjects)
+            for k in key:
+                b = by[k["business_id"]]
+                asked = common_date(next(x["date"] for x in b["questions"] if x["topic"] == "holiday_hours"))
+                for q in k["questions"]:
+                    if q["case"] not in ("holiday_yearless_inside", "holiday_yearless_outside"):
+                        continue
+                    for cid, text in _claim_texts(b).items():
+                        parsed = ask_maps_oracle.read_holiday(text)
+                        if not isinstance(parsed, tuple) or any(y for _md, y in parsed[0]):
+                            continue
+                        gap = (asked - (common_date(b["as_of"]) - timedelta(days=_age(b, cid)))).days
+                        if q["case"] == "holiday_yearless_inside":
+                            self.assertTrue(42 <= gap <= 45, (seed, gap))
+                        else:
+                            self.assertTrue(46 <= gap <= 48 or gap > 48 and _age(b, cid) < 3, (seed, gap))
+
+    def test_every_round_three_area_form_is_unreadable_to_the_oracle(self):
+        for lang in ("en", "es"):
+            for form in ask_maps.NEGATED_AREAS_R3[lang]:
+                text = form.format(a="Phoenix", b="Tempe", c="Mesa")
+                self.assertIs(ask_maps_oracle.read_area(text), ask_maps_oracle.UNREAD, text)
+
+    def test_an_oracle_without_the_window_disagrees(self):
+        real = ask_maps_oracle.holiday_answer
+        self.assertTrue(self._errors_with("holiday_answer", lambda p, a, _posted: real(p, a, a)))
+
+    def test_an_oracle_whose_year_binds_only_its_own_date_disagrees(self):
+        real = ask_maps_oracle.holiday_answer
+
+        def own_year(parsed, asked, posted):
+            dates, value = parsed
+            if (asked.month, asked.day) in [md for md, _y in dates]:
+                y = next(y for md, y in dates if md == (asked.month, asked.day))
+                return (value if int(y) == asked.year else None) if y else real(([d for d in dates if not d[1]],
+                                                                                   value), asked, posted)
+            return None
+        self.assertTrue(self._errors_with("holiday_answer", own_year))
+
+    def test_an_oracle_that_reads_two_years_disagrees(self):
+        real = ask_maps_oracle._FOUR_DIGITS
+        with mock.patch.object(ask_maps_oracle, "_FOUR_DIGITS", __import__("re").compile(r"$^")):
+            errors = []
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors and real)
+
+    def test_an_oracle_without_the_years_end_rule_disagrees(self):
+        real = ask_maps_oracle.holiday_answer
+
+        def no_end(parsed, asked, posted):
+            dates, value = parsed
+            y = next((y for _md, y in dates if y), None)
+            return real(([(md, y) for md, _y in dates], value), asked, posted)
+        self.assertTrue(self._errors_with("holiday_answer", no_end))
+
+    def test_an_oracle_without_the_round_three_area_words_disagrees(self):
+        self.assertTrue(self._errors_with("_PAUSED", __import__("re").compile(r"$^")))
 
 
 def common_date(iso: str):

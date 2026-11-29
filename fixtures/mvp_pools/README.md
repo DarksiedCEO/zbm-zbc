@@ -415,11 +415,23 @@ module), so it is byte-identical on every Python version and platform.
     "never Mesa", "outside Mesa", "Mesa by request", "sin Mesa", "fuera de Mesa", "Mesa bajo pedido", unreadable;
     `hours_empty_periods`: a regular-hours field with no periods, unreadable) are planted in both languages, and
     oracles that resolve a year-less date against the run date, read no periods as closed all week, or drop the
-    capital-letter rule disagree with the key.
-- **Year-less dates** count from the date of the source that states them (its page, entry, review or reply): the next
-  occurrence on or after it. The generator writes the year on any holiday claim older than this year's window (dated
-  on or before last year's holiday), and dates review sentences, which have no year form, inside the window; so a
-  year-less claim outside the window is only ever a planted last-year notice.
+    capital-letter rule disagree with the key. Round 3 changed the two holiday rows: last year's year-less notice is
+    far outside the 45-day window, so both are `needs_review`, the entry cited and checked, never the fact;
+  - the AEGIS round 3 traps (`holiday_list_last_year` and `holiday_list_this_year`: two dates with the year written
+    once, last year's or this year's, "Closed Dec 24 and Dec 25, 2025", "Cerrado Nochebuena y Navidad 2025"; missing
+    or, beside this year's profile entry, answered, and a December-to-January list needs_review;
+    `holiday_two_years`: last year's date and this year's in one claim, needs_review; `holiday_yearless_inside` and
+    `holiday_yearless_outside`: a year-less notice written 42 to 45 days, or 46 days or more, before the date,
+    answered or needs_review; `area_negated_r3`: "Mesa Excluded", "Mesa Coming Soon", "Mesa Temporarily Paused",
+    "Mesa Cerrado", "Mesa Próximamente" and the like, unreadable) are planted in both languages, and oracles without
+    the window, with a year that binds only its own date, without the two-years or the year's-end rule, or without
+    the round-3 area words disagree with the key.
+- **Year-less dates** (round 3) answer the asked date only when the source that states them (its page, entry,
+  review or reply) is dated on or before it and at most 45 days before it; otherwise they are unreadable (a person
+  checks). A year written anywhere in a claim applies to every date in it. The generator writes the year on any
+  holiday claim, reviews included, dated outside the window, so a year-less claim outside the window is only ever a
+  planted one (`holiday_last_year_yearless`, `holiday_last_year_faq`, `holiday_yearless_outside`). Where the run date
+  leaves no age inside the window (New Year's Day more than 45 days ahead), `holiday_yearless_inside` writes the year.
 - The staleness line is generated exactly on it (`stale_after_days`: fresh, answered) and one past it (old).
 - **Not generated** (the shared fixture scan allows printable ASCII and the Spanish letters only): en and em dashes
   ("09:00-17:00" with U+2013), curly apostrophes, line breaks, invisible characters and other-script digits. The
@@ -428,4 +440,4 @@ module), so it is byte-identical on every Python version and platform.
   sentences, non-answers, holiday names, zone labels, the service names a price label may carry), so a form missing
   from all three would be missed in all three.
   Topic tagging is upstream: every claim arrives tagged with the topic it states; a mis-tagged claim is out of scope.
-  Only the two seo_l3 files are pinned in `seeds/dev.json` (re-pinned for AEGIS rounds 1 and 2); no other set changed.
+  Only the two seo_l3 files are pinned in `seeds/dev.json` (re-pinned for AEGIS rounds 1, 2 and 3); no other set changed.

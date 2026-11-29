@@ -548,29 +548,26 @@ def _year(p: _P) -> Optional[int]:
     return None
 
 
-def _resolve(md, year: Optional[int], posted: Optional[date]) -> Optional[date]:
-    """The date a holiday claim names. With its year written, that year. Without a year, the next occurrence on or
-    after ``posted``, the date of the source that states it (never the run date): a notice posted in December 2025
-    that says "Dec 24" means Dec 24 2025. Without a year and without a source date: None (unreadable)."""
-    def build(y: int):
-        if md == "thanksgiving":
-            return _thanksgiving(y)
-        return date(y, *md)
+HOLIDAY_WINDOW_DAYS = 45      # a year-less notice answers a date only when written at most this many days before it
+
+
+def _md_ok(md) -> bool:
+    """A month and day that some year has (Feb 29 included); "thanksgiving" always."""
+    if md == "thanksgiving":
+        return True
     try:
-        if year is not None:
-            return build(year)
-        if posted is None:
-            return None
-        this = build(posted.year)
-        return this if this >= posted else build(posted.year + 1)
+        date(2000, *md)
     except ValueError:
-        return None
+        return False
+    return True
 
 
-def _date(p: _P, posted: Optional[date]) -> Optional[date]:
+def _date(p: _P) -> Optional[tuple]:
+    """(month and day or "thanksgiving", the year written on this date or None). Never resolved here: the year a
+    claim writes applies to every date in it (``read_holiday``)."""
     for words, md in _NAMED:
         if p.phrase(words):
-            return _resolve(md, _year(p), posted)
+            return md, _year(p)
     k, v = p.peek()
     if k == "word" and v in _MONTHS:                                   # "Dec 24", "December 24, 2025"
         p.i += 1
@@ -587,7 +584,8 @@ def _date(p: _P, posted: Optional[date]) -> Optional[date]:
                 p.i = save
         else:
             year = _year(p)
-        return _resolve((_MONTHS[v], int(v2)), year, posted)
+        md = (_MONTHS[v], int(v2))
+        return (md, year) if _md_ok(md) else None
     if k in ("num", "time") and re.fullmatch(r"\d{1,2}", v or ""):     # "24 de diciembre (de 2025)", "24 dic"
         save = p.i
         p.i += 1
@@ -604,12 +602,13 @@ def _date(p: _P, posted: Optional[date]) -> Optional[date]:
             year = _year(p)
             if year is None:
                 p.i = save2
-        return _resolve((_MESES[v2], int(v)), year, posted)
+        md = (_MESES[v2], int(v))
+        return (md, year) if _md_ok(md) else None
     return None
 
 
-def _dates(p: _P, posted: Optional[date]) -> Optional[list[date]]:
-    first = _date(p, posted)
+def _dates(p: _P) -> Optional[list[tuple]]:
+    first = _date(p)
     if first is None:
         return None
     out = [first]
@@ -617,7 +616,7 @@ def _dates(p: _P, posted: Optional[date]) -> Optional[list[date]]:
         save = p.i
         if p.punct(",", "&") or p.word("and", "y"):
             p.word("on", "el", "the")
-            nxt = _date(p, posted)
+            nxt = _date(p)
             if nxt is None:
                 p.i = save
                 return out
@@ -636,10 +635,9 @@ def _hvalue(p: _P):
     return _merge(r) if r is not None and p.done() else None
 
 
-def read_holiday(text: str, home: str, posted: Optional[date]):
-    """{date: "closed" or ((open, close), ...)} for the dates the text states, or the unreadable / declines markers.
-    ``posted`` is the date of the source that states the text (``_resolve``): a date without a year is the next
-    occurrence on or after it, and with ``posted`` None such a date is unreadable."""
+def _holiday_entries(text: str, home: str):
+    """[(month and day, year written on it or None, value)] for the dates the text states, value "closed" or
+    ((open, close), ...); or the unreadable / declines markers."""
     t = _norm(text)
     if t is None:
         return _UNREAD
@@ -650,7 +648,7 @@ def read_holiday(text: str, home: str, posted: Optional[date]):
     if z is None:
         return _UNREAD
     t, delta = z
-    out: dict = {}
+    out: list = []
     for seg in (s.strip() for s in t.split(";")):
         if not seg:
             continue
@@ -664,17 +662,17 @@ def read_holiday(text: str, home: str, posted: Optional[date]):
         value, dates = None, None
         if p.word(*_CLOSED):
             p.word("on", "el", "los", "en", "the")
-            dates = _dates(p, posted)
+            dates = _dates(p)
             value = "closed" if dates and p.done() else None
         elif p.word(*_OPEN):
             p.word("on", "el", "en")
-            dates = _dates(p, posted)
+            dates = _dates(p)
             if dates:
                 p.punct(":")
                 r = _ranges(p)
                 value = _merge(r) if r is not None and p.done() else None
         else:
-            dates = _dates(p, posted)
+            dates = _dates(p)
             if dates:
                 p.punct(":")
                 value = _hvalue(p)
@@ -685,11 +683,56 @@ def read_holiday(text: str, home: str, posted: Optional[date]):
             if any(s < 0 or s >= 1440 for s, _e in moved):
                 return _UNREAD                  # a shift across midnight would move the opening to another date
             value = _merge(list(moved))
-        for d in dates:
-            if d in out:
-                return _UNREAD
-            out[d] = value
+        out += [(md, year, value) for md, year in dates]
     return out or _UNREAD
+
+
+def _is_day(md, asked: date) -> bool:
+    return asked == _thanksgiving(asked.year) if md == "thanksgiving" else md == (asked.month, asked.day)
+
+
+def read_holiday(text: str, home: str, posted: Optional[date], asked: date):
+    """The value the text states for the date ``asked`` ("closed" or ((open, close), ...)); None when it says nothing
+    about that date; or the unreadable / declines markers. ``posted`` is the date of the source that states the text
+    (its page, FAQ entry, review or owner reply).
+
+    - A year written anywhere in the claim applies to every date in it ("Dec 24 and Dec 25, 2025" is two 2025
+      dates). If that year is not ``asked``'s year, the claim says nothing about ``asked``.
+    - Two different years in one claim: unreadable. A year written on some dates but not others, in a claim naming
+      both a December and a January date ("Dec 31 and Jan 1, 2026"): unreadable, as the year may belong to either.
+    - A claim with no year answers ``asked`` only if it names that month and day and ``posted`` is on or before
+      ``asked`` and at most ``HOLIDAY_WINDOW_DAYS`` days before it. Otherwise, when it names that month and day, it is
+      unreadable (a person checks whether the notice is current); with ``posted`` None it is unreadable too.
+    - A date stated twice: unreadable."""
+    entries = _holiday_entries(text, home)
+    if entries in (_UNREAD, _DECLINE):
+        return entries
+    years = {y for _md, y, _v in entries if y is not None}
+    if len(years) > 1:
+        return _UNREAD
+    if years:
+        if any(y is None for _md, y, _v in entries) and \
+                {12, 1} <= {md[0] for md, _y, _v in entries if md != "thanksgiving"}:
+            return _UNREAD
+        (year,) = years
+        try:
+            days = [_thanksgiving(year) if md == "thanksgiving" else date(year, *md) for md, _y, _v in entries]
+        except ValueError:
+            return _UNREAD                      # Feb 29 in a year without one
+        if len(set(days)) != len(days):
+            return _UNREAD
+        # every date is built in the claim's year, so a claim in another year never matches ``asked``
+        hit = [v for d, (_md, _y, v) in zip(days, entries) if d == asked]
+        return hit[0] if hit else None
+    mds = [md for md, _y, _v in entries]
+    if len(set(mds)) != len(mds):
+        return _UNREAD
+    hit = [v for md, _y, v in entries if _is_day(md, asked)]
+    if not hit:
+        return None
+    if posted is None or not 0 <= (asked - posted).days <= HOLIDAY_WINDOW_DAYS:
+        return _UNREAD
+    return hit[0]
 
 
 # ---------------------------------------------------------------- prices and wait times
@@ -821,7 +864,11 @@ _CITY = re.compile(r"[a-záéíóúñü][a-záéíóúñü.' \-]*", re.IGNORECAS
 # An area item with one of these words limits or negates the list ("Phoenix only", "but not Tempe"): unreadable. The
 # capitalisation rule (``_area_item_ok``) is the main guard; this list also catches the capitalised forms.
 _AREA_NEGATION = frozenset({"not", "except", "but", "only", "excluding", "no", "excepto", "pero", "solo", "sólo",
-                            "menos", "never", "nunca", "outside", "fuera", "sin", "without", "salvo"})
+                            "menos", "never", "nunca", "outside", "fuera", "sin", "without", "salvo",
+                            # round 3: closed, paused or not yet served
+                            "excluded", "closed", "coming", "soon", "pending", "temporarily", "paused", "cerrado",
+                            "cerrada", "próximamente", "proximamente", "pronto", "pausado", "pausada",
+                            "temporalmente"})
 # Lowercase words that may sit inside a city name ("Ciudad de México"), and only before a capitalised word.
 AREA_CONNECTORS = frozenset({"de", "del", "la", "las", "los", "el", "san", "santa"})
 _UPPER = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZÁÉÍÓÚÑÜ")
@@ -1216,11 +1263,10 @@ def _value(c: _Claim, q: dict, home: str, as_of: date):
     if c.topic == "holiday_hours":
         if c.text is None:
             return c.structured if c.param == q["date"] else None
-        # a year-less date is resolved against the claim's own date (its page, entry or review), never the run date
-        got = read_holiday(c.text, home, as_of - timedelta(days=c.days))
-        if got in (_UNREAD, _DECLINE):
-            return got                          # no date can be read, so it may be about this one
-        return got.get(date.fromisoformat(q["date"]))   # a claim about another date answers nothing here
+        # a year-less date counts against the claim's own date (its page, entry or review), never the run date; an
+        # unreadable claim bears on every holiday question (it may be about this date), and a claim about another
+        # date (or another year) answers nothing here
+        return read_holiday(c.text, home, as_of - timedelta(days=c.days), date.fromisoformat(q["date"]))
     if c.text is None:
         return c.structured
     reader = {"hours": lambda t: read_hours(t, home), "price": lambda t: read_price(t, c.param),
