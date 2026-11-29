@@ -11,10 +11,20 @@ carts are judged once per fix per (platform, order id), after the fix's verifica
 with unrecovered abandoned carts younger than the 24 h grace left pending and an order of an unknown status judged
 again at the next read (only a known status is ever recorded as judged); cart evidence is ``platform:order id``. It
 shares nothing with the generator but ``common``.
+
+RR-S1 (round 3) is read off the observation with this module's own copy of the form tester's rules: the first
+problem in a fixed order (script error, captcha loop, 429 for a person, 4xx/5xx, other non-accepted status for a
+person, missing steps for a person, spam, unwatched inbox, notification not found for a person, first human reply
+over 4 h, no human reply in a watch of 72 h or more, else a short watch for a person); a fix class after the form's
+class is masked (unchecked, needs review), the reply classes are one family, and an accepted submission whose raw
+replies show the reply fault is a recurrence of that family. RR-S5 reads its own copy of the review-health rules
+(730-day window, bursts of 10 within under 3 days set aside, the 90-day gap, the 30% reply rate, the 7-day median,
+the star trend); a read with no review in the window measures no burst (``empty_read``).
 """
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 from . import common
@@ -23,7 +33,13 @@ ISO = "%Y-%m-%dT%H:%M:%SZ"
 TAP, CART = "tap-to-call-v1", "abandoned-cart-coverage-v1"
 CONTACT = ("RR-S1", "RR-S2", "RR-S6")
 VPS = ("360x800", "390x844", "768x1024")
-GROUP = {"image_only_phone": 0, "tel_missing": 0, "tel_broken": 0, "popup_covers_call": 1, "tap_target_small": 2,
+FORM_ORDER = ("form_js_error", "form_captcha_loop", "form_dead_endpoint", "form_mail_to_spam", "form_wrong_inbox",
+              "form_slow_reply", "form_never_replied")
+ACCEPTED = set(range(200, 300)) | {302, 303}
+BUILDERS = {"wordpress_cf7", "wix", "squarespace", "jotform", "typeform", "hubspot", "custom"}
+PERSONA = {"name", "first_name", "last_name", "email", "phone", "message", "subject"}
+GROUP = {"form_slow_reply": 4, "form_never_replied": 4,
+         "image_only_phone": 0, "tel_missing": 0, "tel_broken": 0, "popup_covers_call": 1, "tap_target_small": 2,
          "abandoned_cart_coverage": 3}
 STATUSES = {"abandoned_cart", "completed", "cancelled"}
 WAIT = timedelta(days=1)
@@ -75,7 +91,114 @@ def _cite(o: dict) -> str:
 
 
 def _leak(f: dict) -> tuple:
-    return f["business_id"], f["detector"], GROUP.get(f["key"], f["key"])
+    return f["business_id"], f["detector"], _fam(f["key"])
+
+
+def _fam(key: str) -> object:
+    return GROUP.get(key, key)
+
+
+def _form_outcome(o: dict, steps: int):
+    """The form tester's first problem: (class, None) or (None, person reason) or (None, None) for a clean test."""
+    if o["js_error"]:
+        return "form_js_error", None
+    if o["captcha"] == "loop":
+        return "form_captcha_loop", None
+    code = o["http_status"]
+    if code == 429:
+        return None, "rate_limited"
+    if 400 <= code <= 599:
+        return "form_dead_endpoint", None
+    if code not in ACCEPTED:
+        return None, "unexpected_status"
+    if o["steps_completed"] < steps:
+        return None, "incomplete"
+    if o["delivery"] == "spam_folder":
+        return "form_mail_to_spam", None
+    if o["delivery"] == "unmonitored_inbox":
+        return "form_wrong_inbox", None
+    if o["delivery"] == "not_found":
+        return None, "delivery_not_found"
+    first = min((r["at"] for r in o["replies"] if r["human"]), default=None)
+    if first is not None:
+        return ("form_slow_reply", None) if first - o["submitted_at"] > 4 * 3600 else (None, None)
+    if o["watch_ended_at"] - o["submitted_at"] >= 72 * 3600:
+        return "form_never_replied", None
+    return None, "watch_too_short"
+
+
+def _form_read(test: dict):
+    """None for a refused plan, else (class -> forms, complete, form -> class or None, forms with raw reply fault)."""
+    b, c = test["business"], test["business"]["consent"]
+    if (c is None or c["form_test"] is not True or c.get("recorded_at") is None or c["recorded_at"] >= test["now"]
+            or not c["window_local"][0] <= test["local_time"] < c["window_local"][1]
+            or c["max_tests_per_type"] - test["tests_already_sent"] <= 0):
+        return None
+    by_test = {o["test_id"]: o for o in test["observations"]}
+    found, outcome, raw, person = {}, {}, set(), False
+    seq = test["tests_already_sent"]
+    for form in sorted(b["website"]["forms"], key=lambda f: f["form_id"]):
+        if form["builder"] not in BUILDERS or not set(form["fields"]) <= PERSONA or \
+                set(form["fields"]) & set(form.get("hidden_fields", [])):
+            person = True                               # a form not tested
+            continue
+        seq += 1
+        tag = "zbmt-" + hashlib.sha256(f"{b['business_id']}|{form['form_id']}|{seq}".encode()).hexdigest()[:12]
+        o = by_test[tag]
+        cls, why = _form_outcome(o, form["steps"])
+        person = person or why is not None
+        outcome[form["form_id"]] = cls
+        if cls is not None:
+            found.setdefault(cls, set()).add(form["form_id"])
+        accepted = (not o["js_error"] and o["captcha"] != "loop" and o["http_status"] in ACCEPTED
+                    and o["steps_completed"] >= form["steps"])
+        first = min((r["at"] for r in o["replies"] if r["human"]), default=None)
+        if accepted and (first - o["submitted_at"] > 4 * 3600 if first is not None
+                         else o["watch_ended_at"] - o["submitted_at"] >= 72 * 3600):
+            raw.add(form["form_id"])
+    lost = any(r["channel"] == "form" and r["outcome"] != "handled" for r in b["lead_log"])
+    faults = sum(len(v) for v in found.values())
+    person = person or (lost and faults != 1) or not outcome
+    return found, not person, outcome, raw
+
+
+def _reviews_read(reviews: list):
+    """(classes found, classes unmeasured, empty read)."""
+    window = [r for r in reviews if r["days_ago"] <= 730]
+    ages = sorted(r["days_ago"] for r in window)
+    burst = set()
+    for i, a in enumerate(ages):
+        run = [x for x in ages[i:] if x - a < 3]
+        if len(run) >= 10:
+            burst.update(run)
+    organic = [r for r in window if r["days_ago"] not in burst]
+    found, unmeasured = set(), set()
+    if burst:
+        found.add("review_burst")
+    if not organic or min(r["days_ago"] for r in organic) > 90:
+        found.add("review_recency_gap")
+    replied = [r for r in organic if r["owner_reply_after_days"] is not None]
+    if not organic:
+        unmeasured |= {"review_low_reply_rate", "review_slow_reply", "review_star_trend_down"}
+    else:
+        if 10 * len(replied) < 3 * len(organic):
+            found.add("review_low_reply_rate")
+        if not replied:
+            unmeasured.add("review_slow_reply")
+        else:
+            d = sorted(r["owner_reply_after_days"] for r in replied)
+            median2 = 2 * d[len(d) // 2] if len(d) % 2 else d[len(d) // 2 - 1] + d[len(d) // 2]
+            if median2 > 14:
+                found.add("review_slow_reply")
+        recent = [r["stars"] for r in organic if r["days_ago"] <= 180]
+        older = [r["stars"] for r in organic if r["days_ago"] > 180]
+        if not (recent and older):
+            unmeasured.add("review_star_trend_down")
+        elif 2 * sum(recent) <= 5 * len(recent) and sum(older) >= 4 * len(older):
+            found.add("review_star_trend_down")
+    if not window:
+        unmeasured.add("review_burst")
+    return found, unmeasured, not window
 
 
 def _waiting(o: dict, at: datetime) -> bool:
@@ -103,7 +226,7 @@ def derive(tl: dict) -> list[dict]:
         rep = {"slot": slot.strftime(ISO), "ran": run is not None, "detected_at": at.strftime(ISO),
                "alert_deadline": (at + timedelta(days=1)).strftime(ISO), "still_fixed": [], "recurred": [],
                "pending": [], "unchecked": [], "not_yet_due": [], "superseded": [], "newly_found": [],
-               "unscanned": []}
+               "unscanned": [], "needs_review": []}
         due = [f for f in tl["fixes"] if _t(f["verified_at"]) < slot]
         rep["not_yet_due"] = sorted(f["fix_id"] for f in tl["fixes"] if f not in due)
         live = []
@@ -135,12 +258,40 @@ def derive(tl: dict) -> list[dict]:
                     rep["unchecked"].append({"fix_id": fid, "reason": "detector_unavailable"})
                     continue
             payload = data.get(bid, {}).get(det)
-            if det == "RR-S1" and payload is not None:
-                raise ValueError("RR-S1 data in the pool: this oracle does not read it")
             if payload is None:
                 rep["unchecked"].append({"fix_id": fid, "reason": "missing_data"})
             elif "error" in payload:
                 rep["unchecked"].append({"fix_id": fid, "reason": payload["error"]})
+            elif det == "RR-S1":
+                read = _form_read(payload["form_test"])
+                if read is None:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "detector_refused"})
+                    continue
+                found, complete, outcome, raw = read
+                fam = [c for c in FORM_ORDER if _fam(c) == _fam(key)]
+                hit = set().union(*[found.get(c, set()) for c in fam]) | (raw if _fam(key) == 4 else set())
+                masked = sorted(fm for fm, c in outcome.items() if c is not None
+                                and any(FORM_ORDER.index(x) > FORM_ORDER.index(c) for x in fam))
+                if hit:
+                    rep["recurred"].append({"fix_id": fid, "evidence": sorted(hit)})
+                    back.setdefault(fid, at)
+                elif not complete:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "not_measured"})
+                elif masked:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "masked_by_earlier_fault"})
+                    rep["needs_review"].append({"fix_id": fid, "reason": "masked_by_earlier_fault",
+                                                "evidence": masked})
+                else:
+                    rep["still_fixed"].append(fid)
+            elif det == "RR-S5":
+                found, unmeasured, empty = _reviews_read(payload["reviews"])
+                if key in found:
+                    rep["recurred"].append({"fix_id": fid, "evidence": [key]})
+                    back.setdefault(fid, at)
+                elif key in unmeasured:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "empty_read" if empty else "not_measured"})
+                else:
+                    rep["still_fixed"].append(fid)
             elif det == TAP:
                 seen = _seen(payload["attempts"])
                 hit = set().union(*[v for c, v in seen.items() if GROUP[c] == GROUP[key]])
@@ -179,8 +330,22 @@ def derive(tl: dict) -> list[dict]:
                     continue
                 groups = {GROUP[f["key"]] for f in live if f["business_id"] == bid and f["detector"] == det
                           and f["key"] in GROUP}
+                if det == "RR-S1" and not any(
+                        c["business_id"] == bid and c["detector"] == det and _t(c["granted_at"]) <= at
+                        and (c["revoked_at"] is None or at < _t(c["revoked_at"])) for c in tl["consents"]):
+                    rep["unscanned"].append({"business_id": bid, "detector": det, "reason": "no_consent"})
+                    continue
+                covered = {_fam(f["key"]) for f in live if f["business_id"] == bid and f["detector"] == det}
                 if det == TAP:
                     found = {c: sorted(v) for c, v in _seen(payload["attempts"]).items() if GROUP[c] not in groups}
+                elif det == "RR-S1":
+                    read = _form_read(payload["form_test"])
+                    if read is None:
+                        rep["unscanned"].append({"business_id": bid, "detector": det, "reason": "detector_refused"})
+                        continue
+                    found = {c: sorted(v) for c, v in read[0].items() if _fam(c) not in covered}
+                elif det == "RR-S5":
+                    found = {c: [c] for c in sorted(_reviews_read(payload["reviews"])[0]) if c not in covered}
                 else:
                     prior = scanned.setdefault(bid, set())
                     fresh = [o for o in payload["orders"] if _oid(o) not in prior
@@ -199,7 +364,7 @@ def derive(tl: dict) -> list[dict]:
                                                "known_fix_id": known[0] if known else None})
         for name in ("still_fixed", "superseded"):
             rep[name].sort()
-        for name in ("recurred", "pending", "unchecked"):
+        for name in ("recurred", "pending", "unchecked", "needs_review"):
             rep[name].sort(key=lambda r: r["fix_id"])
         rep["newly_found"].sort(key=lambda r: (r["business_id"], r["detector"], r["key"]))
         rep["unscanned"].sort(key=lambda r: (r["business_id"], r["detector"], r["reason"]))

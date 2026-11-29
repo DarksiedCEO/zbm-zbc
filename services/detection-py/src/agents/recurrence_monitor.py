@@ -1,5 +1,5 @@
 """
-Agent: RR-P4 recurrence monitor (MVP spec v0.1, wave 2; AEGIS rounds 1 and 2 rulings applied).
+Agent: RR-P4 recurrence monitor (MVP spec v0.1, wave 2; AEGIS rounds 1-3 rulings applied).
 Single job: watch every verified fix once a month and alert when the leak comes back; at each monthly run, also scan
 for leaks no verified fix covers.
 
@@ -43,8 +43,9 @@ never changed.
 
 Leak identity is the fault FAMILY (``family(detector, key)``), the same unit recurrence is judged by: RR-S3
 ``FAMILIES`` (one viewport shows at most one of ``image_only_phone``, ``tel_missing``, ``tel_broken``;
-``popup_covers_call`` and ``tap_target_small`` stand alone), RR-S4 (``gbp_missing_field`` with ``gbp_empty_field``;
-``gbp_wrong_phone``; ``gbp_wrong_hours``); every other class is its own family. A fix carries no page, form or field,
+``popup_covers_call`` and ``tap_target_small`` stand alone), RR-S1 (``form_slow_reply`` with ``form_never_replied``:
+both are RR-S1's reading of the first human reply on one submission), RR-S4 (``gbp_missing_field`` with
+``gbp_empty_field``; ``gbp_wrong_phone``; ``gbp_wrong_hours``); every other class is its own family. A fix carries no page, form or field,
 so one leak is (business, detector, family). Refixes: of the due fixes for one leak the newest by ``verified_at``
 (then fix id) is live and every older one is ``superseded`` (kept in each report's history, not checked, no alert),
 so a ``tel_missing`` fix refixed as ``tel_broken`` alerts once per run, not twice. An older fix may be superseded only
@@ -78,14 +79,21 @@ Rules for each live fix at each slot, in this order (the first that applies deci
    status was unknown at this read is judged again, normally, at the next read that hands it over (so an
    unrecovered ``abandoned_cart`` past the grace is then a recurrence);
 7. RR-S1, RR-S4, RR-S5: the detector's findings of the fix's family -> recurred (evidence: RR-S1 the form ids,
-   RR-S4 the faulty fields, RR-S5 the class). Otherwise still fixed only when the detector measured that family:
-   RR-S1 when the plan was not refused, every planned form was submitted and measured, nothing went to a person
-   (``needs_person`` empty) and no form was left untested; RR-S4 when every field the family reads has a status
+   RR-S4 the faulty fields, RR-S5 the class). RR-S1 also recurs on the raw observation of a submission the form
+   accepted (no script error, no captcha loop, an accepted HTTP status, every step completed) when it shows the reply
+   family's fault itself: no human reply in a watch of at least ``NEVER_WATCH_SECONDS``, or a first human reply more
+   than ``SLOW_REPLY_SECONDS`` after submit, whatever class RR-S1 gave the form. Otherwise still fixed only when the
+   detector measured that family: RR-S1 when the plan was not refused, every planned form was submitted and
+   measured, nothing went to a person (``needs_person`` empty), no form was left untested, and no form was masked:
+   RR-S1 gives each form only its FIRST problem in ``CLASSES`` order, so on a form classed ``k`` every class after
+   ``k`` is unmeasured; a fix whose family is unmeasured on a form is unchecked ``masked_by_earlier_fault`` and is
+   listed under ``needs_review`` with those forms (its alert is of kind ``needs_review``); RR-S4 when every field the family reads has a status
    other than ``needs_review`` and ``not_read`` (``gbp_wrong_phone`` and ``gbp_wrong_hours`` need the phone or the
    hours to read ``ok`` or ``wrong``); RR-S5 when the class is not left unmeasured (``no_organic_reviews`` leaves the
    reply rate, reply speed and star trend unmeasured, ``no_replies`` the reply speed, and
-   ``star_trend_needs_both_windows`` the trend). Else unchecked ``not_measured``; a refused RR-S1 plan -> unchecked
-   ``detector_refused``.
+   ``star_trend_needs_both_windows`` the trend), and, on an empty read (no review inside the detector's window),
+   ``review_burst`` is unmeasured too. Else unchecked ``not_measured`` (``empty_read`` for an RR-S5 empty read); a
+   refused RR-S1 plan -> unchecked ``detector_refused``.
 A fault seen always wins over an incomplete check, so a flaky render never hides a recurrence and never becomes one.
 
 The full scan at each run calls each replayed detector once per payload (RR-S3 once per attempt; carts with a known
@@ -99,8 +107,10 @@ payload is ``unscanned``, and so is a refused RR-S1 plan (``detector_refused``).
 listed again at every run while it lasts.
 
 Alerts (never silent): every recurred, unchecked and unscanned entry raises an alert whose deadline is detection time
-+ 24 h; pending and superseded entries raise none. Detection time is the run's ``run_at``; for a skipped slot it is
-the next run that happened, or ``as_of``. ``recurrence_alerts`` and ``unchecked_alerts`` are counted separately.
++ 24 h (kind ``recurrence``, ``unchecked``, or ``needs_review`` for a masked fix, or ``unscanned``); pending and
+superseded entries raise none. Detection time is the run's ``run_at``; for a skipped slot it is
+the next run that happened, or ``as_of``. ``recurrence_alerts`` and ``unchecked_alerts`` (unchecked fixes, masked ones
+included, and unscanned payloads) are counted separately.
 
 Disclosed limits: RR-S3's page model is the harness's reading of the page (no harness is wired yet), and so are the
 RR-S1 observations, the RR-S4 listing and the RR-S5 review list; ``RECOVERY_GRACE`` is a guess (UNVERIFIED) until real
@@ -147,15 +157,19 @@ ERRORS = ("rate_limited", "fetch_failed")
 # malformed one (one viewport shows at most one of the three); the pop-up and the tap target are independent checks.
 FAMILIES = (("image_only_phone", "tel_broken", "tel_missing"), ("popup_covers_call",), ("tap_target_small",))
 FAMILY = {cls: fam for fam in FAMILIES for cls in fam}
+# RR-S1: the first human reply decides both (slow, or none in a full watch); one leak.
+REPLY_FAMILY = ("form_slow_reply", "form_never_replied")
 # Every replayed detector's families. RR-S4: a field that was missing and is now empty (or the reverse) is the same
 # leak; the phone and the hours are their own. Every other class is its own family.
 DETECTOR_FAMILIES = {
     TAP: FAMILIES,
     CART: ((CART_KEY,),),
-    FORM: tuple((c,) for c in form_detector.CLASSES),
+    FORM: tuple((c,) for c in form_detector.CLASSES if c not in REPLY_FAMILY) + (REPLY_FAMILY,),
     GBP: (("gbp_empty_field", "gbp_missing_field"), ("gbp_wrong_hours",), ("gbp_wrong_phone",)),
     REVIEWS: tuple((c,) for c in review_detector.CLASSES),
 }
+ORDER = {c: i for i, c in enumerate(form_detector.CLASSES)}   # RR-S1's first-match order (form_reply_tester._classify)
+MASKED = "masked_by_earlier_fault"
 KNOWN_STATUSES = ("abandoned_cart", "cancelled", "completed")
 # UNVERIFIED: how long a store's recovery flow may take to send its first email or text. 24 h is a guess until real
 # recovery-flow timing is measured; an unrecovered cart younger than this is pending, not a leak.
@@ -211,6 +225,13 @@ class Unchecked:
 
 
 @dataclass(frozen=True)
+class NeedsReview:
+    fix_id: str
+    reason: str                         # "masked_by_earlier_fault"
+    evidence: tuple                     # the forms where an earlier fault left the fix's family unmeasured, sorted
+
+
+@dataclass(frozen=True)
 class NewFinding:
     business_id: str
     detector: str
@@ -250,6 +271,7 @@ class RunReport:
     newly_found: tuple
     unscanned: tuple
     alerts: tuple
+    needs_review: tuple = ()
 
     def as_dict(self) -> dict:
         """The report as plain data (alerts left out: one per recurred, unchecked and unscanned entry)."""
@@ -263,7 +285,9 @@ class RunReport:
                                  "evidence": list(f.evidence), "known_fix_id": f.known_fix_id}
                                 for f in self.newly_found],
                 "unscanned": [{"business_id": u.business_id, "detector": u.detector, "reason": u.reason}
-                              for u in self.unscanned]}
+                              for u in self.unscanned],
+                "needs_review": [{"fix_id": n.fix_id, "reason": n.reason, "evidence": list(n.evidence)}
+                                 for n in self.needs_review]}
 
 
 @dataclass(frozen=True)
@@ -524,8 +548,22 @@ def _scan_cart(body: list, client_id: str, calls: _Calls) -> set:
     return leaking
 
 
+def _accepted(o: dict, steps: int) -> bool:
+    return (o["js_error"] is False and o["captcha"] != "loop" and o["http_status"] in form_detector.ACCEPTED_STATUS
+            and o["steps_completed"] >= steps)
+
+
+def _reply_fault(o: dict) -> bool:
+    """The raw observation shows the reply family's fault: no human reply in a full watch, or a slow first one."""
+    human = sorted(r["at"] for r in o["replies"] if r["human"] is True)
+    if not human:
+        return o["watch_ended_at"] - o["submitted_at"] >= form_detector.NEVER_WATCH_SECONDS
+    return human[0] - o["submitted_at"] > form_detector.SLOW_REPLY_SECONDS
+
+
 def _scan_form(body: dict, bid: str, calls: _Calls):
-    """RR-S1: ('refused', reason) or ('classes', class -> form ids, the families it measured)."""
+    """RR-S1: ('refused', reason) or ('form', class -> form ids, complete, form id -> its class or None, reply-family
+    forms evidenced by the raw observation)."""
     business = body["business"]
     if type(business) is not dict or business.get("business_id") != bid:
         raise ValueError(f"the RR-S1 business must be {bid}")
@@ -539,10 +577,16 @@ def _scan_form(body: dict, bid: str, calls: _Calls):
     found: dict = {}
     for f in report.findings:
         found.setdefault(f.cls, set()).add(f.form_id)
-    complete = (not report.needs_person and not test_plan.not_tested and test_plan.submissions
-                and len(report.measurements) == len(test_plan.submissions))
-    return "classes", {c: tuple(sorted(v)) for c, v in found.items()}, \
-        (set(DETECTOR_FAMILIES[FORM]) if complete else set())
+    complete = bool(not report.needs_person and not test_plan.not_tested and test_plan.submissions
+                    and len(report.measurements) == len(test_plan.submissions))
+    per_form = {m.form_id: (m.outcome if m.outcome in form_detector.CLASSES else None) for m in report.measurements}
+    raw_back = set()
+    by_test = {o["test_id"]: o for o in body["observations"]}      # read by evaluate already: exact types
+    for sub in test_plan.submissions:
+        o = by_test[sub.test_id]
+        if _accepted(o, sub.steps) and _reply_fault(o):
+            raw_back.add(sub.form_id)
+    return "form", {c: tuple(sorted(v)) for c, v in found.items()}, complete, per_form, raw_back
 
 
 def _scan_gbp(body: dict, bid: str, calls: _Calls):
@@ -564,16 +608,21 @@ def _scan_gbp(body: dict, bid: str, calls: _Calls):
                 measured.add(fam)
         elif status[field] in ("ok", "wrong"):
             measured.add(fam)
-    return "classes", found, measured
+    return "classes", found, measured, "not_measured"
 
 
 def _scan_reviews(body: list, bid: str, calls: _Calls):
-    """RR-S5: ('classes', class -> (class,), the families it measured)."""
+    """RR-S5: ('classes', class -> (class,), the families it measured, the reason for an unmeasured one). An empty
+    read (no review inside the detector's window) measures no burst either."""
     calls.n += 1
     health = review_detector.detect({"business_id": bid, "reviews": body})
     found = {f.cls: (f.cls,) for f in health.findings}
     unmeasured = {c for reason, _text in health.not_measured for c in S5_UNMEASURED.get(reason, ())}
-    return "classes", found, {(c,) for c in review_detector.CLASSES if c not in unmeasured}
+    empty = health.metrics["reviews_in_window"] == 0
+    if empty:
+        unmeasured.add("review_burst")
+    return "classes", found, {(c,) for c in review_detector.CLASSES if c not in unmeasured}, \
+        ("empty_read" if empty else "not_measured")
 
 
 def _waiting(order: Order, raw: str, run_at: datetime) -> bool:
@@ -652,7 +701,7 @@ def _monitor(request: object) -> MonitorResult:
         families: dict = {}
         for f in live:
             families.setdefault((f.business_id, f.detector), set()).add(family(f.detector, f.key))
-        still, recurred, pending, unchecked, newly, unscanned = [], [], [], [], [], []
+        still, recurred, pending, unchecked, newly, unscanned, review = [], [], [], [], [], [], []
 
         scans: dict = {}
         if held:
@@ -704,18 +753,35 @@ def _monitor(request: object) -> MonitorResult:
                 else:
                     unchecked.append(Unchecked(fix.fix_id, "not_fully_rendered"))
                 continue
+            if scan[0] == "refused":
+                unchecked.append(Unchecked(fix.fix_id, "detector_refused"))
+                continue
+            if scan[0] == "form":
+                _kind, found, complete, per_form, raw_back = scan
+                back = {e for cls in fam for e in found.get(cls, ())}
+                if fam == REPLY_FAMILY:
+                    back |= raw_back
+                masked = sorted(f for f, out in per_form.items() if out is not None and
+                                any(ORDER[c] > ORDER[out] for c in fam))
+                if back:
+                    recurred.append(Recurrence(fix.fix_id, tuple(sorted(back))))
+                elif not complete:
+                    unchecked.append(Unchecked(fix.fix_id, "not_measured"))
+                elif masked:
+                    unchecked.append(Unchecked(fix.fix_id, MASKED))
+                    review.append(NeedsReview(fix.fix_id, MASKED, tuple(masked)))
+                else:
+                    still.append(fix.fix_id)
+                continue
             if fix.detector != CART:
-                if scan[0] == "refused":
-                    unchecked.append(Unchecked(fix.fix_id, "detector_refused"))
-                    continue
-                _kind, found, measured = scan
+                _kind, found, measured, why = scan
                 back = {e for cls in fam for e in found.get(cls, ())}
                 if back:
                     recurred.append(Recurrence(fix.fix_id, tuple(sorted(back))))
                 elif fam in measured:
                     still.append(fix.fix_id)
                 else:
-                    unchecked.append(Unchecked(fix.fix_id, "not_measured"))
+                    unchecked.append(Unchecked(fix.fix_id, why))
                 continue
             orders, leaking = scan
             ledger = judged[fix.fix_id]
@@ -769,12 +835,14 @@ def _monitor(request: object) -> MonitorResult:
         unchecked.sort(key=lambda u: u.fix_id)
         newly.sort(key=lambda f: (f.business_id, f.detector, f.key))
         unscanned.sort(key=lambda u: (u.business_id, u.detector, u.reason))
+        review.sort(key=lambda r: r.fix_id)
         alerts = ([Alert("recurrence", r.fix_id, "leak is back", at, until) for r in recurred]
-                  + [Alert("unchecked", u.fix_id, u.reason, at, until) for u in unchecked]
+                  + [Alert("needs_review" if u.reason == MASKED else "unchecked", u.fix_id, u.reason, at, until)
+                     for u in unchecked]
                   + [Alert("unscanned", f"{u.business_id} {u.detector}", u.reason, at, until) for u in unscanned])
         n_rec += len(recurred)
         n_unc += len(unchecked) + len(unscanned)
         reports.append(RunReport(_iso(slot), held, at, until, tuple(sorted(still)), tuple(recurred), tuple(pending),
                                  tuple(unchecked), planned[k].not_yet_due, tuple(sorted(superseded)),
-                                 tuple(newly), tuple(unscanned), tuple(alerts)))
+                                 tuple(newly), tuple(unscanned), tuple(alerts), tuple(review)))
     return MonitorResult(client_id, AGENT_ID, tuple(reports), checks, calls.n, n_rec, n_unc)

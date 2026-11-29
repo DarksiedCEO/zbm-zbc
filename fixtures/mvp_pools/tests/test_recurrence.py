@@ -63,13 +63,14 @@ class Counts(unittest.TestCase):
                 for rep in k["runs"]:
                     reasons.update(u["reason"] for u in rep["unchecked"])
                     for f in ("still_fixed", "recurred", "pending", "not_yet_due", "superseded", "newly_found",
-                              "unscanned"):
+                              "unscanned", "needs_review"):
                         kinds[f] += len(rep[f])
                     kinds["skipped"] += not rep["ran"]
                     kinds["known_fix"] += sum(f["known_fix_id"] is not None for f in rep["newly_found"])
             self.assertEqual(set(reasons), {"run_skipped", "no_consent", "detector_unavailable", "missing_data",
                                             "rate_limited", "fetch_failed", "not_fully_rendered",
-                                            "unknown_order_status", "no_evidence"}, seed)
+                                            "unknown_order_status", "no_evidence", "masked_by_earlier_fault",
+                                            "empty_read"}, seed)
             self.assertTrue(all(kinds[f] > 0 for f in ("still_fixed", "recurred", "pending", "not_yet_due",
                                                        "superseded", "newly_found", "unscanned", "skipped",
                                                        "known_fix")), (seed, kinds))
@@ -240,6 +241,93 @@ class Traps(unittest.TestCase):
             recurrence_oracle.derive(tl([], fixes=[dict(tap, fix_id="fix-a", key="tel_missing"),
                                                    dict(tap, fix_id="fix-b", key="tel_broken")]))
 
+    # ------------------------------------------------------------ AEGIS round 3
+    def test_masked_rr_s1_fix_is_unchecked_with_needs_review(self):
+        hits = 0
+        for seed in SEEDS:
+            for k in recurrence.generate(seed)[1]:
+                for fid, lab in k["planted"].items():
+                    if lab["scenario"] == "s1_masked":
+                        rep = k["runs"][lab["masked_slot"]]
+                        self.assertEqual(self._status(rep, fid), "masked_by_earlier_fault")
+                        self.assertEqual([n["fix_id"] for n in rep["needs_review"]], [fid])
+                        self.assertNotIn(fid, rep["still_fixed"])
+                        hits += 1
+        self.assertGreaterEqual(hits, 30)
+
+    def test_masked_form_with_the_raw_reply_fault_is_a_recurrence(self):
+        hits = 0
+        for seed in SEEDS:
+            subjects, key = recurrence.generate(seed)
+            by = {t["timeline_id"]: t for t in subjects}
+            for k in key:
+                for fid, lab in k["planted"].items():
+                    if lab["scenario"] != "s1_masked_raw":
+                        continue
+                    for j in range(lab["onset_slot"], len(k["runs"])):
+                        if k["runs"][j]["ran"]:
+                            self.assertEqual(self._status(k["runs"][j], fid), "recurred")
+                            classes = {f["key"] for f in k["runs"][j]["newly_found"] if f["detector"] == "RR-S1"}
+                            self.assertTrue(classes & {"form_mail_to_spam", "form_wrong_inbox"})
+                            hits += 1
+                self.assertTrue(by[k["timeline_id"]])
+        self.assertGreaterEqual(hits, 30)
+
+    def test_empty_review_read_is_empty_read(self):
+        hits = 0
+        for k, fid, lab in self._each("s5_empty_read"):
+            if k["runs"][lab["empty_slot"]]["ran"]:
+                self.assertEqual(self._status(k["runs"][lab["empty_slot"]], fid), "empty_read")
+                hits += 1
+        self.assertGreaterEqual(hits, 8)
+
+    def test_oracle_on_aegis_r3_crafted_inputs(self):
+        """The round 3 repro's five cases, derived by the oracle: 0 still fixed; recurred or masked with review."""
+        import hashlib
+        bid, now = "svc-aaaaaaaaaaaaaaaa", 1769936400 - 5 * 86400
+        tag = "zbmt-" + hashlib.sha256(f"{bid}|contact|1".encode()).hexdigest()[:12]
+        cases = [("form_never_replied", {"delivery": "spam_folder"}, "recurred"),
+                 ("form_never_replied", {"delivery": "unmonitored_inbox"}, "recurred"),
+                 ("form_never_replied", {"js_error": True, "http_status": None, "delivery": None}, "masked"),
+                 ("form_slow_reply", {"delivery": "spam_folder",
+                                      "replies": [{"at": now + 5 + 36000, "channel": "email", "human": True}]},
+                  "recurred"),
+                 ("form_slow_reply", {"captcha": "loop", "http_status": None, "delivery": None}, "masked")]
+        for key, obs, want in cases:
+            o = {"test_id": tag, "submitted_at": now + 5, "steps_completed": 1, "js_error": False,
+                 "captcha": "passed", "http_status": 200, "delivery": "inbox", "replies": [],
+                 "watch_ended_at": now + 5 + 96 * 3600, **obs}
+            business = {"business_id": bid, "website": {"domain": "acme-fixture.test", "forms": [
+                {"form_id": "contact", "page": "/contact", "builder": "wix", "steps": 1, "honeypot_field": False,
+                 "fields": ["name", "phone", "email", "message"]}]},
+                "consent": {"form_test": True, "window_local": ["09:00", "17:00"], "max_tests_per_type": 3,
+                            "recorded_at": now - 10}, "lead_log": []}
+            tl = {"client_id": "client-0123456789abcdef", "fixes": [
+                {"fix_id": "fix-form", "business_id": bid, "detector": "RR-S1", "key": key,
+                 "verified_at": "2026-01-02T00:00:00Z"}],
+                "consents": [{"business_id": bid, "detector": "RR-S1", "granted_at": "2026-01-01T00:00:00Z",
+                              "revoked_at": None}],
+                "schedule": {"first_run": "2026-02-01T09:00:00Z", "as_of": "2026-02-15T00:00:00Z"},
+                "runs": [{"slot": "2026-02-01T09:00:00Z", "run_at": "2026-02-01T09:00:00Z", "data": [
+                    {"business_id": bid, "detector": "RR-S1", "payload": {"form_test": {
+                        "business": business, "now": now, "local_time": "10:00", "tests_already_sent": 0,
+                        "observations": [o]}}}]}]}
+            rep = recurrence_oracle.derive(tl)[0]
+            self.assertNotIn("fix-form", rep["still_fixed"])
+            if want == "recurred":
+                self.assertEqual(rep["recurred"], [{"fix_id": "fix-form", "evidence": ["contact"]}], obs)
+            else:
+                self.assertEqual(rep["needs_review"], [{"fix_id": "fix-form", "reason": "masked_by_earlier_fault",
+                                                        "evidence": ["contact"]}], obs)
+
+    def test_oracle_reads_an_empty_review_list(self):
+        found, unmeasured, empty = recurrence_oracle._reviews_read([])
+        self.assertTrue(empty and "review_burst" in unmeasured and found == {"review_recency_gap"})
+        stale = [{"review_id": "r", "days_ago": 731, "stars": 5, "owner_reply_after_days": 1}]
+        self.assertTrue(recurrence_oracle._reviews_read(stale)[2])
+        edge = [{"review_id": "r", "days_ago": 730, "stars": 5, "owner_reply_after_days": 1}]
+        self.assertFalse(recurrence_oracle._reviews_read(edge)[2])
+
     def test_oracle_on_crafted_inputs(self):
         """Parity cases from AEGIS round 1: a phone image on an extra viewport, and status case variants."""
         def page(**kw):
@@ -352,7 +440,8 @@ class KeyProven(unittest.TestCase):
         a time, and require the oracle to notice. Each check runs on the one timeline, so the sweep stays fast."""
         tried = Counter()
         chosen = [(t, k) for t, k in zip(SUBJECTS, KEY)][:40] + [
-            (t, k) for t, k in zip(SUBJECTS, KEY) if any(r["pending"] or r["superseded"] for r in k["runs"])][:10]
+            (t, k) for t, k in zip(SUBJECTS, KEY) if any(r["pending"] or r["superseded"] for r in k["runs"])][:10] + [
+            (t, k) for t, k in zip(SUBJECTS, KEY) if any(r["needs_review"] for r in k["runs"])][:5]
         for t, k in chosen:
             for j, rep in enumerate(k["runs"]):
                 for field, value in rep.items():
@@ -368,7 +457,7 @@ class KeyProven(unittest.TestCase):
                             tried[f"{field}.{sub}"] += 1
         for name in ("still_fixed", "recurred.evidence", "pending.evidence", "unchecked.reason", "superseded",
                      "newly_found.known_fix_id", "newly_found.evidence", "unscanned.reason", "detected_at", "ran",
-                     "not_yet_due"):
+                     "not_yet_due", "needs_review.evidence", "needs_review.reason"):
             self.assertGreater(tried[name], 0, name)
 
     def test_a_yes_no_stored_as_a_number_is_caught(self):

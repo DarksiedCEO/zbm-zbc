@@ -111,7 +111,8 @@ def _grade(seed):
             want_rec = {x["fix_id"] for x in w["recurred"]}
             want_unc = {x["fix_id"] for x in w["unchecked"]}
             got_rec = {a.subject for a in g.alerts if a.kind == "recurrence"}
-            got_unc = {a.subject for a in g.alerts if a.kind == "unchecked"}
+            got_unc = {a.subject for a in g.alerts if a.kind in ("unchecked", "needs_review")}
+            assert {a.subject for a in g.alerts if a.kind == "needs_review"} == {x["fix_id"] for x in w["needs_review"]}
             stats["recurrence_checks"] += len(g.still_fixed) + len(g.recurred) + len(g.pending)
             stats["false_recurrence_alerts"] += len(got_rec - want_rec)
             stats["missed_recurrence_alerts"] += len(want_rec - got_rec)
@@ -985,7 +986,7 @@ def test_rr_s5_replay():
     rep = s5_case(none_replied)
     assert status_of(rep, "fix-rev") == "unchecked:not_measured"
     assert ("review_low_reply_rate" in [f.key for f in rep.newly_found])
-    assert status_of(s5_case([], "review_star_trend_down"), "fix-rev") == "unchecked:not_measured"
+    assert status_of(s5_case([], "review_star_trend_down"), "fix-rev") == "unchecked:empty_read"
     assert status_of(s5_case(fast, "review_star_trend_down"), "fix-rev") == "unchecked:not_measured"  # one side only
     assert status_of(s5_case([], "review_recency_gap"), "fix-rev") == "recurred"
 
@@ -1000,3 +1001,152 @@ def test_rr_s4_s5_malformed_payload_raises_value_error(payload):
     det = p4.GBP if "profile" in payload else p4.REVIEWS
     with pytest.raises(ValueError):
         p4.monitor(req(fixes=[], runs=[run(S1, [entry(BIZ, det, payload)])], as_of="2026-02-15T00:00:00Z"))
+
+
+# ================================================================ AEGIS round 3
+R3_CASES = [("form_never_replied", {"delivery": "spam_folder"}),
+            ("form_never_replied", {"delivery": "unmonitored_inbox"}),
+            ("form_never_replied", {"js_error": True, "http_status": None, "delivery": None}),
+            ("form_slow_reply", {"delivery": "spam_folder",
+                                 "replies": [{"at": FT_NOW + 5 + 10 * 3600, "channel": "email", "human": True}]}),
+            ("form_slow_reply", {"captcha": "loop", "http_status": None, "delivery": None})]
+
+
+def _r3(key, **obs):
+    """The round 3 repro's observation: a 96 h watch with no human reply, then the case's changes."""
+    base = {"replies": [], "watch_ended_at": FT_NOW + 5 + 96 * 3600}
+    base.update(obs)
+    return form_case(ft_payload(**base), key=key)
+
+
+def test_aegis_r3_high_masked_rr_s1_fix_is_never_still_fixed():
+    """Copy of rt-inquisitor/s1_masked_still_fixed.py (round 3): before the fix every case read still fixed with no
+    alert. Now 0 still fixed, and each case is recurred or unchecked with a needs_review alert."""
+    masked = []
+    for key, obs in R3_CASES:
+        rep_ = _r3(key, **obs).reports[0]
+        fix_alerts = [a for a in rep_.alerts if a.subject == "fix-form"]
+        if "fix-form" in rep_.still_fixed and not fix_alerts:
+            masked.append(key)
+        assert "fix-form" not in rep_.still_fixed
+        st = status_of(rep_, "fix-form")
+        assert st == "recurred" or (st == "unchecked:masked_by_earlier_fault" and [a.kind for a in fix_alerts] ==
+                                    ["needs_review"] and [n.fix_id for n in rep_.needs_review] == ["fix-form"])
+    assert masked == []
+
+
+def test_raw_reply_fault_on_an_accepted_submission_is_a_recurrence():
+    # spam + no human reply in 96 h: the never-replied leak itself is in the observation
+    assert _r3("form_never_replied", delivery="spam_folder").reports[0].recurred == (
+        p4.Recurrence("fix-form", ("contact",)),)
+    # wrong inbox + human reply after 10 h: a slow reply, judged on the raw observation
+    late = [{"at": FT_NOW + 5 + 10 * 3600, "channel": "sms", "human": True}]
+    assert status_of(_r3("form_slow_reply", delivery="unmonitored_inbox", replies=late).reports[0],
+                     "fix-form") == "recurred"
+    # an auto-reply is not a human reply; the 96 h watch still shows none
+    auto = [{"at": FT_NOW + 60, "channel": "email", "human": False}]
+    assert status_of(_r3("form_never_replied", delivery="spam_folder", replies=auto).reports[0],
+                     "fix-form") == "recurred"
+
+
+def test_a_blocked_submission_is_masked_not_a_raw_recurrence():
+    for obs in ({"js_error": True, "http_status": None, "delivery": None},
+                {"captcha": "loop", "http_status": None, "delivery": None},
+                {"http_status": 500, "delivery": None}):
+        rep_ = _r3("form_never_replied", **obs).reports[0]
+        assert status_of(rep_, "fix-form") == "unchecked:masked_by_earlier_fault", obs
+        assert rep_.needs_review == (p4.NeedsReview("fix-form", p4.MASKED, ("contact",)),)
+
+
+def test_masking_follows_the_detector_order_both_ways():
+    fast = [{"at": FT_NOW + 600, "channel": "email", "human": True}]
+    # spam on the form masks the wrong-inbox fix (later in the order) ...
+    assert status_of(form_case(ft_payload(delivery="spam_folder"), key="form_wrong_inbox").reports[0],
+                     "fix-form") == "unchecked:masked_by_earlier_fault"
+    # ... but measures the dead-endpoint and js-error fixes (earlier in the order): still fixed
+    for key in ("form_dead_endpoint", "form_js_error", "form_captcha_loop"):
+        assert status_of(form_case(ft_payload(delivery="spam_folder", replies=fast), key=key).reports[0],
+                         "fix-form") == "still_fixed", key
+    # no reply in a full watch measures the slow-reply family: a recurrence (same family), never masked
+    assert status_of(_r3("form_slow_reply").reports[0], "fix-form") == "recurred"
+
+
+def test_masking_is_per_form():
+    """Two forms: an earlier fault on one masks the fix there, so it is unchecked even though the other is clean."""
+    b = ft_business()
+    b["website"]["forms"].append(dict(b["website"]["forms"][0], form_id="quote", page="/quote"))
+    t = ft.plan_tests(b, now=FT_NOW, local_time="10:00", tests_already_sent=0)
+    t0 = FT_NOW + 5
+    obs = []
+    for sub in t.submissions:
+        o = {"test_id": sub.test_id, "submitted_at": t0, "steps_completed": 1, "js_error": False,
+             "captcha": "passed", "http_status": 200, "delivery": "inbox",
+             "replies": [{"at": t0 + 600, "channel": "email", "human": True}], "watch_ended_at": t0 + 96 * 3600}
+        if sub.form_id == "quote":
+            o.update(js_error=True, http_status=None, delivery=None)
+        obs.append(o)
+    payload = {"form_test": {"business": b, "now": FT_NOW, "local_time": "10:00", "tests_already_sent": 0,
+                             "observations": obs}}
+    rep_ = form_case(payload, key="form_mail_to_spam").reports[0]
+    assert rep_.needs_review == (p4.NeedsReview("fix-form", p4.MASKED, ("quote",)),)
+    assert [(f.key, f.evidence) for f in rep_.newly_found] == [("form_js_error", ("quote",))]
+
+
+def test_rr_s1_order_and_reply_family_are_read_off_the_detector():
+    assert list(p4.ORDER) == list(ft.CLASSES)
+    src = Path(ft.__file__).read_text()
+    body = src[src.index("def _classify"):src.index("def _evaluate")]
+    assert [body.index(f'"{c}"') for c in ft.CLASSES] == sorted(body.index(f'"{c}"') for c in ft.CLASSES)
+    assert p4.family("RR-S1", "form_slow_reply") == p4.family("RR-S1", "form_never_replied") == p4.REPLY_FAMILY
+
+
+def test_needs_review_is_in_the_report_data():
+    d = _r3("form_never_replied", js_error=True, http_status=None, delivery=None).reports[0].as_dict()
+    assert d["needs_review"] == [{"fix_id": "fix-form", "reason": p4.MASKED, "evidence": ["contact"]}]
+    assert d["unchecked"] == [{"fix_id": "fix-form", "reason": p4.MASKED}]
+
+
+# ---------------------------------------------------------------- round 3 review: an empty RR-S5 read
+def test_empty_review_read_does_not_measure_a_burst():
+    assert status_of(s5_case([], "review_burst"), "fix-rev") == "unchecked:empty_read"
+    stale = [review(f"r{i}", 731 + i) for i in range(12)]          # outside the 730-day window, even a burst
+    assert status_of(s5_case(stale, "review_burst"), "fix-rev") == "unchecked:empty_read"
+    assert status_of(s5_case(stale, "review_slow_reply"), "fix-rev") == "unchecked:empty_read"
+    fast = [review(f"r{i}", 10 * i + 1) for i in range(6)]
+    assert status_of(s5_case(fast, "review_burst"), "fix-rev") == "still_fixed"
+    one = [review("r1", 730)]                                     # one review on the window's edge: not empty
+    assert status_of(s5_case(one, "review_burst"), "fix-rev") == "still_fixed"
+    burst = fast + [review(f"b{i}", 200 + i % 2, reply=None) for i in range(10)]
+    assert status_of(s5_case(burst, "review_burst"), "fix-rev") == "recurred"
+
+
+def test_rr_s4_and_rr_s3_are_not_first_match():
+    """RR-S4 scores every field on its own; RR-S3 judges the pop-up and the tap target on every viewport whatever
+    the phone shows (its only first-match chain is inside the phone family, which is one leak)."""
+    both = pages(**{"360x800": page(phone_display="image", popup_covers_call_button=True, call_button_px=10)})
+    rep_ = report(req(fixes=[fix(key="popup_covers_call"), fix("fix-t", key="tap_target_small")],
+                      runs=[tap_run(S1, both)]))
+    assert [r.fix_id for r in rep_.recurred] == ["fix-t", "fix-tap"]
+    many = gbp_case(gbp_payload(description=None, phone="+12065550199",
+                                hours={"mon_fri": ["08:00", "17:00"], "sat": None, "sun": None}), "gbp_wrong_hours")
+    assert many.recurred == (p4.Recurrence("fix-gbp", ("hours",)),)
+    assert {f.key for f in many.newly_found} == {"gbp_missing_field", "gbp_wrong_phone"}
+
+
+def test_raw_reply_evidence_is_only_for_the_reply_family():
+    """A spam fix on a form that now never replies: spam is measured (earlier in the order) and still fixed; the
+    no-reply fault is newly found, not a recurrence of the spam fix."""
+    rep_ = _r3("form_mail_to_spam").reports[0]
+    assert status_of(rep_, "fix-form") == "still_fixed"
+    assert [f.key for f in rep_.newly_found] == ["form_never_replied"]
+
+
+def test_raw_slow_reply_line_is_the_detectors():
+    """A first human reply exactly 240 min after submit is not slow (RR-S1's line), so on a spam form the slow-reply
+    fix stays masked; one second later it is a raw recurrence."""
+    def at(secs):
+        return [{"at": FT_NOW + 5 + secs, "channel": "email", "human": True}]
+    on_line = _r3("form_slow_reply", delivery="spam_folder", replies=at(ft.SLOW_REPLY_SECONDS)).reports[0]
+    assert status_of(on_line, "fix-form") == "unchecked:masked_by_earlier_fault"
+    past = _r3("form_slow_reply", delivery="spam_folder", replies=at(ft.SLOW_REPLY_SECONDS + 1)).reports[0]
+    assert status_of(past, "fix-form") == "recurred"
