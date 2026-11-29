@@ -21,6 +21,13 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
 | SEO rank tracking | SEO-X2 | 1,340 tracking tasks per seed (each a distinct keyword/location pair; national, state and city location codes; desktop and mobile; English and Spanish), each with two DataForSEO-shaped SERP pulls. Null cases (same position, one apart, not ranked), volatility, traps that must still be measured (a lookalike domain ranking above the client, the client in ads and organic, in the map pack only, twice with a query string, www / case / trailing dot, a subdomain under "domain" vs "host", IDN in Unicode vs punycode, "did you mean", the client inside an AI Overview / snippet / PAA / video / shopping block), failures (failed task, truncated items or depth, rank gap, malformed payload, one good pull and one bad), adversarial pulls (wrong location, device, language or keyword, autocorrected, personalised, a domain field that names the client over another link, a link that is not a web address), and a missing or ambiguous match rule | Per task: status (measured / unconfirmed / volatile / not_ranked / unmeasured), the organic position or null, every reason, per-pull reasons and positions, ranking URL, all organic positions, the seven features (present, client), lookalike hosts, SERPs used |
+| SEO technical: redirects | SEO-X4 | 50 fictional sites per seed, each a migration map of 10-16 old URLs (at least 500 URL rows): the old URL list with content keys, the new site's live pages with keys, and the crawl (status, Location as sent, absolute or root-relative, and the 200 body's key). Same-host clean-ups, restructures and host moves; folder and legacy query paths. 404/410, redirects to a 404, chains of 2-4 hops, loops, existing redirects to the home page or a parent, 200 "not found" pages, temporary redirects, case and trailing-slash variants, query URLs sharing one path. Traps: the same URL in another form (host case, :443, empty path) needs no redirect; a topic the new site lacks is never sent home or to its parent. Dependency failures: no crawl row, a failed fetch, 5xx/429/403, a lost hop, a redirect with no Location | Per old URL: state, hops, action (none / redirect / person), the one target and the reason |
+| SEO schema pages | SEO-X3 | 320 pages (128 product, 64 FAQ, 64 home, 64 about) with the client's structured data, the page's visible content model, the requested types and, on about 105 pages (about 125 scripts per seed), the JSON-LD already there. Planted: a value not shown, a stale price, a name shown in capitals, a missing address part, self-serving business reviews (shown on the page), five kinds of fake rating, fake reviews, unsupported types, unreadable page content, unloadable client data, and in existing markup bad or missing contexts, missing required properties, a "$" price, a lower-case currency, out-of-range ratings, self-serving review markup (nested or a standalone Review of the business), unknown types and properties, broken JSON and duplicate keys; since AEGIS round 1 also an off-page Product under a standalone Review, an empty offers list, a bestRating equal to the value, a rating count that is not shown or below the review count, a review on another scale, a rating of the business nested in a Product, by list `@type`, by `@id` or by a Product carrying the business's name, a nested AggregateOffer, a "</script" breakout, a truncated breadcrumb, a summary or review shown out of 10, a phone run with words and a client phone with words. Traps: a phone in another format, double spaces, "49.9" for "49.90", product reviews, a shown review the client does not hold, all reviews shown with their mean, the last breadcrumb without a link, the http context, a context with a trailing slash, a price as a JSON number | Per page: the exact JSON-LD blocks, every refusal (type, property, reason, list index), and per existing script the verdict (valid / invalid / needs_review) and the exact findings (code and path) |
+| SEO technical: AI crawler access | SEO-C3 | 220 fictional site configs per seed: robots.txt as fetched (status, redirects, body bytes as base64 lines), a baseline page response, and per crawler (OAI-SearchBot, PerplexityBot, Google-Extended, ClaudeBot, Bingbot) the client's wish, a page response (verified or spoofed) and the CDN / WAF / bot-fight results. 34 robots scenarios (RFC 9309 precedence, wildcards, records between user-agent lines, BOM and CR line ends, 4xx / 5xx / 429 / redirects, size limits, look-alike, invisible, near-miss and multi-token user-agents, line separators and reserved escapes in rules, wildcard bombs) and 15 HTTP scenarios (WAF 403, CDN block, bot-fight challenges, verified-bot exemption, origin refusal, spoofed probe refused, edge / probe conflict, site down for everyone, missing dependencies) | Per crawler: reachable / blocked / review, the reason codes, the robots-blocked paths and the finding against the client's wish |
+| SEO commerce: shopping feed | SEO-C1 | 24 stores per seed (about 650 feed rows) with a Shopify-like catalog snapshot, the Merchant Center feed rows and, for most stores, diagnostics. Every row is a valid product given one planted class or left a control: GTIN check digit, length, characters and GS1 prefix; price and currency format; the availability enum; image and landing links; shipping; apparel attributes by category and country; variants without item_group_id; used goods without condition; prices or stock that contradict the catalog. Traps: GTIN-8/12/13/14 and ISBN, identifier_exists=no, an MPN only, sale windows in the past, future or exactly at `as_of` (time is an input), variants sharing an item_group_id, formatting-only price forms. Dependency failures: diagnostics unavailable or timed out, catalog unavailable | Per row: verdict (error / needs_review / pass) and every error, review and notice code; per store: status (complete / feed_only / degraded), reasons and unmatched diagnostics |
+| SEO feed vs page | SEO-C2 | 609 feed-item / page-snapshot pairs per seed in 64 planted classes: clean controls; formatting traps (`$1,299.00` vs `1299.00 USD`, `US$`/`CA$`/`A$`, ISO code before or after, comma decimals in de-DE and fr-FR, title case and whitespace, numeric image size query parameters, "Only N left", og:image, a struck-through "was" price); sale windows (active, starting exactly at `checked_at`, ending exactly at it, not started, no dates); variants matched by SKU or variant id where the default (first) variant differs; planted price, currency, availability (out of stock on the page, in stock in the feed, and others), title and image mismatches; review cases (tax-inclusive display, several prices, unknown or ambiguous variant, structured data disagreeing with the page, JSON-LD outside the canonical shape (`schema:` types, `@id`, prefixed keys, `@graph`, an untyped offer, `priceSpecification` or `lowPrice`/`highPrice`/`minPrice`/`maxPrice` keys, a product under `mainEntity`, a disallowed side node), canonical JSON-LD with BreadcrumbList/Organization side nodes, sku-less offers (one read; beside a matching offer, or two of them, ambiguous), decoy offers with an empty, look-alike or unknown sku (ambiguous: only an exact other-variant sku is excluded), partial or punctuation-only titles, unknown availability text, image host, size-in-path, size words (`size=large`), repeated query keys or other query differences, a bare `$` outside or against its locale, unreadable price text, microdata); dependency failures (no snapshot, truncated, JSON-LD cut off) | Per pair: `match` / `mismatch` / `needs_review` and a reason for price, availability, title and image, and the matched variant (by id or SKU, never by position) |
+| SEO fix executor | SEO-X1 | 435 batches of proposed fixes (meta title/description, image alt, URL redirects, JSON-LD snippets, `robots.txt.liquid`) against small fictional stores, each fix with its approval record. Every refusal class: missing, tier-0, other-store, other-fix, unnamed, expired (on the line and one second before), reused (earlier batch and same batch) approvals; unapproved diffs; out of scope; checkout, payment, shipping and settings targets; missing resource; stale base; no change; conflicting fixes; redirect chains (including through a stored target that reaches the store over `http://`, an upper-case host or `:443`, or carries a fragment, query or userinfo), a stored target or source that cannot be read (every redirect write refused), a stored source written non-canonically, a retarget whose rollback would restore a forbidden target or an existing chain, loops, case-variant duplicates, off-domain, ambiguous-host and invalid targets; protected paths behind a locale prefix or an extension; invalid JSON-LD (Liquid, `&`, `>`, compact `}}`); robots that disallow `/`, content or a wanted crawler, put a rule after Shopify's default block or a dangling directive right before it, or cannot be read; too-long values. Traps that must apply: a whitespace-only change approved exactly, a same-domain full-URL redirect in a non-canonical form, pretty-printed JSON-LD, robots that block only an unwanted crawler or only Shopify non-content paths Dependency failures: an injected write failure mid-batch, a rollback bundle that cannot be saved. Idempotency: the same batch run twice | Batch outcome, every fix's status and every reason, and the exact fields that end up changed |
+| RR-S2 after-hours | RR-S2 | 280 engagements per seed: a fictional business, its consent record (the business it names, flags, recorded-at, optional expiry and revocation, local window, call/text limits and what is used, callback window), the proposed test calls and texts (UTC instants, recording and disclosure, message), the planning time, the harness's recordings (typed events: rings, forward, connect, greeting, menu, DTMF, tone, our lines, the business's speech, hangup), its text send records and the test line's inbound (shuffled, with same-minute ties). 231-239 placed and recorded calls per DEV seed. Traps: an IVR that answers then drops or loops, a forward to an answering service, a full-mailbox greeting (four forms, capitals), "fully booked" in a normal greeting, a callback from the business's second number, a stranger's call, a callback after the window, DST weeks and Arizona, a zone of another state; harness faults: the business's words on an unrecorded call, no recording notice, a notice on an unrecorded call, a silent caller after a greeting, a menu, a full mailbox, a record tone or an unrecorded connect, speaking before identifying, events off the grammar (no hangup, out-of-order times, a second connect, a script after the hangup, a greeting with no connect), a retry or duplicate, a late dial, a refused or unknown contact, a text with another body; dependency failures: a missing, truncated or failed recording, a missing send record; a contact dialled 30 minutes off plan with a callback between its two instants; long rings that cross the window's end or into business hours; a business call while our call still rings; a hangup past 600 s | Per contact place / refuse and every reason; per placed call the outcome (answered / voicemail / mailbox_full / no_answer / needs_review and why), ring count, forward, menu, and the callback (happened, minutes, from, channel, after the window); per placed text the callback; harness violations; callbacks absorbed by a violating or unevidenced contact, and why |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
@@ -28,9 +35,35 @@ Each answer key is planted by the generator **and** re-derived independently fro
 (L4, L5, using its own address, city/state/ZIP, website and phone normalisation), `poolgen/local_ops_oracle.py` (L1 by
 diffing each listing against the record and reading the edit log; L6 from the scenario, with its own message patterns,
 English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only), `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions) and `poolgen/rank_serps_oracle.py` (X2: reads each SERP payload with its own shape, echo, truncation, rank and host rules, its own IDNA and www/trailing-dot handling and its own lookalike skeleton, never the planted facts). The oracles rebuild **every
+English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) and `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions), and `poolgen/redirects_oracle.py`
+(SEO-X4: walks every old URL through the crawl with its own `urllib.parse` normalisation and re-derives the state, hops,
+action, target and reason from the three lists alone; the generator writes each answer from the class it planted, never
+by running rules). The oracles rebuild **every
+English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions) and `poolgen/schema_pages_oracle.py` (X3: rebuilds every block, refusal and script verdict from the page with its own matching, rating and validation rules). The oracles rebuild **every
+English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only), `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions) and `poolgen/ai_crawlers_oracle.py` (C3: decodes each robots.txt body and reads it with its own RFC 9309 reader, a dynamic-programming matcher rather than regexes, plus the gate's review and HTTP rules). The oracles rebuild **every
 field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`; pool-B
 classes are re-derived too; F3's `need` is the caller's purpose, a label the oracle only bounds to the allowed
 vocabulary), and require the rows to match the subjects one to one.
+- SEO-C2 (`poolgen/feed_page.py`, `poolgen/feed_page_oracle.py`): the generator plants one known change per pair (two in `two_faults`) and
+  records the planted verdicts; the oracle re-derives every verdict, reason and matched variant from the feed item and
+  snapshot alone (its own money, availability, title and address readers; it imports only `common`) and checks the
+  `case` label only against its own copy of the vocabulary. `tests/test_feed_page.py` tampers every key field (each
+  verdict swapped for each other verdict on 42 rows, the matched variant moved to the first variant on every variant
+  pair), corrupts subjects as negative controls, and checks the sale-window lines (start exactly at `checked_at` is on,
+  end exactly at it is off, ends written with a UTC offset). Fixture-safety shaping (printable ASCII only, so no `€`
+  or `£`; JSON-LD without `@context`; image paths without extensions; window starts in UTC) is listed in the
+  generator's docstring. Swept with zero disagreements on 80 seeds (oracle and fixture scan) on Nov 29 2026, and again
+  after the AEGIS round 1 rule changes (size words, price-like JSON-LD keys, `schema:` types, nested products) and
+  the round 2 canonical-only JSON-LD ruling (`tests/test_feed_page.py` checks that at least 300 JSON-LD rows per seed
+  are canonical and at least 30 are not).
+- **SEO-X1** (`poolgen/fix_exec_oracle.py`) replays each scenario's earlier batches and then the batch under test on
+  its own copy of the store and decides every fix from the data with its own rules (its own redirect graph walk,
+  JSON-LD reader and RFC 9309 robots matcher); it rebuilds the outcome, every status, every reason and the changed
+  fields. Every string in this set is stored escaped (newline, tab, backslash, "." and ":"), because robots files,
+  theme file names and the schema.org IRI cannot pass the fixture scan as written; `tests/test_fix_exec.py` decodes
+  every string and runs the shared scanner over it, exempting only the schema.org IRI, the default robots template's
+  Liquid variables and `.liquid` / `.json` / `.xml` file names. Ids carry no digits. Expiry is generated exactly on
+  the line (expired) and one second before (valid). Swept with zero disagreements on 60 seeds (Nov 29 2026), and on 23 more after each of the AEGIS round-1, round-2 and round-3 rule changes.
 - `tests/test_key_tamper.py` changes each field of the answers (once per field and type; the call bank's caller name
   and health terms on every row), and adds and drops rows, and requires the oracle to notice every time.
 - Negative controls corrupt the subject data and require the same.
@@ -55,6 +88,16 @@ vocabulary), and require the rows to match the subjects one to one.
   fixes, 120 seeds of pool B, L4, L5 and F4, 150 of the call bank and 200 of L1 and L6. Earlier sweeps caught and fixed:
   - four planting gaps (review trend, review reply rate, the DM 24-hour boundary, the form-reply 4-hour boundary);
   - a call-bank flag that marked a corrected callback on calls where no number is spoken.
+- **SEO-C1 (Nov 29 2026):** `poolgen/feed_products_oracle.py` rebuilds every field of every C1 answer row (each
+  row's verdict and its error, review and notice codes; each store's status, reasons and unmatched diagnostics) from
+  the feed rows, catalog and diagnostics with its own price, GTIN, date, URL, category and shipping rules; it never
+  reads the planted class. `tests/test_feed_products.py` tampers each answer field (store fields on every store, row fields on every 7th row), corrupts the feed (negative
+  controls), moves the clock (the sale-window answers change), and checks 5 more seeds. Not generated (the fixture
+  scan forbids them): any non-ASCII value, and dashed or spaced GTINs outside the layouts the scan accepts (4-4,
+  6-6, 1-6-6, and ISBN 3-1-3-5-1 with a group digit of 0 or 1, generated since round 2); the agent's unit tests
+  cover those.
+
+- **SEO-C3 (AI crawler access):** the generator builds each config from one robots scenario and one HTTP scenario and writes each crawler's reasons from how it built them; the oracle shares nothing with it or with the gate. Bodies are base64 (76-character lines) because some must carry CR, a BOM, invisible characters or invalid UTF-8, which the shared scan above refuses; `tests/test_ai_crawlers.py` decodes every body and checks its hosts, digit runs and that its only non-ASCII characters are the planted ones. Thresholds generated on their line or one past: 6 redirects (5 never; 0-5 only with a 3xx), 20,001+ lines, 4,097+ rules, rules of 2,001+ characters and 4 wildcards (the at-the-line values are in the gate's unit tests).
 
 ## AEGIS review (Nov 25 2026, subject e41e57b5)
 Test-verification and Inquisitor found that:
@@ -153,6 +196,62 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
 - **`build verify`** now fails when no dev seed is pinned, or when a seed's pins do not name exactly the generated
   files. It still proves the output has not drifted from the pins, not that the pins are right; the oracles do that.
 
+## SEO-X3 schema pages: how the answers are proven (Nov 28 2026)
+- The generator builds each page's correct block from the client data, then plants one change (a value hidden, altered
+  or added; a rating made fake; a dependency failed) and records its exact effect; existing markup is the correct block
+  with one planted fault. `poolgen/schema_pages_oracle.py` re-derives every block, refusal and script verdict from the
+  page alone (its own text, phone, price, review, rating and JSON-LD rules) and must agree row for row; it shares only
+  `common` with the generator, and the agent imports neither.
+- `tests/test_schema_pages.py` changes every key field (and, row by row, every block property, refusal reason and ref,
+  verdict and finding), adds and drops rows, corrupts the page (negative controls), and checks a fresh seed shares no
+  ids or seed text. 60 sweep seeds agreed with zero disagreements on Nov 28 2026.
+- **The schema.org context is a placeholder** in these files (`{SCHEMA_ORG_HTTPS}`, `{SCHEMA_ORG_HTTP}`): the
+  fixture-safety scan admits only reserved hosts, so "schema.org" cannot appear. Graders replace the placeholder before
+  the agent reads a script (`schema_pages_oracle.expand`). Image addresses carry no file extension for the same reason.
+- **AEGIS round 1 (Nov 28 2026):** every round-1 case is planted (see ADR 0017); markup mutations now run in turn per
+  page kind, so each is planted at least once across the DEV seeds. The Unicode separator and invisible cases cannot be
+  planted (the fixture-safety scan admits only printable ASCII and the Spanish letters) and are unit-tested in seo-py.
+  The telephone in the key is the text the page shows.
+- **AEGIS round 2 (Nov 28 2026):** also planted: a client product carrying the business's name (no stars written), a
+  review of the business by an absolute `@id` and by an `@id` declared inside `@graph`, and a rating whose `ratingCount`
+  is below the shown reviews. The oracle resolves `@id` against the page URL and reads business nodes at any depth.
+- **AEGIS round 3 (Nov 28 2026):** also planted: a client product named with the legal name found only in the page's
+  existing Organization markup, a review of the business by an @id written with an upper-case host and :443, and a
+  business declared only as a product's brand (that product valid, a starred Product carrying the business @id
+  invalid). The key writes the price as the page shows it. The oracle's `Ident` mirrors the agent's one identity
+  function: URL normalisation, every node including brand and author, unknown-type nodes.
+- **AEGIS round 4 (Nov 28 2026):** the oracle's identity is now written apart from the agent's and stricter (see ADR
+  0017); also planted: a rated item typed ["Product", X], an unreadable business script next to a rated product (and no
+  stars generated on any product page whose markup cannot be read), dot-segment, percent-encoded, trailing-dot and IDN
+  forms of the business @id, a near-miss @id (same host and fragment), and a review by the business. The backslash @id
+  form is not plantable (the fixture-safety scan cannot read a host written with backslashes).
+- **AEGIS round 5 (Nov 28 2026):** rating generation is off by default in the agent. Each page now carries
+  `generate_ratings` (graders pop it and pass it to `run`); about half of the plain product pages are generated with it
+  off (no ratings, `ratings_generation_off`), the rest with it on. Also planted: business names in markup in six JSON-LD
+  forms (list, @value, language map, legalName, alternateName list, an unreadable form), spelling variants of the
+  business name, a product sharing one long word with it, and named business nodes with no type, an empty type or an
+  aliasing context object. The oracle reads every string of a business-ish node as a candidate name.
+- **AEGIS round 6 (Nov 28 2026):** planted: a business and product sharing a word with digits ("Area51"). The oracle
+  keys names under both lower() and casefold(), drops marks before case, and sends other-script names to a person; the
+  mark, ß and other-script cases are not plantable here (fixture-safety scan) and are unit- and property-tested in
+  seo-py.
+- **AEGIS round 7 (Nov 28 2026):** identity is compared in ASCII only in both the agent and the oracle (any character
+  above U+007F in a name, with a business present, goes to a person); the accented `product_name_variant_self` case is
+  now `business_unverified` in the key.
+- **AEGIS round 8 (Nov 28 2026):** with a business on the page (client business data, a business-ish node, or an
+  unreadable script) no rating or review is `valid` (`rating_needs_person`, unless proven self-serving) and none is
+  generated, flag on or off. About half of the flag-on plain rating pages carry no client business (`/biz:none` in the
+  case label); they are the only pages where stars are written.
+- **AEGIS round 9 (Nov 28 2026), final:** rating and review markup is never `valid` on any page (`rating_needs_person`
+  at best; self-serving or fake is `invalid`), and rating generation is not available: every page has
+  `generate_ratings` False, no star is generated anywhere, and every client rating is refused
+  `ratings_generation_off`. The round-8 `/biz:none` pages are gone; the identity codes `business_unverified` and
+  `identity_unverifiable` no longer appear in the key.
+- **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
+  exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
+  appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count
+  edges). Only one fault is planted per script, and existing markup is planted on complete pages only.
+
 ## Use
 
 ```bash
@@ -195,3 +294,90 @@ module), so it is byte-identical on every Python version and platform.
   <number> el mejor número para devolverle la llamada?") and the caller's "Yes." / "Sí." after the read-back. The F3
   oracle requires it for the callback. Answer keys are unchanged; the three dev-seed `f3_transcripts.jsonl` pins
   were regenerated. Generator version string kept at v0.2 (no other pool changed).
+- **Nov 28 2026 — SEO-X4 redirect set added** (`poolgen/redirects.py`, `poolgen/redirects_oracle.py`,
+  `tests/test_redirects.py`; also registered in `tests/test_key_tamper.py`, the held-out id test and the fixture scan's
+  id shapes as `site_id`). New pins for `seo_x4_sites.jsonl` and `seo_x4_answers.jsonl` only; no other set's files or
+  pins changed. Coverage is by construction: item slots 4 and 5 of every site are dealt from a per-seed deck of
+  every class, so each of the 20 answer classes is planted at least twice on any seed (pure random draws missed a rare
+  class on about 1 seed in 150). **Known limits:** the oracle and the generator are written apart, but both encode the same spec rules,
+  so a wrong rule would be wrong in both. Not generated: a walk past 10 hops, a 200 with no content key, a Location
+  that is not an http(s) URL, percent-encodings, dot segments and fragments, and a permanent hop that lands on a second
+  copy of the page (`retarget`); the agent's own tests cover these.
+
+## RR-S2 after-hours set (Nov 29 2026): how the answers are proven
+- `poolgen/after_hours.py` builds each contact's local time in a planted region: inside the consented window and after
+  hours, outside the window, inside business hours, before the planning time, or at or before the consent time. It
+  plants the consent record's timing, business, expiry and revocation, and each recording or send record from a
+  planted outcome or harness fault, and writes the key from those plants. Local times come from a fixed 2026-2027 DST
+  table, and no planted local time falls between 01:00 and 02:59.
+- `poolgen/after_hours_oracle.py` re-derives every field of every key row from the record alone. It has its own
+  UTC-to-local conversion (it finds the DST Sundays by walking the calendar), its own state-to-zone table, and its own
+  window, hours, limit, conduct, event and callback rules. It compares type-strictly and shares only `common.py`.
+- `tests/test_after_hours.py` checks:
+  - determinism, and at least 200 recorded calls per DEV seed;
+  - every outcome, reason, violation and trap is present;
+  - the key is proven on the DEV seeds and on a fresh seed;
+  - a change to any key field is caught, and so are extra and missing rows;
+  - an oracle that ignores DST, or gives Arizona DST, disagrees with the key;
+  - an unrecorded call carries the business's words only where a harness fault is planted and flagged;
+  - same-minute inbound ties are planted.
+- These lines are generated exactly on the line and one past it:
+  - window start (placed) and start - 1 minute; window end (refused);
+  - closing time (after hours) and one minute before;
+  - consent recorded at the contact's minute (refused); at the planning time (allowed) and one minute after it
+    (refused);
+  - a contact exactly at the planning time (placed);
+  - a callback at exactly the callback window (counted) and one minute after (late).
+
+  An expiry or a revocation is generated on the line (at the contact's minute: refused) and 600 minutes away from it,
+  but not one minute away; the agent's tests cover one minute either side.
+- **AEGIS round 1 (Nov 29 2026, subject 62e8cf55).** The lead's rulings were applied to the generator and the oracle:
+  - an unrecorded call returns signalling only;
+  - a recorded call in an all-party state plays the notice when it connects;
+  - consent names its business, is recorded by the planning time, and may expire or be revoked;
+  - the zone must belong to the state;
+  - retries and duplicates are unplanned contacts;
+  - texts have send records;
+  - inbound is shuffled, with same-minute ties ordered (time, from, channel), a call before a text.
+
+  Engagements went from 140 to 190 per seed, so that every DEV seed keeps at least 200 recorded calls. Only this set's
+  pins changed.
+- **AEGIS round 2 (Nov 29 2026, subject c94b5dc6).** The rulings were applied to the generator and the oracle:
+  - every connected call must say the script after the connect and before the hangup. The harness now does so on
+    mailbox-full and IVR calls too, and silent callers are planted after a greeting, a menu, a full mailbox and an
+    unrecorded connect;
+  - a notice on an unrecorded call is a violation;
+  - callback targets sit at their evidenced instants. A violating, unplanned, retried or unevidenced target absorbs
+    the callbacks after it, and the key lists them in `absorbed_callbacks`.
+
+  At round 2 the `recording_unreadable` shapes were kept out of the pool, with a test checking every credited
+  recording has a shape the oracle models. Only this set's pins changed.
+- **AEGIS round 3 (Nov 29 2026, subject 5b490c2e).** The rulings were applied to the generator and the oracle:
+  - one event grammar, failing closed. A recording that does not fit is the violation `recording_unreadable`, with
+    no credit, and it absorbs callbacks. The truncated recording is now that violation too. The generator plants
+    five off-grammar shapes, and the oracle reads them with its own state-machine grammar;
+  - a contact evidenced at another instant than planned absorbs from the earlier of the two. The generator plants
+    shifts of 30 minutes either way, with a callback between the two instants.
+
+  Engagements went from 190 to 230 per seed, and only this set's pins changed.
+- **AEGIS round 4 (Nov 29 2026, subject 543cd07a).** The whole call must be inside consent:
+  - every event's local instant must be in the window and out of business hours (`conduct_outside_window`);
+  - a hangup later than 600 s is off the grammar;
+  - a business inbound at or before our hangup is never that call's callback (`during_our_call`).
+
+  The generator judges every planted call against the whole-call rule. It plants long rings that cross the window's
+  end or, through a new 21:00-07:30 window, into business hours, plus a business call while a clean long ring still
+  rings. Engagements went from 230 to 280 per seed, and only this set's pins changed.
+- **Planner margin (Nov 29 2026, after ec34e7cb).** A call is placed only when [dial, dial + 600 s] fits inside
+  consent; otherwise the key says `no_room_for_full_call`. Dials are planted exactly 10 minutes (refused) and 11
+  minutes (placed) before the window's end and before opening time. The crossing long rings are now refused contacts
+  the harness rang anyway (`not_approved`), so `conduct_outside_window` no longer occurs in the pool.
+- **AEGIS round 5 (Nov 29 2026, subject 82883a11).** Consent covers the whole call, including expiry and revocation.
+  The generator plants expiry or revocation 1, 5 or 10 minutes after a call's dial (refused, `no_room_for_full_call`)
+  and 11 minutes after (placed), and a harness that dials some refused ones anyway (`not_approved`). Only this set's
+  pins changed.
+- **AEGIS round 6 (Nov 29 2026, subject 76bb93a7).** A business inbound at or after expiry or revocation is never a
+  callback; the key absorbs it as `consent_ended`. The oracle's timestamp parse is as strict as the agent's.
+- **Known limit:** the generator and the oracle hold separate copies of the approved scripts, the notice, the
+  full-mailbox forms, the all-party state list and the state-to-zone table (the spec's constants), so a wrong
+  constant would be wrong in both. Pool B is unchanged.
