@@ -2287,14 +2287,16 @@ def test_n12_a_visible_id_with_an_invisible_character_is_still_an_id():
 # An @id counts only with a visible ASCII character (U+0021..U+007E) once surrounding whitespace is stripped; nothing
 # invisible is listed one by one any more (n13_fff0_id: U+FFF0..U+FFF8 are default-ignorable and unassigned).
 @pytest.mark.parametrize("ident", list("\ufff0\ufff1\ufff2\ufff3\ufff4\ufff5\ufff6\ufff7\ufff8") +
-                         ["⠀", "￼", "́", "​", "­", "⠀⠀", " ́ ", "　"])
+                         ["⠀", "￼", "́", "​", "­", "⠀⠀", " ́ ", "　",
+                          # round 14: ASCII controls and DEL sit outside [!-~]
+                          "\x00", "\x01", "\x1f", "\x7f"])
 def test_n13_an_id_without_a_visible_ascii_character_is_invalid(ident):
     v, oracle = _n11({"@type": "Dentist", "name": "Acme Dental", "address": N11_ADDR, "@id": ident})
     assert v.verdict == "invalid" and sm.Finding("invalid_value", ("@id",)) in v.findings
     assert ("invalid_value", ("@id",)) in oracle
 
 
-@pytest.mark.parametrize("ident", ["#acme", "https://acme.test/#org", "  #acme  "])
+@pytest.mark.parametrize("ident", ["#acme", "https://acme.test/#org", "  #acme  ", "#"])
 def test_n13_a_visible_id_is_valid(ident):
     v, oracle = _n11({"@type": "Dentist", "name": "Acme Dental", "address": N11_ADDR, "@id": ident})
     assert (v.verdict, v.findings) == ("valid", ()) and oracle == set()
@@ -2302,7 +2304,11 @@ def test_n13_a_visible_id_is_valid(ident):
 
 @pytest.mark.parametrize("value, ok", [("XCG 10-50", True), ("10-50 XCG", True), ("$50-$10", False),
                                        ("USD 50-10", False), ("20.5-20.25 USD", False), ("$10-$10", True),
-                                       ("$1.2.3-$4", False)])
+                                       ("$1.2.3-$4", False),
+                                       # round 14: amounts compare as numbers, not as text or as floats
+                                       ("$9-$10", True), ("$10-$9", False),
+                                       ("$12345678901234567890-$12345678901234567891", True),
+                                       ("$12345678901234567891-$12345678901234567890", False)])
 def test_n13_price_range_codes_and_order(value, ok):
     assert "XCG" in sm.ISO_4217 and "XCG" in _pool_oracle().CURRENCIES
     assert bool(sm._PRICE_RANGE.fullmatch(value)) == ok
