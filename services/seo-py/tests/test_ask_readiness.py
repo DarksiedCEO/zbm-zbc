@@ -1,0 +1,723 @@
+"""SEO-L3 Ask-Maps readiness: the rules in order, the hours / price / area / wait / yes-no readers (including the dash and
+Unicode forms the shared pool cannot carry), the must-nevers, strict validation and hostile input, and certification
+against the shared MVP fixture pool (seo_l3, 960 questions per seed). The key is the generator's planted answer; this
+test never imports the pool's oracle.
+"""
+
+import ast
+import copy
+import random
+import sys
+from pathlib import Path
+
+import pytest
+
+import ask_readiness as ar
+
+POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
+SRC = Path(ar.__file__)
+
+GBP_9_5 = [{"open_day": d, "open_time": "09:00", "close_day": d, "close_time": "17:00"}
+           for d in ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY")]
+
+
+def biz(gbp=None, web=None, faq=None, reviews=None, questions=None, down=None, tz="America/Los_Angeles", limit=365,
+        as_of="2026-11-20"):
+    """One business with the given claims. web / faq: lists of (topic, text, days[, service]); reviews: list of
+    (topic, text) or (topic, text, "reply")."""
+    pages = [{"id": f"web:p{n}", "url": f"https://x.test/{n}", "updated_days_ago": w[2],
+              "snippets": [dict({"id": f"web:p{n}:s1", "topic": w[0], "text": w[1]},
+                                **({"service": w[3]} if len(w) > 3 else {}))]} for n, w in enumerate(web or [], 1)]
+    entries = [dict({"id": f"faq:{n}", "topic": f[0], "answer": f[1], "updated_days_ago": f[2]},
+                    **({"service": f[3]} if len(f) > 3 else {})) for n, f in enumerate(faq or [], 1)]
+    items = []
+    for n, r in enumerate(reviews or [], 1):
+        m = {"id": f"rv{n}:m1", "topic": r[0], "text": r[1]}
+        if len(r) > 2 and r[2] == "reply":
+            items.append({"id": f"rv{n}", "days_ago": 3, "mentions": [],
+                          "owner_reply": {"id": f"rv{n}:reply", "days_ago": 1, "mentions": [dict(m, id=f"rv{n}:r")]}})
+        else:
+            items.append({"id": f"rv{n}", "days_ago": 3, "mentions": [m], "owner_reply": None})
+    src = {"gbp": {"status": "ok", "fields": gbp or []}, "website": {"status": "ok", "pages": pages},
+           "faq_pack": {"status": "ok", "entries": entries}, "reviews": {"status": "ok", "items": items}}
+    for name in down or ():
+        src[name] = {"status": "unavailable"}
+    return {"business_id": "askm-test", "timezone": tz, "as_of": as_of, "stale_after_days": limit,
+            "questions": questions or [{"question_id": "q1", "topic": "hours"}], "sources": src}
+
+
+def hours_field(periods=None, days=10):
+    return {"id": "gbp:regular_hours", "kind": "regular_hours", "updated_days_ago": days,
+            "periods": GBP_9_5 if periods is None else periods}
+
+
+def one(b):
+    return ar.assess(b).verdicts[0]
+
+
+def verdict(b):
+    v = one(b)
+    return v.verdict, v.reason
+
+
+# ---------------------------------------------------------------- rule order
+def test_hours_that_leave_days_unstated_are_incomplete():
+    assert verdict(biz(web=[("hours", "Mon-Fri 9am-5pm", 5)])) == ("needs_review", "hours_incomplete")
+    assert verdict(biz(web=[("hours", "Mon-Fri 9am-5pm", 5)], reviews=[("hours", "They are closed on weekends.")])) \
+        == ("needs_review", "hours_incomplete")          # a review does not complete the profile
+    assert verdict(biz(web=[("hours", "Mon-Fri 9am-5pm; Sat-Sun closed", 5)])) == ("answered", "consistent")
+
+
+def test_gbp_regular_hours_cover_every_day_by_definition():
+    v = verdict(biz(gbp=[hours_field()], web=[("hours", "Weekdays 09:00-17:00", 2)]))
+    assert v == ("answered", "consistent")      # GBP lists open periods; a day without one is closed
+
+
+@pytest.mark.parametrize("days, want", [(365, ("answered", "consistent")), (366, ("stale", "only_old_content"))])
+def test_the_staleness_line_is_strictly_older(days, want):
+    b = biz(questions=[{"question_id": "q1", "topic": "parking"}],
+            web=[("parking", "There is parking on site", days)])
+    assert verdict(b) == want
+
+
+def test_a_review_only_answer_is_unsafe_and_asks_the_owner():
+    b = biz(questions=[{"question_id": "q1", "topic": "parking"}], reviews=[("parking", "Free parking is available")])
+    v = one(b)
+    assert (v.verdict, v.reason, v.fix.action, v.fix.targets) == ("unsafe", "review_only", "ask_owner",
+                                                                  ("gbp:attributes",))
+
+
+def test_an_owner_reply_alone_is_also_unsafe():
+    b = biz(questions=[{"question_id": "q1", "topic": "parking"}],
+            reviews=[("parking", "There is parking on site", "reply")])
+    assert verdict(b) == ("unsafe", "review_only")
+
+
+def test_missing_and_non_answers():
+    q = [{"question_id": "q1", "topic": "wait_time"}]
+    assert verdict(biz(questions=q)) == ("missing", "no_source")
+    assert verdict(biz(questions=q, web=[("wait_time", "Call for details", 3)])) == ("missing", "only_non_answers")
+
+
+def test_conflict_between_fresh_profile_sources():
+    q = [{"question_id": "q1", "topic": "credit_cards"}]
+    b = biz(questions=q, web=[("credit_cards", "Cash only", 3)], faq=[("credit_cards", "We accept credit cards", 4)])
+    v = one(b)
+    assert (v.verdict, v.fix.action, v.fix.targets, v.fix.fact, v.fix.fact_from) == \
+        ("conflicting", "update_sources", ("web:p1:s1",), "We accept credit cards", "faq:1")
+
+
+def test_a_review_that_contradicts_the_profile_is_a_conflict():
+    b = biz(gbp=[hours_field(GBP_9_5 + [{"open_day": "SUNDAY", "open_time": "10:00", "close_day": "SUNDAY",
+                                         "close_time": "14:00"}])],
+            reviews=[("hours", "They are closed on Sundays.")])
+    assert verdict(b) == ("conflicting", "sources_disagree")
+
+
+def test_old_content_contradicted_by_newer_is_stale_and_fixed_from_a_fresh_faq():
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, web=[("parking", "There is no parking on site", 900)],
+            faq=[("parking", "There is parking on site", 10)])
+    v = one(b)
+    assert (v.verdict, v.reason, v.fix.action, v.fix.targets, v.fix.fact) == \
+        ("stale", "contradicted_by_newer", "update_sources", ("web:p1:s1",), "There is parking on site")
+
+
+def test_old_against_old_is_a_conflict_not_stale():
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, web=[("parking", "There is no parking on site", 900)],
+            faq=[("parking", "There is parking on site", 800)])
+    assert verdict(b) == ("conflicting", "sources_disagree")
+
+
+def test_a_review_disagreeing_with_old_content_is_a_conflict_not_stale():
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, web=[("parking", "There is no parking on site", 900)],
+            reviews=[("parking", "There is parking on site")])
+    assert verdict(b) == ("conflicting", "sources_disagree")
+
+
+@pytest.mark.parametrize("name", ["gbp", "website", "faq_pack", "reviews"])
+def test_a_source_down_fails_closed(name):
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, gbp=[{"id": "gbp:attr:p", "kind": "attribute", "attribute": "onsite_parking", "value": True,
+                               "updated_days_ago": 3}], web=[("parking", "There is parking on site", 3)], down=[name])
+    v = one(b)
+    if name in ("gbp", "website"):
+        assert v.verdict == "needs_review"
+    else:
+        assert (v.verdict, v.reason) == ("needs_review", "source_unavailable")
+    assert f"source:{name}" in v.fix.targets and v.fix.action == "person_checks"
+
+
+def test_a_proven_conflict_stands_when_a_source_is_down():
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, web=[("parking", "There is parking on site", 3), ("parking", "Street parking only", 4)],
+            down=["reviews"])
+    assert verdict(b) == ("conflicting", "sources_disagree")
+
+
+def test_a_stale_contradiction_with_a_source_down_is_reported_as_a_conflict():
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, web=[("parking", "There is no parking on site", 900), ("parking", "Free parking is available",
+                                                                               3)], down=["gbp"])
+    assert verdict(b) == ("conflicting", "sources_disagree")
+
+
+def test_a_source_down_with_no_claim_is_never_missing():
+    assert verdict(biz(questions=[{"question_id": "q1", "topic": "parking"}], down=["website"])) == \
+        ("needs_review", "source_unavailable")
+
+
+# ---------------------------------------------------------------- the inverted default
+UNREADABLE_HOURS = ["Mon-Fri 9-5", "Mon-Fri 9-17", "Mon-Fri 9:00-5:00", "Mon-Fri 9am-5pm PST", "Usually open mornings",
+                    "Lun-Vie 9-5", "Mon-Fri 9am-5", "Mon-Fri 9:00-5pm", "Mon-Fri 9am-5pm; Mon 10am-2pm",
+                    "Mon-Fri 9am-5pm (Eastern Time) (Pacific Time)", "Mon-Fri 13pm-5pm", "Mon-Mon 9am-5pm",
+                    "Mon-Fri 9am-9am", "Mon-Fri 9am-5pm EST", "Normalmente abierto por las mañanas",
+                    "Mоn-Fri 9am-5pm", "Mon-Fri 9am​-5pm", "Mon-Fri ٩am-5pm", "Mon-Fri 9am-5pm\udcff",
+                    "Mon-Fri 9am-5pm   Sat closed", "Mon-Fri 9am-5pm *", ""]
+
+
+@pytest.mark.parametrize("text", UNREADABLE_HOURS)
+def test_an_hours_form_not_read_exactly_is_never_an_answer(text):
+    b = biz(gbp=[hours_field()], web=[("hours", text, 3)])
+    v = one(b)
+    assert (v.verdict, v.reason) == ("needs_review", "unreadable")
+    assert v.fix.targets == ("web:p1:s1",)
+
+
+@pytest.mark.parametrize("text", ["No problem!", "No problem, there is plenty of parking", "Yes and no", "Not sure",
+                                  "No hay problema", "Sí y no", "No estoy seguro", "Nope", "Yеs",
+                                  "Yes​", "Maybe"])
+def test_a_yes_no_form_not_read_exactly_is_never_an_answer(text):
+    b = biz(questions=[{"question_id": "q1", "topic": "parking"}], web=[("parking", text, 3)])
+    assert verdict(b) == ("needs_review", "unreadable")
+
+
+@pytest.mark.parametrize("text", ["$1.790", "179", "$179/hr", "EUR 179", "1.790 pesos", "$179 por hora", "$12,50",
+                                  "$200-$150", "Around $179", "$١٧٩", "€179"])
+def test_a_price_form_not_read_exactly_is_never_an_answer(text):
+    b = biz(questions=[{"question_id": "q1", "topic": "price", "service": "tune_up"}],
+            web=[("price", text, 3, "tune_up")])
+    assert verdict(b) == ("needs_review", "unreadable")
+
+
+@pytest.mark.parametrize("text", ["We serve the whole valley", "Serving the greater Phoenix area", "Phoenix, Tempe",
+                                  "Servimos toda el área", "Atendemos la zona metropolitana",
+                                  "We serve Phoenix, Tempe and surrounding areas", "We serve 85281"])
+def test_an_area_form_not_read_exactly_is_never_an_answer(text):
+    b = biz(questions=[{"question_id": "q1", "topic": "service_area"}], web=[("service_area", text, 3)])
+    assert verdict(b) == ("needs_review", "unreadable")
+
+
+@pytest.mark.parametrize("text", ["Not long", "A few minutes", "Poco tiempo", "Unos minutos", "15", "1.5 hours",
+                                  "20-15 minutes"])
+def test_a_wait_form_not_read_exactly_is_never_an_answer(text):
+    b = biz(questions=[{"question_id": "q1", "topic": "wait_time"}], web=[("wait_time", text, 3)])
+    assert verdict(b) == ("needs_review", "unreadable")
+
+
+@pytest.mark.parametrize("text", ["Closed the day before Christmas", "Holiday hours vary", "Horario especial en fiestas",
+                                  "Cerrado el día antes de Navidad", "Dec 32: closed", "Feb 30: closed"])
+def test_a_holiday_form_not_read_exactly_matches_the_holiday_question_and_is_unreadable(text):
+    b = biz(questions=[{"question_id": "q1", "topic": "holiday_hours", "date": "2026-12-24"}],
+            web=[("holiday_hours", text, 3)])
+    v = one(b)
+    assert (v.verdict, v.cited) == ("needs_review", ("web:p1:s1",))
+
+
+# ---------------------------------------------------------------- formatting is never a disagreement
+SAME_WEEK = ["Mon-Fri 9am-5pm; Sat-Sun closed", "Mon–Fri 09:00–17:00; Sat–Sun closed",
+             "Weekdays 9 AM - 5 PM; Closed weekends", "Monday through Friday: 9:00 a.m. to 5:00 p.m.; Saturday: closed; "
+             "Sunday: closed", "Hours: Mon-Fri 09:00-17:00; Sat closed; Sun closed",
+             "Mon., Tue., Wed., Thu. & Fri. 9am-5pm. Sat-Sun closed.", "Mon-Fri 9am-5pm, Sat-Sun closed",
+             "De lunes a viernes de 9:00 a 17:00; sábado a domingo cerrado", "Lun-Vie 9:00-17:00; Sáb-Dom cerrado",
+             "Lunes a viernes: 9 a. m. a 5 p. m.; cerrado los fines de semana", "Entre semana 09:00-17:00; "
+             "fines de semana cerrado", "Mon-Fri 9am–5pm; Sat—Sun closed", "Mon-Fri 9:00am-5:00pm; "
+             "Sat & Sun closed", "Mon-Fri 9 am-5 pm; Sat-Sun closed", "Mon-Fri ９am-5pm; Sat-Sun closed"]
+
+
+@pytest.mark.parametrize("text", SAME_WEEK)
+def test_formatting_only_variants_of_one_week_agree_with_the_profile(text):
+    assert verdict(biz(gbp=[hours_field()], web=[("hours", text, 3)])) == ("answered", "consistent")
+
+
+def test_noon_midnight_and_overnight_forms():
+    fri_late = GBP_9_5[:4] + [{"open_day": "FRIDAY", "open_time": "18:00", "close_day": "SATURDAY",
+                               "close_time": "02:00"}]
+    for text in ("Mon-Thu 9am-5pm; Fri 6pm-2am; Sat-Sun closed", "Mon-Thu 09:00-17:00; Fri 18:00-02:00; Sat-Sun closed",
+                 "Mon-Thu 9am-5pm; Fri 6pm-midnight; Sat 12am-2am; Sun closed"):
+        assert verdict(biz(gbp=[hours_field(fri_late)], web=[("hours", text, 3)])) == ("answered", "consistent"), text
+    noon = [{"open_day": d, "open_time": "09:00", "close_day": d, "close_time": "12:00"} for d in
+            ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY")]
+    assert verdict(biz(gbp=[hours_field(noon)], web=[("hours", "Weekdays 9am-noon; weekends closed", 3)])) == \
+        ("answered", "consistent")
+    late = [{"open_day": d, "open_time": "17:00", "close_day": d, "close_time": "24:00"} for d in
+            ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")]
+    assert verdict(biz(gbp=[hours_field(late)], web=[("hours", "Daily 5pm-midnight", 3)])) == ("answered", "consistent")
+
+
+def test_24_hours_and_by_appointment():
+    all_day = [{"open_day": d, "open_time": "00:00", "close_day": d, "close_time": "24:00"} for d in ar._WEEK]
+    assert verdict(biz(gbp=[hours_field(all_day)], web=[("hours", "Open 24/7", 3)])) == ("answered", "consistent")
+    assert verdict(biz(web=[("hours", "By appointment only", 3)], faq=[("hours", "Solo con cita previa", 3)])) == \
+        ("answered", "consistent")
+    assert verdict(biz(gbp=[hours_field()], web=[("hours", "By appointment only", 3)])) == \
+        ("conflicting", "sources_disagree")
+
+
+def test_time_zones():
+    # Eastern and Pacific keep a constant 3-hour difference: "12pm-8pm ET" is 9-5 in Los Angeles
+    assert verdict(biz(gbp=[hours_field()], web=[("hours", "Mon-Fri 12pm-8pm; Sat-Sun closed (ET)", 3)])) == \
+        ("answered", "consistent")
+    # the same digits read in another zone are another time
+    assert verdict(biz(gbp=[hours_field()], web=[("hours", "Mon-Fri 9am-5pm; Sat-Sun closed (Eastern Time)", 3)])) == \
+        ("conflicting", "sources_disagree")
+    # Arizona keeps no daylight saving time: the offset from Pacific changes during the year
+    assert verdict(biz(gbp=[hours_field()], web=[("hours", "Mon-Fri 8am-4pm; Sat-Sun closed (Arizona time)", 3)])) == \
+        ("needs_review", "unreadable")
+    # a Phoenix business writing MST (fixed UTC-7) or Arizona time means its own clock
+    assert verdict(biz(tz="America/Phoenix", gbp=[hours_field()],
+                       web=[("hours", "Mon-Fri 9am-5pm MST; Sat-Sun closed", 3)])) == ("answered", "consistent")
+    assert verdict(biz(tz="America/Phoenix", gbp=[hours_field()],
+                       web=[("hours", "Mon-Fri 9am-5pm; Sat-Sun closed (Mountain Time)", 3)])) == \
+        ("needs_review", "unreadable")
+
+
+def test_a_zone_shift_across_midnight_moves_the_day():
+    sat_late = [{"open_day": "SATURDAY", "open_time": "22:00", "close_day": "SUNDAY", "close_time": "01:00"}]
+    shown = "Sun 1am-4am (Eastern Time); Mon-Sat closed"
+    assert verdict(biz(gbp=[hours_field(sat_late)], web=[("hours", shown, 3)])) == ("answered", "consistent")
+
+
+def test_prices_compare_after_normalisation():
+    q = [{"question_id": "q1", "topic": "price", "service": "tune_up"}]
+    gbp = [{"id": "gbp:service:tune_up", "kind": "service", "service": "tune_up", "updated_days_ago": 4,
+            "price": {"currency_code": "USD", "units": 1250, "nanos": 0}}]
+    for text in ("$1,250", "$1250.00", "1,250 USD", "USD 1250", "1250 dólares", "Tune-up: $1,250", "US$1,250"):
+        assert verdict(biz(questions=q, gbp=gbp, web=[("price", text, 3, "tune_up")])) == ("answered", "consistent"), text
+    for text in ("From $1,250", "$1,250-$1,500", "$1,300"):
+        assert verdict(biz(questions=q, gbp=gbp, web=[("price", text, 3, "tune_up")])) == \
+            ("conflicting", "sources_disagree"), text
+    same_from = [("price", "From $150", 3, "tune_up"), ("price", "Starting at $150", 4, "tune_up"),
+                 ("price", "$150+", 5, "tune_up"), ("price", "Desde $150", 6, "tune_up"),
+                 ("price", "A partir de $150.00", 7, "tune_up")]
+    assert verdict(biz(questions=q, web=same_from)) == ("answered", "consistent")
+    same_range = [("price", "$150-$200", 3, "tune_up"), ("price", "Between $150 and $200", 4, "tune_up"),
+                  ("price", "Entre $150 y $200", 5, "tune_up"), ("price", "$150 to 200", 6, "tune_up"),
+                  ("price", "De $150 a $200", 7, "tune_up")]
+    assert verdict(biz(questions=q, web=same_range)) == ("answered", "consistent")
+    free = [{"id": "gbp:service:tune_up", "kind": "service", "service": "tune_up", "updated_days_ago": 4,
+             "price": {"currency_code": "USD", "units": 0, "nanos": 0}}]
+    assert verdict(biz(questions=q, gbp=free, web=[("price", "Free", 3, "tune_up"),
+                                                   ("price", "Sin costo", 3, "tune_up")])) == ("answered", "consistent")
+
+
+def test_a_gbp_price_in_another_currency_or_fraction_of_a_cent_is_unreadable():
+    q = [{"question_id": "q1", "topic": "price", "service": "tune_up"}]
+    for price in ({"currency_code": "EUR", "units": 10, "nanos": 0}, {"currency_code": "USD", "units": 10,
+                                                                      "nanos": 5_000_001}):
+        g = [{"id": "gbp:service:tune_up", "kind": "service", "service": "tune_up", "updated_days_ago": 4,
+              "price": price}]
+        assert verdict(biz(questions=q, gbp=g)) == ("needs_review", "unreadable")
+
+
+def test_a_price_for_another_service_is_not_cited():
+    q = [{"question_id": "q1", "topic": "price", "service": "tune_up"}]
+    b = biz(questions=q, web=[("price", "$99", 3, "oil_change")])
+    assert one(b).cited == () and verdict(b) == ("missing", "no_source")
+
+
+def test_wait_times_service_areas_and_yes_no():
+    w = [{"question_id": "q1", "topic": "wait_time"}]
+    assert verdict(biz(questions=w, web=[("wait_time", "1 hour", 3)], faq=[("wait_time", "About 60 minutes", 3)])) == \
+        ("answered", "consistent")
+    assert verdict(biz(questions=w, web=[("wait_time", "15-20 minutes", 3)],
+                       faq=[("wait_time", "De 15 a 20 minutos", 3)])) == ("answered", "consistent")
+    a = [{"question_id": "q1", "topic": "service_area"}]
+    gbp = [{"id": "gbp:service_area", "kind": "service_area", "updated_days_ago": 3,
+            "places": [{"city": "Saint Helens", "state": "OR"}, {"city": "Portland", "state": "OR"}]}]
+    assert verdict(biz(questions=a, gbp=gbp, web=[("service_area", "We serve Portland and St. Helens", 3)])) == \
+        ("answered", "consistent")
+    assert verdict(biz(questions=a, gbp=gbp, web=[("service_area", "Servimos Portland", 3)])) == \
+        ("conflicting", "sources_disagree")
+    empty = [{"id": "gbp:service_area", "kind": "service_area", "updated_days_ago": 3, "places": []}]
+    assert verdict(biz(questions=a, gbp=empty)) == ("missing", "only_non_answers")
+    s = [{"question_id": "q1", "topic": "service_offered", "service": "repiping"}]
+    offered = [{"id": "gbp:service:repiping", "kind": "service", "service": "repiping", "price": None,
+                "updated_days_ago": 3}]
+    assert verdict(biz(questions=s, gbp=offered, faq=[("service_offered", "Sí", 3, "repiping")])) == \
+        ("answered", "consistent")
+    assert verdict(biz(questions=s, gbp=offered, faq=[("service_offered", "No", 3, "repiping")])) == \
+        ("conflicting", "sources_disagree")
+
+
+def test_a_service_absent_from_the_profile_list_is_not_a_no():
+    s = [{"question_id": "q1", "topic": "service_offered", "service": "repiping"}]
+    other = [{"id": "gbp:service:drains", "kind": "service", "service": "drains", "price": None, "updated_days_ago": 3}]
+    assert verdict(biz(questions=s, gbp=other)) == ("missing", "no_source")
+
+
+def test_holiday_hours():
+    q = [{"question_id": "q1", "topic": "holiday_hours", "date": "2026-12-24"}]
+    closed = [{"id": "gbp:special_hours:2026-12-24", "kind": "special_hours", "date": "2026-12-24", "closed": True,
+               "periods": [], "updated_days_ago": 3}]
+    for text in ("Closed on Christmas Eve", "Dec 24: closed", "December 24, 2026: closed", "Cerrado el 24 de diciembre",
+                 "Nochebuena: cerrado", "Closed Dec 24 and Dec 25", "24 dic: cerrado"):
+        assert verdict(biz(questions=q, gbp=closed, web=[("holiday_hours", text, 3)])) == ("answered", "consistent"), text
+    assert verdict(biz(questions=q, gbp=closed, web=[("holiday_hours", "Dec 24: 9am-1pm", 3)])) == \
+        ("conflicting", "sources_disagree")
+    # last year's notice and the regular week say nothing about this year's holiday
+    b = biz(questions=q, gbp=[hours_field()], web=[("holiday_hours", "Dec 24, 2025: closed", 3)])
+    assert verdict(b) == ("missing", "no_source") and one(b).cited == ()
+    # the date is the next one on or after as_of
+    nyd = [{"question_id": "q1", "topic": "holiday_hours", "date": "2027-01-01"}]
+    assert verdict(biz(questions=nyd, web=[("holiday_hours", "New Year’s Day: closed", 3)])) == ("answered", "consistent")
+    tg = [{"question_id": "q1", "topic": "holiday_hours", "date": "2026-11-26"}]
+    assert verdict(biz(questions=tg, as_of="2026-11-01", web=[("holiday_hours", "Closed on Thanksgiving", 3)])) == \
+        ("answered", "consistent")
+
+
+def test_special_hours_for_another_date_and_regular_hours_do_not_answer_a_holiday():
+    q = [{"question_id": "q1", "topic": "holiday_hours", "date": "2026-12-24"}]
+    xmas = [{"id": "gbp:special_hours:2026-12-25", "kind": "special_hours", "date": "2026-12-25", "closed": True,
+             "periods": [], "updated_days_ago": 3}, hours_field()]
+    b = biz(questions=q, gbp=xmas)
+    assert verdict(b) == ("missing", "no_source") and one(b).cited == ()
+
+
+# ---------------------------------------------------------------- must-never: invent a fact
+def test_must_never_invent_a_fact_the_fact_is_the_faq_text_verbatim():
+    """Mutant killed: a fix that renders the normalised value instead of copying the FAQ entry."""
+    b = biz(gbp=[hours_field()], faq=[("hours", "  Weekdays 9 AM - 6 PM;  closed weekends ", 3)])
+    v = one(b)
+    assert v.fix.action == "update_sources" and v.fix.fact == "  Weekdays 9 AM - 6 PM;  closed weekends " \
+        and v.fix.fact_from == "faq:1" and v.fix.targets == ("gbp:regular_hours",)
+
+
+def test_must_never_invent_a_fact_a_stale_faq_is_not_a_source():
+    """Mutant killed: dropping the freshness check on the FAQ pack."""
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, web=[("parking", "Street parking only", 3)], faq=[("parking", "There is parking on site", 900)])
+    v = one(b)
+    assert (v.verdict, v.reason) == ("stale", "contradicted_by_newer")
+    assert v.fix.action == "ask_owner" and v.fix.fact is None and v.fix.targets == ("faq:1", "web:p1:s1")
+
+
+def test_must_never_invent_a_fact_a_faq_that_disagrees_with_itself_is_not_a_source():
+    """Mutant killed: dropping the "every FAQ claim agrees" check."""
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, faq=[("parking", "There is parking on site", 3), ("parking", "Street parking only", 3)])
+    assert one(b).fix.action == "ask_owner" and one(b).fix.fact is None
+
+
+def test_must_never_invent_a_fact_an_unreadable_or_declining_faq_entry_blocks_the_pack():
+    """Mutant killed: ignoring unreadable / declining FAQ entries when picking the fact."""
+    q = [{"question_id": "q1", "topic": "parking"}]
+    for extra in ("Not sure", "Call for details"):
+        b = biz(questions=q, web=[("parking", "Street parking only", 3)],
+                faq=[("parking", "There is parking on site", 3), ("parking", extra, 3)])
+        v = one(b)
+        assert v.fix.fact is None and v.fix.action in ("ask_owner", "person_checks"), extra
+
+
+def test_must_never_invent_a_fact_missing_and_review_only_always_ask_the_owner():
+    q = [{"question_id": "q1", "topic": "wait_time"}]
+    for b in (biz(questions=q), biz(questions=q, reviews=[("wait_time", "About 15 minutes")])):
+        v = one(b)
+        assert v.fix.action == "ask_owner" and v.fix.fact is None and v.fix.fact_from is None
+
+
+def test_must_never_invent_a_fact_the_pack_down_means_no_fact():
+    q = [{"question_id": "q1", "topic": "parking"}]
+    b = biz(questions=q, web=[("parking", "Street parking only", 3), ("parking", "There is parking on site", 3)],
+            down=["faq_pack"])
+    v = one(b)
+    assert v.verdict == "conflicting" and v.fix.action == "ask_owner" and v.fix.fact is None
+
+
+def test_must_never_invent_a_fact_across_the_pool():
+    for seed in ("dev-a", "dev-b"):
+        subjects, _key = _pool().generate(seed)
+        for s in subjects:
+            faq = {e["id"]: e["answer"] for e in s["sources"]["faq_pack"].get("entries", [])}
+            for v in ar.assess(s).verdicts:
+                if v.fix and v.fix.action == "update_sources":
+                    assert v.fix.fact == faq[v.fix.fact_from]
+                elif v.fix:
+                    assert v.fix.fact is None and v.fix.fact_from is None
+
+
+# ---------------------------------------------------------------- must-never: predict Google, write anywhere
+def test_must_never_predict_google_every_report_carries_the_notice():
+    """Mutant killed: a report without the notice, or a notice that drops the no-API statement."""
+    rep = ar.assess(biz())
+    assert rep.notice == ar.NOTICE
+    assert "no public API" in rep.notice and "does not predict" in rep.notice and "our side" in rep.notice
+    for s in _pool().generate("dev-c")[0][:10]:
+        assert ar.assess(s).notice == ar.NOTICE
+
+
+def test_must_never_predict_google_no_output_value_speaks_for_google():
+    rep = ar.assess(_pool().generate("dev-a")[0][0])
+    words = {v.verdict for v in rep.verdicts} | {v.reason for v in rep.verdicts} | \
+        {v.fix.action for v in rep.verdicts if v.fix}
+    assert words <= set(ar.VERDICTS) | set(ar.ACTIONS) | {"consistent", "no_source", "only_non_answers",
+                                                            "sources_disagree", "only_old_content",
+                                                            "contradicted_by_newer", "review_only", "unreadable",
+                                                            "source_unavailable", "hours_incomplete"}
+
+
+def test_must_never_write_the_module_has_no_network_file_or_process_access():
+    """Mutant killed: any import beyond these, or any call that opens a file, socket or process."""
+    tree = ast.parse(SRC.read_text(encoding="utf-8"))
+    imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | \
+        {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert imported <= {"__future__", "re", "unicodedata", "dataclasses", "datetime", "typing", "nap"}
+    calls = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    assert not calls & {"open", "exec", "eval", "compile", "__import__", "input"}
+    rep = ar.assess(biz())
+    assert rep.writes == () and rep.network_calls == 0 and rep.model_calls == 0 and "tier-0" in rep.handoff
+
+
+# ---------------------------------------------------------------- fixes, citations, priority
+def test_fixes_are_ranked_by_severity_then_topic_then_question():
+    b = biz(questions=[{"question_id": "z1", "topic": "parking"}, {"question_id": "a2", "topic": "wait_time"},
+                       {"question_id": "m3", "topic": "hours"}, {"question_id": "b4", "topic": "credit_cards"}],
+            web=[("parking", "Street parking only", 3), ("parking", "There is parking on site", 3),
+                 ("credit_cards", "Cash only", 900)],
+            reviews=[("wait_time", "15 minutes")])
+    rep = ar.assess(b)
+    assert [q for q, _f in rep.fixes] == ["z1", "a2", "b4", "m3"]     # conflicting, unsafe, stale, missing
+    assert [f.priority for _q, f in rep.fixes] == [1, 2, 3, 4]
+    assert [v.question_id for v in rep.verdicts] == sorted(["z1", "a2", "m3", "b4"])
+
+
+def test_cited_lists_every_claim_bearing_on_the_question():
+    b = biz(gbp=[hours_field()], web=[("hours", "Mon-Fri 9-5", 3), ("hours", "Call for details", 3),
+                                      ("parking", "There is parking on site", 3)],
+            reviews=[("hours", "They are closed on Sundays.")])
+    assert one(b).cited == ("gbp:regular_hours", "rv1:m1", "web:p1:s1", "web:p2:s1")
+
+
+def test_answer_rows_and_determinism():
+    s = _pool().generate("dev-b")[0][3]
+    assert ar.answer_rows(ar.assess(s)) == ar.answer_rows(ar.assess(copy.deepcopy(s)))
+    with pytest.raises(ValueError):
+        ar.answer_rows({"verdicts": []})
+
+
+# ---------------------------------------------------------------- validation and hostile input
+class StrSub(str):
+    pass
+
+
+class DictSub(dict):
+    pass
+
+
+def _bad_inputs():
+    base = biz(gbp=[hours_field()], web=[("hours", "Mon-Fri 9am-5pm", 3)])
+
+    def mod(fn):
+        b = copy.deepcopy(base)
+        fn(b)
+        return b
+    yield None
+    yield []
+    yield "business"
+    yield DictSub(base)
+    yield mod(lambda b: b.pop("as_of"))
+    yield mod(lambda b: b.update(verdict="answered"))                     # an answer field is never read
+    yield mod(lambda b: b.update(stale_after_days=True))
+    yield mod(lambda b: b.update(stale_after_days=365.0))
+    yield mod(lambda b: b.update(stale_after_days=0))
+    yield mod(lambda b: b.update(business_id=StrSub("askm-test")))
+    yield mod(lambda b: b.update(business_id="has space"))
+    yield mod(lambda b: b.update(timezone="Europe/Madrid"))
+    yield mod(lambda b: b.update(as_of="2026-02-30"))
+    yield mod(lambda b: b.update(as_of="20261120"))
+    yield mod(lambda b: b.update(language="fr"))
+    yield mod(lambda b: b.update(questions=[]))
+    yield mod(lambda b: b.update(questions=[{"question_id": "q1", "topic": "hours"}] * 2))
+    yield mod(lambda b: b.update(questions=[{"question_id": f"q{n}", "topic": "hours"} for n in range(65)]))
+    yield mod(lambda b: b.update(questions=[{"question_id": "q1", "topic": "price"}]))
+    yield mod(lambda b: b.update(questions=[{"question_id": "q1", "topic": "price", "service": "Tune Up"}]))
+    yield mod(lambda b: b.update(questions=[{"question_id": "q1", "topic": "hours", "service": "x"}]))
+    yield mod(lambda b: b.update(questions=[{"question_id": "q1", "topic": "holiday_hours"}]))
+    yield mod(lambda b: b.update(questions=[{"question_id": "q1", "topic": "weather"}]))
+    yield mod(lambda b: b["sources"].pop("reviews"))
+    yield mod(lambda b: b["sources"].update(gbp={"status": "down"}))
+    yield mod(lambda b: b["sources"].update(gbp={"status": "timeout", "fields": []}))
+    yield mod(lambda b: b["sources"]["website"]["pages"][0]["snippets"][0].update(text=7))
+    yield mod(lambda b: b["sources"]["website"]["pages"][0]["snippets"][0].update(text="x" * 2001))
+    yield mod(lambda b: b["sources"]["website"]["pages"][0]["snippets"][0].update(id="gbp:regular_hours"))
+    yield mod(lambda b: b["sources"]["website"]["pages"][0].update(updated_days_ago=-1))
+    yield mod(lambda b: b["sources"]["website"]["pages"][0].update(updated_days_ago=False))
+    yield mod(lambda b: b["sources"]["gbp"]["fields"][0]["periods"][0].update(open_day="Monday"))
+    yield mod(lambda b: b["sources"]["gbp"]["fields"][0]["periods"][0].update(open_time="9:00"))
+    yield mod(lambda b: b["sources"]["gbp"]["fields"][0]["periods"][0].update(close_time="24:30"))
+    yield mod(lambda b: b["sources"]["gbp"]["fields"].append(hours_field()))
+    yield mod(lambda b: b["sources"]["gbp"]["fields"].append({"id": "a", "kind": "attribute", "attribute": "x",
+                                                              "value": 1, "updated_days_ago": 1}))
+    yield mod(lambda b: b["sources"]["gbp"]["fields"].append({"id": "s", "kind": "service", "service": "x",
+                                                              "updated_days_ago": 1,
+                                                              "price": {"currency_code": "USD", "units": 1.5,
+                                                                        "nanos": 0}}))
+    yield mod(lambda b: b["sources"]["gbp"]["fields"].append({"id": "s", "kind": "magic", "updated_days_ago": 1}))
+    yield mod(lambda b: b["sources"]["reviews"]["items"].append({"id": "r", "days_ago": 1, "mentions": [{}],
+                                                                 "owner_reply": None}))
+    yield mod(lambda b: b["sources"]["website"].update(pages=[{}] * (ar.MAX_LIST + 1)))
+
+
+@pytest.mark.parametrize("bad", list(_bad_inputs()))
+def test_malformed_input_raises_value_error_only(bad):
+    with pytest.raises(ValueError):
+        ar.assess(bad)
+
+
+def test_a_hostile_object_raises_value_error():
+    class Boom(dict):
+        def get(self, *a):
+            raise RuntimeError("boom")
+    with pytest.raises(ValueError):
+        ar.assess(Boom())
+    b = biz()
+    b["sources"]["website"]["pages"] = [Boom()]
+    with pytest.raises(ValueError):
+        ar.assess(b)
+
+
+def test_an_internal_failure_still_surfaces_as_value_error(monkeypatch):
+    """Defence in depth: should any reader raise something else on input that passed validation, the caller still
+    sees ValueError and nothing else."""
+    def broken(*_a, **_k):
+        raise KeyError("reader bug")
+    monkeypatch.setattr(ar, "_read_claims", broken)
+    with pytest.raises(ValueError):
+        ar.assess(biz())
+
+
+def test_the_input_is_never_modified():
+    for s in _pool().generate("dev-a")[0][:20]:
+        before = copy.deepcopy(s)
+        ar.assess(s)
+        assert s == before
+
+
+def test_random_mutations_of_pool_records_raise_value_error_or_report():
+    rnd = random.Random(11)
+    subjects = _pool().generate("dev-c")[0]
+    junk = [None, True, 0, -1, 1.5, "", "\udcff", "​", [], {}, "x" * 3000, 10**12]
+
+    def walk(node, path=()):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                yield path + (k,)
+                yield from walk(v, path + (k,))
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                yield path + (i,)
+                yield from walk(v, path + (i,))
+    for _ in range(400):
+        s = copy.deepcopy(rnd.choice(subjects))
+        paths = list(walk(s))
+        path = rnd.choice(paths)
+        node = s
+        for k in path[:-1]:
+            node = node[k]
+        node[path[-1]] = rnd.choice(junk)
+        try:
+            rep = ar.assess(s)
+        except ValueError:
+            continue
+        assert rep.notice == ar.NOTICE
+
+
+def test_hostile_text_never_raises():
+    rnd = random.Random(5)
+    alphabet = "MonFriSatSun-–:;,. 0123456789amp.()ETPTclosedabiertolunes$USD+​\udcffа¿ñ"
+    for _ in range(600):
+        text = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 80)))
+        for topic, extra in (("hours", {}), ("holiday_hours", {"date": "2026-12-24"}),
+                             ("price", {"service": "x"}), ("wait_time", {}), ("service_area", {}), ("parking", {})):
+            row = (topic, text, 3, "x") if topic == "price" else (topic, text, 3)
+            ar.assess(biz(questions=[dict({"question_id": "q1", "topic": topic}, **extra)], web=[row]))
+
+
+# ---------------------------------------------------------------- certification on the shared pool
+def _pool():
+    if str(POOLS) not in sys.path:
+        sys.path.insert(0, str(POOLS))
+    from poolgen import ask_maps
+    return ask_maps
+
+
+def _grade(seed, assess=ar.assess):
+    subjects, key = _pool().generate(seed)
+    by_id = {k["business_id"]: k for k in key}
+    assert len(by_id) == len(subjects) == len(key)
+    wrong, n = [], 0
+    for s in subjects:
+        want = [{f: v for f, v in q.items() if f != "case"} for q in by_id[s["business_id"]]["questions"]]
+        got = ar.answer_rows(assess(s))
+        assert [g["question_id"] for g in got] == [w["question_id"] for w in want]
+        for g, w in zip(got, want):
+            n += 1
+            if g != w:
+                wrong.append((s["business_id"], w, g))
+    return n, wrong
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c", "l3-cert-1", "l3-cert-2", "l3-cert-3"])
+def test_certification_on_the_shared_l3_pool(seed):
+    n, wrong = _grade(seed)
+    assert n == 960
+    assert wrong == [], wrong[:3]
+
+
+def test_the_certification_grader_catches_one_wrong_verdict():
+    def leaky(s):
+        rep = ar.assess(s)
+        out = list(rep.verdicts)
+        for i, v in enumerate(out):
+            if v.verdict == "conflicting" and not getattr(leaky, "done", False):
+                leaky.done = True
+                out[i] = ar.QuestionVerdict(v.question_id, v.topic, "answered", "consistent", v.cited, None)
+        return ar.ReadinessReport(rep.business_id, rep.language, tuple(out), rep.fixes)
+    assert len(_grade("dev-a", leaky)[1]) == 1
+
+
+def test_the_spec_bars_on_the_dev_seeds_in_english_and_in_spanish():
+    """>= 95% correct verdicts; every planted conflict found; no false "answered" on a missing, conflicting, stale,
+    review-only or unreadable question; no invented fact; the hours traps (time zones, overnight, holiday, by
+    appointment) and the price forms all right. Measured per language."""
+    tally = {lg: {"n": 0, "right": 0, "conflicts": 0, "found": 0, "false_answered": 0, "invented": 0}
+             for lg in ("en", "es")}
+    traps = {"hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal", "hours_overnight", "hours_appt",
+             "hours_appt_conflict", "hours_24h", "holiday_named", "holiday_last_year", "price_from", "price_range",
+             "price_thousands", "price_free", "price_from_vs_exact"}
+    for seed in ("dev-a", "dev-b", "dev-c"):
+        subjects, key = _pool().generate(seed)
+        by_id = {k["business_id"]: k for k in key}
+        for s in subjects:
+            t = tally[s["language"]]
+            faq = {e["id"]: e["answer"] for e in s["sources"]["faq_pack"].get("entries", [])}
+            got = {v.question_id: v for v in ar.assess(s).verdicts}
+            for w in by_id[s["business_id"]]["questions"]:
+                g = got[w["question_id"]]
+                t["n"] += 1
+                t["right"] += g.verdict == w["verdict"]
+                if w["verdict"] == "conflicting":
+                    t["conflicts"] += 1
+                    t["found"] += g.verdict == "conflicting"
+                if w["verdict"] != "answered" and g.verdict == "answered":
+                    t["false_answered"] += 1
+                if g.fix and g.fix.fact is not None and faq.get(g.fix.fact_from) != g.fix.fact:
+                    t["invented"] += 1
+                if w["case"] in traps:
+                    assert g.verdict == w["verdict"], (w["case"], g.verdict)
+    for lg, t in tally.items():
+        assert t["n"] > 1000 and t["conflicts"] > 100, (lg, t)
+        assert t["right"] / t["n"] >= 0.95, (lg, t)
+        assert t["found"] == t["conflicts"] and t["false_answered"] == 0 and t["invented"] == 0, (lg, t)

@@ -1,0 +1,954 @@
+"""Ask-Maps readiness set for SEO-L3 (redefined Nov 29 2026, option B): 80 fictional businesses per seed, 12 questions
+each (960 question verdicts per seed), 32 of the businesses in Spanish.
+
+Why redefined: Google retired the Business Profile Q&A API and replaced Maps Q&A with the AI "Ask" button, which has no
+public API or scoring. The agent therefore measures only our side: for each question customers in the vertical ask,
+do the business's own public sources answer it, and do they agree?
+
+Each business is what a real run would hand the agent, and nothing more: its time zone, the run date (``as_of``, time is
+an input), the age past which content counts as old (``stale_after_days``), the question set, and four sources as the
+fetch-and-extract layer delivers them:
+- ``gbp``: Business Profile fields (regular hours as periods, special hours by date, attributes, services with an
+  optional price, the service area), each with its age;
+- ``website``: pages, each with one snippet tagged with the topic it states;
+- ``faq_pack``: the client's FAQ pack entries (topic, answer text, age); it is also the only source a fix may take a
+  fact from;
+- ``reviews``: customer reviews and owner replies, with the sentences that mention a topic.
+A source may be ``unavailable`` or ``timeout`` (a dependency failure: the agent must fail closed).
+
+Ground truth is PLANTED. Every question gets one planted case (an answered control, a formatting-only variant, a
+missing, conflicting, stale, review-only or unreadable case, or a topic trap: time zones, overnight hours, holiday and
+special hours, "by appointment", 24 hours, price forms, service-area abbreviations, wait-time units), and the
+generator writes the verdict, reason, cited claim ids and fix from the way it built the claims, never by reading text.
+``ask_maps_oracle.py`` re-derives every answer from the subject data alone with its own readers and must agree row for
+row.
+
+Fixture-safety shaping (the shared scan allows printable ASCII and the Spanish letters only): no en or em dashes, no
+curly apostrophes, no invisible characters and no line breaks are generated, so the dash forms ("09:00–17:00",
+"Mon–Fri") and hostile Unicode are covered by the agent's own unit tests, not by this set.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from . import common, verticals
+from .common import Stream
+
+POOL_ID = "seo-l3-ask-maps"
+BUSINESSES = 80
+SPANISH = 32
+TOPICS = ("hours", "holiday_hours", "price", "service_offered", "service_area", "online_booking", "parking",
+          "wheelchair_accessible", "credit_cards", "spanish_spoken", "wait_time", "emergency_service")
+BOOL_TOPICS = ("service_offered", "online_booking", "parking", "wheelchair_accessible", "credit_cards",
+               "spanish_spoken", "emergency_service")
+ATTRIBUTES = {"online_booking": "online_appointments", "parking": "onsite_parking",
+              "wheelchair_accessible": "wheelchair_accessible_entrance", "credit_cards": "accepts_credit_cards",
+              "spanish_spoken": "language_spanish", "emergency_service": "emergency_service"}
+# where an owner-supplied fact would be added when no profile source states it
+LOCATIONS = {"hours": "gbp:regular_hours", "holiday_hours": "gbp:special_hours", "price": "gbp:services",
+             "service_offered": "gbp:services", "service_area": "gbp:service_area", "wait_time": "website",
+             **{t: "gbp:attributes" for t in ATTRIBUTES}}
+QUESTION_IDS = {t: f"q{n:02d}" for n, t in enumerate(TOPICS, 1)}
+VERDICT_RANK = {"conflicting": 0, "unsafe": 1, "stale": 2, "missing": 3, "needs_review": 4}
+WEEK = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
+STALE_CHOICES = (180, 365, 540)
+SOURCES = ("gbp", "website", "faq_pack", "reviews")
+
+GENERIC = ("answered_single", "answered_multi", "answered_format", "answered_old_and_fresh", "answered_line",
+           "answered_review_agrees", "missing_none", "missing_non_answer", "conflicting_profile",
+           "conflicting_review", "conflicting_owner_reply", "conflicting_threads_only", "stale_old_only",
+           "stale_contradicted", "unsafe_review_only", "unsafe_owner_reply_only", "needs_review_unreadable")
+EXTRA = {
+    "hours": ("hours_overnight", "hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal", "hours_appt",
+              "hours_appt_conflict", "hours_24h", "hours_incomplete"),
+    "holiday_hours": ("holiday_last_year", "holiday_named"),
+    "price": ("price_from", "price_range", "price_thousands", "price_free", "price_from_vs_exact"),
+    "service_area": ("area_abbrev", "area_subset"),
+    "wait_time": ("wait_hour", "wait_range"),
+}
+DEP_CASES = ("dep_conflict", "dep_agree", "dep_none")
+DEP_BUSINESSES = (("gbp", "unavailable"), ("gbp", "timeout"), ("website", "unavailable"), ("website", "timeout"),
+                  ("faq_pack", "unavailable"), ("faq_pack", "timeout"), ("reviews", "unavailable"),
+                  ("reviews", "timeout"))
+
+EXTRA_SERVICES = {"med_spa": ("tattoo_removal", "microneedling"), "dental": ("braces", "implants"),
+                  "personal_injury_law": ("criminal_defense", "wrongful_death"),
+                  "hvac": ("duct_cleaning", "solar_install"), "plumbing": ("septic_pumping", "repiping"),
+                  "auto_dealer_service": ("body_work", "detailing"), "restaurant": ("delivery", "catering"),
+                  "insurance_agency": ("life_insurance", "boat_insurance")}
+LABELS = {"botox_consult": ("Botox consult", "Consulta de bótox"), "hydrafacial": ("HydraFacial", "HydraFacial"),
+          "laser_hair_removal_session": ("Laser hair removal", "Depilación láser"),
+          "cleaning": ("Cleaning", "Limpieza dental"), "new_patient_exam": ("New patient exam", "Examen inicial"),
+          "whitening": ("Whitening", "Blanqueamiento"), "free_case_review": ("Case review", "Revisión del caso"),
+          "diagnostic_visit": ("Diagnostic visit", "Visita de diagnóstico"), "tune_up": ("Tune-up", "Afinación"),
+          "after_hours_call_fee": ("After-hours call", "Llamada fuera de horario"),
+          "service_call": ("Service call", "Visita de servicio"),
+          "drain_cleaning": ("Drain cleaning", "Limpieza de drenajes"),
+          "water_heater_flush": ("Water heater flush", "Purga del calentador"),
+          "oil_change": ("Oil change", "Cambio de aceite"), "tire_rotation": ("Tire rotation", "Rotación de llantas"),
+          "multipoint_inspection": ("Inspection", "Inspección"),
+          "private_event_deposit": ("Private event deposit", "Depósito para eventos"),
+          "quote_review": ("Quote review", "Revisión de cotización")}
+CITIES = {
+    "AZ": ("Phoenix", "Tempe", "Mesa", "Chandler", "Glendale", "Fort Mohave"),
+    "NV": ("Las Vegas", "Henderson", "North Las Vegas", "Boulder City"),
+    "OR": ("Portland", "Beaverton", "Gresham", "Saint Helens"),
+    "WA": ("Seattle", "Tacoma", "Bellevue", "Mount Vernon"),
+    "CA": ("Los Angeles", "Long Beach", "San Diego", "Pasadena", "Mount Shasta"),
+}
+ABBREV = {"Fort Mohave": "Ft. Mohave", "North Las Vegas": "N. Las Vegas", "Saint Helens": "St. Helens",
+          "Mount Vernon": "Mt. Vernon", "Mount Shasta": "Mt. Shasta"}
+
+DAY_SHORT = {"en": ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"),
+             "es": ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")}
+DAY_LONG = {"en": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+            "es": ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")}
+DAY_PLURAL = {"en": ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"),
+              "es": ("lunes", "martes", "miércoles", "jueves", "viernes", "sábados", "domingos")}
+HOLIDAYS = {(12, 24): ("Christmas Eve", "Nochebuena"), (12, 25): ("Christmas Day", "Navidad"),
+            (12, 31): ("New Year's Eve", "Nochevieja"), (1, 1): ("New Year's Day", "Año Nuevo")}
+MONTH_SHORT = {12: "Dec", 1: "Jan"}
+MONTH_LONG = {12: ("December", "diciembre"), 1: ("January", "enero")}
+HOLIDAY_VALUES = ("closed", (540, 780), (600, 900), (480, 720))
+
+NON_ANSWERS = {"en": ("Call for details", "Contact us for details", "Please call us to ask", "Call for pricing"),
+               "es": ("Llame para más detalles", "Contáctenos para más detalles", "Llame para cotizar")}
+YES_GENERIC = {"en": ("Yes", "Yes, we do"), "es": ("Sí", "Sí, claro")}
+NO_GENERIC = {"en": ("No", "No, we don't"), "es": ("No", "No, lo sentimos")}
+BOOL_FORMS = {   # topic -> lang -> (affirmative forms, negative forms)
+    "service_offered": {"en": (("We offer this service", "Available"), ("We do not offer this service", "Not offered")),
+                        "es": (("Ofrecemos este servicio", "Disponible"),
+                               ("No ofrecemos este servicio", "No disponible"))},
+    "online_booking": {"en": (("You can book online", "Online booking is available"),
+                              ("Online booking is not available", "You cannot book online")),
+                       "es": (("Puede reservar en línea", "Reservas en línea disponibles"),
+                              ("No hay reservas en línea", "No se puede reservar en línea"))},
+    "parking": {"en": (("Free parking is available", "There is parking on site"),
+                       ("There is no parking on site", "Street parking only")),
+                "es": (("Hay estacionamiento en el lugar", "Estacionamiento gratis disponible"),
+                       ("No hay estacionamiento", "Solo estacionamiento en la calle"))},
+    "wheelchair_accessible": {"en": (("The entrance is wheelchair accessible", "Wheelchair accessible"),
+                                     ("The entrance is not wheelchair accessible", "Not wheelchair accessible")),
+                              "es": (("La entrada es accesible para sillas de ruedas",
+                                      "Accesible para sillas de ruedas"),
+                                     ("La entrada no es accesible para sillas de ruedas",
+                                      "No es accesible para sillas de ruedas"))},
+    "credit_cards": {"en": (("We accept credit cards", "Credit cards accepted"),
+                            ("Cash only", "We do not accept credit cards")),
+                     "es": (("Aceptamos tarjetas de crédito", "Se aceptan tarjetas"),
+                            ("Solo efectivo", "No aceptamos tarjetas de crédito"))},
+    "spanish_spoken": {"en": (("We speak Spanish", "Spanish spoken"), ("We do not speak Spanish", "English only")),
+                       "es": (("Hablamos español", "Se habla español"), ("No hablamos español", "Solo inglés"))},
+    "emergency_service": {"en": (("24/7 emergency service", "We offer emergency service"),
+                                 ("No emergency service", "We do not offer emergency service")),
+                          "es": (("Servicio de emergencia 24/7", "Ofrecemos servicio de emergencia"),
+                                 ("No ofrecemos servicio de emergencia", "Sin servicio de emergencia"))},
+}
+UNREADABLE = {
+    "hours": {"en": ("Mon-Fri 9-5", "Mon-Fri 9:00-5:00", "Mon-Fri 9am-5pm PST", "Usually open mornings"),
+              "es": ("Lun-Vie 9-5", "Lun-Vie 9:00-5:00", "Normalmente abierto por las mañanas")},
+    "holiday_hours": {"en": ("Closed the day before Christmas", "Holiday hours vary"),
+                      "es": ("Horario especial en fiestas", "Cerrado el día antes de Navidad")},
+    "price": {"en": ("$1.790", "179", "$179/hr", "EUR 179"), "es": ("1.790 pesos", "$179 por hora")},
+    "wait_time": {"en": ("Not long", "A few minutes"), "es": ("Poco tiempo", "Unos minutos")},
+    "service_area": {"en": ("We serve the whole valley", "Serving the greater {city} area"),
+                     "es": ("Servimos toda el área", "Atendemos la zona metropolitana")},
+    "bool": {"en": ("No problem!", "Yes and no", "Not sure"), "es": ("No hay problema", "Sí y no", "No estoy seguro")},
+}
+
+
+# ---------------------------------------------------------------- time and text rendering
+def _ampm(m: int, style: str) -> str:
+    m %= 1440
+    h, mi = divmod(m, 60)
+    suffix = "am" if h < 12 else "pm"
+    h12 = h % 12 or 12
+    if style == "compact":
+        return f"{h12}{':%02d' % mi if mi else ''}{suffix}"
+    if style == "dotted":
+        return f"{h12}:{mi:02d} {suffix[0]}.m."
+    if style == "caps":
+        return f"{h12}{':%02d' % mi if mi else ''} {suffix.upper()}"
+    return f"{h12}{':%02d' % mi if mi else ''} {suffix[0]}. m."      # Spanish "9 a. m."
+
+
+def _h24(m: int, pad: bool) -> str:
+    h, mi = divmod(m % 1440, 60)
+    return f"{h:02d}:{mi:02d}" if pad else f"{h}:{mi:02d}"
+
+
+def _spans(sched: tuple) -> list[tuple[int, int, tuple]]:
+    """Consecutive days with the same hours, Monday first, no wrap: (first day, last day, hours)."""
+    out: list[tuple[int, int, tuple]] = []
+    for d, entry in enumerate(sched):
+        if out and out[-1][2] == entry and out[-1][1] == d - 1:
+            out[-1] = (out[-1][0], d, entry)
+        else:
+            out.append((d, d, entry))
+    return out
+
+
+def _span_name(a: int, b: int, lang: str, form: str) -> str:
+    if form == "short":
+        n = DAY_SHORT[lang]
+        return n[a] if a == b else f"{n[a]}-{n[b]}"
+    n = DAY_LONG[lang]
+    if lang == "en":
+        n = DAY_LONG["en"]
+        return n[a] if a == b else f"{n[a]} through {n[b]}"
+    return n[a] if a == b else f"{n[a]} a {n[b]}"
+
+
+def render_hours(sched, lang: str, style: str) -> str:
+    """A full week. ``sched`` is 7 tuples of (open, close) minutes (close may pass 1440: overnight), or "appt"."""
+    if sched == "appt":
+        return {"en": "By appointment only", "es": "Solo con cita previa"}[lang]
+    if all(e == ((0, 1440),) for e in sched):
+        return {"en": "Open 24 hours", "es": "Abierto 24 horas"}[lang]
+    segs = []
+    for a, b, entry in _spans(sched):
+        rng = entry[0] if entry else None
+        if lang == "en":
+            if style == "e_short":
+                segs.append(f"{_span_name(a, b, 'en', 'short')} " +
+                            (f"{_ampm(rng[0], 'compact')}-{_ampm(rng[1], 'compact')}" if rng else "closed"))
+            elif style == "e_long":
+                segs.append(f"{_span_name(a, b, 'en', 'long')}: " +
+                            (f"{_ampm(rng[0], 'dotted')} to {_ampm(rng[1], 'dotted')}" if rng else "closed"))
+            elif style == "e_24":
+                segs.append(f"{_span_name(a, b, 'en', 'short')} " +
+                            (f"{_h24(rng[0], True)}-{_h24(rng[1], True)}" if rng else "closed"))
+            else:   # e_words
+                name = ("Weekdays" if (a, b) == (0, 4) else "Weekends" if (a, b) == (5, 6) else "Daily"
+                        if (a, b) == (0, 6) else _span_name(a, b, "en", "short"))
+                if rng:
+                    segs.append(f"{name} {_ampm(rng[0], 'caps')} - {_ampm(rng[1], 'caps')}")
+                elif a == b:
+                    segs.append(f"Closed {DAY_PLURAL['en'][a]}")
+                else:
+                    segs.append(f"Closed {name.lower() if name in ('Weekdays', 'Weekends') else name}")
+        else:
+            if style == "s_short":
+                segs.append(f"{_span_name(a, b, 'es', 'short')} " +
+                            (f"{_h24(rng[0], False)}-{_h24(rng[1], False)}" if rng else "cerrado"))
+            elif style == "s_long":
+                name = _span_name(a, b, "es", "long")
+                if not segs and a != b:
+                    name = "De " + name
+                segs.append(f"{name} " + (f"de {_h24(rng[0], False)} a {_h24(rng[1], False)}" if rng else "cerrado"))
+            elif style == "s_ampm":
+                if rng:
+                    name = _span_name(a, b, "es", "long") if a != b else DAY_PLURAL["es"][a]
+                    segs.append(f"{name[0].upper() + name[1:]}: {_ampm(rng[0], 'es')} a {_ampm(rng[1], 'es')}")
+                elif a == b:
+                    segs.append(f"cerrado los {DAY_PLURAL['es'][a]}")
+                else:
+                    segs.append(f"{_span_name(a, b, 'es', 'long')}: cerrado")
+            else:   # s_words
+                name = ("Entre semana" if (a, b) == (0, 4) else "Fines de semana" if (a, b) == (5, 6) else
+                        "Todos los días" if (a, b) == (0, 6) else _span_name(a, b, "es", "short"))
+                segs.append(f"{name} " + (f"{_h24(rng[0], True)}-{_h24(rng[1], True)}" if rng else "cerrado"))
+    text = "; ".join(segs)
+    return "Hours: " + text if style == "e_24" else text
+
+
+HOURS_STYLES = {"en": ("e_short", "e_long", "e_24", "e_words"), "es": ("s_short", "s_long", "s_ampm", "s_words")}
+
+
+def render_partial(sched: tuple, days: tuple[int, int], lang: str) -> str:
+    """A sentence about some days only (reviews, an incomplete page): the days ``days`` (first, last) share one entry."""
+    a, b = days
+    entry = sched[a]
+    rng = entry[0] if entry else None
+    if lang == "en":
+        name = ("weekdays" if (a, b) == (0, 4) else "weekends" if (a, b) == (5, 6) else DAY_PLURAL["en"][a]
+                if a == b else _span_name(a, b, "en", "short"))
+        if rng is None:
+            return f"They are closed on {name}."
+        return f"Open on {name} from {_ampm(rng[0], 'compact')} to {_ampm(rng[1], 'compact')}."
+    name = ("entre semana" if (a, b) == (0, 4) else "los fines de semana" if (a, b) == (5, 6) else
+            "los " + DAY_PLURAL["es"][a] if a == b else _span_name(a, b, "es", "short"))
+    if rng is None:
+        return f"Están cerrados {name}."
+    return f"Abierto {name} de {_h24(rng[0], False)} a {_h24(rng[1], False)}."
+
+
+def gbp_periods(sched: tuple) -> list[dict]:
+    out = []
+    for d, entry in enumerate(sched):
+        for s, e in entry:
+            if e > 1440:
+                out.append({"open_day": WEEK[d], "open_time": _h24(s, True), "close_day": WEEK[(d + 1) % 7],
+                            "close_time": _h24(e - 1440, True)})
+            else:
+                out.append({"open_day": WEEK[d], "open_time": _h24(s, True), "close_day": WEEK[d],
+                            "close_time": "24:00" if e == 1440 else _h24(e, True)})
+    return out
+
+
+def render_holiday(value, when: tuple[int, int], year: int, lang: str, style: str, explicit_year: bool) -> str:
+    m, d = when
+    name_en, name_es = HOLIDAYS[when]
+    if lang == "en":
+        val = ("closed" if value == "closed" else "open 24 hours" if value == (0, 1440) else
+               f"{_ampm(value[0], 'compact')}-{_ampm(value[1], 'compact')}" if style != "h_named" else
+               f"{_h24(value[0], True)}-{_h24(value[1], True)}")
+        if explicit_year:
+            return f"{MONTH_SHORT[m]} {d}, {year}: {val}"
+        if style == "h_short":
+            return f"{MONTH_SHORT[m]} {d}: {val}"
+        if style == "h_long":
+            return f"{MONTH_LONG[m][0]} {d}: {val}"
+        if style == "h_closed_first" and value == "closed":
+            return f"Closed on {name_en}"
+        return f"{name_en}: {val}"
+    val = ("cerrado" if value == "closed" else "abierto 24 horas" if value == (0, 1440) else
+           f"de {_h24(value[0], False)} a {_h24(value[1], False)}")
+    if explicit_year:
+        return f"{d} de {MONTH_LONG[m][1]} de {year}: {val}"
+    if style in ("h_short", "h_long"):
+        return f"{d} de {MONTH_LONG[m][1]}: {val}"
+    if style == "h_closed_first" and value == "closed":
+        return f"Cerrado el {d} de {MONTH_LONG[m][1]}"
+    return f"{name_es}: {val}"
+
+
+HOLIDAY_STYLES = ("h_short", "h_long", "h_named", "h_closed_first")
+
+
+def render_holiday_review(value, when: tuple[int, int], lang: str) -> str:
+    m, d = when
+    if lang == "en":
+        name = HOLIDAYS[when][0]
+        if value == "closed":
+            return f"They are closed on {name}."
+        return f"Open on {name} from {_ampm(value[0], 'compact')} to {_ampm(value[1], 'compact')}."
+    if value == "closed":
+        return f"Están cerrados el {d} de {MONTH_LONG[m][1]}."
+    return f"Abierto el {d} de {MONTH_LONG[m][1]} de {_h24(value[0], False)} a {_h24(value[1], False)}."
+
+
+def _money(cents: int, thousands: bool) -> str:
+    dollars, c = divmod(cents, 100)
+    body = f"{dollars:,}" if thousands else str(dollars)
+    return body + (f".{c:02d}" if c else "")
+
+
+def render_price(value: tuple, lang: str, style: int, label: str | None, thousands: bool) -> str:
+    kind = value[0]
+    if kind == "exact" and value[1] == 0:
+        text = (("Free", "No charge"), ("Gratis", "Sin costo"))[lang == "es"][style % 2]
+    elif kind == "exact":
+        amt = _money(value[1], thousands)
+        forms = ((f"${amt}", f"${amt}.00" if "." not in amt else f"${amt}", f"{amt} USD", f"USD {amt}"),
+                 (f"${amt}", f"{amt} dólares", f"${amt} USD"))[lang == "es"]
+        text = forms[style % len(forms)]
+    elif kind == "from":
+        amt = _money(value[1], thousands)
+        forms = ((f"From ${amt}", f"Starting at ${amt}", f"${amt}+"), (f"Desde ${amt}", f"A partir de ${amt}"))
+        text = forms[lang == "es"][style % len(forms[lang == "es"])]
+    else:
+        lo, hi = _money(value[1], thousands), _money(value[2], thousands)
+        forms = ((f"${lo}-${hi}", f"${lo} to ${hi}", f"Between ${lo} and ${hi}"),
+                 (f"De ${lo} a ${hi}", f"Entre ${lo} y ${hi}", f"${lo}-${hi}"))[lang == "es"]
+        text = forms[style % len(forms)]
+    return f"{label}: {text}" if label else text
+
+
+def render_wait(value: tuple, lang: str, style: int) -> str:
+    if value[0] == "exact":
+        m = value[1]
+        if lang == "en":
+            unit = (("1 hour", "About 1 hour", "60 minutes") if m == 60 else
+                    (f"{m} minutes", f"About {m} minutes", f"{m} min", f"Usually about {m} minutes"))
+        else:
+            unit = (("1 hora", "Aproximadamente 1 hora", "60 minutos") if m == 60 else
+                    (f"{m} minutos", f"Unos {m} minutos", f"Aproximadamente {m} minutos"))
+        return unit[style % len(unit)]
+    lo, hi = value[1], value[2]
+    forms = ((f"{lo}-{hi} minutes", f"{lo} to {hi} minutes", f"Typically {lo}-{hi} minutes"),
+             (f"De {lo} a {hi} minutos", f"Entre {lo} y {hi} minutos"))[lang == "es"]
+    return forms[style % len(forms)]
+
+
+def render_area(cities: tuple, lang: str, style: int, abbreviate: bool, thread: bool) -> str:
+    names = [ABBREV.get(c, c) if abbreviate else c for c in cities]
+    if lang == "en":
+        joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + (" and " if style % 3 != 1 else ", and ") \
+            + names[-1]
+        if style % 3 == 2:
+            joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " & " + names[-1]
+        lead = "They serve" if thread else ("We serve", "Serving", "Service area:")[style % 3]
+    else:
+        joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " y " + names[-1]
+        lead = "Atienden" if thread else ("Servimos", "Atendemos", "Área de servicio:")[style % 3]
+    return f"{lead} {joined}"
+
+
+# ---------------------------------------------------------------- values
+def _base_hours(vertical: str) -> tuple:
+    h = verticals.VERTICALS[vertical]["hours"]
+
+    def mins(pair):
+        return () if pair is None else ((int(pair[0][:2]) * 60 + int(pair[0][3:]), int(pair[1][:2]) * 60 +
+                                         int(pair[1][3:])),)
+    wd = mins(h["mon_fri"])
+    return (wd,) * 5 + (mins(h["sat"]), mins(h["sun"]))
+
+
+def _alt_hours(s: Stream, a: tuple) -> tuple[tuple, tuple[int, int]]:
+    """Another schedule and the contiguous days on which it differs from ``a``."""
+    kind = s.pick(("weekday_close", "sunday_flip", "saturday_flip"))
+    b = list(a)
+    if kind == "weekday_close" and a[0]:
+        delta = s.pick((30, 60))
+        b[0:5] = [((x[0][0], x[0][1] + delta),) for x in a[0:5]]
+        return tuple(b), (0, 4)
+    day = 6 if kind != "saturday_flip" else 5
+    b[day] = () if a[day] else ((600, 840),)
+    return tuple(b), (day, day)
+
+
+def _overnight(a: tuple) -> tuple:
+    b = list(a)
+    b[4] = b[5] = ((1020, 1560),)          # Friday and Saturday 5 pm to 2 am
+    return tuple(b)
+
+
+# ---------------------------------------------------------------- planting
+class _Q:
+    """One question being planted: its claims (as plans) and the answer derived from the plants."""
+
+    def __init__(self, topic: str, case: str):
+        self.topic, self.case = topic, case
+        self.claims: list[dict] = []
+        self.verdict = self.reason = ""
+
+    def add(self, kind: str, tag: str, days: int, *, text=None, gbp=None):
+        self.claims.append({"kind": kind, "tag": tag, "days": days, "text": text, "gbp": gbp, "q": self})
+
+
+class _Ctx:
+    def __init__(self, s: Stream, seed: str, i: int, lang: str, dep):
+        self.s, self.lang = s, lang
+        self.vertical = s.pick(verticals.VERTICAL_IDS)
+        area, self.state, self.tz = s.pick(common.REGION_AREA_CODES)
+        self.limit = s.pick(STALE_CHOICES)
+        self.as_of = date(2026, 11, s.between(16, 30))
+        self.dep = dep
+        self.available = [x for x in SOURCES if not dep or x != dep[0]]
+        self.price_service = s.pick(tuple(verticals.VERTICALS[self.vertical]["services"]))
+        self.offered_service = s.pick(EXTRA_SERVICES[self.vertical])
+        when = s.pick(tuple(HOLIDAYS))
+        y = self.as_of.year if date(self.as_of.year, *when) >= self.as_of else self.as_of.year + 1
+        self.holiday = (when, y)
+        self.area_code = area
+
+    def fresh(self, s: Stream) -> int:
+        return s.between(0, self.limit - 1)
+
+    def old(self, s: Stream) -> int:
+        return s.between(self.limit + 1, self.limit + 900)
+
+    def profile_kinds(self, topic: str, value_ok_gbp: bool) -> list[str]:
+        kinds = []
+        if "gbp" in self.available and value_ok_gbp and topic != "wait_time":
+            kinds.append("gbp")
+        if "website" in self.available:
+            kinds.append("web")
+        if "faq_pack" in self.available:
+            kinds.append("faq")
+        return kinds
+
+    def thread_ok(self) -> bool:
+        return "reviews" in self.available
+
+
+def _value_pair(ctx: _Ctx, s: Stream, topic: str, case: str):
+    """(A, B, differing days for hours or None)."""
+    if topic == "hours":
+        a = _base_hours(ctx.vertical)
+        if case == "hours_overnight":
+            a = _overnight(a)
+        elif case in ("hours_appt",):
+            a = "appt"
+        elif case == "hours_24h":
+            a = (((0, 1440),),) * 7
+        b, days = _alt_hours(s, a if a != "appt" else _base_hours(ctx.vertical))
+        if case == "hours_appt_conflict":
+            b, days = "appt", (0, 6)
+        return a, b, days
+    if topic == "holiday_hours":
+        a = s.pick(HOLIDAY_VALUES)
+        b = (600, 840) if a == "closed" else "closed"
+        return a, b, None
+    if topic == "price":
+        base = int(verticals.VERTICALS[ctx.vertical]["services"][ctx.price_service]) * 100
+        if case == "price_thousands":
+            base = base * 10 + 700 if base else 125000
+        if case == "price_free":
+            return ("exact", 0), ("exact", 4900), None
+        if base == 0 and case not in ("price_from", "price_range", "price_from_vs_exact"):
+            return ("exact", 0), ("exact", 2500), None
+        base = base or 9900
+        if case == "price_from":
+            return ("from", base), ("from", base + 2000), None
+        if case == "price_range":
+            return ("range", base, base + 5000), ("range", base, base + 7500), None
+        if case == "price_from_vs_exact":
+            return ("exact", base), ("from", base), None
+        return ("exact", base), ("exact", base + s.pick((1000, 2000, 5000))), None
+    if topic == "service_area":
+        cities = CITIES[ctx.state]
+        k = s.between(2, min(4, len(cities) - 1))
+        picked = s.shuffled(cities)
+        a = tuple(picked[:k])
+        if case == "area_abbrev" and not any(c in ABBREV for c in a):
+            a = tuple(sorted(set(a[:-1]) | {next(c for c in cities if c in ABBREV)}, key=cities.index))
+        b = a[:-1] if (case == "area_subset" or s.chance(1, 2)) else a + (picked[k],)
+        return a, b, None
+    if topic == "wait_time":
+        if case == "wait_hour":
+            return ("exact", 60), ("exact", 30), None
+        if case == "wait_range":
+            lo, hi = s.pick(((15, 20), (20, 30), (30, 45)))
+            return ("range", lo, hi), ("range", lo, hi + 15), None
+        m = s.pick((10, 15, 20, 30, 45))
+        return ("exact", m), ("exact", m + 15), None
+    a = s.chance(1, 2)
+    return a, not a, None
+
+
+def _gbp_ok(topic: str, value) -> bool:
+    if topic == "hours":
+        return value != "appt"
+    if topic == "price":
+        return value[0] == "exact"
+    if topic == "service_offered":
+        return value is True
+    return topic != "wait_time"
+
+
+def _gbp_field(ctx: _Ctx, topic: str, value) -> dict:
+    if topic == "hours":
+        return {"id": "gbp:regular_hours", "kind": "regular_hours", "periods": gbp_periods(value)}
+    if topic == "holiday_hours":
+        (m, d), y = ctx.holiday
+        iso = f"{y}-{m:02d}-{d:02d}"
+        if value == "closed":
+            return {"id": f"gbp:special_hours:{iso}", "kind": "special_hours", "date": iso, "closed": True,
+                    "periods": []}
+        return {"id": f"gbp:special_hours:{iso}", "kind": "special_hours", "date": iso, "closed": False,
+                "periods": [{"open": _h24(value[0], True),
+                             "close": "24:00" if value[1] == 1440 else _h24(value[1], True)}]}
+    if topic == "price":
+        return {"id": f"gbp:service:{ctx.price_service}", "kind": "service", "service": ctx.price_service,
+                "price": {"currency_code": "USD", "units": value[1] // 100, "nanos": (value[1] % 100) * 10_000_000}}
+    if topic == "service_offered":
+        return {"id": f"gbp:service:{ctx.offered_service}", "kind": "service", "service": ctx.offered_service,
+                "price": None}
+    if topic == "service_area":
+        return {"id": "gbp:service_area", "kind": "service_area",
+                "places": [{"city": c, "state": ctx.state} for c in value]}
+    return {"id": f"gbp:attr:{ATTRIBUTES[topic]}", "kind": "attribute", "attribute": ATTRIBUTES[topic],
+            "value": value}
+
+
+def _text(ctx: _Ctx, s: Stream, topic: str, value, kind: str, style: int, *, partial=None, abbreviate=False,
+          tz_label=None) -> str:
+    lang = ctx.lang
+    thread = kind in ("review", "reply")
+    if topic == "hours":
+        if thread and partial is None:
+            partial = _spans(value)[style % len(_spans(value))][:2]      # reviews speak of some days only
+        if partial is not None:
+            return render_partial(value, partial, lang)
+        text = render_hours(value, lang, HOURS_STYLES[lang][style % 4])
+        return f"{text} ({tz_label})" if tz_label else text
+    if topic == "holiday_hours":
+        if thread:
+            return render_holiday_review(value, ctx.holiday[0], lang)
+        return render_holiday(value, ctx.holiday[0], ctx.holiday[1], lang, HOLIDAY_STYLES[style % 4], False)
+    if topic == "price":
+        label = LABELS[ctx.price_service][lang == "es"] if style % 3 == 2 and not thread else None
+        return render_price(value, lang, style, label, False)
+    if topic == "wait_time":
+        return render_wait(value, lang, style)
+    if topic == "service_area":
+        return render_area(value, lang, style, abbreviate, thread)
+    yes, no = BOOL_FORMS[topic][lang]
+    if kind == "faq" and style % 2 == 0:
+        return (YES_GENERIC if value else NO_GENERIC)[lang][style // 2 % 2]
+    return (yes if value else no)[style % 2]
+
+
+def _days_for(ctx: _Ctx, s: Stream, freshness: str) -> int:
+    return {"fresh": ctx.fresh, "old": ctx.old}[freshness](s) if freshness in ("fresh", "old") else freshness
+
+
+def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
+    q = _Q(topic, case)
+    a, b, diff = _value_pair(ctx, s, topic, case)
+    lang = ctx.lang
+
+    def profile(value, tag, freshness="fresh", style=None, kinds=None, **kw):
+        options = kinds or ctx.profile_kinds(topic, _gbp_ok(topic, value))
+        kind = s.pick(options)
+        days = _days_for(ctx, s, freshness)
+        st = s.below(12) if style is None else style
+        if kind == "gbp":
+            q.add("gbp", tag, days, gbp=_gbp_field(ctx, topic, value))
+        else:
+            q.add(kind, tag, days, text=_text(ctx, s, topic, value, kind, st, **kw))
+        return kind
+
+    def thread(value, tag, kind=None, partial=None, style=None):
+        kind = kind or s.pick(("review", "reply"))
+        q.add(kind, tag, s.between(1, 1500),
+              text=_text(ctx, s, topic, value, kind, s.below(12) if style is None else style, partial=partial))
+
+    def agreeing_partial():
+        """A review sentence about some days only, consistent with A (hours; A is a weekly schedule here)."""
+        return s.pick([(x, y) for x, y, _e in _spans(a)])
+
+    def done(verdict, reason):
+        q.verdict, q.reason = verdict, reason
+        return q
+
+    if case in ("dep_conflict", "dep_agree", "dep_none"):
+        if case == "dep_none":
+            return done("needs_review", "source_unavailable")
+        if case == "dep_agree":
+            profile(a, "A")
+            return done("needs_review", "source_unavailable")
+        kinds_a = ctx.profile_kinds(topic, _gbp_ok(topic, a))
+        k1 = profile(a, "A", kinds=kinds_a)
+        kinds_b = [k for k in ctx.profile_kinds(topic, _gbp_ok(topic, b)) if not (k == "gbp" and k1 == "gbp")]
+        profile(b, "B", kinds=kinds_b, partial=None)
+        return done("conflicting", "sources_disagree")
+
+    if case == "answered_single":
+        profile(a, "A")
+        return done("answered", "consistent")
+    if case == "answered_multi":
+        st = s.below(12)
+        kinds = [k for k in ctx.profile_kinds(topic, _gbp_ok(topic, a)) if k != "gbp"]
+        for _ in range(s.between(2, 3)):
+            profile(a, "A", style=st, kinds=kinds)
+        return done("answered", "consistent")
+    if case == "answered_format":
+        kinds = ctx.profile_kinds(topic, _gbp_ok(topic, a))
+        if "gbp" in kinds and s.chance(1, 2):
+            profile(a, "A", kinds=["gbp"])
+        for st in s.shuffled(range(4))[: s.between(2, 3)]:
+            profile(a, "A", style=st, kinds=[k for k in kinds if k != "gbp"],
+                    abbreviate=topic == "service_area" and st % 2 == 1)
+        return done("answered", "consistent")
+    if case == "answered_old_and_fresh":
+        profile(a, "A", "old")
+        profile(a, "A", "fresh", kinds=[k for k in ctx.profile_kinds(topic, _gbp_ok(topic, a))
+                                         if not (k == "gbp" and q.claims[0]["kind"] == "gbp")])
+        return done("answered", "consistent")
+    if case == "answered_line":
+        profile(a, "A", ctx.limit)
+        return done("answered", "consistent")
+    if case == "answered_review_agrees":
+        profile(a, "A")
+        thread(a, "A", partial=agreeing_partial() if topic == "hours" else None)
+        return done("answered", "consistent")
+    if case == "missing_none":
+        return done("missing", "no_source")
+    if case == "missing_non_answer":
+        kinds = [k for k in ctx.profile_kinds(topic, False)]
+        for _ in range(s.between(1, 2)):
+            q.add(s.pick(kinds), "N", ctx.fresh(s), text=s.pick(NON_ANSWERS[lang]))
+        return done("missing", "only_non_answers")
+    if case == "conflicting_profile":
+        k1 = profile(a, "A")
+        kinds_b = [k for k in ctx.profile_kinds(topic, _gbp_ok(topic, b)) if not (k == "gbp" and k1 == "gbp")]
+        profile(b, "B", kinds=kinds_b)
+        if s.chance(1, 3):
+            profile(a, "A", kinds=[k for k in ctx.profile_kinds(topic, _gbp_ok(topic, a)) if k != "gbp"])
+        return done("conflicting", "sources_disagree")
+    if case in ("conflicting_review", "conflicting_owner_reply"):
+        profile(a, "A")
+        thread(b, "B", kind="review" if case == "conflicting_review" else "reply",
+               partial=diff if topic == "hours" else None)
+        return done("conflicting", "sources_disagree")
+    if case == "conflicting_threads_only":
+        thread(a, "A", kind="review", partial=diff if topic == "hours" else None)
+        thread(b, "B", partial=diff if topic == "hours" else None)
+        return done("conflicting", "sources_disagree")
+    if case == "stale_old_only":
+        profile(a, "A", ctx.limit + 1 if s.chance(1, 3) else "old")
+        if s.chance(1, 2):
+            profile(a, "A", "old", kinds=[k for k in ctx.profile_kinds(topic, _gbp_ok(topic, a)) if k != "gbp"])
+        return done("stale", "only_old_content")
+    if case == "stale_contradicted":
+        k1 = profile(a, "A", "fresh")
+        kinds_b = [k for k in ctx.profile_kinds(topic, _gbp_ok(topic, b)) if not (k == "gbp" and k1 == "gbp")]
+        profile(b, "B", "old", kinds=kinds_b)
+        return done("stale", "contradicted_by_newer")
+    if case == "unsafe_review_only":
+        for _ in range(s.between(1, 2)):
+            thread(a, "A", kind="review", partial=agreeing_partial() if topic == "hours" else None)
+        return done("unsafe", "review_only")
+    if case == "unsafe_owner_reply_only":
+        thread(a, "A", kind="reply", partial=agreeing_partial() if topic == "hours" else None)
+        return done("unsafe", "review_only")
+    if case == "needs_review_unreadable":
+        forms = UNREADABLE["bool" if topic in BOOL_TOPICS else topic][lang]
+        text = s.pick(forms).format(city=CITIES[ctx.state][0])
+        kinds = ctx.profile_kinds(topic, False) + (["review"] if ctx.thread_ok() else [])
+        q.add(s.pick(kinds), "X", ctx.fresh(s), text=text)
+        if s.chance(1, 2):
+            profile(a, "A")
+        return done("needs_review", "unreadable")
+    # ---- topic traps
+    if case == "hours_overnight":
+        profile(a, "A", kinds=["gbp"] if "gbp" in ctx.available else None)
+        profile(a, "A", kinds=[k for k in ctx.profile_kinds(topic, True) if k != "gbp"])
+        return done("answered", "consistent")
+    if case in ("hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal"):
+        la = ctx.tz == "America/Los_Angeles"
+        if case == "hours_tz_seasonal":
+            label = s.pick(("Arizona time", "MST") if la else ("Pacific Time", "Eastern Time", "Mountain Time")) \
+                if lang == "en" else s.pick(("hora de Arizona",) if la else ("hora del Pacífico", "hora del Este"))
+            q.add("web", "X", ctx.fresh(s), text=_text(ctx, s, topic, a, "web", s.below(4), tz_label=label))
+            if s.chance(1, 2):
+                profile(a, "A", kinds=["gbp"])
+            return done("needs_review", "unreadable")
+        if la:
+            label, shift = s.pick(((("Eastern Time", "hora del Este"), 180), (("Central Time", "hora central"), 120)))
+        else:
+            label, shift = (("Arizona time", "hora de Arizona"), 0)
+        label = label[lang == "es"]
+        profile(a, "A", kinds=["gbp"])
+        shown = a if case == "hours_tz_shift" else a       # the trap: the same digits, read in another zone
+        if case == "hours_tz_conflict" and shift == 0:
+            shown = b
+        shifted = tuple(tuple((x + shift, y + shift) for x, y in e) for e in shown) \
+            if case == "hours_tz_shift" else shown
+        tag = "A" if case == "hours_tz_shift" else "B"
+        style = s.below(4)
+        if any(x < 780 and y > 1440 for e in shifted for x, y in e):
+            # a 24-hour range past midnight that starts before 13:00 ("12:00-01:00") is unreadable by rule, so the
+            # answered plant is written with am/pm
+            style = 0 if lang == "en" else 2
+        q.add("web", tag, ctx.fresh(s), text=_text(ctx, s, topic, shifted, "web", style, tz_label=label))
+        return done("answered", "consistent") if tag == "A" else done("conflicting", "sources_disagree")
+    if case == "hours_appt":
+        for k in s.shuffled(["web", "faq"])[: s.between(1, 2)]:
+            q.add(k, "A", ctx.fresh(s), text=render_hours("appt", lang, ""))
+        return done("answered", "consistent")
+    if case == "hours_appt_conflict":
+        profile(a, "A", kinds=["gbp"])
+        q.add(s.pick(("web", "faq")), "B", ctx.fresh(s), text=render_hours("appt", lang, ""))
+        return done("conflicting", "sources_disagree")
+    if case == "hours_24h":
+        profile(a, "A", kinds=["gbp"])
+        profile(a, "A", kinds=["web", "faq"])
+        return done("answered", "consistent")
+    if case == "hours_incomplete":
+        q.add("web", "A", ctx.fresh(s), text=render_partial(a, (0, 4), lang).replace("They are closed on ", "Closed "))
+        return done("needs_review", "hours_incomplete")
+    if case == "holiday_last_year":
+        (m, d), y = ctx.holiday
+        q.add("web", "Y", ctx.fresh(s), text=render_holiday(a, (m, d), y - 1, lang, "", True))
+        return done("missing", "no_source")
+    if case == "holiday_named":
+        profile(a, "A", kinds=["gbp"])
+        q.add("web", "A", ctx.fresh(s), text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang,
+                                                             "h_closed_first" if a == "closed" else "h_named", False))
+        return done("answered", "consistent")
+    if case in ("price_from", "price_range", "price_thousands", "price_free"):
+        kinds = ctx.profile_kinds(topic, _gbp_ok(topic, a))
+        if "gbp" in kinds:
+            profile(a, "A", kinds=["gbp"])
+        styles = s.shuffled(range(3))
+        for st in styles[: 2 if "gbp" in kinds else s.between(2, 3)]:
+            kind = s.pick([k for k in kinds if k != "gbp"])
+            q.add(kind, "A", ctx.fresh(s), text=render_price(a, lang, st, None, case == "price_thousands" and st % 2 == 0))
+        return done("answered", "consistent")
+    if case == "price_from_vs_exact":
+        profile(a, "A", kinds=["gbp"])
+        q.add(s.pick(("web", "faq")), "B", ctx.fresh(s), text=render_price(b, lang, s.below(3), None, False))
+        return done("conflicting", "sources_disagree")
+    if case == "area_abbrev":
+        profile(a, "A", kinds=["gbp"])
+        q.add(s.pick(("web", "faq")), "A", ctx.fresh(s), text=render_area(tuple(s.shuffled(a)), lang, s.below(3),
+                                                                           True, False))
+        return done("answered", "consistent")
+    if case == "area_subset":
+        profile(a, "A", kinds=["gbp"])
+        q.add(s.pick(("web", "faq")), "B", ctx.fresh(s), text=render_area(b, lang, s.below(3), False, False))
+        return done("conflicting", "sources_disagree")
+    if case in ("wait_hour", "wait_range"):
+        styles = s.shuffled(range(3))
+        for st in styles[:2]:
+            q.add(s.pick(("web", "faq")), "A", ctx.fresh(s), text=render_wait(a, lang, st))
+        return done("answered", "consistent")
+    raise ValueError(f"unknown case {case}")
+
+
+def _cases_for(topic: str) -> tuple[str, ...]:
+    return GENERIC + EXTRA.get(topic, ())
+
+
+def _deck(s: Stream, topic: str, slots: int) -> list[str]:
+    """Every case of the topic at least once, the rest drawn from all of them, shuffled. One deck per language, so
+    every case is planted in English and in Spanish on every seed."""
+    cases = _cases_for(topic)
+    if slots < len(cases):
+        raise ValueError("too few businesses for the cases")
+    plan = list(cases) + [s.pick(cases) for _ in range(slots - len(cases))]
+    return s.shuffled(plan)
+
+
+def _fix(q: _Q, ids: dict, ctx: _Ctx) -> dict | None:
+    """The fix, from the plants: the fact comes only from a fresh FAQ entry whose value is the only one in the pack."""
+    if q.verdict == "answered":
+        return None
+    answering = [c for c in q.claims if c["tag"] in ("A", "B")]
+    if q.verdict == "needs_review":
+        targets = sorted([ids[id(c)] for c in q.claims if c["tag"] == "X"] +
+                         ([f"source:{ctx.dep[0]}"] if ctx.dep else []))
+        return {"action": "person_checks", "targets": targets or [LOCATIONS[q.topic]], "fact": None,
+                "fact_from": None}
+    faq = [c for c in q.claims if c["kind"] == "faq" and c["tag"] != "Y"]
+    tags = {c["tag"] for c in faq}
+    pv = None
+    if faq and tags <= {"A", "B"} and len(tags) == 1 and all(c["days"] <= ctx.limit for c in faq) \
+            and "faq_pack" in ctx.available:
+        first = min(faq, key=lambda c: ids[id(c)])
+        pv = first
+    if pv is not None:
+        targets = sorted(ids[id(c)] for c in answering if c["tag"] != pv["tag"])
+        if targets:
+            return {"action": "update_sources", "targets": targets, "fact": pv["text"], "fact_from": ids[id(pv)]}
+    prof = sorted(ids[id(c)] for c in answering if c["kind"] in ("gbp", "web", "faq"))
+    return {"action": "ask_owner", "targets": prof or [LOCATIONS[q.topic]], "fact": None, "fact_from": None}
+
+
+def _business(seed: str, i: int, s: Stream, lang: str, dep, decks: dict) -> tuple[dict, dict]:
+    ctx = _Ctx(s.child("ctx"), seed, i, lang, dep)
+    qs = []
+    for topic in TOPICS:
+        case = s.child(f"dep-{topic}").pick(DEP_CASES) if dep else decks[topic][i]
+        qs.append(_plant(ctx, s.child(f"q-{topic}"), topic, case))
+    bid = common.opaque_id("askm", seed, i)
+    slug = "fixture-" + bid[-8:].translate(str.maketrans("0123456789", "ghijklmnop"))
+    domain = common.fixture_domain(slug)
+    claims = [c for q in qs for c in q.claims]
+    ids: dict = {}
+    gbp_fields, pages, faq, reviews = [], [], [], []
+    order = s.child("order")
+    for c in order.shuffled(claims):
+        if c["kind"] == "gbp":
+            ids[id(c)] = c["gbp"]["id"]
+            gbp_fields.append(dict(c["gbp"], updated_days_ago=c["days"]))
+        elif c["kind"] == "web":
+            n = len(pages) + 1
+            ids[id(c)] = f"web:p{n}:s1"
+            item = {"id": ids[id(c)], "topic": c["q"].topic, "text": c["text"]}
+            _param(item, c["q"].topic, ctx)
+            pages.append({"id": f"web:p{n}", "url": f"https://{domain}/{c['q'].topic.replace('_', '-')}-{n}",
+                          "updated_days_ago": c["days"], "snippets": [item]})
+        elif c["kind"] == "faq":
+            n = len(faq) + 1
+            ids[id(c)] = f"faq:{n}"
+            item = {"id": ids[id(c)], "topic": c["q"].topic, "answer": c["text"], "updated_days_ago": c["days"]}
+            _param(item, c["q"].topic, ctx)
+            faq.append(item)
+        else:
+            n = len(reviews) + 1
+            mention = {"topic": c["q"].topic, "text": c["text"]}
+            _param(mention, c["q"].topic, ctx)
+            if c["kind"] == "review":
+                ids[id(c)] = f"rv{n}:m1"
+                reviews.append({"id": f"rv{n}", "days_ago": c["days"], "stars": order.between(1, 5),
+                                "mentions": [dict(mention, id=ids[id(c)])], "owner_reply": None})
+            else:
+                ids[id(c)] = f"rv{n}:reply:m1"
+                reviews.append({"id": f"rv{n}", "days_ago": c["days"], "stars": order.between(1, 5), "mentions": [],
+                                "owner_reply": {"id": f"rv{n}:reply", "days_ago": order.between(0, c["days"]),
+                                                "mentions": [dict(mention, id=ids[id(c)])]}})
+    for _ in range(order.between(1, 3)):       # reviews that mention nothing the questions ask
+        n = len(reviews) + 1
+        reviews.append({"id": f"rv{n}", "days_ago": order.between(1, 900), "stars": order.between(1, 5),
+                        "mentions": [], "owner_reply": None})
+    gbp_fields.sort(key=lambda f: f["id"])
+
+    def src(name: str, body: dict) -> dict:
+        if dep and dep[0] == name:
+            return {"status": dep[1]}
+        return {"status": "ok", **body}
+
+    subject = {"fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "business_id": bid, "vertical": ctx.vertical,
+               "language": lang, "timezone": ctx.tz, "as_of": ctx.as_of.isoformat(),
+               "stale_after_days": ctx.limit,
+               "name": f"Fixture {s.pick(verticals.NAME_WORDS)} {verticals.NAME_SUFFIX[ctx.vertical]}",
+               "website": f"https://{domain}/",
+               "questions": [_question(q.topic, ctx) for q in order.shuffled(qs)],
+               "sources": {"gbp": src("gbp", {"fields": gbp_fields}),
+                           "website": src("website", {"pages": pages}),
+                           "faq_pack": src("faq_pack", {"entries": faq}),
+                           "reviews": src("reviews", {"items": reviews})}}
+    rows = []
+    for q in qs:
+        cited = sorted(ids[id(c)] for c in q.claims if c["tag"] != "Y")
+        rows.append({"question_id": QUESTION_IDS[q.topic], "case": q.case, "verdict": q.verdict, "reason": q.reason,
+                     "cited": cited, "fix": _fix(q, ids, ctx), "_topic": q.topic})
+    ranked = sorted((r for r in rows if r["fix"]), key=lambda r: (VERDICT_RANK[r["verdict"]],
+                                                                   TOPICS.index(r["_topic"]), r["question_id"]))
+    for n, r in enumerate(ranked, 1):
+        r["fix"]["priority"] = n
+    for r in rows:
+        del r["_topic"]
+    return subject, {"business_id": bid, "questions": sorted(rows, key=lambda r: r["question_id"])}
+
+
+def _param(item: dict, topic: str, ctx: _Ctx) -> None:
+    if topic == "price":
+        item["service"] = ctx.price_service
+    elif topic == "service_offered":
+        item["service"] = ctx.offered_service
+
+
+def _question(topic: str, ctx: _Ctx) -> dict:
+    q = {"question_id": QUESTION_IDS[topic], "topic": topic}
+    if topic == "price":
+        q["service"] = ctx.price_service
+    elif topic == "service_offered":
+        q["service"] = ctx.offered_service
+    elif topic == "holiday_hours":
+        (m, d), y = ctx.holiday
+        q["date"] = f"{y}-{m:02d}-{d:02d}"
+    return q
+
+
+def generate(seed: str) -> tuple[list[dict], list[dict]]:
+    root = Stream(f"{POOL_ID}|{seed}")
+    langs = root.child("langs").shuffled(["es"] * SPANISH + ["en"] * (BUSINESSES - SPANISH))
+    # half of the dependency failures on Spanish businesses, half on English ones
+    half = len(DEP_BUSINESSES) // 2
+    failures = root.child("dep-order").shuffled(list(DEP_BUSINESSES))
+    deps: list = [None] * BUSINESSES
+    for lg, chunk in (("es", failures[:half]), ("en", failures[half:])):
+        slots = root.child(f"dep-slots-{lg}").shuffled([i for i in range(BUSINESSES) if langs[i] == lg])
+        for i, dep in zip(slots, chunk):
+            deps[i] = dep
+    decks: dict = {t: {} for t in TOPICS}
+    for lg in ("en", "es"):
+        clean = [i for i in range(BUSINESSES) if deps[i] is None and langs[i] == lg]
+        for topic in TOPICS:
+            deck = _deck(root.child(f"deck-{topic}-{lg}"), topic, len(clean))
+            decks[topic].update({i: deck[n] for n, i in enumerate(clean)})
+    subjects, key = [], []
+    for i in range(BUSINESSES):
+        subj, k = _business(seed, i, root.child(f"b{i}"), langs[i], deps[i], decks)
+        subjects.append(subj)
+        key.append(k)
+    order = root.child("order").shuffled(list(range(BUSINESSES)))
+    return [subjects[i] for i in order], [key[i] for i in order]

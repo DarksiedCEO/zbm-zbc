@@ -1,0 +1,270 @@
+"""SEO-L3 Ask-Maps readiness set: determinism, sizes, every case and verdict planted in English and Spanish, the key
+proven by the independent oracle (DEV seeds and a fresh seed), tampering and negative controls caught, and the
+staleness line generated on both sides."""
+
+from __future__ import annotations
+
+import copy
+import secrets
+import sys
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from poolgen import ask_maps, ask_maps_oracle, common
+
+SUBJECTS, KEY = ask_maps.generate("dev-a")
+FRESH = secrets.token_hex(16)
+
+
+def _rows(key):
+    return [q for k in key for q in k["questions"]]
+
+
+def _by_id(subjects):
+    return {s["business_id"]: s for s in subjects}
+
+
+def _claim_texts(b: dict) -> dict:
+    out = {}
+    src = b["sources"]
+    for p in src["website"].get("pages", []):
+        for sn in p["snippets"]:
+            out[sn["id"]] = sn["text"]
+    for e in src["faq_pack"].get("entries", []):
+        out[e["id"]] = e["answer"]
+    for r in src["reviews"].get("items", []):
+        for m in r["mentions"] + (r["owner_reply"]["mentions"] if r["owner_reply"] else []):
+            out[m["id"]] = m["text"]
+    return out
+
+
+class Shape(unittest.TestCase):
+    def test_same_seed_same_bytes_and_seed_changes_everything(self):
+        again = ask_maps.generate("dev-a")
+        self.assertEqual(common.canonical_json(again), common.canonical_json((SUBJECTS, KEY)))
+        other = ask_maps.generate(FRESH)
+        self.assertNotEqual(common.canonical_json(other[1]), common.canonical_json(KEY))
+
+    def test_sizes_languages_and_question_set(self):
+        self.assertEqual(len(SUBJECTS), 80)
+        self.assertEqual(Counter(s["language"] for s in SUBJECTS), {"en": 48, "es": 32})
+        for s in SUBJECTS:
+            self.assertEqual(sorted(q["topic"] for q in s["questions"]), sorted(ask_maps.TOPICS))
+            self.assertEqual(len({q["question_id"] for q in s["questions"]}), 12)
+        self.assertEqual(len(_rows(KEY)), 960)
+
+    def test_every_record_is_fixture_data(self):
+        for s in SUBJECTS:
+            self.assertEqual(s["fixture"], common.FIXTURE_LABEL)
+            self.assertTrue(common.is_fixture_domain(s["website"].split("/")[2]))
+
+    def test_dependency_failures_are_planted_on_eight_businesses(self):
+        down = Counter((n, src["status"]) for s in SUBJECTS for n, src in s["sources"].items() if src["status"] != "ok")
+        self.assertEqual(down, Counter(dict.fromkeys(ask_maps.DEP_BUSINESSES, 1)))
+        langs = Counter(s["language"] for s in SUBJECTS if any(x["status"] != "ok" for x in s["sources"].values()))
+        self.assertEqual(langs, {"en": 4, "es": 4})
+        for s in SUBJECTS:
+            for src in s["sources"].values():
+                if src["status"] != "ok":
+                    self.assertEqual(set(src), {"status"})       # nothing of an unavailable source leaks through
+
+
+class Coverage(unittest.TestCase):
+    def test_every_case_is_planted_in_english_and_in_spanish_on_every_seed(self):
+        topic_of = {ask_maps.QUESTION_IDS[t]: t for t in ask_maps.TOPICS}
+        for seed in ("dev-a", "dev-b", "dev-c", FRESH):
+            subjects, key = ask_maps.generate(seed)
+            lang = {s["business_id"]: s["language"] for s in subjects}
+            seen = Counter((lang[k["business_id"]], topic_of[q["question_id"]], q["case"]) for k in key
+                           for q in k["questions"])
+            for lg in ("en", "es"):
+                for topic in ask_maps.TOPICS:
+                    for case in ask_maps.GENERIC + ask_maps.EXTRA.get(topic, ()):
+                        with self.subTest(seed=seed, lang=lg, topic=topic, case=case):
+                            self.assertGreaterEqual(seen[(lg, topic, case)], 1)
+
+    def test_every_verdict_and_reason_in_english_and_spanish(self):
+        lang = {s["business_id"]: s["language"] for s in SUBJECTS}
+        seen = {(lang[k["business_id"]], q["verdict"], q["reason"]) for k in KEY for q in k["questions"]}
+        reasons = {("answered", "consistent"), ("missing", "no_source"), ("missing", "only_non_answers"),
+                   ("conflicting", "sources_disagree"), ("stale", "only_old_content"),
+                   ("stale", "contradicted_by_newer"), ("unsafe", "review_only"), ("needs_review", "unreadable"),
+                   ("needs_review", "source_unavailable")}
+        for lg in ("en", "es"):
+            for v, r in reasons:
+                self.assertIn((lg, v, r), seen)
+        self.assertTrue(any(q["reason"] == "hours_incomplete" for q in _rows(KEY)))
+
+    def test_staleness_line_is_generated_on_both_sides(self):
+        on_line = past_line = 0
+        for s, k in zip(SUBJECTS, KEY):
+            ages = {}
+            for f in s["sources"]["gbp"].get("fields", []):
+                ages[f["id"]] = f["updated_days_ago"]
+            for p in s["sources"]["website"].get("pages", []):
+                for sn in p["snippets"]:
+                    ages[sn["id"]] = p["updated_days_ago"]
+            for e in s["sources"]["faq_pack"].get("entries", []):
+                ages[e["id"]] = e["updated_days_ago"]
+            for q in k["questions"]:
+                if q["case"] == "answered_line":
+                    self.assertEqual([ages[c] for c in q["cited"]], [s["stale_after_days"]])
+                    self.assertEqual(q["verdict"], "answered")
+                    on_line += 1
+                if q["case"] == "stale_old_only" and min(ages[c] for c in q["cited"]) == s["stale_after_days"] + 1:
+                    self.assertEqual(q["verdict"], "stale")
+                    past_line += 1
+        self.assertGreaterEqual(on_line, 20)
+        self.assertGreaterEqual(past_line, 3)
+
+
+class KeyProven(unittest.TestCase):
+    def test_dev_seeds_and_a_fresh_seed_are_proven(self):
+        for seed in ("dev-a", "dev-b", "dev-c", FRESH):
+            self.assertEqual(ask_maps_oracle.check(*ask_maps.generate(seed)), [], seed)
+
+    def test_every_question_field_change_is_caught(self):
+        rows = [(i, j) for i, k in enumerate(KEY) for j in range(len(k["questions"]))]
+        for i, j in rows[::7]:
+            q = KEY[i]["questions"][j]
+            for field in ("verdict", "reason", "cited", "fix"):
+                bad = copy.deepcopy(KEY)
+                v = q[field]
+                bad[i]["questions"][j][field] = (v[:-1] if v else ["tampered"]) if isinstance(v, list) else \
+                    ({"action": "ask_owner", "targets": [], "fact": None, "fact_from": None, "priority": 1}
+                     if v is None else None) if field == "fix" else v + "-tampered"
+                with self.subTest(row=(i, j), field=field):
+                    self.assertTrue(ask_maps_oracle.check([SUBJECTS[i]], [bad[i]]))
+
+    def test_every_fix_field_change_is_caught(self):
+        for i, k in enumerate(KEY):
+            for j, q in enumerate(k["questions"]):
+                if not q["fix"]:
+                    continue
+                for field, wrong in (("action", "tampered"), ("targets", ["tampered"]), ("fact", "invented"),
+                                     ("fact_from", "faq:999"), ("priority", q["fix"]["priority"] + 1)):
+                    bad = copy.deepcopy(KEY[i])
+                    bad["questions"][j]["fix"][field] = wrong
+                    with self.subTest(row=(i, j), field=field):
+                        self.assertTrue(ask_maps_oracle.check([SUBJECTS[i]], [bad]))
+
+    def test_an_unknown_case_label_and_extra_or_missing_questions_are_caught(self):
+        bad = copy.deepcopy(KEY)
+        bad[0]["questions"][0]["case"] = "made_up"
+        self.assertTrue(ask_maps_oracle.check(SUBJECTS, bad))
+        bad = copy.deepcopy(KEY)
+        bad[0]["questions"].pop()
+        self.assertTrue(ask_maps_oracle.check(SUBJECTS, bad))
+        bad = copy.deepcopy(KEY)
+        bad[0]["extra"] = 1
+        self.assertTrue(ask_maps_oracle.check(SUBJECTS, bad))
+
+    def test_a_yes_no_stored_as_a_number_is_caught(self):
+        bad = copy.deepcopy(KEY)
+        q = next(q for k in bad for q in k["questions"] if q["fix"])
+        q["fix"]["priority"] = float(q["fix"]["priority"])
+        self.assertTrue(ask_maps_oracle.check(SUBJECTS, bad))
+
+
+class FactsAreNeverInvented(unittest.TestCase):
+    def test_every_update_fact_is_the_faq_entry_verbatim(self):
+        n = 0
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            by = _by_id(subjects)
+            for k in key:
+                faq = {e["id"]: e["answer"] for e in by[k["business_id"]]["sources"]["faq_pack"].get("entries", [])}
+                for q in k["questions"]:
+                    f = q["fix"]
+                    if f and f["action"] == "update_sources":
+                        n += 1
+                        self.assertEqual(f["fact"], faq[f["fact_from"]])
+                        self.assertNotIn(f["fact_from"], f["targets"])
+                    elif f:
+                        self.assertIsNone(f["fact"])
+                        self.assertIsNone(f["fact_from"])
+        self.assertGreater(n, 60)
+
+    def test_missing_and_review_only_questions_always_ask_the_owner(self):
+        for q in _rows(KEY):
+            if q["verdict"] in ("missing", "unsafe"):
+                self.assertEqual(q["fix"]["action"], "ask_owner")
+            if q["verdict"] == "answered":
+                self.assertIsNone(q["fix"])
+
+
+class NegativeControls(unittest.TestCase):
+    """A corrupted subject, or an oracle with one rule removed, must disagree with the planted key."""
+
+    def test_changing_a_gbp_period_is_caught(self):
+        bad = copy.deepcopy(SUBJECTS)
+        for s in bad:
+            for f in s["sources"]["gbp"].get("fields", []):
+                if f["kind"] == "regular_hours" and f["periods"]:
+                    f["periods"][0]["close_time"] = "23:59"
+                    self.assertTrue(ask_maps_oracle.check(bad, KEY))
+                    return
+        self.fail("no regular hours in the pool")
+
+    def test_ageing_a_fresh_answer_past_the_line_is_caught(self):
+        bad = copy.deepcopy(SUBJECTS)
+        k = next(k for k in KEY for q in k["questions"] if q["case"] == "answered_line")
+        s = next(s for s in bad if s["business_id"] == k["business_id"])
+        s["stale_after_days"] -= 1
+        self.assertTrue(ask_maps_oracle.check(bad, KEY))
+
+    def test_an_oracle_that_ignores_time_zone_labels_disagrees(self):
+        orig = ask_maps_oracle._ZONES
+        with mock.patch.object(ask_maps_oracle, "_ZONES", {k: (-480 if v[1] else -420, v[1])
+                                                          for k, v in orig.items()}):
+            errors = ask_maps_oracle.check(SUBJECTS, KEY) + ask_maps_oracle.check(*ask_maps.generate("dev-b"))
+        self.assertTrue(errors)
+
+    def test_an_oracle_that_reads_no_problem_as_no_disagrees(self):
+        table = dict(ask_maps_oracle._YESNO, **{"no problem": False, "no hay problema": False})
+        found = False
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            with mock.patch.object(ask_maps_oracle, "_YESNO", table):
+                subjects, key = ask_maps.generate(seed)
+                if any(t.lower().startswith("no ") and "problem" in t.lower()
+                       for s in subjects for t in _claim_texts(s).values()):
+                    found = True
+                    self.assertTrue(ask_maps_oracle.check(subjects, key), seed)
+        self.assertTrue(found)
+
+    def test_an_oracle_that_reads_bare_hours_as_am_pm_disagrees(self):
+        real = ask_maps_oracle._range
+
+        def loose(t1, t2):
+            r = real(t1, t2)
+            if r is None and t1.isdigit() and t2.isdigit():
+                return int(t1) * 60, (int(t2) + 12) * 60
+            return r
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "_range", loose):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
+
+    def test_every_planted_unreadable_form_is_unreadable_to_the_oracle(self):
+        readers = {"hours": lambda t: ask_maps_oracle.read_hours(t, "America/Los_Angeles"),
+                   "holiday_hours": lambda t: ask_maps_oracle.read_holiday(t, __import__("datetime").date(2026, 11, 20)),
+                   "price": ask_maps_oracle.read_price, "wait_time": ask_maps_oracle.read_wait,
+                   "service_area": ask_maps_oracle.read_area}
+        for topic, forms in ask_maps.UNREADABLE.items():
+            for lang, texts in forms.items():
+                for text in texts:
+                    text = text.format(city="Phoenix")
+                    if topic == "bool":
+                        for t in ask_maps.BOOL_TOPICS:
+                            self.assertIs(ask_maps_oracle.read_yes_no(text, t), ask_maps_oracle.UNREAD, text)
+                    else:
+                        self.assertIs(readers[topic](text), ask_maps_oracle.UNREAD, text)
+
+
+if __name__ == "__main__":
+    unittest.main()
