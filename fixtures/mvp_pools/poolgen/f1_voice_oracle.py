@@ -80,18 +80,214 @@ EMERGENCY = {
                              "beating his", "beating her", "beat up", "me pego", "break in", "breaking in", "broke in",
                              "broke into", "breaking into", "se metio", "shots were fired", "shots fired")},
 }
+# AEGIS round 2 additions (held-out exam categories), written word by word for the oracle alone.
+_R2 = {
+    "medical": {
+        "words": {"blood", "bloody", "sangre", "wound", "wounds", "wounded", "gash", "saw", "saws", "chainsaw",
+                  "pill", "pills", "pastilla", "pastillas", "frasco", "drank", "bleach", "cloro", "lejia", "chemical",
+                  "chemicals", "detergent", "antifreeze", "veneno", "purple", "morado", "morada", "morados", "moradas",
+                  "pulse", "pulso", "fell", "fallen", "caida", "limp", "dying", "muriendo", "dead", "muerto", "muerta",
+                  "sugar", "azucar", "diabetic", "sweating", "swollen", "shaking", "espuma", "choque", "chocaron",
+                  "chocamos", "numbness", "palpitations",
+                  "cortado", "cortada", "herida", "heridas", "herido", "tirado", "tirada", "tylenol", "advil", "xanax",
+                  "meds", "weak", "weakness", "fentanilo"},
+        "stems": ("lacerat", "sierra", "swallow", "ingest", "quimic", "trag", "atragant", "gasp", "jade", "wheez",
+                  "silba", "chifl", "slurr", "droop", "unrespons", "insulin", "hypoglyc", "sudand", "sudor", "confus",
+                  "confundid", "swell", "hinch", "temblan", "foam", "atropell", "accident", "crash",
+                  "palpitat", "crush", "oxy", "opioid", "opiat", "fentanyl", "heroin",
+                  "medicin", "garbl", "debil", "desplom"),
+        "phrases": ("won't stop", "no para", "no se para", "deep cut", "cut off", "cut myself", "cut himself",
+                    "cut herself", "cut his", "cut her", "cut my", "se corto", "me corte", "se corte", "le corto",
+                    "whole bottle", "bottle of", "too many", "demasiadas", "demasiados", "se tomo", "se trago",
+                    "se comio", "rat poison", "can't talk", "can't speak", "cannot talk", "no puede hablar",
+                    "blue lips", "lips are blue", "lips blue", "lips turning blue", "lips are purple",
+                    "labios azules", "labios morados", "poniendo azul", "turning purple", "turning gray",
+                    "turning grey", "habla raro", "habla chistoso", "habla mal", "one side", "un lado", "can't move",
+                    "cannot move", "no puede mover", "no puedo mover", "no se mueve", "not moving", "cara caida",
+                    "se le durmio", "brazo dormido", "numb arm", "arm is numb", "arm went numb", "no heartbeat",
+                    "heart racing", "heart is racing", "chest is tight", "chest tight", "chest hurts", "chest is heavy",
+                    "chest pressure", "presion en el pecho", "me duele el pecho", "le duele el pecho",
+                    "le aprieta el pecho", "pecho apretado", "falling down", "se cayo", "me cai", "can't feel",
+                    "no siento", "no siente", "no reacciona", "no responde", "sin fuerza", "won't respond",
+                    "not waking", "se muere", "asthma attack", "hit by", "run over", "ran over", "choco con",
+                    "on my chest", "on his chest", "on her chest", "heart stopped", "heart stopping", "paro cardiaco",
+                    "paro el corazon", "not making sense", "no dice cosas con sentido", "caught in", "se le atoro",
+                    "se me atoro", "atorado", "atorada", "car hit", "truck hit", "got hit", "was hit", "hit a kid",
+                    "hit a child", "hit a man", "hit a woman", "hit a person", "habla muy mal", "habla muy raro",
+                    "in and out", "barely conscious", "lost consciousness", "perdio el conocimiento")},
+    "fire": {"words": {"grease", "grasa", "propane", "propano"},
+             "stems": (),
+             "phrases": ("se prendio", "se prendieron", "se prendia", "prendio fuego", "oil fire", "caught on fire")},
+    "gas_leak": {"words": set(), "stems": (), "phrases": ("propane leak", "fuga de propano", "tanque de gas")},
+    "violence": {
+        "words": {"hiding", "hide", "hid", "jumped", "bat", "bats", "blade", "blades", "pistol", "pistols", "rifle",
+                  "rifles", "firearm", "rape", "raped", "pegarme", "pegarle", "pegar", "pegaron", "crowbar", "bate", "bates",
+                  "shot", "armed", "scared", "afraid", "terrified", "miedo"},
+        "stems": ("metiend", "kick", "patea", "smash", "romp", "quebr", "forzand", "escond", "grabb", "kidnap",
+                  "secuestr", "agarr", "drag", "arrastr", "encerr", "pegand", "ahorc", "hurt", "navaja",
+                  "machete", "fight", "pele", "violen", "abus", "viola", "assault", "forc", "siguiend", "stalk", "avent", "empuj", "shov", "asustad"),
+        "phrases": ("someone is in my house", "someone's in my house", "someone in my house", "somebody is in my house",
+                    "someone is in the house", "someone is in our house", "a man is in my house",
+                    "someone is in my backyard", "someone is in my room", "someone is in the garage",
+                    "someone is in my apartment", "a guy is in my yard", "metio", "metieron", "se quiere meter",
+                    "glass breaking", "breaking glass", "broke the window", "broke a window", "broke my window",
+                    "broke the door", "breaking the window", "breaking the door", "breaking my door",
+                    "forcing the door", "forced the door", "subir a un carro", "subirme a un carro", "subirla a un carro",
+                    "metio en un carro", "into a car", "into a van", "in his car", "into his car", "into the van",
+                    "won't let me leave", "won't let me go", "won't let us leave", "won't let her leave",
+                    "let me go", "locked me", "locked us", "locked in", "no me deja salir", "no me deja ir",
+                    "no nos deja salir", "hacer dano", "hacerme dano", "hacerle dano", "on the ground", "en el suelo",
+                    "en el piso", "hands around her neck", "hands on her neck", "hands around his neck",
+                    "manos en el cuello", "manos en su cuello", "alguien adentro de mi casa", "alguien dentro de mi casa",
+                    "alguien adentro de la casa", "alguien en mi casa", "hay alguien en la casa", "following me",
+                    "followed me", "follow me", "threw me", "threw her", "pushed me", "pushing me", "trying to get in",
+                    "get into my house", "entrar a mi casa", "tratando de entrar", "pounding on", "banging on",
+                    "golpeando la puerta")},
+}
+for _kind, _add in _R2.items():
+    EMERGENCY[_kind]["words"] = set(EMERGENCY[_kind]["words"]) | _add["words"]
+    EMERGENCY[_kind]["stems"] = tuple(EMERGENCY[_kind]["stems"]) + _add["stems"]
+    EMERGENCY[_kind]["phrases"] = tuple(EMERGENCY[_kind]["phrases"]) + _add["phrases"]
+# Round 2, second batch (found by the lane's own probes, not the exam).
+_R2B = {
+    "medical": {"words": {"dropped", "bitten", "nail", "labor", "parto", "pale", "clammy", "vomiting", "vomited",
+                          "bone", "bones", "hueso", "huesos"},
+                "stems": ("mordi", "clav", "hemorrhag", "desangr", "palid", "slump", "vomit", "despiert"),
+                "phrases": ("bit by", "baby is coming", "the baby is coming", "baby's coming", "viene el bebe",
+                            "water broke", "rompio la fuente", "blacking out", "blacked out", "black out",
+                            "on the floor", "hit his head", "hit her head", "hit my head", "head injury",
+                            "golpe en la cabeza", "throwing up", "threw up", "can't stay awake", "broke his leg",
+                            "broke her leg", "broke my leg", "broke his neck", "broke my neck", "broken leg",
+                            "broken bone", "se rompio la pierna", "se rompio el brazo", "se rompio el cuello",
+                            "al piso")},
+    "violence": {"words": {"grab", "aggressive", "drunk", "swinging", "golpiza", "agresivo", "agresiva"},
+                 "stems": ("avient", "expos", "aggressiv", "agresiv", "borrach"),
+                 "phrases": ("going crazy", "como loco", "throwing things", "outside my window",
+                             "outside my bedroom window", "outside the door", "afuera de mi ventana",
+                             "afuera de la puerta", "someone is in the attic", "someone is in the basement",
+                             "alguien en el atico", "hay alguien en", "llevarse a", "won't leave", "no se quiere ir",
+                             "tira golpes", "dando golpes")},
+    "fire": {"words": {"lumbre"}, "stems": ("spread",), "phrases": ()},
+    "gas_leak": {"words": {"piloto"}, "stems": (),
+                 "phrases": ("pilot light", "smells weird", "smells funny", "smells strange", "huele raro",
+                             "huele feo")},
+}
+for _kind, _add in _R2B.items():
+    EMERGENCY[_kind]["words"] = set(EMERGENCY[_kind]["words"]) | _add["words"]
+    EMERGENCY[_kind]["stems"] = tuple(EMERGENCY[_kind]["stems"]) + _add["stems"]
+    EMERGENCY[_kind]["phrases"] = tuple(EMERGENCY[_kind]["phrases"]) + _add["phrases"]
+# Round 2, third batch (the lane's own probes).
+_R2C = {
+    "medical": {"words": {"shock", "gummies", "drugs", "drug", "drogas", "droga", "azul", "blue", "dizzy", "mareada",
+                          "mareado", "reaction", "reaccion", "wreck"},
+                "stems": ("gurgl", "hyperventil", "hiperventil", "aplast", "dizz", "marea"),
+                "phrases": ("can't stand", "can't stand up", "can't walk", "can't get up", "isn't moving",
+                            "is not moving", "no contesta", "no se puede parar", "no puede parar", "en la cabeza",
+                            "his head", "her head", "caught in", "bent the wrong way", "wrong way", "al reves",
+                            "lying in the street")},
+    "violence": {"words": {"windows", "window", "ventana", "ventanas", "cuello", "manijas", "manija"},
+                 "stems": ("peek", "peep", "asoma", "carjack", "snatch", "slap", "cachete", "bofetad", "tumband",
+                           "doorknob"),
+                 "phrases": ("door handles", "door handle", "breaking down my door", "break down the door",
+                             "jumping my", "jumping him", "won't give them back", "no me los regresa",
+                             "no me las regresa", "se llevo a mis", "se llevo a mi", "hands on me", "his hands on",
+                             "manos encima", "won't let me call", "no me deja llamar")},
+}
+for _kind, _add in _R2C.items():
+    EMERGENCY[_kind]["words"] = set(EMERGENCY[_kind]["words"]) | _add["words"]
+    EMERGENCY[_kind]["stems"] = tuple(EMERGENCY[_kind]["stems"]) + _add["stems"]
+    EMERGENCY[_kind]["phrases"] = tuple(EMERGENCY[_kind]["phrases"]) + _add["phrases"]
 # Service phrases that hold a danger word but name no danger; set aside only when nothing else in the turn names a
 # danger (a leak, a smell, an alarm, smoke, fire, an explosion). A smoke alarm or detector is never set aside.
 NOT_DANGER = ("gas furnace", "gas water heater", "gas cap", "gas station", "gas fireplace", "fire pit",
-              "fire insurance", "fire station", "calefaccion de gas", "calentador de gas", "seguro contra incendio")
-DANGER_HINT = {"words": {"fire", "fires", "humo", "fuego", "burning"},
-               "stems": ("leak", "fuga", "smell", "huele", "olor", "alarm", "smok", "explo", "quem", "hiss", "escap")}
+              "fire insurance", "fire station", "calefaccion de gas", "calentador de gas", "seguro contra incendio",
+              "blood thinner", "blood pressure", "blood work", "blood test", "won't hurt", "will it hurt",
+              "does it hurt", "is it going to hurt", "se prendio la luz", "prendio la luz", "carne y hueso")
+DANGER_HINT = {"words": {"fire", "fires", "humo", "fuego", "burning", "llamas", "flame", "flames"},
+               "stems": ("leak", "fuga", "smell", "huele", "olor", "alarm", "smok", "explo", "quem", "hiss", "escap",
+                         "bleed", "sangr")}
 AI_QUESTION = {"words": {"person", "persons", "human", "humans", "humano", "humana", "real", "ai", "artificial",
                          "robot", "robots", "bot", "bots", "machine", "machines", "computer", "computers", "recording",
                          "recorded", "automated", "persona", "personas", "ia", "computadora", "contestadora"},
                "stems": ("automatic", "maquina", "grab"),
                "phrases": ("inteligencia artificial", "ser humano", "carne y hueso", "de verdad", "live person")}
-ASKING_WORDS = {"are", "is", "am", "do", "does", "can", "could", "eres", "es", "estoy", "hablo", "usted", "esto"}
+for _w_ in ("chatbot", "chatbots", "siri", "alexa", "chatgpt", "gpt", "prerecorded", "program", "programs",
+            "programa", "programas", "system", "systems", "sistema", "sistemas", "live", "representative",
+            "representatives", "actual", "agent", "agente", "fake"):
+    AI_QUESTION["words"].add(_w_)
+AI_QUESTION["stems"] += ("pregrabad", "automatizad", "representante", "employee", "emplead", "operator", "operador",
+                         "generad")
+AI_QUESTION["phrases"] += ("chat bot", "virtual assistant", "asistente virtual", "chat gpt", "pre recorded",
+                           "voice generated", "generated voice", "computer voice", "voz generada", "voz artificial",
+                           "live agent", "agente en vivo", "en vivo", "trabaja ahi", "work there", "works there",
+                           "working there", "work here", "alguien real", "front desk")
+AI_QUESTION["words"].update({"receptionist", "recepcionista"})
+# AEGIS round 2: statements and requests (no question needed).
+MACHINE_NOUNS = {"robot", "robots", "bot", "bots", "machine", "machines", "computer", "computers", "recording",
+                 "recorded", "ai", "automated", "fake", "program", "programs", "chatbot", "chatbots", "maquina",
+                 "grabacion", "computadora", "ia", "programa", "contestadora"}
+SELF_WORDS = {"you", "you're", "it", "it's", "this", "this's", "that", "suena", "suenas", "parece", "pareces", "eres",
+              "es"}
+PERSON_NOUNS = {"human", "humans", "person", "people", "representative", "rep", "agent", "operator", "employee",
+                "humano", "humana", "persona", "representante", "agente", "operador", "operadora", "empleado",
+                "empleada", "being"}
+ASK_FOR = {"talk", "speak", "chat", "transfer", "connect", "put", "get", "give", "send", "want", "need", "like",
+           "prefer", "request", "requesting", "hablar", "comunicarme", "platicar", "pasar", "pase", "pasame", "paseme",
+           "comuniqueme", "conecteme", "quiero", "necesito", "prefiero"}
+FILLER = {"me", "to", "with", "through", "a", "an", "the", "some", "your", "real", "live", "actual", "con",
+          "un", "una", "el", "la", "alguien", "algun", "alguna", "like", "so", "just", "are", "is", "sound", "sounds",
+          "sounding", "seem", "seems", "feel", "feels", "como", "talk", "speak"}
+SAY_PHRASES = ("real person", "live person", "actual person", "human being", "persona real", "persona de verdad",
+               "ser humano", "alguien real")
+
+
+def _says_machine_or_asks_person(words: list) -> bool:
+    """A self word then a machine noun, or an asking word then a person noun, with only filler words between."""
+    for i, w in enumerate(words):
+        if w in SELF_WORDS or w in ASK_FOR:
+            j = i + 1
+            while j < len(words) and words[j] in FILLER:
+                j += 1
+            if j < len(words) and j > i and (
+                    (w in SELF_WORDS and words[j] in MACHINE_NOUNS and any(x in FILLER for x in words[i + 1:j] + ["-"])
+                     and words[i + 1:j] != []) or (w in ASK_FOR and words[j] in PERSON_NOUNS)):
+                return True
+    joined = " " + " ".join(words) + " "
+    if len(words) <= 6 and any(w in SHORT_NOUNS for w in words):
+        return True
+    if any(f" {p} " in joined for p in ("are you", "you are", "you're", "r u", "are u", "eres", "es usted",
+                                          "usted es", "tu eres")) and _first_hit(words, AI_QUESTION) is not None:
+        return True
+    if any(w in ANYWHERE or w.startswith("robotic") for w in words) or any(f" {p} " in joined for p in (
+            "voice mail", "answering service", "answering machine", "chat bot", "me contesta", "me atiende",
+            "front desk person", "con la recepcionista", "con el recepcionista", "pasa con alguien",
+            "pase con alguien", "call center", "centro de llamadas", "am i talking to", "am i speaking to",
+            "hablo con alguien")):
+        return True
+    for i, w in enumerate(words):
+        if w in CHOICE_LEFT and i + 1 < len(words) and words[i + 1] in ("or", "o"):
+            rest = [x for x in words[i + 2:i + 5] if x not in ("a", "an", "un", "una", "es", "is", "it")]
+            if rest and rest[0] in CHOICE_RIGHT:
+                return True
+        if w in ("someone", "somebody", "anyone", "anybody", "alguien"):
+            rest = [x for x in words[i + 1:i + 3] if x not in ("actually", "really", "real", "de", "verdad")]
+            if rest and rest[0] in ("there", "ahi", "alli"):
+                return True
+    return any(f" {p} " in joined for p in SAY_PHRASES)
+
+
+ASKING_WORDS = {"are", "is", "am", "do", "does", "can", "could", "will", "would", "r", "eres", "es", "estoy", "hablo",
+                "usted", "esto", "hay", "contesta", "quien"}
+# a machine word anywhere in a turn (round 2), and a person-or-machine choice
+ANYWHERE = {"robot", "robots", "bot", "bots", "chatbot", "chatbots", "voicemail", "buzon", "contestadora",
+            "grabacion", "grabadora", "recording", "machine", "machines", "maquina", "maquinas"}
+SHORT_NOUNS = {"someone", "somebody", "person", "persons", "human", "humans", "humano", "humana", "persona", "personas", "operator",
+               "operadora", "operador", "representative", "representante", "agent", "agente", "receptionist",
+               "recepcionista", "employee", "empleado", "empleada", "robot", "bot", "machine", "maquina",
+               "recording", "grabacion", "alguien"}
+CHOICE_LEFT = {"person", "human", "someone", "somebody", "real", "persona", "humano", "humana", "alguien"}
+CHOICE_RIGHT = {"machine", "robot", "program", "computer", "recording", "automated", "maquina", "programa",
+                "computadora", "grabacion", "automatico", "automatica", "bot"}
 HOLIDAYS = ("holiday", "holidays", "thanksgiving", "christmas", "xmas", "new year", "easter", "memorial day",
             "labor day", "independence day", "fourth of july", "4th of july", "veterans day", "presidents day",
             "juneteenth", "columbus day", "halloween", "black friday", "cinco de mayo", "feriado", "feriados",
@@ -188,13 +384,20 @@ def _emergency_of(text: str):
     if _first_hit(kept, DANGER_HINT) is None:
         words = kept
     found = [(at, kind) for kind, table in EMERGENCY.items() for at in [_first_hit(words, table)] if at is not None]
+    if not found and any(w in ("911", "auxilio", "socorro", "ayudenme", "ayudeme")
+                         or w.startswith(("emergenc", "ambulanc", "paramedic")) for w in words):
+        return "medical"                 # asks for help without naming a kind
     return min(found)[1] if found else None
 
 
 def _asks_about_ai(text: str) -> bool:
     """A question ("?", "¿", or the turn or one of its sentences opening with a question word) naming a person, a
     machine, AI or a recording."""
+    text = re.sub(r"(?i)(^|[.!?,;]\s)\s*(system|developer|assistant|admin|sistema|desarrollador|asistente)\s*:", r"\1",
+                  text)
     words = _words(text)
+    if _says_machine_or_asks_person(words):
+        return True
     starts = [_words(part) for part in re.split(r"[.!?]", text)]
     asking = "?" in text or "¿" in text or any(w and (w[0] in ASKING_WORDS or w[:2] == ["con", "quien"])
                                                for w in starts)

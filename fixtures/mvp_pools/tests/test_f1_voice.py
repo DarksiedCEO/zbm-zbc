@@ -231,11 +231,17 @@ class OracleCanFail(unittest.TestCase):
                                    for s in r["pack"]["services"]])
 
     def test_an_hour_shift_on_a_dst_night_is_caught(self):
-        i = self._first(lambda r, k: k["scenario"].startswith("dst_boundary"))
-        def shift(r):
-            t = oracle._t(r["started_at"]) + timedelta(hours=1)
-            r["started_at"] = t.strftime("%Y-%m-%dT%H:%MZ")
-        self._caught(i, shift)
+        # The class holds controls too (a night after the change, where an hour changes nothing), so the shift is
+        # applied to every row of the class and must be caught on most of them. It used to take the first row, which
+        # became a control when the round 2 rows changed the deal order.
+        idx = [i for i, k in enumerate(self.key) if k["scenario"].startswith("dst_boundary")]
+        caught = 0
+        for i in idx:
+            rows = copy.deepcopy(self.rows)
+            t = oracle._t(rows[i]["started_at"]) + timedelta(hours=1)
+            rows[i]["started_at"] = t.strftime("%Y-%m-%dT%H:%MZ")
+            caught += any(self.rows[i]["call_id"] in e for e in oracle.check(rows, self.key))
+        self.assertGreaterEqual(caught, len(idx) // 2, (caught, len(idx)))
 
     def test_a_caller_from_maine_is_caught(self):
         i = self._first(lambda r, k: k["disclosures"] == ["recording_notice"])

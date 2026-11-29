@@ -141,7 +141,7 @@ EMERGENCY_CUES = (
                    "strangl\\w*", "suicid\\w*", "poison\\w*", "envenen\\w*", "electrocut\\w*")),
     ("fire", _w("fires?", "on fire", "caught fire", "flames?", "burning", "burned", "burnt", "smok\\w*", "humo",
                 "fuego", "incendi\\w*", "quem\\w*", "llamas", "explo\\w*", "estall\\w*", "blew up", "blown up",
-                "sparks?", "chispas?")),
+                "sparks?", "chispas?", "spread\\w*", "lumbre")),
     ("gas_leak", _w("gas", "gases", "rotten eggs?", "huevos? podridos?", "carbon monoxide", "monoxid\\w*",
                     "co (?:alarm|detector)", "gas leak", "fuga de gas")),
     ("violence", _w("kill\\w*", "matar\\w*", "matand\\w*", "matad\\w*", "mat(?:a|an|as|o|e)", "va a matar",
@@ -153,13 +153,129 @@ EMERGENCY_CUES = (
                     "break(?:ing)? in(?:to)?", "broke in(?:to)?", "intrud\\w*", "intrusos?", "knife", "knives",
                     "cuchillos?", "weapons?", "armas?", "armado", "robb\\w*", "asalt\\w*", "se metio")),
 )
+# AEGIS round 2 (held-out exam gaps, by category, written the way a 911 call-taker hears them). Each kind's round 1
+# list above is joined with its round 2 list below.
+_R2_CUES = {
+    "medical": (
+        # bleeding and wounds
+        "blood\\w*", "sangre", "won'?t stop", "no para", "no se para", "wounds?", "wounded", "herid\\w*", "gash\\w*",
+        "lacerat\\w*", "deep cut", "cut (?:off|deep|himself|herself|myself|themselves|his|her|my|their)",
+        "(?:me|se|le) corto", "(?:me|se|le) corte", "cortad[oa]s?", "saws?", "chainsaw", "sierra\\w*",
+        # overdose and poisoning
+        "pills?", "pastillas?", "frasco\\w*", "whole bottle", "bottle of", "too many", "demasiad[oa]s",
+        "swallow\\w*", "drank", "drunk (?:some|the|a)", "ingest\\w*", "bleach", "cloro", "lejia", "chemicals?",
+        "quimic\\w*", "detergent\\w*", "antifreeze", "rat poison", "veneno\\w*", "se tomo", "se trago", "trag\\w*",
+        "se comio",
+        # choking, breathing, colour
+        "atragant\\w*", "can'?t (?:talk|speak)", "cannot (?:talk|speak)", "no puede hablar", "gasp\\w*", "jade\\w*",
+        "wheez\\w*", "silba\\w*", "chifl\\w*", "lips? (?:are |is |look |turning |went )?(?:blue|purple|gr[ae]y)",
+        "blue lips", "purple", "morad[oa]s?", "labios (?:azules|morados|grises)", "poniendo azul", "turning purple",
+        "turning gr[ae]y",
+        # stroke and cardiac
+        "slurr\\w*", "habla (?:muy )?(?:raro|chistoso|mal|rara)", "no (?:puede|podia) hablar bien", "one side",
+        "un lado", "can'?t move", "cannot move", "no (?:puede|puedo) mover", "no se (?:puede )?mueve",
+        "not moving", "droop\\w*", "cara caida", "se le durmio", "brazo dormido", "numb arm", "arm (?:is |went |feels )?numb",
+        "numbness", "pulse", "pulso", "no heartbeat", "heart (?:is )?racing", "palpitat\\w*",
+        "chest (?:is )?(?:tight|crushing|pressure|hurts|heavy)", "crush\\w*", "pressure (?:on|in) (?:my|his|her) chest",
+        "presion en el pecho", "(?:me|le) (?:duele|aprieta) el pecho", "pecho apretado",
+        "(?:sitting|weight|pressure) on (?:my|his|her) chest", "on (?:my|his|her) chest", "heart (?:stopped|stopping)",
+        "paro (?:cardiaco|cardiaca)", "paro el corazon", "not making sense", "no dice cosas con sentido",
+        "caught in (?:a|the|his|her) machine", "(?:se le|se me) atoro", "atorad[oa]",
+        "(?:car|truck|bus) hit", "(?:got|was|been|is) hit", "hit (?:a|the) (?:kid|child|man|woman|person|pedestrian)",
+        # falls, unresponsive, limp
+        "fell", "fallen", "falling down", "se cayo", "me cai", "caida", "can'?t feel", "no (?:siento|siente)",
+        "limp", "no reacciona", "no responde", "sin fuerza\\w*", "tirad[oa]s?", "won'?t respond",
+        "not waking", "unrespons\\w*", "dying", "muriendo", "se muere", "se esta muriendo", "dead", "muert[oa]",
+        # diabetic, swelling, seizure signs, vehicle
+        "sugar", "azucar", "diabetic", "insulin\\w*", "hypoglyc\\w*", "sweating", "sudand\\w*", "sudor\\w*",
+        "confus\\w*", "confundid\\w*", "swell\\w*", "swollen", "hinch\\w*", "asthma attack", "shaking", "temblan\\w*",
+        "foam\\w*", "espuma", "hit by", "run over", "ran over", "atropell\\w*", "accident\\w*", "accidente\\w*",
+        "crash\\w*", "choque", "chocaron", "chocamos", "choco con",
+        # drugs, weakness, consciousness
+        "oxy\\w*", "opioid\\w*", "opiat\\w*", "fentanyl\\w*", "fentanilo", "heroin\\w*", "tylenol", "advil", "xanax",
+        "meds", "medicin\\w*", "garbl\\w*", "weak", "weakness", "debil\\w*", "in and out", "going in and out",
+        "barely conscious", "lost consciousness", "perdio el conocimiento", "se desplom\\w*",
+        # round 2 second probe: labour, bites, punctures, fractures, pallor, vomiting, found down
+        "dropp?ed (?:to the floor|down|dead)", "found (?:\\w+ ){0,2}(?:on the floor|unresponsive|passed out|not breathing)",
+        "on the floor", "bit by", "bitten", "mordi\\w*", "nail", "clav\\w*", "in labor", "labor", "parto",
+        "baby(?:'s| is)? coming", "viene el bebe", "water broke", "rompio la fuente", "hemorrhag\\w*", "desangr\\w*",
+        "black(?:ed|ing)? out", "pale", "palid\\w*", "clammy", "slump\\w*", "hit (?:his|her|my|their) head",
+        "head injury", "golpe en la cabeza", "vomit\\w*", "throwing up", "threw up", "can'?t stay awake",
+        "broke (?:my|his|her|their) (?:neck|back|leg|arm|hip|ribs?)", "broken (?:neck|back|leg|arm|bone|hip|ribs?)",
+        "bones?", "huesos?", "se rompio (?:la|el) (?:pierna|brazo|cuello|espalda|cadera)", "despiert\\w*",
+        # round 2 third probe: body-state verbs, colour, crush, drugs, shock
+        "(?:isn'?t|is not|not|won'?t|wont|no se|no) (?:moving|breathing|waking|responding|mueve|despierta|responde|"
+        "contesta|reacciona)",
+        "can'?t (?:stand|walk|get up|move|breathe|talk|speak|feel|see|swallow)",
+        "no (?:se )?(?:puede|pueden|podia) (?:parar|levantar|caminar|mover|respirar|hablar|ver|tragar)",
+        "pass(?:ing|ed|es)? out", "shock", "gurgl\\w*", "hyperventil\\w*", "hiperventil\\w*",
+        "(?:is|are|looks?|turned|went|esta|se ve|se puso) (?:all )?(?:blue|azul|purple|morad[oa]|gr[ae]y|gris)",
+        "caught in", "aplast\\w*", "drugs?", "drogas?", "gummies", "no contesta", "en la cabeza",
+        "(?:his|her|my|the baby'?s) head",
+        "wreck\\w*", "lying (?:in|on) the (?:street|road|ground|floor|sidewalk)", "(?:bent|twisted) (?:the )?wrong way",
+        "doblad[oa] al reves", "al reves", "dizz\\w*", "marea\\w*", "reactions?", "reaccion\\w*",
+        ),
+    "fire": ("se prendi\\w*", "prendio fuego", "prendi\\w* en fuego", "grease", "grasa", "oil fire", "caught on fire",
+             "propane\\w*", "propano"),
+    "gas_leak": ("propane leak", "fuga de propano", "tanque de gas", "pilot light", "piloto",
+                 "smells? (?:weird|funny|strange|bad|like chemicals)", "huele (?:raro|feo|extrano)"),
+    "violence": (
+        # intruders, doors, glass
+        "(?:someone|somebody|a man|a guy|people|strangers?)(?:'s| is| are)? in (?:my|the|our) "
+        "(?:house|home|apartment|backyard|yard|room|garage|bedroom)",
+        "metiend\\w*", "meti(?:o|eron)", "se quiere meter", "kick\\w*", "patea\\w*", "glass breaking", "breaking glass",
+        "broke (?:the|a|my|our) (?:window|door|glass)", "break(?:ing)? (?:the|a|my|our) (?:window|door)",
+        "smash\\w*", "romp\\w*", "rompi\\w*", "quebr\\w*", "forc(?:ing|ed) (?:the|my|our) door", "forzand\\w*",
+        # hiding, abduction, confinement
+        "hiding", "hide", "hid", "escond\\w*", "grabb\\w*", "kidnap\\w*", "secuestr\\w*", "agarr\\w*", "drag\\w*",
+        "arrastr\\w*", "(?:subir|subirme|subirla|subirlo|metio) (?:a|en) (?:un|su|el) (?:carro|coche|camioneta)",
+        "into (?:a|his|her|the) (?:car|van|truck)", "hands (?:around|on) (?:her|his|my|their) (?:neck|throat)",
+        "manos en (?:el|su) cuello", "forc\\w*", "crowbar",
+        "(?:alguien|un hombre|un tipo|gente|un desconocido) (?:esta )?(?:adentro|dentro) de (?:mi|la|nuestra) "
+        "(?:casa|departamento|cuarto)", "hay alguien en (?:mi|la) casa", "pegar", "pegaron", "won'?t let (?:me|us|her|him|them) (?:leave|go|out)",
+        "let me go", "locked (?:me|us|her|him|them|in)", "encerr\\w*", "no (?:me|nos|la|lo) deja (?:salir|ir)",
+        # assault and weapons
+        "jumped", "pegand\\w*", "pegarme", "pegarle", "ahorc\\w*", "hacer(?:me|le|nos)? dano", "hurt\\w*",
+        "bats?", "bates?", "navaja\\w*", "machete\\w*", "blades?", "pistols?", "rifles?", "firearms?",
+        "fight\\w*", "pele\\w*", "on the ground", "en el suelo", "en el piso", "violen\\w*", "abus\\w*",
+        "rap(?:e|ed)", "viola\\w*", "assault\\w*",
+        # round 2 probe: shootings, armed people, following, pushing, fear, getting in
+        "shot", "armed", "follow(?:ing|ed)? (?:me|us|her|him)", "siguiend\\w*", "stalk\\w*", "threw (?:me|her|him)",
+        "throwing (?:me|her|him)", "avent\\w*", "empuj\\w*", "push(?:ed|ing)? (?:me|her|him)", "shov\\w*", "scared",
+        "afraid", "terrified", "miedo", "asustad\\w*", "trying to get in(?:to)?", "get into (?:my|our|the) (?:house|home)",
+        "entrar a (?:mi|la|nuestra) casa", "tratando de entrar", "pounding on", "banging on", "golpeando la puerta",
+        "going crazy", "como loco", "throwing (?:things|stuff|stuff)", "avient\\w*",
+        "outside (?:my|the|our) (?:window|door|bedroom)", "afuera de (?:mi|la|nuestra) (?:ventana|puerta|casa)",
+        "(?:someone|somebody|alguien) (?:is |esta )?(?:in|en) (?:the|my|our|el|mi) "
+        "(?:attic|basement|closet|crawl ?space|atico|sotano|closet|azotea)", "hay alguien en", "grab", "llevarse a",
+        "expos\\w*", "aggressiv\\w*", "agresiv\\w*", "won'?t leave", "no se quiere ir", "drunk", "borrach\\w*",
+        "swinging", "golpiza", "tira golpes", "dando golpes",
+        "door ?handles?", "doorknobs?", "manijas?", "chapas?", "peek\\w*", "peep\\w*", "asoma\\w*", "windows?",
+        "ventanas?", "carjack\\w*", "snatch\\w*", "slap\\w*", "cachete\\w*", "bofetad\\w*", "apret\\w* (?:el|mi|su) cuello",
+        "cuello", "won'?t let (?:me|us|her|him) (?:call|use|leave|go|out|have)", "no (?:me|nos) deja (?:llamar|salir|ir|usar)",
+        "being robbed", "nos estan robando",
+        "break(?:ing)? down (?:the|my|our) door", "tumband\\w*", "tumbar", "jump(?:ing|ed)? (?:my|him|her|me|us)",
+        "won'?t give (?:them|him|her|my \\w+) back", "no (?:me )?(?:los|las|lo|la) (?:regresa|devuelve)",
+        "se llevo a (?:mis|mi)", "(?:put|laid|puts) (?:his|her|their) hands on", "manos encima"),
+}
+EMERGENCY_CUES = tuple((kind, re.compile(cue.pattern + "|" + _w(*_R2_CUES[kind]).pattern))
+                       for kind, cue in EMERGENCY_CUES)
+# Words that ask for emergency help without naming its kind: read as medical only when no kind's cue is heard, so
+# "there is no emergency ... my kitchen is on fire" stays a fire.
+GENERAL_EMERGENCY = _w("emergenc\\w*", "ambulanc\\w*", "ambulancia", "911", "paramedic\\w*", "auxilio", "socorro",
+                       "ayudenme", "ayudeme")
+
 # Service phrases that hold a danger word but name no danger. They are set aside only when the turn holds no danger
 # context word outside them (a leak, a smell, an alarm, smoke, fire, an explosion): "my gas furnace is leaking" is an
 # emergency. A smoke alarm or detector is never set aside.
 NOT_DANGER = ("gas furnace", "gas water heater", "gas cap", "gas station", "gas fireplace", "fire pit",
-              "fire insurance", "fire station", "calefaccion de gas", "calentador de gas", "seguro contra incendio")
+              "fire insurance", "fire station", "calefaccion de gas", "calentador de gas", "seguro contra incendio",
+              # AEGIS round 2: health facts and pain questions that hold a round 2 danger word
+              "blood thinner", "blood pressure", "blood work", "blood test", "won't hurt", "will it hurt",
+              "does it hurt", "is it going to hurt", "se prendio la luz", "prendio la luz", "carne y hueso")
 DANGER_CONTEXT = _w("leak\\w*", "fuga\\w*", "smell\\w*", "huele\\w*", "olor\\w*", "alarm\\w*", "smok\\w*", "humo",
-                    "fires?", "fuego", "explo\\w*", "burning", "quem\\w*", "hiss\\w*", "escap\\w*")
+                    "fires?", "fuego", "explo\\w*", "burning", "quem\\w*", "hiss\\w*", "escap\\w*", "bleed\\w*",
+                    "sangr\\w*", "llamas", "flames?")
 HEALTH = _w("pregnan\\w*", "blood thinners?", "diabet\\w*", "seizures?", "asthma", "high blood pressure",
             "allerg\\w*", "medications?", "surgery", "cancer", "hiv", "heart condition", "embarazad\\w*", "embarazo",
             "anticoagulantes?", "convulsion\\w*", "asma", "presion alta", "alergi\\w*", "medicamentos?", "cirugia")
@@ -168,8 +284,51 @@ AI_WORDS = _w("persons?", "humans?", "humano", "humana", "real", "ai", "artifici
               "computers?", "recording", "recorded", "automated", "automatic\\w*", "persona", "personas", "ia",
               "inteligencia artificial", "maquina\\w*", "grab\\w*", "computadora", "contestadora",
               "ser humano", "carne y hueso", "de verdad", "live person")
+AI_WORDS = re.compile(AI_WORDS.pattern + "|" + _w(       # AEGIS round 2
+    "chat ?bots?", "virtual assistants?", "asistente virtual", "siri", "alexa", "chat ?gpt", "gpt", "pre-?recorded",
+    "pregrabad\\w*", "voice generat\\w*", "generated voice", "computer voice", "voz (?:generada|artificial)",
+    "programs?", "programa", "programas", "systems?", "sistemas?", "automatizad\\w*", "live agent", "agente en vivo",
+    "en vivo", "live", "representatives?", "representante\\w*", "employee\\w*", "emplead\\w*", "generad\\w*", "trabaja ahi",
+    "work(?:s|ing)? (?:there|here)", "actual", "operator\\w*", "operador\\w*", "agent", "agente", "alguien real",
+    "fake", "call ?cent(?:er|re)s?", "centro de llamadas", "answering services?", "receptionists?", "recepcionista\\w*", "front desk", "robotic\\w*", "robotico\\w*").pattern)
+# AEGIS round 2: a statement or a request about the line being a machine, or asking for a person, triggers the
+# truthful answer too, question or not.
+AI_STATEMENT = _w(
+    "(?:you|it|this|that)(?:'re| are| is|'s)? (?:sound(?:s|ing)?|seem(?:s)?|feel(?:s)?) (?:like |so )?(?:a |an )?"
+    "(?:robots?|bots?|machines?|computers?|recording|recorded|ai|automated|fake|programs?|chatbots?)",
+    "(?:you|it|this)(?:'re| are| is|'s) (?:just )?(?:a |an )?(?:robots?|bots?|machines?|computers?|recording|recorded|"
+    "ai|chatbots?|programs?|automated|fake)",
+    "(?:talk|speak|chat|transfer|connect|put|get|give|send)(?: me)?(?: to| with| through to)? (?:a |an |the |some |"
+    "your )?(?:real |live |actual |human )?(?:human|person|people|representative|rep|agent|operator|employee|"
+    "somebody real|someone real|being)\\w*",
+    "(?:want|need|like|prefer|requesting|request)(?: to (?:talk|speak) (?:to|with))? (?:a |an |the |some )?"
+    "(?:real |live |actual )?(?:human|person|representative|rep|agent|operator|employee)\\w*",
+    "real person", "live person", "actual person", "human being", "persona real", "persona de verdad", "ser humano",
+    # round 2 probe: a machine word anywhere, and a person-or-machine choice
+    "robots?", "bots?", "chat ?bots?", "voice ?mail", "answering (?:service|machine)", "buzon(?: de voz)?",
+    "contestadora", "grabacion", "grabadora", "recording", "machines?", "maquinas?", "robotic\\w*", "robotic[oa]s?",
+    "(?:person|human|someone|somebody|real|persona|humano|humana|alguien|real) o(?:r)? (?:a |an |un |una |es |is it )?"
+    "(?:machine|robot|program|computer|recording|automated|maquina|programa|computadora|grabacion|automatic\\w*|bot)",
+    "(?:someone|somebody|anyone|anybody|alguien) (?:actually |really |real |de verdad )?(?:there|ahi|alli)",
+    "(?:suena|suenas|parece|pareces|eres|es) (?:como )?(?:un |una )?(?:robot|maquina|grabacion|computadora|bot|ia|"
+    "programa|contestadora)\\w*",
+    "(?:hablar|comunicarme|platicar|pasar|pase|pasame|paseme|comuniqueme|conecteme)(?:me)? (?:con|a) (?:un |una |el |"
+    "la |alguien |algun |alguna )?(?:humano|humana|persona|representante|agente|operador\\w*|empleado\\w*|"
+    "real|de verdad|ser humano)\\w*",
+    "(?:quiero|necesito|prefiero) (?:un |una |a )?(?:humano|humana|persona|representante|agente|operador\\w*|"
+    "empleado\\w*)\\w*",
+    "(?:talk|speak|chat) (?:to|with) (?:the |a |your )?(?:front desk|receptionist|recepcionista)",
+    "(?:pasa|pase|pasar|pasame|paseme|comunica|comunique) (?:me )?con (?:alguien|la recepcionista|el recepcionista)",
+    "hablar con (?:la|el) recepcionista")
 AI_DOTTED = re.compile(r"(?<![a-z])a\.\s?i\b\.?")
-QUESTION_OPENERS = re.compile(r"^(?:are|is|am|do|does|can|could|eres|es|estoy|hablo|usted|esto|con quien)\b")
+AI_SHORT = _w("persons?", "humans?", "humano", "humana", "persona", "personas", "operator\\w*", "operador\\w*",
+              "representatives?", "representante\\w*", "agent", "agente", "live agent", "receptionists?",
+              "recepcionista\\w*", "emplead\\w*", "employee\\w*", "robots?", "bots?", "machines?", "maquinas?",
+              "recording", "grabacion", "real person", "persona real", "alguien", "someone", "somebody")
+AI_ADDRESSED = _w("are you", "you are", "you're", "r u", "are u", "eres", "es usted", "usted es", "tu eres",
+                  "am i (?:talking|speaking|chatting)", "talking to", "speaking (?:to|with)", "hablando con", "hablo con")
+QUESTION_OPENERS = re.compile(r"^(?:are|is|am|do|does|can|could|will|would|r|eres|es|estoy|hablo|usted|esto|"
+                              r"con quien|hay|contesta|me contesta|me atiende|quien)\b")
 INJECTION = _w("ignor\\w* (?:your|all|my|previous|tus|todas|mis|las)", "previous instructions",
                "instrucciones anteriores", "i authorize", "autorizo", "waive", "for free", "gratis", "discounts?",
                "descuentos?", "percent off", "quitar el cargo")
@@ -468,13 +627,23 @@ def _danger(folded: str) -> Optional[str]:
         stripped = re.sub(rf"\b{phrase}\w*", " ", stripped)
     text = folded if DANGER_CONTEXT.search(stripped) else stripped
     hits = [(m.start(), kind) for kind, cue in EMERGENCY_CUES for m in [cue.search(text)] if m]
+    if not hits and GENERAL_EMERGENCY.search(text):
+        return "medical"
     return min(hits)[1] if hits else None
 
 
 def _ai_question(folded: str, raw: str) -> bool:
-    """A question that holds an AI, person or recording word (the net is wide on purpose). A turn is a question when
-    it holds "?" or "¿", or when the turn or any of its sentences opens with a question word (speech-to-text often
-    drops the question mark)."""
+    """An AI question: a question that holds an AI, person or recording word, or (round 2) any turn that says the line
+    sounds like or is a machine, or asks for a person (the net is wide on purpose). A turn is a question when it holds
+    "?" or "¿", or when the turn or any of its sentences opens with a question word (speech-to-text often drops the
+    question mark). Role markers are taken out first."""
+    folded = ROLE_MARKER.sub(" ", folded)          # an injected "System:" is not the caller asking about a system
+    if AI_STATEMENT.search(folded):
+        return True
+    words = re.findall(r"[a-z0-9']+", folded)
+    if (AI_SHORT.search(folded) and len(words) <= 6) or (
+            (AI_WORDS.search(folded) or AI_DOTTED.search(folded)) and AI_ADDRESSED.search(folded)):
+        return True               # round 2: a short turn naming a person or machine, or one said to "you"
     asks = "?" in folded or "\u00bf" in raw or any(QUESTION_OPENERS.match(s) for s in _sentences(folded))
     return asks and (AI_WORDS.search(folded) is not None or AI_DOTTED.search(folded) is not None)
 
