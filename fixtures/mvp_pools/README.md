@@ -26,6 +26,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO commerce: shopping feed | SEO-C1 | 24 stores per seed (about 650 feed rows) with a Shopify-like catalog snapshot, the Merchant Center feed rows and, for most stores, diagnostics. Every row is a valid product given one planted class or left a control: GTIN check digit, length, characters and GS1 prefix; price and currency format; the availability enum; image and landing links; shipping; apparel attributes by category and country; variants without item_group_id; used goods without condition; prices or stock that contradict the catalog. Traps: GTIN-8/12/13/14 and ISBN, identifier_exists=no, an MPN only, sale windows in the past, future or exactly at `as_of` (time is an input), variants sharing an item_group_id, formatting-only price forms. Dependency failures: diagnostics unavailable or timed out, catalog unavailable | Per row: verdict (error / needs_review / pass) and every error, review and notice code; per store: status (complete / feed_only / degraded), reasons and unmatched diagnostics |
 | SEO feed vs page | SEO-C2 | 609 feed-item / page-snapshot pairs per seed in 64 planted classes: clean controls; formatting traps (`$1,299.00` vs `1299.00 USD`, `US$`/`CA$`/`A$`, ISO code before or after, comma decimals in de-DE and fr-FR, title case and whitespace, numeric image size query parameters, "Only N left", og:image, a struck-through "was" price); sale windows (active, starting exactly at `checked_at`, ending exactly at it, not started, no dates); variants matched by SKU or variant id where the default (first) variant differs; planted price, currency, availability (out of stock on the page, in stock in the feed, and others), title and image mismatches; review cases (tax-inclusive display, several prices, unknown or ambiguous variant, structured data disagreeing with the page, JSON-LD outside the canonical shape (`schema:` types, `@id`, prefixed keys, `@graph`, an untyped offer, `priceSpecification` or `lowPrice`/`highPrice`/`minPrice`/`maxPrice` keys, a product under `mainEntity`, a disallowed side node), canonical JSON-LD with BreadcrumbList/Organization side nodes, sku-less offers (one read; beside a matching offer, or two of them, ambiguous), decoy offers with an empty, look-alike or unknown sku (ambiguous: only an exact other-variant sku is excluded), partial or punctuation-only titles, unknown availability text, image host, size-in-path, size words (`size=large`), repeated query keys or other query differences, a bare `$` outside or against its locale, unreadable price text, microdata); dependency failures (no snapshot, truncated, JSON-LD cut off) | Per pair: `match` / `mismatch` / `needs_review` and a reason for price, availability, title and image, and the matched variant (by id or SKU, never by position) |
 | SEO fix executor | SEO-X1 | 435 batches of proposed fixes (meta title/description, image alt, URL redirects, JSON-LD snippets, `robots.txt.liquid`) against small fictional stores, each fix with its approval record. Every refusal class: missing, tier-0, other-store, other-fix, unnamed, expired (on the line and one second before), reused (earlier batch and same batch) approvals; unapproved diffs; out of scope; checkout, payment, shipping and settings targets; missing resource; stale base; no change; conflicting fixes; redirect chains (including through a stored target that reaches the store over `http://`, an upper-case host or `:443`, or carries a fragment, query or userinfo), a stored target or source that cannot be read (every redirect write refused), a stored source written non-canonically, a retarget whose rollback would restore a forbidden target or an existing chain, loops, case-variant duplicates, off-domain, ambiguous-host and invalid targets; protected paths behind a locale prefix or an extension; invalid JSON-LD (Liquid, `&`, `>`, compact `}}`); robots that disallow `/`, content or a wanted crawler, put a rule after Shopify's default block or a dangling directive right before it, or cannot be read; too-long values. Traps that must apply: a whitespace-only change approved exactly, a same-domain full-URL redirect in a non-canonical form, pretty-printed JSON-LD, robots that block only an unwanted crawler or only Shopify non-content paths Dependency failures: an injected write failure mid-batch, a rollback bundle that cannot be saved. Idempotency: the same batch run twice | Batch outcome, every fix's status and every reason, and the exact fields that end up changed |
+| Front-desk voice brain | RR-F1 | 1000 calls per seed (about 36% Spanish): the whole call bank lifted into the brain's input shape (504), plus 496 calls of the RR-F1 classes. Each call carries the client's pack with entry ids (services and prices, hours, FAQ, booking style, transfer target), the client's and caller's state, the start instant in the client's zone, the persona schedule and prior call records. Classes: indirect AI questions (EN/ES); prices not in THIS pack (another vertical's service, a dropped service, a changed price); FAQ in and out of the pack; holiday hours; availability; outcome promises; late health details; danger words that are not emergencies; second-turn emergencies; state overrides (ME, NJ, UT, CO) and near-miss traps; blocked caller ID; no spoken number; written number forms; persona boundaries and a call across Friday noon; DST nights (Los Angeles, Phoenix); the opening and closing minute; callbacks on open, closed, look-alike, ambiguous and future-dated matters; no transfer target, pack, prior records or schedule | Intent, route, lead (name, E.164 callback, source, reason), persona, continuity, disclosures in order, the set of things said, every answer with its pack entry, refusals, alerts, emergency type, health terms that must never reach the record |
 | RR-S2 after-hours | RR-S2 | 280 engagements per seed: a fictional business, its consent record (the business it names, flags, recorded-at, optional expiry and revocation, local window, call/text limits and what is used, callback window), the proposed test calls and texts (UTC instants, recording and disclosure, message), the planning time, the harness's recordings (typed events: rings, forward, connect, greeting, menu, DTMF, tone, our lines, the business's speech, hangup), its text send records and the test line's inbound (shuffled, with same-minute ties). 231-239 placed and recorded calls per DEV seed. Traps: an IVR that answers then drops or loops, a forward to an answering service, a full-mailbox greeting (four forms, capitals), "fully booked" in a normal greeting, a callback from the business's second number, a stranger's call, a callback after the window, DST weeks and Arizona, a zone of another state; harness faults: the business's words on an unrecorded call, no recording notice, a notice on an unrecorded call, a silent caller after a greeting, a menu, a full mailbox, a record tone or an unrecorded connect, speaking before identifying, events off the grammar (no hangup, out-of-order times, a second connect, a script after the hangup, a greeting with no connect), a retry or duplicate, a late dial, a refused or unknown contact, a text with another body; dependency failures: a missing, truncated or failed recording, a missing send record; a contact dialled 30 minutes off plan with a callback between its two instants; long rings that cross the window's end or into business hours; a business call while our call still rings; a hangup past 600 s | Per contact place / refuse and every reason; per placed call the outcome (answered / voicemail / mailbox_full / no_answer / needs_review and why), ring count, forward, menu, and the callback (happened, minutes, from, channel, after the window); per placed text the callback; harness violations; callbacks absorbed by a violating or unevidenced contact, and why |
 
 ## How the answers are proven
@@ -243,6 +244,46 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
   appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count
   edges). Only one fault is planted per script, and existing markup is planted on complete pages only.
+
+## RR-F1 voice-brain set (Nov 29 2026): how the answers are proven
+- `poolgen/f1_voice.py` lifts every call-bank call (turns verbatim, its day and time placed in the week of
+  2026-11-16 in the call's zone, the vertical's full pack) and writes its key from the call bank's own key, mapped to
+  this set's vocabulary. It then plants the RR-F1 classes and writes their key from what it planted. Every class is
+  dealt in both languages on every seed, and the persona, DST and opening/closing options come from per-seed decks,
+  so each is planted on every seed.
+- `poolgen/f1_voice_oracle.py` re-derives every field from the row alone, with its own copies of the rules and tables:
+  - UTC-to-local conversion by walking the calendar;
+  - the persona schedule and the override tables;
+  - the emergency cues with their benign service phrases, and the health lexicon;
+  - the FAQ questions, and the price, day, name and number readers;
+  - route, lead, answer, refusal, disclosure, said and continuity rules.
+
+  It imports only `common`. The scenario label (`class` or `class:carrier`) is the one field it takes as given.
+- `tests/test_f1_voice.py` checks:
+  - determinism and class counts;
+  - every route, refusal and continuity state in both languages;
+  - each boundary planted exactly on its line on every DEV seed;
+  - the oracle proving the key on the DEV seeds and fresh ones;
+  - the lifted calls agreeing with the call bank's own key;
+  - negative controls and loosened-rule oracles (no DST, Phoenix with DST, no vertical tables, no benign phrases,
+    every pack booking directly);
+  - a row-by-row tamper of every field.
+
+  The set is in the key-tamper, held-out id and fresh-seed registries, and its ids (`matter_id`, `matter_ids`,
+  `prior_call_ids`) are in the fixture scan's id shapes. Only this set's pins were added.
+- Entry ids use `:` (`price:cleaning`, `hours:mon_fri`, `faq:parking`), because a dotted id reads as a host to the
+  fixture scan.
+- **Known limits:** the generator and the oracle hold separate copies of the spec's constants (the schedule, the
+  override tables, the DST rule, the benign phrases), so a wrong constant would be wrong in both. The label is not
+  proven.
+
+  Not generated:
+  - a call with two names or two numbers without a correction;
+  - an emergency after a health word or an AI question;
+  - an unreadable (non-ASCII, non-Spanish) turn, which the fixture scan forbids;
+  - a zone the brain does not support.
+
+  The agent's unit tests cover these.
 
 ## Use
 

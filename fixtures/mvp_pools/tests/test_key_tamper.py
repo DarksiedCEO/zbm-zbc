@@ -1,6 +1,6 @@
 """Every non-label field of every answer key is proven: changing any one of them, or adding or dropping a row, is caught.
 
-Labels (the planted class names a set is organised by: pool-B classes are re-derived, but the call bank's
+Labels (the planted class names a set is organised by: pool-B classes are re-derived, but the call bank's and F1's
 ``scenario``, F2/F4 ``case`` and F5 ``episode`` are names) are excluded from the field sweep by name below. The
 caller's name and the health terms are re-derived from the call text and swept row by row, not just once per field.
 """
@@ -20,6 +20,8 @@ from poolgen import (
     call_bank,
     ci_watch,
     ci_watch_oracle,
+    f1_voice,
+    f1_voice_oracle,
     f3_transcripts,
     frontdesk_oracle,
     frontdesk_sets,
@@ -51,6 +53,7 @@ SETS = {
     "seo_l7": (*review_replies.generate(SEED), review_replies_oracle.check, set()),
     "seo_x4": (*redirects.generate(SEED), redirects_oracle.check, set()),
     "seo_c3": (*ai_crawlers.generate(SEED), ai_crawlers_oracle.check, set()),
+    "f1": (*f1_voice.generate(SEED), f1_voice_oracle.check, {"scenario"}),
 }
 
 

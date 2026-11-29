@@ -18,6 +18,11 @@ fail-closed stand-ins.
 call against the single consent record per (client, number); certified on the shared MVP fixture pool. Not wired to
 any route or provider. Rules and certification: ADR 0014, amendment "RR-F5 consent / STOP keeper".
 
+**RR-F1 front-desk voice brain** (`src/voice_brain.py`, MVP front-desk team): the deterministic decision layer for one
+call (Janine / Avery): intent, route, lead, persona, disclosures, answers cited to the pack, refusals and alerts.
+Text track only (no audio, no LLM); nothing in the service imports it, so live voice stays off. Rules, pool and bars:
+`docs/adr/0014-amendments/2026-11-29-rr-f1.md`.
+
 ## Run
 
 ```bash
