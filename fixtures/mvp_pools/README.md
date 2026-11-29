@@ -20,13 +20,17 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
+| SEO technical: redirects | SEO-X4 | 50 fictional sites per seed, each a migration map of 10-16 old URLs (at least 500 URL rows): the old URL list with content keys, the new site's live pages with keys, and the crawl (status, Location as sent, absolute or root-relative, and the 200 body's key). Same-host clean-ups, restructures and host moves; folder and legacy query paths. 404/410, redirects to a 404, chains of 2-4 hops, loops, existing redirects to the home page or a parent, 200 "not found" pages, temporary redirects, case and trailing-slash variants, query URLs sharing one path. Traps: the same URL in another form (host case, :443, empty path) needs no redirect; a topic the new site lacks is never sent home or to its parent. Dependency failures: no crawl row, a failed fetch, 5xx/429/403, a lost hop, a redirect with no Location | Per old URL: state, hops, action (none / redirect / person), the one target and the reason |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
 `poolgen/oracle.py` (pool B, call bank), `poolgen/frontdesk_oracle.py` (F2, F3, F4, F5), `poolgen/seo_local_oracle.py`
 (L4, L5, using its own address, city/state/ZIP, website and phone normalisation), `poolgen/local_ops_oracle.py` (L1 by
 diffing each listing against the record and reading the edit log; L6 from the scenario, with its own message patterns,
-English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) and `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions). The oracles rebuild **every
+English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) and `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions), and `poolgen/redirects_oracle.py`
+(SEO-X4: walks every old URL through the crawl with its own `urllib.parse` normalisation and re-derives the state, hops,
+action, target and reason from the three lists alone; the generator writes each answer from the class it planted, never
+by running rules). The oracles rebuild **every
 field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`; pool-B
 classes are re-derived too; F3's `need` is the caller's purpose, a label the oracle only bounds to the allowed
 vocabulary), and require the rows to match the subjects one to one.
@@ -188,3 +192,12 @@ module), so it is byte-identical on every Python version and platform.
   <number> el mejor número para devolverle la llamada?") and the caller's "Yes." / "Sí." after the read-back. The F3
   oracle requires it for the callback. Answer keys are unchanged; the three dev-seed `f3_transcripts.jsonl` pins
   were regenerated. Generator version string kept at v0.2 (no other pool changed).
+- **Nov 28 2026 — SEO-X4 redirect set added** (`poolgen/redirects.py`, `poolgen/redirects_oracle.py`,
+  `tests/test_redirects.py`; also registered in `tests/test_key_tamper.py`, the held-out id test and the fixture scan's
+  id shapes as `site_id`). New pins for `seo_x4_sites.jsonl` and `seo_x4_answers.jsonl` only; no other set's files or
+  pins changed. Coverage is by construction: item slots 4 and 5 of every site are dealt from a per-seed deck of
+  every class, so each of the 20 answer classes is planted at least twice on any seed (pure random draws missed a rare
+  class on about 1 seed in 150). **Known limits:** the oracle and the generator are written apart, but both encode the same spec rules,
+  so a wrong rule would be wrong in both. Not generated: a walk past 10 hops, a 200 with no content key, a Location
+  that is not an http(s) URL, percent-encodings, dot segments and fragments, and a permanent hop that lands on a second
+  copy of the page (`retarget`); the agent's own tests cover these.
