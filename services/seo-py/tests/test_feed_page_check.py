@@ -203,9 +203,11 @@ def test_unknown_availability_is_reviewed(feed_av, text, reason):
 def test_jsonld_that_agrees_is_quiet_and_schema_org_forms_are_read():
     for avail in ("InStock", "https://schema.org/InStock", "http://schema.org/InStock"):
         assert one(feed(), page(structured_data=[product_ld(avail=avail)]))[0] == ALL_MATCH
-    graph = {"@context": "https://schema.org/", "@graph": [{"@type": "BreadcrumbList"}, {
-        "@type": "Product", "offers": [{"@type": "Offer", "price": 1299.00, "priceCurrency": "USD"}]}]}
-    assert one(feed(), page(structured_data=[ld(graph)]))[0] == ALL_MATCH          # single offer, no sku: used
+    nodes = [{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Home"}]},
+        {"@context": "https://schema.org", "@type": "Product", "offers": [
+            {"@type": "Offer", "price": 1299.00, "priceCurrency": "USD"}]}]
+    assert one(feed(), page(structured_data=[ld(nodes)]))[0] == ALL_MATCH          # single offer, no sku: used
 
 
 @pytest.mark.parametrize("block, field", [
@@ -249,9 +251,15 @@ def test_microdata_is_not_read_so_price_and_availability_are_reviewed():
     assert r["price"] == r["availability"] == "structured_data_unread"
 
 
-def test_a_jsonld_page_with_no_product_or_no_offers_has_nothing_to_cross_check():
-    for obj in ({"@type": "Organization"}, {"@type": "Product"}, {"@type": "Product", "offers": []}, 5, "text"):
+def test_a_canonical_product_without_offers_has_nothing_to_cross_check():
+    for obj in ({"@type": "Product"}, {"@type": "Product", "offers": []}):
         assert one(feed(), page(structured_data=[ld(obj)]))[0] == ALL_MATCH
+
+
+def test_jsonld_without_exactly_one_product_is_not_canonical():
+    for obj in ({"@type": "Organization"}, 5, "text", [], [{"@type": "WebSite"}]):
+        r = one(feed(), page(structured_data=[ld(obj)]))[1]
+        assert r["price"] == r["availability"] == "structured_data_ambiguous"
 
 
 # ---------------------------------------------------------------- variants: by id or SKU, never by position
@@ -575,7 +583,8 @@ def test_aegis_r1_the_fifteen_digit_bound_is_exact():
     assert (v["price"], r["price"]) == ("needs_review", "feed_price_unreadable")
     v, r = one(feed(), page(price_texts=["$1," + grouped + ".00"]))
     assert (v["price"], r["price"]) == ("needs_review", "page_price_unreadable")
-    obj = {"@type": "Product", "sku": "SKU-HFCB-10", "offers": {"sku": "SKU-HFCB-10", "price": "1" + big + ".00"}}
+    obj = {"@type": "Product", "sku": "SKU-HFCB-10",
+           "offers": {"@type": "Offer", "sku": "SKU-HFCB-10", "price": "1" + big + ".00"}}
     assert one(feed(), page(structured_data=[ld(obj)]))[1]["price"] == "structured_data_ambiguous"
 
 
@@ -589,7 +598,7 @@ def test_aegis_r1_a_hostile_ambient_decimal_context_changes_nothing(prec):
         v, r = one(feed(price="12999.99 USD"), page(price_texts=["$12,999.98"]))
         assert (v["price"], r["price"]) == ("mismatch", "price_differs")
         assert one(feed(price="12999.99 USD"), page(price_texts=["$12,999.99"]))[0]["price"] == "match"
-        obj = {"@type": "Product", "offers": {"price": 12999.99, "priceCurrency": "USD"}}
+        obj = {"@type": "Product", "offers": {"@type": "Offer", "price": 12999.99, "priceCurrency": "USD"}}
         assert one(feed(price="12999.99 USD"), page(price_texts=["$12,999.99"], structured_data=[ld(obj)]))[0] \
             == ALL_MATCH
         obj["offers"]["price"] = 12999.98
@@ -602,7 +611,7 @@ def test_aegis_r1_a_hostile_ambient_decimal_context_changes_nothing(prec):
 def test_aegis_r1_jsonld_prices_are_read_as_exact_digit_text(price, verdict):
     for value in (price, _raw(price)):
         r = one(feed(), page(structured_data=[{"format": "json-ld", "text":
-                                               '{"@type":"Product","offers":{"price":%s}}' % value}]))
+                                               '{"@type":"Product","offers":{"@type":"Offer","price":%s}}' % value}]))
         if verdict == "match":
             assert r[0]["price"] == "match"
         else:
@@ -625,7 +634,7 @@ def _raw(text):
                                          {"maxPrice": "1"}, {"Price": "1"}, {"PRICE": "1299.00"},
                                          {"priceRange": "$$"}])
 def test_aegis_r1_price_like_keys_the_checker_does_not_read_force_review(offer_extra):
-    offer = {"sku": "SKU-HFCB-10", "price": "1299.00", "priceCurrency": "USD", **offer_extra}
+    offer = {"@type": "Offer", "sku": "SKU-HFCB-10", "price": "1299.00", "priceCurrency": "USD", **offer_extra}
     v, r = one(feed(), page(structured_data=[ld({"@type": "Product", "offers": offer})]))
     assert (v["price"], r["price"]) == ("needs_review", "structured_data_ambiguous")
     untyped = {k: v for k, v in offer.items() if k not in ("price",)}
@@ -634,24 +643,25 @@ def test_aegis_r1_price_like_keys_the_checker_does_not_read_force_review(offer_e
 
 
 def test_aegis_r1_a_price_on_the_product_itself_forces_review():
-    obj = {"@type": "Product", "price": "5.00", "offers": {"price": "1299.00"}}
+    obj = {"@type": "Product", "price": "5.00", "offers": {"@type": "Offer", "price": "1299.00"}}
     assert one(feed(), page(structured_data=[ld(obj)]))[1]["price"] == "structured_data_ambiguous"
 
 
 def test_aegis_r1_price_valid_until_is_read_and_ignored():
-    obj = {"@type": "Product", "offers": {"price": "1299.00", "priceValidUntil": "2026-12-31"}}
+    obj = {"@type": "Product", "offers": {"@type": "Offer", "price": "1299.00", "priceValidUntil": "2026-12-31"}}
     assert one(feed(), page(structured_data=[ld(obj)]))[0] == ALL_MATCH
 
 
 @pytest.mark.parametrize("ptype, otype", [("https://schema.org/Product", "https://schema.org/Offer"),
                                           ("http://schema.org/Product", "http://schema.org/Offer"),
                                           ("schema:Product", "schema:Offer"), (["Product"], ["Offer"])])
-def test_aegis_r1_iri_type_forms_are_normalised_and_checked(ptype, otype):
-    obj = {"@type": ptype, "offers": {"@type": otype, "sku": "SKU-HFCB-10", "price": "1199.00"}}
-    v, r = one(feed(), page(structured_data=[ld(obj)]))
-    assert (v["price"], r["price"]) == ("needs_review", "structured_data_conflict")
-    obj["offers"]["price"] = "1299.00"
-    assert one(feed(), page(structured_data=[ld(obj)]))[0] == ALL_MATCH
+def test_aegis_r1_iri_type_forms_are_never_read_as_agreeing(ptype, otype):
+    """Round 2 ruling: only the bare string types are canonical; IRI or list forms are reviewed, never matched."""
+    for price in ("1199.00", "1299.00"):
+        obj = {"@type": ptype, "offers": {"@type": otype, "sku": "SKU-HFCB-10", "price": price}}
+        v, r = one(feed(), page(structured_data=[ld(obj)]))
+        assert (v["price"], r["price"], r["availability"]) == (
+            "needs_review", "structured_data_ambiguous", "structured_data_ambiguous")
 
 
 @pytest.mark.parametrize("obj", [
@@ -695,3 +705,122 @@ def test_aegis_r1_the_catch_all_turns_an_unforeseen_error_into_value_error(monke
     with pytest.raises(ValueError) as e:
         fpc.check_pair(pair())
     assert isinstance(e.value.__cause__, RuntimeError)
+
+
+# ---------------------------------------------------------------- AEGIS round 2 (a6b99623): canonical-only JSON-LD
+SCHEMA = "https://schema.org"
+
+
+def _ld_reasons(*docs):
+    return one(feed(price="12.00 USD"), page(price_texts=["$12.00"], structured_data=[ld(d) for d in docs]))
+
+
+def _reviewed(r):
+    return r[0]["price"] == r[0]["availability"] == "needs_review" and \
+        r[1]["price"] == r[1]["availability"] == "structured_data_ambiguous"
+
+
+def test_aegis_r2_repro_full_iri_property_keys():
+    """repro_ld_iri_keys.py: a property written as its full schema.org IRI was not read, and the field matched."""
+    assert _reviewed(_ld_reasons({"@context": SCHEMA + "/", "@type": "Product", "offers": {
+        "@type": "Offer", SCHEMA + "/availability": SCHEMA + "/OutOfStock"}}))
+    assert _reviewed(_ld_reasons({"@context": SCHEMA, "@type": "Product", "offers": {
+        "@type": "Offer", SCHEMA + "/availability": SCHEMA + "/OutOfStock"}}))
+    assert _reviewed(_ld_reasons({"@context": SCHEMA, "@type": "Product", SCHEMA + "/offers": {
+        "@type": "Offer", "price": "99.00", "priceCurrency": "USD"}}))
+    assert _reviewed(_ld_reasons({"@type": "Product", "offers": {"@type": "Offer", "schema:price": "99.00"}}))
+
+
+@pytest.mark.parametrize("docs", [
+    [{"@context": SCHEMA, "@graph": [{"@type": "Product", "@id": "#p", "offers": {"@id": "#o"}},
+                                {"@id": "#o", "price": "99.00", "priceCurrency": "USD"}]}],
+    [{"@context": SCHEMA, "@type": "Product", "offers": {"@id": "#o"}},
+     {"@context": SCHEMA, "@id": "#o", "price": "99.00", "priceCurrency": "USD"}],
+    [{"@context": SCHEMA, "@graph": [{"@type": "Product", "@id": "#p", "name": "Plush Cat Bed"},
+                                {"@id": "#p", "offers": {"price": "99.00", "priceCurrency": "USD"}}]}],
+    [{"@context": SCHEMA, "@graph": [{"@type": "Product", "offers": {"@id": "#o"}},
+                                {"@id": "#o", "availability": SCHEMA + "/OutOfStock"}]}],
+    [{"@type": "Product", "@id": "#p", "offers": {"@type": "Offer", "price": "12.00"}}],
+    [{"@type": "Product", "offers": {"@type": "Offer", "@id": "#o", "price": "12.00"}}]])
+def test_aegis_r2_repro_id_references_and_merging(docs):
+    """repro_ld_id_ref.py: an offer or product merged by @id was read as empty, and the price matched. Ruling: no
+    @id anywhere (refused on the Product too: the simpler choice)."""
+    assert _reviewed(_ld_reasons(*docs))
+
+
+def test_aegis_r2_repro_offer_level_context():
+    """repro_ld_nested_context.py: a @context on the offer remapped price, and the price matched."""
+    ctx = {"price": "http://example.com/listPrice", "amount": "http://schema.org/price"}
+    assert _reviewed(_ld_reasons({"@type": "Product", "offers": {"@context": ctx, "@type": "Offer", "price": "12.00",
+                                                                 "amount": "99.00"}}))
+    assert _reviewed(_ld_reasons({"@context": ctx, "@type": "Product", "offers": {"@type": "Offer", "price": "12.00"}}))
+    assert _reviewed(_ld_reasons({"@type": "Product", "offers": {"@context": SCHEMA, "@type": "Offer", "price": "12.00"}}))
+    assert _reviewed(_ld_reasons({"@context": SCHEMA + "/", "@type": "Product", "offers": {"@type": "Offer"}}))
+
+
+def test_aegis_r2_repro_repeated_image_query_key():
+    """repro_img_dupkey.py: id=1&id=2 vs id=2&id=1 was sorted into a match."""
+    u = "https://cdn.shop-abc.test/img/a?"
+    for a, b in ((u + "id=1&id=2", u + "id=2&id=1"), (u + "width=1&width=2", u + "width=1"), (u + "v=1", u + "v=1&v=1")):
+        v, r = one(feed(image_link=a), page(image_url=b))
+        assert (v["image"], r["image"]) == ("needs_review", "image_query_repeated")
+
+
+@pytest.mark.parametrize("price", ["12e3", "12e0", "1.2E1", "12E+0", "-12.00", "12.", ".5"])
+def test_aegis_r2_a_price_with_an_exponent_or_sign_is_reviewed(price):
+    for value in (price, json.dumps(price)):
+        r = one(feed(price="12.00 USD"), page(price_texts=["$12.00"], structured_data=[{"format": "json-ld", "text":
+                '{"@type":"Product","offers":{"@type":"Offer","price":%s}}' % value}]))
+        assert r[0]["price"] == "needs_review", value
+
+
+@pytest.mark.parametrize("obj", [
+    {"@type": "Product", "offers": {"@type": ["Offer", "Thing"], "price": "12.00"}},
+    {"@type": "Product", "offers": {"@type": ["Offer"], "price": "12.00"}},
+    {"@type": ["Product"], "offers": {"@type": "Offer", "price": "12.00"}},
+    {"@type": "Product", "offers": {"price": "12.00"}},
+    {"@type": "Product", "offers": {"@type": "AggregateOffer", "lowPrice": "12.00"}},
+    {"@type": "Product", "offers": {"@type": "Offer", "price": "12.00", "offers": {"@type": "Offer"}}},
+    {"@type": "Product", "offers": {"@type": "Offer", "price": "12.00", "priceSpecification": {"price": "1"}}},
+    {"@type": "Product", "offers": {"@type": "Offer", "price": "12.00", "warranty": "1 year"}},
+    {"@type": "Product", "offers": {"@type": "Offer", "price": None}},
+    {"@type": "Product", "offers": {"@type": "Offer", "price": "12.00", "seller": {"name": "A", "url": "x"}}},
+    {"@type": "Product", "offers": {"@type": "Offer", "seller": {"@type": "Store", "name": "A"}}},
+    {"@type": "Product", "review": {"@type": "Review"}, "offers": {"@type": "Offer"}},
+    {"@type": "Product", "name": None}, {"@type": "Product", "name": ["a"]}, {"@type": "Product", "sku": 12},
+    {"@type": "Product", "brand": {"@type": "Brand", "name": "A", "logo": "x"}},
+    {"@type": "Product", "@graph": []}, {"@type": "Product", "@reverse": {}}, {"@type": "Product", "a/b": "x"},
+    {"@type": "Product", "a:b": "x"}, {"@type": "Product", "offers": "free"},
+    [{"@type": "Product"}, {"@type": "Product"}], [{"@type": "Product"}, {"@type": "Review"}],
+    [{"@type": "Product"}, {"@type": "WebPage", "mainEntity": {"@type": "Product"}}],
+    [{"@type": "Product"}, {"@type": "WebPage", "about": {"offers": {"price": "1"}}}],
+    [{"@type": "Product"}, {"@type": "WebPage", "x": {"@type": "schema:Offer"}}],
+    [{"@type": "Product"}, {"@type": "WebPage", "x": {"@context": SCHEMA}}],
+    [{"@type": "Product"}, {"@type": "WebPage", "x": {"@id": "#p"}}],
+    [{"@type": "Product"}, {"@type": "WebPage", "x": {"s:y": 1}}],
+    [{"@type": "Product"}, 5], [[{"@type": "Product"}]],
+    [{"@type": "Product"}, {"@context": SCHEMA + "/", "@type": "WebSite"}],
+    [{"@type": "Product"}, {"@context": {"price": "x"}, "@type": "WebSite"}],
+    [{"@type": "Product"}, {"@context": [SCHEMA], "@type": "Organization"}],
+    {"@type": "Product", "offers": {"@type": "Offer", "sku": 12}},
+    {"@type": "Product", "offers": {"@type": "Offer", "availability": ["InStock"]}},
+    {"@type": "Product", "offers": {"@type": "Offer", "url": {"a": "b"}}},
+    {"@type": "Product", "offers": {"@type": "Offer", "priceCurrency": None}},
+    {"@type": "Product", "offers": {"@type": "Offer", "itemCondition": True}}])
+def test_aegis_r2_anything_outside_the_canonical_shape_is_ambiguous(obj):
+    assert _reviewed(_ld_reasons(obj))
+
+
+def test_aegis_r2_the_canonical_shape_is_read():
+    canonical = [
+        {"@context": SCHEMA, "@type": "Product", "name": "Plush Cat Bed", "sku": "SKU-HFCB-10", "image": ["a", "b"],
+         "brand": {"@type": "Brand", "name": "Acme"}, "gtin13": "0001",
+         "offers": {"@type": "Offer", "sku": "SKU-HFCB-10", "price": "12.00", "priceCurrency": "USD",
+                    "availability": SCHEMA + "/InStock", "url": "https://shop-abc.test/p", "itemCondition": "NewCondition",
+                    "priceValidUntil": "2026-12-31", "seller": {"@type": "Organization", "name": "Acme"}}},
+        {"@context": "http://schema.org", "@type": "WebSite", "name": "Acme", "url": "https://shop-abc.test/"},
+        [{"@type": "Organization", "name": "Acme", "address": {"@type": "PostalAddress", "streetAddress": "1 Main"}},
+         {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home"}]}]]
+    assert _ld_reasons(*canonical)[0] == ALL_MATCH
+    canonical[0]["offers"]["price"] = "13.00"
+    assert _ld_reasons(*canonical)[1]["price"] == "structured_data_conflict"

@@ -189,6 +189,24 @@ class Traps(unittest.TestCase):
                     broken += 1
         self.assertGreaterEqual(broken, dict(feed_page.CASES)["ld_broken"])
 
+    def test_both_json_ld_paths_are_exercised(self):
+        """AEGIS round 2: the pool carries no @context, so check it still reads the canonical shape on most JSON-LD
+        rows (and cross-checks offers there) while the non-canonical forms are planted too."""
+        canonical = other = 0
+        for s in SUBJ:
+            docs = [json.loads(b["text"]) for b in (s["page"] or {}).get("structured_data", [])
+                    if b["format"] == "json-ld" and not (s["page"]["truncated"] or CASE[s["pair_id"]] == "ld_broken")]
+            if docs:
+                if feed_page_oracle._canonical(docs) is None:
+                    other += 1
+                else:
+                    canonical += 1
+        self.assertGreaterEqual(canonical, 300)
+        self.assertGreaterEqual(other, 30)
+        for case in ("ld_id_ref", "ld_prefixed_key", "ld_graph_wrap", "ld_untyped_offer", "ld_iri_type",
+                     "ld_extra_nodes", "image_query_repeated"):
+            self.assertIn(case, CASE.values())
+
     def test_held_out_ids_share_nothing_with_dev(self):
         dev = {k["pair_id"] for k in KEY}
         fresh = {k["pair_id"] for k in feed_page.generate(FRESH)[1]}

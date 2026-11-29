@@ -9,17 +9,18 @@ The rules (spec draft v0.1 plus the fixed forms the pool uses), applied in this 
 2. Price: expected = the sale price when one is given and its window holds ``checked_at`` (start inclusive, end
    exclusive; no window = always on), else the regular price. ``needs_review`` for: no price text, more than one,
    tax-inclusive display, a microdata block (not read), a text outside the fixed money forms of the page's locale,
-   a bare ``$`` outside en-US/en-CA/en-AU, structured data it cannot read as one offer (a Product or Offer nested
-   below the top level, or an offer with a price-like key other than price / priceCurrency / priceValidUntil), a
-   JSON-LD offer disagreeing with the visible price (``schema:`` type prefixes read as the bare name), a bare ``$``
-   whose locale currency is not the feed's. ``mismatch`` for an explicit other currency or another amount.
+   a bare ``$`` outside en-US/en-CA/en-AU, JSON-LD that is not in the canonical shape (``_canonical``: one
+   Product with ``@type`` exactly "Product" and allow-listed keys, Offers with ``@type`` exactly "Offer" and
+   allow-listed keys, other top-level nodes only of ignored types with no offer, price or product inside, the
+   schema.org ``@context`` string only at the top, no ``@id``, ``@graph``, ``schema:`` prefixes or other ``@`` keys),
+   a JSON-LD offer disagreeing with the visible price, a bare ``$`` whose locale currency is not the feed's. ``mismatch`` for an explicit other currency or another amount.
 3. Availability: the feed's value and the page text mapped onto Merchant Center's four values; ``needs_review`` for
-   no text, a microdata block, a text outside the fixed list, a nested Product or Offer, a JSON-LD offer disagreeing; ``mismatch`` if they differ.
+   no text, a microdata block, a text outside the fixed list, non-canonical JSON-LD, a JSON-LD offer disagreeing; ``mismatch`` if they differ.
 4. Title: NFKC, case and whitespace aside equal (or the page title plus the matched variant's label) is a ``match``;
    the same letters and digits with other punctuation, or one title a word-prefix of the other, ``needs_review``;
    otherwise ``mismatch``.
 5. Image: the matched variant's image, else the main image, else og:image. Size query parameters (width, height,
-   w, h, size) whose value is digits, or digits "x" digits, are ignored (any other value is part of the address); another host or scheme, a size token in the path, or other query parameters differing,
+   w, h, size) whose value is digits, or digits "x" digits, are ignored (any other value is part of the address); a query key repeated in either address, ``needs_review``; another host or scheme, a size token in the path, or other query parameters differing,
    ``needs_review``; another path, ``mismatch``.
 """
 
@@ -56,7 +57,8 @@ CASE_LABELS = frozenset((
     "title_punctuation", "availability_unknown", "image_query_differs", "image_host_differs", "image_path_size",
     "dollar_ambiguous", "currency_inferred", "price_unreadable", "microdata", "og_image_fallback",
     "page_value_missing", "page_missing", "page_truncated", "ld_broken", "ld_price_spec", "ld_iri_type",
-    "ld_nested_product", "image_size_word"))
+    "ld_nested_product", "image_size_word", "ld_id_ref", "ld_prefixed_key", "ld_graph_wrap", "ld_untyped_offer",
+    "ld_extra_nodes", "ld_side_node", "image_query_repeated"))
 TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(Z|[+-]\d\d:\d\d)")
 
 
@@ -111,39 +113,97 @@ def _split_url(url: str):
         return None
     scheme, host, path, query = m.groups()
     params = sorted(tuple(p.split("=", 1)) for p in (query or "").split("&") if p)
+    if len({p[0] for p in params}) != len(params):
+        return "repeated"
     # a size parameter is ignored only when its value is digits, or digits "x" digits; a word is part of the identity
     return scheme, host, path, [p for p in params
                                 if not (p[0] in SIZE_KEYS and len(p) == 2 and re.fullmatch(r"\d+(?:x\d+)?", p[1]))]
 
 
-def _kind(obj) -> str:
-    k = obj.get("@type") if isinstance(obj, dict) else None
-    return k[len("schema:"):] if isinstance(k, str) and k.startswith("schema:") else k
+# The canonical JSON-LD shape (AEGIS round 2 ruling), written out here independently of the checker.
+CONTEXTS = ("https://schema.org", "http://schema.org")
+IGNORED = ("BreadcrumbList", "Organization", "WebSite", "WebPage")
+PRODUCT_FIELDS = ("@context", "@type", "name", "description", "sku", "gtin", "gtin8", "gtin12", "gtin13", "gtin14",
+                  "mpn", "image", "url", "color", "size", "material", "category", "brand", "offers")
+OFFER_FIELDS = ("@type", "price", "priceCurrency", "availability", "sku", "url", "itemCondition", "priceValidUntil",
+                "seller")
+NAME = re.compile(r"[A-Za-z][A-Za-z0-9]{0,39}")
 
 
-def _nested_typed(obj, top: bool = True) -> bool:
-    """A Product or Offer below the top level, outside the root Product's own offers."""
-    if isinstance(obj, dict):
-        if not top and _kind(obj) in ("Product", "Offer"):
-            return True
-        return any(_nested_typed(v, False) for k, v in obj.items() if not (top and k == "offers"))
-    if isinstance(obj, list):
-        return any(_nested_typed(v, False) for v in obj)
-    return False
+def _side_node_ok(node, top=True) -> bool:
+    if isinstance(node, list):
+        return all(_side_node_ok(v, False) for v in node)
+    if not isinstance(node, dict):
+        return True
+    for k, v in node.items():
+        if k == "@context" and top:
+            if v not in CONTEXTS or not isinstance(v, str):
+                return False
+        elif k == "@type":
+            if not isinstance(v, str) or not NAME.fullmatch(v) or re.search("product|offer", v, re.I):
+                return False
+        elif not NAME.fullmatch(k) or re.search("price|offer", k, re.I) or not _side_node_ok(v, False):
+            return False
+    return True
+
+
+def _small_object(x, types) -> bool:
+    return (isinstance(x, dict) and set(x) <= {"@type", "name"} and x.get("@type", types[0]) in types
+            and all(isinstance(v, str) for v in x.values()))
+
+
+def _canonical(lds: list):
+    """The one Product of a canonical set of JSON-LD documents, or None."""
+    nodes = []
+    for d in lds:
+        items = d if isinstance(d, list) else [d]
+        if not items or not all(isinstance(n, dict) for n in items):
+            return None
+        nodes += items
+    products = [n for n in nodes if isinstance(n.get("@type"), str) and n["@type"] == "Product"]
+    if len(products) != 1:
+        return None
+    p = products[0]
+    if not set(p) <= set(PRODUCT_FIELDS) or ("@context" in p and not (isinstance(p["@context"], str)
+                                                                      and p["@context"] in CONTEXTS)):
+        return None
+    for k, v in p.items():
+        if k == "image" and isinstance(v, list) and all(isinstance(i, str) for i in v):
+            continue
+        if k == "brand" and _small_object(v, ("Brand", "Organization")):
+            continue
+        if k not in ("@type", "@context", "offers") and not isinstance(v, str):
+            return None
+    offers = p.get("offers", [])
+    for o in offers if isinstance(offers, list) else [offers]:
+        if not isinstance(o, dict) or not set(o) <= set(OFFER_FIELDS) or o.get("@type") != "Offer":
+            return None
+        for k, v in o.items():
+            if k == "seller":
+                if not _small_object(v, ("Organization", "Person")):
+                    return None
+            elif not isinstance(v, str) and not (k == "price" and isinstance(v, (int, float)) and
+                                                 not isinstance(v, bool)):
+                return None
+    if not all(n is p or (isinstance(n.get("@type"), str) and n["@type"] in IGNORED and _side_node_ok(n))
+               for n in nodes):
+        return None
+    return p
 
 
 def _offer(lds: list, sku: str):
-    """The item's offer, "ambiguous", or None."""
-    for obj in lds:
-        if _nested_typed(obj):
-            return "ambiguous"
-    for obj in lds:
-        if isinstance(obj, dict) and _kind(obj) == "Product":
-            offers = obj.get("offers")
-            for o in offers if isinstance(offers, list) else [offers]:
-                if isinstance(o, dict) and o.get("sku") == sku:
-                    return o
-    return None
+    """The item's offer, "ambiguous", or None (nothing to cross-check)."""
+    if not lds:
+        return None
+    p = _canonical(lds)
+    if p is None:
+        return "ambiguous"
+    offers = p.get("offers", [])
+    offers = offers if isinstance(offers, list) else [offers]
+    mine = [o for o in offers if o.get("sku") == sku]
+    if len(mine) == 1:
+        return mine[0]
+    return "ambiguous" if offers else None
 
 
 def derive(row: dict) -> dict:
@@ -207,8 +267,7 @@ def _price(row, feed, page, src, offer, microdata):
     if isinstance(got, str):
         return "needs_review", got
     cents, pcur, explicit = got
-    if offer == "ambiguous" or (offer is not None and any(
-            "price" in k.lower() and k.lower() not in ("price", "pricecurrency", "pricevaliduntil") for k in offer)):
+    if offer == "ambiguous":
         return "needs_review", "structured_data_ambiguous"
     if offer is not None:
         ow, of = offer["price"].split(".")
@@ -263,6 +322,8 @@ def _image(feed, page, variant):
     a, b = _split_url(feed["image_link"]), _split_url(url)
     if a is None or b is None:
         return "needs_review", "image_url_unreadable"
+    if "repeated" in (a, b):
+        return "needs_review", "image_query_repeated"
     if a[:2] != b[:2]:
         return "needs_review", "image_host_differs"
     if a[2] != b[2]:

@@ -16,15 +16,18 @@ Classes (per seed, shuffled):
   parameters, "Only N left", an og:image that differs from the main image, a struck-through "was" price, sale windows
   (active, starting exactly now, ended exactly now, not started, no dates), variants matched by SKU and by variant
   id where the default (first) variant differs, a feed title carrying the variant label, preorder and backorder,
-  og:image used when the page has no main image;
+  og:image used when the page has no main image, canonical JSON-LD with ignored node types (a BreadcrumbList, an
+  Organization) beside the product;
 - planted mismatches: price, an active sale not shown, a sale still shown after it ended, an explicit other currency,
   out of stock on the page while in stock in the feed (and other availability differences), title, image path, the
   matched variant differing while the first variant agrees with the feed, and two faults at once;
 - needs-review cases: tax-inclusive display, several prices on the page (single and bundle), a feed id no variant
   carries, a feed id that is one variant's SKU and another's id, structured data that disagrees with the visible
-  price or availability (also with ``schema:Product``/``schema:Offer`` types), structured data with a price key the
-  checker does not read (``priceSpecification``, ``lowPrice``/``highPrice``, ``minPrice``, ``maxPrice``), a product
-  nested under a page's ``mainEntity``, an image size parameter holding a word (``size=large``, ``width=auto``), a partial title, a punctuation-only title difference, an availability text outside the
+  price or availability, JSON-LD outside the canonical shape (``schema:Product``/``schema:Offer`` types, a key the
+  checker does not read such as ``priceSpecification`` or ``lowPrice``/``highPrice``, a product nested under a page's
+  ``mainEntity``, an ``@id`` on the offer or product, a ``schema:``-prefixed property key, a ``@graph`` wrapper, an
+  offer without ``@type``, a disallowed node beside the product), an image size parameter holding a word
+  (``size=large``, ``width=auto``), a repeated image query key, a partial title, a punctuation-only title difference, an availability text outside the
   fixed set, an image whose other query parameters, host or size-in-path differ, a bare ``$`` outside a dollar locale,
   a bare ``$`` whose locale currency is not the feed's, a price text that cannot be read, microdata the checker
   does not read, a page with no price text, availability text, title or image;
@@ -91,7 +94,9 @@ CASES = (
     ("variant_differs", 10), ("two_faults", 10),
     ("tax_inclusive", 10), ("multiple_prices", 10), ("variant_not_found", 5), ("variant_ambiguous", 5),
     ("ld_conflict_price", 5), ("ld_conflict_availability", 5), ("ld_price_spec", 5), ("ld_iri_type", 5),
-    ("ld_nested_product", 5), ("image_size_word", 5), ("title_partial", 10), ("title_punctuation", 5),
+    ("ld_nested_product", 5), ("image_size_word", 5), ("ld_id_ref", 5), ("ld_prefixed_key", 5),
+    ("ld_graph_wrap", 5), ("ld_untyped_offer", 5), ("ld_extra_nodes", 10), ("ld_side_node", 5),
+    ("image_query_repeated", 5), ("title_partial", 10), ("title_punctuation", 5),
     ("availability_unknown", 5), ("image_query_differs", 5), ("image_host_differs", 5), ("image_path_size", 5),
     ("dollar_ambiguous", 3), ("currency_inferred", 3), ("price_unreadable", 5), ("microdata", 5),
     ("og_image_fallback", 5), ("page_value_missing", 8),
@@ -245,12 +250,34 @@ def _jsonld(pm: dict, s: Stream) -> str:
            "offers": offers[0] if pm["product"] is not None else offers}
     if pm["product"] is not None:
         obj["sku"] = pm["product"]["sku"]
+    obj = {k: v for k, v in obj.items() if v is not None}     # a null value is not the canonical shape
     if pm.get("ld_iri"):            # the schema: compact IRI form of the types (an https IRI would fail the host scan)
         obj["@type"] = "schema:Product"
         for o in offers:
             o["@type"] = "schema:Offer"
+    target = obj["offers"] if pm["product"] is not None else obj["offers"][pm["match_index"]]
+    form = pm.get("ld_form")
+    if form == "id_ref":            # an @id on the offer or the product (a node reference)
+        (target if s.chance(1, 2) else obj)["@id"] = "#" + s.pick(("offer", "o1", "product"))
+    elif form == "prefixed_key":    # a compact-IRI property key, which a JSON-LD processor expands
+        key = s.pick(("availability", "price"))
+        target["schema:" + key] = target.pop(key)
+    elif form == "untyped_offer":
+        del target["@type"]
     if pm.get("ld_nested"):         # the product sits under a page's mainEntity, where it is not read
         obj = {"@type": "WebPage", "name": pm["title"], "mainEntity": obj}
+    if form == "graph_wrap":
+        obj = {"@graph": [obj]}
+    elif form == "extra_nodes":     # canonical: ignored node types beside the product, which is still read
+        crumbs = {"@type": "BreadcrumbList", "itemListElement": [
+            {"@type": "ListItem", "position": j + 1, "name": n} for j, n in enumerate(("Home", "Cats"))]}
+        org = {"@type": "Organization", "name": "Fixture Shop", "url": "https://" + pm["host"] + "/"}
+        obj = s.shuffled([obj, crumbs] + ([org] if s.chance(1, 2) else []))
+    elif form == "side_node":       # a node beside the product that is not on the ignore list, or that hides an offer
+        side = s.pick(({"@type": "Review", "name": "Great bed"},
+                       {"@type": "WebPage", "name": "Deals", "about": {"@type": "Offer", "price": "1.00"}},
+                       {"@type": "WebSite", "name": "Shop", "hasOffer": "yes"}))
+        obj = s.shuffled([obj, side])
     return json.dumps(obj, separators=(",", ":"))
 
 
@@ -450,11 +477,24 @@ def _plant(case: str, s: Stream, checked_at: datetime) -> tuple[dict, dict | Non
         pm["ld_override"] = s.pick(({"priceSpecification": {"@type": "UnitPriceSpecification", "price": lo}},
                                     {"lowPrice": lo, "highPrice": _ld_money(t["cents"] * 2)},
                                     {"minPrice": lo}, {"maxPrice": lo}))
-        ok["price"] = ("needs_review", "structured_data_ambiguous")
+        ok["price"] = ok["availability"] = ("needs_review", "structured_data_ambiguous")
     elif case == "ld_iri_type":
         pm["structured"], pm["ld_iri"] = "json-ld", True
-        pm["ld_override"] = {"price": _ld_money(_other_cents(s, t["cents"]))}
-        ok["price"] = ("needs_review", "structured_data_conflict")
+        if s.chance(1, 2):
+            pm["ld_override"] = {"price": _ld_money(_other_cents(s, t["cents"]))}
+        ok["price"] = ok["availability"] = ("needs_review", "structured_data_ambiguous")
+    elif case in ("ld_id_ref", "ld_prefixed_key", "ld_graph_wrap", "ld_untyped_offer", "ld_side_node"):
+        pm["structured"], pm["ld_form"] = "json-ld", case[3:]
+        if s.chance(1, 2):              # often a conflict hides behind the non-canonical form
+            pm["ld_override"] = {"price": _ld_money(_other_cents(s, t["cents"]))}
+        ok["price"] = ok["availability"] = ("needs_review", "structured_data_ambiguous")
+    elif case == "ld_extra_nodes":
+        pm["structured"], pm["ld_form"] = "json-ld", "extra_nodes"
+    elif case == "image_query_repeated":
+        base = _get_target_image(pm).split("?")[0]
+        feed["image_link"] = base + "?id=1&id=2"
+        _set_target_image(pm, base + s.pick(("?id=2&id=1", "?id=1&id=2", "?id=1")))
+        ok["image"] = ("needs_review", "image_query_repeated")
     elif case == "ld_nested_product":
         pm["structured"], pm["ld_nested"] = "json-ld", True
         ok["price"] = ("needs_review", "structured_data_ambiguous")

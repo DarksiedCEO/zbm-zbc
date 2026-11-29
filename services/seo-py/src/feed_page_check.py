@@ -69,30 +69,37 @@ Rules, in this order (the first that applies decides the field):
    ``mismatch`` (``title_differs``).
 5. Image: the matched variant's image, else the main image, else og:image (``page_value_missing`` when none). Both
    addresses must be strictly plain (``http``/``https`` lowercase, a lowercase letters-digits-hyphens host, no port,
-   user, fragment, whitespace, backslash or non-ASCII, a path) or ``needs_review`` (``image_url_unreadable``).
+   user, fragment, whitespace, backslash or non-ASCII, a path) or ``needs_review`` (``image_url_unreadable``); a
+   query key that appears more than once in either address is ``needs_review`` (``image_query_repeated``).
    ``needs_review`` when the scheme or host differs (``image_host_differs``), when the paths differ only by a size
    token ``_<W>x<H>`` at the end (``image_size_path``), or when the other query parameters differ
    (``image_query_differs``); ``mismatch`` when the paths differ otherwise (``image_differs``); else ``match``.
    A ``SIZE_PARAMS`` parameter is ignored only when its value is ASCII digits, optionally ``x`` and more digits
    (``width=800``, ``size=600x600``); any other value (``size=large``, ``width=auto``) is part of the address.
 
-JSON-LD read: the Product is read only among top-level nodes (the root object, the items of a root list, and the
-items of a root-level ``@graph`` list). ``@type`` values in the schema.org IRI forms (``https://schema.org/X``,
-``http://schema.org/X``, ``schema:X``) are read as ``X``. ``@context`` absent or exactly the schema.org string (http
-or https, with or without the trailing slash). ``structured_data_ambiguous`` for price and availability: any other
-context (a list or object context included), a ``ProductGroup``, more than one top-level ``Product``, a ``@graph``
-that is not a list, an offer that is not an ``Offer`` object, and any Product, ProductGroup, Offer or AggregateOffer
-anywhere in the documents other than the one top-level Product and its own offers (``mainEntity``, a nested
-``@graph``, ``isRelatedTo``, an ``addOn`` ...), also when there is no top-level Product. Ambiguous for price only: an
-offer or product key containing "price" (case aside) other than exactly ``price``, ``priceCurrency`` or
-``priceValidUntil`` (``priceSpecification``, ``lowPrice``, ``highPrice``, ``minPrice``, ``maxPrice``, ``Price``
-...), a ``price`` or ``priceCurrency`` on the product itself, an offer price that is not plain digits with an
-optional "." fraction (text or a JSON number, read from its source text), and an unlisted ``priceCurrency``;
-``priceValidUntil`` is not judged. Ambiguous for availability only: an offer availability that is not a listed
-schema.org name (bare or as a schema.org URL).
-The offer for the item is the one whose ``sku`` equals the matched variant's SKU (or, with no variants, the feed id);
-on a page without variants a single offer with no ``sku`` is used; offers that exist but none for this item, or two
-for it, are ambiguous. A page with no JSON-LD product, or a product without offers, has nothing to cross-check.
+JSON-LD is read only in one canonical shape (AEGIS round 2 ruling, the inverted default). When the page has any
+JSON-LD block and the set of all its JSON-LD documents is not exactly this shape, price and availability are
+``structured_data_ambiguous`` (title and image are unaffected):
+- each document is one object, or a non-empty list of objects;
+- exactly one node across all documents has ``@type`` exactly the text ``"Product"``; its keys are only from
+  ``PRODUCT_KEYS``; its values are text, except ``image`` (text or a list of text), ``brand`` (text or an object with
+  only ``name`` text and an optional ``@type`` of ``Brand`` or ``Organization``) and ``offers``;
+- every other node has ``@type`` exactly one of ``IGNORED_TYPES`` and, at every depth inside it: keys that are short
+  ASCII names (``[A-Za-z][A-Za-z0-9]{0,39}``) containing neither "offer" nor "price" (case aside), or ``@type`` text
+  of that form naming neither a product nor an offer, and no other ``@`` key;
+- ``@context`` only on a top-level node and exactly ``"https://schema.org"`` or ``"http://schema.org"``;
+- no ``@id`` anywhere (refused on the Product too: no reference or merging is ever followed), no ``@graph``, no key
+  with ``:`` or ``/``, no key starting with ``@`` other than ``@context`` and ``@type`` where allowed;
+- ``offers`` absent, one object or a list of objects, each with ``@type`` exactly the text ``"Offer"``, keys only
+  from ``OFFER_KEYS`` (so no ``priceSpecification``, ``lowPrice``, nested ``offers`` or ``AggregateOffer``), text
+  values, except ``price`` (text or a JSON number, read from its source text) and ``seller`` (an object with only
+  ``name`` text and an optional ``@type`` of ``Organization`` or ``Person``).
+In the canonical shape, the offer for the item is the one whose ``sku`` equals the matched variant's SKU (or, with no
+variants, the feed id); on a page without variants a single offer with no ``sku`` is used; offers that exist but
+none for this item, or two for it, are ambiguous; no offers means nothing to cross-check. Then, for price only: an
+offer price that is not plain ASCII digits with an optional "." fraction (no sign, no exponent: ``12e3`` is
+ambiguous) and an unlisted ``priceCurrency`` are ambiguous; ``priceValidUntil`` is not judged. For availability only:
+an offer availability that is not a listed schema.org name (bare or as a schema.org URL) is ambiguous.
 
 Malformed input (not the documented shape and exact types, strings with lone surrogates, sizes past the bounds,
 duplicate pair ids in ``check``) raises ValueError and nothing else. Any other exception raised while judging a pair
@@ -143,7 +150,13 @@ LOW_STOCK = re.compile(r"only [1-9][0-9]{0,2} left")
 LD_AVAILABILITY = {"InStock": "in_stock", "OutOfStock": "out_of_stock", "SoldOut": "out_of_stock",
                    "PreOrder": "preorder", "BackOrder": "backorder"}
 LD_PREFIXES = ("https://schema.org/", "http://schema.org/")
-LD_CONTEXTS = frozenset({"https://schema.org", "http://schema.org", "https://schema.org/", "http://schema.org/"})
+CANON_CONTEXTS = frozenset({"https://schema.org", "http://schema.org"})
+IGNORED_TYPES = frozenset({"BreadcrumbList", "Organization", "WebSite", "WebPage"})
+PRODUCT_KEYS = frozenset({"@context", "@type", "name", "description", "sku", "gtin", "gtin8", "gtin12", "gtin13",
+                          "gtin14", "mpn", "image", "url", "color", "size", "material", "category", "brand", "offers"})
+OFFER_KEYS = frozenset({"@type", "price", "priceCurrency", "availability", "sku", "url", "itemCondition",
+                        "priceValidUntil", "seller"})
+_LD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]{0,39}")
 SIZE_PARAMS = frozenset({"width", "height", "w", "h", "size"})
 TAX_DISPLAYS = ("not_shown", "excluded", "included")
 TITLE_SEPARATORS = (" ", " - ", ", ")
@@ -162,9 +175,6 @@ _FEED_MONEY = re.compile(r"([0-9]+)(?:\.([0-9]{1,2}))? ([A-Z]{3})")
 _LD_PRICE = re.compile(r"([0-9]+)(?:\.([0-9]+))?")
 MAX_WHOLE_DIGITS = 15            # an amount with more integer digits is not read (needs review)
 _SIZE_VALUE = re.compile(r"[0-9]+(?:x[0-9]+)?")
-PRICE_KEYS_READ = frozenset({"price", "priceCurrency", "priceValidUntil"})   # exact; the only price-like keys read
-SCHEMA_TYPE_PREFIXES = ("https://schema.org/", "http://schema.org/", "schema:")
-LD_TYPES_READ = frozenset({"Product", "ProductGroup", "Offer", "AggregateOffer"})
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 _URL = re.compile(r"(https?)://([^/?#]+)(/[^?#]*)(?:\?([^#]*))?")
 _SIZE_TOKEN = re.compile(r"_[0-9]{1,4}x[0-9]{0,4}$")
@@ -394,107 +404,137 @@ def _parse_ld(text: str):
         return False, None
 
 
-def _context_ok(value) -> bool:
-    """Only a plain schema.org context string is read; a list or object context (which can redefine terms) is not."""
-    return type(value) is str and value in LD_CONTEXTS
+# ---------------------------------------------------------------- JSON-LD: canonical shape only (AEGIS round 2 ruling)
+def _is_text(x) -> bool:
+    return type(x) is str
 
 
-def _types(node: dict) -> list:
-    """The node's @type values with the schema.org IRI forms (https, http, ``schema:``) reduced to the bare name."""
-    kind = node.get("@type")
-    out = []
-    for k in kind if type(kind) is list else [kind]:
-        if type(k) is str:
-            for prefix in SCHEMA_TYPE_PREFIXES:
-                if k.startswith(prefix):
-                    k = k[len(prefix):]
-                    break
-        out.append(k)
-    return out
+def _plain_object(x, keys: frozenset, types: frozenset) -> bool:
+    """An object with only ``keys``; an optional ``@type`` that is exactly one of ``types``; text values only."""
+    if type(x) is not dict or not set(x) <= keys | {"@type"}:
+        return False
+    if "@type" in x and not (type(x["@type"]) is str and x["@type"] in types):
+        return False
+    return all(_is_text(v) for k, v in x.items())
 
 
-def _typed_nodes(doc) -> list:
-    """Every object anywhere in a document whose @type (normalised) is Product, ProductGroup, Offer or
-    AggregateOffer. Iterative; the document is already bounded by MAX_LD_TEXT."""
-    found, stack = [], [doc]
+def _ignored_ok(x, top: bool = True) -> bool:
+    """An ignored node (or anything inside one): short ASCII keys only, ``@type`` text that names no product or
+    offer, ``@context`` only on the top-level node and exactly a CANON_CONTEXTS string, no offer- or price-like key,
+    no other ``@`` key. Iterative over the inside; the document is already bounded by MAX_LD_TEXT."""
+    stack = [(x, top)]
     while stack:
-        x = stack.pop()
-        if type(x) is dict:
-            if "@type" in x and LD_TYPES_READ & {k for k in _types(x) if type(k) is str}:
-                found.append(x)
-            stack.extend(x.values())
-        elif type(x) is list:
-            stack.extend(x)
-    return found
+        node, is_top = stack.pop()
+        if type(node) is list:
+            stack.extend((v, False) for v in node)
+            continue
+        if type(node) is not dict:
+            continue
+        for k, v in node.items():
+            if k == "@context" and is_top:
+                if not (type(v) is str and v in CANON_CONTEXTS):
+                    return False
+                continue
+            if k == "@type":
+                if type(v) is not str or not _LD_NAME.fullmatch(v) or "product" in v.casefold() \
+                        or "offer" in v.casefold():
+                    return False
+                continue
+            if not (type(k) is str and _LD_NAME.fullmatch(k)) or "offer" in k.casefold() or "price" in k.casefold():
+                return False
+            stack.append((v, False))
+    return True
+
+
+def _product_ok(node: dict) -> bool:
+    if not set(node) <= PRODUCT_KEYS or node.get("@type") != "Product" or type(node["@type"]) is not str:
+        return False
+    if "@context" in node and not (type(node["@context"]) is str and node["@context"] in CANON_CONTEXTS):
+        return False
+    for k, v in node.items():
+        if k in ("@type", "@context", "offers"):
+            continue
+        if k == "image":
+            if not (_is_text(v) or (type(v) is list and all(_is_text(i) for i in v))):
+                return False
+        elif k == "brand":
+            if not (_is_text(v) or _plain_object(v, frozenset({"name"}), frozenset({"Brand", "Organization"}))):
+                return False
+        elif not _is_text(v):
+            return False
+    return True
+
+
+def _offer_ok(o) -> bool:
+    if type(o) is not dict or not set(o) <= OFFER_KEYS or type(o.get("@type")) is not str or o["@type"] != "Offer":
+        return False
+    for k, v in o.items():
+        if k == "price":
+            if type(v) not in (str, _Num):
+                return False
+        elif k == "seller":
+            if not _plain_object(v, frozenset({"name"}), frozenset({"Organization", "Person"})):
+                return False
+        elif not _is_text(v):
+            return False
+    return True
+
+
+def _canonical(docs: list):
+    """(product, offers) when every JSON-LD document is in the canonical shape, else None. The shape: each document
+    is one object or a list of objects; exactly one node across all of them is a Product (``@type`` exactly the text
+    "Product", keys from PRODUCT_KEYS); every other node's ``@type`` is exactly one of IGNORED_TYPES and the node
+    passes ``_ignored_ok``; ``@context`` only on top-level nodes and exactly a CANON_CONTEXTS string; no ``@id``,
+    ``@graph`` or other ``@`` key anywhere; ``offers`` absent, one Offer or a list of Offers (``@type`` exactly the
+    text "Offer", keys from OFFER_KEYS, text values, ``price`` text or a JSON number, ``seller`` a plain object)."""
+    nodes = []
+    for doc in docs:
+        items = doc if type(doc) is list else [doc]
+        if not items or any(type(n) is not dict for n in items):
+            return None
+        nodes += items
+    products = [n for n in nodes if n.get("@type") == "Product" and type(n.get("@type")) is str]
+    if len(products) != 1 or not _product_ok(products[0]):
+        return None
+    for n in nodes:
+        if n is not products[0] and not (type(n.get("@type")) is str and n["@type"] in IGNORED_TYPES
+                                         and _ignored_ok(n)):
+            return None
+    offers = products[0].get("offers")
+    offers = [] if offers is None else (offers if type(offers) is list else [offers])
+    if not all(_offer_ok(o) for o in offers):
+        return None
+    return products[0], offers
 
 
 def _ld_offer(docs: list, sku: str, has_variants: bool):
-    """('none', None, None) / ('ambiguous', None, None) / ('offer', offer, product) for the item's offer."""
-    nodes = []
-    for doc in docs:
-        for top in doc if type(doc) is list else [doc]:
-            if type(top) is dict and "@graph" in top:
-                if "@context" in top and not _context_ok(top["@context"]):
-                    return "ambiguous", None, None
-                graph = top["@graph"]
-                if type(graph) is not list:
-                    return "ambiguous", None, None
-                nodes += graph
-            else:
-                nodes.append(top)
-    products = []
-    for node in nodes:
-        if type(node) is not dict:
-            continue
-        if "@context" in node and not _context_ok(node["@context"]):
-            return "ambiguous", None, None
-        kinds = _types(node)
-        if "ProductGroup" in kinds:
-            return "ambiguous", None, None
-        if "Product" in kinds:
-            products.append(node)
-    typed = [n for doc in docs for n in _typed_nodes(doc)]
-    if not products:
-        # a Product or Offer nested where it is not read (mainEntity, a nested @graph, ...) is not "nothing"
-        return ("ambiguous", None, None) if typed else ("none", None, None)
-    if len(products) > 1:
-        return "ambiguous", None, None
-    product = products[0]
-    offers = product.get("offers")
-    offers = [] if offers is None else (offers if type(offers) is list else [offers])
-    if any(type(o) is not dict or ("@type" in o and _types(o) != ["Offer"]) for o in offers):
-        return "ambiguous", None, None
-    read = {id(product)} | {id(o) for o in offers}
-    if any(id(n) not in read for n in typed):
-        return "ambiguous", None, None           # another Product or Offer somewhere the checker does not read
+    """('none', None) / ('ambiguous', None) / ('offer', offer) for the item's offer in the JSON-LD documents."""
+    if not docs:
+        return "none", None
+    shape = _canonical(docs)
+    if shape is None:
+        return "ambiguous", None
+    _product, offers = shape
     if not offers:
-        return "none", None, None
-    mine = [o for o in offers if type(o.get("sku")) is str and o["sku"] == sku]
+        return "none", None
+    mine = [o for o in offers if o.get("sku") == sku]
     if len(mine) == 1:
-        return "offer", mine[0], product
+        return "offer", mine[0]
     if not mine and not has_variants and len(offers) == 1 and "sku" not in offers[0]:
-        return "offer", offers[0], product
-    return "ambiguous", None, None
+        return "offer", offers[0]
+    return "ambiguous", None
 
 
-def _ld_price(offer: dict, product: dict):
-    """(cents or None, currency or None) or 'ambiguous'. Any price-like key other than exactly price /
-    priceCurrency / priceValidUntil on the offer or the product (priceSpecification, lowPrice, highPrice, minPrice,
-    maxPrice, ...: every key whose name contains "price", case aside) is not understood, so the price is ambiguous;
-    so is a price or priceCurrency on the product itself. priceValidUntil is not judged."""
-    for node in (offer, product):
-        if any(type(k) is str and "price" in k.casefold() and k not in PRICE_KEYS_READ for k in node):
-            return "ambiguous"         # "Price" or "PRICE" is not "price": it is not read, so it is not ignored
-    if any(k in product for k in ("price", "priceCurrency")):
-        return "ambiguous"
+def _ld_price(offer: dict):
+    """(cents or None, currency or None) or 'ambiguous' (price not strict digits, an unlisted currency)."""
     price, cur = offer.get("price"), offer.get("priceCurrency")
     amount = None
     if price is not None:
-        m = _LD_PRICE.fullmatch(price) if type(price) in (str, _Num) else None
+        m = _LD_PRICE.fullmatch(price)
         amount = _cents(*m.groups()) if m else None
         if amount is None:
             return "ambiguous"
-    if cur is not None and (type(cur) is not str or cur not in CURRENCIES):
+    if cur is not None and cur not in CURRENCIES:
         return "ambiguous"
     return amount, cur
 
@@ -513,17 +553,21 @@ def _ld_availability(offer: dict):
 
 
 def _url(text: str):
-    """(scheme, host, path, other query parameters sorted) or None when the address is not strictly plain."""
+    """(scheme, host, path, the query parameters that are not numeric size parameters, sorted), None when the
+    address is not strictly plain, or "repeated" when a query key appears more than once."""
     if not text or any(not (" " < c < "\x7f") or c in "\\@" for c in text):
         return None
     m = _URL.fullmatch(text)
     if not m or not _HOST.fullmatch(m.group(2)):
         return None
     scheme, host, path, query = m.groups()
-    params = []
+    params, seen = [], set()
     for part in (query or "").split("&"):
         if part:
             k, _, v = part.partition("=")
+            if k in seen:
+                return "repeated"
+            seen.add(k)
             if not (k in SIZE_PARAMS and _SIZE_VALUE.fullmatch(v)):    # a size word is part of the identity
                 params.append((k, v))
     return scheme, host, path, sorted(params)
@@ -572,9 +616,9 @@ def _judge(p: dict) -> PairReport:
             _v(f, "needs_review", every, None, None, ("why", every)) for f in FIELDS))
     unread = any(fmt != "json-ld" for fmt, _ in page["structured_data"])
     src = variant if variant is not None else page
-    state, offer, product = _ld_offer(docs, variant["sku"] if variant else feed["id"], bool(page["variants"]))
+    state, offer = _ld_offer(docs, variant["sku"] if variant else feed["id"], bool(page["variants"]))
     where = ("source", f"variant {variant['variant_id']}" if variant else "page")
-    out = {"price": _price(p, feed, page, src, state, (offer, product), unread, where),
+    out = {"price": _price(p, feed, page, src, state, offer, unread, where),
            "availability": _availability(feed, src, state, offer, unread, where),
            "title": _title(feed, page, variant),
            "image": _image(feed, page, variant)}
@@ -614,7 +658,7 @@ def _price(p, feed, page, src, state, offer, unread, where) -> FieldVerdict:
     if state == "ambiguous":
         return v("needs_review", "structured_data_ambiguous", text, expected, read)
     if state == "offer":
-        ld = _ld_price(*offer)
+        ld = _ld_price(offer)
         if ld == "ambiguous":
             return v("needs_review", "structured_data_ambiguous", text, expected, read)
         lamount, lcur = ld
@@ -708,6 +752,8 @@ def _image(feed, page, variant) -> FieldVerdict:
     a, b = _url(feed["image_link"]), _url(url)
     if a is None or b is None:
         return v("needs_review", "image_url_unreadable")
+    if a == "repeated" or b == "repeated":
+        return v("needs_review", "image_query_repeated")
     if a[:2] != b[:2]:
         return v("needs_review", "image_host_differs")
     if a[2] != b[2]:
