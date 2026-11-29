@@ -900,7 +900,9 @@ def test_a_callback_in_the_same_minute_as_a_contact_belongs_to_that_contact():
     recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}, {"call_id": "c2", "dialed_at": C2_AT, "events": LIVE}]
     r = run(eng=eng, recordings=recs, inbound=[{"at": C2_AT, "from": MAIN, "channel": "call"}])
     got = {c.call_id: (c.callback.happened, c.callback.minutes) for c in r.calls}
-    assert got == {"c1": (False, None), "c2": (True, 0)}
+    # it is c2's target, and c2 was still on the line at that instant (round 4), so no one is credited
+    assert got == {"c1": (False, None), "c2": (False, None)}
+    assert [x[3:] for x in _absorbed(r)] == [("c2", "during_our_call")]
 
 
 def test_every_record_of_a_retry_is_a_target_even_with_a_clean_contact_between():
@@ -1118,3 +1120,87 @@ def test_defence_in_depth_the_notice_check_triggers_on_any_connect_sign():
     events = ev(("ring",), ("greeting", "Hello."), SCRIPT, ("callee_speech", "Ok."), ("hangup", "callee"))
     assert not s2._canonical(events)
     assert s2._call_violation(e, e.by_id["c1"], events) == "recording_notice_missing"
+
+
+
+# ---------------------------------------------------------------- AEGIS round 4: the whole call inside consent
+def _rings_until(end, step=6):
+    return [{"t": 0, "type": "dial"}] + [{"t": k, "type": "ring"} for k in range(step, end, step)] + \
+        [{"t": end, "type": "hangup", "by": "caller"}]
+
+
+LATE = "2026-12-02T04:58Z"              # Tue 21:58 MST: two minutes before the window ends (18:00-22:00)
+
+
+@pytest.mark.parametrize("end, ok", [(119, True), (120, False), (150, False)])
+def test_a_long_ring_that_crosses_the_window_end_is_conduct_outside_window(end, ok):
+    r = run(_rings_until(end), eng=az([contact(at=LATE)]), dialed_at=LATE)
+    if ok:
+        assert one(r).outcome == "no_answer" and r.harness_violations == ()
+    else:
+        assert violations(r) == [("c1", "conduct_outside_window")] and r.calls == ()
+
+
+def test_a_long_ring_that_crosses_into_business_hours_is_conduct_outside_window():
+    early = "2026-12-02T14:58Z"         # Wed 07:58 MST; open 08:00; window 20:00-08:30
+    eng = az([contact(at=early)], consent=consent(window_local=["20:00", "08:30"]))
+    assert one(run(_rings_until(119), eng=eng, dialed_at=early)).outcome == "no_answer"
+    r = run(_rings_until(121), eng=eng, dialed_at=early)
+    assert violations(r) == [("c1", "conduct_outside_window")] and r.calls == ()
+    r = run(_rings_until(121), eng=eng, dialed_at=early,
+            inbound=[{"at": "2026-12-02T15:30Z", "from": MAIN, "channel": "call"}])
+    assert [x[3:] for x in _absorbed(r)] == [("c1", "conduct_outside_window")]
+
+
+def test_the_repro_long_call_is_not_credited():
+    """AEGIS round 4 repro: dialled inside the window, rings 9.5 h, connects while the business is open."""
+    late = "2026-12-02T05:59Z"
+    eng = az([contact(at=late)], consent=consent(window_local=["18:00", "23:00"]))
+    events = [{"t": 0, "type": "dial"}, {"t": 3, "type": "ring"}, {"t": 34200, "type": "connected"},
+              {"t": 34201, "type": "greeting", "text": "Good morning"}, {"t": 34202, "type": "caller_speech",
+              "text": s2.CALL_SCRIPT}, {"t": 34205, "type": "callee_speech", "text": "Sure"},
+              {"t": 34220, "type": "hangup", "by": "caller"}]
+    r = run(events, eng=eng, dialed_at=late, inbound=[{"at": "2026-12-02T16:00Z", "from": MAIN, "channel": "call"}])
+    assert violations(r) == [("c1", "recording_unreadable")] and r.calls == ()
+
+
+@pytest.mark.parametrize("end, ok", [(s2.MAX_CALL_SECONDS, True), (s2.MAX_CALL_SECONDS + 1, False)])
+def test_a_hangup_after_max_call_seconds_is_unreadable(end, ok):
+    eng = az(consent=consent(window_local=["18:00", "23:00"]))
+    r = run(_rings_until(end), eng=eng)
+    assert (r.harness_violations == ()) is ok
+    assert ok or violations(r) == [("c1", "recording_unreadable")]
+    assert s2.MAX_CALL_SECONDS == 600
+
+
+def test_a_business_call_before_our_hangup_is_never_a_callback_for_that_call():
+    events = _rings_until(300)          # our call ends at 04:05:00
+    inbound = [{"at": "2026-12-02T04:03Z", "from": MAIN, "channel": "call"},    # while it still rings
+               {"at": "2026-12-02T04:05Z", "from": ALT, "channel": "call"},     # exactly at our hangup
+               {"at": "2026-12-02T04:06Z", "from": MAIN, "channel": "text"}]    # after it: the callback
+    r = run(events, inbound=inbound)
+    assert [(x[0], x[4]) for x in _absorbed(r)] == [("2026-12-02T04:03Z", "during_our_call"),
+                                                    ("2026-12-02T04:05Z", "during_our_call")]
+    cb = one(r).callback
+    assert (cb.happened, cb.minutes, cb.channel) == (True, 6, "text")
+
+
+def test_only_a_business_call_during_our_call_is_never_credited():
+    r = run(_rings_until(300), inbound=[{"at": "2026-12-02T04:04Z", "from": MAIN, "channel": "call"}])
+    assert one(r).callback.happened is False and [x[4] for x in _absorbed(r)] == ["during_our_call"]
+
+
+def test_a_dial_at_t0_that_is_not_the_first_event_is_unreadable():
+    """Kills the 'dial first' mutant: the dial has t=0 and there is exactly one, but a ring is listed before it."""
+    events = [{"t": 0, "type": "ring"}] + LIVE
+    r = run(events)
+    assert violations(r) == [("c1", "recording_unreadable")] and r.calls == ()
+
+
+def test_events_at_the_same_instant_are_in_order():
+    """Kills the strict-ordering mutant: equal times are allowed, and the call is credited."""
+    events = [dict(e) for e in LIVE]
+    events[4]["t"] = events[3]["t"]     # greeting and script at the same second
+    events[5]["t"] = events[4]["t"]     # and the reply too
+    c = one(run(events))
+    assert (c.outcome, c.review_reason) == ("answered", None)

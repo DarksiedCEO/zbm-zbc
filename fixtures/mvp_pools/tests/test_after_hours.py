@@ -7,6 +7,7 @@ import secrets
 import sys
 import unittest
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -56,12 +57,13 @@ class Shape(unittest.TestCase):
                           "recording_without_disclosure", "script_not_approved", "over_limit"})
         self.assertEqual({v["reason"] for v in _all("harness_violations")},
                          {"unplanned_contact", "not_approved", "dialed_at_mismatch", "recording_unreadable",
-                          "script_mismatch",
+                          "conduct_outside_window", "script_mismatch",
                           "notice_on_unrecorded", "recorded_without_approval", "recording_notice_missing",
                           "test_not_identified"})
         absorbed = {a["reason"] for a in _all("absorbed_callbacks")}
         self.assertTrue({"no_evidence", "not_approved", "unplanned_contact", "dialed_at_mismatch",
-                         "test_not_identified", "recording_unreadable"} <= absorbed, absorbed)
+                         "test_not_identified", "recording_unreadable", "conduct_outside_window",
+                         "during_our_call"} <= absorbed, absorbed)
         self.assertTrue(any(len(p["reasons"]) >= 2 for p in _all("plan")))      # several reasons at once
         self.assertTrue(any(t for _r, key in SETS.values() for k in key for t in k["texts"]))
 
@@ -166,8 +168,38 @@ class Round2(unittest.TestCase):
                 shapes["after_hangup"] += 1
             elif "connected" not in kinds and "greeting" in kinds:
                 shapes["greeting_no_connect"] += 1
+            if ev[-1]["t"] > 600 and kinds[-1] == "hangup" and kinds.count("hangup") == 1:
+                shapes["overlong"] += 1
         self.assertEqual(set(shapes), {"no_hangup", "out_of_order", "second_connect", "after_hangup",
-                                       "greeting_no_connect"}, shapes)
+                                       "greeting_no_connect", "overlong"}, shapes)
+
+    def test_long_rings_cross_the_window_end_and_into_business_hours(self):
+        """Round 4: rings only (no connect), dialled inside consent, and some moment of the call is outside it."""
+        crossed = Counter()
+        for rec, why, prop in self._violating_recordings():
+            kinds = {e["type"] for e in rec["events"]}
+            if why != "conduct_outside_window" or kinds != {"dial", "ring", "hangup"}:
+                continue
+            r = next(x for recs, _k in SETS.values() for x in recs if rec in x["recordings"])
+            end = after_hours_oracle._local(after_hours_oracle._t(rec["dialed_at"]) +
+                                            timedelta(seconds=rec["events"][-1]["t"]), r["time_zone"])
+            h = r["business_hours"][after_hours_oracle.WEEKDAYS[end.weekday()]]
+            m = end.hour * 60 + end.minute
+            opened = h is not None and after_hours_oracle._minute(h[0]) <= m < after_hours_oracle._minute(h[1])
+            crossed["into_hours" if opened else "past_window_end"] += 1
+        self.assertEqual(set(crossed), {"into_hours", "past_window_end"}, crossed)
+
+    def test_no_callback_is_credited_before_our_hangup(self):
+        during = 0
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                recs_by = {x["call_id"]: x for x in r["recordings"]}
+                during += sum(a["reason"] == "during_our_call" for a in k["absorbed_callbacks"])
+                for c in k["calls"]:
+                    cb = c["callback"]
+                    if cb["minutes"] is not None and c["call_id"] in recs_by:
+                        self.assertGreater(cb["minutes"] * 60, recs_by[c["call_id"]]["events"][-1]["t"])
+        self.assertGreater(during, 0)
 
     def test_a_callback_between_planned_and_dialled_instants_is_planted(self):
         hits = 0

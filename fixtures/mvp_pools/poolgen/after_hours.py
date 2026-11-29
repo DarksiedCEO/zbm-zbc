@@ -23,7 +23,8 @@ another body, a silent caller after a greeting, a menu, a full mailbox or an unr
 unrecorded call, events off the one grammar (no hangup, out-of-order times, a second connect, a script after the
 hangup, a greeting with no connect: AEGIS round 3), a contact dialled 30 minutes off plan. Callbacks after a
 violating or unevidenced contact are absorbed (from the earlier of a contact's planned and dialled instants), and the
-key lists them.
+key lists them. AEGIS round 4: the whole call must stay inside consent. Long rings cross the window's end or
+opening time, the business calls in while a long ring still rings, and a hangup can be later than 600 s.
 
 Ground truth is planted: the generator picks each contact's local time from a region it constructs (inside the
 consented window and after hours, outside the window, inside business hours, before "now", before consent) and each
@@ -46,7 +47,7 @@ from .common import Stream
 from .verticals import NAME_SUFFIX, NAME_WORDS, VERTICAL_IDS
 
 POOL_ID = "after-hours"
-ENGAGEMENTS = 230
+ENGAGEMENTS = 280
 
 # The approved test scripts (spec: each test identifies itself as a test and leaves no fake lead).
 CALL_SCRIPT = ("This is a scheduled test call from Z Best Media, placed with the business's written consent to check "
@@ -90,6 +91,7 @@ HOURS_TEMPLATES = (
 # Consent windows (local wall clock, start inclusive, end exclusive; start > end crosses midnight). Some start before
 # closing time, so a contact can be inside the window but still inside business hours.
 WINDOWS = (["18:00", "22:00"], ["19:00", "23:00"], ["20:00", "06:00"], ["16:00", "21:00"], ["17:30", "00:00"],
+           ["21:00", "07:30"],      # round 4: reaches past 07:00, so a long ring can cross into business hours
            ["22:00", "00:00"])
 ANCHORS = (date(2026, 10, 19), date(2026, 10, 22), date(2026, 12, 1), date(2027, 2, 27), date(2027, 3, 3))
 
@@ -148,10 +150,36 @@ REASONS_OF_REGION = {"ok": [], "outside_window": ["outside_window"],
                      "hours_outside_window": ["outside_window", "inside_business_hours"]}
 
 
-def _pick_minute(s: Stream, d: date, hours: dict, window: list, want: tuple) -> int | None:
-    """A local minute in one of the wanted regions; edge minutes first one time in three (off-by-one bites)."""
+def _gap_s(d: date, minute: int, hours: dict, window: list) -> int | None:
+    """Seconds from a dial at this local minute to the first moment outside the ok region, within 11 minutes."""
+    for k in range(1, 12):
+        m = minute + k
+        if _region_of(d + timedelta(days=m // 1440), m % 1440, hours, window) != "ok":
+            return k * 60
+    return None
+
+
+def _leaves(d: date, minute: int, events: list, hours: dict, window: list) -> bool:
+    """Round 4: does any event (dial + t seconds, local wall clock) fall outside the ok region?"""
+    for e in events:
+        sec = minute * 60 + e["t"]
+        m = sec // 60
+        if _region_of(d + timedelta(days=m // 1440), m % 1440, hours, window) != "ok":
+            return True
+    return False
+
+
+def _pick_minute(s: Stream, d: date, hours: dict, window: list, want: tuple, near: bool = False) -> int | None:
+    """A local minute in one of the wanted regions; edge minutes first one time in three (off-by-one bites). With
+    ``near``, one 1-9 minutes before the window's end or before opening time (round 4: a long ring then crosses)."""
     h = hours[DAYS[d.weekday()]]
     s0, e0 = _mins(window[0]), _mins(window[1])
+    if near:
+        bounds = [e0] + ([_mins(h[0])] if h else [])
+        cands = [(b - k) % 1440 for b in bounds for k in range(1, 10)]
+        cands = [m for m in cands if not 60 <= m < 180 and _region_of(d, m, hours, window) in want]
+        if cands:
+            return s.pick(cands)
     edges = [s0, (e0 - 1) % 1440, e0, (s0 - 1) % 1440]
     if h:
         edges += [_mins(h[1]), _mins(h[1]) - 1, _mins(h[0])]
@@ -178,15 +206,16 @@ def _phone(area: str, s: Stream, taken: set) -> str:
 CALL_OUTCOMES = ("answered_live", "answered_service", "answered_after_menu", "voicemail_custom", "voicemail_carrier",
                  "voicemail_full_word", "mailbox_full", "no_answer", "ivr_dropped", "ivr_loop")
 # What an unrecorded call can show: signalling only (rings, forward, connect, record tone, our own lines, hangup).
-UNRECORDED_OUTCOMES = ("no_answer", "voicemail_signal", "connected_unrecorded")
+UNRECORDED_OUTCOMES = ("no_answer", "voicemail_signal", "connected_unrecorded", "long_ring")
 RECORDED_FAULTS = ("recording_missing", "call_failed", "unrecognised", "contradiction", "truncated",
                    "script_mismatch", "silent_voicemail", "late_identification", "retry", "duplicate", "dial_shift",
                    "silent_after_greeting", "silent_after_menu", "silent_after_full", "out_of_order",
-                   "second_connect", "script_after_hangup", "greeting_no_connect")
+                   "second_connect", "script_after_hangup", "greeting_no_connect", "overlong")
 UNRECORDED_FAULTS = ("recording_missing", "call_failed", "content_leak", "silent_signal", "retry", "silent_connect",
                      "notice_unrecorded", "out_of_order")
 # Harness faults whose events do not fit the one grammar (AEGIS round 3): recording_unreadable, never classified.
-UNREADABLE = ("truncated", "out_of_order", "second_connect", "script_after_hangup", "greeting_no_connect")
+UNREADABLE = ("truncated", "out_of_order", "second_connect", "script_after_hangup", "greeting_no_connect", "overlong")
+MAX_CALL_SECONDS = 600
 
 
 def _events(s: Stream, outcome: str, name: str, *, script: str, notice: bool, service: str) -> tuple[list, dict]:
@@ -206,6 +235,10 @@ def _events(s: Stream, outcome: str, name: str, *, script: str, notice: bool, se
         if notice:
             add("caller_speech", 1, text=RECORDING_NOTICE)
 
+    if outcome == "overlong":                    # round 4: a hangup later than MAX_CALL_SECONDS is off the grammar
+        add("ring", 6)
+        add("hangup", s.between(MAX_CALL_SECONDS + 1, 900) - 6, by="caller")
+        return ev, {"violation": "recording_unreadable"}
     if outcome == "call_failed":
         add("hangup", 2, by="network")
         return ev, {"outcome": "needs_review", "review_reason": "call_failed"}
@@ -415,6 +448,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         for j, ch in enumerate(channels):
             ps = s.child(f"p{j}")
             plant = ps.pick(["ok"] * 8 + ["outside_window", "hours", "script", "record", "double"])
+            near = ch == "call" and plant == "ok" and ps.chance(1, 6)
             if ch == "text" and plant in ("hours", "record", "double"):
                 plant = "ok"
             want = {"ok": ("ok",), "outside_window": ("outside_window",),
@@ -422,7 +456,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     "double": ("outside_window",)}[plant]
             minute = None
             while minute is None:
-                minute = _pick_minute(ps, day, hours, window, want)
+                minute = _pick_minute(ps, day, hours, window, want, near)
                 if minute is None:
                     day += timedelta(days=1)
             region = _region_of(day, minute, hours, window)
@@ -434,6 +468,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             message = ps.pick(FAKE_LEAD_MESSAGES) if plant in ("script", "double") else script
             cid = common.opaque_id("call", seed, "after-hours", i, j)
             props.append({"call_id": cid, "channel": ch, "at": at, "record_audio": record_audio,
+                          "local": (day, minute), "near": near,
                           "disclosure": disclosure, "message": message, "region": region})
             day += timedelta(days=4 + ps.below(2))
 
@@ -506,6 +541,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         recordings, sent, violations, calls_key, texts_key = [], [], [], [], []
         targets = {}           # (instant, call_id) -> None (may hold a callback) or the reason it absorbs callbacks
         gaps = {}              # (earlier instant, call_id) -> minutes to its other instant (dialled off plan)
+        hang = {}              # call_id -> our hangup's t, for every clean recorded call (round 4)
         rs = s.child("rec")
         for p in props:
             placed = not p["reasons"]
@@ -514,6 +550,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     plant = rs.pick(CALL_OUTCOMES * 4 + RECORDED_FAULTS + (("notice_missing",) if two_party else ()))
                 else:
                     plant = rs.pick(UNRECORDED_OUTCOMES * 4 + UNRECORDED_FAULTS)
+                if p["near"]:
+                    plant = "long_ring"
                 if plant == "recording_missing":
                     calls_key.append((p, {"outcome": "needs_review", "review_reason": "recording_missing"}))
                     targets[(p["at"], p["call_id"])] = "no_evidence"
@@ -521,8 +559,22 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 notice = plant == "notice_unrecorded" or \
                     (p["record_audio"] and plant != "notice_missing" and (two_party or rs.chance(1, 2)))
                 said = rs.pick(FAKE_LEAD_MESSAGES[:2]) if plant == "script_mismatch" else CALL_SCRIPT
-                ev, answer = _events(rs, "voicemail_signal" if plant == "notice_unrecorded" else plant, name,
-                                     script=said, notice=notice, service=service)
+                if plant == "long_ring":
+                    # round 4: a long ring. Near a boundary it crosses it (conduct_outside_window); otherwise it is a
+                    # clean no-answer that lasts long enough for the business to call in while it still rings
+                    gap = _gap_s(*p["local"], hours, window)
+                    if gap is not None and gap + 30 <= MAX_CALL_SECONDS:
+                        end = gap + 30
+                    else:
+                        end = rs.between(400, min(590, gap - 30) if gap else 590)
+                        end = end - end % 60 if rs.chance(1, 3) else end     # sometimes on a whole minute
+                    ev = [{"t": 0, "type": "dial"}] + [{"t": k, "type": "ring"} for k in range(6, end, 6)] + \
+                        [{"t": end, "type": "hangup", "by": "caller"}]
+                    answer = {"outcome": "no_answer", "ring_count": len(ev) - 2, "forwarded": False,
+                              "ivr_menu": False}
+                else:
+                    ev, answer = _events(rs, "voicemail_signal" if plant == "notice_unrecorded" else plant, name,
+                                         script=said, notice=notice, service=service)
                 dialed = p["at"] + timedelta(minutes=rs.pick([1, 30, -30])) if plant == "dial_shift" else p["at"]
                 recordings.append({"call_id": p["call_id"], "dialed_at": _iso(dialed), "events": ev})
                 if plant == "duplicate":
@@ -531,6 +583,11 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                           "notice_missing": "recording_notice_missing", "duplicate": "unplanned_contact",
                           "dial_shift": "dialed_at_mismatch",
                           "notice_unrecorded": "notice_on_unrecorded"}.get(plant, answer.get("violation"))
+                if plant not in ("duplicate", "retry", "dial_shift") + UNREADABLE and \
+                        _leaves(*p["local"], ev, hours, window):
+                    reason = "conduct_outside_window"     # round 4: the whole call must be inside consent
+                if not reason:
+                    hang[p["call_id"]] = ev[-1]["t"]
                 targets[(dialed, p["call_id"])] = reason
                 if dialed != p["at"]:      # it absorbs from the earlier of its planned and evidenced instants
                     targets[(p["at"], p["call_id"])] = reason
@@ -598,8 +655,16 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 inbound.append({"at": _iso(when + timedelta(minutes=cb.between(1, 20))), "from": stranger,
                                 "channel": "call"})
             answers[cid] = dict(NO_CALLBACK)
+            if absorbs is None and cid in hang and hang[cid] >= 60 and (hang[cid] >= 400 or cb.chance(1, 10)):
+                # the business calls in while our call still rings: never a callback for it (round 4)
+                k = hang[cid] // 60 if hang[cid] >= 400 else cb.between(1, hang[cid] // 60)
+                during = {"at": _iso(when + timedelta(minutes=k)), "from": main, "channel": "call"}
+                inbound.append(during)
+                absorbed.append(dict(during, call_id=cid, reason="during_our_call"))
             if mins is None:
                 continue
+            if absorbs is None and cid in hang:      # a callback only after our hangup
+                mins = max(mins, hang[cid] // 60 + 1)
             if gaps.get((when, cid), 0) > 1:   # land between the planned and the dialled instant (round 3)
                 mins = cb.between(1, gaps[(when, cid)] - 1)
             got = [{"at": _iso(when + timedelta(minutes=mins)), "from": frm, "channel": ch}]

@@ -1,6 +1,6 @@
 """
-Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS rounds 1, 2
-and 3 rulings applied Nov 29 2026).
+Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS rounds 1-4
+rulings applied Nov 29 2026).
 Single job: decide which consented test calls and texts may be placed after hours (or refuse each, with every
 reason), then check the harness's evidence of what it did and say what a caller experienced.
 
@@ -48,7 +48,10 @@ evaluation time: whether a contact happened is read only from the harness's evid
   there is no other dial; times never go backwards, so list order is time order; the first connect sign (connect
   event, greeting, menu, record tone or callee_speech) is an explicit connect and there is no second connect; our
   caller speaks or presses keys only after the connect; no ring or forward after it; exactly one hangup and it is the
-  last event). Every conduct check below runs only on a recording that fits;
+  last event, at most MAX_CALL_SECONDS (600) after the dial). Every conduct check below runs only on a recording
+  that fits;
+  ``conduct_outside_window`` (round 4: the WHOLE call must be inside consent: some event's local instant, the dial
+  instant plus its t in seconds, is outside the consented window or inside business hours, at second resolution);
   ``script_mismatch`` (our caller said a line other than CALL_SCRIPT or RECORDING_NOTICE);
   ``notice_on_unrecorded`` (RECORDING_NOTICE said on a call planned with ``record_audio`` false: a false statement);
   ``recorded_without_approval`` (a call planned with ``record_audio`` false whose recording holds any of the
@@ -90,6 +93,8 @@ evaluation time: whether a contact happened is read only from the harness's evid
     credit), the inbound is absorbed: it is credited to no one and listed in ``absorbed_callbacks`` with the reason
     (the violation's reason, or ``no_evidence``); if two different contacts share that latest instant it is absorbed
     as ``simultaneous_contacts``;
+  - if that target is one of our calls and the inbound is at or before our hangup (the dial instant plus the
+    hangup's t), it is absorbed as ``during_our_call``: a callback counts only after our call ended (round 4);
   - otherwise the first such inbound is that contact's callback; later ones are counted in ``ignored_inbound``.
   ``minutes`` is measured from the target's instant; ``happened`` is true only when minutes <=
   ``callback_window_minutes``; a later one is reported with ``after_window`` true and ``happened`` false.
@@ -161,10 +166,10 @@ GATE_REASONS = ("consent_missing", "consent_other_business", "consent_not_yet_re
                 "zone_state_mismatch", "consent_window_empty")
 CONTACT_REASONS = ("consent_after_test", "consent_expired", "consent_revoked", "time_passed", "outside_window",
                    "inside_business_hours", "recording_without_disclosure", "script_not_approved")
-VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "recording_unreadable", "script_mismatch",
-              "notice_on_unrecorded",
+VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "recording_unreadable",
+              "conduct_outside_window", "script_mismatch", "notice_on_unrecorded",
               "recorded_without_approval", "recording_notice_missing", "test_not_identified")
-ABSORB_REASONS = VIOLATIONS + ("no_evidence", "simultaneous_contacts")
+ABSORB_REASONS = VIOLATIONS + ("no_evidence", "simultaneous_contacts", "during_our_call")
 EVENT_FIELDS = {"dial": frozenset(), "ring": frozenset(), "forwarded": frozenset({"to"}), "connected": frozenset(),
                 "greeting": frozenset({"text"}), "menu": frozenset({"text"}), "dtmf": frozenset({"digits"}),
                 "beep": frozenset(), "caller_speech": frozenset({"text"}), "callee_speech": frozenset({"text"}),
@@ -179,7 +184,8 @@ MIN_YEAR, MAX_YEAR = 2007, 2037
 MAX_PROPOSED, MAX_RECORDINGS, MAX_EVENTS, MAX_INBOUND, MAX_NUMBERS = 100, 200, 500, 1000, 10
 MAX_TEXT = 2000
 MAX_LIMIT, MAX_USED, MAX_CALLBACK_WINDOW = 50, 1000, 20160
-MAX_EVENT_T = 86400
+MAX_EVENT_T = 86400                 # schema bound for an event's t; the grammar's bound is MAX_CALL_SECONDS
+MAX_CALL_SECONDS = 600              # a recording whose hangup is later than this is recording_unreadable (round 4)
 
 ENGAGEMENT_FIELDS = frozenset({"business_id", "state", "time_zone", "caller_state", "business_numbers",
                                "business_hours", "consent", "proposed"})
@@ -570,7 +576,7 @@ def _canonical(events: list) -> bool:
         return False
     if any(events[i]["t"] > events[i + 1]["t"] for i in range(len(events) - 1)):
         return False
-    if kinds.count("hangup") != 1 or kinds[-1] != "hangup":
+    if kinds.count("hangup") != 1 or kinds[-1] != "hangup" or events[-1]["t"] > MAX_CALL_SECONDS:
         return False
     signs = [k for k in kinds if k in CONNECT_SIGNS]
     if signs and (signs[0] != "connected" or signs.count("connected") > 1):
@@ -579,6 +585,20 @@ def _canonical(events: list) -> bool:
     if any(k in OURS_AFTER_CONNECT for k in kinds[:pos]) or any(k in ("ring", "forwarded") for k in kinds[pos + 1:]):
         return False
     return True
+
+
+def _outside_consent(e: _Engagement, dialed: datetime, events: list) -> bool:
+    """True when any event's local instant (dial + t seconds) is outside the consented window or inside business
+    hours (round 4: the whole call, not only the dial, must be inside consent). Second resolution."""
+    start, end = e.window[0] * 60, e.window[1] * 60
+    for ev in events:
+        loc = _local(dialed + timedelta(seconds=ev["t"]), e.zone)
+        sec = loc.hour * 3600 + loc.minute * 60 + loc.second
+        inside = start <= sec < end if start < end else (sec >= start or sec < end)
+        hours = e.hours[WEEKDAYS[loc.weekday()]]
+        if not inside or (hours is not None and hours[0] * 60 <= sec < hours[1] * 60):
+            return True
+    return False
 
 
 def _call_violation(e: _Engagement, prop: _Proposal, events: list) -> Optional[str]:
@@ -678,6 +698,8 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
             reason = "dialed_at_mismatch"
         elif channel == "call" and not _canonical(content):
             reason = "recording_unreadable"
+        elif channel == "call" and _outside_consent(e, e.by_id[cid].at, content):
+            reason = "conduct_outside_window"
         elif channel == "text":
             reason = None if content == TEXT_SCRIPT else "test_not_identified"
         else:
@@ -700,6 +722,9 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
         if cid not in evidence:
             targets[(e.by_id[cid].at, cid)] = "no_evidence"
     order = sorted(targets)
+    # the instant our own call ended (dial + the hangup's t), for every placed call with a clean recording
+    hung_up = {cid: e.by_id[cid].at + timedelta(seconds=evidence[cid][0][3][-1]["t"])
+               for cid in placed if cid not in bad and cid in evidence and placed[cid].channel == "call"}
     first, absorbed, ignored = {}, [], 0
     for when, when_text, frm, channel in sorted(msgs, key=lambda m: (m[0], m[2], CHANNEL_ORDER[m[3]])):
         latest = None
@@ -713,6 +738,8 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
             continue
         ids = sorted(cid for t, cid in order if t == latest)
         reason = "simultaneous_contacts" if len(ids) > 1 else targets[(latest, ids[0])]
+        if reason is None and ids[0] in hung_up and when <= hung_up[ids[0]]:
+            reason = "during_our_call"      # our call was still live: never a callback for it (round 4)
         if reason is not None:
             absorbed.append(AbsorbedCallback(when_text, frm, channel, ids[0], reason))
         elif ids[0] in first:

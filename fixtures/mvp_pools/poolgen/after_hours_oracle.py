@@ -31,6 +31,7 @@ ZONES_OF = {"CA": {LA}, "NV": {LA}, "WA": {LA}, "OR": {LA, DEN}, "AZ": {PHX}, "C
             "TX": {CHI, DEN}, "IL": {CHI}, "FL": {NYC, CHI}, "MI": {NYC, CHI}, "NY": {NYC}, "PA": {NYC},
             "CT": {NYC}, "DE": {NYC}, "MD": {NYC}, "MA": {NYC}, "NH": {NYC}}
 CALLEE = {"greeting", "menu", "callee_speech"}
+LONGEST_CALL_S = 600                # the spec's MAX_CALL_SECONDS: a later hangup is off the grammar (round 4)
 
 
 def _t(text: str) -> datetime:
@@ -124,6 +125,8 @@ def _fits(events: list[dict]) -> bool:
         if e["t"] < last or hung:
             return False
         last = e["t"]
+        if e["t"] > LONGEST_CALL_S:
+            return False
         if k == "dial":
             dials += 1
             if dials > 1:
@@ -138,6 +141,20 @@ def _fits(events: list[dict]) -> bool:
         elif state != "connected":
             return False
     return hung
+
+
+def _strays(rec: dict, dialed: str, events: list[dict]) -> bool:
+    """Round 4: does any moment of the call (dial + t seconds, local) leave the window or enter business hours?"""
+    c = rec["consent"]
+    a, b = _minute(c["window_local"][0]) * 60, _minute(c["window_local"][1]) * 60
+    for e in events:
+        loc = _local(_t(dialed) + timedelta(seconds=e["t"]), rec["time_zone"])
+        s = (loc - loc.replace(hour=0, minute=0, second=0)).seconds
+        inside = (a <= s < b) if a < b else not (b <= s < a)
+        h = rec["business_hours"][WEEKDAYS[loc.weekday()]]
+        if not inside or (h is not None and _minute(h[0]) * 60 <= s < _minute(h[1]) * 60):
+            return True
+    return False
 
 
 def _call_violation(rec: dict, prop: dict, events: list[dict]) -> str | None:
@@ -234,6 +251,8 @@ def derive(rec: dict) -> dict:
             reason = "dialed_at_mismatch"
         elif channel == "call" and not _fits(item["events"]):
             reason = "recording_unreadable"
+        elif channel == "call" and _strays(rec, when, item["events"]):
+            reason = "conduct_outside_window"
         elif channel == "text":
             reason = None if item["body"] == TEXT_SCRIPT else "test_not_identified"
         else:
@@ -249,6 +268,8 @@ def derive(rec: dict) -> dict:
     for cid in placed:
         if cid not in evidence:
             targets[(_t(by_id[cid]["at"]), cid)] = "no_evidence"
+    ended = {cid: _t(by_id[cid]["at"]) + timedelta(seconds=evidence[cid][0][2]["events"][-1]["t"])
+             for cid in placed if cid in evidence and cid not in bad and by_id[cid]["channel"] == "call"}
     first: dict[str, tuple] = {}
     absorbed = []
     for msg in sorted(rec["inbound"], key=lambda m: (_t(m["at"]), m["from"], 0 if m["channel"] == "call" else 1)):
@@ -261,6 +282,8 @@ def derive(rec: dict) -> dict:
         latest = max(k[0] for k in before)
         ids = sorted({cid for t0, cid in before if t0 == latest})
         reason = "simultaneous_contacts" if len(ids) > 1 else targets[(latest, ids[0])]
+        if not reason and ids[0] in ended and not when > ended[ids[0]]:
+            reason = "during_our_call"
         if reason:
             absorbed.append({"at": msg["at"], "from": msg["from"], "channel": msg["channel"], "call_id": ids[0],
                              "reason": reason})
