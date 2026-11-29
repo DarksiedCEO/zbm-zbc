@@ -32,9 +32,13 @@ RR-S2 is never replayed: ``detector_unavailable``). RR-S1 form tests (AEGIS roun
 class back; an EARLIER class on the fixed form, which RR-S1's first-match order lets mask the fixed one (unchecked
 ``masked_by_earlier_fault`` and ``needs_review``), and the same with the raw observation showing the reply fault
 itself (no human reply in a 96 h watch, or a slow first human reply: a recurrence). RR-S5 review reads: an empty read
-(no review, or none inside the 730-day window: ``empty_read``), and a burst or slow replies coming back. About half the stores'
-payloads repeat earlier orders. Per timeline: about a third skip one scheduled month, and unfixed businesses (clean or
-leaking) give the full scan something to find.
+(no review, or none inside the 730-day window: ``empty_read``), and a burst or slow replies coming back. Round 4
+follow-up: RR-S1 tests that go to a person (HTTP 429, notification not found, a short watch, a step missing:
+``not_measured``), a reply dated after the run read the data (``evidence_after_run``) and a month whose crawl lacks
+the fixed form (``form_missing``); RR-S5 owner replies dated after the scan (``detector_flagged``); and an RR-S4 slice
+(Business Profile listings: holds, a fault back, a field the scorer cannot judge: ``not_measured``). About half the
+stores' payloads repeat earlier orders. Per timeline: about a third skip one scheduled month, and unfixed businesses
+(clean or leaking) give the full scan something to find.
 
 Ground truth: each order and page fault is planted with its fate; the answer row is computed here by bookkeeping over
 the planted rows (``_answer``), and ``recurrence_oracle.py`` re-derives it from the rendered data alone with its own
@@ -51,7 +55,7 @@ from . import common
 from .common import Stream
 
 POOL_ID = "rr-p4-recurrence"
-TIMELINES = 120
+TIMELINES = 140
 S3, AC = "tap-to-call-v1", "abandoned-cart-coverage-v1"
 CONTACT = ("RR-S1", "RR-S2")
 CONTACT_CLASSES = {"RR-S1": ("form_dead_endpoint", "form_mail_to_spam", "form_slow_reply"),
@@ -61,8 +65,14 @@ EXTRA_VP = "412x915"
 S3_FAULTS = ("image_only_phone", "popup_covers_call", "tap_target_small", "tel_broken", "tel_missing")
 FAMILY = {"image_only_phone": "phone", "tel_missing": "phone", "tel_broken": "phone",
           "popup_covers_call": "popup", "tap_target_small": "target",
-          "form_slow_reply": "reply", "form_never_replied": "reply"}
-S1, S5 = "RR-S1", "RR-S5"
+          "form_slow_reply": "reply", "form_never_replied": "reply",
+          "gbp_missing_field": "field", "gbp_empty_field": "field"}
+S1, S4, S5 = "RR-S1", "RR-S4", "RR-S5"
+S4_CLASSES = ("gbp_empty_field", "gbp_missing_field", "gbp_wrong_hours", "gbp_wrong_phone")
+S4_HOURS = {"mon_fri": ["09:00", "17:00"], "sat": ["10:00", "14:00"], "sun": None}
+S4_PHONE = "+12065550127"
+S4_PHONE_FORMS = ("+12065550127", "(206) 555-0127", "206-555-0127", "1 206 555 0127")
+S1_NEEDS_PERSON = ("np_429", "np_not_found", "np_short_watch", "np_steps")
 # RR-S1's classes in its first-match order (form_reply_tester._classify): a form gets only its first problem.
 S1_ORDER = ("form_js_error", "form_captcha_loop", "form_dead_endpoint", "form_mail_to_spam", "form_wrong_inbox",
             "form_slow_reply", "form_never_replied")
@@ -75,7 +85,7 @@ KNOWN_STATUS = ("abandoned_cart", "completed", "cancelled")
 ODD_STATUS = ("Abandoned_Cart", "abandoned-cart", "ABANDONED_CART", "checkout_open")
 GRACE = timedelta(hours=24)          # the monitor's RECOVERY_GRACE; planted on both sides of the line
 RECURRING = ("theme_update", "app_reinstall", "staff_edit", "refixed", "refix_new", "refix_family", "phone_family",
-             "extra_viewport", "ac_app_reinstall", "ac_staff_edit", "s1_back", "s1_masked_raw", "s5_back")
+             "extra_viewport", "ac_app_reinstall", "ac_staff_edit", "s1_back", "s1_masked_raw", "s5_back", "s4_back")
 REFIX = ("refix_new", "refix_family")      # the leak is back for one month, then fixed again and re-verified
 PHONE = ("image_only_phone", "tel_missing", "tel_broken")
 TWIN_PLATFORM = "tiktok_shop"
@@ -85,7 +95,9 @@ SCENARIOS = ("holds", "theme_update", "app_reinstall", "staff_edit", "refixed", 
              "ac_holds", "ac_app_reinstall", "ac_staff_edit", "ac_no_evidence", "ac_stale", "ac_rate_limited",
              "ac_late_sync", "ac_verified_early", "ac_pending", "ac_odd_status", "ac_zero_recovered",
              "ac_verified_mid", "ac_unknown_then_known", "ac_twin_platform", "consent_revoked", "consent_valid",
-             "s1_holds", "s1_back", "s1_masked", "s1_masked_raw", "s5_empty_read", "s5_back")
+             "s1_holds", "s1_back", "s1_masked", "s1_masked_raw", "s5_empty_read", "s5_back",
+             "s1_needs_person", "s1_late_evidence", "s1_form_missing", "s5_flagged", "s4_holds", "s4_back",
+             "s4_unread")
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 _LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
@@ -367,9 +379,10 @@ def _form_id(seed: str, bid: str) -> str:
 
 
 def _s1_payload(s: Stream, bid: str, form_id: str, at: datetime, spec: tuple) -> dict:
-    """One form test, planned five days before the read: spec = (planted class or None, raw reply fault shown)."""
-    cls, raw = spec
-    planned = _epoch(at) - 5 * 86400
+    """One form test, planned five days before the read: spec = (planted class or None, raw reply fault shown, extra:
+    None, a needs-person kind, "late" (planned an hour before the read) or "missing" (the form is not crawled))."""
+    cls, raw, extra = spec
+    planned = _epoch(at) - (3600 if extra == "late" else 5 * 86400)
     t0 = planned + 5
     human = lambda secs: {"at": t0 + secs, "channel": s.pick(("email", "sms", "call")), "human": True}  # noqa: E731
     o = {"test_id": _form_tag(bid, form_id), "submitted_at": t0, "steps_completed": 1, "js_error": False,
@@ -392,15 +405,27 @@ def _s1_payload(s: Stream, bid: str, form_id: str, at: datetime, spec: tuple) ->
         o["replies"] = [human(s.between(4 * 3600 + 1, 30 * 3600))]
     elif cls == "form_never_replied":
         o["replies"] = []
+    steps = 1
+    if extra == "late":                 # a human reply two hours after submit: after the read
+        o["replies"] = [human(7200)]
+    elif extra == "np_429":
+        o.update(http_status=429, delivery=None, replies=[])
+    elif extra == "np_not_found":
+        o.update(delivery="not_found", replies=[human(s.between(60, 3600))])
+    elif extra == "np_short_watch":
+        o.update(replies=[], watch_ended_at=t0 + s.between(1, 70) * 3600)
+    elif extra == "np_steps":
+        steps = 2
     if s.chance(1, 4):                  # an auto-reply never counts as a human reply
         o["replies"] = [{"at": t0 + 30, "channel": "email", "human": False}] + o["replies"]
-    business = {"business_id": bid, "website": {"domain": "acme-fixture.test", "forms": [
-        {"form_id": form_id, "page": "/contact", "builder": s.pick(("wix", "squarespace", "custom")), "steps": 1,
-         "honeypot_field": False, "fields": ["name", "phone", "email", "message"]}]},
+    forms = [] if extra == "missing" else [
+        {"form_id": form_id, "page": "/contact", "builder": s.pick(("wix", "squarespace", "custom")), "steps": steps,
+         "honeypot_field": False, "fields": ["name", "phone", "email", "message"]}]
+    business = {"business_id": bid, "website": {"domain": "acme-fixture.test", "forms": forms},
         "consent": {"form_test": True, "window_local": ["09:00", "17:00"], "max_tests_per_type": 3,
                     "recorded_at": planned - 3600}, "lead_log": []}
     return {"form_test": {"business": business, "now": planned, "local_time": "10:00", "tests_already_sent": 0,
-                          "observations": [o]}}
+                          "observations": [] if extra == "missing" else [o]}}
 
 
 def _s5_payload(s: Stream, seed: str, bid: str, k: int, pattern: str) -> dict:
@@ -414,10 +439,57 @@ def _s5_payload(s: Stream, seed: str, bid: str, k: int, pattern: str) -> dict:
     slow = pattern == "slow"
     out = [{"review_id": rid(n), "days_ago": 3 + 40 * n + s.between(0, 5), "stars": s.between(4, 5),
             "owner_reply_after_days": s.between(10, 20) if slow else s.between(0, 3)} for n in range(s.between(6, 9))]
+    if pattern == "flagged":            # replies dated after the scan: their delay exceeds the review's age
+        for r in out[: s.between(1, 2)]:
+            r["owner_reply_after_days"] = r["days_ago"] + s.between(1, 30)
     if pattern == "burst":
         out += [{"review_id": rid(100 + n), "days_ago": 60 + s.between(0, 2), "stars": 5,
                  "owner_reply_after_days": None} for n in range(s.between(10, 14))]
     return {"reviews": s.shuffled(out)}
+
+
+def _s4_payload(s: Stream, pattern: str) -> dict:
+    """A Business-Profile-like listing and the owner's record. pattern: ok | missing | empty_description |
+    empty_photos | wrong_phone |
+    wrong_hours | unread_services | unread_name | phone_none | hours_none."""
+    listing = {"name": "Acme Plumbing (Fixture)", "primary_category": "Plumber", "phone": s.pick(S4_PHONE_FORMS),
+               "website": "https://acme-fixture.test/",
+               "hours": {d: (list(v) if v else None) for d, v in S4_HOURS.items()},
+               "address": "1 Fixture Way", "service_area_only": False, "photos_count": s.between(1, 40),
+               "booking_link": "https://acme-fixture.test/book", "description": "A fixture listing.",
+               "attributes": ["online_appointments"], "services": ["repair"], "seasonal_hours": s.chance(1, 5)}
+    if pattern == "missing":
+        listing["description"] = None
+    elif pattern == "empty_description":
+        listing["description"] = ""
+    elif pattern == "empty_photos":
+        listing["photos_count"] = 0
+    elif pattern == "wrong_phone":
+        listing["phone"] = "+12065550199"
+    elif pattern == "wrong_hours":
+        listing["hours"]["mon_fri"] = ["08:00", "17:00"]
+    elif pattern == "unread_services":
+        del listing["services"]
+    elif pattern == "unread_name":
+        listing["name"] = " " * s.between(1, 3)
+    elif pattern == "phone_none":
+        listing["phone"] = None
+    elif pattern == "hours_none":
+        listing["hours"] = None
+    return {"profile": {"listing": listing, "client_record": {"main_phone": S4_PHONE, "hours": S4_HOURS}}}
+
+
+def _s4_read(pattern: str):
+    """(class -> evidence fields, the families left unmeasured) for a planted listing."""
+    found = {"ok": {}, "missing": {"gbp_missing_field": ["description"]},
+             "empty_description": {"gbp_empty_field": ["description"]},
+             "empty_photos": {"gbp_empty_field": ["photos_count"]},
+             "wrong_phone": {"gbp_wrong_phone": ["phone"]},
+             "wrong_hours": {"gbp_wrong_hours": ["hours"]}, "unread_services": {}, "unread_name": {},
+             "phone_none": {"gbp_missing_field": ["phone"]}, "hours_none": {"gbp_missing_field": ["hours"]}}
+    unmeasured = {"unread_services": {"field"}, "unread_name": {"field"}, "phone_none": {"gbp_wrong_phone"},
+                  "hours_none": {"gbp_wrong_hours"}}
+    return found.get(pattern, {}), unmeasured.get(pattern, set())
 
 
 # ------------------------------------------------------------------ one timeline
@@ -440,7 +512,7 @@ def _timeline(seed: str, i: int, deck: list[str]):
     client = common.opaque_id("client", seed, POOL_ID, i)
 
     fixes, consents, labels = [], [], {}
-    s3_plans, stores, s1_plans, s5_plans = {}, {}, {}, {}
+    s3_plans, stores, s1_plans, s5_plans, s4_plans = {}, {}, {}, {}, {}
     for j, sc in enumerate(deck):
         fs = s.child(f"fix{j}")
         bid = common.opaque_id("svc", seed, POOL_ID, i, j)
@@ -476,23 +548,34 @@ def _timeline(seed: str, i: int, deck: list[str]):
                           else S1_ORDER[3:])
             consents.append({"business_id": bid, "detector": S1, "granted_at": iso(verified - timedelta(days=2)),
                              "revoked_at": None})
-            spec = [(None, False)] * n
+            spec = [(None, False, None)] * n
             if sc == "s1_back":
                 for k in range(onset, n):
-                    spec[k] = (key, False)
+                    spec[k] = (key, False, None)
             elif sc == "s1_masked":
                 m = _pick_free(fs, n, skip)
                 earliest = min(S1_ORDER.index(c) for c in (S1_REPLY if key in S1_REPLY else (key,)))
-                spec[m] = (fs.pick(S1_ORDER[:earliest]), False)
+                spec[m] = (fs.pick(S1_ORDER[:earliest]), False, None)
                 labels[fid]["masked_slot"] = m
             elif sc == "s1_masked_raw":
                 for k in range(onset, n):
-                    spec[k] = (fs.pick(("form_mail_to_spam", "form_wrong_inbox")), True)
+                    spec[k] = (fs.pick(("form_mail_to_spam", "form_wrong_inbox")), True, None)
+            elif sc in ("s1_needs_person", "s1_late_evidence", "s1_form_missing"):
+                m = _pick_free(fs, n, skip)
+                spec[m] = (None, False, fs.pick(S1_NEEDS_PERSON) if sc == "s1_needs_person" else
+                           "late" if sc == "s1_late_evidence" else "missing")
+                labels[fid]["edge_slot"] = m
             s1_plans[bid] = (_form_id(seed, bid), spec)
+            fix_forms = [s1_plans[bid][0]]
         elif sc.startswith("s5_"):
             det, key = S5, fs.pick(S5_KEYS)
             pattern = ["normal"] * n
-            if sc == "s5_empty_read":
+            if sc == "s5_flagged":
+                key = fs.pick(("review_low_reply_rate", "review_slow_reply"))
+                m = _pick_free(fs, n, skip)
+                pattern[m] = "flagged"
+                labels[fid]["edge_slot"] = m
+            elif sc == "s5_empty_read":
                 m = _pick_free(fs, n, skip)
                 pattern[m] = "empty"
                 labels[fid]["empty_slot"] = m
@@ -500,6 +583,20 @@ def _timeline(seed: str, i: int, deck: list[str]):
                 for k in range(onset, n):
                     pattern[k] = "burst" if key == "review_burst" else "slow"
             s5_plans[bid] = pattern
+        elif sc.startswith("s4_"):
+            det, key = S4, fs.pick(S4_CLASSES)
+            pattern = ["ok"] * n
+            if sc == "s4_back":
+                fault = (fs.pick(("missing", "empty_description", "empty_photos")) if FAMILY.get(key) == "field"
+                         else key[len("gbp_"):])
+                for k in range(onset, n):
+                    pattern[k] = fault
+            elif sc == "s4_unread":
+                m = _pick_free(fs, n, skip)
+                pattern[m] = {"gbp_wrong_phone": "phone_none", "gbp_wrong_hours": "hours_none"}.get(
+                    key, fs.pick(("unread_services", "unread_name")))
+                labels[fid]["edge_slot"] = m
+            s4_plans[bid] = pattern
         elif sc.startswith("ac_"):
             det, key = AC, AC_KEY
             st = Store(n)
@@ -596,9 +693,11 @@ def _timeline(seed: str, i: int, deck: list[str]):
             if sc in RECURRING and not (sc == "extra_viewport" and not any(
                     EXTRA_VP in v for v in plan.faults[onset].values())):
                 labels[fid]["onset_slot"] = onset
-        if sc in ("s1_back", "s1_masked_raw", "s5_back"):
+        if sc in ("s1_back", "s1_masked_raw", "s5_back", "s4_back"):
             labels[fid]["onset_slot"] = onset
         fixes.append({"fix_id": fid, "business_id": bid, "detector": det, "key": key, "verified_at": iso(verified)})
+        if sc.startswith("s1_"):
+            fixes[-1]["forms"] = fix_forms
         if sc in REFIX:                                  # the leak came back, was fixed again and re-verified
             fid2 = letters_id("fix", seed, i, j, "refix")
             v2 = run_at[onset] + timedelta(minutes=fs.between(60, 60 * 24 * 10))
@@ -645,6 +744,8 @@ def _timeline(seed: str, i: int, deck: list[str]):
             entries[(bid, S1)] = _s1_payload(ds, bid, form_id, run_at[k], spec[k])
         for bid, pattern in s5_plans.items():
             entries[(bid, S5)] = _s5_payload(ds, seed, bid, k, pattern[k])
+        for bid, pattern in s4_plans.items():
+            entries[(bid, S4)] = _s4_payload(ds, pattern[k])
         for bid, (st, verified) in stores.items():
             entries[(bid, AC)] = ({"error": st.error[k]} if st.error[k] else
                                   {"orders": _read(ds, seed, bid, st, k, run_at[k], window0, verified)})
@@ -658,7 +759,7 @@ def _timeline(seed: str, i: int, deck: list[str]):
                "fixes": s.shuffled(fixes), "consents": s.shuffled(consents), "runs": runs}
     answer = {"timeline_id": subject["timeline_id"],
               "runs": _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads, s1_plans,
-                              s5_plans),
+                              s5_plans, s4_plans),
               "planted": {fid: labels[fid] for fid in sorted(labels)}}
     return subject, answer
 
@@ -672,20 +773,30 @@ def _ref(row: dict) -> str:
 
 
 def _s1_answer(key: str, spec: tuple):
-    """(verdict, unchecked reason or None) for a fix of class ``key`` given the planted (class, raw) of its form."""
-    cls, raw = spec
+    """The verdict for a fix of class ``key`` given the planted (class, raw, extra) of its form test."""
+    cls, raw, extra = spec
     fam = S1_REPLY if key in S1_REPLY else (key,)
     if cls in fam or (fam == S1_REPLY and (raw or cls in S1_REPLY)):
         return "recurred"
+    if extra == "late":
+        return "evidence_after_run"
+    if extra == "missing":
+        return "form_missing"
+    if extra in S1_NEEDS_PERSON:
+        return "not_measured"
     if cls is not None and any(S1_ORDER.index(c) > S1_ORDER.index(cls) for c in fam):
         return "masked"
     return "still_fixed"
 
 
-S5_FOUND = {"normal": (), "slow": ("review_slow_reply",), "burst": ("review_burst",), "empty": ("review_recency_gap",)}
+S5_FOUND = {"normal": (), "slow": ("review_slow_reply",), "burst": ("review_burst",), "empty": ("review_recency_gap",),
+            "flagged": ()}
+S5_FLAGGED = {"flagged": ("review_low_reply_rate", "review_slow_reply"),
+              "burst": ("review_low_reply_rate", "review_recency_gap", "review_slow_reply", "review_star_trend_down")}
 
 
-def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads, s1_plans, s5_plans) -> list[dict]:
+def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads, s1_plans, s5_plans,
+            s4_plans) -> list[dict]:
     """The key, by bookkeeping over the planted state: RR-S3 from the planted faults and render modes, carts from the
     planted rows each read handed over."""
     n = len(slots)
@@ -738,6 +849,8 @@ def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads, 
                 if verdict == "recurred":
                     rep["recurred"].append({"fix_id": fid, "evidence": [form_id]})
                     first_back.setdefault(fid, hi)
+                elif verdict in ("evidence_after_run", "form_missing", "not_measured"):
+                    rep["unchecked"].append({"fix_id": fid, "reason": verdict})
                 elif verdict == "masked":
                     rep["unchecked"].append({"fix_id": fid, "reason": "masked_by_earlier_fault"})
                     rep["needs_review"].append({"fix_id": fid, "reason": "masked_by_earlier_fault",
@@ -752,6 +865,20 @@ def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads, 
                     first_back.setdefault(fid, hi)
                 elif pattern == "empty" and key in S5_UNMEASURED_EMPTY:
                     rep["unchecked"].append({"fix_id": fid, "reason": "empty_read"})
+                elif key in S5_FLAGGED.get(pattern, ()):
+                    rep["unchecked"].append({"fix_id": fid, "reason": "detector_flagged"})
+                else:
+                    rep["still_fixed"].append(fid)
+                continue
+            if det == S4:
+                found, unmeasured = _s4_read(s4_plans[bid][k])
+                fam = FAMILY.get(key, key)
+                ev = sorted({e for c, v in found.items() if FAMILY.get(c, c) == fam for e in v})
+                if ev:
+                    rep["recurred"].append({"fix_id": fid, "evidence": ev})
+                    first_back.setdefault(fid, hi)
+                elif fam in unmeasured:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "not_measured"})
                 else:
                     rep["still_fixed"].append(fid)
                 continue
@@ -799,6 +926,8 @@ def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads, 
                 form_id, spec = s1_plans[bid]
                 cls = spec[k][0]
                 found = {cls: [form_id]} if cls is not None and FAMILY.get(cls, cls) not in fams else {}
+            elif det == S4:
+                found = {c: v for c, v in _s4_read(s4_plans[bid][k])[0].items() if FAMILY.get(c, c) not in fams}
             elif det == S5:
                 found = {c: [c] for c in S5_FOUND[s5_plans[bid][k]] if c not in fams}
             else:

@@ -70,7 +70,8 @@ class Counts(unittest.TestCase):
             self.assertEqual(set(reasons), {"run_skipped", "no_consent", "detector_unavailable", "missing_data",
                                             "rate_limited", "fetch_failed", "not_fully_rendered",
                                             "unknown_order_status", "no_evidence", "masked_by_earlier_fault",
-                                            "empty_read"}, seed)
+                                            "empty_read", "not_measured", "evidence_after_run", "form_missing",
+                                            "detector_flagged"}, seed)
             self.assertTrue(all(kinds[f] > 0 for f in ("still_fixed", "recurred", "pending", "not_yet_due",
                                                        "superseded", "newly_found", "unscanned", "skipped",
                                                        "known_fix")), (seed, kinds))
@@ -304,7 +305,7 @@ class Traps(unittest.TestCase):
                             "recorded_at": now - 10}, "lead_log": []}
             tl = {"client_id": "client-0123456789abcdef", "fixes": [
                 {"fix_id": "fix-form", "business_id": bid, "detector": "RR-S1", "key": key,
-                 "verified_at": "2026-01-02T00:00:00Z"}],
+                 "verified_at": "2026-01-02T00:00:00Z", "forms": ["contact"]}],
                 "consents": [{"business_id": bid, "detector": "RR-S1", "granted_at": "2026-01-01T00:00:00Z",
                               "revoked_at": None}],
                 "schedule": {"first_run": "2026-02-01T09:00:00Z", "as_of": "2026-02-15T00:00:00Z"},
@@ -327,6 +328,100 @@ class Traps(unittest.TestCase):
         self.assertTrue(recurrence_oracle._reviews_read(stale)[2])
         edge = [{"review_id": "r", "days_ago": 730, "stars": 5, "owner_reply_after_days": 1}]
         self.assertFalse(recurrence_oracle._reviews_read(edge)[2])
+
+    # ------------------------------------------------------------ AEGIS round 4 follow-up
+    def test_round4_edges_are_unchecked_with_their_reason(self):
+        want = {"s1_late_evidence": {"evidence_after_run"}, "s1_form_missing": {"form_missing"},
+                "s1_needs_person": {"not_measured"}, "s5_flagged": {"detector_flagged"}, "s4_unread": {"not_measured"}}
+        per = Counter()
+        for seed in SEEDS:
+            for k in recurrence.generate(seed)[1]:
+                for fid, lab in k["planted"].items():
+                    if lab["scenario"] in want:
+                        rep = k["runs"][lab["edge_slot"]]
+                        self.assertIn(self._status(rep, fid), want[lab["scenario"]], (seed, lab))
+                        self.assertNotIn(fid, rep["still_fixed"])
+                        per[lab["scenario"]] += 1
+        self.assertTrue(all(per[sc] >= 25 for sc in want), per)
+
+    def test_rr_s4_slice_holds_and_recurs(self):
+        held = back = 0
+        for k, fid, lab in [x for sc in ("s4_holds", "s4_back") for x in self._each(sc)]:
+            for j, rep in enumerate(k["runs"]):
+                if not rep["ran"] or fid in rep["not_yet_due"]:
+                    continue
+                if lab["scenario"] == "s4_holds":
+                    self.assertEqual(self._status(rep, fid), "still_fixed")
+                    held += 1
+                elif j >= lab["onset_slot"]:
+                    self.assertEqual(self._status(rep, fid), "recurred")
+                    back += 1
+        self.assertGreater(held, 20)
+        self.assertGreater(back, 10)
+
+    def test_oracle_on_round4_crafted_inputs(self):
+        """The reviewer's three edges through the oracle: a flagged RR-S5 read, an RR-S1 reply after run_at, and a
+        recurred form missing from the next crawl (and a first run where the fix's form is not crawled)."""
+        reviews = [{"review_id": f"r{i}", "days_ago": 5 + 20 * i, "stars": 5,
+                    "owner_reply_after_days": 400 if i < 3 else None} for i in range(10)]
+        found, why, empty = recurrence_oracle._reviews_read(reviews)
+        self.assertNotIn("review_low_reply_rate", found)
+        self.assertEqual(why["review_low_reply_rate"], "detector_flagged")
+        import hashlib
+        bid = "svc-aaaaaaaaaaaaaaaa"
+
+        def test(now, forms, obs):
+            out = []
+            for n, f in enumerate(sorted(forms), 1):
+                t0 = now + 5
+                o = {"test_id": "zbmt-" + hashlib.sha256(f"{bid}|{f}|{n}".encode()).hexdigest()[:12],
+                     "submitted_at": t0, "steps_completed": 1, "js_error": False, "captcha": "passed",
+                     "http_status": 200, "delivery": "inbox", "replies": [], "watch_ended_at": t0 + 96 * 3600}
+                o.update(obs(f, t0))
+                out.append(o)
+            return {"business": {"business_id": bid, "website": {"domain": "acme-fixture.test", "forms": [
+                {"form_id": f, "page": "/" + f, "builder": "wix", "steps": 1, "honeypot_field": False,
+                 "fields": ["name", "phone", "email", "message"]} for f in forms]},
+                "consent": {"form_test": True, "window_local": ["09:00", "17:00"], "max_tests_per_type": 10,
+                            "recorded_at": 1}, "lead_log": []},
+                "now": now, "local_time": "10:00", "tests_already_sent": 0, "observations": out}
+
+        def quick(t0, d=60):
+            return {"replies": [{"at": t0 + d, "channel": "email", "human": True}]}
+        run1, run2 = 1769936400, 1772355600
+        self.assertEqual(recurrence_oracle._form_read(test(run1 - 3600, ["contact"], lambda f, t0: quick(t0, 7200)),
+                                                      run1)[4], {"contact"})
+
+        def tl(runs, forms=None, as_of="2026-03-15T00:00:00Z"):
+            fix = {"fix_id": "fx", "business_id": bid, "detector": "RR-S1", "key": "form_never_replied",
+                   "verified_at": "2026-01-02T00:00:00Z"}
+            if forms:
+                fix["forms"] = forms
+            return {"client_id": "client-0123456789abcdef", "fixes": [fix],
+                    "consents": [{"business_id": bid, "detector": "RR-S1", "granted_at": "2026-01-01T00:00:00Z",
+                                  "revoked_at": None}],
+                    "schedule": {"first_run": "2026-02-01T09:00:00Z", "as_of": as_of},
+                    "runs": [{"slot": slot, "run_at": slot, "data": [
+                        {"business_id": bid, "detector": "RR-S1", "payload": {"form_test": t}}]} for slot, t in runs]}
+        reps = recurrence_oracle.derive(tl([
+            ("2026-02-01T09:00:00Z", test(run1 - 5 * 86400, ["a", "b"], lambda f, t0: quick(t0) if f == "a" else {})),
+            ("2026-03-01T09:00:00Z", test(run2 - 5 * 86400, ["a"], lambda f, t0: quick(t0)))]))
+        self.assertEqual(reps[0]["recurred"], [{"fix_id": "fx", "evidence": ["b"]}])
+        self.assertEqual(reps[1]["unchecked"], [{"fix_id": "fx", "reason": "form_missing"}])
+        first = tl([("2026-02-01T09:00:00Z", test(run1 - 5 * 86400, ["a"], lambda f, t0: quick(t0)))],
+                   as_of="2026-02-15T00:00:00Z")
+        for forms in (None, ["b"]):
+            named = dict(first["fixes"][0], **({"forms": forms} if forms else {}))
+            self.assertEqual(recurrence_oracle.derive(dict(first, fixes=[named]))[0]["unchecked"],
+                             [{"fix_id": "fx", "reason": "form_missing"}])
+        self.assertEqual(recurrence_oracle.derive(dict(first, fixes=[dict(first["fixes"][0], forms=["a"])]))[0]
+                         ["still_fixed"], ["fx"])
+        # a form tested at an earlier run (not named by the fix, no fault on it) is gone from the next crawl
+        both = tl([("2026-02-01T09:00:00Z", test(run1 - 5 * 86400, ["a", "b"], lambda f, t0: quick(t0))),
+                   ("2026-03-01T09:00:00Z", test(run2 - 5 * 86400, ["a"], lambda f, t0: quick(t0)))], forms=["a"])
+        reps = recurrence_oracle.derive(both)
+        self.assertEqual(reps[0]["still_fixed"], ["fx"])
+        self.assertEqual(reps[1]["unchecked"], [{"fix_id": "fx", "reason": "form_missing"}])
 
     def test_oracle_on_crafted_inputs(self):
         """Parity cases from AEGIS round 1: a phone image on an extra viewport, and status case variants."""

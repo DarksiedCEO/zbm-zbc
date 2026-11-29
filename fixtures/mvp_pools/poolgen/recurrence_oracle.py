@@ -38,7 +38,7 @@ FORM_ORDER = ("form_js_error", "form_captcha_loop", "form_dead_endpoint", "form_
 ACCEPTED = set(range(200, 300)) | {302, 303}
 BUILDERS = {"wordpress_cf7", "wix", "squarespace", "jotform", "typeform", "hubspot", "custom"}
 PERSONA = {"name", "first_name", "last_name", "email", "phone", "message", "subject"}
-GROUP = {"form_slow_reply": 4, "form_never_replied": 4,
+GROUP = {"form_slow_reply": 4, "form_never_replied": 4, "gbp_missing_field": 5, "gbp_empty_field": 5,
          "image_only_phone": 0, "tel_missing": 0, "tel_broken": 0, "popup_covers_call": 1, "tap_target_small": 2,
          "abandoned_cart_coverage": 3}
 STATUSES = {"abandoned_cart", "completed", "cancelled"}
@@ -127,15 +127,16 @@ def _form_outcome(o: dict, steps: int):
     return None, "watch_too_short"
 
 
-def _form_read(test: dict):
-    """None for a refused plan, else (class -> forms, complete, form -> class or None, forms with raw reply fault)."""
+def _form_read(test: dict, read: int):
+    """None for a refused plan, else (class -> forms, complete, form -> class or None, forms with raw reply fault,
+    forms with evidence dated after the read, crawled forms, tested forms). A late form's evidence is not used."""
     b, c = test["business"], test["business"]["consent"]
     if (c is None or c["form_test"] is not True or c.get("recorded_at") is None or c["recorded_at"] >= test["now"]
             or not c["window_local"][0] <= test["local_time"] < c["window_local"][1]
             or c["max_tests_per_type"] - test["tests_already_sent"] <= 0):
         return None
     by_test = {o["test_id"]: o for o in test["observations"]}
-    found, outcome, raw, person = {}, {}, set(), False
+    found, outcome, raw, person, late, tested = {}, {}, set(), False, set(), set()
     seq = test["tests_already_sent"]
     for form in sorted(b["website"]["forms"], key=lambda f: f["form_id"]):
         if form["builder"] not in BUILDERS or not set(form["fields"]) <= PERSONA or \
@@ -145,8 +146,12 @@ def _form_read(test: dict):
         seq += 1
         tag = "zbmt-" + hashlib.sha256(f"{b['business_id']}|{form['form_id']}|{seq}".encode()).hexdigest()[:12]
         o = by_test[tag]
+        tested.add(form["form_id"])
         cls, why = _form_outcome(o, form["steps"])
         person = person or why is not None
+        if max([o["submitted_at"], o["watch_ended_at"]] + [r["at"] for r in o["replies"]]) > read:
+            late.add(form["form_id"])
+            continue
         outcome[form["form_id"]] = cls
         if cls is not None:
             found.setdefault(cls, set()).add(form["form_id"])
@@ -158,12 +163,69 @@ def _form_read(test: dict):
             raw.add(form["form_id"])
     lost = any(r["channel"] == "form" and r["outcome"] != "handled" for r in b["lead_log"])
     faults = sum(len(v) for v in found.values())
-    person = person or (lost and faults != 1) or not outcome
-    return found, not person, outcome, raw
+    person = person or (lost and faults != 1) or not tested
+    crawl = {f["form_id"] for f in b["website"]["forms"]}
+    return found, not person, outcome, raw, late, crawl, tested
+
+
+def _epoch(t: datetime) -> int:
+    return int((t - datetime(1970, 1, 1, tzinfo=timezone.utc)).total_seconds())
+
+
+PROFILE_ORDER = ("name", "primary_category", "website", "photos_count", "booking_link", "description", "attributes",
+                 "services", "address", "phone", "hours")
+
+
+def _digits(phone: str) -> str:
+    d = "".join(ch for ch in phone if ch.isdigit())
+    return d[1:] if len(d) == 11 and d[0] == "1" else d
+
+
+def _profile_read(listing: dict, record: dict):
+    """RR-S4 as this oracle reads it: (class -> faulty fields, families left unmeasured). Presence: None missing,
+    "" / [] / 0 / {} empty, a blank string a person checks; an absent optional list is not read. Phone by digits
+    (a leading 1 dropped), hours by equality with the owner's record."""
+    status = {}
+    for f in PROFILE_ORDER:
+        if f not in listing:
+            status[f] = "not_read"
+            continue
+        v = listing[f]
+        if v is None:
+            status[f] = "missing"
+        elif v in ("", [], {}, 0) and type(v) is not bool:
+            status[f] = "empty"
+        elif type(v) is str and not v.strip():
+            status[f] = "needs_review"
+        elif f == "phone":
+            ok = {_digits(record["main_phone"])} | {_digits(x) for x in record.get("also_answered_phones", [])}
+            status[f] = "ok" if _digits(v) in ok else "wrong"
+        elif f == "hours":
+            status[f] = "ok" if v == record["hours"] else "wrong"
+        else:
+            status[f] = "ok"
+    if listing["service_area_only"] and status["address"] in ("missing", "empty", "needs_review"):
+        status["address"] = "not_applicable"
+    found = {}
+    for cls, want in (("gbp_missing_field", "missing"), ("gbp_empty_field", "empty")):
+        fields = [f for f in PROFILE_ORDER if status[f] == want]
+        if fields:
+            found[cls] = fields
+    for cls, f in (("gbp_wrong_phone", "phone"), ("gbp_wrong_hours", "hours")):
+        if status[f] == "wrong":
+            found[cls] = [f]
+    unmeasured = set()
+    if any(v in ("needs_review", "not_read") for v in status.values()):
+        unmeasured.add(_fam("gbp_missing_field"))
+    for cls, f in (("gbp_wrong_phone", "phone"), ("gbp_wrong_hours", "hours")):
+        if status[f] not in ("ok", "wrong"):
+            unmeasured.add(cls)
+    return found, unmeasured
 
 
 def _reviews_read(reviews: list):
-    """(classes found, classes unmeasured, empty read)."""
+    """(classes found, class -> why it is unmeasured, empty read). A reply dated after the scan (its delay longer
+    than the review's age) leaves the reply rate and speed to a person; a burst leaves every organic class to one."""
     window = [r for r in reviews if r["days_ago"] <= 730]
     ages = sorted(r["days_ago"] for r in window)
     burst = set()
@@ -196,9 +258,17 @@ def _reviews_read(reviews: list):
             unmeasured.add("review_star_trend_down")
         elif 2 * sum(recent) <= 5 * len(recent) and sum(older) >= 4 * len(older):
             found.add("review_star_trend_down")
+    why = {c: "not_measured" for c in unmeasured}
+    flagged = set()
+    if any(r["owner_reply_after_days"] is not None and r["owner_reply_after_days"] > r["days_ago"] for r in window):
+        flagged |= {"review_low_reply_rate", "review_slow_reply"}
+    if burst:
+        flagged |= {"review_low_reply_rate", "review_slow_reply", "review_recency_gap", "review_star_trend_down"}
+    for c in flagged:
+        why.setdefault(c, "detector_flagged")
     if not window:
-        unmeasured.add("review_burst")
-    return found, unmeasured, not window
+        why = {c: "empty_read" for c in set(why) | {"review_burst"}}
+    return found, why, not window
 
 
 def _waiting(o: dict, at: datetime) -> bool:
@@ -215,6 +285,8 @@ def derive(tl: dict) -> list[dict]:
     judged = {f["fix_id"]: set() for f in tl["fixes"]}
     scanned: dict = {}
     back: dict = {}
+    forms_seen: dict = {}                       # business -> RR-S1 forms tested at earlier runs
+    fix_ev = {f["fix_id"]: set(f.get("forms", [])) for f in tl["fixes"]}
     out = []
     for k, slot in enumerate(slots):
         run = runs.get(slot)
@@ -263,11 +335,12 @@ def derive(tl: dict) -> list[dict]:
             elif "error" in payload:
                 rep["unchecked"].append({"fix_id": fid, "reason": payload["error"]})
             elif det == "RR-S1":
-                read = _form_read(payload["form_test"])
+                read = _form_read(payload["form_test"], _epoch(at))
                 if read is None:
                     rep["unchecked"].append({"fix_id": fid, "reason": "detector_refused"})
                     continue
-                found, complete, outcome, raw = read
+                found, complete, outcome, raw, late, crawl, _tested = read
+                looked_for = forms_seen.get(bid, set()) | fix_ev[fid]
                 fam = [c for c in FORM_ORDER if _fam(c) == _fam(key)]
                 hit = set().union(*[found.get(c, set()) for c in fam]) | (raw if _fam(key) == 4 else set())
                 masked = sorted(fm for fm, c in outcome.items() if c is not None
@@ -275,6 +348,10 @@ def derive(tl: dict) -> list[dict]:
                 if hit:
                     rep["recurred"].append({"fix_id": fid, "evidence": sorted(hit)})
                     back.setdefault(fid, at)
+                elif late:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "evidence_after_run"})
+                elif not looked_for or looked_for - crawl:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "form_missing"})
                 elif not complete:
                     rep["unchecked"].append({"fix_id": fid, "reason": "not_measured"})
                 elif masked:
@@ -284,12 +361,22 @@ def derive(tl: dict) -> list[dict]:
                 else:
                     rep["still_fixed"].append(fid)
             elif det == "RR-S5":
-                found, unmeasured, empty = _reviews_read(payload["reviews"])
+                found, why, _empty = _reviews_read(payload["reviews"])
                 if key in found:
                     rep["recurred"].append({"fix_id": fid, "evidence": [key]})
                     back.setdefault(fid, at)
-                elif key in unmeasured:
-                    rep["unchecked"].append({"fix_id": fid, "reason": "empty_read" if empty else "not_measured"})
+                elif key in why:
+                    rep["unchecked"].append({"fix_id": fid, "reason": why[key]})
+                else:
+                    rep["still_fixed"].append(fid)
+            elif det == "RR-S4":
+                found, unmeasured = _profile_read(payload["profile"]["listing"], payload["profile"]["client_record"])
+                hit = sorted({x for c, v in found.items() if _fam(c) == _fam(key) for x in v})
+                if hit:
+                    rep["recurred"].append({"fix_id": fid, "evidence": hit})
+                    back.setdefault(fid, at)
+                elif _fam(key) in unmeasured:
+                    rep["unchecked"].append({"fix_id": fid, "reason": "not_measured"})
                 else:
                     rep["still_fixed"].append(fid)
             elif det == TAP:
@@ -339,13 +426,17 @@ def derive(tl: dict) -> list[dict]:
                 if det == TAP:
                     found = {c: sorted(v) for c, v in _seen(payload["attempts"]).items() if GROUP[c] not in groups}
                 elif det == "RR-S1":
-                    read = _form_read(payload["form_test"])
+                    read = _form_read(payload["form_test"], _epoch(at))
                     if read is None:
                         rep["unscanned"].append({"business_id": bid, "detector": det, "reason": "detector_refused"})
                         continue
                     found = {c: sorted(v) for c, v in read[0].items() if _fam(c) not in covered}
                 elif det == "RR-S5":
                     found = {c: [c] for c in sorted(_reviews_read(payload["reviews"])[0]) if c not in covered}
+                elif det == "RR-S4":
+                    found = {c: v for c, v in _profile_read(payload["profile"]["listing"],
+                                                            payload["profile"]["client_record"])[0].items()
+                             if _fam(c) not in covered}
                 else:
                     prior = scanned.setdefault(bid, set())
                     fresh = [o for o in payload["orders"] if _oid(o) not in prior
@@ -368,6 +459,18 @@ def derive(tl: dict) -> list[dict]:
             rep[name].sort(key=lambda r: r["fix_id"])
         rep["newly_found"].sort(key=lambda r: (r["business_id"], r["detector"], r["key"]))
         rep["unscanned"].sort(key=lambda r: (r["business_id"], r["detector"], r["reason"]))
+        det_of = {f["fix_id"]: f["detector"] for f in tl["fixes"]}
+        for r in rep["recurred"]:
+            if det_of[r["fix_id"]] == "RR-S1":
+                fix_ev[r["fix_id"]].update(r["evidence"])
+        for bid, per in data.items():
+            test = per.get("RR-S1", {}).get("form_test")
+            consented = any(c["business_id"] == bid and c["detector"] == "RR-S1" and _t(c["granted_at"]) <= at
+                            and (c["revoked_at"] is None or at < _t(c["revoked_at"])) for c in tl["consents"])
+            if test is not None and consented:
+                read = _form_read(test, _epoch(at))
+                if read is not None:
+                    forms_seen.setdefault(bid, set()).update(read[6])
         out.append(rep)
     return out
 

@@ -4,6 +4,7 @@ given only the request fields a real run would see (never the timeline id, the f
 
 import ast
 import copy
+import dataclasses
 import sys
 from collections import Counter
 from datetime import timedelta
@@ -13,6 +14,7 @@ import pytest
 
 from agents import recurrence_monitor as p4
 from agents import form_reply_tester as ft
+from agents import review_health as rh
 from agents import tap_to_call
 
 POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
@@ -853,8 +855,10 @@ def ft_payload(b=None, planned=FT_NOW, **obs_kw):
 FORM_CONSENT = [{"business_id": BIZ, "detector": "RR-S1", "granted_at": "2026-01-01T00:00:00Z", "revoked_at": None}]
 
 
-def form_case(payload, key="form_dead_endpoint", consents=FORM_CONSENT):
+def form_case(payload, key="form_dead_endpoint", consents=FORM_CONSENT, forms=("contact",)):
     f = fix("fix-form", BIZ, "RR-S1", key)
+    if forms is not None:
+        f["forms"] = list(forms)
     return p4.monitor(req(fixes=[f], consents=consents, runs=[run(S1, [entry(BIZ, "RR-S1", payload)])],
                           as_of="2026-02-15T00:00:00Z"))
 
@@ -903,7 +907,8 @@ def test_rr_s1_malformed_payload_raises_value_error(mutate):
 
 def test_rr_s1_test_planned_after_the_read_is_refused():
     """A form test RR-S1 itself would accept, but planned after the monitor's read: only the monitor refuses it."""
-    assert status_of(form_case(ft_payload(planned=EPOCH_S1)).reports[0], "fix-form") == "still_fixed"
+    # planned exactly at the read is allowed, but its submission and replies then postdate the read
+    assert status_of(form_case(ft_payload(planned=EPOCH_S1)).reports[0], "fix-form") == "unchecked:evidence_after_run"
     with pytest.raises(ValueError, match="not after run_at"):
         form_case(ft_payload(planned=EPOCH_S1 + 1))
 
@@ -1150,3 +1155,202 @@ def test_raw_slow_reply_line_is_the_detectors():
     assert status_of(on_line, "fix-form") == "unchecked:masked_by_earlier_fault"
     past = _r3("form_slow_reply", delivery="spam_folder", replies=at(ft.SLOW_REPLY_SECONDS + 1)).reports[0]
     assert status_of(past, "fix-form") == "recurred"
+
+
+# ================================================================ AEGIS round 4 follow-up
+
+
+R4_RUN1, R4_RUN2 = 1769936400, 1772355600
+
+
+def _r4_form(f):
+    return {"form_id": f, "page": "/" + f, "builder": "wix", "steps": 1, "honeypot_field": False,
+            "fields": ["name", "phone", "email", "message"]}
+
+
+def _r4_s1(planned, forms, obs):
+    """rt-inquisitor/still_fixed_edges.py's RR-S1 payload builder."""
+    b = {"business_id": BIZ, "website": {"domain": "acme-fixture.test", "forms": [_r4_form(f) for f in forms]},
+         "consent": {"form_test": True, "window_local": ["09:00", "17:00"], "max_tests_per_type": 10,
+                     "recorded_at": 1}, "lead_log": []}
+    t = ft.plan_tests(b, now=planned, local_time="10:00", tests_already_sent=0)
+    out = []
+    for sub in t.submissions:
+        t0 = planned + 5
+        o = {"test_id": sub.test_id, "submitted_at": t0, "steps_completed": 1, "js_error": False, "captcha": "passed",
+             "http_status": 200, "delivery": "inbox", "replies": [], "watch_ended_at": t0 + 96 * 3600}
+        o.update(obs(sub.form_id, t0))
+        out.append(o)
+    return {"form_test": {"business": b, "now": planned, "local_time": "10:00", "tests_already_sent": 0,
+                          "observations": out}}
+
+
+def _r4_quick(t0, d=60):
+    return {"replies": [{"at": t0 + d, "channel": "email", "human": True}]}
+
+
+def _r4_mon(det, key, runs, as_of="2026-02-15T00:00:00Z", forms=None):
+    f = fix("fx", BIZ, det, key)
+    if forms is not None:
+        f["forms"] = forms
+    return p4.monitor(req(fixes=[f], consents=FORM_CONSENT, runs=runs, as_of=as_of))
+
+
+def _r4_silent(res, i):
+    rep_ = res.reports[i]
+    return "fx" in rep_.still_fixed and not [a for a in rep_.alerts if a.subject == "fx"]
+
+
+def test_aegis_r4_reviewer_edges_are_never_silently_still_fixed():
+    """Copy of rt-inquisitor/still_fixed_edges.py (round 4 review): before the follow-up each of the three printed
+    a silent still_fixed. The original is not edited."""
+    an = [review(f"r{i}", 5 + 20 * i, reply=400 if i < 3 else None) for i in range(10)]
+    assert rh.detect({"business_id": BIZ, "reviews": an}).anomalies
+    a = _r4_mon("RR-S5", "review_low_reply_rate", [run(S1, [entry(BIZ, "RR-S5", {"reviews": an})])])
+    assert not _r4_silent(a, 0) and status_of(a.reports[0], "fx") == "unchecked:detector_flagged"
+    planned = R4_RUN1 - 3600
+    c = _r4_mon("RR-S1", "form_slow_reply",
+                [run(S1, [entry(BIZ, "RR-S1", _r4_s1(planned, ["contact"], lambda f, t0: _r4_quick(t0, 7200)))])])
+    assert not _r4_silent(c, 0) and status_of(c.reports[0], "fx") == "unchecked:evidence_after_run"
+    d = _r4_mon("RR-S1", "form_never_replied",
+                [run(S1, [entry(BIZ, "RR-S1", _r4_s1(R4_RUN1 - 5 * 86400, ["a", "b"],
+                                                     lambda f, t0: _r4_quick(t0) if f == "a" else {}))]),
+                 run(S2, [entry(BIZ, "RR-S1", _r4_s1(R4_RUN2 - 5 * 86400, ["a"], lambda f, t0: _r4_quick(t0)))])],
+                as_of="2026-03-15T00:00:00Z")
+    assert d.reports[0].recurred == (p4.Recurrence("fx", ("b",)),)
+    assert not _r4_silent(d, 1) and status_of(d.reports[1], "fx") == "unchecked:form_missing"
+    e = _r4_mon("RR-S1", "form_never_replied",
+                [run(S1, [entry(BIZ, "RR-S1", _r4_s1(R4_RUN1 - 5 * 86400, ["a"], lambda f, t0: _r4_quick(t0)))])])
+    assert not _r4_silent(e, 0) and status_of(e.reports[0], "fx") == "unchecked:form_missing"
+
+
+# ---------------------------------------------------------------- 1. RR-S5 "a person checks" flags
+def test_rr_s5_reply_after_scan_flags_only_the_reply_classes():
+    flagged = [review(f"r{i}", 10 * i + 1) for i in range(6)]
+    flagged[0]["owner_reply_after_days"] = 5          # replied 5 days after a review 1 day old: after the scan
+    for key, want in (("review_low_reply_rate", "unchecked:detector_flagged"),
+                      ("review_slow_reply", "unchecked:detector_flagged"),
+                      ("review_recency_gap", "still_fixed"), ("review_burst", "still_fixed")):
+        assert status_of(s5_case(flagged, key), "fix-rev") == want, key
+
+
+def test_rr_s5_burst_flags_every_organic_class_but_not_itself():
+    fast = [review(f"r{i}", 10 * i + 1) for i in range(6)]
+    burst = fast + [review(f"b{i}", 200 + i % 2, reply=None) for i in range(10)]
+    for key in ("review_low_reply_rate", "review_slow_reply", "review_recency_gap"):
+        assert status_of(s5_case(burst, key), "fix-rev") == "unchecked:detector_flagged", key
+    assert status_of(s5_case(burst, "review_burst"), "fix-rev") == "recurred"
+    assert p4.S5_PERSON_CHECKS == rh.FLAG_ONLY and set(p4.S5_FLAG_AFFECTS) >= set(rh.ANOMALY_TEXT)
+
+
+def test_rr_s5_an_unknown_flag_leaves_every_class_unmeasured(monkeypatch):
+    """A "a person checks" flag RR-S5 adds later, unknown to the monitor, makes every class unmeasured."""
+    real = rh.detect
+
+    def flagged(request):
+        h = real(request)
+        return dataclasses.replace(h, anomalies=h.anomalies + (("some_new_flag", "a person checks", ("r0",)),))
+    fast = [review(f"r{i}", 10 * i + 1) for i in range(6)]
+    before = {key: status_of(s5_case(fast, key), "fix-rev") for key in sorted(rh.CLASSES)}
+    assert "still_fixed" in before.values()
+    monkeypatch.setattr(p4.review_detector, "detect", flagged)
+    for key, was in before.items():        # a reason RR-S5 already gave (not_measured) is kept
+        want = "unchecked:detector_flagged" if was == "still_fixed" else was
+        assert status_of(s5_case(fast, key), "fix-rev") == want, key
+
+
+def test_rr_s5_a_flagged_class_that_is_found_still_recurs():
+    slow = [review(f"r{i}", 10 * i + 1, reply=12) for i in range(6)]
+    slow[0]["owner_reply_after_days"] = 30           # after the scan, and slow
+    assert s5_case(slow).recurred == (p4.Recurrence("fix-rev", ("review_slow_reply",)),)
+
+
+# ---------------------------------------------------------------- 2. RR-S1 evidence dated after the read
+@pytest.mark.parametrize("late", ["reply", "watch", "submitted"])
+def test_rr_s1_evidence_after_the_read_is_not_measured(late):
+    planned = R4_RUN1 - 4 * 86400 - 3600            # the 96 h watch ends 55 min before the read
+
+    def obs(f, t0):
+        o = _r4_quick(t0)
+        if late == "reply":              # RR-S1 keeps a reply inside the watch, so the watch runs past the read too
+            o["replies"] = [{"at": R4_RUN1 + 1, "channel": "email", "human": True}]
+            o["watch_ended_at"] = R4_RUN1 + 1
+        elif late == "watch":
+            o["watch_ended_at"] = R4_RUN1 + 1
+        return o
+    p = _r4_s1(R4_RUN1 if late == "submitted" else planned, ["contact"], obs)
+    res = _r4_mon("RR-S1", "form_dead_endpoint", [run(S1, [entry(BIZ, "RR-S1", p)])], forms=["contact"])
+    assert status_of(res.reports[0], "fx") == "unchecked:evidence_after_run"
+
+
+def test_rr_s1_a_reply_outside_the_watch_is_refused_by_rr_s1():
+    """Why a late reply or submission always shows as a late watch end: RR-S1 refuses a reply outside
+    [submitted_at, watch_ended_at], so the monitor never sees a reply after run_at with the watch ended before it."""
+    planned = R4_RUN1 - 4 * 86400 - 3600
+
+    def obs(f, t0):
+        return {"replies": [{"at": R4_RUN1 + 1, "channel": "email", "human": True}], "watch_ended_at": t0 + 60}
+    p = _r4_s1(planned, ["contact"], obs)
+    with pytest.raises(ValueError):
+        _r4_mon("RR-S1", "form_dead_endpoint", [run(S1, [entry(BIZ, "RR-S1", p)])], forms=["contact"])
+
+
+def test_rr_s1_late_form_findings_are_never_used():
+    """A form whose evidence postdates the read shows a dead endpoint: neither a recurrence nor newly found."""
+    p = _r4_s1(R4_RUN1 - 60, ["contact"], lambda f, t0: {"http_status": 500, "delivery": None})
+    res = _r4_mon("RR-S1", "form_dead_endpoint", [run(S1, [entry(BIZ, "RR-S1", p)])], forms=["contact"])
+    assert status_of(res.reports[0], "fx") == "unchecked:evidence_after_run" and res.reports[0].newly_found == ()
+
+
+def test_rr_s1_evidence_exactly_at_the_read_is_used():
+    planned = R4_RUN1 - 96 * 3600 - 5                 # the watch ends exactly at the read
+    p = _r4_s1(planned, ["contact"], lambda f, t0: _r4_quick(t0))
+    res = _r4_mon("RR-S1", "form_dead_endpoint", [run(S1, [entry(BIZ, "RR-S1", p)])], forms=["contact"])
+    assert status_of(res.reports[0], "fx") == "still_fixed"
+
+
+# ---------------------------------------------------------------- 3. RR-S1 forms remembered across runs
+def _two_runs(forms1, forms2, fix_forms=None):
+    return _r4_mon("RR-S1", "form_dead_endpoint", [
+        run(S1, [entry(BIZ, "RR-S1", _r4_s1(R4_RUN1 - 5 * 86400, forms1, lambda f, t0: _r4_quick(t0)))]),
+        run(S2, [entry(BIZ, "RR-S1", _r4_s1(R4_RUN2 - 5 * 86400, forms2, lambda f, t0: _r4_quick(t0)))])],
+        as_of="2026-03-15T00:00:00Z", forms=fix_forms).reports
+
+
+def test_rr_s1_a_form_tested_earlier_and_gone_now_is_form_missing():
+    reps = _two_runs(["a", "b"], ["a"], ["a"])
+    assert status_of(reps[0], "fx") == "still_fixed" and status_of(reps[1], "fx") == "unchecked:form_missing"
+    reps = _two_runs(["a"], ["a", "b"], ["a"])          # a new form is fine
+    assert status_of(reps[1], "fx") == "still_fixed"
+
+
+def test_rr_s1_fix_names_its_forms_or_the_first_run_is_form_missing():
+    reps = _two_runs(["a"], ["a"])                      # no forms named: first run unknown, then remembered
+    assert status_of(reps[0], "fx") == "unchecked:form_missing" and status_of(reps[1], "fx") == "still_fixed"
+    reps = _two_runs(["a"], ["a"], ["b"])               # names a form the crawl never shows
+    assert [status_of(r, "fx") for r in reps] == ["unchecked:form_missing"] * 2
+
+
+def test_rr_s1_a_skipped_or_unconsented_read_teaches_no_forms():
+    revoked = [dict(FORM_CONSENT[0], revoked_at="2026-02-15T00:00:00Z")]
+    f = fix("fx", BIZ, "RR-S1", "form_dead_endpoint")
+    r = req(fixes=[f], consents=revoked, as_of="2026-03-15T00:00:00Z", runs=[
+        run(S1, [entry(BIZ, "RR-S1", _r4_s1(R4_RUN1 - 5 * 86400, ["a"], lambda f_, t0: _r4_quick(t0)))]),
+        run(S2, [entry(BIZ, "RR-S1", _r4_s1(R4_RUN2 - 5 * 86400, ["a"], lambda f_, t0: _r4_quick(t0)))])])
+    reps = p4.monitor(r).reports
+    assert status_of(reps[0], "fx") == "unchecked:form_missing" and status_of(reps[1], "fx") == "unchecked:no_consent"
+
+
+@pytest.mark.parametrize("forms", [[], ["a", "a"], ["a b"], "a", [1], ["a"] * 21])
+def test_rr_s1_fix_forms_are_validated(forms):
+    f = fix("fx", BIZ, "RR-S1", "form_dead_endpoint")
+    f["forms"] = forms
+    with pytest.raises(ValueError):
+        p4.monitor(req(fixes=[f]))
+
+
+def test_fix_forms_are_for_rr_s1_only():
+    f = fix()
+    f["forms"] = ["contact"]
+    with pytest.raises(ValueError, match="RR-S1 fixes only"):
+        p4.monitor(req(fixes=[f]))
