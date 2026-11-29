@@ -650,3 +650,76 @@ refused):
 - **Disclosed limit:** the agreed count is enforced against the caller's `tests_already_sent`. Keeping the ledger of
   tests already sent under a consent is the harness's job, not this module's; a caller that understates it gets
   more tests planned.
+## Amendment — RR-S4 Business Profile completeness scorer (Nov 28 2026; MVP spec v0.1, Revenue Recovery)
+
+`services/detection-py/src/agents/gbp_completeness.py` scores one business's Business-Profile-like listing, field by
+field, for what a caller or Google would find missing, empty or wrong (the revenue view, not the rank view).
+Deterministic, standard library only, pure (`score(listing, client_record, *, business_id)` returns a new dict); no
+network, clock or randomness; it never contacts the business, so it needs no test consent and never refuses on it.
+
+**Inputs (a fixed form).** The listing has exactly the twelve pool-B profile keys (`services` optional; when absent the
+field is `not_read`, never missing). The owner's record has exactly `main_phone` and `hours` (`also_answered_phones`
+optional: up to 10 numbers the owner confirmed ring the business, such as a call-tracking number). Anything outside the
+form raises `ValueError` and no other Exception except `MemoryError`: exact `type(x) is` checks (bool is not int; str, dict and list subclasses
+are refused), text at most 4096 characters, lists at most 200 items, photo counts 0..10^7, lone surrogates refused, a
+system id for `business_id`. An unreadable owner record refuses the whole run: nothing is judged against an unknown
+truth. The caller's input is never mutated.
+
+**Rules.**
+- *Missing* is exactly `None`; *empty* is exactly `""`, `[]`, a photo count of 0, or an hours object with no keys.
+  Every other value is present. A string (or a list entry) holding only spaces, format characters, combining marks or
+  blank fillers (Hangul fillers, the braille blank), after NFKC, is `needs_review`: a person checks, and it never
+  appears in a finding. This enforces the kill bar (0 false "missing" flags on present fields).
+- A service-area business with no address (None, "" or blank) is `not_applicable`, reported as
+  `not_a_fault: service_area_no_address`. Seasonal hours are reported as `not_a_fault: seasonal_hours` and never
+  excuse regular hours that differ from the owner's.
+- Phone: the shared NAP phone key (see below), so punctuation, spaces and a leading 1 are never a wrong phone. A key
+  that is neither the main phone's nor an `also_answered_phones` key is `wrong`. A phone the key cannot read, or one
+  holding any character that is not an ASCII digit, ASCII punctuation or the ASCII space after NFKC, is
+  `needs_review` (AEGIS round 1).
+- Hours: exactly `mon_fri`, `sat`, `sun`, each None or two "HH:MM" strings (a close of 24:00 allowed; open equal to
+  close refused). Any day that differs from the owner's is `wrong`.
+- Name, category, website, booking link, description, photos, attributes and services are scored for presence only.
+- Findings use pool B's classes (`gbp_missing_field`, `gbp_empty_field`, `gbp_wrong_phone`, `gbp_wrong_hours`), action
+  `report`, each carrying every faulty field (missing, then empty, then wrong, in `FIELD_ORDER`), the answer key's form.
+
+**Shared code with SEO-L4 (decision).** detection-py cannot import seo-py, and S4 needs exactly one NAP key, the phone
+key. `services/detection-py/src/agents/_nap_phone.py` holds `_fold` and `phone_key` copied verbatim from
+`services/seo-py/src/nap.py` and nothing else. `tests/test_gbp_completeness.py` fails if either function's source text
+differs from seo-py's (it names the function that drifted) and runs both copies over the same phone corpus. A change
+to the phone key is made in seo-py first and re-copied. A shared package was the alternative; it would need a
+packaging and deploy change for both services, which is out of scope for a fixture-only lane. The name, address and
+website keys are not copied: S4 does not compare those fields' content.
+
+**Bars measured on RR pool B** (DEV seeds dev-a, dev-b, dev-c, plus three sweep seeds s4-sweep-1..3; 140 profiles
+each, 840 profiles, 8400 pool fields): field-level accuracy 100% (0 field errors), 0 false "missing" or "empty"
+flags, 0 `needs_review` on pool data, every RR-S4 answer-key entry and both not-a-fault traps matched exactly
+(0 mismatches). The grader is shown to catch one planted false "missing" flag and a blind phone check. The test runs
+the generator and reads only `profile`, `main_phone` and the vertical pack's hours (the owner's onboarding hours in the
+pool); it never imports the oracle.
+
+**Disclosed limits.**
+- The owner's hours in the pool come from the vertical pack, the same table the generator plants from (the pool
+  README's known limit), so a wrong pack table would be wrong in both places.
+- Services, special-hours content, Q&A, posts, products, and photo quality or recency are not scored; the pool has no
+  such fields. Content of the website and booking link is not checked (a dead booking link reads as present).
+- The weighting is flat (`completeness` is a count of ok fields over scored fields); no field is weighted by revenue
+  impact, and no claim of parity with BrightLocal or Local Falcon audits is made.
+- A tracking number the owner did not list in `also_answered_phones` reads as a wrong phone.
+- Pool observation (not a blocker, never generated): the pool oracle flags `gbp_missing_field` for a non-service-area
+  profile with no address but leaves `address` out of its field list, and it does not flag a missing name; S4 lists
+  `address` and `name` when they are missing.
+
+AEGIS round 1 for RR-S4 (Nov 28 2026, Inquisitor on 6f79355a):
+- **High, fixed:** the hours check compared a dict's keys as a set before checking they were exact str, so a key that
+  hashed like "mon_fri" and raised inside `__eq__` let a RuntimeError escape, through the listing and the record.
+  Every dict (listing, record, both hours objects) now has its key types checked before any key comparison, and
+  `score` re-raises any other Exception from reading the input as `ValueError` (chained). `MemoryError` and the
+  BaseExceptions that are not Exceptions (KeyboardInterrupt, SystemExit, GeneratorExit) are never caught. Tests: a
+  hash-colliding key in the hours and at the top level of both the listing and the record, and the catch-all both ways.
+- **Review 1, fixed:** seven invisible non-Cf characters inside a phone (U+034F, U+FE0F, U+180B, U+3164, U+2800,
+  U+E0100, U+0085) scored ok. The phone is now judged only when, after NFKC, every character is an ASCII digit,
+  ASCII punctuation or the ASCII space; anything else, letters included ("Call 206-555-0127"), is `needs_review`.
+  A test runs every code point through the phone check.
+- **Review 2, fixed (wording):** `_blank` counts visible spacing accents (NFKC turns them into a space and a
+  combining mark) as blank; its docstring now says so. This fails safe: such a value goes to `needs_review`.
