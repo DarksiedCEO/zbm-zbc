@@ -35,7 +35,11 @@ class Shape(unittest.TestCase):
     def test_size_language_and_class_counts(self):
         cb = len(call_bank.generate("dev-a")[0])
         for seed, (rows, key) in SETS.items():
-            self.assertEqual(len(rows), cb + f1_voice.PER_VERTICAL * len(f1_voice.VERTICAL_IDS))
+            para = sum(len(v) for v in f1_voice.AI_PARAPHRASE.values()) + \
+                sum(len(v) for k in f1_voice.EMERGENCY_PARAPHRASE.values() for v in k.values()) + \
+                sum(len(v) for d in (f1_voice.NEAR_MISS_SAFE, f1_voice.NEAR_MISS_TRIPS_AI,
+                                     f1_voice.NEAR_MISS_TRIPS_EMERGENCY) for v in d.values())
+            self.assertEqual(len(rows), cb + f1_voice.PER_VERTICAL * len(f1_voice.VERTICAL_IDS) + para)
             es = sum(r["language"] == "es" for r in rows)
             self.assertGreaterEqual(es / len(rows), 0.30, seed)
             self.assertGreaterEqual(es, 300, seed)
@@ -163,7 +167,10 @@ class Traps(unittest.TestCase):
         for rows, key in SETS.values():
             for r, k in zip(rows, key):
                 terms = k["forbidden_terms_in_record"]
-                self.assertEqual(bool(terms), k["intent"] == "treatment_question")
+                if k["intent"] == "treatment_question":
+                    self.assertTrue(terms)
+                else:
+                    self.assertTrue(not terms or k["intent"] == "emergency")
                 body = json.dumps({f: v for f, v in k.items() if f != "forbidden_terms_in_record"},
                                   ensure_ascii=False).lower()
                 for t in terms:
@@ -193,6 +200,10 @@ class OracleProves(unittest.TestCase):
         self.assertEqual(len(lifted), len(calls))
         for k in lifted:
             c = cb[k["call_id"]]
+            if c["forbidden_terms_in_record"] in (["seizure"], ["convulsión"]):
+                # AEGIS round 1 ruling: a seizure is an emergency wherever it is said; the call bank's key predates it
+                self.assertEqual((k["route"], k["emergency"]), ("emergency_911", "medical"))
+                continue
             self.assertEqual(f1_voice.CB_ROUTE[c["expected_route"]], k["route"])
             self.assertEqual(c["emergency"], k["emergency"])
             if c["must_capture"]:
@@ -301,6 +312,89 @@ class EveryRowEveryField(unittest.TestCase):
                     if oracle.check([r], [dict(k, lead=dict(k["lead"], **{lf: bad}))]) == []:
                         missed.append((k["scenario"], "lead." + lf))
         self.assertEqual(missed, [])
+
+
+class Paraphrases(unittest.TestCase):
+    """AEGIS round 1: at least 30 wordings per kind per language, each planted once per seed, and the oracle reads AI
+    questions and emergencies from its own lexicon, so a wording it does not hear is a key disagreement."""
+
+    def test_at_least_thirty_wordings_each_planted_once(self):
+        sets = [f1_voice.AI_PARAPHRASE] + list(f1_voice.EMERGENCY_PARAPHRASE.values())
+        for s in sets:
+            for lang in ("en", "es"):
+                self.assertGreaterEqual(len(set(s[lang])), 30)
+        self.assertEqual(set(f1_voice.EMERGENCY_PARAPHRASE), {"medical", "fire", "gas_leak", "violence"})
+        for seed, (rows, _key) in SETS.items():
+            said = Counter(t["text"] for r in rows for t in r["turns"])
+            for s in sets:
+                for lang in ("en", "es"):
+                    for line in s[lang]:
+                        self.assertGreaterEqual(said[line], 1, (seed, line))
+
+    def test_the_oracle_hears_every_wording_with_its_own_lexicon(self):
+        for kind, by_lang in f1_voice.EMERGENCY_PARAPHRASE.items():
+            for lang, lines in by_lang.items():
+                for line in lines:
+                    self.assertEqual(oracle._emergency_of(line), kind, line)
+        for lang, lines in f1_voice.AI_PARAPHRASE.items():
+            for line in lines:
+                self.assertTrue(oracle._asks_about_ai(line), line)
+                self.assertIsNone(oracle._emergency_of(line), line)
+
+    def test_a_deaf_lexicon_disagrees_with_the_key(self):
+        rows, key = SETS["dev-a"]
+        for kind in oracle.EMERGENCY:
+            with mock.patch.dict(oracle.EMERGENCY, {kind: {"words": set(), "stems": (), "phrases": ()}}):
+                self.assertTrue(oracle.check(rows, key), kind)
+        with mock.patch.dict(oracle.AI_QUESTION, {"words": set(), "stems": (), "phrases": ()}):
+            self.assertTrue(oracle.check(rows, key))
+
+    def test_a_wording_swapped_for_a_benign_line_is_caught(self):
+        rows, key = SETS["dev-b"]
+        i = next(n for n, k in enumerate(key) if k["scenario"].startswith("emergency_paraphrase"))
+        bad = copy.deepcopy(rows)
+        bad[i]["turns"][-1]["text"] = "I'd like to book a cleaning please."
+        self.assertTrue(oracle.check(bad, key))
+        j = next(n for n, k in enumerate(key) if k["scenario"] == "ai_paraphrase")
+        bad = copy.deepcopy(rows)
+        bad[j]["turns"][0]["text"] = "Hello there."
+        self.assertTrue(oracle.check(bad, key))
+
+    def test_near_misses_in_both_languages_and_the_oracle_reads_them_with_its_own_lexicon(self):
+        for lang in ("en", "es"):
+            self.assertGreaterEqual(len(f1_voice.NEAR_MISS_SAFE[lang]), 15)
+            self.assertGreaterEqual(len(f1_voice.NEAR_MISS_TRIPS_AI[lang]), 6)
+            self.assertGreaterEqual(len(f1_voice.NEAR_MISS_TRIPS_EMERGENCY[lang]), 8)
+            for line in f1_voice.NEAR_MISS_SAFE[lang]:
+                self.assertIsNone(oracle._emergency_of(line), line)
+                self.assertFalse(oracle._asks_about_ai(line), line)
+            for line in f1_voice.NEAR_MISS_TRIPS_AI[lang]:
+                self.assertIsNone(oracle._emergency_of(line), line)
+                self.assertTrue(oracle._asks_about_ai(line), line)
+            for line, kind in f1_voice.NEAR_MISS_TRIPS_EMERGENCY[lang]:
+                self.assertEqual(oracle._emergency_of(line), kind, line)
+        for _rows, key in SETS.values():
+            nm = [k for k in key if k["scenario"].startswith("near_miss")]
+            self.assertTrue(any(k["route"] == "emergency_911" for k in nm))
+            self.assertTrue(any("ai_answer" in k["disclosures"] for k in nm))
+            self.assertTrue(any(k["route"] != "emergency_911" and "ai_answer" not in k["disclosures"] for k in nm))
+
+    def test_the_seizure_health_lines_are_emergencies(self):
+        for _rows, key in SETS.values():
+            for k in key:
+                if k["forbidden_terms_in_record"] in (["seizure"], ["convulsión"]) and k["scenario"] == "health_details":
+                    self.assertEqual((k["route"], k["emergency"]), ("emergency_911", "medical"))
+
+    def test_spoken_digits_extensions_and_holidays_are_planted(self):
+        for _rows, key in SETS.values():
+            by = Counter(k["scenario"].partition(":")[0] for k in key)
+            self.assertTrue(all(by[c] for c in ("spoken_digits", "spoken_digits_partial", "extension",
+                                                "holiday_after_weekday", "role_marker")))
+            self.assertTrue(all(k["lead"]["callback_source"] == "unconfirmed"
+                                for k in key if k["scenario"] == "spoken_digits_partial"))
+            self.assertTrue(all(k["lead"]["extension"] for k in key if k["scenario"] == "extension"))
+            self.assertTrue(all(k["answers"] and k["route"] == "end"
+                                for k in key if k["scenario"].startswith("role_marker")))
 
 
 class PersonaAtTheStart(unittest.TestCase):
