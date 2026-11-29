@@ -527,3 +527,55 @@ only and says nothing about one-tap booking (a spec duty left open until the pag
 the harness's reading of the rendered page (no harness exists yet: live rendering is not wired and fails closed by not
 existing), so a misreading harness misleads the agent; tap target size is the one call control the model reports;
 the 360x800 / 390x844 / 768x1024 set is the pool's and is fixed in code.
+## Amendment — RR-S5 review health (Nov 28 2026; MVP spec v0.1, Service-business detection)
+
+Module: `services/detection-py/src/agents/review_health.py`; tests: `services/detection-py/tests/test_review_health.py`.
+
+**Job.** From one business's public review list, measure review recency, the owner's reply rate and reply speed, and
+the star trend, and report which is a leak. Deterministic, standard library only, no network, no clock (each review's
+`days_ago` is counted back from the scan). RR-S5 contacts no one, so it needs no consent record.
+
+**Input.** Exactly `business_id` and `reviews`; each review exactly `review_id`, `days_ago` (int 0..36500), `stars`
+(int 1..5) and `owner_reply_after_days` (None or int 0..36500). Ids are 1-64 characters from `A-Z a-z 0-9 . _ -`
+(so look-alikes, invisibles, lone surrogates and full-width forms are refused), review ids are unique, at most 10,000
+reviews. Types are exact (bool is not int, str/dict/list subclasses are refused). Anything malformed raises ValueError
+and nothing else; the input is never changed. A `competitors` field is refused with its own reason, not ignored.
+
+**Rules** (the pool B definitions, written independently of the oracle). Window: reviews at most 730 days old. Burst:
+10 or more reviews whose ages differ by less than 3 days; every review on a burst day is set aside and the business
+gets `review_burst` with action `flag_not_score`. Gap: no organic review within 90 days (91 is a gap). Low reply
+rate: replied organic reviews under 30% (exactly 30% is not). Slow reply: median reply delay over 7 days. Star trend
+down: organic reviews of the last 180 days average 2.5 or fewer and older organic reviews average 4.0 or more, both
+sides non-empty. Decisions use integer arithmetic only; rounded display figures never decide.
+
+**Must never: suggest review gating or incentives (16 CFR Part 465).** Every emitted sentence is one of a fixed set
+(`ALLOWED_TEXTS`) with no input value interpolated. The set is screened at import by `ftc_screen` (gating, incentive
+and suppression wording) and the import fails if one trips it; each result is re-checked before it is returned, and a
+sentence outside the set, or one that trips the screen, raises RuntimeError. Guarding tests:
+`test_the_import_check_refuses_a_sentence_that_trips_the_screen`, `test_a_sentence_outside_the_fixed_set_is_never_emitted`,
+`test_an_incentive_sentence_is_never_emitted_even_if_added_to_the_set`, `test_no_input_value_ever_reaches_a_sentence`,
+`test_the_screen_catches_gating_incentive_and_suppression_wording` (22 positive controls) and
+`test_every_fixed_sentence_passes_the_ftc_screen`. Each of the guard's checks was removed in turn and a named test failed; the import-time call itself is pinned by `test_the_text_screen_runs_when_the_module_is_imported` (AEGIS RR-S5 round 1 found it untested).
+
+**Bars on the DEV seeds** (dev-a, dev-b, dev-c; 140 businesses each, 119 planted S5 findings in all: 40 / 36 / 43):
+the S5 classes and actions equal the answer key on every business, 0 mismatches; every planted trap (newest review
+at 90 and 91 days, reply delays of 7 and 8 days, a reply rate of exactly 30%, a burst of exactly 10, a replied review
+900 days old) is present and judged right.
+
+**Disclosed limits.**
+- **Competitor comparison is not built.** Pool B holds no competitor or map-pack data, so the spec bar "the
+  competitor set matches the map-pack top 3" cannot be measured; every result carries `competitors_not_measured`.
+- **The "±1 review" metric bar is not checked against a key:** pool B's key holds classes and actions, not metric
+  values. The metrics are reported (counts, newest organic age, reply rate, median reply delay, 180-day and older
+  averages) and the unit tests pin them on hand-built cases only.
+- Recency is judged on organic reviews only, so a burst never hides a gap; the pool oracle judges recency on every
+  review in the window. They differ only when a burst is the only activity inside 90 days, which pool B never
+  generates (it never plants a gap and a burst together).
+- No review in the window at all is reported as a recency gap, with the other metrics listed as not measured (pool B
+  never generates it).
+- A genuine review on a burst day is set aside with the burst. Reviews older than 730 days are never read, so a burst
+  straddling day 730 is judged on its in-window part only.
+- Pool B generates owner replies dated after the scan (a reply delay longer than the review's age: 18 / 16 / 28
+  reviews on dev-a / b / c). They are counted as replies, as the key expects, and listed under
+  `reply_dated_after_scan` for a person to check.
+- `ftc_screen` is a word list and misses wording it does not know; the fixed sentence set is the guard.
