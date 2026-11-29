@@ -1049,9 +1049,14 @@ def price_range_ok(v):
     dash = r" ?[-\u2013] ?"
     m = re.fullmatch(r"(\$|([A-Z]{3}) ?)" + amt + dash + r"\$?" + amt, v)
     if m:
-        return m.group(2) is None or m.group(2) in CURRENCIES
-    m = re.fullmatch(amt + dash + amt + r" ?([A-Z]{3})", v)
-    return bool(m) and m.group(m.lastindex) in CURRENCIES
+        code_ok = m.group(2) is None or m.group(2) in CURRENCIES
+    else:
+        m = re.fullmatch(amt + dash + amt + r" ?([A-Z]{3})", v)
+        code_ok = bool(m) and m.group(m.lastindex) in CURRENCIES
+    if not code_ok:
+        return False
+    low, high = (Decimal(x) for x in re.findall(r"[0-9]+(?:\.[0-9]+)?", v))
+    return low <= high                              # round 13: a reversed range is not a range
 
 
 CURRENCIES = set("""AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD
@@ -1060,16 +1065,12 @@ GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY 
 KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN
 NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL
 SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES
-VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL""".split())
-
-
-HIDDEN = {0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0} | set(range(0x180B, 0x1810)) | \
-    set(range(0xFE00, 0xFE10)) | set(range(0x2060, 0x2070)) | set(range(0xE0000, 0xE1000))
+VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL XCG""".split())
 
 
 def _seen_id(i):
-    """Round 12: what is left of an @id once format and default-ignorable characters and outer spaces are gone."""
-    return "".join(ch for ch in i if ord(ch) not in HIDDEN and unicodedata.category(ch) != "Cf").strip()
+    """Round 13: an @id counts only with a printable ASCII character in it (after outer whitespace is stripped)."""
+    return re.search(r"[!-~]", i.strip()) is not None
 
 
 def _bad_ids(x, path, c):

@@ -2072,3 +2072,17 @@ AEGIS round 12 for SEO-X3 (Nov 28 2026, Inquisitor on 49df26de): the multi-type 
   digit and currency cases, invisible-only @ids and a visible control. The pool key is unchanged (no planted value
   reaches these edges), so no pin moved.
 Bars after round 12 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 13 for SEO-X3 (Nov 28 2026, Inquisitor on 1a31fb05): everything held but one narrow High.
+- **High (n13_fff0_id):** an @id made only of U+FFF0..U+FFF8 (default-ignorable, category Cn, missing from the
+  round-12 list) was valid in both readers; U+2800 (Braille blank), U+FFFC and a lone combining mark also passed
+  (review). **New rule, replacing the round-12 list and the Cf check:** an @id is read only when, after stripping
+  surrounding whitespace, it holds at least one visible ASCII character in `[!-~]`; anything else (an @id of
+  invisible, format, unassigned, Braille-blank, object-replacement or combining characters, or ideographic spaces) is
+  `invalid_value`. No invisible character is listed one by one any more. The oracle applies the rule in its own code.
+  An @id with a visible ASCII character and an invisible one is still read as itself.
+- **Info:** XCG (the Caribbean guilder) is added to the ISO 4217 list in both readers; a reversed price range (the
+  low amount above the high, such as "$50-$10") is rejected in both, in validation and generation.
+- Tests: U+FFF0..U+FFF8, U+2800, U+FFFC, a lone combining mark, U+200B, U+00AD (all invalid), "#acme" and a full URL
+  (valid), XCG and reversed ranges. The pool key is unchanged, so no pin moved.
+Bars after round 13 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

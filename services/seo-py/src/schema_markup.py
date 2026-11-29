@@ -105,11 +105,12 @@ listed ``@type`` apply (a LocalBusiness-family type anywhere in the list brings 
 Product brings Product's requirements; Review and AggregateRating theirs), a property must be allowed by at least
 one listed type, the same finding from two types is reported once, and the verdict is the strictest across them. A
 listed type the rules do not know, or one not allowed in that position, is ``unknown_type`` (``needs_review``).
-Any ``@id`` that is not non-empty text (after dropping format and default-ignorable characters, round 12), and an
-empty ``sameAs`` list, is ``invalid_value``. An ``@type`` list longer than ``MAX_TYPES`` (16) is not read: the node is
+Any ``@id`` that is not text holding at least one visible ASCII character (U+0021..U+007E) once surrounding
+whitespace is stripped (round 13; invisible, format, unassigned, Braille-blank and combining characters alone do not
+count), and an empty ``sameAs`` list, is ``invalid_value``. An ``@type`` list longer than ``MAX_TYPES`` (16) is not read: the node is
 ``unknown_type`` (``needs_review``) and none of its listed types' rules run. ``priceRange`` must be a price range
 (``_PRICE_RANGE``: "$" to "$$$$", or two amounts of ASCII digits with a currency, "$" or an ``ISO_4217`` code, such as
-"$10-$50", "USD 10-50" or "10-50 USD"); anything else (stars, words, other digits, an unknown code) is
+"$10-$50", "USD 10-50" or "10-50 USD", the low amount never above the high); anything else (stars, words, other digits, an unknown code) is
 ``invalid_value`` in validation and ``invalid_client_value`` in generation. Disclosed over-rejection: "€", "£", other
 currency signs, thousands commas and "10 to 50" are not accepted.
 Rating-like words in plain shown text (a description, a brand, an FAQ answer) are not rating markup (ruling).
@@ -1609,7 +1610,7 @@ GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY 
 KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN
 NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL
 SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES
-VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL""".split())
+VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL""".split())
 _PRICE_RANGE_FORM = re.compile(r"\${1,4}|(?:\$|(?P<pre>[A-Z]{3}) ?)[0-9]+(?:\.[0-9]{1,2})? ?[-\u2013] ?\$?[0-9]+"
                                r"(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})? ?[-\u2013] ?[0-9]+(?:\.[0-9]{1,2})? ?(?P<post>[A-Z]{3})")
 
@@ -1620,22 +1621,20 @@ class _PriceRange:
     @staticmethod
     def fullmatch(text):
         m = _PRICE_RANGE_FORM.fullmatch(text) if type(text) is str else None
-        return m is not None and all(c in ISO_4217 for c in (m.group("pre"), m.group("post")) if c)
+        if m is None or not all(c in ISO_4217 for c in (m.group("pre"), m.group("post")) if c):
+            return False
+        amounts = [Decimal(a) for a in re.findall(r"[0-9]+(?:\.[0-9]+)?", text)]
+        return len(amounts) != 2 or amounts[0] <= amounts[1]      # round 13: never a reversed range
 
 
 _PRICE_RANGE = _PriceRange()
 
 
-# round 12: default-ignorable code points outside Cf (Cf itself is dropped by category)
-_DEFAULT_IGNORABLE = frozenset("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u3164\uffa0") | \
-    frozenset(map(chr, range(0x180b, 0x1810))) | frozenset(map(chr, range(0xfe00, 0xfe10))) | \
-    frozenset(map(chr, range(0x2060, 0x2070))) | frozenset(map(chr, range(0xe0000, 0xe1000)))
-
-
-def _visible_id(text: str) -> str:
-    """An @id with every format (Cf) and default-ignorable character removed, and surrounding spaces stripped: what is
-    left is what a reader could see; an @id made only of invisibles is empty (round 12)."""
-    return "".join(c for c in text if unicodedata.category(c) != "Cf" and c not in _DEFAULT_IGNORABLE).strip()
+def _visible_id(text: str) -> bool:
+    """AEGIS X3 round 13: an @id is read only when, after stripping surrounding whitespace, it holds at least one
+    visible ASCII character (U+0021..U+007E). Invisible, format, unassigned, Braille-blank, object-replacement and
+    combining characters are never listed one by one: an @id made only of them is empty."""
+    return any("!" <= c <= "~" for c in text.strip())
 
 
 def _check_ids(x, path: tuple, v: "_Validator") -> None:
