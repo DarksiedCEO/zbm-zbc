@@ -20,6 +20,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
+| SEO fix executor | SEO-X1 | 356 batches of proposed fixes (meta title/description, image alt, URL redirects, JSON-LD snippets, `robots.txt.liquid`) against small fictional stores, each fix with its approval record. Every refusal class: missing, tier-0, other-store, other-fix, unnamed, expired (on the line and one second before), reused (earlier batch and same batch) approvals; unapproved diffs; out of scope; checkout, payment, shipping and settings targets; missing resource; stale base; no change; conflicting fixes; redirect chains, loops, off-domain and invalid targets; invalid JSON-LD; robots that block the site or a wanted crawler or cannot be read; too-long values. Traps that must apply: a whitespace-only change approved exactly, a same-domain full-URL redirect, pretty-printed JSON-LD, robots that block only an unwanted crawler or one path, `Disallow: /` with `Allow: /`. Dependency failures: an injected write failure mid-batch, a rollback bundle that cannot be saved. Idempotency: the same batch run twice | Batch outcome, every fix's status and every reason, and the exact fields that end up changed |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
@@ -30,6 +31,14 @@ English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and 
 field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`; pool-B
 classes are re-derived too; F3's `need` is the caller's purpose, a label the oracle only bounds to the allowed
 vocabulary), and require the rows to match the subjects one to one.
+- **SEO-X1** (`poolgen/fix_exec_oracle.py`) replays each scenario's earlier batches and then the batch under test on
+  its own copy of the store and decides every fix from the data with its own rules (its own redirect graph walk,
+  JSON-LD reader and RFC 9309 robots matcher); it rebuilds the outcome, every status, every reason and the changed
+  fields. Every string in this set is stored escaped (newline, tab, backslash, "." and ":"), because robots files,
+  theme file names and the schema.org IRI cannot pass the fixture scan as written; `tests/test_fix_exec.py` decodes
+  every string and runs the shared scanner over it, exempting only the schema.org IRI, the default robots template's
+  Liquid variables and `.liquid` / `.json` / `.xml` file names. Ids carry no digits. Expiry is generated exactly on
+  the line (expired) and one second before (valid). Swept with zero disagreements on 60 seeds (Nov 29 2026).
 - `tests/test_key_tamper.py` changes each field of the answers (once per field and type; the call bank's caller name
   and health terms on every row), and adds and drops rows, and requires the oracle to notice every time.
 - Negative controls corrupt the subject data and require the same.

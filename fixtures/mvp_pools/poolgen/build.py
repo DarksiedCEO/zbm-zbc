@@ -26,6 +26,7 @@ from . import (
     ci_watch,
     common,
     f3_transcripts,
+    fix_exec,
     frontdesk_sets,
     local_ops,
     pool_b,
@@ -50,6 +51,7 @@ SETS = (
     ("seo_l1_listings.jsonl", "seo_l1_answers.jsonl", local_ops.generate_l1),
     ("seo_l6_review_requests.jsonl", "seo_l6_answers.jsonl", local_ops.generate_l6),
     ("seo_l7_reviews.jsonl", "seo_l7_answers.jsonl", review_replies.generate),
+    ("fix_exec_scenarios.jsonl", "fix_exec_answers.jsonl", fix_exec.generate),
 )
 
 
