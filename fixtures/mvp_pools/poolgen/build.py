@@ -32,6 +32,7 @@ from . import (
     feed_products,
     feed_page,
     fix_exec,
+    f6_bookings,
     frontdesk_sets,
     local_ops,
     pool_b,
@@ -39,6 +40,7 @@ from . import (
     recurrence,
     redirects,
     review_replies,
+    rr_reconcile,
     schema_pages,
     seo_local,
 )
@@ -70,6 +72,8 @@ SETS = (
     ("seo_c2_feed_page_pairs.jsonl", "seo_c2_answers.jsonl", feed_page.generate),
     ("fix_exec_scenarios.jsonl", "fix_exec_answers.jsonl", fix_exec.generate),
     ("after_hours_engagements.jsonl", "after_hours_answers.jsonl", after_hours.generate),
+    ("f6_booking_requests.jsonl", "f6_answers.jsonl", f6_bookings.generate),
+    ("rr_p2_stores.jsonl", "rr_p2_answers.jsonl", rr_reconcile.generate),
 )
 
 
