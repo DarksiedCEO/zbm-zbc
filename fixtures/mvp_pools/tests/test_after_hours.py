@@ -207,13 +207,43 @@ class Round2(unittest.TestCase):
                     x = plan[p["call_id"]]
                     if p["channel"] != "call" or set(x["reasons"]) - {"no_room_for_full_call", "over_limit"}:
                         continue
-                    loc = after_hours_oracle._local(after_hours_oracle._t(p["at"]), r["time_zone"])
+                    at = after_hours_oracle._t(p["at"])
+                    if any(r["consent"].get(f) and 0 < (after_hours_oracle._t(r["consent"][f]) - at).total_seconds()
+                           <= 600 for f in ("expires_at", "revoked_at")):
+                        continue                  # consent ends inside the span: round 5, tested separately
+                    loc = after_hours_oracle._local(at, r["time_zone"])
                     gap = (end - (loc.hour * 60 + loc.minute)) % 1440
                     if gap in (10, 11):
                         refused = "no_room_for_full_call" in x["reasons"]
                         seen[(gap, refused)] += 1
                         self.assertEqual(refused, gap == 10)
         self.assertTrue({(10, True), (11, False)} <= set(seen), seen)
+
+    def test_consent_that_ends_mid_span_is_refused_and_a_harness_that_dials_anyway_is_not_approved(self):
+        """Round 5: expiry or revocation after the dial but no later than dial + 600 s refuses the call (the span
+        must end strictly before consent ends); 11 minutes later it is placed. Some refused ones are dialled anyway."""
+        refused = placed = dialled_anyway = 0
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                c, plan = r["consent"], {x["call_id"]: x for x in k["plan"]}
+                why = {v["call_id"]: v["reason"] for v in k["harness_violations"]}
+                for p in r["proposed"]:
+                    if p["channel"] != "call":
+                        continue
+                    at = after_hours_oracle._t(p["at"])
+                    for f in ("expires_at", "revoked_at"):
+                        if not c.get(f):
+                            continue
+                        gap = (after_hours_oracle._t(c[f]) - at).total_seconds()
+                        x = plan[p["call_id"]]
+                        if 0 < gap <= 600 and x["reasons"] == ["no_room_for_full_call"]:
+                            refused += 1
+                            dialled_anyway += why.get(p["call_id"]) == "not_approved"
+                        if gap == 660 and x["decision"] == "place":
+                            placed += 1
+        self.assertGreater(refused, 0)
+        self.assertGreater(placed, 0)
+        self.assertGreater(dialled_anyway, 0)
 
     def test_no_callback_is_credited_before_our_hangup(self):
         during = 0

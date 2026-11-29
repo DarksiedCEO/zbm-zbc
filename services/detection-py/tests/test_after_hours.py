@@ -338,9 +338,9 @@ def test_consent_must_name_this_business():
 
 @pytest.mark.parametrize("field, value, want", [
     ("expires_at", EVENING, ("consent_expired",)), ("expires_at", "2026-12-02T03:59Z", ("consent_expired",)),
-    ("expires_at", "2026-12-02T04:01Z", ()), ("expires_at", None, ()),
+    ("expires_at", "2026-12-02T04:01Z", ("no_room_for_full_call",)), ("expires_at", None, ()),     # round 5
     ("revoked_at", EVENING, ("consent_revoked",)), ("revoked_at", "2026-11-21T00:00Z", ("consent_revoked",)),
-    ("revoked_at", "2026-12-02T03:59Z", ("consent_revoked",)), ("revoked_at", "2026-12-02T04:01Z", ()),
+    ("revoked_at", "2026-12-02T03:59Z", ("consent_revoked",)), ("revoked_at", "2026-12-02T04:01Z", ("no_room_for_full_call",)),
     ("revoked_at", None, ())])
 def test_expired_or_revoked_consent_refuses(field, value, want):
     d = decision(engagement(consent=consent(**{field: value})))
@@ -1274,3 +1274,95 @@ def test_events_at_the_same_instant_are_in_order():
     events[5]["t"] = events[4]["t"]     # and the reply too
     c = one(run(events))
     assert (c.outcome, c.review_reason) == ("answered", None)
+
+
+# ---------------------------------------------------------------- AEGIS round 5: consent covers the whole call
+@pytest.mark.parametrize("field", ["expires_at", "revoked_at"])
+def test_round5_repro_consent_that_ends_mid_call_is_never_credited(field):
+    """The Inquisitor's repro: consent ends 60 s after the dial; the recording runs to 590 s with our script and the
+    business's answer after the end. The planner refuses it, and a harness that dials anyway is not_approved."""
+    eng = engagement(consent=consent(window_local=["18:00", "23:00"], **{field: "2026-12-02T04:01Z"}))
+    assert decision(eng) == ("refuse", ("no_room_for_full_call",))
+    events = [{"t": 0, "type": "dial"}, {"t": 3, "type": "ring"}, {"t": 6, "type": "connected"},
+              {"t": 7, "type": "caller_speech", "text": s2.RECORDING_NOTICE},
+              {"t": 9, "type": "greeting", "text": "Acme Plumbing"}, {"t": 120, "type": "caller_speech", "text": s2.CALL_SCRIPT},
+              {"t": 200, "type": "callee_speech", "text": "Sure"}, {"t": 590, "type": "hangup", "by": "caller"}]
+    r = run(events, eng=eng, inbound=[{"at": "2026-12-02T04:40Z", "from": MAIN, "channel": "call"}])
+    assert violations(r) == [("c1", "not_approved")] and r.calls == ()
+    assert [x[3:] for x in _absorbed(r)] == [("c1", "not_approved")]
+    e = s2._read_engagement(eng)
+    assert s2._outside_consent(e, e.by_id["c1"].at, events) is True        # the evaluator's own check agrees
+
+
+@pytest.mark.parametrize("field", ["expires_at", "revoked_at"])
+@pytest.mark.parametrize("ends, ok", [
+    ("2026-12-02T04:01Z", False), ("2026-12-02T04:10Z", False),    # dial + 600 s is exactly the end: not strictly before
+    ("2026-12-02T04:11Z", True)])
+def test_the_whole_span_must_end_strictly_before_consent_ends(field, ends, ok):
+    d = decision(engagement(consent=consent(**{field: ends})))
+    assert d == (("place", ()) if ok else ("refuse", ("no_room_for_full_call",)))
+
+
+@pytest.mark.parametrize("field", ["expires_at", "revoked_at"])
+def test_a_text_must_be_sent_strictly_before_consent_ends(field):
+    reason = "consent_expired" if field == "expires_at" else "consent_revoked"
+    texts = [contact("t1", channel="text")]
+    assert decision(engagement(texts, consent=consent(**{field: "2026-12-02T04:01Z"}))) == ("place", ())
+    assert decision(engagement(texts, consent=consent(**{field: EVENING}))) == ("refuse", (reason,))
+
+
+@pytest.mark.parametrize("field", ["expires_at", "revoked_at"])
+def test_any_event_at_or_after_consent_ends_is_conduct_outside_window(field):
+    e = s2._read_engagement(engagement(consent=consent(**{field: "2026-12-02T04:05Z"})))
+    dial = e.by_id["c1"].at
+    assert s2._outside_consent(e, dial, _rings_until(299)) is False              # 04:04:59
+    assert s2._outside_consent(e, dial, _rings_until(300)) is True               # 04:05:00, at the end
+    assert s2._outside_consent(e, dial, _rings_until(450)) is True
+
+
+def test_a_lapsed_dial_is_listed_as_expired_not_as_no_room():
+    assert decision(engagement(consent=consent(expires_at=EVENING))) == ("refuse", ("consent_expired",))
+    assert decision(engagement(consent=consent(revoked_at="2026-12-02T03:00Z"))) == ("refuse", ("consent_revoked",))
+
+
+# ---------------------------------------------------------------- round 5 review: margin mutants
+def _hours(**days):
+    h = copy.deepcopy(HOURS)
+    h.update(days)
+    return h
+
+
+def test_margin_interior_gap_both_endpoints_fine_middle_not():
+    """Kills the end-point-only and the 5-minute-step mutants: Wed is 'open' 00:00-00:02 only, inside the span of a
+    Tue 23:58 dial (window 20:00-06:00). The ends (23:58 Tue, 00:08 Wed) and 5-minute samples (00:03) are all fine."""
+    eng = engagement([contact(at="2026-12-02T07:58Z")], consent=consent(window_local=["20:00", "06:00"]),
+                     business_hours=_hours(wed=["00:00", "00:02"]))
+    assert decision(eng) == ("refuse", ("no_room_for_full_call",))
+    clear = engagement([contact(at="2026-12-02T07:52Z")], consent=consent(window_local=["20:00", "06:00"]),
+                       business_hours=_hours(wed=["00:03", "00:04"]))                 # span ends 00:02
+    assert decision(clear) == ("place", ())
+
+
+def test_margin_uses_the_weekday_of_each_moment_after_midnight():
+    """Kills the 'dial-day weekday' mutant: Tue opens 08:00 but Wed opens at 00:05; a Tue 23:57 dial runs into Wed."""
+    eng = engagement([contact(at="2026-12-02T07:57Z")], consent=consent(window_local=["20:00", "06:00"]),
+                     business_hours=_hours(wed=["00:05", "17:00"]))
+    assert decision(eng) == ("refuse", ("no_room_for_full_call",))
+    assert decision(engagement([contact(at="2026-12-02T07:54Z")], consent=consent(window_local=["20:00", "06:00"]),
+                               business_hours=_hours(wed=["00:05", "17:00"]))) == ("place", ())   # ends 00:04
+
+
+def test_margin_across_the_spring_gap_uses_real_time_not_wall_clock():
+    """Sun 2027-03-14 01:55 PST (09:55Z) + 10 min is 03:05 PDT. Window 20:00-03:00: the span reaches 03:00 (the end)
+    and is refused. Wall-clock arithmetic (01:55 + 10 = 02:05) would place it."""
+    early = consent(recorded_at="2027-01-01T00:00Z", window_local=["20:00", "03:00"])
+    eng = engagement([contact(at="2027-03-14T09:55Z")], consent=early)
+    assert decision(eng, now="2027-01-01T00:00Z") == ("refuse", ("no_room_for_full_call",))
+
+
+def test_margin_across_the_fall_back_repeat_uses_real_time_not_wall_clock():
+    """Sun 2026-11-01 01:55 PDT (08:55Z) + 10 min is 01:05 PST. Window 20:00-02:00: the whole span is before 02:00
+    and is placed. Wall-clock arithmetic (01:55 + 10 = 02:05) would refuse it."""
+    early = consent(recorded_at="2026-10-01T00:00Z", window_local=["20:00", "02:00"])
+    eng = engagement([contact(at="2026-11-01T08:55Z")], consent=early)
+    assert decision(eng, now="2026-10-01T00:00Z") == ("place", ())

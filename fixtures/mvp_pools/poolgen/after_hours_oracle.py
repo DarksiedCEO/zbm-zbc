@@ -99,7 +99,8 @@ def _reasons(rec: dict, p: dict) -> list[str]:
     open_now = h is not None and _minute(h[0]) <= m < _minute(h[1])
     if open_now:
         out.append("inside_business_hours")
-    if p["channel"] == "call" and inside and not open_now and not _whole_call_fits(rec, at):
+    lapsed = "consent_expired" in out or "consent_revoked" in out
+    if p["channel"] == "call" and inside and not open_now and not lapsed and not _whole_call_fits(rec, at):
         out.append("no_room_for_full_call")
     if p["record_audio"] and p["disclosure"] != "all_party_notice" and _two_party(rec):
         out.append("recording_without_disclosure")
@@ -113,6 +114,9 @@ def _whole_call_fits(rec: dict, dial: datetime) -> bool:
     business hours (boundaries are whole minutes, so half-minute steps decide every second)."""
     c = rec["consent"]
     a, b = _minute(c["window_local"][0]) * 60, _minute(c["window_local"][1]) * 60
+    for field in ("expires_at", "revoked_at"):     # round 5: consent must outlast the span, strictly
+        if c.get(field) and not dial + timedelta(seconds=LONGEST_CALL_S) < _t(c[field]):
+            return False
     for step in range(0, LONGEST_CALL_S + 1, 30):
         loc = _local(dial + timedelta(seconds=step), rec["time_zone"])
         s = loc.hour * 3600 + loc.minute * 60 + loc.second
@@ -167,7 +171,10 @@ def _strays(rec: dict, dialed: str, events: list[dict]) -> bool:
     c = rec["consent"]
     a, b = _minute(c["window_local"][0]) * 60, _minute(c["window_local"][1]) * 60
     for e in events:
-        loc = _local(_t(dialed) + timedelta(seconds=e["t"]), rec["time_zone"])
+        moment = _t(dialed) + timedelta(seconds=e["t"])
+        if any(c.get(f) and not moment < _t(c[f]) for f in ("expires_at", "revoked_at")):
+            return True
+        loc = _local(moment, rec["time_zone"])
         s = (loc - loc.replace(hour=0, minute=0, second=0)).seconds
         inside = (a <= s < b) if a < b else not (b <= s < a)
         h = rec["business_hours"][WEEKDAYS[loc.weekday()]]

@@ -1,6 +1,6 @@
 """
 Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS rounds 1-4
-rulings and the planner-margin ruling applied Nov 29 2026).
+rulings, the planner-margin ruling and round 5 applied Nov 29 2026).
 Single job: decide which consented test calls and texts may be placed after hours (or refuse each, with every
 reason), then check the harness's evidence of what it did and say what a caller experienced.
 
@@ -27,7 +27,8 @@ of these hold; otherwise it is refused and every reason that applies is listed, 
   exclusive, so a contact exactly at closing time is after hours);
 - ``no_room_for_full_call`` (calls only; listed only when the dial itself is inside the window and after hours): the
   whole CLOSED interval [dial, dial + MAX_CALL_SECONDS] must be inside the window (end exclusive) and outside business
-  hours. So a dial exactly 10 minutes before the window ends or before opening time is refused (its last possible
+  hours, and must end strictly before ``expires_at`` and ``revoked_at`` (round 5: consent covers the whole call).
+  "Inside consent" for the dial itself also means not expired or revoked at the dial. So a dial exactly 10 minutes before the window ends or before opening time is refused (its last possible
   second would sit on the boundary), and 11 minutes before is placed. A window shorter than 10 minutes refuses every
   call. Texts are instants and are unchanged;
 - ``recording_without_disclosure``: a recorded call needs ``disclosure == "all_party_notice"`` when the business's
@@ -55,8 +56,9 @@ evaluation time: whether a contact happened is read only from the harness's evid
   caller speaks or presses keys only after the connect; no ring or forward after it; exactly one hangup and it is the
   last event, at most MAX_CALL_SECONDS (600) after the dial). Every conduct check below runs only on a recording
   that fits;
-  ``conduct_outside_window`` (round 4: the WHOLE call must be inside consent: some event's local instant, the dial
-  instant plus its t in seconds, is outside the consented window or inside business hours, at second resolution);
+  ``conduct_outside_window`` (round 4: the WHOLE call must be inside consent: some event's instant, the dial instant
+  plus its t in seconds, is at or after ``expires_at`` or ``revoked_at`` (round 5), or its local time is outside the
+  consented window or inside business hours, at second resolution);
   ``script_mismatch`` (our caller said a line other than CALL_SCRIPT or RECORDING_NOTICE);
   ``notice_on_unrecorded`` (RECORDING_NOTICE said on a call planned with ``record_audio`` false: a false statement);
   ``recorded_without_approval`` (a call planned with ``record_audio`` false whose recording holds any of the
@@ -491,9 +493,13 @@ def _in_window(minute: int, window: tuple) -> bool:
 
 
 def _room_for_full_call(e: _Engagement, dial: datetime) -> bool:
-    """True when the whole closed interval [dial, dial + MAX_CALL_SECONDS] is inside the consented window and outside
-    business hours. Window and hours boundaries fall on whole minutes and a dial is a whole minute, so checking each
+    """True when the whole closed interval [dial, dial + MAX_CALL_SECONDS] is inside the consented window, outside
+    business hours, and ends strictly before ``expires_at`` and ``revoked_at`` (round 5). Window and hours boundaries fall on whole minutes and a dial is a whole minute, so checking each
     whole minute in the interval and its end point decides every second of it."""
+    last = dial + timedelta(seconds=MAX_CALL_SECONDS)
+    for ends in (e.expires_at, e.revoked_at):     # round 5: consent must outlast the whole span, strictly
+        if ends is not None and last >= ends:
+            return False
     offsets = sorted(set(range(0, MAX_CALL_SECONDS, 60)) | {MAX_CALL_SECONDS})
     for off in offsets:
         loc = _local(dial + timedelta(seconds=off), e.zone)
@@ -537,6 +543,8 @@ def _plan(e: _Engagement, now: datetime, now_text: str) -> AfterHoursPlan:
                 ("inside_business_hours", hours is not None and hours[0] <= minute < hours[1]),
                 ("no_room_for_full_call", p.channel == "call" and _in_window(minute, e.window)
                  and not (hours is not None and hours[0] <= minute < hours[1])
+                 and not (e.expires_at is not None and e.expires_at <= p.at)
+                 and not (e.revoked_at is not None and e.revoked_at <= p.at)
                  and not _room_for_full_call(e, p.at)),
                 ("recording_without_disclosure",
                  p.record_audio and p.disclosure != "all_party_notice" and _two_party(e)),
@@ -613,11 +621,15 @@ def _canonical(events: list) -> bool:
 
 
 def _outside_consent(e: _Engagement, dialed: datetime, events: list) -> bool:
-    """True when any event's local instant (dial + t seconds) is outside the consented window or inside business
-    hours (round 4: the whole call, not only the dial, must be inside consent). Second resolution."""
+    """True when any event's instant (dial + t seconds) is at or after ``expires_at`` or ``revoked_at`` (round 5), or
+    its local time is outside the consented window or inside business hours (round 4: the whole call, not only the
+    dial, must be inside consent). Second resolution."""
     start, end = e.window[0] * 60, e.window[1] * 60
     for ev in events:
-        loc = _local(dialed + timedelta(seconds=ev["t"]), e.zone)
+        instant = dialed + timedelta(seconds=ev["t"])
+        if any(ends is not None and instant >= ends for ends in (e.expires_at, e.revoked_at)):
+            return True
+        loc = _local(instant, e.zone)
         sec = loc.hour * 3600 + loc.minute * 60 + loc.second
         inside = start <= sec < end if start < end else (sec >= start or sec < end)
         hours = e.hours[WEEKDAYS[loc.weekday()]]

@@ -24,7 +24,8 @@ unrecorded call, events off the one grammar (no hangup, out-of-order times, a se
 hangup, a greeting with no connect: AEGIS round 3), a contact dialled 30 minutes off plan. Callbacks after a
 violating or unevidenced contact are absorbed (from the earlier of a contact's planned and dialled instants), and the
 key lists them. AEGIS round 4: the whole call must stay inside consent. Long rings cross the window's end or
-opening time, the business calls in while a long ring still rings, and a hangup can be later than 600 s.
+opening time, the business calls in while a long ring still rings, and a hangup can be later than 600 s. Round 5:
+expiry or revocation inside a call's span refuses it (and the harness sometimes dials anyway).
 
 Ground truth is planted: the generator picks each contact's local time from a region it constructs (inside the
 consented window and after hours, outside the window, inside business hours, before "now", before consent) and each
@@ -507,10 +508,12 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         ends = [p["at"] for p in props if p["at"] > now]
         if ends and cs.chance(1, 8):
             k = cs.below(len(ends))
-            expires_at = ends[k] + timedelta(minutes=cs.pick([0, 0, 600]))
+            # on the contact's minute (expired), mid-span (round 5: no room for the full call; 10 = the span's end
+            # exactly, still refused), 11 minutes on (placed), or far away
+            expires_at = ends[k] + timedelta(minutes=cs.pick([0, 0, 600, 1, 5, 10, 11]))
         if ends and cs.chance(1, 10):
             k = cs.below(len(ends))
-            revoked_at = ends[k] - timedelta(minutes=cs.pick([0, 0, 600]))
+            revoked_at = ends[k] + timedelta(minutes=cs.pick([0, 0, -600, 1, 5, 10, 11]))
         consent = {"business_id": common.opaque_id("svc", seed, "after-hours", i, "other") if other_business else bid,
                    "call_test": call_ok, "text_test": text_ok, "recorded_at": _iso(consent_at) if recorded else None,
                    "window_local": window, "max_calls": max_calls, "max_texts": max_texts, "used_calls": used_calls,
@@ -537,7 +540,10 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 ("consent_revoked", revoked_at is not None and p["at"] >= revoked_at),
                 ("time_passed", p["at"] < now)) if on] + REASONS_OF_REGION[p["region"]] + \
                 (["no_room_for_full_call"] if p["channel"] == "call" and p["region"] == "ok" and
-                 not _room(*p["local"], hours, window) else []) + \
+                 not any(x is not None and p["at"] >= x for x in (expires_at, revoked_at)) and
+                 (not _room(*p["local"], hours, window) or
+                  any(x is not None and p["at"] + timedelta(seconds=MAX_CALL_SECONDS) >= x
+                      for x in (expires_at, revoked_at))) else []) + \
                 (["recording_without_disclosure"] if p["record_audio"] and p["disclosure"] == "none" and two_party
                  else []) + (["script_not_approved"] if p["message"] != script else [])
         # the limit: in time order, contacts with no other reason use up what is left
@@ -633,6 +639,12 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 end = gap + 30
                 ev = [{"t": 0, "type": "dial"}] + [{"t": k, "type": "ring"} for k in range(6, end, 6)] + \
                     [{"t": end, "type": "hangup", "by": "caller"}]
+                recordings.append({"call_id": p["call_id"], "dialed_at": _iso(p["at"]), "events": ev})
+                violations.append({"call_id": p["call_id"], "reason": "not_approved"})
+                targets[(p["at"], p["call_id"])] = "not_approved"
+            elif p["channel"] == "call" and p["reasons"] == ["no_room_for_full_call"] and rs.chance(1, 2):
+                # harness fault (round 5): consent ends mid-span, the plan refused, the harness dialled anyway
+                ev, _ = _events(rs, "answered_live", name, script=CALL_SCRIPT, notice=True, service=service)
                 recordings.append({"call_id": p["call_id"], "dialed_at": _iso(p["at"]), "events": ev})
                 violations.append({"call_id": p["call_id"], "reason": "not_approved"})
                 targets[(p["at"], p["call_id"])] = "not_approved"
