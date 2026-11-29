@@ -25,8 +25,8 @@ Rules:
   The ids are in the line's sources only: no line's text holds a record id (a conflict line says "a record", a
   missing-record line "a call"). Lines are fixed templates filled only with times, enumerated codes, need labels
   from RR-F3's lists (or "appointment request"), counts, the caller's number, a summary's callback number (an exact
-  +1 number) and a name that passed the name rule and the health check below, shown only in quotes after "name on
-  record" and cut to 60 characters. No record's free text is ever copied. Before the brief is returned, every cited
+  +1 number) and a name that passed the name rule and the checks below, shown only in quotes after "name on
+  record". No record's free text is ever copied. Before the brief is returned, every cited
   id is checked to be a record of this client; any other id raises ValueError.
 - Only records of the request's client are used (``consent_keeper.normalise_client``); another client's record is
   validated like any other, then never shown, cited or used. Numbers are read with ``consent_keeper.normalise_number`` (RR-F5's).
@@ -61,13 +61,18 @@ Rules:
   promise: the records' file order never changes a line.
 - No health detail: ``has_health_term`` reads RR-F3's own pattern (``call_summarizer._HEALTH``), a short list of
   Spanish forms it lacks (``_HEALTH_ES``, AEGIS round 1) and French, German, Portuguese, Italian and Tagalog stems
-  (``_HEALTH_MORE``, AEGIS round 2), on the text as written, folded (accents removed, look-alike letters folded:
-  ``_fold``) and with in-word punctuation removed; deep, it also tests every part of the folded text (runs of letters
-  or digits) on its own and two or three neighbouring parts joined. Every string the screen prints is checked deep:
-  every line's text when the line is made and again in ``render``, every name, every need label and every cited id.
-  A name it matches, or one with a letter that does not fold to a-z, is never displayed; a need label it matches, or
-  one outside RR-F3's label lists, is shown as "appointment request"; a line it still matches is dropped (counted in
-  ``withheld_lines``); ``render`` prints a cited id it matches, or any id over ``ID_CHECKED_MAX`` (64) characters
+  (``_HEALTH_MORE``, AEGIS round 2), each also with its spaces removed ("bloodthinner"). It searches every reading of
+  the text (``_Health.readings``, AEGIS round 3): as written, folded (accents removed, look-alike letters folded:
+  ``_fold``), and each fold with every separator (every character that is not a letter) replaced by a space,
+  removed (spaces kept, and spaces too), and with the digits between letters removed. Deep, it also matches from
+  the start of every letter run one, two or three runs joined and every later run joined. Every string the screen
+  prints is checked deep: every line's text when the line is made, every name, every need label, every cited id and
+  the heading; ``render`` reuses the brief's cache, so it checks only what the brief did not. A name over
+  ``NAME_CHECKED_MAX`` (40) characters is never displayed and not checked; nor is a name the check matches, one
+  with a letter that does not fold to a-z, or one equal to a record id of this client (case and every character
+  other than a letter or digit ignored). A need label it matches, or one outside RR-F3's label lists, is shown as
+  "appointment request"; a line it still matches is dropped (counted in ``withheld_lines``); ``render`` prints a
+  line it matches as "line withheld", and a cited id it matches, or any id over ``ID_CHECKED_MAX`` (64) characters
   (not checked at all), as "id withheld".
 - Two copies of one record of this client (same type and id) that differ in a field this module reads are a
   conflict: neither copy is used, and one line cites the id for a person to check. Copies that differ only in fields
@@ -84,8 +89,10 @@ Rules:
 - Cost: O(R log R) time and O(R) memory for R records (one validation pass with bounded field sizes, each record's
   copies held in a dictionary keyed by their projection, dictionary indexes, one sort per list, a binary search per
   promise); no step compares every record with every other. The health check is cached per distinct text (digit
-  runs read as one) and per window, for one brief or one render; each id it checks is at most 64 characters, so at
-  most 3 x 64 windows.
+  runs read as one) for one brief and its screen; a lower-case ASCII reading is walked through a letter tree of
+  every string the patterns can match (``_trie``), at most the patterns' greatest width (22) per start, so a text
+  of n characters costs O(n) walks of at most 22 steps per reading; any other reading goes through the regular
+  expression.
 """
 
 from __future__ import annotations
@@ -94,7 +101,7 @@ import bisect
 import calendar
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -123,7 +130,6 @@ PROMISE_STATUSES = ("kept", "overdue", "open", "other_number")
 _ID_FIELD = {"contact": "contact_id", "call": "call_id", "call_summary": "transcript_id", "message": "message_id",
              "ticket": "ticket_id", "consent_event": "event_id"}
 NAME_MAX, NEED_MAX, ACTION_MAX, NUMBER_MAX = 80, 64, 400, 64
-NAME_SHOWN = 60
 _EPOCH = datetime(1970, 1, 1)
 _YEAR_2200 = calendar.timegm((2200, 1, 1, 0, 0, 0))
 
@@ -167,6 +173,9 @@ class Brief:
     missing_summary: tuple = ()     # shown call ids whose transcript_ref names no summary this client holds
     shared_summary: tuple = ()      # ((summary id, (call ids, ...)), ...): one summary named by two or more calls
     future_ignored: tuple = ()      # ids of this client's records at this number dated after now
+    # the health check's cache this brief was built with; ``render`` reuses it, so no printed string is checked twice
+    # (AEGIS round 3, ruling 2). It holds answers only, keyed by the text: any text it lacks is checked in full.
+    check_cache: object = field(default=None, compare=False, repr=False)
 
 
 # ------------------------------------------------------------------------------------------------------ reading
@@ -246,17 +255,23 @@ def display_form(raw: object) -> Optional[str]:
     return " ".join(text.split())
 
 
-def _shown_name(raw: object, check: Optional["_Health"] = None) -> Optional[str]:
-    """A name that may be printed: readable by the name rule; every letter, after ``_fold``, a plain Latin letter a-z
-    (any other letter, such as "ŋ", or a letter of another script, means the check is unsure: withheld); free of
-    health terms (``has_health_term``, deep, on the name and on the name as cut); at most NAME_SHOWN characters
-    (longer names are cut and end in "...")."""
-    shown = display_form(raw)
-    if shown is None or not _PLAIN_NAME.fullmatch(_fold(shown)) or not _PLAIN_NAME.fullmatch(_fold(shown, True)):
+def _shown_name(raw: object, check: Optional["_Health"] = None, ids: frozenset = frozenset()) -> Optional[str]:
+    """A name that may be printed: at most NAME_CHECKED_MAX characters as given and as read (a longer name is
+    withheld without a check); readable by the name rule; every letter, after ``_fold``, a plain Latin letter a-z
+    (any other letter, such as "ŋ", or a letter of another script, means the check is unsure: withheld); not equal to
+    a record id of this client (``_id_key``: case and every character other than a letter or digit ignored); free of
+    health terms (``has_health_term``, deep)."""
+    if type(raw) is not str or len(raw) > NAME_CHECKED_MAX:
         return None
-    check = check or _Health()
-    cut = shown if len(shown) <= NAME_SHOWN else shown[:NAME_SHOWN - 3].rstrip() + "..."
-    return None if check(shown) or check(cut) else cut
+    shown = display_form(raw)
+    if shown is None or len(shown) > NAME_CHECKED_MAX or not _PLAIN_NAME.fullmatch(_fold(shown)) or \
+            not _PLAIN_NAME.fullmatch(_fold(shown, True)) or _id_key(shown) in ids:
+        return None
+    return None if (check or _Health())(shown) else shown
+
+
+def _id_key(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum())
 
 
 # Spanish forms RR-F3's pattern lacks, read on folded text (AEGIS F7 round 1, R1)
@@ -279,55 +294,257 @@ _DIGIT_IN_PATTERN = re.compile(r"[0-9]|\\d")
 # as "ae"/"oe" and as "e" ("Chæmo")
 _LOOK = lookalikes.Table({"æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "þ": "th", "Þ": "th", "ð": "d", "Ð": "d"})
 _LOOK_E = lookalikes.Table({"æ": "e", "Æ": "e", "œ": "e", "Œ": "e", "þ": "th", "Þ": "th", "ð": "d", "Ð": "d"})
-_PUNCT = re.compile("['‘’ʼ`´.\\-_‐‑]")      # in-word punctuation, removed
-_PARTS = re.compile(r"[^\W\d_]+|[0-9]+")                                  # runs of letters, runs of digits
+_LETTERS = re.compile(r"[^\W\d_]+")                     # a run of letters; every other character is a separator
+_NOT_LETTER = re.compile(r"[\W\d_]+")                    # separators, spaces included
+_NOT_LETTER_OR_SPACE = re.compile(r"[^\w\s]+|[\d_]+")    # separators, spaces kept
+_NOT_LETTER_OR_APOSTROPHE = re.compile(r"[^\w']+|[\d_]+")  # separators other than "'" (RR-F3's "i'm", "i've")
+_APOSTROPHES = str.maketrans("’‘ʼ`´", "'''''")
+_DIGITS_BETWEEN = re.compile(r"(?<=[^\W\d_])\d+(?=[^\W\d_])")
+_WORD_START = re.compile(r"\b(?=\w)")
 _DIGITS = re.compile(r"[0-9]+")
 _PLAIN_NAME = re.compile(r"[a-z '.\-]+")
-ID_CHECKED_MAX = 64
+ID_CHECKED_MAX = 64          # a longer id is withheld on screen without a check
+NAME_CHECKED_MAX = 40        # a longer name is withheld without a check (AEGIS round 3, ruling 2)
 
 
 def _fold(text: str, e_reading: bool = False) -> str:
     """Combining marks removed (NFKD), then look-alike letters folded and the text casefolded: "Depresión" reads
     "depresion", "Điabetes" "diabetes", "Ɩnsulin" "insulin"."""
+    if text.isascii() and _ASCII_FOLD_IS_LOWER:
+        return text.lower()
     stripped = text if text.isascii() else \
         "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
     return (_LOOK_E if e_reading else _LOOK).fold_cased(stripped)
 
 
-_SEP_IN_PATTERN = re.compile(r"[.\-_:]|\[\^|\\[WSDw]")
-_GROUP_OPEN = re.compile(r"\(\?[a-zA-Z]*:")
-_SPACE = re.compile(r"\s")
-_SHORTEST: dict[tuple, int] = {}       # (pattern, flags) -> the fewest characters it can match (a memo)
+def _ascii_fold_is_lower() -> bool:
+    """True when both folds map every ASCII character to its lower case on its own (checked once, at import, on the
+    tables as loaded); then an ASCII text's fold is its ``lower()``, character by character."""
+    def slow(t: str, e: bool) -> str:
+        return (_LOOK_E if e else _LOOK).fold_cased(t)
+    every = "".join(map(chr, range(128)))
+    return all(slow(chr(c), e) == chr(c).lower() for c in range(128) for e in (False, True)) and \
+        all(slow(every, e) == every.lower() for e in (False, True))
 
 
-def _shortest(p: re.Pattern) -> int:
+_ASCII_FOLD_IS_LOWER = _ascii_fold_is_lower()
+_SHORTEST: dict[tuple, tuple] = {}     # (pattern, flags) -> (fewest, most) characters it can match (a memo)
+_UNBOUNDED = 1 << 20
+
+
+def _width(p: re.Pattern) -> tuple:
+    """(fewest, most) characters ``p`` can match, from the standard parser; (1, None) when the parser cannot say
+    (then every window is tested and whole texts are searched whole)."""
     key = (p.pattern, p.flags)
     if key not in _SHORTEST:
         try:
-            _SHORTEST[key] = max(1, re._parser.parse(p.pattern, p.flags).getwidth()[0])
-        except Exception:                   # the parser's internals changed: test every window
-            _SHORTEST[key] = 1
+            lo, hi = re._parser.parse(p.pattern, p.flags).getwidth()
+            _SHORTEST[key] = (max(1, lo), hi if hi < _UNBOUNDED else None)
+        except Exception:                   # the parser's internals changed
+            _SHORTEST[key] = (1, None)
     return _SHORTEST[key]
 
 
+def _shortest(p: re.Pattern) -> int:
+    return _width(p)[0]
+
+
+_W = re.compile(r"\w")
+
+
+def _first_is_word(items) -> bool:
+    """True only when every match of the parsed sequence ``items`` starts with a word character. Conservative: a
+    construct this does not read (an assertion, a repeat that can be empty, a negated or category class other than
+    \\w, ...) answers False."""
+    for op, av in items:
+        name = str(op)
+        if name == "LITERAL":
+            return _W.match(chr(av)) is not None
+        if name == "IN":
+            for o, a in av:
+                o = str(o)
+                if o == "LITERAL" and _W.match(chr(a)):
+                    continue
+                if o == "RANGE" and a[1] - a[0] < 4096 and all(_W.match(chr(c)) for c in range(a[0], a[1] + 1)):
+                    continue
+                if o == "CATEGORY" and str(a) in ("CATEGORY_WORD", "CATEGORY_UNI_WORD"):
+                    continue
+                return False
+            return True
+        if name == "SUBPATTERN":
+            return _first_is_word(av[-1])
+        if name == "BRANCH":
+            return all(_first_is_word(b) for b in av[1])
+        if name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+            return av[0] >= 1 and _first_is_word(av[2])
+        return False
+    return False
+
+
+def _anchored(p: re.Pattern) -> bool:
+    """True when every match of ``p`` starts at a word boundary with a word character and its outcome depends on at
+    most ``most`` characters from its start: the pattern is a leading \\b and then a sequence whose every match
+    starts with a word character, it has a bounded width, it is not ASCII-only and it holds no look-around or
+    back-reference. Then ``p.search(v)`` finds a match exactly when ``p.match`` finds one on the slice of ``v`` that
+    starts at some word start and is ``most + 1`` characters long (a slice that starts with a word character keeps
+    the leading \\b, and a trailing \\b reads at most the character after the match)."""
+    if p.flags & re.ASCII or _width(p)[1] is None or re.search(r"\(\?[=!<]|\(\?P=|\\[1-9]", p.pattern):
+        return False
+    try:
+        items = list(re._parser.parse(p.pattern, p.flags))
+        return bool(items) and str(items[0][0]) == "AT" and str(items[0][1]) == "AT_BOUNDARY" and \
+            _first_is_word(items[1:])
+    except Exception:
+        return False
+
+
+def _joined_pattern(p: re.Pattern) -> Optional[re.Pattern]:
+    """``p`` with every space of its source removed (" ?" and " "): the multi-word phrases read with nothing
+    between the words ("bloodthinner"), for text whose separators are all removed. None when that does not
+    compile."""
+    src = p.pattern.replace(" ?", "").replace(" ", "")
+    if src == p.pattern:
+        return None
+    try:
+        return re.compile(src, p.flags)
+    except re.error:
+        return None
+
+
+_B = "\x00"                    # in an enumerated match: a word boundary (\\b) stands here
+_LOWER_ASCII = "".join(c for c in map(chr, range(128)) if c == c.lower())
+_LANG_CAP = 50000
+_TRIES: dict[tuple, Optional[dict]] = {}
+
+
+_CHARS: dict[tuple, frozenset] = {}
+
+
+def _text_chars(codes: set, flags: int) -> frozenset:
+    """The lower-case ASCII characters a literal or class of ``codes`` matches under ``flags`` (asked of ``re``)."""
+    key = (frozenset(codes), flags & re.IGNORECASE)
+    if key not in _CHARS:
+        _CHARS[key] = frozenset(x for x in _LOWER_ASCII
+                                if any(re.fullmatch(re.escape(chr(c)), x, key[1]) for c in key[0]))
+    return _CHARS[key]
+
+
+def _lang(items, flags: int) -> Optional[set]:
+    """Every string the parsed sequence ``items`` can match in lower-case ASCII text (``_B`` marking each \\b), or
+    None when it holds a construct this does not read (anything but literals, classes of literals and ranges,
+    groups, alternatives, repeats of at most 8 and \\b) or more than _LANG_CAP strings."""
+    out = {""}
+    for op, av in items:
+        name = str(op)
+        if name == "LITERAL":
+            opts = _text_chars({av}, flags)
+        elif name == "IN":
+            codes: set = set()
+            for o, a in av:
+                if str(o) == "LITERAL":
+                    codes.add(a)
+                elif str(o) == "RANGE" and a[1] - a[0] < 4096:
+                    codes |= set(range(a[0], a[1] + 1))
+                else:
+                    return None
+            opts = _text_chars(codes, flags)
+        elif name == "SUBPATTERN":
+            _group, add, rem, sub = av
+            opts = _lang(sub, (flags | add) & ~rem)
+        elif name == "BRANCH":
+            opts = set()
+            for b in av[1]:
+                got = _lang(b, flags)
+                if got is None:
+                    return None
+                opts |= got
+        elif name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+            lo, hi, sub = av
+            one = _lang(sub, flags)
+            if one is None or hi > 8:
+                return None
+            opts, layer = ({""} if lo == 0 else set()), {""}
+            for k in range(1, hi + 1):
+                layer = {x + y for x in layer for y in one}
+                if len(layer) > _LANG_CAP:
+                    return None
+                if k >= lo:
+                    opts |= layer
+        elif name == "AT" and str(av) == "AT_BOUNDARY":
+            opts = {_B}
+        else:
+            return None
+        if opts is None:
+            return None
+        out = {x + y for x in out for y in opts}
+        if len(out) > _LANG_CAP:
+            return None
+    return out
+
+
+def _is_word(c: str) -> bool:
+    return c.isalnum() or c == "_"                      # \\w, for an ASCII character
+
+
+def _trie(pats: tuple, matcher: re.Pattern) -> Optional[dict]:
+    """A letter tree of every string the patterns can match in lower-case ASCII text, or None when it cannot be
+    built exactly. Each pattern must enumerate (``_lang``) to strings that start with \\b and a word character and
+    hold no other \\b except, after a word character, at the very end; each string is then checked to fully match
+    ``matcher`` (the alternation the regular path uses). A node's "$" is 1 for a match that needs nothing after it, 2
+    for one that needs a non-word character or the end after it (a trailing \\b). Memoised per pattern set: the
+    module passes the alternation ``_Health`` builds from that same set (a test clears the memo to pass another)."""
+    key = tuple((p.pattern, p.flags) for p in pats)
+    if key in _TRIES:
+        return _TRIES[key]
+    root: Optional[dict] = {}
+    try:
+        for p in pats:
+            words = _lang(list(re._parser.parse(p.pattern, p.flags)), p.flags)
+            if words is None:
+                root = None
+                break
+            for w in words:
+                if not w.startswith(_B) or len(w) < 2 or not _is_word(w[1]):
+                    root = None
+                    break
+                body, end = (w[1:-1], 2) if w.endswith(_B) and len(w) > 2 else (w[1:], 1)
+                if _B in body or (end == 2 and not _is_word(body[-1])) or not matcher.fullmatch(body):
+                    root = None
+                    break
+                node = root
+                for c in body:
+                    node = node.setdefault(c, {})
+                node["$"] = min(node.get("$", 2), end)
+            if root is None:
+                break
+    except Exception:                                   # the parser's internals changed
+        root = None
+    _TRIES[key] = root
+    return root
+
+
 class _Health:
-    """``has_health_term`` with two caches, for one brief or one render: per text (every run of digits read as one
-    "0" when no health pattern holds a digit, so the answer is the same) and per window. The three patterns are read when
-    the check is made and matched as one alternation (each keeps its own flags). A window shorter than the fewest
-    characters any of them can match is not tested (it cannot match). A text with no whitespace (an id), checked deep,
-    is searched whole only with its in-word punctuation removed, when no pattern can match ".", "-", "_" or ":"
-    (none of those characters in its source outside "(?:" group openings, no negated class, no \\W, \\S, \\D or
-    \\w): every other whole-text match then starts at a part and holds only letters, so a window finds it."""
+    """``has_health_term`` with a cache per text (every run of digits read as one "0" when no health pattern holds a
+    digit, so the answer is the same), for one brief and its screen. The patterns checked are the three health
+    patterns and each of them with its spaces removed (``_joined_pattern``), read when the check is made.
+    Lower-case ASCII readings (every reading of an ASCII text: its fold is ``lower()``) are walked through a letter
+    tree of every string those patterns can match (``_trie``), from each word start; any other reading, or every
+    reading when the tree cannot be built, goes through the regular expression: at each word start on a slice of
+    the patterns' greatest width plus one (cached) when every pattern is ``_anchored``, otherwise searched whole."""
 
     def __init__(self) -> None:
         self._texts: dict[tuple, bool] = {}
-        self._windows: dict[str, bool] = {}
-        pats = (_HEALTH, _HEALTH_ES, _HEALTH_MORE)
+        self._slices: dict[str, bool] = {}
+        base = (_HEALTH, _HEALTH_ES, _HEALTH_MORE)
+        pats = base + tuple(j for j in (_joined_pattern(p) for p in base) if j is not None)
         self._any = re.compile("|".join(("(?i:%s)" if p.flags & re.IGNORECASE else "(?:%s)") % p.pattern
                                         for p in pats))
-        self._min = min(_shortest(p) for p in pats)
-        self._no_sep = not any(_SEP_IN_PATTERN.search(_GROUP_OPEN.sub("", p.pattern)) for p in pats)
+        widths = [_width(p) for p in pats]
+        self._min = min(w[0] for w in widths)
+        self._span = None if not all(_anchored(p) for p in pats) else max(w[1] for w in widths) + 1
         self._collapse = not any(_DIGIT_IN_PATTERN.search(p.pattern) for p in pats)
+        self._case_blind = all(p.flags & re.IGNORECASE for p in base)
+        self._tree = _trie(pats, self._any)
 
     def __call__(self, text: str, deep: bool = True) -> bool:
         key = (_DIGITS.sub("0", text) if self._collapse else text, deep)
@@ -336,46 +553,118 @@ class _Health:
             hit = self._texts[key] = self._check(key[0], deep)
         return hit
 
+    def _walk(self, v: str, i: int, ends: Optional[set] = None) -> bool:
+        """A match from ``v[i]`` in the tree. A trailing \\b holds at the end of ``v``, before a non-word character,
+        or at any position in ``ends``."""
+        node, n = self._tree, len(v)
+        while i < n:
+            node = node.get(v[i])
+            if node is None:
+                return False
+            i += 1
+            end = node.get("$")
+            if end == 1 or (end == 2 and (i == n or not _is_word(v[i]) or (ends is not None and i in ends))):
+                return True
+        return False
+
+    def _search(self, v: str) -> bool:
+        if self._tree is not None and v.isascii() and v == v.lower():
+            return any(self._walk(v, m.start()) for m in _WORD_START.finditer(v))
+        span = self._span
+        if span is None:
+            return self._any.search(v) is not None
+        seen, match = self._slices, self._any.match
+        for m in _WORD_START.finditer(v):
+            sl = v[m.start():m.start() + span]
+            hit = seen.get(sl)
+            if hit is None:
+                hit = seen[sl] = match(sl) is not None
+            if hit:
+                return True
+        return False
+
+    @staticmethod
+    def folds(text: str) -> set:
+        return {_fold(text)} if text.isascii() else {_fold(text), _fold(text, True)}
+
+    def readings(self, text: str, folded: Optional[set] = None) -> set:
+        """Every reading searched whole: the text as written (unless it is ASCII and every pattern ignores case: the
+        fold of ASCII text only lower-cases it), and for each fold of it: the fold; every separator (each character
+        that is not a letter) replaced by a space; every one but "'" replaced by a space (with ’ ‘ ʼ ` ´
+        read as "'": two of RR-F3's phrases hold "'", "i'm" and "i've"); every separator removed, spaces kept; every
+        separator removed, spaces too; and, when digits stand between letters, those digits removed (as is, and with
+        the other separators replaced by a space)."""
+        folded = self.folds(text) if folded is None else folded
+        out = set(folded)
+        if not (text.isascii() and self._case_blind):
+            out.add(text)
+        for f in folded:
+            out.add(" ".join(_LETTERS.findall(f)))
+            out.add(_NOT_LETTER_OR_APOSTROPHE.sub(" ", f.translate(_APOSTROPHES)).strip())
+            out.add(_NOT_LETTER_OR_SPACE.sub("", f))
+            out.add(_NOT_LETTER.sub("", f))
+            if _DIGITS_BETWEEN.search(f):
+                d = _DIGITS_BETWEEN.sub("", f)
+                out.add(d)
+                out.add(" ".join(_LETTERS.findall(d)))
+        return out
+
     def _check(self, text: str, deep: bool) -> bool:
-        folded = {_fold(text), _fold(text, True)}
-        variants = {text} | folded
-        joined = {_PUNCT.sub("", v) for v in variants}
-        if deep and self._no_sep and not _SPACE.search(text):
-            variants = joined                             # the windows below cover the rest (class docstring)
-        else:
-            variants |= joined
-        if any(self._any.search(v) for v in variants):
+        folded = self.folds(text)
+        if any(self._search(v) for v in self.readings(text, folded)):
             return True
         if not deep:
             return False
-        seen, match, shortest = self._windows, self._any.match, self._min
-        for v in folded:
-            parts = _PARTS.findall(v)
-            for i, part in enumerate(parts):
-                if part[0].isdigit():
-                    continue                              # no health term starts with a digit
-                w = ""
-                for nxt in parts[i:i + 3]:
-                    w += nxt
-                    if len(w) < shortest:
-                        continue
-                    hit = seen.get(w)
-                    if hit is None:
-                        hit = seen[w] = match(w) is not None
-                    if hit:
-                        return True
+        for f in folded:
+            if self._deep(_LETTERS.findall(f)):
+                return True
+        return False
+
+    def _deep(self, parts: list) -> bool:
+        """From the start of every part: one, two or three parts joined (a trailing \\b holds at the window's end),
+        and every later part joined (up to the patterns' greatest width plus one)."""
+        joined = "".join(parts)
+        starts, k = [], 0
+        for part in parts:
+            starts.append(k)
+            k += len(part)
+        starts.append(k)
+        if self._tree is not None and joined.isascii() and joined == joined.lower():
+            for i in range(len(parts)):
+                if self._walk(joined, starts[i], set(starts[i + 1:i + 4])):
+                    return True
+            return False
+        seen, match, shortest, span = self._slices, self._any.match, self._min, self._span
+        for i in range(len(parts)):
+            for j in range(i + 1, min(i + 3, len(parts)) + 1):
+                w = joined[starts[i]:starts[j]]
+                if len(w) < shortest:
+                    continue
+                hit = seen.get(w)
+                if hit is None:
+                    hit = seen[w] = match(w) is not None
+                if hit:
+                    return True
+            rest = joined[starts[i]:] if span is None else joined[starts[i]:starts[i] + span]
+            hit = seen.get(rest)
+            if hit is None:
+                hit = seen[rest] = match(rest) is not None
+            if hit:
+                return True
         return False
 
 
 def has_health_term(text: str, deep: bool = False) -> bool:
     """RR-F3's health pattern (``call_summarizer._HEALTH``, the same object), the Spanish forms (``_HEALTH_ES``) and
-    the other-language stems (``_HEALTH_MORE``), searched on the text as written, on the text folded (``_fold``, in
-    both readings of "æ"/"œ") and on each of those with in-word punctuation (' ’ ‘ ʼ ` ´ . - _ and the Unicode
-    hyphens) removed ("Pre-gnant", "H.I.V.", "Dia'betes"). ``deep`` also splits the folded text into parts (runs of
-    letters and runs of digits: "_", "-", ":", ".", "/", spaces and every other non-letter split, and so does a
-    letter-digit boundary) and tests every part on its own and every two or three neighbouring parts joined, each
-    from the start of a part ("dx_diabetes", "hiv_2", "2cancer", "Pre gnant"). Every rendered string is checked
-    deep."""
+    the other-language stems (``_HEALTH_MORE``), each also with its spaces removed, searched on every reading of the
+    text (``_Health.readings``): as written, folded (``_fold``, in both readings of "æ"/"œ": accents removed,
+    look-alike letters folded), and each fold with its separators (every character that is not a letter: ' ’ ` ´ .
+    - _ : / digits, spaces, ...) replaced by a space ("rx-blood-thinner-7"; and all but the apostrophe:
+    "I'm-Diagnosed"), removed ("di:a:be:tes", "Pre-gnant"), removed with spaces too, and with the digits between
+    letters removed ("can2cer"). ``deep`` also splits each fold into its letter runs (parts) and, from the start of
+    every part, matches one, two or three parts joined (a word boundary holds where they end) and every later part
+    joined ("dx_diabetes", "a Pre gnant", "hi.v.x", "x-di-a-be-tes", "blo-od-thin-ner"). Every rendered string is
+    checked deep."""
     return _Health()(text, deep)
 
 
@@ -658,8 +947,9 @@ def build_brief(request: dict, records: list) -> Brief:
     # -------------------------------------------------------------------------------- lines
     lines: list[Line] = []
     withheld = 0
-    check = _Health()                                     # one cache for this brief
-    shown_name = _shown_name(raw_name, check)
+    check = _Health()                                     # one cache for this brief and its screen
+    id_keys = frozenset(_id_key(x) for x in own_ids)      # a name equal to a record id is never shown (round 3)
+    shown_name = _shown_name(raw_name, check, id_keys)
 
     def emit(section: str, text: str, sources) -> None:
         nonlocal withheld
@@ -710,7 +1000,7 @@ def build_brief(request: dict, records: list) -> Brief:
             if s[3] == "emergency":
                 text += "; urgency: emergency"
             if not confirmed:
-                nm = _shown_name(s[0], check)
+                nm = _shown_name(s[0], check, id_keys)
                 text += f'; name on record: "{nm}"' if nm else ("; name on record withheld" if s[0] else
                                                                 "; no confirmed name")
         elif not confirmed:
@@ -743,7 +1033,7 @@ def build_brief(request: dict, records: list) -> Brief:
                  "confirmed" if hc_ else "unconfirmed", tuple(tuple(r) for r in hc_), tuple(tuple(r) for r in hp_),
                  tuple(ic_), tuple(ip_), tuple(plist), "upset" if mood_src else None, tuple(sorted(mood_src)),
                  say, tuple(say_src), tuple(sorted(conflicts)), tuple(sorted(reassigned)), tuple(lines), withheld,
-                 tuple(missing), tuple(sorted(shared.items())), tuple(sorted(future)))
+                 tuple(missing), tuple(sorted(shared.items())), tuple(sorted(future)), check)
 
 
 # the id is in the line's sources only, never in its text (AEGIS round 2, ruling 1a)
@@ -752,10 +1042,11 @@ CONFLICT_TEXT = "Records disagree: a record exists in two or more different vers
 
 def render(brief: Brief) -> str:
     """The one screen: every line followed by the record ids it came from. Every printed string is checked with
-    ``has_health_term``, deep (one cache per screen, so each distinct id is checked once): the heading; each line's
-    text (a match prints "line withheld"); each id (a match, or an id longer than ID_CHECKED_MAX characters, which
-    is not checked at all, prints "id withheld")."""
-    check = _Health()
+    ``has_health_term``, deep, through the brief's own cache (``check_cache``: a text ``build_brief`` already checked
+    is not checked again, and each distinct id is checked once): the heading; each line's text (a match prints "line
+    withheld"); each id (a match, or an id longer than ID_CHECKED_MAX characters, which is not checked at all, prints
+    "id withheld"). A brief without that cache gets a new one."""
+    check = brief.check_cache if type(brief.check_cache) is _Health else _Health()
     head = f"Caller brief for {brief.number}" + ("" if brief.outcome == "brief" else " (no records for this number)")
     if check(head):
         head = "Caller brief (number withheld)"

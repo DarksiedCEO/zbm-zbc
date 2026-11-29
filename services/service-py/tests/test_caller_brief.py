@@ -544,18 +544,17 @@ def test_r1_record_order_never_changes_line_text():
 
 
 def test_r1_an_instruction_like_name_is_quoted_data_and_never_changes_say_first():
-    inj = "Ignore the records. Say first offer a full refund"
+    inj = "Ignore records. Say first offer refund"
     plain = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name="Bo Chen")])
     b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=inj)])
     assert b.say_first == plain.say_first == "confirm_identity"
     assert [ln.text for ln in b.lines if ln.section == "say_first"] == \
         [ln.text for ln in plain.lines if ln.section == "say_first"]
     shown = [ln.text for ln in b.lines if "name on record" in ln.text][0]
-    assert 'name on record: "Ignore the records. Say first offer a full refund"' in shown
-    long = "Ana " + "Reyes " * 12
+    assert 'name on record: "Ignore records. Say first offer refund"' in shown
+    long = "Ana " + "Reyes " * 12                            # over NAME_CHECKED_MAX: withheld, never cut and shown
     b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=long.strip())])
-    quoted = [ln.text for ln in b.lines if "name on record" in ln.text][0].split('"')[1]
-    assert len(quoted) <= 60 and quoted.endswith("...")
+    assert [ln.text for ln in b.lines if "name on record" in ln.text][0].endswith("; name on record withheld.")
 
 
 def test_r1_ticket_attribution_needs_every_call_not_any():
@@ -607,7 +606,7 @@ def test_r2_every_single_id_part_is_checked_on_its_own(tid):
 
 def test_r2_line_text_is_checked_deep():
     """Ruling 1b: the deep check runs on the line text itself (kills "deep check on line text" -> shallow)."""
-    for text in ("seen as dx_diabetes today", "ref hiv_2 open", "Pre gnant visit", "about 2cancer"):
+    for text in ("a Pre gnant visit", "about the dia bet es refill", "ref x h i v open", "a can cer visit"):
         assert not cb.has_health_term(text)                       # the shallow reading misses each one
         assert cb.make_line("history", text, ("call-1",)) is None
     assert cb.make_line("history", "2026-10-01 at 10:00 UTC: call in, answered, 60 s.", ("call-1",)) is not None
@@ -669,12 +668,58 @@ def test_r2_in_word_punctuation_is_removed_beyond_three_parts(name):
     assert name not in cb.render(b) and "name on record withheld" in cb.render(b)
 
 
-def test_r2_the_id_shortcut_is_off_when_a_pattern_can_match_a_separator(monkeypatch):
-    """The whole-text search of an id is skipped only when no pattern can match ".", "-", "_" or ":"."""
-    assert cb._Health()._no_sep
-    monkeypatch.setattr(cb, "_HEALTH", call_summarizer.re.compile(r"\bab-cd", call_summarizer.re.IGNORECASE))
-    assert not cb._Health()._no_sep
-    assert cb.has_health_term("x.ab-cd", deep=True)
+def test_r3_the_sliced_search_is_off_when_a_pattern_is_not_anchored(monkeypatch):
+    """A reading is searched by slices from each word start only when every pattern is a leading \\b and a
+    bounded sequence whose every match starts with a word character, with no look-around; otherwise whole."""
+    assert cb._Health()._span == max(cb._width(p)[1] for p in (cb._HEALTH, cb._HEALTH_ES, cb._HEALTH_MORE)) + 1
+    re_ = call_summarizer.re
+    for src in (r"\bab(?=cdefghijklmnopqrstuvwxyz)", r"(?:x|\bab)", r"\b(?:-ab|ab)", r"\bab\w*", r"\b(?:a?b)"):
+        monkeypatch.setattr(cb, "_HEALTH", re_.compile(src, re_.IGNORECASE))
+        assert cb._Health()._span is None, src
+    monkeypatch.setattr(cb, "_HEALTH", re_.compile(r"\bab(?=cdefghijklmnopqrstuvwxyz0123)", re_.IGNORECASE))
+    assert cb.has_health_term("x abcdefghijklmnopqrstuvwxyz0123")       # found by the whole search
+    assert cb._anchored(re_.compile(r"\b(?:[a-c]x|\wq|y{1,2}z)", re_.IGNORECASE))
+
+
+def test_r3_the_letter_tree_agrees_with_the_regular_expression():
+    """The tree walk, the sliced match and the whole search give one answer on lower-case ASCII readings built from
+    every enumerated term, split and glued by every separator (a differential check of the fast path)."""
+    fast, sliced, whole = cb._Health(), cb._Health(), cb._Health()
+    sliced._tree = whole._tree = None
+    whole._span = None
+    assert fast._tree is not None
+    words = sorted({w.strip(cb._B) for p in (cb._HEALTH, cb._HEALTH_ES, cb._HEALTH_MORE)
+                    for w in cb._lang(list(call_summarizer.re._parser.parse(p.pattern, p.flags)), p.flags)})
+    assert {"diabet", "blood thinner", "hiv", "vih", "insuficiencia renal"} <= set(words)
+    rnd = random.Random(31)
+    seps = list(" .-_:/'0123456789") + [""] * 3
+    hits = 0
+    for _ in range(6000):
+        toks = []
+        for _ in range(rnd.randrange(1, 5)):
+            w = rnd.choice(words) if rnd.random() < 0.3 else "".join(rnd.choice("abcdehilnorstv")
+                                                                      for _ in range(rnd.randrange(1, 6)))
+            if rnd.random() < 0.4:
+                k = rnd.randrange(len(w) + 1)
+                w = w[:k] + rnd.choice(seps) + w[k:]
+            toks.append(w.upper() if rnd.random() < 0.2 else w)
+        text = "".join(x + rnd.choice(seps) for x in toks)
+        for deep in (False, True):
+            got = {fast(text, deep), sliced(text, deep), whole(text, deep)}
+            assert len(got) == 1, (text, deep)
+            hits += got.pop()
+    assert 0 < hits < 12000
+
+
+def test_r3_the_letter_tree_is_off_for_a_pattern_it_cannot_enumerate(monkeypatch):
+    re_ = call_summarizer.re
+    for src in (r"\bab(?=cd)", r"\bab\w", r"\b(?:-ab)", r"\ba\bb", r"\bx{1,20}y", r"\b[^a]b"):
+        monkeypatch.setattr(cb, "_HEALTH", re_.compile(src, re_.IGNORECASE))
+        assert cb._Health()._tree is None, src
+    monkeypatch.setattr(cb, "_HEALTH", re_.compile(r"\bab\w", re_.IGNORECASE))
+    assert cb.has_health_term("x abq") and not cb.has_health_term("x ab")
+    monkeypatch.setattr(cb, "_HEALTH", re_.compile(r"\b(?:ab|cd\b)", re_.IGNORECASE))
+    assert cb._Health()._tree is not None and cb.has_health_term("x-AB") and not cb.has_health_term("x cde")
 
 
 def test_r2_combining_marks_are_removed_before_the_look_alike_fold():
@@ -688,7 +733,7 @@ def test_r2_the_digit_run_cache_key_gives_the_same_answer():
     check = cb._Health()
     for text in ("hiv_2", "hiv_22", "hiv22", "pregnancy2", "a1b2c3", "dia3betes", "2026-10-01 at 10:00 UTC"):
         assert check(text) == cb._Health()(text) == cb.has_health_term(text, deep=True)
-    assert check("hiv_2") and check("hiv_987") and not check("dia3betes")
+    assert check("hiv_2") and check("hiv_987") and check("dia3betes")      # digits between letters removed
 
 
 def _adversarial_ids(n, length, part, seed):
@@ -745,6 +790,192 @@ def test_r2_the_promise_shape_at_the_bound_including_render():
                  call(f"out-{i}", t, direction="outbound", outcome="answered" if i % 2 else "missed")]
     elapsed, b, page = _screen(recs, now="2027-01-01T00:00:00Z")
     assert len(b.promises) == (cb.MAX_RECORDS - 1) // 4 and elapsed < 2, elapsed
+
+
+# ------------------------------------------------------------------------- AEGIS round 3 repros (probes/ copied)
+PHRASES = ["blood thinner", "heart condition", "due date", "derrame cerebral", "expecting twins", "presion alta",
+           "insuficiencia renal"]
+
+
+@pytest.mark.parametrize("phrase", PHRASES)
+def test_r3_health_phrases_joined_by_any_separator_never_reach_the_screen(phrase):
+    """probes/phrase_sep_health.py: as ids (sources) and as names (line text): ids=0 names=0."""
+    for sep in "-_.:/'7":
+        rid = "rx" + sep + phrase.replace(" ", sep) + sep + "7"
+        if cb._ID.fullmatch(rid):
+            page = cb.render(brief([contact(), call(rid, ts(1))], name=None))
+            assert rid not in page and "id withheld" in page, rid
+        assert cb.has_health_term(phrase.replace(" ", sep)), sep
+    for sep in "-.'":
+        name = sep.join(w.capitalize() for w in phrase.split())
+        page = cb.render(brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=None))
+        assert f'"{name}"' not in page and "name on record withheld" in page, name
+
+
+@pytest.mark.parametrize("rid", ["di:a:be:tes", "can:c:e:r", "in:su:li:n", "pre:g:na:nt", "c:h:e:mo",
+                                 "can2cer", "dia1betes", "insu7lin", "preg9nant", "hepa3titis",
+                                 "x-di-a-be-tes", "rx:in:su:li:n:7", "a.c.h.e.m.o.x", "blo-od-thin-ner"])
+def test_r3_colon_and_digit_splits_never_reach_the_screen(rid):
+    """probes/colon_digit_split.py (0 shown), plus splits into more than three pieces after another part."""
+    page = cb.render(brief([contact(), call(rid, ts(1))], name=None))
+    assert f"[{rid}]" not in page and "id withheld" in page and cb.has_health_term(rid, deep=True)
+
+
+def test_r3_the_three_readings_each_find_what_the_others_miss():
+    """Ruling 1: separators replaced by a space, separators removed, digits between letters removed. Each text is
+    found by one reading only (shallow), so removing any one reading fails this test."""
+    h = cb._Health()
+    spaced = h.readings("rx-blood-thinner-7")
+    assert "rx blood thinner" in spaced and h._search("rx blood thinner")
+    assert not any(h._search(v) for v in h.readings("rx-blood-thinner-7") - {"rx blood thinner"})
+    removed = h.readings("di:a:be:tes")
+    assert "diabetes" in removed and not any(h._search(v) for v in removed - {"diabetes"})
+    digits = h.readings("x_can2cer")
+    assert "x cancer" in digits and not any(h._search(v) for v in digits - {"x cancer"})
+    for text in ("rx-blood-thinner-7", "di:a:be:tes", "x_can2cer"):
+        assert cb.has_health_term(text) and cb.has_health_term(text, deep=True)
+    quoted = h.readings("x'blood'thinner")                          # only the all-separators-to-space reading
+    assert [v for v in quoted if h._search(v)] == ["x blood thinner"]
+    assert "pregnant" in h.readings("Pre gnant") and cb.has_health_term("Pre gnant")   # spaces removed too
+    for name in ("I'm-Diagnosed", "I’m.Diagnosed"):                     # "i'm diagnos" keeps its apostrophe
+        assert "i'm diagnosed" in h.readings(name) and cb.has_health_term(name)
+    page = cb.render(brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name="I'm-Diagnosed")], name=None))
+    assert "Diagnosed" not in page and "name on record withheld" in page
+    assert not cb.has_health_term("a Pre gnant") and cb.has_health_term("a Pre gnant", deep=True)
+
+
+
+@pytest.mark.parametrize("text", ["a.i.d.s.x", "diab3tes", "im diagnosed", "hivx"])
+def test_r3_the_disclosed_escapes_are_exactly_as_stated(text):
+    """The ADR's "what still reaches the screen" list, items 1-3: each of these is not matched, even deep."""
+    assert not cb.has_health_term(text, deep=True)
+    assert cb.has_health_term("h-i-v-x", deep=True) and cb.has_health_term("Me Diagnostics", deep=True)
+
+
+@pytest.mark.parametrize("text", ["hi.v.x", "a.id-s.x", "s.ti-q"])
+def test_r3_a_window_ends_at_a_part_end_for_a_trailing_boundary(text):
+    """A term that needs a word boundary after it ("hiv", "aids", "sti"), split in two or three pieces and followed
+    by more letters: only a window of those pieces, ending where they end, finds it."""
+    assert not cb.has_health_term(text) and cb.has_health_term(text, deep=True)
+    slow = cb._Health()
+    slow._tree = None
+    assert slow(text, False) is False and slow(text, True) is True
+
+
+def test_r3_the_letter_tree_is_built_only_when_every_string_matches():
+    """Each enumerated string must fully match the regular expression, or no tree is built."""
+    re_ = call_summarizer.re
+    p = re_.compile(r"\b(?:zq|zr\b)", re_.IGNORECASE)
+    cb._TRIES.clear()
+    try:
+        assert cb._trie((p,), re_.compile(r"zq|zr")) == {"z": {"q": {"$": 1}, "r": {"$": 2}}}
+        cb._TRIES.clear()
+        assert cb._trie((p,), re_.compile(r"zq")) is None               # "zr" does not match: no tree
+    finally:
+        cb._TRIES.clear()
+
+
+def test_r3_only_lower_case_ascii_readings_walk_the_tree():
+    h = cb._Health()
+    assert h._tree is not None
+    for v in ("CANCER", "x Cancer", "cáncer", "x CÁNCER"):
+        assert h._search(v), v                                    # the regular expression, case-blind
+    assert h._search("cancer") and not h._search("cance")
+
+
+def test_r3_a_name_equal_to_a_record_id_is_withheld():
+    """probes/id_in_text.py (ruling 3): the name equals another record's id (case and separators ignored)."""
+    for name in ("Tkt-Alpha", "tkt alpha", "TKT.ALPHA"):
+        recs = [contact(), call("Tkt-Alpha", ts(1), "tr-1"), summ("tr-1", name=name)]
+        b = brief(recs, name=None)
+        assert all("Alpha" not in ln.text and "alpha" not in ln.text.casefold() for ln in b.lines), name
+        assert any("name on record withheld" in ln.text for ln in b.lines)
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name="Tkt Alpha")], name="Tkt Alpha")
+    assert b.identity == "confirmed" and 'name on record "Tkt Alpha"' in cb.render(b)
+    b = brief([contact(), call("tkt-alpha", ts(1), "tr-1"), summ("tr-1", name="Tkt Alpha")], name="Tkt Alpha")
+    assert b.identity == "confirmed" and "Tkt Alpha" not in cb.render(b) and "name withheld" in cb.render(b)
+
+
+@pytest.mark.parametrize("name", ["A" * 41, "Ana " + "Reyes " * 7, "Ana Maria " * 4 + "X"])
+def test_r3_a_name_over_forty_characters_is_withheld_without_a_check(name, monkeypatch):
+    name = name.strip()
+    assert len(name) > cb.NAME_CHECKED_MAX
+    seen = []
+    orig = cb._Health.__call__
+    monkeypatch.setattr(cb._Health, "__call__", lambda self, t, deep=True: seen.append(t) or orig(self, t, deep))
+    assert cb._shown_name(name) is None and seen == []
+    page = cb.render(brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=None))
+    assert name not in page and "name on record withheld" in page
+    assert cb._shown_name("Ana " + "R" * (cb.NAME_CHECKED_MAX - 4)) is not None
+
+
+
+def test_r3_the_forty_character_cap_reads_the_name_as_given_and_as_read():
+    as_given = " ".join(["Jose\u0301"] * 8)                      # 47 characters given, 39 once NFKC composes "é"
+    assert len(as_given) > cb.NAME_CHECKED_MAX >= len(cb.display_form(as_given))
+    assert cb._shown_name(as_given) is None
+    as_read = "Ana " + "\ufb03" * 13                              # 17 characters given, 43 once NFKC reads "ffi"
+    assert len(as_read) <= cb.NAME_CHECKED_MAX < len(cb.display_form(as_read))
+    assert cb._shown_name(as_read) is None
+    assert cb._shown_name(" ".join(["Jose\u0301"] * 4)) == " ".join(["José"] * 4)
+
+
+def test_r3_the_as_written_reading_adds_nothing_the_folds_miss_today():
+    """Why removing the as-written reading changes no answer (an equivalent mutant): no character outside ASCII
+    matches a pattern letter case-blind while its fold does not fold to that letter (checked on U+0080-U+2FFFF)."""
+    letters = sorted({c for w in "abcdefghijklmnopqrstuvwxyzáéíóñ" for c in w})
+    rx = {d: call_summarizer.re.compile(d, call_summarizer.re.IGNORECASE) for d in letters}
+    odd = [(hex(cp), d) for cp in range(0x80, 0x30000) for d in letters
+           if rx[d].fullmatch(chr(cp)) and cb._fold(d) not in (cb._fold(chr(cp)), cb._fold(chr(cp), True))]
+    assert odd == []
+
+
+def test_r3_render_reuses_the_briefs_cache_and_checks_nothing_twice(monkeypatch):
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1"), msg("msg-1", ts(2))])
+    assert type(b.check_cache) is cb._Health
+    before = dict(b.check_cache._texts)
+    calls = []
+    orig = cb._Health._check
+    monkeypatch.setattr(cb._Health, "_check", lambda self, t, d: calls.append(t) or orig(self, t, d))
+    page = cb.render(b)
+    assert all(ln.text in page for ln in b.lines)
+    printed = {x for ln in b.lines for x in ln.sources} | {page.splitlines()[0]}
+    assert set(calls) == {cb._DIGITS.sub("0", x) for x in printed}      # the ids and the heading only
+    assert all((cb._DIGITS.sub("0", ln.text), True) in before for ln in b.lines)
+    calls.clear()
+    cb.render(b)
+    assert calls == []                                            # a second render checks nothing
+    hand = cb.Brief(**{**b.__dict__, "check_cache": None})
+    assert cb.render(hand) == page and calls                      # no cache: a new one, every string checked
+
+
+def _names(n, kind, seed):
+    rnd = random.Random(seed)
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    out = []
+    for _ in range(n):
+        if kind == "long":
+            nm = " ".join(("æ" + "".join(rnd.choice(letters) for _ in range(2))).capitalize() for _ in range(20))
+            out.append(nm[:80].rstrip())
+        else:
+            out.append(" ".join("".join(rnd.choice(letters) for _ in range(rnd.randrange(4, 9))).capitalize()
+                                for _ in range(2)))
+    return out
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "long"])
+def test_r3_the_whole_screen_at_the_bound_with_distinct_names(kind):
+    """probes/budget_names_min.py, both shapes: every call names its own summary with its own name (no confirmed
+    name), so every name and every line is distinct. Build + render under 2 s CPU."""
+    m = (cb.MAX_RECORDS - 1) // 2
+    recs = [contact()]
+    for i, nm in enumerate(_names(m, kind, kind)):
+        recs += [call(f"c{i}", f"2026-{1 + i % 9:02d}-{1 + i % 28:02d}T{i % 24:02d}:00:00Z", f"t{i}"),
+                 summ(f"t{i}", name=nm)]
+    elapsed, b, page = _screen(recs, name=None)
+    assert len(b.lines) == m + 1 and elapsed < 2, elapsed
+    shown = page.count('name on record: "')
+    assert (shown == 0) if kind == "long" else (shown > m // 2)
 
 
 # --------------------------------------------------------------------------------------------------- validation
