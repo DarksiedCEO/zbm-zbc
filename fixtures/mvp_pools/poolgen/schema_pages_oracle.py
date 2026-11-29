@@ -46,7 +46,8 @@ OTHER_KNOWN = set("""Product Offer AggregateOffer Review AggregateRating Rating 
 Answer BreadcrumbList ListItem WebPage WebSite ImageObject""".split())
 CONTEXTS = {"https://schema.org", "https://schema.org/", "http://schema.org", "http://schema.org/"}
 SOFT = {"unknown_type", "unknown_property", "page_content_unavailable", "case_differs", "value_needs_review",
-        "unsupported_shape", "unsafe_text", "business_unverified", "identity_unverifiable", "cannot_verify"}
+        "unsupported_shape", "unsafe_text", "business_unverified", "identity_unverifiable", "cannot_verify",
+        "rating_needs_person"}
 NUM = re.compile(r"\d+(\.\d+)?")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 PROPS = {
@@ -235,6 +236,8 @@ def _product(p, vis, ident=None, ratings=False):
     why = WHO.get(who)
     if not ratings:                      # rating generation is off unless the page's flag turns it on
         own, why = True, "ratings_generation_off"
+    elif not own and (ident is None or ident.business_page):
+        own, why = True, "rating_needs_person"     # round 8: never stars where a business is on the page
     seen = _client_seen(p["name"], vis)
     if seen == "ok":
         out["name"] = p["name"]
@@ -450,14 +453,42 @@ def _oforms(s):
     return out
 
 
+def _oraw(s):
+    """The name's word lists as ``_oforms`` reads them, corporate words kept."""
+    if _odd(s):
+        return []
+    t = unicodedata.normalize("NFKC", s).lower()
+    return [w for w in (re.sub(r"[^a-z0-9 ]", repl, t).split() for repl in ("", " ")) if w]
+
+
+def _ends_off(word):
+    """AEGIS X3 round 8: a glued name, and every string left by cutting corporate words off its start or end (at
+    least three characters stay)."""
+    seen, todo = set(), [word]
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        for c in CORP_WORDS:
+            if len(x) >= len(c) + 3 and x.startswith(c):
+                todo.append(x[len(c):])
+            if len(x) >= len(c) + 3 and x.endswith(c):
+                todo.append(x[:-len(c)])
+    return seen
+
+
 def _okey(s):
     f = _oforms(s)
     return " ".join(f[0]) if f else ""
 
 
 def _okeys(s):
-    """Whole keys, spaced and joined, of both readings."""
-    return {k for w in _oforms(s) for k in (" ".join(w), "".join(w))} - {""}
+    """Whole keys, spaced and joined, of both readings; joined ones also with corporate words cut off the ends."""
+    out = {" ".join(w) for w in _oforms(s)}
+    for w in _oforms(s) + _oraw(s):
+        out |= _ends_off("".join(w))
+    return out - {""}
 
 
 def _owords(s, least=4):
@@ -504,8 +535,9 @@ class Ident:
     business-ish node: a string or @id equal, the same host and fragment, a shared word of four letters or more, or two
     consecutive words in common; otherwise "other"."""
 
-    def __init__(self, client_names, docs, base, unreadable):
+    def __init__(self, client_names, docs, base, unreadable, client_business=False):
         self.base, self.unreadable = base, unreadable
+        ish_node = False
         self.biz_keys, self.biz_ids = set(), set()
         self.ish_keys, self.ish_ids, self.ish_text = set(), set(), list(client_names)
         self.short_names = list(client_names)
@@ -527,6 +559,10 @@ class Ident:
                 if f in x and _name_list(x[f]) is None:
                     self.unreadable = True
             ts = set(_tlist(x.get("@type")))
+            if (ts and not ts <= OTHER_KNOWN) or (x.get("@type") is not None and not ts) or not ts and (
+                    any(_name_list(x.get(f)) for f in ("name", "legalName", "alternateName"))
+                    or (type(x.get("@id")) is str and x["@id"])):
+                ish_node = True
             if (ts and not ts <= OTHER_KNOWN) or (not ts and ("name" in x or "@id" in x)):
                 for f in ("name", "legalName", "alternateName"):   # short business names add short words
                     for n in _name_list(x.get(f)) or []:
@@ -553,6 +589,9 @@ class Ident:
                     self.corp_words |= {w for f in forms for w in f if len(w) >= 2}
         self.any_business = bool(self.ish_text or self.ish_ids)
         self.odd = any(_odd(t) for t in self.ish_text)
+        # AEGIS X3 round 8: is a business on this page at all? The client has one, a business-ish node is anywhere
+        # (an unreadable @type too), or a script cannot be read
+        self.business_page = bool(client_names) or client_business or ish_node or self.unreadable
 
     def _frag_only_match(self, i):
         """No page URL: "#org" and an absolute ".../#org" are one node."""
@@ -583,7 +622,7 @@ class Ident:
             return "unverified"
         if keys & self.ish_keys:
             return "unverified"
-        if any(_owords(n, 2) & self.ish_words or {w for f in _oforms(n) for w in f} & self.corp_words for n in names):
+        if any(_owords(n, 2) & self.ish_words or {w for f in _oraw(n) for w in f} & self.corp_words for n in names):
             return "unverified"
         if any(_two_word_overlap(a, b) for n in names for t in self.ish_text for a in _words2(n) for b in _words2(t)):
             return "unverified"
@@ -621,7 +660,8 @@ def _ident(page, texts):
             unreadable = True
         else:
             docs.append(d)
-    return Ident(names, docs, page["url"] or None, unreadable)
+    has = page["client_status"] == "ok" and bool(client) and client.get("business") is not None
+    return Ident(names, docs, page["url"] or None, unreadable, has)
 
 
 WHO = {"self": "self_serving_review", "unverified": "business_unverified", "unverifiable": "identity_unverifiable"}
@@ -1036,7 +1076,44 @@ def _all_strings(x):
     return [x] if type(x) is str else []
 
 
+def _stars(x, path):
+    """AEGIS X3 round 8: where ratings and reviews sit: AggregateRating or Review nodes, and every non-empty value
+    under aggregateRating, review or reviews (each list item on its own)."""
+    found = []
+    if type(x) is list:
+        for i, v in enumerate(x):
+            found += _stars(v, path + [i])
+        return found
+    if type(x) is not dict:
+        return found
+    if {"AggregateRating", "Review"} & set(_tlist(x.get("@type"))):
+        found.append(path)
+    for k in ("aggregateRating", "review", "reviews"):
+        v = x.get(k)
+        items = list(enumerate(v)) if type(v) is list else [(None, v)]
+        for i, e in items:
+            if e is not None and e != "" and e != [] and e != {}:
+                found.append(path + [k] if i is None else path + [k, i])
+    for k, v in x.items():
+        found += _stars(v, path + [k])
+    return found
+
+
 def check_script(text: str, vis, ident=None) -> list[tuple]:
+    ident = ident if ident is not None else Ident(set(), [], None, False)
+    out = _check_one(text, vis, ident)
+    if ident.business_page and not {c for c, _ in out} - SOFT:
+        doc = _load(text)
+        if doc is not None:
+            seen = []
+            for p in _stars(doc, []):
+                if p not in seen:
+                    seen.append(p)
+            out = out + [("rating_needs_person", p) for p in seen]
+    return out
+
+
+def _check_one(text: str, vis, ident) -> list[tuple]:
     raw = expand(text)
     if _breaks(raw) or _breaks(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)),
                                       raw.replace("\\/", "/"))):

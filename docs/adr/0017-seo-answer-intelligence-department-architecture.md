@@ -1890,3 +1890,58 @@ the validator). **Lead decision: the identity comparison is ASCII-only and fails
   to the word net ("ABC Dental": "abc" catches "ABC Whitening Kit"). Agent and oracle apply the same rule in their
   own code.
 Bars after round 7 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 8 for SEO-X3 (Nov 28 2026, Inquisitor on b6ed082a). **Lead ruling: the validator never calls rating or
+review markup `valid` on a page where a business is present.**
+- **The rule.** A business is present when the client has business data, any node anywhere is business-ish (a
+  business type, a type the module does not know, an unreadable `@type`, or no type with a name or an @id), or an
+  existing script cannot be read. On such a page every AggregateRating or Review in a script that is not otherwise
+  `invalid` (top-level, nested, untyped under `aggregateRating` / `review` / `reviews`, or reached through
+  `itemReviewed`) adds the review finding `rating_needs_person` at its path: `needs_review` at best. Proven
+  self-serving (by type, @id or the name rules) stays `invalid`. `valid` rating markup is possible only on a page with
+  no business at all. The name-matching rules now decide only invalid vs needs_review.
+- **Generation follows the same rule.** With `generate_ratings=True` and a business present, every product rating and
+  review is refused (`rating_needs_person`; or the identity reason when `classify` gives one first). **Disclosed: in
+  practice the flag writes ratings only on product pages with no client business and no business in the markup.**
+  With the flag off nothing changes (`ratings_generation_off`). The per-review "author is the business" refusal in
+  generation can now only be reached with no business on the page, so it is effectively dormant; the validator's
+  `self_serving_review` on a business-authored review is unchanged.
+- **Oracle and key.** The oracle applies the rule in its own code (`Ident.business_page`, `_stars`, `check_script`
+  wrapping `_check_one`); the generator plants it independently (`_business_in`, `_star_paths`, the key rewrite after
+  the markup is built). New in the pool: about half of the flag-on product pages of the plain rating classes (and of
+  `all_reviews_consistent` / `extra_visible_review`) carry no client business (`/biz:none` in the case label); these
+  are the only pages where stars are written. Rated markup stays `valid` only on pages with no business (the
+  `client_unavailable` product pages with plain product markup).
+- **Cheap fix 1 (h8_glued_corporate).** Unspaced keys also drop corporate words glued to either end of the joined
+  name, repeatedly and in every order, at least three characters always staying (`_unglued` / `_ends_off`):
+  "HollisLawGroup" keys as "hollislaw", "TheDesertSkyDental" as "desertskydental", "CoLab Inc" as "colab" and "lab"
+  (so "Co Lab" is the business). All six cases are now `self_serving_review` in agent and oracle. Side effect: a
+  corporate-only name also keys on what is left after the cut ("The Company Inc" keys "company"), so a product
+  named "Company" is `invalid` for that business.
+- **Cheap fix 2 (h8_corporate_only).** For a business name made only of corporate words, the product's words are
+  compared before its own corporate words are dropped: "Company Gift Card", "Group Kit" and "The Group Spa Day" are
+  `business_unverified` for "The Company Inc", "Group Co" and "The Group LLC".
+- **Disclosed known limits of the invalid classifier (24 rows of the a8_ascii corpus).** These ASCII forms reach no
+  identity rule ("other"): leetspeak and look-alikes ("D3sert Sky D3ntal", "Deser7 Sky Denta1 Kit", "0asis D3ntal
+  Studi0", "Surnrnit DentaI Srniles", "Vvillow Vvellness Kit"); typos ("Deserrt Sky Dentall"); split words ("Des ert
+  Sky Den tal Kit"); abbreviations ("DSD", "DSD Whitening Kit", "Dsrt Sky Dntl"); plurals ("Deserts Sky Dentals",
+  "Smile Dentals Kit"); "and" for "&" ("Sky and Sun Whitening" for "Desert Sky & Sun Dental"); domain names
+  ("desertskydental.com", "www.desertskydental.com"); and camelCase embedded in a longer name ("DesertSkyDental
+  Whitening Kit", "DesertSky Whitening Kit", "Desert Sky Dental Whitening Kit" for "DesertSkyDental", "DesertSky" with
+  alternateName "DentalKit", "SkySpa Whitening Kit", "ABCDental Kit", "HollisLaw Gift Card", "TheCompany Kit", "Co Lab
+  Kit"). **They are safe now**: on a business page each is `needs_review` (`rating_needs_person`), never `valid`, and
+  generation writes no stars for any of them. Making them `invalid` would need fuzzy matching, which this module does
+  not do.
+- **Tests.** `test_h8_glued_corporate`, `test_h8_unglued_keys`, `test_h8_corporate_only`; a property test that with a
+  business present (client name, business node, or both) the agent and the oracle never return `valid` for any rating
+  or review in six shapes (top-level, nested, untyped, itemReviewed Review and AggregateRating) over the 42-row
+  a8_ascii corpus (domain rows on `.test`) plus 120 random names; flag ON never writes stars on a business page (the
+  business from the client, a business node, an untyped named node, or an unreadable script; agent and oracle);
+  `_rating_paths` coverage; pool tests `Round8` (no stars written on a business page, stars on some pages with none, no
+  rated script valid on a business page, rated markup still valid without one). Earlier unit tests that expected stars
+  or `valid` rated markup now run on pages with no business, or expect `rating_needs_person`.
+- **Checks before commit.** Agent and oracle on all round-8 repros: h8_glued_corporate 6/6 `invalid`, h8_corporate_only
+  5/5 `needs_review` (controls `invalid`), a8_ascii 0 leaks of 42, sweep8 287,218 code points 0 valid and 0
+  disagreements, tw8 0 rated, heldout8 12 seeds 0 mismatches; forced flag-on over dev-a/b/c and both cert seeds: 0
+  pages with a client business carry stars.
+Bars after round 8 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

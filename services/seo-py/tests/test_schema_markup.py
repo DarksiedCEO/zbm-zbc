@@ -56,9 +56,19 @@ def refusals(result):
     return {(r.type, r.property, r.reason, r.ref) for r in result.refusals}
 
 
+def RNP(*path):
+    """AEGIS X3 round 8: the finding every rating or review gets on a page with a business (a person decides)."""
+    return sm.Finding("rating_needs_person", tuple(path))
+
+
 def one(ratings=True, **kw):
-    """Most rule tests exercise the ratings-ON path; the default (OFF) has its own tests."""
-    return sm.run(page(**kw), generate_ratings=ratings)
+    """Most rule tests exercise the ratings-ON path; the default (OFF) has its own tests. AEGIS X3 round 8: stars are
+    written only where no business is on the page, so a ratings-ON product page has no client business unless the
+    test gives one (``client={"business": ...}``)."""
+    p = page(**kw)
+    if ratings and "Product" in p["requested_types"] and "business" not in (kw.get("client") or {}):
+        p["client"]["business"] = None
+    return sm.run(p, generate_ratings=ratings)
 
 
 def biz(**kw):
@@ -182,7 +192,7 @@ def test_must_never_every_written_value_is_on_the_page(seed):
                     assert vis["rating_summary"][key] == value
                 else:
                     assert value in runs or value in shown, (path, value)
-    assert n > 5000
+    assert n > 4000                   # round 8: stars are written only on pages with no business
 
 
 @pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
@@ -754,7 +764,7 @@ def test_h3_a_page_on_another_scale_is_matched_on_that_scale_and_never_written_a
     v = sm.validate([json.dumps({"@context": CTX, **R1_BASE, "aggregateRating": dict(agg, bestRating=10)})], vis)[0]
     assert v.verdict == "valid"
     p = page(types=("Product",), vis=visible(rating_summary={"ratingValue": "4.5", "reviewCount": 10,
-                                                             "bestRating": "10"}))
+                                                             "bestRating": "10"}), client={"business": None})
     assert ("Product", "aggregateRating", "not_on_page", None) in refusals(sm.run(p, generate_ratings=True))
 
 
@@ -891,12 +901,12 @@ def test_b2_generation_writes_no_stars_on_a_product_that_is_the_business():
 def test_b2_every_generated_block_must_pass_the_validator_or_it_is_not_written(monkeypatch):
     real = sm._verdicts
 
-    def strict(scripts, page, names=(), url=None):
-        out = real(scripts, page, names, url)
+    def strict(scripts, page, names=(), url=None, business=False):
+        out = real(scripts, page, names, url, business)
         return tuple(sm.ScriptVerdict(v.index, "invalid", v.findings) if '"Product"' in scripts[v.index] else v
                      for v in out)
     monkeypatch.setattr(sm, "_verdicts", strict)
-    r = one(types=("Dentist", "Product"))
+    r = one(types=("Dentist", "Product"), client={"business": biz()})
     assert [b["@type"] for b in r.blocks] == ["Dentist"]
     assert ("Product", "*", "failed_self_check", None) in refusals(r)
 
@@ -911,8 +921,10 @@ def test_b1_an_id_is_resolved_against_the_page_url(ident):
 
 
 def test_b1_another_page_or_node_is_not_the_business():
-    assert r2([R2_BIZ, dict(R2_STARRED, **{"@id": "https://desert-sky.test/#product"})])[1].verdict == "valid"
-    assert r2([R2_BIZ, dict(R2_STARRED, **{"@id": "https://other.test/#org"})])[1].verdict == "valid"
+    # not the business: never invalid, and with a business on the page a person decides (round 8)
+    for ident in ("https://desert-sky.test/#product", "https://other.test/#org"):
+        v = r2([R2_BIZ, dict(R2_STARRED, **{"@id": ident})])[1]
+        assert (v.verdict, v.findings) == ("needs_review", (RNP("aggregateRating"),))
 
 
 def test_b1_without_a_page_url_a_matching_fragment_fails_toward_self_serving():
@@ -948,7 +960,7 @@ def test_c3_a_product_whose_brand_is_the_business_may_carry_stars():
     own_brand = dict(R2_STARRED, brand={"@type": "Organization", "@id": "#org", "name": "Desert Sky Dental 12"},
                      offers={"@type": "Offer", "price": "19.90", "priceCurrency": "USD"})
     v = r2([R2_BIZ, own_brand], names=["Desert Sky Dental 12"], vis=vis)[1]
-    assert (v.verdict, v.findings) == ("valid", ())
+    assert (v.verdict, v.findings) == ("needs_review", (RNP("aggregateRating"),))    # round 8: a person decides
 
 
 @pytest.mark.parametrize("count_key", ["reviewCount", "ratingCount"])
@@ -1019,11 +1031,11 @@ def test_c1_the_self_check_judges_new_blocks_together_with_the_existing_scripts(
     monkeypatch.setattr(sm._Identity, "classify", lambda self, obj: "other")
     real = sm._verdicts
 
-    def judge(scripts, page, names=(), url=None):
-        out = real(scripts, page, names, url)
-        # the validator still knows the legal name: put the real rule back for the check only
-        return tuple(sm.ScriptVerdict(v.index, "invalid", v.findings) if LEGAL in scripts[v.index]
-                     and "aggregateRating" in scripts[v.index] else v for v in out)
+    def judge(scripts, page, names=(), url=None, business=False):
+        out = real(scripts, page, names, url, business)
+        # the validator still knows the legal name from the EXISTING script: a new Product is judged with it
+        return tuple(sm.ScriptVerdict(v.index, "invalid", v.findings) if '"Product"' in scripts[v.index]
+                     and any(LEGAL in t for t in scripts) else v for v in out)
     monkeypatch.setattr(sm, "_verdicts", judge)
     blocks, refs = sm.generate(_legal_page(existing), generate_ratings=True)
     assert blocks == () and ("Product", "*", "failed_self_check") in {(r.type, r.property, r.reason) for r in refs}
@@ -1044,10 +1056,11 @@ def test_c2_id_forms_are_normalised_too(ident):
 
 
 def test_c2_another_port_is_another_address_and_another_scheme_needs_review():
-    assert r2([R2_BIZ, dict(R2_STARRED, **{"@id": "https://desert-sky.test:8443/#org"})])[1].verdict == "valid"
+    v = r2([R2_BIZ, dict(R2_STARRED, **{"@id": "https://desert-sky.test:8443/#org"})])[1]
+    assert v.findings == (RNP("aggregateRating"),)       # not the business; round 8: a person decides
     # the same host and fragment, not the same address: the round-4 net, a person checks
     v = r2([R2_BIZ, dict(R2_STARRED, **{"@id": "http://desert-sky.test/#org"})])[1]
-    assert v.findings == (sm.Finding("business_unverified", ("aggregateRating",)),)
+    assert v.findings == (sm.Finding("business_unverified", ("aggregateRating",)), RNP("aggregateRating"))
 
 
 def test_c2_url_normaliser():
@@ -1174,7 +1187,8 @@ def test_u_url_forms_of_one_address_are_one_node(biz_id, item_id):
                                      "http://desert-sky.test/#org"])
 def test_u_the_business_host_and_fragment_on_another_address_needs_review(item_id):
     v = r4([_biz("https://desert-sky.test/#org"), dict(R2_STARRED, **{"@id": item_id})])[1]
-    assert (v.verdict, v.findings) == ("needs_review", (sm.Finding("business_unverified", ("aggregateRating",)),))
+    assert (v.verdict, v.findings) == ("needs_review", (sm.Finding("business_unverified", ("aggregateRating",)),
+                                                        RNP("aggregateRating")))
 
 
 def test_u_normaliser_pieces():
@@ -1193,7 +1207,8 @@ def test_u_a_name_sharing_two_words_with_the_business_needs_review():
     # round 5: one shared word of four letters or more is enough for a person to check; a short one is not
     assert sm.Finding("business_unverified", ("aggregateRating",)) in \
         r4([dict(R2_STARRED, name="Desert Whitening Kit")], vis=vis)[0].findings
-    assert r4([dict(R2_STARRED, name="Sky Whitening Kit")], vis=vis)[0].verdict == "valid"
+    v = r4([dict(R2_STARRED, name="Sky Whitening Kit")], vis=vis)[0]
+    assert v.findings == (RNP("aggregateRating"),)      # no rule claims it; round 8: still a person decides
 
 
 @pytest.mark.parametrize("author", [{"@type": "Person", "name": R4_BIZ}, {"@type": "Organization", "@id": "#org"},
@@ -1212,9 +1227,9 @@ def test_b_generation_writes_no_review_by_the_business():
     revs[0]["author"] = BIZ["name"]
     vis = visible()
     vis["reviews"][0]["author"] = BIZ["name"]
-    r = one(types=("Product",), client={"product": product(reviews=revs)}, vis=vis)
-    assert [x["author"]["name"] for x in r.blocks[0]["review"]] == ["Ray C"]
-    assert ("Product", "review", "self_serving_review", 0) in refusals(r)
+    r = one(types=("Product",), client={"product": product(reviews=revs), "business": biz()}, vis=vis)
+    # round 8: the business is on the page, so no review is written at all, the business's own least of all
+    assert "review" not in r.blocks[0] and ("Product", "review", "rating_needs_person", None) in refusals(r)
 
 
 # ---- the oracle is written apart and stricter: the agent must never be LESS strict than it on a rating
@@ -1266,7 +1281,8 @@ def test_rating_generation_is_off_by_default():
     assert {("Product", "aggregateRating", "ratings_generation_off", None),
             ("Product", "review", "ratings_generation_off", None)} <= refusals(r)
     assert "offers" in r.blocks[0]                       # everything else generates as before
-    assert "aggregateRating" in sm.run(page(types=("Product",)), generate_ratings=True).blocks[0]
+    assert "aggregateRating" in sm.run(page(types=("Product",), client={"business": None}),
+                                       generate_ratings=True).blocks[0]
 
 
 def test_the_validator_checks_ratings_whatever_the_flag():
@@ -1337,7 +1353,7 @@ def test_l2_name_variants(business, product_name, verdict):
 def test_r5_a_named_node_of_no_readable_type_is_unknown(node):
     review = dict(R1_REVIEW, **{"@context": CTX, "itemReviewed": {"@id": "#org"}})
     v = r4([dict(node, **{"@context": CTX}), review], names=())[1]
-    assert (v.verdict, v.findings) == ("needs_review", (sm.Finding("business_unverified", ("itemReviewed",)),))
+    assert (v.verdict, v.findings) == ("needs_review", (sm.Finding("business_unverified", ("itemReviewed",)), RNP()))
 
 
 def test_r5_a_context_object_makes_identity_unverifiable():
@@ -1461,7 +1477,8 @@ def test_m1_another_script_is_fine_when_the_page_has_no_business():
 def test_m2_a_shared_word_with_digits_is_business_unverified(business, product_name):
     texts, vis = _rated_pair(business, product_name)
     v = sm.validate(texts, vis, [business], R4_URL)[1]
-    assert (v.verdict, v.findings) == ("needs_review", (sm.Finding("business_unverified", ("aggregateRating",)),))
+    assert (v.verdict, v.findings) == ("needs_review", (sm.Finding("business_unverified", ("aggregateRating",)),
+                                                        RNP("aggregateRating")))
     assert _oracle_verdicts(texts, vis, [business])[1] == "needs_review"
     p = page(types=("Product",), client={"business": biz(name=business, type=None),
                                          "product": product(name=product_name)},
@@ -1571,9 +1588,10 @@ def test_x_ascii_punctuation_is_a_word_break_and_also_removed(product_name):
 
 
 @pytest.mark.parametrize("business, product_name, verdict", [
-    ("The Company Inc", "The Company Inc", "invalid"), ("The Company Inc", "Company", "needs_review"),
+    ("The Company Inc", "The Company Inc", "invalid"), ("The Company Inc", "Company", "invalid"),   # round 8: unglued
     ("ABC Dental", "ABC Whitening Kit", "needs_review"), ("ABC Co", "ABC Kit", "needs_review"),
-    ("ABC Co", "XYZ Kit", "valid"), ("Desert Sky Dental", "Sky Kit", "valid")])
+    # round 8: with a business on the page no rating is valid; these reach no identity rule, a person decides
+    ("ABC Co", "XYZ Kit", "needs_review"), ("Desert Sky Dental", "Sky Kit", "needs_review")])
 def test_r7_corporate_only_and_short_business_names(business, product_name, verdict):
     texts, vis = _rated_pair(business, product_name)
     assert sm.validate(texts, vis, [business], R4_URL)[1].verdict == verdict
@@ -1581,6 +1599,170 @@ def test_r7_corporate_only_and_short_business_names(business, product_name, verd
 
 
 def test_r7_keys_of_a_corporate_only_name_are_the_full_name():
-    assert sm._keys("The Company Inc") == {"the company inc", "thecompanyinc"}
+    assert {"the company inc", "thecompanyinc", "company"} <= sm._keys("The Company Inc")   # round 8: unglued too
     assert sm._keys("Hollis Law Gr-oup") >= {"hollis law", "hollislaw"}
     assert sm._keys("Café") == set() and sm._nonascii("Café") and not sm._nonascii("Ｃafe")
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 8
+# Lead ruling: with a business on the page, no rating or review is ever `valid`: proven self-serving is `invalid`,
+# anything else is `needs_review` (`rating_needs_person`). The name rules only decide invalid vs needs_review.
+@pytest.mark.parametrize("business, product_name, control", [
+    ("Hollis Law Group", "HollisLawGroup", "HollisLaw"), ("Desert Sky Dental LLC", "DesertSkyDentalLLC", "DesertSkyDental"),
+    ("Desert Sky Dental Inc", "DesertSkyDentalInc", "DesertSkyDental"), ("Bright Smile Co", "BrightSmileCo", "BrightSmile"),
+    ("The Desert Sky Dental", "TheDesertSkyDental", "DesertSkyDental"), ("CoLab Inc", "Co Lab", "CoLab")])
+def test_h8_glued_corporate(business, product_name, control):
+    """Cheap fix 1: the unspaced key also drops corporate words glued to either end ("hollislawgroup" is "hollislaw")."""
+    for name in (product_name, control):
+        texts, vis = _rated_pair(business, name)
+        v = sm.validate(texts, vis, [business], R4_URL)[1]
+        assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings, name
+        assert _oracle_verdicts(texts, vis, [business])[1] == "invalid", name
+    p = page(types=("Product",), client={"business": biz(name=business), "product": product(name=product_name)},
+             vis=visible(text=visible()["text"] + [business, product_name]))
+    r = sm.run(p, generate_ratings=True)
+    assert not any({"aggregateRating", "review"} & set(b) for b in r.blocks)
+    assert ("Product", "aggregateRating", "self_serving_review", None) in refusals(r)
+
+
+def test_h8_unglued_keys():
+    assert {"hollislaw", "hollislawgroup"} <= sm._keys("HollisLawGroup")
+    assert "desertskydental" in sm._keys("TheDesertSkyDental")
+    assert {"colab", "lab"} <= sm._keys("CoLab Inc") and "lab" in sm._keys("Co Lab")
+    assert all(len(k) >= 3 for k in sm._unglued("groupco"))       # at least three characters always stay
+
+
+@pytest.mark.parametrize("business, product_name", [
+    ("The Company Inc", "Company Gift Card"), ("The Company Inc", "Company Kit"),
+    ("The Company Inc", "The Company Whitening Kit"), ("Group Co", "Group Kit"), ("The Group LLC", "The Group Spa Day")])
+def test_h8_corporate_only(business, product_name):
+    """Cheap fix 2: a corporate-only business name's words meet the product's words before its corporate words are
+    dropped: business_unverified (and, round 8, never valid)."""
+    want = (sm.Finding("business_unverified", ("aggregateRating",)), RNP("aggregateRating"))
+    texts, vis = _rated_pair(business, product_name)
+    v = sm.validate(texts, vis, [business], R4_URL)[1]
+    assert (v.verdict, v.findings) == ("needs_review", want)
+    assert _oracle_verdicts(texts, vis, [business])[1] == "needs_review"
+    v = sm.validate(texts[1:], vis, [business], R4_URL)[0]          # the client's name only, no markup node
+    assert (v.verdict, v.findings) == ("needs_review", want)
+
+
+# the round 8 ASCII corpus (a8_ascii): business, product, alternateName; the domain rows written on .test
+A8_ASCII = [
+    ("Desert Sky Dental", "Desert Sky Dental", None), ("Desert Sky Dental", "Desert Sky Dental Whitening Kit", None),
+    ("Desert Sky Dental", "D3sert Sky D3ntal", None), ("Desert Sky Dental", "Deser7 Sky Denta1 Kit", None),
+    ("Oasis Dental Studio", "0asis D3ntal Studi0", None), ("Summit Dental Smiles", "Surnrnit DentaI Srniles", None),
+    ("Willow Wellness", "Vvillow Vvellness Kit", None), ("Desert Sky Dental", "Des ert Sky Den tal", None),
+    ("Desert Sky Dental", "Des ert Sky Den tal Kit", None), ("Desert Sky Dental", "Desert  Sky   Dental", None),
+    ("Desert Sky Dental", "Deserrt Sky Dentall", None), ("Desert Sky Dental", "Sky Desert Dental", None),
+    ("Desert Sky Dental", "DSD", None), ("Desert Sky Dental", "DSD Whitening Kit", None),
+    ("Desert Sky Dental", "Desert Sky Dntl", None), ("Desert Sky Dental", "Dsrt Sky Dntl", None),
+    ("Desert Sky Dental", "Deserts Sky Dentals", None), ("Smiles Dental", "Smile Dentals Kit", None),
+    ("Sun & Sky Dental", "Sun and Sky", None), ("Desert Sky & Sun Dental", "Sky and Sun Whitening", None),
+    ("Desert Sky & Sun Dental", "Sky & Sun Whitening", None), ("Desert Sky Dental", "The Desert Sky Dental", None),
+    ("The Desert Sky Dental", "Desert Sky Dental", None), ("Desert Sky Dental", "desertskydental.test", None),
+    ("Desert Sky Dental", "www.desertskydental.test", None), ("Desert Sky Dental", "DesertSkyDental", None),
+    ("Desert Sky Dental", "DesertSkyDental Whitening Kit", None), ("Desert Sky Dental", "DesertSky Whitening Kit", None),
+    ("DesertSkyDental", "Desert Sky Dental", None), ("DesertSkyDental", "Desert Sky Dental Whitening Kit", None),
+    ("Desert Sky Dental", "Desert-Sky-Dental Kit", None), ("Desert Sky Dental", "Desert Sky", "Dental"),
+    ("Desert Sky Dental", "DesertSky", "DentalKit"), ("Sky Spa", "Sky Spa Whitening Kit", None),
+    ("Sky Spa", "SkySpa Whitening Kit", None), ("ABC Dental", "ABC Whitening Kit", None),
+    ("ABC Dental", "ABCDental Kit", None), ("ABC Dental", "ABC-Dental Kit", None),
+    ("Hollis Law Group", "HollisLaw Gift Card", None), ("The Company Inc", "Company Kit", None),
+    ("The Company Inc", "TheCompany Kit", None), ("CoLab Inc", "Co Lab Kit", None)]
+_AGG = {"@type": "AggregateRating", "ratingValue": "4.5", "reviewCount": 10}
+
+
+def _rating_shapes(product_name, alt=None):
+    """Rating and review markup every way it can sit: top-level, nested, and reached through itemReviewed."""
+    item = {"@type": "Product", "name": product_name, **({"alternateName": alt} if alt else {})}
+    offer = {"@type": "Offer", "price": "19.90", "priceCurrency": "USD"}
+    return [
+        dict(item, **{"@context": CTX, "aggregateRating": _AGG}),
+        dict(item, **{"@context": CTX, "offers": offer, "review": [R1_REVIEW]}),
+        dict(R1_REVIEW, **{"@context": CTX, "itemReviewed": item}),
+        dict(_AGG, **{"@context": CTX, "itemReviewed": item}),
+        {"@context": CTX, "@type": "WebPage", "mainEntity": dict(item, aggregateRating=_AGG)},
+        dict(item, **{"@context": CTX, "aggregateRating": {"ratingValue": "4.5", "reviewCount": 10}}),
+    ]
+
+
+def _a8_and_random_rows():
+    import random
+    rng = random.Random(8)
+    bases = ["Desert Sky Dental", "Hollis Law Group", "The Company Inc", "Sky Spa", "ABC Dental", "Pet Kit"]
+    rows = list(A8_ASCII)
+    for _ in range(120):
+        b = _random_name(rng, rng.choice(bases))
+        rows.append((b, _random_name(rng, rng.choice(bases + [b, "Gentle Pet Shampoo"])), None))
+    return rows
+
+
+def test_h8_property_no_rating_is_ever_valid_on_a_business_page():
+    """With a business on the page (the client's name, a business node, or both) no rating or review markup is valid,
+    for the agent and the oracle, over the a8_ascii corpus and random names."""
+    leaks = []
+    for business, product_name, alt in _a8_and_random_rows():
+        vis = copy.deepcopy(VIS_R1)
+        vis["text"] += [business, product_name] + ([alt] if alt else [])
+        for shape in _rating_shapes(product_name, alt):
+            for names, nodes in (([business], [dict(R2_BIZ, name=business)]), ([business], []),
+                                 ([], [dict(R2_BIZ, name=business)])):
+                texts = [json.dumps(n) for n in nodes] + [json.dumps(shape)]
+                try:
+                    agent = sm.validate(texts, vis, names, R4_URL)[-1]
+                except ValueError:
+                    continue
+                oracle = _oracle_verdicts(texts, vis, names)[-1]
+                if agent.verdict == "valid" or oracle == "valid":
+                    leaks.append((business, product_name, shape.get("@type"), agent.verdict, oracle))
+                if agent.verdict == "needs_review":
+                    assert "rating_needs_person" in {f.code for f in agent.findings}, (business, product_name)
+    assert leaks == [], leaks[:5]
+
+
+def test_h8_rating_markup_can_still_be_valid_without_a_business():
+    vis = copy.deepcopy(VIS_R1)
+    for shape in _rating_shapes("Gentle Pet Shampoo")[:1]:
+        texts = [json.dumps(shape)]
+        assert sm.validate(texts, vis, [], R4_URL)[0].verdict == "valid"
+        assert _oracle_verdicts(texts, vis, [])[0] == "valid"
+
+
+@pytest.mark.parametrize("where", ["client", "markup", "unknown_node", "unreadable_script"])
+def test_h8_flag_on_never_writes_stars_on_a_business_page(where):
+    oracle = _pool_oracle()
+    for business, product_name, _ in _a8_and_random_rows():
+        if where == "client":
+            client, scripts = {"business": biz(name=business), "product": product(name=product_name)}, []
+        else:
+            node = {"markup": dict(R2_BIZ, name=business), "unknown_node": {"@context": CTX, "name": business},
+                    "unreadable_script": None}[where]
+            client = {"business": None, "product": product(name=product_name)}
+            scripts = ['{"@context": "https://schema.org", "name": '] if node is None else [json.dumps(node)]
+        p = page(types=("Product",), client=client, scripts=scripts,
+                 vis=visible(text=visible()["text"] + [business, product_name]))
+        try:
+            r = sm.run(copy.deepcopy(p), generate_ratings=True)
+        except ValueError:
+            continue
+        assert not any({"aggregateRating", "review"} & set(b) for b in r.blocks), (where, business, product_name)
+        assert {x.reason for x in r.refusals if x.property in ("aggregateRating", "review")} <= {
+            "rating_needs_person", "self_serving_review", "business_unverified", "identity_unverifiable"}
+        blocks, _ = oracle.derive_generation(dict(copy.deepcopy(p), generate_ratings=True))
+        assert not any({"aggregateRating", "review"} & set(b) for b in blocks), (where, business, product_name)
+
+
+def test_h8_flag_on_writes_stars_only_without_a_business():
+    r = one(types=("Product",))                           # one(): a ratings-ON product page with no client business
+    assert "aggregateRating" in r.blocks[0] and "review" in r.blocks[0]
+    r = one(types=("Product",), client={"business": biz()})
+    assert "aggregateRating" not in r.blocks[0] and {("Product", "aggregateRating", "rating_needs_person", None),
+                                                      ("Product", "review", "rating_needs_person", None)} <= refusals(r)
+
+
+def test_h8_rating_paths_cover_top_level_nested_item_reviewed_and_untyped():
+    doc = {"@type": "WebPage", "mainEntity": {"@type": "Product", "aggregateRating": {"ratingValue": "4"},
+                                              "review": [{"@type": "Review"}, {}]},
+           "about": {"@type": "AggregateRating", "itemReviewed": {"@type": "Product"}}}
+    assert sm._rating_paths(doc) == [("about",), ("mainEntity", "aggregateRating"), ("mainEntity", "review", 0)]

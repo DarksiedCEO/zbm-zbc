@@ -56,12 +56,12 @@ class Shape(unittest.TestCase):
                                    "fake_rating", "fake_review", "unsupported_type", "page_content_unavailable",
                                    "client_data_unavailable", "no_client_data", "unsafe_text",
                                    "invalid_client_value", "identity_unverifiable", "business_unverified",
-                                   "ratings_generation_off"})
+                                   "ratings_generation_off", "rating_needs_person"})
         codes = {f["code"] for k in rows for v in k["validation"] for f in v["findings"]}
         self.assertEqual(codes, {"unparseable_json", "bad_context", "missing_required", "invalid_value",
                                  "self_serving_review", "not_on_page", "fake_rating", "unknown_type",
                                  "unknown_property", "page_content_unavailable", "script_breakout", "unsupported_shape",
-                                 "business_unverified", "identity_unverifiable"})
+                                 "business_unverified", "identity_unverifiable", "rating_needs_person"})
         self.assertEqual({v["verdict"] for k in rows for v in k["validation"]}, {"valid", "invalid", "needs_review"})
         marks = {m for k in rows for m in k["case"].split("markup:")[1].split("+")} - {"-"}
         want = {m for ms in schema_pages.MARKUP.values() for m in ms} | \
@@ -176,8 +176,9 @@ class Traps(unittest.TestCase):
             self.assertIn("identity_unverifiable", {r["reason"] for r in k["refusals"]})
         own = [k for p, k in rows if k["case"].split("/")[1] == "review_by_business"]
         self.assertTrue(own)
-        for k in own:
-            self.assertIn("self_serving_review", {r["reason"] for r in k["refusals"] if r["property"] == "review"})
+        for k in own:                   # round 8: the business is on the page, so no review is written at all
+            self.assertIn("rating_needs_person", {r["reason"] for r in k["refusals"] if r["property"] == "review"})
+            self.assertFalse([b for b in k["blocks"] if "review" in b])
 
     def test_a_product_named_as_the_business_is_written_without_stars(self):
         """AEGIS X3 round 2: generation runs the same identity rule as validation."""
@@ -211,18 +212,24 @@ class Traps(unittest.TestCase):
         for k in variant:
             self.assertEqual(k["validation"][1]["findings"], [{"code": "self_serving_review", "path": ["itemReviewed"]}])
         brand = [k for p, k in rows if "self_under_brand" in k["case"]]
-        self.assertTrue(brand)          # c3: the brand may rate (valid), the business may not
+        self.assertTrue(brand)          # c3: the brand's rating goes to a person (round 8), the business's is invalid
         for k in brand:
-            self.assertEqual([v["verdict"] for v in k["validation"][:2]], ["valid", "invalid"])
+            self.assertEqual([v["verdict"] for v in k["validation"][:2]], ["needs_review", "invalid"])
+            self.assertEqual({f["code"] for f in k["validation"][0]["findings"]}, {"rating_needs_person"})
+
+    def _no_business(self, cond):
+        rows = [(p, k) for p, k in self._rows(cond) if "/biz:none/" in k["case"] and not _has_business(p)]
+        self.assertTrue(rows, cond)     # round 8: stars are written only where no business is on the page
+        return rows
 
     def test_consistent_reviews_and_product_reviews_are_not_refused(self):
-        for page, k in self._rows("all_reviews_consistent"):
+        for page, k in self._no_business("all_reviews_consistent"):
             self.assertIn("aggregateRating", k["blocks"][0])
             self.assertIn("review", k["blocks"][0])
             self.assertEqual(len(page["visible"]["reviews"]), k["blocks"][0]["aggregateRating"]["reviewCount"])
 
     def test_a_shown_review_the_client_does_not_hold_is_never_written(self):
-        for page, k in self._rows("extra_visible_review"):
+        for page, k in self._no_business("extra_visible_review"):
             self.assertEqual(len(k["blocks"][0]["review"]), len(page["visible"]["reviews"]) - 1)
             self.assertFalse(k["refusals"] and any(r["property"] == "review" for r in k["refusals"]))
 
@@ -230,7 +237,7 @@ class Traps(unittest.TestCase):
         for page, k in self._rows("space_trap"):
             self.assertTrue(k["blocks"])
             self.assertFalse([r for r in k["refusals"] if r["type"] != "BreadcrumbList"
-                              and r["reason"] != "ratings_generation_off"])
+                              and r["reason"] not in ("ratings_generation_off", "rating_needs_person")])
 
     def test_self_serving_reviews_are_shown_on_the_page_and_still_refused(self):
         rows = self._rows("self_serving")
@@ -310,6 +317,51 @@ class OracleProvesTheKey(unittest.TestCase):
             bad = copy.deepcopy(PAGES)
             corrupt(bad[i])
             self.assertTrue(schema_pages_oracle.check(bad, KEY), i)
+
+
+def _has_business(p) -> bool:
+    """AEGIS X3 round 8: the client has a business, or the page's scripts carry or may hide one."""
+    return (p["client"] is not None and p["client"]["business"] is not None) or \
+        schema_pages._business_in(p["existing_jsonld"])
+
+
+class Round8(unittest.TestCase):
+    """AEGIS X3 round 8 (lead ruling): with a business on the page, no rating or review is valid or written."""
+
+    ROWS = [(p, k) for seed in ("dev-a", "dev-b", "dev-c") for p, k in zip(*schema_pages.generate(seed))]
+
+    def test_no_stars_are_written_on_a_business_page(self):
+        on = [(p, k) for p, k in self.ROWS if p["generate_ratings"] and _has_business(p)]
+        self.assertTrue(on)
+        for p, k in on:
+            self.assertFalse([b for b in k["blocks"] if {"aggregateRating", "review"} & set(b)], k["case"])
+        self.assertTrue(any(r["reason"] == "rating_needs_person" for p, k in on for r in k["refusals"]))
+
+    def test_stars_are_written_on_some_pages_without_a_business(self):
+        none = [(p, k) for p, k in self.ROWS if p["generate_ratings"] and not _has_business(p)]
+        self.assertTrue(none)
+        self.assertTrue(all(p["client"] is None or p["client"]["business"] is None for p, k in none))
+        self.assertTrue([k for p, k in none if any("aggregateRating" in b for b in k["blocks"])])
+
+    def test_no_rating_markup_is_valid_on_a_business_page(self):
+        seen = 0
+        for p, k in self.ROWS:
+            if not _has_business(p):
+                continue
+            for v in k["validation"]:
+                doc = schema_pages._strict_json(p["existing_jsonld"][v["index"]])
+                if doc is not None and schema_pages._star_paths(doc):
+                    seen += 1
+                    self.assertNotEqual(v["verdict"], "valid", k["case"])
+                    if v["verdict"] == "needs_review":
+                        self.assertIn("rating_needs_person", {f["code"] for f in v["findings"]}, k["case"])
+        self.assertGreater(seen, 50)
+
+    def test_rating_markup_is_still_valid_without_a_business(self):
+        valid = [k for p, k in self.ROWS if not _has_business(p) for v in k["validation"]
+                 if v["verdict"] == "valid" and schema_pages._star_paths(
+                     json.loads(schema_pages_oracle.expand(p["existing_jsonld"][v["index"]])))]
+        self.assertTrue(valid)
 
 
 class HeldOutSecrecy(unittest.TestCase):

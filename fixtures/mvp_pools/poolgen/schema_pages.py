@@ -730,7 +730,7 @@ def _breadcrumb_markup(mut: str, block: dict) -> tuple[str, list[tuple]]:
 
 
 REVIEW_CODES = {"unknown_type", "unknown_property", "page_content_unavailable", "unsupported_shape",
-                "business_unverified", "identity_unverifiable"}
+                "business_unverified", "identity_unverifiable", "rating_needs_person"}
 NEEDS = {"rating_range": "aggregateRating", "best_equals_value": "aggregateRating", "rating_count_mismatch":
          "aggregateRating", "review_count_above_rating_count": "aggregateRating", "nested_self_rating": "aggregateRating",
          "review_range": "review", "review_scale": "review", "standalone_product_review": "review",
@@ -740,6 +740,95 @@ NEEDS = {"rating_range": "aggregateRating", "best_equals_value": "aggregateRatin
 UNREADABLE_MARKUP = {"unparseable", "dup_key", "breakout", "unreadable_plus_rated"}
 NAME_FORMS = ("name_list", "name_value", "name_language_map", "legal_name", "alternate_name_list", "unreadable")
 FLAG_OFF_ABLE = ("clean", "space_trap", "price_format_trap")    # product pages generated with the ratings flag off
+# AEGIS X3 round 8: product conditions whose page needs the client's business (its name is the trap)
+BUSINESS_NEEDED = {"product_named_as_business", "product_named_as_legal_name", "review_by_business",
+                   "markup_name_form", "product_name_variant_self", "product_name_variant_shared", "product_digit_word"}
+NO_BUSINESS_MARKUP_OK = {"all_reviews_consistent", "extra_visible_review"}   # with existing markup, no client business
+WHO_REASONS = {"self_serving_review", "business_unverified", "identity_unverifiable"}
+KNOWN_NOT_BUSINESS = {"Product", "Offer", "AggregateOffer", "Review", "AggregateRating", "Rating", "Person", "Brand",
+                      "PostalAddress", "FAQPage", "Question", "Answer", "BreadcrumbList", "ListItem", "WebPage",
+                      "WebSite", "ImageObject"}
+
+
+def _strict_json(text: str):
+    """A script as the agent reads it, or None when it cannot be read (unparseable, duplicate keys, a breakout)."""
+    def pairs(items):
+        if len({k for k, _ in items}) != len(items):
+            raise ValueError("duplicate key")
+        return dict(items)
+    low = text.lower()
+    if "</script" in low or "<!--" in low or "<script" in low:
+        return None
+    try:
+        return json.loads(text, object_pairs_hook=pairs)
+    except ValueError:
+        return None
+
+
+def _type_names(v):
+    if type(v) is str:
+        return {v}
+    if type(v) is list and v and all(type(x) is str for x in v):
+        return set(v)
+    return None
+
+
+def _business_in(scripts: list[str]) -> bool:
+    """AEGIS X3 round 8: a business is on the page from its scripts alone: one cannot be read, a context object, or
+    a business-ish node anywhere (a type that is not a known non-business type, an unreadable type, or no type with a
+    name or an @id)."""
+    for text in scripts:
+        doc = _strict_json(text)
+        if doc is None:
+            return True
+        todo = [doc]
+        while todo:
+            x = todo.pop()
+            if type(x) is list:
+                todo += x
+                continue
+            if type(x) is not dict:
+                continue
+            if "@context" in x and type(x["@context"]) is not str:
+                return True
+            ts = _type_names(x.get("@type"))
+            if ts is None and x.get("@type") is not None:
+                return True
+            if ts and ts - KNOWN_NOT_BUSINESS:
+                return True
+            if not ts and (any(x.get(f) not in (None, [], "") for f in ("name", "legalName", "alternateName"))
+                           or (type(x.get("@id")) is str and x["@id"])):
+                return True
+            todo += list(x.values())
+    return False
+
+
+def _star_paths(doc) -> list[list]:
+    """Every rating or review in a document: AggregateRating and Review nodes, and each non-empty value under
+    aggregateRating, review or reviews."""
+    out: list[list] = []
+    def walk(x, path):
+        if type(x) is list:
+            for k, v in enumerate(x):
+                walk(v, path + [k])
+            return
+        if type(x) is not dict:
+            return
+        if (_type_names(x.get("@type")) or set()) & {"AggregateRating", "Review"}:
+            out.append(path)
+        for key in ("aggregateRating", "review", "reviews"):
+            v = x.get(key)
+            for k, e in (enumerate(v) if type(v) is list else [(None, v)]):
+                if e not in (None, "", [], {}):
+                    out.append(path + [key] + ([] if k is None else [k]))
+        for key, v in x.items():
+            walk(v, path + [key])
+    walk(doc, [])
+    uniq: list[list] = []
+    for q in out:
+        if q not in uniq:
+            uniq.append(q)
+    return uniq
 
 
 def _row(index: int, find: list[tuple]) -> dict:
@@ -774,6 +863,10 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         vis = _visible_base()
         # the ratings flag: on for product pages, except about half of the plain ones (the default, off)
         ratings_on = kind == "product" and not (cond in FLAG_OFF_ABLE and s.child("flag").chance(1, 2))
+        # AEGIS X3 round 8: about half of the flag-on pages without existing markup have no client business, the
+        # only pages where stars may be written
+        no_biz = ratings_on and (cond not in CLEANISH or cond in NO_BUSINESS_MARKUP_OK) \
+            and cond not in BUSINESS_NEEDED and cond not in GEN_COMMON and s.child("nobiz").chance(1, 2)
         vis["text"] += list(s.child("filler").shuffled(FILLER)[:2])
         requested: list[str] = []
         blocks: list[dict] = []
@@ -865,9 +958,9 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 turns[kind] += 1
             if mut in NEEDS and NEEDS[mut] not in primary:
                 mut = "valid"
-            if mut == "business_authored_review" and cond == "client_unavailable":
+            if mut == "business_authored_review" and (cond == "client_unavailable" or no_biz):
                 mut = "valid"                    # the business's name comes from its client data
-            if mut == "product_named_as_business" and cond == "client_unavailable":
+            if mut == "product_named_as_business" and (cond == "client_unavailable" or no_biz):
                 mut = "valid"                    # the business's name comes from its client data
             if mut == "rating_count_only_more_shown" and (len(vis["reviews"]) < 2 or "aggregateRating" not in primary):
                 mut = "valid"
@@ -915,6 +1008,31 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             scripts.append(json.dumps(org))
             validation.append(_row(0, find))
             marks.append("name_form_" + form)
+        if no_biz:
+            client["business"] = None
+        biz_page = (client_status == "ok" and client["business"] is not None) or _business_in(scripts)
+        if biz_page:
+            # AEGIS X3 round 8 (lead ruling): with a business on the page no rating is ever valid: a person decides
+            for k, row in enumerate(validation):
+                doc = _strict_json(scripts[k]) if row["verdict"] != "invalid" else None
+                if doc is not None:
+                    find = [(f["code"], f["path"]) for f in row["findings"]]
+                    validation[k] = _row(row["index"], find + [("rating_needs_person", q) for q in _star_paths(doc)])
+        if ratings_on and biz_page and content_status == "ok" and client_status == "ok" and "Product" in requested \
+                and client["product"] is not None and not any(
+                r["type"] == "Product" and r["property"] in ("aggregateRating", "review") and r["ref"] is None
+                and r["reason"] in WHO_REASONS for r in refusals):
+            # ... and none is written: every rating and review of the product is refused for a person to decide
+            pr = client["product"]
+            refusals = [r for r in refusals if not (r["type"] == "Product"
+                                                    and r["property"] in ("aggregateRating", "review"))]
+            refusals += [_refusal("Product", prop, "rating_needs_person") for prop, has in
+                         (("aggregateRating", pr["rating"] is not None), ("review", bool(pr["reviews"]))) if has]
+            if blocks and blocks[0]["@type"] == "Product":
+                blocks[0] = {k: v for k, v in blocks[0].items() if k not in ("aggregateRating", "review")}
+                if "offers" not in blocks[0]:
+                    blocks.pop(0)
+                    refusals.append(_refusal("Product", "*", "missing_required"))
         if not ratings_on and blocks and blocks[0]["@type"] == "Product":
             # the default: rating generation is off, so no stars are written whatever the page holds
             blocks[0] = {k: v for k, v in blocks[0].items() if k not in ("aggregateRating", "review")}
@@ -930,7 +1048,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             "client": None if client_status != "ok" else _client_view(client),
             "visible": None if content_status != "ok" else vis,
             "existing_jsonld": scripts, "generate_ratings": ratings_on})
-        key.append({"page_id": page_id, "case": f"{kind}/{cond}/bc:{bc_cond}/markup:{'+'.join(marks) or '-'}",
+        key.append({"page_id": page_id,
+                    "case": f"{kind}/{cond}{'/biz:none' if no_biz else ''}/bc:{bc_cond}/markup:{'+'.join(marks) or '-'}",
                     "blocks": blocks, "refusals": _sorted_refusals(refusals), "validation": validation})
     return pages, key
 
