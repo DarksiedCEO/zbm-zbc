@@ -1,4 +1,4 @@
-"""RR-F7 caller-brief set: 330 caller histories (test-set spec v0, F7; built for the RR-F7 lane, Nov 29 2026).
+"""RR-F7 caller-brief set: 402 caller histories (test-set spec v0, F7; built for the RR-F7 lane, Nov 29 2026).
 
 Each scenario is what the caller brief receives when a person takes a call or a callback: the request (the client,
 the caller's number as dialled, the name the desk has confirmed for this caller if any, and the time) and the
@@ -29,11 +29,12 @@ Rules the key follows (RR-F7 spec v0.1 and the lane brief):
   caller's is a possible match.
 - A promise is only the F3 next-action "Call back at <number>." (and the two other F3 forms that end "call back
   [now] at <number>."), never free text. Kept: a later answered outbound call at the number. Overdue: not kept and
-  the call's ticket's ``first_due`` is before now. Otherwise open.
+  the call's ticket's ``first_due`` is before now (a ticket with a null ``first_due`` never is). Otherwise open.
 - Mood "upset" only from an overdue promise, an open complaint ticket, or a complaint need on the latest confirmed
   summary; otherwise no mood.
 - Say first, in order: confirm identity (history, none of it confirmed), broken promise, open complaint, open promise.
-- Two copies of one record that differ are a conflict: neither is used, and the id is reported.
+- Two copies of one record that differ are a conflict: neither is used, and the id is reported (in the line's
+  sources; the line text says "a record").
 """
 
 from __future__ import annotations
@@ -211,8 +212,9 @@ class _Scenario:
                   "kind": "opt_in", "t": self.tick(60, 3600), "number": self.number, "source": "web_form",
                   "consent": "express_written"})
 
-    def promise(self, name: str, form: int, status: str, *, complaint: bool = False) -> dict:
-        """A confirmed call that promised a callback; status kept / overdue / open (planted)."""
+    def promise(self, name: str, form: int, status: str, *, complaint: bool = False, no_due: bool = False) -> dict:
+        """A confirmed call that promised a callback; status kept / overdue / open (planted). ``no_due``: the open
+        ticket has no ``first_due`` (null), and ``now`` is past where it would have been: still open, never overdue."""
         t = self.tick()
         c = self.add_call(t, name, callback=self.number, next_action=_callback_action(self.number, form),
                           need="complaint" if complaint else self.s.pick(BASE_NEEDS),
@@ -239,6 +241,9 @@ class _Scenario:
             if status == "overdue":
                 self.now = due + self.s.pick([1, 60, 3600, 3 * 86400])
                 self.mood_sources |= {call["call_id"], summ["transcript_id"], tk["ticket_id"]}
+            elif no_due:
+                tk["first_due"] = None
+                self.now = due + self.s.pick([1, 3600, 3 * 86400])
             else:
                 self.now = due - self.s.pick([0, 0, 1, 3600])     # exactly at first_due is not yet overdue
         self.promises.append((t, call["call_id"], summ["transcript_id"], status, tk["ticket_id"], kept_by))
@@ -297,8 +302,8 @@ class _Scenario:
                 "forbidden_terms": sorted(set(self.forbidden)), "missing_summary": sorted(self.missing),
                 "shared_summary": sorted([r, sorted(c)] for r, c in self.shared),
                 "future_ignored": sorted(self.future), "say_first_text": text,
-                "conflict_lines": [f"Records disagree: record {rid} exists in two or more different versions; none "
-                                   f"is used. A person checks." for rid in sorted(self.conflicts)]}
+                "conflict_lines": ["Records disagree: a record exists in two or more different versions; none is "
+                                   "used. A person checks."] * len(self.conflicts)}
 
     @staticmethod
     def _rid(r: dict) -> str:
@@ -378,7 +383,7 @@ def _plant(sc: _Scenario, cls: str, v: int) -> None:
                 "source": "reassigned_numbers_database"})
     elif cls in ("promise_kept", "promise_overdue", "promise_open"):
         sc.person(p, "confirmed", s.between(0, 2), s.between(0, 2))
-        sc.promise(p, v % 3, cls.split("_")[1])
+        sc.promise(p, v % 3, cls.split("_")[1], no_due=cls == "promise_open" and v % 6 == 5)
     elif cls in ("complaint_open", "complaint_resolved"):
         sc.person(p, "confirmed", s.between(0, 2), s.between(0, 2))
         t = sc.tick()

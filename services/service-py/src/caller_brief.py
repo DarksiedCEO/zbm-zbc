@@ -22,11 +22,12 @@ type is accepted.
 
 Rules:
 - Every output line carries the id of every record it states a fact from; a line with no source is not produced.
-  Lines are fixed templates filled only with ids, times, enumerated codes, need labels from RR-F3's lists (or
-  "appointment request"), counts, the caller's number, a summary's callback number (an exact +1 number) and a name
-  that passed the name rule below, shown only in quotes after "name on record" and cut to 60 characters. No
-  record's free text is ever copied. Before the brief is returned, every cited id is checked to be a record of this
-  client; any other id raises ValueError.
+  The ids are in the line's sources only: no line's text holds a record id (a conflict line says "a record", a
+  missing-record line "a call"). Lines are fixed templates filled only with times, enumerated codes, need labels
+  from RR-F3's lists (or "appointment request"), counts, the caller's number, a summary's callback number (an exact
+  +1 number) and a name that passed the name rule and the health check below, shown only in quotes after "name on
+  record" and cut to 60 characters. No record's free text is ever copied. Before the brief is returned, every cited
+  id is checked to be a record of this client; any other id raises ValueError.
 - Only records of the request's client are used (``consent_keeper.normalise_client``); another client's record is
   validated like any other, then never shown, cited or used. Numbers are read with ``consent_keeper.normalise_number`` (RR-F5's).
 - A record is about this number when its contact's phone is the request's number. A ``number_reassigned`` consent
@@ -58,14 +59,18 @@ Rules:
   confirmed call); ``broken_promise`` (an overdue promise); ``open_complaint``; ``open_promise``. Otherwise none.
   Its date is the earliest overdue promise, the earliest open complaint (by time, then id) or the earliest open
   promise: the records' file order never changes a line.
-- No health detail: ``has_health_term`` reads RR-F3's own pattern (``call_summarizer._HEALTH``) and a short list of
-  Spanish forms it lacks (``_HEALTH_ES``, the lead's AEGIS round-1 ruling), on the text, the text with accents folded
-  and the text with "." or "-" between letters removed; for names and ids also two or three neighbouring words or
-  parts joined. A name it matches is never displayed; a need label it matches, or one outside RR-F3's label lists,
-  is shown as "appointment request"; a line it still matches is dropped (counted in ``withheld_lines``); ``render``
-  prints a cited id it matches as "id withheld".
+- No health detail: ``has_health_term`` reads RR-F3's own pattern (``call_summarizer._HEALTH``), a short list of
+  Spanish forms it lacks (``_HEALTH_ES``, AEGIS round 1) and French, German, Portuguese, Italian and Tagalog stems
+  (``_HEALTH_MORE``, AEGIS round 2), on the text as written, folded (accents removed, look-alike letters folded:
+  ``_fold``) and with in-word punctuation removed; deep, it also tests every part of the folded text (runs of letters
+  or digits) on its own and two or three neighbouring parts joined. Every string the screen prints is checked deep:
+  every line's text when the line is made and again in ``render``, every name, every need label and every cited id.
+  A name it matches, or one with a letter that does not fold to a-z, is never displayed; a need label it matches, or
+  one outside RR-F3's label lists, is shown as "appointment request"; a line it still matches is dropped (counted in
+  ``withheld_lines``); ``render`` prints a cited id it matches, or any id over ``ID_CHECKED_MAX`` (64) characters
+  (not checked at all), as "id withheld".
 - Two copies of one record of this client (same type and id) that differ in a field this module reads are a
-  conflict: neither copy is used, and one line names the id for a person to check. Copies that differ only in fields
+  conflict: neither copy is used, and one line cites the id for a person to check. Copies that differ only in fields
   it never reads are one record. Conflicting copies of a reassignment event all count (the cut only removes more
   history). A call naming a summary this client does not hold gets a "Record missing" line citing the call (never
   the missing id); one summary named by two or more shown calls is used for none of them (a line cites the calls and
@@ -78,7 +83,9 @@ Rules:
   number that cannot be read. The input is never changed.
 - Cost: O(R log R) time and O(R) memory for R records (one validation pass with bounded field sizes, each record's
   copies held in a dictionary keyed by their projection, dictionary indexes, one sort per list, a binary search per
-  promise); no step compares every record with every other.
+  promise); no step compares every record with every other. The health check is cached per distinct text (digit
+  runs read as one) and per window, for one brief or one render; each id it checks is at most 64 characters, so at
+  most 3 x 64 windows.
 """
 
 from __future__ import annotations
@@ -92,6 +99,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 import call_summarizer
+import lookalikes
 from consent_keeper import KINDS as CONSENT_KINDS
 from consent_keeper import T_LIMIT, normalise_client, normalise_number
 
@@ -238,46 +246,144 @@ def display_form(raw: object) -> Optional[str]:
     return " ".join(text.split())
 
 
-def _shown_name(raw: object) -> Optional[str]:
-    """A name that may be printed: readable by the name rule, free of health terms (``has_health_term``, deep), at
-    most NAME_SHOWN characters (longer names are cut and end in "...")."""
+def _shown_name(raw: object, check: Optional["_Health"] = None) -> Optional[str]:
+    """A name that may be printed: readable by the name rule; every letter, after ``_fold``, a plain Latin letter a-z
+    (any other letter, such as "ŋ", or a letter of another script, means the check is unsure: withheld); free of
+    health terms (``has_health_term``, deep, on the name and on the name as cut); at most NAME_SHOWN characters
+    (longer names are cut and end in "...")."""
     shown = display_form(raw)
-    if shown is None or has_health_term(shown, deep=True):
+    if shown is None or not _PLAIN_NAME.fullmatch(_fold(shown)) or not _PLAIN_NAME.fullmatch(_fold(shown, True)):
         return None
-    return shown if len(shown) <= NAME_SHOWN else shown[:NAME_SHOWN - 3].rstrip() + "..."
+    check = check or _Health()
+    cut = shown if len(shown) <= NAME_SHOWN else shown[:NAME_SHOWN - 3].rstrip() + "..."
+    return None if check(shown) or check(cut) else cut
 
 
-# Spanish forms RR-F3's pattern lacks, read on accent-folded text (AEGIS F7 round 1, R1)
+# Spanish forms RR-F3's pattern lacks, read on folded text (AEGIS F7 round 1, R1)
 _HEALTH_ES = re.compile(r"\b(?:depresi|presion (?:alta|arterial)|tension alta|azucar alta|infarto|cardiopat|"
                         r"insuficiencia (?:renal|cardiaca)|quimioterap|dialisis|epilepsia|esquizofren|hipertens|"
                         r"diabet|embaraz|cancer|vih\b|sida\b)", re.IGNORECASE)
-_JOINED = re.compile(r"(?<=[^\W\d_])[.\-](?=[^\W\d_])")
+# French, German, Portuguese, Italian and Tagalog stems of the core terms, plus "seropositiv", "cardiac" and
+# "cirrhosis", read on folded text (AEGIS F7 round 2, ruling 2). Not a full lexicon of any language.
+_HEALTH_MORE = re.compile(
+    r"\b(?:enceinte|grossesse|chimio|hepatit|asthm|cardiaq|chirurg|maladi|cirrhos|"           # French
+    r"schwanger|krebs|herzinfarkt|herzkrank|nierenkrank|niereninsuff|schlaganfall|medikament|krankheit|erkrank|"
+    r"zuckerkrank|"                                                                           # German
+    r"gravid|doenca|cirurg|soropositiv|cirros|dialise|"                                       # Portuguese
+    r"incinta|cancro|chemio|dialisi|epiless|epatit|malatti|sieropositiv|"                     # Italian
+    r"buntis|nagdadalang|diyabet|kanser|altapresyon|presyon|depresyon|sakit|hika\b|gamot\b|"  # Tagalog
+    r"seropositiv|cardiac|depress|hiv ?positiv)", re.IGNORECASE)
+_DIGIT_IN_PATTERN = re.compile(r"[0-9]|\\d")
+# look-alike letters: service-py's shared fold (lookalikes.py: Cyrillic, Greek, IPA, every "LATIN ... LETTER <X>
+# WITH ..." letter, the UTS #39 skeleton) plus the Latin letters it leaves alone on purpose; "æ"/"œ" are read both
+# as "ae"/"oe" and as "e" ("Chæmo")
+_LOOK = lookalikes.Table({"æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "þ": "th", "Þ": "th", "ð": "d", "Ð": "d"})
+_LOOK_E = lookalikes.Table({"æ": "e", "Æ": "e", "œ": "e", "Œ": "e", "þ": "th", "Þ": "th", "ð": "d", "Ð": "d"})
+_PUNCT = re.compile("['‘’ʼ`´.\\-_‐‑]")      # in-word punctuation, removed
+_PARTS = re.compile(r"[^\W\d_]+|[0-9]+")                                  # runs of letters, runs of digits
+_DIGITS = re.compile(r"[0-9]+")
+_PLAIN_NAME = re.compile(r"[a-z '.\-]+")
+ID_CHECKED_MAX = 64
 
 
-def _fold(text: str) -> str:
-    """NFKD with every combining mark removed: "Depresión" reads "Depresion"."""
-    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+def _fold(text: str, e_reading: bool = False) -> str:
+    """Combining marks removed (NFKD), then look-alike letters folded and the text casefolded: "Depresión" reads
+    "depresion", "Điabetes" "diabetes", "Ɩnsulin" "insulin"."""
+    stripped = text if text.isascii() else \
+        "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return (_LOOK_E if e_reading else _LOOK).fold_cased(stripped)
+
+
+_SEP_IN_PATTERN = re.compile(r"[.\-_:]|\[\^|\\[WSDw]")
+_GROUP_OPEN = re.compile(r"\(\?[a-zA-Z]*:")
+_SPACE = re.compile(r"\s")
+_SHORTEST: dict[tuple, int] = {}       # (pattern, flags) -> the fewest characters it can match (a memo)
+
+
+def _shortest(p: re.Pattern) -> int:
+    key = (p.pattern, p.flags)
+    if key not in _SHORTEST:
+        try:
+            _SHORTEST[key] = max(1, re._parser.parse(p.pattern, p.flags).getwidth()[0])
+        except Exception:                   # the parser's internals changed: test every window
+            _SHORTEST[key] = 1
+    return _SHORTEST[key]
+
+
+class _Health:
+    """``has_health_term`` with two caches, for one brief or one render: per text (every run of digits read as one
+    "0" when no health pattern holds a digit, so the answer is the same) and per window. The three patterns are read when
+    the check is made and matched as one alternation (each keeps its own flags). A window shorter than the fewest
+    characters any of them can match is not tested (it cannot match). A text with no whitespace (an id), checked deep,
+    is searched whole only with its in-word punctuation removed, when no pattern can match ".", "-", "_" or ":"
+    (none of those characters in its source outside "(?:" group openings, no negated class, no \\W, \\S, \\D or
+    \\w): every other whole-text match then starts at a part and holds only letters, so a window finds it."""
+
+    def __init__(self) -> None:
+        self._texts: dict[tuple, bool] = {}
+        self._windows: dict[str, bool] = {}
+        pats = (_HEALTH, _HEALTH_ES, _HEALTH_MORE)
+        self._any = re.compile("|".join(("(?i:%s)" if p.flags & re.IGNORECASE else "(?:%s)") % p.pattern
+                                        for p in pats))
+        self._min = min(_shortest(p) for p in pats)
+        self._no_sep = not any(_SEP_IN_PATTERN.search(_GROUP_OPEN.sub("", p.pattern)) for p in pats)
+        self._collapse = not any(_DIGIT_IN_PATTERN.search(p.pattern) for p in pats)
+
+    def __call__(self, text: str, deep: bool = True) -> bool:
+        key = (_DIGITS.sub("0", text) if self._collapse else text, deep)
+        hit = self._texts.get(key)
+        if hit is None:
+            hit = self._texts[key] = self._check(key[0], deep)
+        return hit
+
+    def _check(self, text: str, deep: bool) -> bool:
+        folded = {_fold(text), _fold(text, True)}
+        variants = {text} | folded
+        joined = {_PUNCT.sub("", v) for v in variants}
+        if deep and self._no_sep and not _SPACE.search(text):
+            variants = joined                             # the windows below cover the rest (class docstring)
+        else:
+            variants |= joined
+        if any(self._any.search(v) for v in variants):
+            return True
+        if not deep:
+            return False
+        seen, match, shortest = self._windows, self._any.match, self._min
+        for v in folded:
+            parts = _PARTS.findall(v)
+            for i, part in enumerate(parts):
+                if part[0].isdigit():
+                    continue                              # no health term starts with a digit
+                w = ""
+                for nxt in parts[i:i + 3]:
+                    w += nxt
+                    if len(w) < shortest:
+                        continue
+                    hit = seen.get(w)
+                    if hit is None:
+                        hit = seen[w] = match(w) is not None
+                    if hit:
+                        return True
+        return False
 
 
 def has_health_term(text: str, deep: bool = False) -> bool:
-    """RR-F3's health pattern (``call_summarizer._HEALTH``, the same object) or the Spanish forms above, on the text,
-    on the text with accents folded, and on the text with a "." or "-" between two letters removed ("Pre-gnant",
-    "H.I.V."). ``deep`` (names and ids, short strings) also reads two or three neighbouring words or id parts joined
-    ("Pre gnant", "dx_dia_betes")."""
-    variants = {text, _fold(text)}
-    variants |= {_JOINED.sub("", v) for v in tuple(variants)}
-    if deep:
-        for v in tuple(variants):
-            parts = [x for x in re.split(r"[\s._:\-]+", v) if x]
-            variants |= {"".join(parts[i:i + n]) for n in (2, 3) for i in range(len(parts) - n + 1)}
-    return any(_HEALTH.search(v) or _HEALTH_ES.search(v) for v in variants)
+    """RR-F3's health pattern (``call_summarizer._HEALTH``, the same object), the Spanish forms (``_HEALTH_ES``) and
+    the other-language stems (``_HEALTH_MORE``), searched on the text as written, on the text folded (``_fold``, in
+    both readings of "æ"/"œ") and on each of those with in-word punctuation (' ’ ‘ ʼ ` ´ . - _ and the Unicode
+    hyphens) removed ("Pre-gnant", "H.I.V.", "Dia'betes"). ``deep`` also splits the folded text into parts (runs of
+    letters and runs of digits: "_", "-", ":", ".", "/", spaces and every other non-letter split, and so does a
+    letter-digit boundary) and tests every part on its own and every two or three neighbouring parts joined, each
+    from the start of a part ("dx_diabetes", "hiv_2", "2cancer", "Pre gnant"). Every rendered string is checked
+    deep."""
+    return _Health()(text, deep)
 
 
-def need_label(need: str) -> str:
-    """RR-F3's own rule: a label outside its lists, or one with a health term, is "appointment request"."""
+def need_label(need: str, check: Optional[_Health] = None) -> str:
+    """RR-F3's own rule: a label outside its lists, or one with a health term (deep), is "appointment request"."""
     label = need.replace("_", " ")
     if need not in call_summarizer.FIXED_NEEDS and need not in call_summarizer.KNOWN_PACK_LABELS or \
-            has_health_term(label):
+            (check or _Health())(label):
         return "appointment request"
     return label
 
@@ -297,7 +403,7 @@ def _request(request: object) -> tuple[str, str, Optional[str], Optional[str], i
     if name is not None and (type(name) is not str or len(name) > NAME_MAX):
         raise _bad("request", f"confirmed_name must be null or plain text of at most {NAME_MAX} characters")
     now = parse_time(d.get("now"), "request: now")
-    return client, number, name_key(name), _shown_name(name), now
+    return client, number, name_key(name), name, now
 
 
 def _record(r: object, i: int) -> tuple:
@@ -368,11 +474,11 @@ def _callback_forms(n: str) -> tuple:
             f"Part of the call could not be heard clearly; review the recording and call back at {n}.")
 
 
-def make_line(section: str, text: str, sources) -> Optional[Line]:
+def make_line(section: str, text: str, sources, check: Optional[_Health] = None) -> Optional[Line]:
     """The one way a line is made: None when no record id stands behind it (a fact with no source is never stated)
-    or when ``has_health_term`` matches its text."""
+    or when ``has_health_term`` (deep) matches its text."""
     src = tuple(sorted({x for x in sources if type(x) is str and x}))
-    if not src or has_health_term(text):
+    if not src or (check or _Health())(text, deep=True):
         return None
     return Line(section, text, src)
 
@@ -383,7 +489,7 @@ def _newest(rows: list) -> list:
 
 # ------------------------------------------------------------------------------------------------------ the brief
 def build_brief(request: dict, records: list) -> Brief:
-    client, number, want, shown_name, now = _request(request)
+    client, number, want, raw_name, now = _request(request)
     if type(records) not in (list, tuple):
         raise ValueError("records must be a list")
     if len(records) > MAX_RECORDS:
@@ -552,10 +658,12 @@ def build_brief(request: dict, records: list) -> Brief:
     # -------------------------------------------------------------------------------- lines
     lines: list[Line] = []
     withheld = 0
+    check = _Health()                                     # one cache for this brief
+    shown_name = _shown_name(raw_name, check)
 
     def emit(section: str, text: str, sources) -> None:
         nonlocal withheld
-        ln = make_line(section, text, sources)
+        ln = make_line(section, text, sources, check)
         if ln is not None:
             lines.append(ln)
         elif any(sources):
@@ -598,11 +706,11 @@ def build_brief(request: dict, records: list) -> Brief:
         text = f"{_when(p[3])}: call {'in' if p[2] == 'inbound' else 'out'}, {p[5]}, {p[4]} s"
         s = summary(p) if sid else None
         if s is not None:
-            text += f"; need: {need_label(s[2])}"
+            text += f"; need: {need_label(s[2], check)}"
             if s[3] == "emergency":
                 text += "; urgency: emergency"
             if not confirmed:
-                nm = _shown_name(s[0])
+                nm = _shown_name(s[0], check)
                 text += f'; name on record: "{nm}"' if nm else ("; name on record withheld" if s[0] else
                                                                 "; no confirmed name")
         elif not confirmed:
@@ -618,7 +726,7 @@ def build_brief(request: dict, records: list) -> Brief:
     if reassigned:
         emit("notice", f"This number was reassigned on {_when(cut)}; history before then is not shown.", reassigned)
     for rid in missing:
-        emit("notice", f"Record missing: the call of {_when(calls[rid][3])} names a summary that is not on record; "
+        emit("notice", f"Record missing: a call of {_when(calls[rid][3])} names a summary that is not on record; "
                        "a person checks.", (rid,))
     for ref, rids in sorted(shared.items()):
         emit("notice", f"One summary record is named by {len(rids)} calls; it is used for none of them. A person "
@@ -626,7 +734,7 @@ def build_brief(request: dict, records: list) -> Brief:
     if future:
         emit("notice", f"{len(future)} record(s) dated after now were ignored.", future)
     for rid in sorted(conflicts):
-        emit("conflict", conflict_text(rid), (rid,))
+        emit("conflict", CONFLICT_TEXT, (rid,))
 
     stray = {x for ln in lines for x in ln.sources} - own_ids
     if stray:                                          # fail closed: a line may cite only this client's records
@@ -638,18 +746,25 @@ def build_brief(request: dict, records: list) -> Brief:
                  tuple(missing), tuple(sorted(shared.items())), tuple(sorted(future)))
 
 
-def conflict_text(rid: str) -> str:
-    return f"Records disagree: record {rid} exists in two or more different versions; none is used. A person checks."
+# the id is in the line's sources only, never in its text (AEGIS round 2, ruling 1a)
+CONFLICT_TEXT = "Records disagree: a record exists in two or more different versions; none is used. A person checks."
 
 
 def render(brief: Brief) -> str:
-    """The one screen: every line followed by the record ids it came from. An id that carries a health term
-    (``has_health_term``, deep) is printed as "id withheld"."""
+    """The one screen: every line followed by the record ids it came from. Every printed string is checked with
+    ``has_health_term``, deep (one cache per screen, so each distinct id is checked once): the heading; each line's
+    text (a match prints "line withheld"); each id (a match, or an id longer than ID_CHECKED_MAX characters, which
+    is not checked at all, prints "id withheld")."""
+    check = _Health()
     head = f"Caller brief for {brief.number}" + ("" if brief.outcome == "brief" else " (no records for this number)")
+    if check(head):
+        head = "Caller brief (number withheld)"
+
     def shown(rid: str) -> str:
-        return "id withheld" if has_health_term(rid, deep=True) else rid
-    return "\n".join([head] + [f"- {ln.text} [{', '.join(shown(x) for x in ln.sources)}]" for ln in brief.lines])
+        return "id withheld" if len(rid) > ID_CHECKED_MAX or check(rid) else rid
+    return "\n".join([head] + [f"- {'line withheld' if check(ln.text) else ln.text} "
+                               f"[{', '.join(shown(x) for x in ln.sources)}]" for ln in brief.lines])
 
 
-__all__ = ["Brief", "Line", "MAX_RECORDS", "Promise", "build_brief", "conflict_text", "display_form", "has_health_term", "make_line", "name_key", "need_label",
-           "parse_time", "render"]
+__all__ = ["Brief", "CONFLICT_TEXT", "ID_CHECKED_MAX", "Line", "MAX_RECORDS", "Promise", "build_brief", "display_form",
+           "has_health_term", "make_line", "name_key", "need_label", "parse_time", "render"]

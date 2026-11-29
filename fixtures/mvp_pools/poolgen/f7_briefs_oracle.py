@@ -65,7 +65,8 @@ def _wellformed(r) -> bool:
             _ts(r["at"])
         if r["record_type"] == "ticket":
             _ts(r["created_at"])
-            _ts(r["first_due"])
+            if r["first_due"] is not None:          # optional: a ticket may have no first-response target
+                _ts(r["first_due"])
         if r["record_type"] == "consent_event":
             return type(r["t"]) is int
     except (ValueError, KeyError):
@@ -206,7 +207,7 @@ def derive(scenario: dict) -> dict:
             status, kept_by = "other_number", None
         elif keep:
             status, kept_by = "kept", keep[0][1]
-        elif tk is not None and now > _ts(tk["first_due"]):
+        elif tk is not None and tk["first_due"] is not None and now > _ts(tk["first_due"]):
             status, kept_by = "overdue", None
         else:
             status, kept_by = "open", None
@@ -256,8 +257,8 @@ def derive(scenario: dict) -> dict:
             "say_first_sources": src, "conflicts": sorted(conflicts), "reassigned_events": sorted(reassigned),
             "never_shown": sorted(ids - cited), "forbidden_terms": None, "missing_summary": missing,
             "shared_summary": shared, "future_ignored": sorted(future), "say_first_text": text,
-            "conflict_lines": [f"Records disagree: record {rid} exists in two or more different versions; none is "
-                               f"used. A person checks." for rid in sorted(conflicts)]}
+            "conflict_lines": ["Records disagree: a record exists in two or more different versions; none is used. "
+                               "A person checks." for _rid in sorted(conflicts)]}
 
 
 def check(scenarios: list[dict], key: list[dict]) -> list[str]:

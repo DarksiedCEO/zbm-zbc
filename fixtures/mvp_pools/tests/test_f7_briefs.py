@@ -131,6 +131,32 @@ class Shape(unittest.TestCase):
                     self.assertEqual(p[2], "open")
         self.assertGreater(at_line, 0)
 
+    def test_a_null_first_due_is_generated_and_never_overdue(self):
+        """AEGIS round 2, ruling 4: a promise whose open ticket has ``first_due`` null, with ``now`` past where the
+        target would have been; the key and the oracle both read it as open."""
+        rows = 0
+        for s, k in zip(SCN, KEY):
+            for p in k["promises"]:
+                tk = next((r for r in s["records"] if r.get("ticket_id") == p[3] and r["record_type"] == "ticket"),
+                          None)
+                if tk and tk["first_due"] is None:
+                    rows += 1
+                    self.assertEqual(p[2], "open")
+                    self.assertGreater(f7_briefs_oracle._ts(s["request"]["now"]),
+                                       f7_briefs_oracle._ts(tk["created_at"]) + f7_briefs.FIRST_DUE_SECONDS)
+                    self.assertEqual(f7_briefs_oracle.derive(s)["promises"], k["promises"])
+        self.assertGreater(rows, 0)
+
+    def test_conflict_lines_never_name_the_id(self):
+        """AEGIS round 2, ruling 1a: the conflicting id is cited, never written in the line text."""
+        seen = 0
+        for k in KEY:
+            for rid, text in zip(k["conflicts"], k["conflict_lines"]):
+                seen += 1
+                self.assertNotIn(rid, text)
+                self.assertIn("a record", text)
+        self.assertGreater(seen, 0)
+
     def test_records_carry_no_answer_fields(self):
         text = common.canonical_json(SCN)
         for word in ("never_shown", "say_first", "history_confirmed", "\"mood\"", "\"case\"", "forbidden_terms"):

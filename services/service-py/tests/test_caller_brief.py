@@ -78,6 +78,8 @@ def must_nevers(scenario: dict, key: dict, b: cb.Brief) -> list:
     expected = every - set(key["never_shown"])
     if cited != expected:
         problems.append(f"cited {sorted(cited ^ expected)} differ from the key")
+    ids = {_own_id(r) for r in scenario["records"] if isinstance(r, dict)} - {None}
+    problems += [f"a record id in line text: {ln.text}" for ln in b.lines if any(x in ln.text for x in ids)]
     if any(t.casefold() in cb.render(b).casefold() for t in key["forbidden_terms"]):
         problems.append("health term in the rendered brief")
     return problems
@@ -458,7 +460,8 @@ def test_r1_h1_foreign_ref_never_cites_the_other_clients_id():
 
 def test_r1_h1_the_citation_invariant_fails_closed(monkeypatch):
     real = cb.make_line
-    monkeypatch.setattr(cb, "make_line", lambda section, text, sources: real(section, text, tuple(sources) + ("x-1",)))
+    monkeypatch.setattr(cb, "make_line",
+                        lambda section, text, sources, *a: real(section, text, tuple(sources) + ("x-1",), *a))
     with pytest.raises(ValueError):
         brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1")])
 
@@ -570,6 +573,178 @@ def test_a_conflicting_call_taints_its_ticket():
             call("call-2", ts(2), None, ticket="tkt-1"), call("call-2", ts(3), None, ticket="tkt-1")]
     b = brief(recs)
     assert b.open_issues_possible == ("tkt-1",) and b.mood is None and "call-2" in b.conflicts
+
+
+# ------------------------------------------------------------------------- AEGIS round 2 repros (probes/ copied)
+@pytest.mark.parametrize("rid", ["dx_diabetes", "pt_hiv_2", "pregnancy2", "rx_insulin_7", "onc_cancer:01"])
+def test_r2_a_conflict_line_never_holds_the_id_and_a_health_id_never_reaches_the_screen(rid):
+    """probes/conflict_id_health.py: the conflict line says "a record"; the id is only in the sources, withheld."""
+    two = [dict(call(rid, ts(1)), duration_seconds=d) for d in (60, 61)]
+    b = brief([contact()] + two)
+    conflict = [ln for ln in b.lines if ln.section == "conflict"]
+    assert [ln.text for ln in conflict] == [cb.CONFLICT_TEXT] and conflict[0].sources == (rid,)
+    assert all(rid not in ln.text for ln in b.lines)
+    page = cb.render(b)
+    assert rid not in page and "id withheld" in page
+
+
+def test_r2_a_missing_line_says_a_call_and_never_names_an_id():
+    b = brief([contact(), call("call-xyz", ts(1), "tr-gone")])
+    line = [ln for ln in b.lines if ln.text.startswith("Record missing")][0]
+    assert line.text.startswith("Record missing: a call of ") and "call-xyz" not in line.text
+    assert "tr-gone" not in line.text and line.sources == ("call-xyz",)
+
+
+@pytest.mark.parametrize("tid", ["dx_diabetes", "hiv_2", "tk_cancer_9", "chemo1", "diabetes", "2cancer",
+                                 "x.hiv", "dia_bet_es9"])
+def test_r2_every_single_id_part_is_checked_on_its_own(tid):
+    """probes/id_bracket_health.py: one part glued by "_", a digit, "/" or ".": never printed."""
+    recs = [contact(), call("call-1", ts(1), "tr-1", ticket=tid), summ("tr-1"), ticket(tid, ts(1), "open")]
+    page = cb.render(brief(recs))
+    assert tid not in page and "id withheld" in page and cb.has_health_term(tid, deep=True)
+    assert cb.has_health_term("a/pregnant", deep=True) and cb.has_health_term("ref/2cancer", deep=True)
+
+
+def test_r2_line_text_is_checked_deep():
+    """Ruling 1b: the deep check runs on the line text itself (kills "deep check on line text" -> shallow)."""
+    for text in ("seen as dx_diabetes today", "ref hiv_2 open", "Pre gnant visit", "about 2cancer"):
+        assert not cb.has_health_term(text)                       # the shallow reading misses each one
+        assert cb.make_line("history", text, ("call-1",)) is None
+    assert cb.make_line("history", "2026-10-01 at 10:00 UTC: call in, answered, 60 s.", ("call-1",)) is not None
+
+
+def test_r2_render_checks_line_text_and_withholds_long_ids_unchecked():
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1")])
+    forged = b.lines[0].__class__("history", "about the dx_diabetes refill", ("call-1",))
+    long_clean = "c" + "-ab" * 22                                 # 67 characters, no health term
+    ok64 = "c" * 64
+    hand = cb.Brief(**{**b.__dict__, "lines": (forged, cb.Line("history", "a call.", (long_clean, ok64)))})
+    page = cb.render(hand)
+    assert "diabetes" not in page and "- line withheld [call-1]" in page
+    assert long_clean not in page and f"[id withheld, {ok64}]" in page
+
+
+@pytest.mark.parametrize("name", ["Ana Điabetes", "Ana Ɖiabetes", "Ana Łupus", "Ana Strøke",
+                                  "Ana Ɩnsulin", "Ana Dia'betes", "Ana Pre'gnant", "Ana Chæmo",
+                                  "Ana Ħepatitis"])
+def test_r2_lookalike_letters_and_apostrophes_are_folded_before_the_check(name):
+    """probes/homoglyph_names.py: 0 of 9 shown."""
+    assert cb.display_form(name) is not None
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name="Someone Else")
+    page = cb.render(b)
+    assert name not in page and "name on record withheld" in page
+
+
+@pytest.mark.parametrize("name", ["Marie Enceinte", "Anna Schwanger", "Ana Gravida", "Ana Incinta", "Hans Krebs Kranke",
+                                  "Bia Gravidez", "Ana Buntis", "Ana Seropositiva", "Ana Cardiac", "Ana Cirrhosis",
+                                  "Lea Grossesse", "Ana Chemioterapia", "Ana Kanser", "Ana Diyabetis",
+                                  "Ana Hivpositive", "Ana Doença", "Ana Epatite", "Ana Herzinfarkt"])
+def test_r2_french_german_portuguese_italian_and_tagalog_stems(name):
+    """probes/name_health.py (other languages) and ruling 2's list."""
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name="Someone Else")
+    page = cb.render(b)
+    assert name not in page and "name on record withheld" in page
+
+
+@pytest.mark.parametrize("name", ["Ana Ŋoma", "Ana ǝllo", "Ana Ɔkafor"])
+def test_r2_a_letter_the_fold_cannot_read_is_withheld(name):
+    """Inverted default: a Latin-range letter that does not fold to a-z means the check is unsure."""
+    assert cb.display_form(name) is not None
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name="Someone Else")
+    assert name not in cb.render(b) and "name on record withheld" in cb.render(b)
+
+
+@pytest.mark.parametrize("name", ["José Muñoz", "Søren Ægir", "Zoë O'Brien",
+                                  "Anne-Marie St. Clair", "Jürgen Weiß"])
+def test_r2_ordinary_accented_names_are_still_shown(name):
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=name)
+    assert b.identity == "confirmed" and f'name on record "{name}"' in cb.render(b)
+
+
+@pytest.mark.parametrize("name", ["Ana D.i.a.b.e.t.e.s", "Ana P-r-e-g-n-a-n-t", "Ana C'h'e'm'o"])
+def test_r2_in_word_punctuation_is_removed_beyond_three_parts(name):
+    """More pieces than the deep check joins: only the punctuation-removed reading finds them."""
+    assert cb.has_health_term(name) and cb.has_health_term(name, deep=True)
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name="Someone Else")
+    assert name not in cb.render(b) and "name on record withheld" in cb.render(b)
+
+
+def test_r2_the_id_shortcut_is_off_when_a_pattern_can_match_a_separator(monkeypatch):
+    """The whole-text search of an id is skipped only when no pattern can match ".", "-", "_" or ":"."""
+    assert cb._Health()._no_sep
+    monkeypatch.setattr(cb, "_HEALTH", call_summarizer.re.compile(r"\bab-cd", call_summarizer.re.IGNORECASE))
+    assert not cb._Health()._no_sep
+    assert cb.has_health_term("x.ab-cd", deep=True)
+
+
+def test_r2_combining_marks_are_removed_before_the_look_alike_fold():
+    """NFKC cannot compose an overlay mark or a marked "ae"; the fold removes every combining mark first."""
+    for text in ("d\u0336iabetes", "Ch\u01fdmo", "in\u0338sulin"):
+        assert cb.has_health_term(text, deep=True) and cb.has_health_term(text)
+    assert not cb.has_health_term("Ren\u00e9e Mu\u0336n")
+
+
+def test_r2_the_digit_run_cache_key_gives_the_same_answer():
+    check = cb._Health()
+    for text in ("hiv_2", "hiv_22", "hiv22", "pregnancy2", "a1b2c3", "dia3betes", "2026-10-01 at 10:00 UTC"):
+        assert check(text) == cb._Health()(text) == cb.has_health_term(text, deep=True)
+    assert check("hiv_2") and check("hiv_987") and not check("dia3betes")
+
+
+def _adversarial_ids(n, length, part, seed):
+    rnd = random.Random(seed)
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    out = []
+    for i in range(n):
+        tag = f".{i:05d}"
+        body = ".".join("".join(rnd.choice(letters) for _ in range(part)) for _ in range(length // (part + 1) + 1))
+        body = body[:length - len(tag)]
+        out.append((body[:-1] + "q" if body.endswith(".") else body) + tag)
+    return out
+
+
+def _screen(records, **kw):
+    start = time.process_time()
+    b = cb.build_brief(req(**kw), records)
+    page = cb.render(b)
+    return time.process_time() - start, b, page
+
+
+@pytest.mark.parametrize("part", [1, 2, 3])
+def test_r2_the_whole_screen_at_the_bound_with_adversarial_ids(part):
+    """Ruling 3: build + render under 2 s CPU at MAX_RECORDS with ids of 64 characters made of many distinct short
+    parts (every one checked deep), as texts, as conflict pairs and as calls naming one shared summary."""
+    m = cb.MAX_RECORDS - 1
+    ids = _adversarial_ids(m, cb.ID_CHECKED_MAX, part, part)
+    assert {len(x) for x in ids} == {cb.ID_CHECKED_MAX} and len(set(ids)) == m
+    texts = [contact()] + [msg(x, ts(1 + i % 9)) for i, x in enumerate(ids)]
+    pairs = [contact()] + [dict(call(ids[i // 2], ts(1)), duration_seconds=i % 2) for i in range(m)]
+    shared = [contact(), summ("tr-1")] + [call(x, ts(1), "tr-1") for x in ids[:m - 1]]
+    for recs in (texts, pairs, shared):
+        assert len(recs) <= cb.MAX_RECORDS
+        elapsed, b, page = _screen(recs)
+        assert b.lines and elapsed < 2, elapsed
+
+
+def test_r2_ids_over_64_characters_are_withheld_without_a_check_at_the_bound():
+    """probes/shapes_budget.py: 127-character dotted ids are never checked, only withheld."""
+    m = cb.MAX_RECORDS - 1
+    dotted = [(".".join("abcdefghij"[(i + k) % 10] for k in range(60)) + f".{i:05d}")[:128] for i in range(m)]
+    elapsed, b, page = _screen([contact()] + [call(x, ts(1)) for x in dotted])
+    assert elapsed < 2, elapsed
+    assert dotted[0] not in page and dotted[-1] not in page and page.count("[id withheld]") == m
+
+
+def test_r2_the_promise_shape_at_the_bound_including_render():
+    recs = [contact()]
+    for i in range((cb.MAX_RECORDS - 1) // 4):
+        t = f"2026-{1 + i % 12:02d}-{1 + i % 28:02d}T{i % 24:02d}:{i % 60:02d}:{(i // 60) % 60:02d}Z"
+        recs += [call(f"call-{i}", t, f"tr-{i}", ticket=f"tkt-{i}"),
+                 summ(f"tr-{i}", callback=N, action=f"Call back at {N}."),
+                 ticket(f"tkt-{i}", t, "open", ("complaint",), due=t),
+                 call(f"out-{i}", t, direction="outbound", outcome="answered" if i % 2 else "missed")]
+    elapsed, b, page = _screen(recs, now="2027-01-01T00:00:00Z")
+    assert len(b.promises) == (cb.MAX_RECORDS - 1) // 4 and elapsed < 2, elapsed
 
 
 # --------------------------------------------------------------------------------------------------- validation
@@ -712,7 +887,7 @@ def test_pure_standard_library_no_clock_no_network():
     imported = {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | \
         {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     assert imported <= {"__future__", "bisect", "calendar", "re", "unicodedata", "dataclasses", "datetime", "typing",
-                        "call_summarizer", "consent_keeper"}
+                        "call_summarizer", "consent_keeper", "lookalikes"}
     text = SRC.read_text(encoding="utf-8")
     for banned in ("datetime.now", "utcnow", "time.time", "today(", "random", "socket", "httpx", "open("):
         assert banned not in text, banned
