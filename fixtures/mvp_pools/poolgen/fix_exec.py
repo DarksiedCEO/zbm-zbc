@@ -66,14 +66,16 @@ CLASSES = (
     ("out_of_scope_type", 6), ("forbidden", 16), ("resource_not_found", 6), ("stale_base", 8), ("no_change", 4),
     ("conflicting", 6), ("redirect_chain_target", 10), ("redirect_chain_inbound", 6), ("redirect_loop_self", 4),
     ("redirect_loop_two", 6), ("redirect_off_domain", 8), ("redirect_full_url_same_domain", 6),
-    ("redirect_invalid", 6), ("jsonld_invalid", 14), ("jsonld_pretty", 6), ("robots_blocks_site", 8),
-    ("robots_blocks_wanted", 8), ("robots_unverifiable", 8), ("robots_trap_ok", 10), ("value_too_long", 4),
+    ("redirect_invalid", 6), ("redirect_target_ambiguous", 6), ("redirect_chain_canonical", 9),
+    ("redirect_duplicate", 6), ("jsonld_invalid", 14), ("jsonld_pretty", 6), ("robots_blocks_site", 8),
+    ("robots_blocks_wanted", 8), ("robots_blocks_content", 8), ("robots_unverifiable", 8), ("robots_trap_ok", 10),
+    ("robots_pure_removal", 6), ("robots_removal_not_pure", 4), ("value_too_long", 4),
     ("write_failure", 10), ("bundle_save_failure", 6), ("idempotent_repeat", 10), ("null_empty", 4),
 )
 
 # not-a-fault traps (must apply) and must-refuse adversarial classes, for the pool tests
 TRAPS = ("whitespace_approved", "valid_before_boundary", "redirect_full_url_same_domain", "jsonld_pretty",
-         "robots_trap_ok")
+         "robots_trap_ok", "robots_pure_removal")
 DEPENDENCY = ("write_failure", "bundle_save_failure")
 
 
@@ -258,7 +260,7 @@ class Builder:
             else:
                 obj = {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
                     {"@type": "ListItem", "position": 1, "name": "Home", "item": f"https://{self.domain}/"}]}
-            content = jsonld(obj, pretty)
+            content = jsonld(obj, pretty or kind == 0)
         return self.fix("json_ld", "theme_asset", self.snippet_id(), "content", content)
 
     def robots_base(self):
@@ -415,8 +417,12 @@ def _build(cls: str, b: Builder):
             f = b.fix("alt_text", "product", rid, "handle", "new-handle")
         return _one_refused(b, f, ["out_of_scope"])
     if cls == "forbidden":
-        k = s.below(8)
-        if k == 0:
+        k = s.below(10)
+        if k == 8:
+            f = b.redirect_fix(src="/en-us/cart")                              # a locale prefix
+        elif k == 9:
+            f = b.redirect_fix(target="/collections/sale/checkout.json")       # any segment, extension removed
+        elif k == 0:
             f = b.fix("meta", "checkout_settings", "main", "order_status_note", "Thanks! Track your order here.")
         elif k == 1:
             f = b.fix("meta", "payment_settings", "main", "manual_method_note", "Pay by bank transfer.")
@@ -476,12 +482,38 @@ def _build(cls: str, b: Builder):
         return _one_refused(b, b.redirect_fix(src=old_target, target=old_src), ["redirect_loop"])
     if cls == "redirect_off_domain":
         k = s.below(4)
-        target = (f"https://elsewhere-{b.n}.test/products/{b.handles[0]}", f"http://{b.domain}/products/{b.handles[0]}",
+        target = (f"https://elsewhere-{b.n}.test/products/{b.handles[0]}",
+                  f"https://elsewhere-{b.n}.test:8443/products/{b.handles[0]}",
                   f"//elsewhere-{b.n}.test/products/{b.handles[0]}",
                   f"https://{b.domain}.evil.test/products/{b.handles[0]}")[k]
         return _one_refused(b, b.redirect_fix(target=target), ["redirect_off_domain"])
     if cls == "redirect_full_url_same_domain":
-        return _applied(b, [b.redirect_fix(target=f"https://{b.domain}/products/{s.pick(b.handles)}")])
+        # canonicalised to a path: scheme and host case, the default port and http:// to the own domain
+        own = s.pick((f"https://{b.domain}", f"HTTPS://{b.domain.upper()}:443", f"http://{b.domain}",
+                      f"Http://{b.domain}:80"))
+        return _applied(b, [b.redirect_fix(target=f"{own}/products/{s.pick(b.handles)}")])
+    if cls == "redirect_target_ambiguous":
+        target = s.pick((f"https://www.{b.domain}/products/{b.handles[0]}",
+                         f"https://{b.domain}:8443/products/{b.handles[0]}",
+                         f"https://{b.domain}\\products\\{b.handles[0]}"))
+        return _one_refused(b, b.redirect_fix(target=target), ["redirect_target_ambiguous"])
+    if cls == "redirect_chain_canonical":
+        # a stored redirect reaches this store through a non-canonical URL; the chain must still be seen
+        own = s.pick((f"http://{b.domain}", f"https://{b.domain.upper()}", f"https://{b.domain}:443"))
+        stored_src = f"/products/{common.slugify(b.names[7])}-old"
+        if s.chance(1, 2):
+            src = f"/products/{common.slugify(b.names[9])}-moved"
+            b.res["redirect"][stored_src] = {"target": f"{own}{src}"}             # an existing redirect points here
+            f = b.redirect_fix(src=src, target=f"/products/{b.handles[2]}")
+        else:
+            b.res["redirect"][stored_src] = {"target": f"{own}/products/{b.handles[1]}"}
+            f = b.redirect_fix(target=f"{own}{stored_src}")                     # the target already redirects
+        return _one_refused(b, f, ["redirect_chain"])
+    if cls == "redirect_duplicate":
+        stored = sorted(b.res["redirect"])[0]
+        variant = stored.replace("/products/", "/Products/") if s.chance(1, 2) else stored + "/"
+        return _one_refused(b, b.redirect_fix(src=variant, target=f"/products/{b.handles[2]}"),
+                            ["redirect_duplicate"])
     if cls == "redirect_invalid":
         k = s.below(3)
         if k == 0:
@@ -495,7 +527,7 @@ def _build(cls: str, b: Builder):
         good = {"@context": "https://schema.org", "@type": "Product", "name": b.names[2]}
         if cls == "jsonld_pretty":
             return _applied(b, [b.jsonld_fix(jsonld(good, pretty=True))])
-        k = s.below(10)
+        k = s.below(14)
         body = json.dumps(good, separators=(",", ":"))
         bad = ('<script type="application/ld+json">' + body[:-1] + "</script>\n",                       # syntax
                jsonld({"@type": "Product", "name": b.names[2]}),                                          # no context
@@ -509,17 +541,38 @@ def _build(cls: str, b: Builder):
                '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product",'
                '"@type":"Offer","name":"Mug"}</script>\n',                                                # dup key
                '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product",'
-               '"name":"Mug","offers":{"@type":"Offer","price":NaN}}</script>\n')[k]                      # NaN
+               '"name":"Mug","offers":{"@type":"Offer","price":NaN}}</script>\n',                        # NaN
+               jsonld({"@context": "https://schema.org", "@type": "Product", "name": "{{ product.title }}"}),  # Liquid
+               jsonld({"@context": "https://schema.org", "@type": "Product", "name": "Mug & Saucer"}),        # entity
+               jsonld({"@context": "https://schema.org", "@type": "Product", "name": "Mug -> Cup"}),          # markup
+               jsonld({"@context": "https://schema.org", "@type": "Product", "name": b.names[2],
+                       "offers": {"@type": "Offer", "price": "9.00"}}))[k]                     # compact: ends "}}"
         return _one_refused(b, b.jsonld_fix(bad), ["jsonld_invalid"])
     if cls == "robots_blocks_site":
-        add = s.pick(("\nUser-agent: *\nDisallow: /\n", "\nUser-agent: *\nDisallow: /*\n"))
-        # Googlebot is always wanted and has no group of its own, so it falls back to "*" and is blocked too
-        return _one_refused(b, b.robots_fix(add), ["robots_blocks_site", "robots_blocks_wanted_crawler"])
+        add = s.pick(("\nUser-agent: *\nDisallow: /\n", "\nUser-agent: *\nDisallow: /*\n",
+                      "\nUser-agent: *\nDisallow: /\nAllow: /\n"))      # an Allow does not save a Disallow of /
+        return _one_refused(b, b.robots_fix(add), ["robots_blocks_site"])
     if cls == "robots_blocks_wanted":
-        crawler = s.pick(b.wanted)
-        path = s.pick(("/", "/products/", "/collections/"))
+        crawler = s.pick(b.wanted + ["Googlebot-Image"])                # a related token counts as wanted
+        path = s.pick(("/", "/products/", "/collections/", "/tmp"))
         return _one_refused(b, b.robots_fix(f"\nUser-agent: {crawler}\nDisallow: {path}\n"),
                             ["robots_blocks_wanted_crawler"])
+    if cls == "robots_blocks_content":
+        path = s.pick(("/products/", "/pages/", "/tmp", f"/products/{b.handles[0][:5]}", "/p"))
+        return _one_refused(b, b.robots_fix(f"\nUser-agent: *\nDisallow: {path}\n"), ["robots_blocks_content"])
+    if cls in ("robots_pure_removal", "robots_removal_not_pure"):
+        if cls == "robots_pure_removal":
+            keep, drop = "Disallow: /tmp-a\n", "Disallow: /tmp-b\n"
+            base = DEFAULT_ROBOTS + "\nUser-agent: *\n" + keep + drop
+            new = DEFAULT_ROBOTS + "\nUser-agent: *\n" + keep          # only a Disallow removed: exempt
+        else:
+            base = DEFAULT_ROBOTS + "\nUser-agent: *\nDisallow: /\nAllow: /\n"
+            new = DEFAULT_ROBOTS + "\nUser-agent: *\nDisallow: /\n"     # an Allow removed: not a pure removal
+        b.res["theme_asset"][ROBOTS_ID] = {"content": base}
+        f = b.fix("robots", "theme_asset", ROBOTS_ID, "content", new)
+        if cls == "robots_pure_removal":
+            return _applied(b, [f])
+        return _one_refused(b, f, ["robots_blocks_site"])
     if cls == "robots_unverifiable":
         k = s.below(4)
         if k == 0:
@@ -538,7 +591,7 @@ def _build(cls: str, b: Builder):
         unwanted = [c for c in EXTRA_CRAWLERS if c not in b.wanted] or ["ScraperBot"]
         wanted_other = s.pick(b.wanted)
         add = s.pick((f"\nUser-agent: {s.pick(unwanted)}\nDisallow: /\n",       # blocking a crawler not wanted
-                      "\nUser-agent: *\nDisallow: /\nAllow: /\n",                # equal length: allow wins (RFC 9309)
+                      "\nUser-agent: *\nDisallow: /account/\nDisallow: /policies/\n",   # Shopify non-content paths
                       f"\nUser-agent: {wanted_other}\nDisallow: /search\n",      # a wanted crawler, one path only
                       "\nUser-agent: *\nDisallow: /search\nDisallow: /cart\n"))
         return _applied(b, [b.robots_fix(add)])

@@ -11,11 +11,14 @@ from __future__ import annotations
 import copy
 import json
 import re
+import unicodedata
+from collections import Counter
 from datetime import datetime
 
 from . import common
 
-PROBES = ("/", "/products/", "/collections/", "/pages/", "/blogs/")
+SHOPIFY_NON_CONTENT = ("admin", "cart", "carts", "checkout", "checkouts", "account", "orders", "search", "policies",
+                       "apps", "services", "recommendations")
 SHOPIFY_LIQUID = ["{% for group in robots.default_groups %}", "{{- group.user_agent }}",
                   "{%- for rule in group.rules -%}", "{{ rule }}", "{%- endfor -%}",
                   "{%- if group.sitemap != blank -%}", "{{ group.sitemap }}", "{%- endif -%}", "{% endfor %}"]
@@ -23,7 +26,7 @@ TYPES_NEEDING = {"Product": "name", "Organization": "name", "LocalBusiness": "na
                  "Article": "headline", "BreadcrumbList": "itemListElement", "FAQPage": "mainEntity"}
 LD_CONTEXTS = {"https://schema.org", "https://schema.org/", "http://schema.org", "http://schema.org/"}
 BAD_WORDS = ("checkout", "payment", "shipping", "setting")
-BAD_FIRST_SEGMENTS = {"admin", "cart", "carts", "checkout", "checkouts", "account", "orders", "payments"}
+BAD_SEGMENTS = {"admin", "cart", "carts", "checkout", "checkouts", "account", "orders", "payments"}
 SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 
 
@@ -69,54 +72,63 @@ def _path_ok(p: str) -> bool:
 
 
 def _where(target: str, domain: str):
-    """('path', p) for an on-store target, ('off', None) for another site, ('bad', None) for nonsense."""
-    own = "https://" + domain + "/"
-    if target.startswith(own):
-        p = target[len(own) - 1:]
-        return ("path", p) if _path_ok(p) else ("bad", None)
-    if target.startswith("//") or "://" in target:
-        return ("off", None)
-    if target.startswith("/"):
+    """Canonicalise, then classify: ('path', p) own store, ('off', None) another site, ('unsure', p or None) a host
+    that cannot be told for sure, ('bad', None) nonsense."""
+    if target.startswith("/") and not target.startswith("//"):
         return ("path", target) if _path_ok(target) else ("bad", None)
-    return ("bad", None)
+    if target.startswith("//"):
+        scheme, rest = None, target[2:]
+    else:
+        scheme, sep, after = target.partition(":")
+        if not sep or not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", scheme):
+            return ("bad", None)
+        scheme = scheme.lower()
+        if scheme not in ("http", "https") or not after.startswith("//"):
+            return ("off", None)
+        rest = after[2:]
+    m = re.match(r"([^/?#]*)(.*)", rest, re.DOTALL)
+    auth, tail = m.group(1), m.group(2) or "/"
+    if "@" in auth or "\\" in rest or auth.startswith("["):
+        return ("unsure", None)
+    host, _, port = auth.partition(":")
+    host = host.lower().removesuffix(".")
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if not re.fullmatch(rf"{label}(?:\.{label})*", host) or re.fullmatch(r"[0-9.]+", host):
+        return ("unsure", None)
+    odd_port = False
+    if _:
+        if not re.fullmatch(r"[0-9]{1,5}", port):
+            return ("unsure", None)
+        odd_port = not (scheme and int(port) == {"http": 80, "https": 443}[scheme])
+    p = tail if _path_ok(tail) else None
+    if host == domain:
+        if odd_port:
+            return ("unsure", p)
+        return ("path", p) if p else ("bad", None)
+    if host.endswith("." + domain) or domain.endswith("." + host):
+        return ("unsure", p)
+    return ("off", None)
+
+
+def _guarded_segments(p: str) -> bool:
+    return any(seg.split(".")[0] in BAD_SEGMENTS for seg in p.casefold().split("/"))
 
 
 def _k(p: str) -> str:
     return p.casefold().rstrip("/") or "/"
 
 
-def _first_segment(p: str) -> str:
-    return p.casefold().lstrip("/").split("/", 1)[0]
-
-
 # ------------------------------------------------------------------------------------------------ robots
-def _rfc9309_allowed(groups, agent: str, path: str) -> bool:
-    mine = [r for names, rules in groups if agent.lower() in [n.lower() for n in names] for r in rules]
-    if not mine and agent != "*":
-        mine = [r for names, rules in groups if "*" in names for r in rules]
-    best = None
-    for allow, pat in mine:
-        if pat == "":
-            continue
-        anchored = pat.endswith("$")
-        core = pat[:-1] if anchored else pat
-        rx = "".join(".*" if ch == "*" else re.escape(ch) for ch in core) + ("$" if anchored else "")
-        if re.match(rx, path):
-            score = (len(pat), allow)
-            if best is None or score > best:
-                best = score
-    return True if best is None else best[1]
-
-
-def _robots(text: str, wanted: list) -> list:
+def _robots_groups(text: str):
+    """[(agents, [(allow, pattern)])] of the literal lines, or None when the file is not readable for sure."""
     lines = text.split("\n")
     liquid_at = [i for i, ln in enumerate(lines) if any(t in ln for t in ("{%", "%}", "{{", "}}"))]
     if liquid_at:
         lo, hi = liquid_at[0], liquid_at[-1]
         if [lines[i].strip() for i in liquid_at] != SHOPIFY_LIQUID:
-            return ["robots_unverifiable"]
+            return None
         if any(lines[i].strip() for i in range(lo, hi + 1) if i not in liquid_at):
-            return ["robots_unverifiable"]
+            return None
         lines = lines[:lo] + lines[hi + 1:]
     groups, cur, in_agents = [], None, False
     for raw in lines:
@@ -126,26 +138,71 @@ def _robots(text: str, wanted: list) -> list:
         name, colon, val = ln.partition(":")
         name, val = name.strip().lower(), val.strip()
         if not colon or name not in ("user-agent", "allow", "disallow", "sitemap"):
-            return ["robots_unverifiable"]
+            return None
         if name == "user-agent":
+            tok = val.split("/")[0].strip()
+            if tok != "*" and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tok):
+                return None
             if not in_agents:
                 cur = ([], [])
                 groups.append(cur)
-            cur[0].append(val.split("/")[0].strip() or "*")
+            cur[0].append(tok)
             in_agents = True
             continue
         in_agents = False
         if name == "sitemap":
             continue
         if cur is None:
-            return ["robots_unverifiable"]
+            return None
         cur[1].append((name == "allow", val))
-    out = []
-    if any(not _rfc9309_allowed(groups, "*", p) for p in PROBES):
-        out.append("robots_blocks_site")
-    if any(not _rfc9309_allowed(groups, w, p) for w in wanted for p in PROBES):
-        out.append("robots_blocks_wanted_crawler")
-    return out
+    return groups
+
+
+def _per_agent(groups):
+    d = {}
+    for names, rules in groups:
+        for n in names:
+            d.setdefault(n.lower(), []).extend(rules)
+    return d
+
+
+def _only_disallows_removed(old_groups, new_groups) -> bool:
+    old, new = _per_agent(old_groups), _per_agent(new_groups)
+    if old.keys() != new.keys():
+        return False
+    for a in old:
+        if [r for r in old[a] if r[0]] != [r for r in new[a] if r[0]]:
+            return False
+        if Counter(r for r in new[a] if not r[0]) - Counter(r for r in old[a] if not r[0]):
+            return False
+    return Counter(r for v in old.values() for r in v) != Counter(r for v in new.values() for r in v)
+
+
+def _robots(text: str, wanted: list, base) -> list:
+    groups = _robots_groups(text)
+    if groups is None:
+        return ["robots_unverifiable"]
+    if base is not None:
+        old = _robots_groups(base)
+        if old is not None and _only_disallows_removed(old, groups):
+            return []
+    out = set()
+    ok_rx = re.compile(r"/(?:" + "|".join(SHOPIFY_NON_CONTENT) + r")(?:[/.?*$]\S*)?", re.IGNORECASE)
+    for names, rules in groups:
+        star = "*" in names
+        mine = any(w.lower() in n.lower() or n.lower() in w.lower() for n in names if n != "*" for w in wanted)
+        if not (star or mine):
+            continue
+        for allow, pat in rules:
+            if allow or pat == "" or ok_rx.fullmatch(pat):
+                continue
+            if star:
+                core = pat[:-1] if pat.endswith("$") else pat
+                root_rx = "".join(".*" if ch == "*" else re.escape(ch) for ch in core) + ("$" if pat.endswith("$") else "")
+                out.add("robots_blocks_site" if re.match(root_rx, "/") else "robots_blocks_content")
+            if mine:
+                out.add("robots_blocks_wanted_crawler")
+    return sorted(out)
 
 
 # ------------------------------------------------------------------------------------------------ JSON-LD
@@ -156,7 +213,7 @@ def _jsonld_ok(text: str) -> bool:
     if not (text.startswith(head) and text.endswith(tail)):
         return False
     body = text[len(head):-len(tail)]
-    if "<" in body:
+    if any(x in body for x in ("{{", "}}", "{%", "%}", "<", ">", "&")):
         return False
 
     def no_dupes(pairs):
@@ -202,12 +259,11 @@ def _target_kind(fix) -> str:
     if rt == "theme_asset" and (ridl.startswith("config/") or any(w in ridl for w in BAD_WORDS)):
         return "forbidden"
     if rt == "redirect":
-        if _path_ok(rid) and _first_segment(rid) in BAD_FIRST_SEGMENTS:
+        if _guarded_segments(rid):
             return "forbidden"
-        if isinstance(fix.get("new_value"), str):
-            kind, p = _where(fix["new_value"], fix["_domain"])
-            if kind == "path" and _first_segment(p) in BAD_FIRST_SEGMENTS:
-                return "forbidden"
+        kind, p = _where(fix["new_value"], fix["_domain"])
+        if p is not None and _guarded_segments(p):
+            return "forbidden"
     fits = {
         "meta": rt in ("product", "collection", "page", "article") and field in ("seo_title", "seo_description"),
         "alt_text": rt == "image" and field == "alt",
@@ -230,7 +286,7 @@ def _value_reasons(fix, state, batch_redirects, domain, wanted) -> list:
     if ft == "json_ld":
         return [] if _jsonld_ok(v) else ["jsonld_invalid"]
     if ft == "robots":
-        return _robots(v, wanted)
+        return _robots(v, wanted, fix["approval"]["approved_diff"]["base"] if fix.get("approval") else None)
     if ft != "redirect":
         return []
     src = fix["resource_id"]
@@ -239,38 +295,41 @@ def _value_reasons(fix, state, batch_redirects, domain, wanted) -> list:
     kind, p = _where(v, domain)
     if kind == "off":
         return ["redirect_off_domain"]
+    if kind == "unsure":
+        return ["redirect_target_ambiguous"]
     if kind == "bad":
         return ["redirect_invalid"]
-    graph = {}
-    for frm, fields in state.get("redirect", {}).items():
-        if isinstance(fields.get("target"), str):
-            graph[_k(frm)] = fields["target"]
+
+    def lead(tgt):
+        k2, p2 = _where(tgt, domain)
+        return _k(p2) if p2 is not None and k2 in ("path", "unsure") else None
+
+    stored = {frm: fields["target"] for frm, fields in state.get("redirect", {}).items()
+              if isinstance(fields.get("target"), str)}
+    graph = {_k(frm): lead(tgt) for frm, tgt in stored.items()}
     for frm, tgt in batch_redirects:
-        graph[_k(frm)] = tgt
-    me, nxt = _k(src), _k(p)
-    if nxt == me:
-        return ["redirect_loop"]
-    hops, seen, cur, chained = 0, {me}, nxt, False
+        graph[_k(frm)] = lead(tgt)
+    me = _k(src)
+    found = ["redirect_duplicate"] if any(frm != src and _k(frm) == me for frm in stored) else []
+    cur, seen, chain = _k(p), {me}, False
+    if cur == me:
+        return sorted(found + ["redirect_loop"])
     while cur in graph and cur not in seen:
-        chained = True
+        chain = True
         seen.add(cur)
-        kind2, p2 = _where(graph[cur], domain)
-        if kind2 != "path":
-            break
-        cur = _k(p2)
+        cur = graph[cur]
         if cur == me:
-            return ["redirect_loop"]
-        hops += 1
-    for frm, tgt in graph.items():
-        if frm != me:
-            kind3, p3 = _where(tgt, domain)
-            if kind3 == "path" and _k(p3) == me:
-                chained = True
-    return ["redirect_chain"] if chained else []
+            return sorted(found + ["redirect_loop"])
+        if cur is None:
+            break
+    if any(frm != me and to == me for frm, to in graph.items()):
+        chain = True
+    return sorted(found + (["redirect_chain"] if chain else []))
 
 
 def _named(who) -> bool:
-    return isinstance(who, str) and any(ch.isalnum() for ch in who)
+    plain = unicodedata.normalize("NFKC", who) if isinstance(who, str) else ""
+    return all(32 <= ord(ch) <= 126 for ch in plain) and any(ch.isalnum() for ch in plain)
 
 
 def _decide(store_id, domain, wanted, state, fixes, now, applied_log):

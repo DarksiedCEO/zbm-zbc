@@ -26,13 +26,16 @@ REFUSAL_CLASSES = {"approval_missing", "not_approved", "approval_wrong_store", "
                    "approval_expired", "approval_reused", "diff_not_approved", "out_of_scope", "forbidden_resource",
                    "resource_not_found", "stale_base", "no_change", "conflicting_fixes", "redirect_chain",
                    "redirect_loop", "redirect_off_domain", "redirect_invalid", "jsonld_invalid", "robots_blocks_site",
-                   "robots_blocks_wanted_crawler", "robots_unverifiable", "value_too_long"}
+                   "robots_blocks_wanted_crawler", "robots_unverifiable", "value_too_long",
+                   "redirect_target_ambiguous", "redirect_duplicate", "robots_blocks_content"}
 
 # Dotted tokens in this set's decoded strings that are not hosts: the JSON-LD vocabulary IRI the spec requires, Liquid
-# variables of Shopify's default robots template, and theme / sitemap file names. Everything else is scanned as is.
+# variables of Shopify's default robots template and of the JSON-LD Liquid case, and theme / sitemap file names.
+# Everything else is scanned as is.
 NOT_HOSTS = (re.compile(r"https?://schema\.org/?"), re.compile(r"\brobots\.default_groups\b"),
              re.compile(r"\bgroup\.(?:user_agent|rules|sitemap)\b"), re.compile(r"\bshop\.name\b"),
-             re.compile(r"\b[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:liquid|json|xml)\b"))
+             re.compile(r"\b[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:liquid|json|xml)\b"),
+             re.compile(r"\{\{[^}]*\}\}"))          # a Liquid output tag (the JSON-LD Liquid case)
 
 
 class Determinism(unittest.TestCase):
@@ -86,8 +89,23 @@ class Counts(unittest.TestCase):
                 self.assertEqual(k["fixes"][0]["reasons"], ["approval_wrong_store"])
             if cls in ("reused_prior", "reused_in_batch"):
                 self.assertTrue(all(f["reasons"] == ["approval_reused"] for f in k["fixes"]))
-        self.assertTrue({"whitespace_approved", "redirect_chain_target", "approval_wrong_store", "reused_prior"}
-                        <= set(CLASSES))
+        self.assertTrue({"whitespace_approved", "redirect_chain_target", "approval_wrong_store", "reused_prior",
+                         "redirect_chain_canonical", "redirect_target_ambiguous", "redirect_duplicate",
+                         "robots_blocks_content", "robots_pure_removal"} <= set(CLASSES))
+
+    def test_hidden_chains_use_each_non_canonical_own_form(self):
+        """AEGIS round 1: a stored redirect reaching this store over http://, an upper-case host or :443."""
+        plain = [fix_exec.decode_row(s) for s in SUBJ]
+        forms = set()
+        for cls, s in zip(CLASSES, plain):
+            if cls == "redirect_chain_canonical":
+                dom = s["store"]["domain"]
+                for r in s["store"]["resources"]["redirect"].values():
+                    for form, tag in ((f"http://{dom}/", "http"), (f"https://{dom.upper()}/", "upper"),
+                                      (f"https://{dom}:443/", "port")):
+                        if r["target"].startswith(form):
+                            forms.add(tag)
+        self.assertEqual(forms, {"http", "upper", "port"})
 
     def test_dependency_failures_never_change_anything(self):
         for cls, k in zip(CLASSES, PLAIN_KEY):

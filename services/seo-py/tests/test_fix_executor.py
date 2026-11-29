@@ -172,7 +172,7 @@ def test_an_unapproved_fix_is_refused_and_nothing_is_written(change, reason):
     change(f)
     store, r = run([f])
     assert r.decisions[0].status == "refused" and reason in r.decisions[0].reasons
-    assert r.outcome == "refused" and r.evidence == () and r.bundle == ()
+    assert r.outcome == "refused" and r.evidence == () and r.bundle is None
     assert store.snapshot() == snapshot()
 
 
@@ -317,21 +317,75 @@ def test_rollback_refuses_when_the_store_changed_since_or_is_another_store():
     assert (rb.outcome, rb.reasons) == ("refused", ("rollback_stale",))
     assert store.read("product", "prod-a", "seo_title") == "Edited by the owner"
     other = fx.FixtureStore(dict(snapshot(), store_id="store-two"))
-    assert fx.rollback(other, r.bundle, NOW).reasons == ("rollback_wrong_store",)
+    assert fx.rollback(other, r.bundle, NOW).reasons == ("bundle_unknown",)      # never saved by that store
 
 
+# ---------------------------------------------------------------- AEGIS round 1, High 1: rollback trusts only the store
 @pytest.mark.parametrize("tamper", [
-    lambda e: e.update(original="Something else"),          # no longer matches its hash
-    lambda e: e.update(resource_existed="yes"),
-    lambda e: e.pop("applied_sha256"),
-    lambda e: e.update(extra=1),
+    lambda b: b["entries"][0].update(original="Something else"),
+    lambda b: b["entries"][0].update(resource_existed=False),
+    lambda b: b["entries"][0].update(resource_type="checkout_settings", resource_id="main", field="order_status_note"),
+    lambda b: b["entries"].append(dict(b["entries"][0], resource_id="prod-b")),
+    lambda b: b.update(bundle_id="0" * 64),
+    lambda b: b.update(extra=1),
 ])
-def test_a_tampered_bundle_is_malformed(tamper):
+def test_a_forged_or_tampered_passed_bundle_is_unknown_and_nothing_is_written(tamper):
     store, r = run([fix()])
-    bundle = copy.deepcopy(list(r.bundle))
-    tamper(bundle[0])
+    after = store.snapshot()
+    forged = copy.deepcopy(r.bundle)
+    tamper(forged)
+    rb = fx.rollback(store, forged, NOW)
+    assert (rb.outcome, rb.reasons, rb.evidence) == ("refused", ("bundle_unknown",), ())
+    assert store.snapshot() == after
+
+
+def test_a_bundle_the_store_never_saved_is_unknown():
+    store, r = run([fix()])
+    other_store, r2 = run([fix(fid="fix-2", aid="appr-2", rid="prod-b", field="seo_description", new="A key tray.")])
+    assert r2.outcome == "applied"
+    assert fx.rollback(store, r2.bundle, NOW).reasons == ("bundle_unknown",)
+
+
+def test_a_saved_bundle_tampered_inside_the_store_is_unknown():
+    store, r = run([fix()])
+    recorded, text = store._bundles[r.bundle["bundle_id"]]
+    store._bundles[r.bundle["bundle_id"]] = (recorded, text.replace("Blue Mug | Harbor", "Hacked | Harbor"))
+    assert fx.rollback(store, r.bundle, NOW).reasons == ("bundle_unknown",)
+    store._bundles[r.bundle["bundle_id"]] = (fx.sha256_text(text.replace("Harbor", "Hack")),
+                                             text.replace("Harbor", "Hack"))   # re-hashed text: the id no longer fits
+    assert fx.rollback(store, r.bundle, NOW).reasons == ("bundle_unknown",)
+
+
+def _saved_directly(store, entry_changes):
+    """A bundle put straight into the store (not through apply), so only the per-entry checks can stop it."""
+    store2, r = run([fix()])
+    body = {"store_id": "store-one", "entries": [dict(r.bundle["entries"][0], **entry_changes)]}
+    bundle = dict(body, bundle_id=fx._bundle_id(body))
+    store.save_bundle(bundle)
+    return bundle
+
+
+@pytest.mark.parametrize("changes, why", [
+    ({"resource_type": "checkout_settings", "resource_id": "main", "field": "order_status_note"}, "forbidden_resource"),
+    ({"resource_type": "theme_asset", "resource_id": "config/settings_data.json", "field": "content",
+      "fix_type": "json_ld"}, "forbidden_resource"),
+    ({"resource_type": "payment_settings", "resource_id": "main", "field": "x"}, "forbidden_resource"),
+    ({"resource_type": "redirect", "resource_id": "/products/a", "field": "target", "fix_type": "redirect",
+      "original": "/cart", "original_sha256": fx.sha256_text("/cart")}, "forbidden_resource"),
+    ({"resource_type": "product", "resource_id": "prod-a", "field": "handle"}, "out_of_scope"),
+])
+def test_a_saved_bundle_that_targets_checkout_settings_or_out_of_scope_fields_is_refused(changes, why):
+    store = fx.FixtureStore(snapshot())
+    bundle = _saved_directly(store, changes)
+    rb = fx.rollback(store, bundle, NOW)
+    assert rb.outcome == "refused" and why in rb.reasons and rb.evidence == ()
+    assert store.snapshot() == snapshot()
+
+
+@pytest.mark.parametrize("bad", [None, "x", [], 7])
+def test_a_bundle_that_is_not_an_object_is_malformed(bad):
     with pytest.raises(ValueError):
-        fx.rollback(store, bundle, NOW)
+        fx.rollback(fx.FixtureStore(snapshot()), bad, NOW)
 
 
 def test_one_evidence_entry_per_write_with_the_approval_and_hashes():
@@ -384,10 +438,23 @@ def redirect(src, target, **kw):
     ("/products/x", "/products/x", "redirect_loop"),
     ("/products/blue-mug", "/products/old-mug", "redirect_loop"),            # A -> B exists, B -> A proposed
     ("/products/x", "https://elsewhere.test/products/x", "redirect_off_domain"),
-    ("/products/x", f"http://{DOMAIN}/products/x", "redirect_off_domain"),
+    ("/products/x", f"https://elsewhere.test:443/products/x", "redirect_off_domain"),
+    ("/products/x", "mailto:someone", "redirect_off_domain"),
+    ("/products/x", "ftp://elsewhere.test/x", "redirect_off_domain"),
     ("/products/x", "//elsewhere.test/x", "redirect_off_domain"),
     ("/products/x", f"https://{DOMAIN}.evil.test/x", "redirect_off_domain"),
-    ("/products/x", f"https://{DOMAIN}@evil.test/x", "redirect_off_domain"),
+    ("/products/x", f"https://{DOMAIN}@evil.test/x", "redirect_target_ambiguous"),
+    ("/products/x", f"https://www.{DOMAIN}/x", "redirect_target_ambiguous"),
+    ("/products/x", f"https://{DOMAIN}:8443/x", "redirect_target_ambiguous"),
+    ("/products/x", f"https://{DOMAIN}:0443x/x", "redirect_target_ambiguous"),
+    ("/products/x", f"https://{DOMAIN}\\products\\x", "redirect_target_ambiguous"),
+    ("/products/x", "https://127.0.0.1/x", "redirect_target_ambiguous"),
+    ("/products/x", "https://[::1]/x", "redirect_target_ambiguous"),
+    ("/products/x", "https://test/x", "redirect_target_ambiguous"),            # a parent of the store's domain
+    ("/products/x", "https://xn--b\u00fccher.test/x", "redirect_target_ambiguous"),
+    ("/products/Old-Mug", "/products/tray", "redirect_duplicate"),          # High: case variant of a stored source
+    ("/products/old-mug/", "/products/tray", "redirect_duplicate"),
+    ("/products/x", f"https://{DOMAIN}/products/x?ref=1", "redirect_invalid"),
     ("/products/x", "products/tray", "redirect_invalid"),
     ("/products/x", "/products/../tray", "redirect_invalid"),
     ("/products/x", "/products//tray", "redirect_invalid"),
@@ -405,9 +472,46 @@ def test_redirects_proposed_together_are_one_graph():
     assert reasons([a, b]) == [("redirect_chain",), ("redirect_chain",)]
 
 
-def test_a_same_domain_full_url_redirect_applies():
-    store, r = run([redirect("/products/x", f"https://{DOMAIN}/products/tray")])
+@pytest.mark.parametrize("target", [f"https://{DOMAIN}/products/tray", f"http://{DOMAIN}/products/tray",
+                                    f"HTTPS://{DOMAIN.upper()}:443/products/tray", f"http://{DOMAIN}:80/products/tray",
+                                    f"https://{DOMAIN}./products/tray", f"//{DOMAIN}/products/tray"])
+def test_a_same_domain_full_url_redirect_is_canonicalised_and_applies(target):
+    store, r = run([redirect("/products/x", target)])
+    assert r.outcome == "applied", r.decisions
+
+
+def test_updating_a_stored_redirect_with_its_exact_source_is_not_a_duplicate():
+    store, r = run([redirect("/products/old-mug", "/products/tray", base="/products/blue-mug")])
     assert r.outcome == "applied"
+
+
+# ---------------------------------------------------------------- AEGIS round 1, High 2: hidden redirect chains
+@pytest.mark.parametrize("own", [f"http://{DOMAIN}", f"https://{DOMAIN.upper()}", f"https://{DOMAIN}:443",
+                                 f"HTTP://{DOMAIN}:80", f"https://{DOMAIN}."])
+def test_a_stored_redirect_through_a_non_canonical_own_url_still_makes_a_chain(own):
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/older"] = {"target": f"{own}/products/x"}
+    assert reasons([redirect("/products/x", "/products/tray")], snap=snap) == [("redirect_chain",)]
+    snap["resources"]["redirect"]["/products/older"] = {"target": f"{own}/products/tray"}
+    assert reasons([redirect("/products/x", f"{own}/products/older")], snap=snap) == [("redirect_chain",)]
+    snap["resources"]["redirect"]["/products/older"] = {"target": f"{own}/products/x"}
+    assert reasons([redirect("/products/x", f"{own}/products/older")], snap=snap) == [("redirect_loop",)]
+
+
+def test_a_stored_redirect_to_an_ambiguous_host_is_followed_as_this_store():
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/older"] = {"target": f"https://www.{DOMAIN}/products/x"}
+    assert reasons([redirect("/products/x", "/products/tray")], snap=snap) == [("redirect_chain",)]
+
+
+def test_canonical_target_classifies_definitively_or_says_so():
+    c = fx.canonical_target
+    assert c(f"HTTPS://{DOMAIN.upper()}:443/a", DOMAIN) == ("path", "/a")
+    assert c(f"https://{DOMAIN}", DOMAIN) == ("path", "/")
+    assert c("https://elsewhere.test/a", DOMAIN) == ("off", None)
+    assert c(f"https://{DOMAIN}.evil.test/a", DOMAIN) == ("off", None)
+    assert c(f"https://sub.{DOMAIN}/a", DOMAIN) == ("ambiguous", "/a")
+    assert c("products/a", DOMAIN) == ("invalid", None)
 
 
 def jsonld_fix(content):
@@ -448,6 +552,18 @@ def test_valid_json_ld_applies(content):
     '</script>',
     '<script type="application/ld+json">' + "[" * 5000 + "]" * 5000 + "</script>",
     '<script type="application/ld+json"></script>',
+    # AEGIS round 1, High 4: literal JSON only
+    ld({"@context": "https://schema.org", "@type": "Product", "name": "{{ product.title }}"}),
+    ld({"@context": "https://schema.org", "@type": "Product", "name": "{% render 'x' %}"}),
+    ld({"@context": "https://schema.org", "@type": "Product", "name": "a }} b"}),
+    ld({"@context": "https://schema.org", "@type": "Product", "name": "50 %} off"}),
+    ld({"@context": "https://schema.org", "@type": "Product", "name": "Mug & Saucer"}),
+    ld({"@context": "https://schema.org", "@type": "Product", "name": "Mug &amp; Saucer"}),
+    ld({"@context": "https://schema.org", "@type": "Product", "name": "Mug -> Cup"}),
+    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"M",'
+    '"offers":{"@type":"Offer"}}</script>',                                    # compact nesting ends in "}}"
+    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product",'
+    '"name":{{ product.title | json }}}</script>',
 ])
 def test_invalid_json_ld_is_refused(content):
     assert reasons([jsonld_fix(content)]) == [("jsonld_invalid",)]
@@ -462,11 +578,11 @@ def robots_fix(content, wanted=None):
 
 @pytest.mark.parametrize("addition", [
     "", "\nUser-agent: ScraperBot\nDisallow: /\n", "\nUser-agent: *\nDisallow: /search\n",
-    "\nUser-agent: *\nDisallow: /\nAllow: /\n", "\nUser-agent: GPTBot\nDisallow: /search\n",
-    "\n# a comment\nSitemap: https://shop-fixture.test/sitemap-2.xml\n", "\nUSER-AGENT: *\ndisallow: /tmp  # temp\n",
-    "\nUser-agent: *\nDisallow:\n",
+    "\nUser-agent: GPTBot\nDisallow: /search\n", "\nUser-agent: *\nDisallow: /cart.js\nDisallow: /checkouts/*\n",
+    "\n# a comment\nSitemap: https://shop-fixture.test/sitemap-2.xml\n", "\nUSER-AGENT: *\ndisallow: /Account/  # x\n",
+    "\nUser-agent: *\nDisallow:\n", "\nUser-agent: *\nDisallow: /policies/\nDisallow: /admin\nAllow: /\n",
 ])
-def test_robots_changes_that_block_nothing_wanted_apply(addition):
+def test_robots_changes_that_disallow_only_non_content_paths_apply(addition):
     fixes, snap = robots_fix(DEFAULT_ROBOTS + addition)
     if addition == "":
         fixes[0]["new_value"] = fixes[0]["approval"]["approved_diff"]["new"] = DEFAULT_ROBOTS + "\n"
@@ -475,23 +591,57 @@ def test_robots_changes_that_block_nothing_wanted_apply(addition):
 
 
 @pytest.mark.parametrize("addition, why", [
-    ("\nUser-agent: *\nDisallow: /\n", ("robots_blocks_site", "robots_blocks_wanted_crawler")),
-    ("\nUser-agent: *\nDisallow: /*\n", ("robots_blocks_site", "robots_blocks_wanted_crawler")),
-    ("\nUser-agent: *\nDisallow: /\nAllow: /products/\n", ("robots_blocks_site", "robots_blocks_wanted_crawler")),
-    ("\nUser-agent: Googlebot\nAllow: /\nUser-agent: *\nDisallow: /\n", ("robots_blocks_site",
-                                                                         "robots_blocks_wanted_crawler")),
+    ("\nUser-agent: *\nDisallow: /\n", ("robots_blocks_site",)),
+    ("\nUser-agent: *\nDisallow: /*\n", ("robots_blocks_site",)),
+    ("\nUser-agent: *\nDisallow: /$\n", ("robots_blocks_site",)),
+    ("\nUser-agent: *\nDisallow: *\n", ("robots_blocks_site",)),
+    ("\nUser-agent: *\nDisallow: /\nAllow: /\n", ("robots_blocks_site",)),         # an Allow never excuses it
+    ("\nUser-agent: *\nDisallow: /\nAllow: /products/\n", ("robots_blocks_site",)),
+    ("\nUser-agent: Googlebot\nAllow: /\nUser-agent: *\nDisallow: /\n", ("robots_blocks_site",)),
+    ("\nUser-agent: *\nDisallow: /products/\n", ("robots_blocks_content",)),
+    ("\nUser-agent: *\nDisallow: /p\n", ("robots_blocks_content",)),              # a prefix of /products/
+    ("\nUser-agent: *\nDisallow: /tmp\n", ("robots_blocks_content",)),            # not on the fixed list
+    ("\nUser-agent: *\nDisallow: /*.json\n", ("robots_blocks_content",)),
+    ("\nUser-agent: *\nDisallow: /cartoons/\n", ("robots_blocks_content",)),      # not the cart segment
     ("\nUser-agent: GPTBot\nDisallow: /\n", ("robots_blocks_wanted_crawler",)),
     ("\nUser-agent: gptbot/1.0\nDisallow: /collections/\n", ("robots_blocks_wanted_crawler",)),
-    ("\nUser-agent: Googlebot\nDisallow: /blogs/\n", ("robots_blocks_wanted_crawler",)),
+    ("\nUser-agent: Googlebot-Image\nDisallow: /\n", ("robots_blocks_wanted_crawler",)),
+    ("\nUser-agent: Google\nDisallow: /blogs/\n", ("robots_blocks_wanted_crawler",)),
+    ("\nUser-agent: ScraperBot\nUser-agent: *\nDisallow: /\n", ("robots_blocks_site",)),
+    ("\nUser-agent: ScraperBot\nUser-agent: GPTBot\nDisallow: /x\n", ("robots_blocks_wanted_crawler",)),
     ("\n{% if shop.name %}\nDisallow: /\n{% endif %}\n", ("robots_unverifiable",)),
     ("\nUser-agent: *\nDissallow: /admin\n", ("robots_unverifiable",)),
     ("\nUser-agent:\nDisallow: /x\n", ("robots_unverifiable",)),
+    ("\nUser-agent: Google bot\nDisallow: /x\n", ("robots_unverifiable",)),
     ("\nUseragent: *\nDisallow: /x\n", ("robots_unverifiable",)),
     ("\nUser-agent: *\nDisallow: /" + "a" * 2001 + "\n", ("robots_unverifiable",)),
 ])
-def test_robots_changes_that_block_or_cannot_be_read_are_refused(addition, why):
+def test_robots_changes_that_can_block_content_or_cannot_be_read_are_refused(addition, why):
     fixes, snap = robots_fix(DEFAULT_ROBOTS + addition)
     assert reasons(fixes, snap=snap) == [why]
+
+
+def _robots_change(base, new):
+    snap = snapshot()
+    snap["resources"]["theme_asset"]["templates/robots.txt.liquid"] = {"content": base}
+    return [fix("robots", "theme_asset", "templates/robots.txt.liquid", "content", new, base=base)], snap
+
+
+def test_a_pure_removal_of_disallow_rules_applies_even_with_others_left():
+    base = DEFAULT_ROBOTS + "\nUser-agent: *\nDisallow: /tmp-a\nDisallow: /tmp-b\n"
+    fixes, snap = _robots_change(base, DEFAULT_ROBOTS + "\nUser-agent: *\nDisallow: /tmp-a\n")
+    assert run(fixes, snap=snap)[1].outcome == "applied"
+
+
+@pytest.mark.parametrize("base, new", [
+    ("User-agent: *\nDisallow: /\nAllow: /\n", "User-agent: *\nDisallow: /\n"),               # an Allow removed
+    ("User-agent: ScraperBot\nDisallow: /x\nUser-agent: *\nDisallow: /tmp\n",
+     "User-agent: ScraperBot\nUser-agent: *\nDisallow: /tmp\n"),                                  # regroups crawlers
+    ("User-agent: *\nDisallow: /tmp\n", "User-agent: *\nDisallow: /tmp\nDisallow: /tmp\n"),    # an addition
+])
+def test_a_change_that_is_not_a_pure_removal_gets_the_full_check(base, new):
+    fixes, snap = _robots_change(base, new)
+    assert reasons(fixes, snap=snap)[0] != ()
 
 
 def test_robots_rules_outside_a_group_or_inside_the_default_block_are_unverifiable():
@@ -509,6 +659,8 @@ def test_a_plain_robots_file_without_liquid_is_read_too():
     assert run(fixes, snap=snap)[1].outcome == "applied"
     fixes, snap = robots_fix("User-agent: *\nDisallow: /\n", wanted=[])
     assert reasons(fixes, snap=snap) == [("robots_blocks_site",)]
+    fixes, snap = robots_fix("User-agent: GPTBot\nDisallow: /\n", wanted=["Googlebot"])
+    assert run(fixes, snap=snap)[1].outcome == "applied"          # a crawler the client does not want
 
 
 # ---------------------------------------------------------------- live wiring, purity, validation
@@ -635,3 +787,108 @@ def test_every_reason_the_module_can_give_is_listed():
     assert set(fx.REASONS) >= {"forbidden_resource", "approval_reused", "stale_base", "redirect_chain",
                                "robots_blocks_wanted_crawler", "batch_write_failed", "rollback_not_saved"}
     assert len(set(fx.REASONS)) == len(fx.REASONS)
+
+
+def test_nested_json_ld_written_with_a_space_or_newline_applies():
+    spaced = ('<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"M",'
+              '"offers":{"@type":"Offer"} }</script>')
+    for content in (spaced, ld({"@context": "https://schema.org", "@type": "Product", "name": "M",
+                                "offers": {"@type": "Offer"}}, pretty=True)):
+        assert fx.apply(fx.FixtureStore(snapshot()), [jsonld_fix(content)], NOW).outcome == "applied"
+
+
+# ---------------------------------------------------------------- AEGIS round 1, review items
+def test_the_stores_saved_bundles_spend_approvals_whatever_evidence_is_passed():
+    store, r1 = run([fix()])
+    again = fx.apply(store, [fix()], NOW, ())                        # no evidence passed: still a no-op
+    assert again.outcome == "no_op" and again.decisions[0].status == "already_applied"
+    other = fix(fid="fix-2", rid="prod-b", field="seo_description", new="A tray for keys.", aid="appr-1")
+    assert fx.apply(store, [other], NOW, ()).decisions[0].reasons == ("approval_reused",)
+    assert fx.plan(store, [other], NOW, ()).decisions[0].reasons == ("approval_reused",)
+
+
+def test_a_failed_batch_still_spends_its_approvals_through_the_saved_bundle():
+    fixes = three_fixes()
+    store, r = run(fixes, write_fails_on=[["theme_asset", "snippets/zbm-jsonld-mug.liquid", "content"]])
+    assert r.outcome == "not_applied" and store.saved_bundles
+    assert fx.apply(store, [fixes[0]], NOW, ()).decisions[0].reasons == ("approval_reused",)
+
+
+@pytest.mark.parametrize("src, target", [
+    ("/en-us/cart", "/products/tray"), ("/fr/checkout", "/products/tray"), ("/products/x/checkout.json", "/products/t"),
+    ("/cart.js", "/products/tray"), ("/products/x", "/pages/account.js"), ("/products/x", "/collections/ORDERS"),
+    ("/products/x", f"https://{DOMAIN}/en/cart"), ("/products/x", f"https://www.{DOMAIN}/cart"),
+    ("/products/x", "/a/b/c/Admin/"),
+])
+def test_a_protected_segment_anywhere_in_a_redirect_is_forbidden(src, target):
+    assert reasons([redirect(src, target)]) == [("forbidden_resource",)]
+
+
+def test_a_failed_restore_leaves_a_restore_failed_evidence_entry():
+    fixes = three_fixes()
+    store, r = run(fixes, write_fails_on=[["theme_asset", "snippets/zbm-jsonld-mug.liquid", "content"]],
+                   restore_fails_on=[["product", "prod-a", "seo_title"]])
+    failed = [e for e in r.evidence if e["kind"] == "restore_failed"]
+    assert len(failed) == 1 and failed[0]["resource_id"] == "prod-a" and failed[0]["field"] == "seo_title"
+    assert "write failed" in failed[0]["reason"]
+
+
+def test_a_restore_that_reads_back_wrong_is_a_failed_rollback(monkeypatch):
+    """Kills the mutant that drops the restore read-back check."""
+    store, r = run([fix()])
+    real = store.write
+
+    def lying(rt, rid, field, value, **k):
+        return real(rt, rid, field, (value + "?") if k.get("restoring") and value is not None else value, **k)
+    monkeypatch.setattr(store, "write", lying)
+    rb = fx.rollback(store, r.bundle, NOW)
+    assert (rb.outcome, rb.reasons) == ("rollback_failed", ("rollback_failed",))
+    assert [e["kind"] for e in rb.evidence] == ["restore_failed"] and "read-back" in rb.evidence[0]["reason"]
+    store2 = fx.FixtureStore(snapshot(), write_fails_on=[["theme_asset", "snippets/zbm-jsonld-mug.liquid", "content"]])
+    real2 = store2.write
+    monkeypatch.setattr(store2, "write", lambda rt, rid, field, value, **k: real2(
+        rt, rid, field, (value + "?") if k.get("restoring") and value is not None else value, **k))
+    assert fx.apply(store2, three_fixes(), NOW).outcome == "rollback_failed"
+
+
+@pytest.mark.parametrize("rt, f", [
+    ("redirect", lambda: redirect("/products/x", "/products/tray")),
+    ("image", lambda: fix("alt_text", "image", "img-a", "alt", "A blue mug")),
+])
+def test_an_empty_resource_type_does_not_block_a_clean_fix_and_rollback_keeps_it(rt, f):
+    snap = snapshot()
+    if rt == "redirect":
+        snap["resources"]["redirect"] = {}
+    else:
+        snap["resources"]["article"] = {}
+    store, r = run([f()], snap=snap)
+    assert r.outcome == "applied", r.decisions
+    assert fx.rollback(store, r.bundle, NOW).outcome == "restored" and store.snapshot() == snap
+
+
+@pytest.mark.parametrize("name, ok", [("Dana Reyes", True), ("\uff24\uff41\uff4e\uff41", True), ("Dan\u00e9", False),
+                                      ("\u674e\u96f7", False), ("Dana\u200b", False), ("\u2800", False),
+                                      ("D\u0430na", False)])
+def test_approver_names_must_be_printable_ascii_after_nfkc(name, ok):
+    store, r = run([fix(approver=name)])
+    assert (r.outcome == "applied") is ok, r.decisions
+
+
+def test_a_saved_bundle_whose_text_changed_only_in_whitespace_is_unknown():
+    """Byte for byte: the same JSON with other spacing no longer matches the hash recorded at save time."""
+    store, r = run([fix()])
+    recorded, text = store._bundles[r.bundle["bundle_id"]]
+    store._bundles[r.bundle["bundle_id"]] = (recorded, text.replace(",", ", ", 1))
+    assert fx.rollback(store, r.bundle, NOW).reasons == ("bundle_unknown",)
+
+
+def test_a_bundle_save_that_silently_keeps_nothing_stops_the_batch(monkeypatch):
+    store = fx.FixtureStore(snapshot())
+    monkeypatch.setattr(store, "save_bundle", lambda bundle: None)
+    r = fx.apply(store, [fix()], NOW)
+    assert (r.outcome, r.decisions[0].reasons) == ("not_applied", ("rollback_not_saved",))
+    assert store.snapshot() == snapshot()
+
+
+def test_a_backslash_after_the_host_is_ambiguous_not_just_invalid():
+    assert reasons([redirect("/products/x", f"https://{DOMAIN}/products\\x")]) == [("redirect_target_ambiguous",)]
