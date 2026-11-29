@@ -1075,6 +1075,13 @@ class Identity(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("R6-coverage go:probe: cargo's test-result summaries count 1 test(s), the full listing has 2",
                       out)
+        # a forged second summary makes the count whole, but the real one still says what it filtered out
+        forged = ("echo 'test a ... ok'; echo 'test b ... ok'; "
+                  "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out'; "
+                  "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'")
+        rc, out = self.r.suite(forged, "cargo", "--base", base, "--list-cmd", "cat listing.txt")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("cargo's test-result summaries report 1 test(s) filtered out: the run was narrowed", out)
 
     def test_go_examples_are_tests(self):
         """`go test -list` prints an Example with `// Output:`, and it runs: losing one, or not running it, fails."""

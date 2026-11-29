@@ -144,7 +144,9 @@ per-OS count arithmetic and is now found by name.
   makes `pytest_pyfunc_call` return without calling the body, one that rewrites the results file the plugin writes,
   or a module that parametrizes differently when it sees `--collect-only`. (A test printing another test's outcome
   line no longer counts: go needs the runner's own `=== RUN` line as well, and cargo's `test result:` summaries must
-  count at least the whole listing — the same summaries the old count check read.)
+  count at least the whole listing — the same summaries the old count check read — and report nothing filtered
+  out. A go test that prints BOTH a forged `=== RUN` and a forged `--- PASS` line for another test still counts it;
+  the old check, which counted `=== RUN` lines, was fooled the same way.)
 - Correction (round 3): an earlier revision listed "a `.pth` file of an installed package" here as the same limit as
   the old count check. It was not — the old check counted the run, which such a `.pth` changed too — and it is now
   closed by the `pth_files` allowlist above. What remains: an allowlisted `.pth` imports a module by name

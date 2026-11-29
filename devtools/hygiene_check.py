@@ -1225,6 +1225,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         else:
             problems += identity_problems(suite, kind, base_ids, head_full, removals)
             problems += coverage_problems(suite, head_full, ran_ids, kind)
+            filtered = sum(int(x) for x in re.findall(r"test result: \w+\..*?; (\d+) filtered out", out_text))
+            if kind == "cargo" and filtered:
+                # a full run filters nothing out; a forged extra summary cannot hide the real one's count (round 3)
+                problems.append(violation("R6-coverage", suite, f"cargo's test-result summaries report {filtered} "
+                                                                "test(s) filtered out: the run was narrowed"))
             if kind == "cargo" and count is not None and count < sum(head_full.values()):
                 # libtest's own summaries: a test can print a forged "test X ... ok" line, not a summary of its own
                 # binary (AEGIS rt-counterfeit round 2; the old count check read these same summaries)
