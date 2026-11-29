@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import (
     ai_crawlers,
+    after_hours,
     call_bank,
     ci_watch,
     common,
@@ -62,6 +63,7 @@ SETS = (
     ("seo_c1_feed_stores.jsonl", "seo_c1_answers.jsonl", feed_products.generate),
     ("seo_c2_feed_page_pairs.jsonl", "seo_c2_answers.jsonl", feed_page.generate),
     ("fix_exec_scenarios.jsonl", "fix_exec_answers.jsonl", fix_exec.generate),
+    ("after_hours_engagements.jsonl", "after_hours_answers.jsonl", after_hours.generate),
 )
 
 

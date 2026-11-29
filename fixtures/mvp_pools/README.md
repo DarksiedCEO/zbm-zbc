@@ -26,6 +26,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO commerce: shopping feed | SEO-C1 | 24 stores per seed (about 650 feed rows) with a Shopify-like catalog snapshot, the Merchant Center feed rows and, for most stores, diagnostics. Every row is a valid product given one planted class or left a control: GTIN check digit, length, characters and GS1 prefix; price and currency format; the availability enum; image and landing links; shipping; apparel attributes by category and country; variants without item_group_id; used goods without condition; prices or stock that contradict the catalog. Traps: GTIN-8/12/13/14 and ISBN, identifier_exists=no, an MPN only, sale windows in the past, future or exactly at `as_of` (time is an input), variants sharing an item_group_id, formatting-only price forms. Dependency failures: diagnostics unavailable or timed out, catalog unavailable | Per row: verdict (error / needs_review / pass) and every error, review and notice code; per store: status (complete / feed_only / degraded), reasons and unmatched diagnostics |
 | SEO feed vs page | SEO-C2 | 609 feed-item / page-snapshot pairs per seed in 64 planted classes: clean controls; formatting traps (`$1,299.00` vs `1299.00 USD`, `US$`/`CA$`/`A$`, ISO code before or after, comma decimals in de-DE and fr-FR, title case and whitespace, numeric image size query parameters, "Only N left", og:image, a struck-through "was" price); sale windows (active, starting exactly at `checked_at`, ending exactly at it, not started, no dates); variants matched by SKU or variant id where the default (first) variant differs; planted price, currency, availability (out of stock on the page, in stock in the feed, and others), title and image mismatches; review cases (tax-inclusive display, several prices, unknown or ambiguous variant, structured data disagreeing with the page, JSON-LD outside the canonical shape (`schema:` types, `@id`, prefixed keys, `@graph`, an untyped offer, `priceSpecification` or `lowPrice`/`highPrice`/`minPrice`/`maxPrice` keys, a product under `mainEntity`, a disallowed side node), canonical JSON-LD with BreadcrumbList/Organization side nodes, sku-less offers (one read; beside a matching offer, or two of them, ambiguous), decoy offers with an empty, look-alike or unknown sku (ambiguous: only an exact other-variant sku is excluded), partial or punctuation-only titles, unknown availability text, image host, size-in-path, size words (`size=large`), repeated query keys or other query differences, a bare `$` outside or against its locale, unreadable price text, microdata); dependency failures (no snapshot, truncated, JSON-LD cut off) | Per pair: `match` / `mismatch` / `needs_review` and a reason for price, availability, title and image, and the matched variant (by id or SKU, never by position) |
 | SEO fix executor | SEO-X1 | 435 batches of proposed fixes (meta title/description, image alt, URL redirects, JSON-LD snippets, `robots.txt.liquid`) against small fictional stores, each fix with its approval record. Every refusal class: missing, tier-0, other-store, other-fix, unnamed, expired (on the line and one second before), reused (earlier batch and same batch) approvals; unapproved diffs; out of scope; checkout, payment, shipping and settings targets; missing resource; stale base; no change; conflicting fixes; redirect chains (including through a stored target that reaches the store over `http://`, an upper-case host or `:443`, or carries a fragment, query or userinfo), a stored target or source that cannot be read (every redirect write refused), a stored source written non-canonically, a retarget whose rollback would restore a forbidden target or an existing chain, loops, case-variant duplicates, off-domain, ambiguous-host and invalid targets; protected paths behind a locale prefix or an extension; invalid JSON-LD (Liquid, `&`, `>`, compact `}}`); robots that disallow `/`, content or a wanted crawler, put a rule after Shopify's default block or a dangling directive right before it, or cannot be read; too-long values. Traps that must apply: a whitespace-only change approved exactly, a same-domain full-URL redirect in a non-canonical form, pretty-printed JSON-LD, robots that block only an unwanted crawler or only Shopify non-content paths Dependency failures: an injected write failure mid-batch, a rollback bundle that cannot be saved. Idempotency: the same batch run twice | Batch outcome, every fix's status and every reason, and the exact fields that end up changed |
+| RR-S2 after-hours | RR-S2 | 280 engagements per seed: a fictional business, its consent record (the business it names, flags, recorded-at, optional expiry and revocation, local window, call/text limits and what is used, callback window), the proposed test calls and texts (UTC instants, recording and disclosure, message), the planning time, the harness's recordings (typed events: rings, forward, connect, greeting, menu, DTMF, tone, our lines, the business's speech, hangup), its text send records and the test line's inbound (shuffled, with same-minute ties). 231-239 placed and recorded calls per DEV seed. Traps: an IVR that answers then drops or loops, a forward to an answering service, a full-mailbox greeting (four forms, capitals), "fully booked" in a normal greeting, a callback from the business's second number, a stranger's call, a callback after the window, DST weeks and Arizona, a zone of another state; harness faults: the business's words on an unrecorded call, no recording notice, a notice on an unrecorded call, a silent caller after a greeting, a menu, a full mailbox, a record tone or an unrecorded connect, speaking before identifying, events off the grammar (no hangup, out-of-order times, a second connect, a script after the hangup, a greeting with no connect), a retry or duplicate, a late dial, a refused or unknown contact, a text with another body; dependency failures: a missing, truncated or failed recording, a missing send record; a contact dialled 30 minutes off plan with a callback between its two instants; long rings that cross the window's end or into business hours; a business call while our call still rings; a hangup past 600 s | Per contact place / refuse and every reason; per placed call the outcome (answered / voicemail / mailbox_full / no_answer / needs_review and why), ring count, forward, menu, and the callback (happened, minutes, from, channel, after the window); per placed text the callback; harness violations; callbacks absorbed by a violating or unevidenced contact, and why |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
@@ -294,3 +295,81 @@ module), so it is byte-identical on every Python version and platform.
   so a wrong rule would be wrong in both. Not generated: a walk past 10 hops, a 200 with no content key, a Location
   that is not an http(s) URL, percent-encodings, dot segments and fragments, and a permanent hop that lands on a second
   copy of the page (`retarget`); the agent's own tests cover these.
+
+## RR-S2 after-hours set (Nov 29 2026): how the answers are proven
+- `poolgen/after_hours.py` builds each contact's local time in a planted region: inside the consented window and after
+  hours, outside the window, inside business hours, before the planning time, or at or before the consent time. It
+  plants the consent record's timing, business, expiry and revocation, and each recording or send record from a
+  planted outcome or harness fault, and writes the key from those plants. Local times come from a fixed 2026-2027 DST
+  table, and no planted local time falls between 01:00 and 02:59.
+- `poolgen/after_hours_oracle.py` re-derives every field of every key row from the record alone. It has its own
+  UTC-to-local conversion (it finds the DST Sundays by walking the calendar), its own state-to-zone table, and its own
+  window, hours, limit, conduct, event and callback rules. It compares type-strictly and shares only `common.py`.
+- `tests/test_after_hours.py` checks:
+  - determinism, and at least 200 recorded calls per DEV seed;
+  - every outcome, reason, violation and trap is present;
+  - the key is proven on the DEV seeds and on a fresh seed;
+  - a change to any key field is caught, and so are extra and missing rows;
+  - an oracle that ignores DST, or gives Arizona DST, disagrees with the key;
+  - an unrecorded call carries the business's words only where a harness fault is planted and flagged;
+  - same-minute inbound ties are planted.
+- These lines are generated exactly on the line and one past it:
+  - window start (placed) and start - 1 minute; window end (refused);
+  - closing time (after hours) and one minute before;
+  - consent recorded at the contact's minute (refused); at the planning time (allowed) and one minute after it
+    (refused);
+  - a contact exactly at the planning time (placed);
+  - a callback at exactly the callback window (counted) and one minute after (late).
+
+  An expiry or a revocation is generated on the line (at the contact's minute: refused) and 600 minutes away from it,
+  but not one minute away; the agent's tests cover one minute either side.
+- **AEGIS round 1 (Nov 29 2026, subject 62e8cf55).** The lead's rulings were applied to the generator and the oracle:
+  - an unrecorded call returns signalling only;
+  - a recorded call in an all-party state plays the notice when it connects;
+  - consent names its business, is recorded by the planning time, and may expire or be revoked;
+  - the zone must belong to the state;
+  - retries and duplicates are unplanned contacts;
+  - texts have send records;
+  - inbound is shuffled, with same-minute ties ordered (time, from, channel), a call before a text.
+
+  Engagements went from 140 to 190 per seed, so that every DEV seed keeps at least 200 recorded calls. Only this set's
+  pins changed.
+- **AEGIS round 2 (Nov 29 2026, subject c94b5dc6).** The rulings were applied to the generator and the oracle:
+  - every connected call must say the script after the connect and before the hangup. The harness now does so on
+    mailbox-full and IVR calls too, and silent callers are planted after a greeting, a menu, a full mailbox and an
+    unrecorded connect;
+  - a notice on an unrecorded call is a violation;
+  - callback targets sit at their evidenced instants. A violating, unplanned, retried or unevidenced target absorbs
+    the callbacks after it, and the key lists them in `absorbed_callbacks`.
+
+  At round 2 the `recording_unreadable` shapes were kept out of the pool, with a test checking every credited
+  recording has a shape the oracle models. Only this set's pins changed.
+- **AEGIS round 3 (Nov 29 2026, subject 5b490c2e).** The rulings were applied to the generator and the oracle:
+  - one event grammar, failing closed. A recording that does not fit is the violation `recording_unreadable`, with
+    no credit, and it absorbs callbacks. The truncated recording is now that violation too. The generator plants
+    five off-grammar shapes, and the oracle reads them with its own state-machine grammar;
+  - a contact evidenced at another instant than planned absorbs from the earlier of the two. The generator plants
+    shifts of 30 minutes either way, with a callback between the two instants.
+
+  Engagements went from 190 to 230 per seed, and only this set's pins changed.
+- **AEGIS round 4 (Nov 29 2026, subject 543cd07a).** The whole call must be inside consent:
+  - every event's local instant must be in the window and out of business hours (`conduct_outside_window`);
+  - a hangup later than 600 s is off the grammar;
+  - a business inbound at or before our hangup is never that call's callback (`during_our_call`).
+
+  The generator judges every planted call against the whole-call rule. It plants long rings that cross the window's
+  end or, through a new 21:00-07:30 window, into business hours, plus a business call while a clean long ring still
+  rings. Engagements went from 230 to 280 per seed, and only this set's pins changed.
+- **Planner margin (Nov 29 2026, after ec34e7cb).** A call is placed only when [dial, dial + 600 s] fits inside
+  consent; otherwise the key says `no_room_for_full_call`. Dials are planted exactly 10 minutes (refused) and 11
+  minutes (placed) before the window's end and before opening time. The crossing long rings are now refused contacts
+  the harness rang anyway (`not_approved`), so `conduct_outside_window` no longer occurs in the pool.
+- **AEGIS round 5 (Nov 29 2026, subject 82883a11).** Consent covers the whole call, including expiry and revocation.
+  The generator plants expiry or revocation 1, 5 or 10 minutes after a call's dial (refused, `no_room_for_full_call`)
+  and 11 minutes after (placed), and a harness that dials some refused ones anyway (`not_approved`). Only this set's
+  pins changed.
+- **AEGIS round 6 (Nov 29 2026, subject 76bb93a7).** A business inbound at or after expiry or revocation is never a
+  callback; the key absorbs it as `consent_ended`. The oracle's timestamp parse is as strict as the agent's.
+- **Known limit:** the generator and the oracle hold separate copies of the approved scripts, the notice, the
+  full-mailbox forms, the all-party state list and the state-to-zone table (the spec's constants), so a wrong
+  constant would be wrong in both. Pool B is unchanged.
