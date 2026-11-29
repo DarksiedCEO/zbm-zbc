@@ -357,6 +357,26 @@ class Round10(unittest.TestCase):
                               if v["verdict"] == "valid" and code != "incomplete_address"], mark)
 
 
+class Round11(unittest.TestCase):
+    """AEGIS X3 round 11: list types are planted for every kind, and every listed type is judged."""
+
+    def test_round_11_list_types_are_planted_for_every_kind(self):
+        rows = [k for seed in ("dev-a", "dev-b", "dev-c") for k in schema_pages.generate(seed)[1]]
+        for mark, code in (("type_list_org_first", None), ("type_list_unknown", "unknown_type"),
+                           ("type_list_business_product", "missing_required"), ("address_type_list", None),
+                           ("offer_type_list", None), ("brand_type_list", None), ("review_type_list", None),
+                           ("question_type_list", "unknown_type"), ("answer_type_list", "unknown_type"),
+                           ("bc_type_list_unknown", "unknown_type"), ("bc_listitem_type_list", "unknown_type"),
+                           ("id_object", "invalid_value"), ("id_empty", "invalid_value"),
+                           ("same_as_empty", "invalid_value"), ("price_range_stars", None)):
+            got = [k for k in rows if mark in _marks(k)]
+            self.assertTrue(got, mark)
+            if code:
+                self.assertIn(code, {f["code"] for k in got for v in k["validation"] for f in v["findings"]}, mark)
+        kinds = {k["case"].split("/")[0] for k in rows if {"type_list_unknown", "bc_type_list_unknown"} & set(_marks(k))}
+        self.assertEqual(kinds, {"home", "about", "product", "faq"})
+
+
 class HeldOutSecrecy(unittest.TestCase):
     def test_fresh_ids_share_nothing_with_the_dev_key(self):
         pages, key = schema_pages.generate(FRESH)

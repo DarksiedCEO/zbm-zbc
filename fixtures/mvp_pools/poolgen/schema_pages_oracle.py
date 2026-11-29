@@ -206,7 +206,9 @@ def _business(t, biz, vis):
                 out[prop] = biz[prop]
             else:
                 refs.append(_ref(t, prop, "not_on_page"))
-    if t != "Organization" and biz["price_range"] is not None:
+    if t != "Organization" and biz["price_range"] is not None and not price_range_ok(biz["price_range"]):
+        refs.append(_ref(t, "priceRange", "invalid_client_value"))
+    elif t != "Organization" and biz["price_range"] is not None:
         seen = _client_seen(biz["price_range"], vis)
         if seen == "ok":
             out["priceRange"] = biz["price_range"]
@@ -580,9 +582,12 @@ class _Checker:
         if "@type" not in obj:
             self.add("value_needs_review", path + ["@type"])
             return True
-        if not set(_tlist(obj["@type"])) & set(want):
+        listed = set(_tlist(obj["@type"]))
+        if not listed & set(want):
             self.add("unknown_type", path + ["@type"])
             return False
+        if listed - set(want):                    # round 11: every listed type must belong here
+            self.add("unknown_type", path + ["@type"])
         return True
 
 
@@ -634,13 +639,15 @@ class _Checker:
             self.add(WHO[w], path)
             return "self"
         if "Product" in _tlist(item.get("@type")):
+            if len(set(_tlist(item.get("@type")))) > 1:
+                self.add("unknown_type", path + ["@type"])
             self.product(item, path, as_item=True)
             return "product"
         self.add("unknown_type", path + ["@type"])
         return "other"
 
-    def org(self, obj, path, top_type):
-        local = top_type in LOCAL_FAMILY
+    def org(self, obj, path, top_type, local=None):
+        local = top_type in LOCAL_FAMILY if local is None else local
         self.props(obj, PROPS["org"] | {"@context"} | ({"priceRange"} if local else set()), path)
         self.text(obj, "name", path, required=True)
         self.text(obj, "legalName", path)            # round 10: every name it goes by must be shown
@@ -678,8 +685,13 @@ class _Checker:
         self.link(obj, "image", "images", path)
         self.text(obj, "description", path)
         if local:
-            self.text(obj, "priceRange", path)
-        if "sameAs" in obj:
+            if "priceRange" in obj and not price_range_ok(obj["priceRange"]):
+                self.add("invalid_value", path + ["priceRange"])
+            else:
+                self.text(obj, "priceRange", path)
+        if "sameAs" in obj and obj["sameAs"] == []:
+            self.add("invalid_value", path + ["sameAs"])
+        elif "sameAs" in obj:
             v = obj["sameAs"]
             if type(v) is list:
                 self.link(dict(enumerate(v)), None, "links", path + ["sameAs"], many=True)
@@ -1025,6 +1037,33 @@ def check_script(text: str, vis, ident=None) -> list[tuple]:
     return out
 
 
+def price_range_ok(v):
+    """Round 11: "$".."$$$$", or two amounts joined by a dash with a currency ("$" before either or both amounts, or
+    a three-letter code before the first or after the last)."""
+    if type(v) is not str:
+        return False
+    v = v.strip()
+    if v and set(v) == {"$"}:
+        return len(v) <= 4
+    amt = r"\d+(\.\d\d?)?"
+    dash = r" ?[-\u2013] ?"
+    return bool(re.fullmatch(r"(\$|[A-Z]{3} ?)" + amt + dash + r"\$?" + amt, v)
+                or re.fullmatch(amt + dash + amt + r" ?[A-Z]{3}", v))
+
+
+def _bad_ids(x, path, c):
+    """Round 11: any @id that is not non-empty text."""
+    if type(x) is list:
+        for i, y in enumerate(x):
+            _bad_ids(y, path + [i], c)
+    elif type(x) is dict:
+        if "@id" in x and not (type(x["@id"]) is str and x["@id"].strip()):
+            c.add("invalid_value", path + ["@id"])
+        for k, y in x.items():
+            if k != "@context":
+                _bad_ids(y, path + [k], c)
+
+
 def _check_one(text: str, vis, ident) -> list[tuple]:
     raw = expand(text)
     if _breaks(raw) or _breaks(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)),
@@ -1043,23 +1082,32 @@ def _check_one(text: str, vis, ident) -> list[tuple]:
         return c.out
     if type(doc.get("@context")) is not str or doc["@context"] not in CONTEXTS:
         c.add("bad_context", ["@context"])
+    _bad_ids(doc, [], c)
+    # round 11: every listed type's rules; one with no rules here (or no type) is unknown
     ts = _tlist(doc.get("@type"))
     orgs = [t for t in ts if t in BUSINESS]
+    runs = {"Product": lambda: c.product(doc, []), "FAQPage": lambda: c.faq(doc, []),
+            "BreadcrumbList": lambda: c.crumbs(doc, []), "Review": lambda: c.review(doc, [], top=True),
+            "AggregateRating": lambda: c.aggregate(doc, [], top=True)}
+    ok_keys = set()
     if orgs:
-        c.org(doc, [], orgs[0])
-    elif ts == ["Product"]:
-        c.product(doc, [])
-    elif ts == ["FAQPage"]:
-        c.faq(doc, [])
-    elif ts == ["BreadcrumbList"]:
-        c.crumbs(doc, [])
-    elif ts == ["Review"]:
-        c.review(doc, [], top=True)
-    elif ts == ["AggregateRating"]:
-        c.aggregate(doc, [], top=True)
-    else:
-        c.add("unknown_type", ["@type"])
-    return c.out
+        loc = any(t in LOCAL_FAMILY for t in orgs)
+        c.org(doc, [], orgs[0], loc)
+        ok_keys |= PROPS["org"] | {"@context"} | ({"priceRange"} if loc else set())
+    for t in runs:
+        if t in ts:
+            runs[t]()
+            ok_keys |= PROPS[t] | {"@context"}
+    out = [x for x in c.out if x != ("unknown_type", ["@type"])]
+    if not ts or any(t not in BUSINESS and t not in runs for t in ts):
+        out.append(("unknown_type", ["@type"]))
+    if (1 if orgs else 0) + sum(t in runs for t in ts) > 1:
+        out = [x for x in out if not (x[0] == "unknown_property" and len(x[1]) == 1 and x[1][0] in ok_keys)]
+    once = []
+    for x in out:
+        if x not in once:
+            once.append(x)
+    return once
 
 
 def derive_validation(page: dict) -> list[dict]:

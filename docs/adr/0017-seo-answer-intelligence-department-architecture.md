@@ -2019,3 +2019,36 @@ AEGIS round 10 for SEO-X3 (Nov 28 2026, Inquisitor on a48ce9a6): every rating ch
   `invalid_value` in the key. X3 pins re-pinned only. The two repros are unit tests (agent and oracle), with controls
   (shown names stay valid; an Organization address is not floored).
 Bars after round 10 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 11 for SEO-X3 (Nov 28 2026, Inquisitor on bd7da673): all 84 on-page probes, the allowlist walk, fresh
+seeds and 12k hostile calls held. Two Highs, both from `@type` lists where only one element was checked (the oracle
+shared both).
+- **H1 (n11_type_order_floor)** `["Organization", "Dentist"]` was held to Organization rules (the first business type
+  in the list), so the LocalBusiness address floor was skipped. **H2 (n11_multitype_unknown)** an extra or unknown
+  second type passed on 7/7 kinds (`["Offer", "AggregateOffer"]` included), and `["Dentist", "Product"]` with no
+  offers was valid.
+- **Rule, every node, top level and nested:** the rules of EVERY listed type apply; a listed type that is unknown or
+  not allowed in that position is `unknown_type` (`needs_review`); a LocalBusiness-family type anywhere in the list
+  brings the four-part floor (and priceRange); Product brings Product's requirements; a property must be allowed by
+  at least one listed type and must pass every check that applies; the same finding from two types is reported once;
+  the verdict is the strictest. At the top, the kinds with rules are the business types, Product, FAQPage,
+  BreadcrumbList, Review and AggregateRating; in a nested position only that position's types are allowed (an Offer,
+  a Brand or Organization brand, a PostalAddress, a Question, an Answer, a ListItem, a Review, a Rating, a Person or
+  Organization author; a rated `["Product", X]` item is checked as a Product and X is `unknown_type`). The oracle
+  applies the same rule in its own code.
+- **Review items.** Any `@id` that is not non-empty text (an object, a list, a number, a bool, "") is `invalid_value`,
+  anywhere in a script; `sameAs: []` is `invalid_value`.
+- **Ruling, disclosed: plain text shown on the page is not rating markup.** Generation may write shown text such as
+  "Rated 5 stars by our customers" into a description, a brand name or an FAQ answer, and the validator accepts it
+  there; it is not an AggregateRating or a Review and earns no stars. The one exception is `priceRange`, which must
+  be a price-range value ("$" to "$$$$", or two amounts with a currency: "$10-$50", "USD 10-50", "10-50 USD"); stars
+  or other text there are `invalid_value` in validation and `invalid_client_value` in generation.
+- **Pool.** List-typed cases are planted for every kind: business (`type_list_org_first`, `type_list_unknown`,
+  `type_list_business_product`, `address_type_list`), product (`type_list_unknown`, `offer_type_list`,
+  `brand_type_list`, `review_type_list`), FAQ (`type_list_unknown`, `question_type_list`, `answer_type_list`) and
+  breadcrumb (`type_list_unknown`, `listitem_type_list`), with `id_object`, `id_empty`, `same_as_empty` and
+  `price_range_stars`; `rated_item_mixed_unknown` now also carries `unknown_type`. The about page now walks the home
+  page's per-seed business-mutation order from the other end, so the two kinds together cover the longer list on the
+  dev seeds. X3 pins re-pinned only. The two repros are unit tests (agent and oracle), with valid single-type
+  controls.
+Bars after round 11 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

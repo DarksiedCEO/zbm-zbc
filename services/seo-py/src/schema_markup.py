@@ -100,6 +100,15 @@ type keeps its own valid / needs_review / invalid rules.
 and a value that is not text is ``invalid_value``. A LocalBusiness address must hold all four parts of the floor
 (``ADDRESS_FLOOR``: street, locality, region, postal code): each missing one is ``incomplete_address`` (``invalid``),
 and each present one must be on the page. An Organization's address is not held to the floor.
+**Every listed type is judged** (AEGIS X3 round 11), at the top and in every nested node: the rules of every
+listed ``@type`` apply (a LocalBusiness-family type anywhere in the list brings the four-part floor and priceRange;
+Product brings Product's requirements; Review and AggregateRating theirs), a property must be allowed by at least
+one listed type, the same finding from two types is reported once, and the verdict is the strictest across them. A
+listed type the rules do not know, or one not allowed in that position, is ``unknown_type`` (``needs_review``).
+Any ``@id`` that is not non-empty text, and an empty ``sameAs`` list, is ``invalid_value``. ``priceRange`` must be a
+price range (``_PRICE_RANGE``: "$" to "$$$$", or two amounts with a currency, such as "$10-$50", "USD 10-50" or "10-50
+USD"); anything else (stars, words) is ``invalid_value`` in validation and ``invalid_client_value`` in generation.
+Rating-like words in plain shown text (a description, a brand, an FAQ answer) are not rating markup (ruling).
 Verdict: ``invalid`` when any hard finding, else ``needs_review`` when any review finding, else ``valid``.
 
 Malformed input (a wrong type, an unknown key, a size over the bounds) raises ValueError and nothing else. The caller's
@@ -581,7 +590,9 @@ def _business_block(t: str, biz: Optional[dict], page: _Page):
         block["url"] = biz["url"]
     if out.address(biz["logo"], "logo", page.images):
         block["logo"] = biz["logo"]
-    if t != "Organization" and out.text(biz["price_range"], "priceRange", page):
+    if t != "Organization" and biz["price_range"] is not None and not _PRICE_RANGE.fullmatch(biz["price_range"].strip()):
+        out.refuse("priceRange", "invalid_client_value")     # round 11: a price range, never stars or other text
+    elif t != "Organization" and out.text(biz["price_range"], "priceRange", page):
         block["priceRange"] = biz["price_range"]
     same = []
     for k, u in enumerate(biz["same_as"] or ()):
@@ -1170,9 +1181,12 @@ class _Validator:
         if "@type" not in obj:
             self.note("value_needs_review", path + ("@type",))
             return True
-        if not set(_types(obj["@type"]) or ()) & allowed:
+        ts = set(_types(obj["@type"]) or ())
+        if not ts & allowed:
             self.note("unknown_type", path + ("@type",))
             return False
+        if ts - allowed:                     # round 11: another listed type the rules do not allow here
+            self.note("unknown_type", path + ("@type",))
         return True
 
     def good_text(self, obj, key, path: tuple, required: bool = False) -> Optional[str]:
@@ -1231,6 +1245,8 @@ class _Validator:
             self.note(WHO_FINDING[who], path)
             return "self"
         if "Product" in (_types(item.get("@type")) or ()):
+            if set(_types(item.get("@type"))) - {"Product"}:     # round 11: every listed type is judged
+                self.note("unknown_type", path + ("@type",))
             self.product(item, path, as_item=True)
             return "product"
         # anything else could be the business under another name (an unlisted Organization subtype, an @id this
@@ -1239,8 +1255,9 @@ class _Validator:
         return "other"
 
     # -------------------------------------------------------------------------------------------- per type
-    def business(self, obj: dict, t: str) -> None:
-        local = t in LOCAL_BUSINESS_FAMILY           # address and price range belong to a local business
+    def business(self, obj: dict, t: str, local: Optional[bool] = None) -> None:
+        if local is None:
+            local = t in LOCAL_BUSINESS_FAMILY       # address and price range belong to a local business
         self.known(obj, "business", (), _LOCAL_EXTRA if local else frozenset())
         self.shown_text(obj, "name", (), required=True)
         # AEGIS X3 round 10: every name the business goes by is on the page like its name
@@ -1279,11 +1296,17 @@ class _Validator:
             if key in obj:
                 self.shown_address(obj, key, pool, ())
         self.shown_text(obj, "description", ())
-        if local:
-            self.shown_text(obj, "priceRange", ())
+        if local and "priceRange" in obj:      # round 11: a price range, never stars or other text
+            pr = obj["priceRange"]
+            if type(pr) is not str or not _PRICE_RANGE.fullmatch(pr.strip()):
+                self.note("invalid_value", ("priceRange",))
+            else:
+                self.shown_text(obj, "priceRange", ())
         if "sameAs" in obj:
             same = obj["sameAs"]
-            if type(same) is list:
+            if type(same) is list and not same:          # round 11: an empty list is not an address
+                self.note("invalid_value", ("sameAs",))
+            elif type(same) is list:
                 for k in range(len(same)):
                     self.shown_address(same, k, "links", ("sameAs",))
             else:
@@ -1573,6 +1596,25 @@ def _try_parse(text: str):
 _U_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
+TOP_KINDS = frozenset({"Product", "FAQPage", "BreadcrumbList", "Review", "AggregateRating"})
+# round 11: a price range: "$" to "$$$$", or a numeric range with a currency ("$10-$50", "USD 10-50", "10-50 USD")
+_PRICE_RANGE = re.compile(r"\${1,4}|(?:\$|[A-Z]{3} ?)\d+(?:\.\d{1,2})? ?[-\u2013] ?\$?\d+(?:\.\d{1,2})?"
+                          r"|\d+(?:\.\d{1,2})? ?[-\u2013] ?\d+(?:\.\d{1,2})? ?[A-Z]{3}")
+
+
+def _check_ids(x, path: tuple, v: "_Validator") -> None:
+    """Round 11: an @id anywhere must be non-empty text (an object, a list, a number, a bool or "" is invalid)."""
+    stack = [(x, path)]
+    while stack:
+        y, p = stack.pop()
+        if type(y) is list:
+            stack += [(z, p + (k,)) for k, z in enumerate(y)]
+        elif type(y) is dict:
+            if "@id" in y and (type(y["@id"]) is not str or not y["@id"].strip()):
+                v.note("invalid_value", p + ("@id",))
+            stack += [(z, p + (k,)) for k, z in y.items() if k != "@context"]
+
+
 def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tuple:
     # the breakout scan comes first, on the raw text and on its \u escapes decoded, so it wins over every other
     # finding (a script too deep to measure or to parse included)
@@ -1599,23 +1641,31 @@ def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tupl
     ctx = doc.get("@context")
     if type(ctx) is not str or ctx not in GOOD_CONTEXTS:
         v.note("bad_context", ("@context",))
-    ts = _types(doc.get("@type"))
-    org = [t for t in ts or () if t in BUSINESS_TYPES]
-    if org:                              # a list @type counts as a business when any element is one
-        v.business(doc, org[0])
-    elif ts == ("Product",):
-        v.product(doc)
-    elif ts == ("FAQPage",):
-        v.faq(doc)
-    elif ts == ("BreadcrumbList",):
-        v.breadcrumb(doc)
-    elif ts == ("Review",):
-        v.review(doc, (), top=True)
-    elif ts == ("AggregateRating",):
-        v.aggregate(doc, (), top=True)
-    else:
-        v.note("unknown_type", ("@type",))
-    return tuple(v.found)
+    _check_ids(doc, (), v)
+    # AEGIS X3 round 11: the rules of EVERY listed type apply; any listed type with no rules here is unknown_type
+    ts = list(_types(doc.get("@type")) or ())
+    org = [t for t in ts if t in BUSINESS_TYPES]
+    unknown_top = not ts or bool([t for t in ts if t not in BUSINESS_TYPES and t not in TOP_KINDS])
+    local = any(t in LOCAL_BUSINESS_FAMILY for t in org)
+    allowed = set()
+    if org:                              # the four-part floor applies when ANY listed type is a local business
+        v.business(doc, org[0], local)
+        allowed |= _KNOWN["business"] | (_LOCAL_EXTRA if local else frozenset())
+    for t, run in (("Product", lambda: v.product(doc)), ("FAQPage", lambda: v.faq(doc)),
+                   ("BreadcrumbList", lambda: v.breadcrumb(doc)), ("Review", lambda: v.review(doc, (), top=True)),
+                   ("AggregateRating", lambda: v.aggregate(doc, (), top=True))):
+        if t in ts:
+            run()
+            allowed |= _KNOWN[t] | {"@context"}
+    # whether the top-level @type is unknown is decided here, over the whole list (a Review's own type check would
+    # call a listed Product unknown)
+    found = [f for f in v.found if f != Finding("unknown_type", ("@type",))]
+    if unknown_top:
+        found.append(Finding("unknown_type", ("@type",)))
+    if len([t for t in ts if t in TOP_KINDS]) + bool(org) > 1:
+        # a property must be allowed by at least one listed type (each kind's own check knows only its own keys)
+        found = [f for f in found if not (f.code == "unknown_property" and len(f.path) == 1 and f.path[0] in allowed)]
+    return tuple(dict.fromkeys(found))       # the same finding from two listed types is reported once
 
 
 def _verdicts(scripts: list, page: Optional[_Page], business_names=(), page_url: Optional[str] = None) -> tuple:

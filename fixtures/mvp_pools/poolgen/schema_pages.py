@@ -103,7 +103,10 @@ BUSINESS_MARKUP = ("name_changed", "drop_name", "self_serving_added", "standalon
                    "untyped_business_node", "empty_type_business_node", "alias_context_business_node",
                    # AEGIS X3 round 10: every name it goes by on the page, and the four-part address floor
                    "legal_name_offpage", "legal_name_number", "alternate_name_offpage", "address_partial",
-                   "address_empty")
+                   "address_empty",
+                   # AEGIS X3 round 11: every listed type is judged; @id, sameAs and priceRange forms
+                   "type_list_org_first", "type_list_unknown", "type_list_business_product", "address_type_list",
+                   "id_object", "same_as_empty", "price_range_stars")
 MARKUP = {
     "home": MARKUP_COMMON + BUSINESS_MARKUP + ("drop_address",),
     "about": MARKUP_COMMON + BUSINESS_MARKUP,
@@ -119,10 +122,16 @@ MARKUP = {
                                 "self_under_brand",
                                 # AEGIS X3 round 4
                                 "unreadable_plus_rated", "rated_item_mixed_unknown", "rated_item_mixed_business",
-                                "business_authored_review"),
-    "faq": MARKUP_COMMON + ("drop_answer", "answer_changed"),
+                                "business_authored_review",
+                                # AEGIS X3 round 11
+                                "type_list_unknown", "offer_type_list", "brand_type_list", "review_type_list",
+                                "id_empty"),
+    "faq": MARKUP_COMMON + ("drop_answer", "answer_changed",
+                            # AEGIS X3 round 11
+                            "type_list_unknown", "question_type_list", "answer_type_list"),
 }
-MARKUP_BREADCRUMB = ("valid", "zero_based", "drop_position", "name_changed", "truncated")
+MARKUP_BREADCRUMB = ("valid", "zero_based", "drop_position", "name_changed", "truncated",
+                     "type_list_unknown", "listitem_type_list")            # AEGIS X3 round 11
 UNKNOWN_PROPERTY = {"home": "slogan", "about": "slogan", "product": "color", "faq": "about"}
 
 
@@ -604,6 +613,53 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
     elif mut == "review_range":
         b["review"][0]["reviewRating"]["ratingValue"] = s.pick(("7", "0", "5.5"))
         find = [("invalid_value", ["review", 0, "reviewRating", "ratingValue"])]
+    # ------------------------------------------------------------------ AEGIS X3 round 11: every listed type
+    elif mut == "type_list_org_first":           # Organization listed first: the local floor still binds
+        t = b["@type"]
+        b["@type"] = ["Organization", t if t != "Organization" else "Dentist"]
+        if "address" in b:
+            del b["address"]["postalCode"]
+            find = [("incomplete_address", ["address", "postalCode"])]
+        else:
+            find = [("missing_required", ["address"])]
+    elif mut == "type_list_unknown":             # a second type the rules do not know: a person checks
+        b["@type"] = [b["@type"], "Recipe"]
+        find = [("unknown_type", ["@type"])]
+    elif mut == "type_list_business_product":    # also a Product: Product's requirements apply (no offers)
+        b["@type"] = [b["@type"], "Product"]
+        find = [("missing_required", ["offers|review|aggregateRating"])]
+    elif mut == "address_type_list":
+        if "address" in b:
+            b["address"]["@type"] = ["PostalAddress", "Recipe"]
+            find = [("unknown_type", ["address", "@type"])]
+    elif mut in ("id_object", "id_empty"):       # an @id that is not non-empty text
+        b["@id"] = {"x": 1} if mut == "id_object" else ""
+        find = [("invalid_value", ["@id"])]
+    elif mut == "same_as_empty":
+        b["sameAs"] = []
+        find = [("invalid_value", ["sameAs"])]
+    elif mut == "price_range_stars":             # a price range is "$".."$$$$" or an amount range, never stars
+        b["priceRange"] = "5 stars"
+        find = [("invalid_value", ["priceRange"])] if b["@type"] != "Organization" else \
+            [("unknown_property", ["priceRange"])]
+    elif mut == "offer_type_list":
+        if "offers" in b:
+            b["offers"]["@type"] = ["Offer", "AggregateOffer"]
+            find = [("unknown_type", ["offers", "@type"])]
+    elif mut == "brand_type_list":
+        if "brand" in b:
+            b["brand"]["@type"] = ["Brand", "Recipe"]
+            find = [("unknown_type", ["brand", "@type"])]
+    elif mut == "review_type_list":
+        if b.get("review"):
+            b["review"][0]["@type"] = ["Review", "Recipe"]
+            find = [("unknown_type", ["review", 0, "@type"])]
+    elif mut == "question_type_list":
+        b["mainEntity"][0]["@type"] = ["Question", "Recipe"]
+        find = [("unknown_type", ["mainEntity", 0, "@type"])]
+    elif mut == "answer_type_list":
+        b["mainEntity"][0]["acceptedAnswer"]["@type"] = ["Answer", "Recipe"]
+        find = [("unknown_type", ["mainEntity", 0, "acceptedAnswer", "@type"])]
     elif mut == "drop_answer":
         del b["mainEntity"][0]["acceptedAnswer"]
         find = [("missing_required", ["mainEntity", 0, "acceptedAnswer"])]
@@ -685,7 +741,8 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
         b = {"@type": "Review", "itemReviewed": {"@type": ["Product", extra], "name": "Fixture Bundle"},
              **{k: r[k] for k in r if k != "@type"}}
         # round 9: the unknown mix is checked like any rated Product (its name is not on the page)
-        find = [("not_on_page", ["itemReviewed", "name"])] if mut == "rated_item_mixed_unknown" else \
+        find = [("not_on_page", ["itemReviewed", "name"]), ("unknown_type", ["itemReviewed", "@type"])] \
+            if mut == "rated_item_mixed_unknown" else \
             [("self_serving_review", ["itemReviewed"])]
     elif mut == "business_authored_review":    # the business reviewing its own product
         b["review"][0]["author"]["name"] = biz["name"]
@@ -735,7 +792,13 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
 def _breadcrumb_markup(mut: str, block: dict) -> tuple[str, list[tuple]]:
     b = json.loads(json.dumps(block))
     find: list[tuple] = []
-    if mut == "zero_based":
+    if mut == "type_list_unknown":              # AEGIS X3 round 11: every listed type is judged
+        b["@type"] = ["BreadcrumbList", "Recipe"]
+        find = [("unknown_type", ["@type"])]
+    elif mut == "listitem_type_list":
+        b["itemListElement"][0]["@type"] = ["ListItem", "Recipe"]
+        find = [("unknown_type", ["itemListElement", 0, "@type"])]
+    elif mut == "zero_based":
         for k, li in enumerate(b["itemListElement"]):
             li["position"] = k
             find.append(("invalid_value", ["itemListElement", k, "position"]))
@@ -843,6 +906,9 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                for k in (*MARKUP, "bc")}
     turns = {k: 0 for k in offsets}
     orders = {k: root.child("markup-order-" + k).shuffled(MARKUP[k]) for k in MARKUP}   # a per-seed order per kind
+    # AEGIS X3 round 11: home and about share the business mutations; about walks home's order from the other end,
+    # so the two kinds together cover the whole list on every seed
+    orders["about"] = [m for m in reversed(orders["home"]) if m in MARKUP["about"]]
     for i, (kind, cond) in enumerate(_conditions(root)):
         s = root.child(f"page{i}")
         biz = _business(s.child("biz"))

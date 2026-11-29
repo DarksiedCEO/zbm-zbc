@@ -525,7 +525,7 @@ def test_each_hard_finding(obj, finding):
     (dict(PRODUCT_OK, offers={"@type": "Offer", "price": "19.90", "priceCurrency": "USD", "availability": "x"}),
      ("unknown_property", ("offers", "availability"))),
     ({"@type": "Recipe", "name": "x"}, ("unknown_type", ("@type",))),
-    ({"@type": ["Product", "Thing"], "name": "x"}, ("unknown_type", ("@type",))),
+    (dict(PRODUCT_PLAIN, **{"@type": ["Product", "Thing"]}), ("unknown_type", ("@type",))),   # round 11: both judged
     ({"@type": "SpaceAgency", "name": "x", "aggregateRating": {}}, ("unknown_type", ("@type",))),
     ({"@type": "Review", "itemReviewed": {"@id": "#org"}, "author": {"@type": "Person", "name": "Ana L"},
       "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": "Great."}, ("rating_needs_person", ())),
@@ -2108,3 +2108,133 @@ def test_n10_every_allowed_property_is_checked_or_needs_review(kind, key):
         assert v.verdict != "valid", (kind, key, value, v)
         f = oracle.check_script(text, copy.deepcopy(vis), oracle.Ident(set(), [], R4_URL, False))
         assert f, (kind, key, value, "oracle valid")
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 11
+# Every listed @type is judged, top level and nested: the rules of every listed type apply, any listed type that is
+# unknown or not allowed in that position is needs_review, a LocalBusiness type anywhere in the list brings the
+# four-part floor, Product brings Product's requirements, and the verdict is the strictest across them.
+N11_VIS = {"text": ["Acme Dental", "12 Main St", "Springfield", "IL", "62701", "Gentle Pet Shampoo", "Harborline",
+                    "$$"],
+           "images": [], "links": ["https://acme.test/"], "prices": [{"amount": "19.90", "currency": "USD"}],
+           "reviews": [], "rating_summary": None, "faq": [{"question": "Open Sunday?", "answer": "No."}],
+           "breadcrumb": [{"name": "Home", "href": "https://acme.test/"}]}
+N11_ADDR = {"@type": "PostalAddress", "streetAddress": "12 Main St", "addressLocality": "Springfield",
+            "addressRegion": "IL", "postalCode": "62701"}
+N11_OFFER = {"@type": "Offer", "price": "19.90", "priceCurrency": "USD"}
+
+
+def _n11(doc):
+    vis = copy.deepcopy(N11_VIS)
+    t = json.dumps(dict(doc, **{"@context": CTX}))
+    v = sm.validate([t], vis, ["Acme Dental"], "https://acme.test/")[0]
+    oracle = _pool_oracle()
+    f = oracle.check_script(t, copy.deepcopy(vis), oracle.Ident({"Acme Dental"}, [], "https://acme.test/", False))
+    return v, {(c, tuple(p)) for c, p in f}
+
+
+@pytest.mark.parametrize("doc, want", [
+    # n11_type_order_floor: Organization listed first no longer skips the local floor
+    ({"@type": ["Dentist", "Organization"], "name": "Acme Dental"}, {("missing_required", ("address",))}),
+    ({"@type": ["Organization", "Dentist"], "name": "Acme Dental"}, {("missing_required", ("address",))}),
+    ({"@type": ["Organization", "Dentist"], "name": "Acme Dental",
+      "address": {"@type": "PostalAddress", "streetAddress": "12 Main St"}},
+     {("incomplete_address", ("address", p)) for p in ("addressLocality", "addressRegion", "postalCode")}),
+    ({"@type": ["Corporation", "Plumber"], "name": "Acme Dental", "address": {"@type": "PostalAddress"}},
+     {("incomplete_address", ("address", p)) for p in sm.ADDRESS_FLOOR}),
+    # n11_multitype_unknown: a second type is judged, never ignored
+    ({"@type": ["Dentist", "Product"], "name": "Acme Dental", "address": N11_ADDR},
+     {("missing_required", ("offers|review|aggregateRating",))}),
+])
+def test_n11_every_listed_type_is_judged_invalid(doc, want):
+    v, oracle = _n11(doc)
+    assert v.verdict == "invalid" and {(f.code, f.path) for f in v.findings} == want and oracle == want
+
+
+@pytest.mark.parametrize("doc, path", [
+    ({"@type": ["Dentist", "Recipe"], "name": "Acme Dental", "address": N11_ADDR}, ("@type",)),
+    ({"@type": "Dentist", "name": "Acme Dental", "address": dict(N11_ADDR, **{"@type": ["PostalAddress", "Recipe"]})},
+     ("address", "@type")),
+    ({"@type": "Product", "name": "Gentle Pet Shampoo", "offers": dict(N11_OFFER, **{"@type": ["Offer", "AggregateOffer"]})},
+     ("offers", "@type")),
+    ({"@type": "Product", "name": "Gentle Pet Shampoo", "offers": N11_OFFER,
+      "brand": {"@type": ["Brand", "Recipe"], "name": "Harborline"}}, ("brand", "@type")),
+    ({"@type": "FAQPage", "mainEntity": [{"@type": ["Question", "Recipe"], "name": "Open Sunday?",
+                                          "acceptedAnswer": {"@type": "Answer", "text": "No."}}]}, ("mainEntity", 0, "@type")),
+    ({"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Open Sunday?",
+                                          "acceptedAnswer": {"@type": ["Answer", "Recipe"], "text": "No."}}]},
+     ("mainEntity", 0, "acceptedAnswer", "@type")),
+    ({"@type": "BreadcrumbList", "itemListElement": [
+        {"@type": ["ListItem", "Recipe"], "position": 1, "name": "Home", "item": "https://acme.test/"}]},
+     ("itemListElement", 0, "@type")),
+    ({"@type": ["BreadcrumbList", "Recipe"], "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://acme.test/"}]}, ("@type",)),
+    ({"@type": ["Product", "Offer"], "name": "Gentle Pet Shampoo", "offers": N11_OFFER}, ("@type",)),  # not at top
+])
+def test_n11_an_unknown_or_misplaced_listed_type_needs_review(doc, path):
+    v, oracle = _n11(doc)
+    want = {("unknown_type", path)}
+    assert (v.verdict, {(f.code, f.path) for f in v.findings}) == ("needs_review", want) and oracle == want
+    single = json.loads(json.dumps(doc))             # the same node with its known type alone is valid
+    node = single
+    for p in path[:-1]:
+        node = node[p]
+    node["@type"] = node["@type"][0]                 # every case lists its known type first
+    v, oracle = _n11(single)
+    assert (v.verdict, v.findings) == ("valid", ()) and oracle == set()
+
+
+def test_n11_a_property_must_be_allowed_by_at_least_one_listed_type():
+    doc = {"@type": ["Dentist", "Product"], "name": "Acme Dental", "address": N11_ADDR, "offers": N11_OFFER}
+    v, oracle = _n11(doc)                 # address (business) and offers (Product): each allowed by one type
+    assert (v.verdict, v.findings) == ("valid", ()) and oracle == set()
+    v, oracle = _n11(dict(doc, slogan="Smiles"))
+    assert {(f.code, f.path) for f in v.findings} == {("unknown_property", ("slogan",))} == oracle
+
+
+@pytest.mark.parametrize("ident", [{"x": 1}, True, ["#org"], 5, "", "  "])
+def test_n11_an_id_that_is_not_non_empty_text_is_invalid(ident):
+    for doc in ({"@type": "Dentist", "name": "Acme Dental", "address": N11_ADDR, "@id": ident},
+                {"@type": "Product", "name": "Gentle Pet Shampoo", "offers": dict(N11_OFFER, **{"@id": ident})}):
+        v, oracle = _n11(doc)
+        path = ("@id",) if doc["@type"] == "Dentist" else ("offers", "@id")
+        assert v.verdict == "invalid" and sm.Finding("invalid_value", path) in v.findings
+        assert ("invalid_value", path) in oracle
+
+
+def test_n11_an_empty_same_as_is_invalid():
+    v, oracle = _n11({"@type": "Dentist", "name": "Acme Dental", "address": N11_ADDR, "sameAs": []})
+    assert {(f.code, f.path) for f in v.findings} == {("invalid_value", ("sameAs",))} == oracle
+
+
+@pytest.mark.parametrize("value, ok", [("$", True), ("$$", True), ("$$$$", True), ("$10-$50", True),
+                                       ("USD 10-50", True), ("10-50 USD", True), ("$$$$$", False),
+                                       ("5 stars", False), ("Top rated", False), ("10-50", False), ("4.8/5", False)])
+def test_n11_a_price_range_is_a_price_range(value, ok):
+    vis = copy.deepcopy(N11_VIS)
+    vis["text"].append(value)
+    t = json.dumps({"@context": CTX, "@type": "Dentist", "name": "Acme Dental", "address": N11_ADDR, "priceRange": value})
+    v = sm.validate([t], vis, ["Acme Dental"], "https://acme.test/")[0]
+    oracle = _pool_oracle()
+    f = oracle.check_script(t, vis, oracle.Ident({"Acme Dental"}, [], "https://acme.test/", False))
+    assert (v.verdict == "valid") == ok and (not f) == ok
+    if not ok:
+        assert v.findings == (sm.Finding("invalid_value", ("priceRange",)),)
+    # generation: a client price range that is not one is refused, shown or not
+    p = page(client={"business": biz(price_range=value)}, vis=visible(text=visible()["text"] + [value]))
+    r = sm.run(p)
+    assert ("priceRange" in r.blocks[0]) == ok
+    assert (("Dentist", "priceRange", "invalid_client_value", None) in refusals(r)) == (not ok)
+
+
+def test_n11_shown_rating_like_free_text_is_not_rating_markup():
+    """Ruling: plain text shown on the page (a description, a brand, an FAQ answer) is not rating markup and may be
+    written; only priceRange is held to a price-range form."""
+    words = "Rated 5 stars by our customers"
+    p = page(types=("Dentist", "FAQPage"), client={"faq": [{"question": FAQ[0]["question"], "answer": words}]},
+             vis=visible(text=visible()["text"] + [words],
+                         faq=[{"question": FAQ[0]["question"], "answer": words}]))
+    r = sm.run(p)
+    faq = [b for b in r.blocks if b["@type"] == "FAQPage"][0]
+    assert faq["mainEntity"][0]["acceptedAnswer"]["text"] == words
+    assert not [x for x in r.refusals if x.type == "FAQPage"]
