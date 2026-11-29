@@ -13,21 +13,27 @@ The rules (each code is an error, a review or a notice; a row with any error is 
   ISO 4217 list needs review; a code other than the store's currency needs review.
 - availability: in_stock, out_of_stock, preorder, backorder; a case, space or underscore variant needs review;
   preorder without availability_date is an error, backorder without one needs review; an availability_date that is
-  not a full date-time with an offset needs review.
-- GTIN: digits only, 8/12/13/14 long, GS1 check digit; as a GTIN-13 (a GTIN-12 with a leading 0) a prefix of
-  02, 04 or 2 is restricted and 98-99 a coupon; a GTIN-12 starting 5, a GTIN-8 starting 0 or 2, and a GTIN-14 with
-  indicator 9 or one of those prefixes after its indicator need review.
+  not a full date-time with an offset, or is before as_of, needs review.
+- GTIN: digits only, not all zeros (gtin_invalid), 8/12/13/14 long; then on the 14-digit zero-padded form: the
+  GS1 check digit; after an indicator 0, a prefix of 02, 04 or 2 is restricted and 98-99 a coupon; a GTIN-8 form
+  (00000 after the indicator) starting 0 or 2, 05 after the indicator, indicator 9, or a restricted or coupon prefix
+  after another indicator need review.
 - identifiers (condition absent or "new"): no brand is brand_missing, neither gtin nor mpn is identifier_missing,
-  when identifier_exists is "yes" or absent; any other identifier_exists turns those into a review;
-  identifier_exists "no" with a gtin, or without a brand, needs review.
+  when identifier_exists is "yes" or absent (no brand on a valid ISBN is the review brand_unverified); any other
+  identifier_exists turns those into a review; identifier_exists "no" with a gtin or mpn, or without a brand,
+  needs review.
 - apparel (google_product_category "Apparel & Accessories" or 166; size also under "> Clothing" / "> Shoes" or
   1604 / 187): color, gender, age_group (and size) are errors when missing in a listed country, reviews elsewhere;
-  no category, or a numeric id outside those three, with any of the four missing needs review.
-- shipping: no shipping attribute is an error when the account has none and the target is listed, a review when
+  no category, a numeric id outside those three, or a text path whose first segment is not exactly a taxonomy
+  top-level name, with any of the four missing needs review.
+- shipping: no entry whose country (any case) is the target, and no account shipping, is an error when the account has none and the target is listed, a review when
   the account setting is unknown or the target is not listed; each value "C:R:S:<price>" with a two-letter
-  country.
-- sale: sale_price as a price (sale_price_invalid); window "start/end" of full date-times with offsets; date-only or
-  naive ends, or end not after start, need review; as_of exactly on start or end needs review; a valid window that
+  country; a shipping ISO code other than the price's needs review.
+- currency: a price or sale_price ISO code other than the target country's own (or a target outside the table)
+  needs review (currency_country_unverified).
+- sale: sale_price as a price (sale_price_invalid); window "start/end" of full date-times with offsets; other
+  date-like ends on a real date (date-only, naive, fractions, "+05"), or end not after start, need review; ends
+  that are not date-like, not real dates, or strict-shaped with an impossible time or offset are errors; as_of exactly on start or end needs review; a valid window that
   does not hold as_of is the notice sale_not_active; sale not lower than price needs review.
 - catalog (when the catalog is available, for rows with a unique id of at most 50 characters): no variant with that
   offer_id needs review; the effective price (an active sale, else the price) unequal to the catalog price is
@@ -57,11 +63,17 @@ MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN 
 SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS
 VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWL""".split())
 AVAIL = {"in_stock", "out_of_stock", "preorder", "backorder"}
+TOP = {"Animals & Pet Supplies", "Apparel & Accessories", "Arts & Entertainment", "Baby & Toddler",
+       "Business & Industrial", "Cameras & Optics", "Electronics", "Food, Beverages & Tobacco", "Furniture",
+       "Hardware", "Health & Beauty", "Home & Garden", "Luggage & Bags", "Mature", "Media", "Office Supplies",
+       "Religious & Ceremonial", "Software", "Sporting Goods", "Toys & Games", "Vehicles & Parts"}
+OWN_CURRENCY = {"US": "USD", "GB": "GBP", "CA": "CAD", "DE": "EUR", "FR": "EUR", "JP": "JPY", "BR": "BRL",
+                "AU": "AUD", "MX": "MXN"}
 URI_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 NUM = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)"
 CUR = r"(?:[A-Za-z]{3}|\$)"
 DT = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?(Z|[+-]\d\d:?\d\d)")
-LOOSE_DT = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d)?)?")
+LOOSE_DT = re.compile(r"\d{4}-\d\d-\d\d(?:[T ][0-9:.,+\-Z]*)?")
 
 
 def _txt(row, k):
@@ -108,41 +120,47 @@ def _dt(v: str):
     return base
 
 
-def _loose_ok(v: str) -> bool:
-    """A real calendar date, optionally with a real time, and no offset (the "date-only or naive" review)."""
-    if not LOOSE_DT.fullmatch(v):
-        return False
-    try:
-        datetime.fromisoformat(v)
-        return True
-    except ValueError:
-        return False
+def _end_kind(v: str) -> str:
+    """ok / error / review for one sale-window end: the strict shape must be real; any other date-like form on a
+    real calendar date is a review; anything else an error."""
+    if DT.fullmatch(v):
+        return "ok" if _dt(v) else "error"
+    if LOOSE_DT.fullmatch(v):
+        try:
+            datetime(int(v[:4]), int(v[5:7]), int(v[8:10]))
+            return "review"
+        except ValueError:
+            return "error"
+    return "error"
 
 
 def _gtin(v: str):
-    """(errors, reviews, normalised 14 digits or None)."""
+    """(errors, reviews, normalised 14 digits or None). Prefix and check rules read the 14-digit form."""
     if not v.isascii() or not v.isdigit():
         return {"gtin_not_numeric"}, set(), None
+    if v.strip("0") == "":
+        return {"gtin_invalid"}, set(), None
     if len(v) not in (8, 12, 13, 14):
         return {"gtin_length"}, set(), None
     errs, revs = set(), set()
-    digits = [int(c) for c in v]
+    full = v.rjust(14, "0")
+    digits = [int(c) for c in full]
     total = sum(d * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(digits[:-1])))
     if (10 - total % 10) % 10 != digits[-1]:
         errs.add("gtin_check_digit")
-    g13 = "0" + v if len(v) == 12 else v
-    if len(v) in (12, 13):
-        if g13.startswith(("02", "04", "2")):
-            errs.add("gtin_restricted_prefix")
-        elif g13.startswith(("98", "99")):
-            errs.add("gtin_coupon_prefix")
-        elif len(v) == 12 and v.startswith("5"):
+    ind, body = full[0], full[1:]
+    if body[:5] == "00000":
+        if body[5] in "02":
             revs.add("gtin_prefix_unverified")
-    elif len(v) == 8 and v[0] in "02":
+    elif body.startswith(("02", "04", "2")):
+        errs.add("gtin_restricted_prefix") if ind == "0" else revs.add("gtin_prefix_unverified")
+    elif body.startswith(("98", "99")):
+        errs.add("gtin_coupon_prefix") if ind == "0" else revs.add("gtin_prefix_unverified")
+    elif body.startswith("05"):
         revs.add("gtin_prefix_unverified")
-    elif len(v) == 14 and (v[0] == "9" or v[1:].startswith(("02", "04", "2", "98", "99"))):
+    if ind == "9":
         revs.add("gtin_prefix_unverified")
-    return errs, revs, (v.zfill(14) if not errs and not revs else None)
+    return errs, revs, (full if not errs and not revs else None)
 
 
 def _url_ok(v: str) -> bool:
@@ -156,9 +174,11 @@ def _category(v: str):
         return False, False, False
     if v.isdigit():
         return v in ("166", "1604", "187"), v in ("1604", "187"), v in ("166", "1604", "187")
-    seg = [" ".join(x.split()).casefold() for x in v.split(">")]
-    apparel = seg[0] == "apparel & accessories"
-    return apparel, apparel and len(seg) > 1 and seg[1] in ("clothing", "shoes"), True
+    seg = [" ".join(x.split()) for x in v.split(">")]
+    if seg[0] not in TOP:
+        return False, False, False
+    apparel = seg[0] == "Apparel & Accessories"
+    return apparel, apparel and len(seg) > 1 and seg[1].lower() in ("clothing", "shoes"), True
 
 
 def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
@@ -180,6 +200,10 @@ def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
     for k in ("link", "image_link"):
         if g(k) and not _url_ok(g(k)):
             errs.add(f"{k}_invalid")
+    for k in ("price", "sale_price"):
+        m = re.fullmatch(r"\d+(?:\.\d{1,2})? ([A-Z]{3})", g(k))
+        if m and m.group(1) in ISO_4217 and OWN_CURRENCY.get(target) != m.group(1):
+            revs.add("currency_country_unverified")
     # price
     price_kind, price_amt = None, None
     if g("price"):
@@ -210,11 +234,12 @@ def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
                 sale_state = "unusable"
             else:
                 a, b = (_dt(p.strip()) for p in parts)
-                if a is None or b is None:
-                    if all(_dt(p.strip()) is not None or _loose_ok(p.strip()) for p in parts):
-                        revs.add("sale_window_unverified")
-                    else:
+                kinds = {_end_kind(p.strip()) for p in parts}
+                if kinds != {"ok"}:
+                    if "error" in kinds:
                         errs.add("sale_price_effective_date_invalid")
+                    else:
+                        revs.add("sale_window_unverified")
                     sale_state = "unusable"
                 elif b <= a:
                     revs.add("sale_window_unverified")
@@ -243,6 +268,8 @@ def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
                                                      else "availability_date_unverified")
         elif _dt(date) is None:
             revs.add("availability_date_unverified")
+        elif _dt(date) < as_of:
+            revs.add("availability_date_past")
     # enums
     for k, allowed, code in (("condition", {"new", "refurbished", "used"}, "condition_invalid"),
                              ("gender", {"male", "female", "unisex"}, "gender_invalid"),
@@ -265,11 +292,14 @@ def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
     ie = g("identifier_exists")
     if not g("condition") or g("condition").lower() == "new":
         if ie == "no":
-            if g("gtin") or not g("brand"):
+            if g("gtin") or g("mpn") or not g("brand"):
                 revs.add("identifier_exists_unverified")
         else:
             lacking = []
-            if not g("brand"):
+            book = gtin14 is not None and gtin14[:4] in ("0978", "0979")
+            if not g("brand") and book and ie in ("", "yes"):
+                revs.add("brand_unverified")
+            elif not g("brand"):
                 lacking.append("brand_missing")
             if not g("gtin") and not g("mpn"):
                 lacking.append("identifier_missing")
@@ -291,7 +321,7 @@ def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
     ship = row.get("shipping")
     ship = [ship] if isinstance(ship, str) else (ship or [])
     ship = [x.strip() for x in ship if x.strip()]
-    if not ship:
+    if store["account_shipping"] is not True and not any(x.split(":")[0].upper() == target for x in ship):
         acct = store["account_shipping"]
         if acct is None:
             revs.add("shipping_unconfirmed")
@@ -312,11 +342,14 @@ def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
             continue
         if not country.isupper() or country not in {"US", "GB", "CA", "DE", "FR", "JP", "BR", "AU", "MX"}:
             revs.add("shipping_format_unverified")
-        k = _price(price, None, True)[0] if price else "amount_invalid"
+        k, _a, ship_code = _price(price, None, True) if price else ("amount_invalid", None, None)
         if k in ("currency_invalid", "amount_invalid"):
             errs.add("shipping_invalid")
         elif k != "ok":
             revs.add("shipping_format_unverified")
+        pm = re.fullmatch(r"\d+(?:\.\d{1,2})? ([A-Z]{3})", g("price"))
+        if k == "ok" and pm and pm.group(1) in ISO_4217 and ship_code != pm.group(1):
+            revs.add("shipping_currency_unverified")
     # catalog
     if catalog_by_offer is not None and rid and len(rid) <= 50 and rid not in dup_ids:
         hit = catalog_by_offer.get(rid)

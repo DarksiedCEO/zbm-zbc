@@ -108,7 +108,7 @@ def test_gtin_errors(gtin, code):
     assert p.verdict == "error" and code in codes(p)[0]
 
 
-@pytest.mark.parametrize("gtin", ["500000000005", "00000000", "20000004", "92000000000001", "12000000000005"])
+@pytest.mark.parametrize("gtin", ["500000000005", "00000017", "20000004", "92000000000001", "12000000000005", "0500000000005"])
 def test_unverified_gtin_prefixes_are_reviewed_never_errors(gtin):
     assert fv._gs1_check_ok(gtin)
     products = [{"product_id": "p1", "variants": [variant(barcode="")]}]
@@ -138,6 +138,46 @@ def test_feed_gtin_and_catalog_barcode():
     assert junk.verdict == "pass"                    # a barcode that is not a valid GTIN is not used
 
 
+@pytest.mark.parametrize("n", [1, 3, 8, 9, 12, 13, 14])
+def test_an_all_zero_gtin_is_invalid_at_any_length(n):
+    products = [{"product_id": "p1", "variants": [variant(barcode="")]}]
+    assert codes(one(products=products, gtin="0" * n))[0] == {"gtin_invalid"}
+
+
+def _equivalent_forms(g):
+    g14 = g.zfill(14)
+    return [g14[14 - n:] for n in (8, 12, 13, 14) if set(g14[:14 - n]) <= {"0"}]
+
+
+def test_one_gtin_gets_one_verdict_at_every_written_length():
+    """AEGIS C1 round 1: the prefix rules read the GTIN-14 form, so a GTIN-12 and its GTIN-13 and GTIN-14 forms
+    (and a GTIN-8 written with leading zeros) are judged alike. Every pool GTIN, every equivalent length."""
+    seen = 0
+    for seed in ("dev-a", "dev-b", "dev-c"):
+        for s in _pool().generate(seed)[0]:
+            for r in s["rows"]:
+                g = r.get("gtin", "")
+                if not (g.isdigit() and len(g) in (8, 12, 13, 14)):
+                    continue
+                forms = _equivalent_forms(g)
+                verdicts = {(tuple(e), tuple(v)) for e, v in (fv._gtin_rules(f) for f in forms)}
+                assert len(verdicts) == 1, (g, forms, verdicts)
+                seen += len(forms) > 1
+    assert seen > 500
+    for g in ("200000000004", "500000000005", "96385074", "20000004", "9800000000007", "036000291452"):
+        forms = _equivalent_forms(g)
+        assert len(forms) >= 2
+        assert len({tuple(map(frozenset, codes(one(products=[{"product_id": "p1", "variants": [variant(barcode="")]}],
+                                                   gtin=f)))) for f in forms}) == 1, g
+
+
+def test_isbn_without_a_brand_is_reviewed():
+    products = [{"product_id": "p1", "variants": [variant(barcode="")]}]
+    p = one(products=products, gtin="9780306406157", brand=None)
+    assert (p.verdict, codes(p)[1]) == ("needs_review", {"brand_unverified"})
+    assert codes(one(products=products, gtin="4006381333931", brand=None))[0] == {"brand_missing"}
+
+
 # ---------------------------------------------------------------- price and currency
 @pytest.mark.parametrize("price", ["19.99USD", "USD 19.99", "19.99", "$19.99", "1,299.00 USD", "19,99 USD",
                                    "19.999 USD", "-19.99 USD", "19.99 usd", "19.99  USD", "0.00 USD", "19.99 $"])
@@ -157,7 +197,26 @@ def test_price_errors(price, code):
 
 def test_currency_codes():
     assert codes(one(price="19.99 QQQ"))[1] == {"currency_unrecognized"}
-    assert codes(one(price="19.99 EUR"))[1] == {"currency_not_target"}
+    assert codes(one(price="19.99 EUR", shipping=["US:::4.99 EUR"]))[1] == \
+        {"currency_not_target", "currency_country_unverified"}
+
+
+def test_currency_against_the_target_country():
+    ca = {"target_country": "CA", "currency": "USD"}       # a USD store selling into Canada
+    assert codes(one(ca, shipping=["CA:::4.99 USD"]))[1] == {"currency_country_unverified"}
+    nz = {"target_country": "NZ", "currency": "NZD"}       # not in the table: review
+    p = one(nz, [{"product_id": "p1", "variants": [variant()]}], price="19.99 NZD", shipping=["NZ:::4.99 NZD"])
+    assert "currency_country_unverified" in codes(p)[1] and p.verdict == "needs_review"
+    assert codes(one(shipping=["US:::4.99 EUR"]))[1] == {"shipping_currency_unverified"}
+
+
+def test_shipping_only_for_other_countries_does_not_count():
+    assert codes(one(shipping=["CA:::4.99 USD"]))[0] == {"shipping_missing"}
+    assert codes(one({"account_shipping": None}, shipping=["CA:::4.99 USD"]))[1] == {"shipping_unconfirmed"}
+    assert one({"account_shipping": True}, shipping=["CA:::4.99 USD"]).verdict == "pass"
+    assert one(shipping=["CA:::4.99 USD", "US:::4.99 USD"]).verdict == "pass"
+    p = one(shipping=["\uff35S:::4.99 USD"])               # unreadable: may be the target, never a hard miss
+    assert "shipping_missing" not in codes(p)[0] and p.verdict == "needs_review"
 
 
 def test_price_mismatch_with_the_catalog():
@@ -204,6 +263,8 @@ def test_as_of_exactly_on_a_window_end_is_reviewed(window):
 
 
 @pytest.mark.parametrize("window", ["2026-11-01/2026-12-01", "2026-11-01T00:00/2026-12-01T00:00",
+                                    "2026-11-20T00:00:00.500Z/2026-12-05T00:00:00Z",
+                                    "2026-11-20T00:00:00+05/2026-12-05T00:00:00+05", "2026-11-20 00:00/2026-12-05",
                                     "2026-12-31T00:00:00Z/2026-12-01T00:00:00Z"])
 def test_unsettled_windows_are_reviewed(window):
     p = sale_case(window)
@@ -239,6 +300,11 @@ def test_availability_dates_and_stock():
     assert one(availability="preorder", availability_date="2026-12-15T00:00:00Z").verdict == "pass"
     assert codes(one(availability="backorder"))[1] == {"availability_date_unverified"}
     assert codes(one(availability="backorder", availability_date="2026-12-15"))[1] == {"availability_date_unverified"}
+    for av in ("preorder", "backorder"):
+        assert codes(one(availability=av, availability_date="2026-11-01T00:00:00Z"))[1] == {"availability_date_past"}
+        assert codes(one(availability=av, availability_date="2026-11-01T00:00:00.5Z"))[1] == \
+            {"availability_date_unverified"}
+    assert one(availability="preorder", availability_date=AS_OF).verdict == "pass"   # at as_of is not past
     sold_out = [{"product_id": "p1", "variants": [variant(inventory_quantity=0)]}]
     assert codes(one(products=sold_out))[0] == {"availability_mismatch"}
     assert one(products=sold_out, availability="out_of_stock").verdict == "pass"
@@ -274,8 +340,10 @@ def test_shipping_rules():
                      [{"product_id": "p1", "variants": [variant()]}], shipping=None, price="19.99 CAD"))[1] == \
         {"shipping_requirement_unverified"}
     assert one(shipping="US:CA:Ground:0.00 USD").verdict == "pass"
-    for bad in ("US::Ground", "USA:::4.99 USD", "US:::five USD", "US:::", "1:::4.99 USD"):
+    for bad in ("US::Ground", "US:::five USD", "US:::"):
         assert codes(one(shipping=[bad]))[0] == {"shipping_invalid"}, bad
+    for bad in ("USA:::4.99 USD", "1:::4.99 USD"):        # not for the target country either
+        assert codes(one(shipping=[bad]))[0] == {"shipping_invalid", "shipping_missing"}, bad
     for unsure in ("us:::4.99 USD", "US:::4.99USD", "US:CA:Ground:4.99 USD:1:3", "ZZ:::4.99 USD"):
         assert codes(one(shipping=[unsure]))[1] == {"shipping_format_unverified"}, unsure
 
@@ -300,6 +368,14 @@ def test_apparel_outside_the_country_list_is_reviewed():
     assert (p.verdict, codes(p)[1]) == ("needs_review", {"country_requirement_unverified"})
 
 
+@pytest.mark.parametrize("category", ["Apparel &amp; Accessories > Clothing", "1604 - Apparel & Accessories > Clothing",
+                                      "Bekleidung & Accessoires > Bekleidung", "apparel & accessories > clothing",
+                                      "Apparel and Accessories > Clothing"])
+def test_apparel_text_that_cannot_be_read_exactly_is_reviewed_never_passed(category):
+    p = one(**apparel(google_product_category=category, color=None))
+    assert (p.verdict, codes(p)[1]) == ("needs_review", {"category_unverified"})
+
+
 def test_category_unknown():
     assert codes(one(google_product_category=None))[1] == {"category_unverified"}
     assert codes(one(google_product_category="2"))[1] == {"category_unverified"}
@@ -320,6 +396,8 @@ def test_identifier_rules():
     assert codes(one(products=no_bar, gtin=None))[0] == {"identifier_missing"}
     assert codes(one(brand=None))[0] == {"brand_missing"}
     assert codes(one(identifier_exists="no"))[1] == {"identifier_exists_unverified"}
+    assert codes(one(products=no_bar, gtin=None, mpn="M1", identifier_exists="no"))[1] == \
+        {"identifier_exists_unverified"}
     assert codes(one(products=no_bar, gtin=None, identifier_exists="no", brand=None))[1] == \
         {"identifier_exists_unverified"}
     p = one(products=no_bar, gtin=None, identifier_exists="No")
@@ -537,6 +615,12 @@ def test_parse_tsv():
     for bad in ("", "id\tid\nA\tB\n", "id\ttitle\nA\n", "\ttitle\nA\tB\n", None, Str("id\nA")):
         with pytest.raises(ValueError):
             fv.parse_tsv(bad)
+
+
+def test_parse_tsv_strips_exactly_one_byte_order_mark():
+    assert fv.parse_tsv("\ufeffid\ttitle\nA\tCat\n") == [{"id": "A", "title": "Cat"}]
+    rows = fv.parse_tsv("\ufeff\ufeffid\nA\n")         # a second mark is part of the header name: not trimmed
+    assert list(rows[0]) == ["\ufeffid"]
 
 
 def test_a_tsv_feed_validates():

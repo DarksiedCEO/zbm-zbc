@@ -20,7 +20,7 @@ FRESH = secrets.token_hex(16)
 
 SPEC_ERRORS = {
     # GTIN, including check digit and prefix rules
-    "gtin_check_digit", "gtin_length", "gtin_not_numeric", "gtin_restricted_prefix", "gtin_coupon_prefix",
+    "gtin_check_digit", "gtin_length", "gtin_not_numeric", "gtin_restricted_prefix", "gtin_coupon_prefix", "gtin_invalid",
     # price and currency format
     "price_missing", "price_amount_invalid", "price_currency_invalid", "price_mismatch", "sale_price_invalid",
     "sale_price_effective_date_invalid",

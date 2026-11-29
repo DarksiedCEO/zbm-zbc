@@ -17,21 +17,27 @@ Errors (sourced from the Merchant Center product data specification unless noted
   characters;
 - price: no readable number (``price_amount_invalid``); a number with a currency token that is not a 3-letter code
   (``price_currency_invalid``). ``sale_price`` the same (``sale_price_invalid``). A sale_price_effective_date that
-  is not ``start/end`` of real dates (``sale_price_effective_date_invalid``);
+  is not ``start/end``, an end that is not date-like, an end not on a real calendar date, or an end in the strict
+  ``YYYY-MM-DDTHH:MM[:SS](Z|+HH[:]MM)`` shape with an impossible time or offset
+  (``sale_price_effective_date_invalid``);
 - availability: not one of in_stock, out_of_stock, preorder, backorder in any case/space/underscore form; preorder
   without availability_date;
-- GTIN (GS1 General Specifications): not digits; not 8, 12, 13 or 14 digits; a wrong mod-10 check digit; as a
-  GTIN-13 (a GTIN-12 gets a leading 0) a restricted-circulation prefix 02, 04 or 2, or a coupon prefix 98 or 99;
+- GTIN (GS1 General Specifications): not digits; all zeros, at any length (``gtin_invalid``); not 8, 12, 13 or 14
+  digits; then, on the GTIN-14 form (zero-padded, so one number gets one verdict at every written length): a
+  wrong mod-10 check digit; with indicator 0, a restricted-circulation prefix 02, 04 or 2, or a coupon prefix 98
+  or 99, in the 13 digits after the indicator;
 - identifiers, for a new product (condition absent or "new") with identifier_exists "yes" or absent: no brand
-  (``brand_missing``), neither gtin nor mpn (``identifier_missing``);
+  (``brand_missing``; a review instead for a fully valid ISBN, 978/979), neither gtin nor mpn
+  (``identifier_missing``);
 - condition, gender, age_group, identifier_exists: a value outside the allowed set in any letter case (for
   identifier_exists, "true" and "false" in any case are reviews too);
 - apparel (google_product_category under "Apparel & Accessories", or id 166; size also under "> Clothing" /
   "> Shoes", or ids 1604 / 187), when the target country is BR, FR, DE, JP, GB or US: color, gender, age_group (and
   size) missing (a review in any other country); two or more feed rows matched to one catalog product (see
   "catalog" below) without item_group_id, any category, in the same countries (a review elsewhere);
-- shipping: no shipping attribute while the account has no shipping settings and the target is US, GB, DE, FR or
-  JP; a shipping value with fewer than 4 ``country:region:service:price`` parts, a country that is not 2 letters, or
+- shipping: no shipping entry for the target country (an entry counts when its country, in any case, is the
+  target; an unreadable entry might be, so it counts) while the account has no shipping settings and the target is
+  US, GB, DE, FR or JP (``shipping_missing``; entries only for other countries do not count); a shipping value with fewer than 4 ``country:region:service:price`` parts, a country that is not 2 letters, or
   a price with no readable number or a non-code currency token;
 - catalog (the spec requires the feed's price and availability to match the product page; the catalog snapshot
   stands in for the page here; only for a row whose id is readable, unique and at most 50 characters, matched to
@@ -43,11 +49,20 @@ Errors (sourced from the Merchant Center product data specification unless noted
 - a Merchant Center diagnostic of severity "error" on the row's id (``mc_reported``).
 
 Reviews (a person checks): every case in ``REVIEWS``. Among them, on purpose:
+- the currency against the target country: a price or sale_price code that is not the target's own currency in
+  ``COUNTRY_CURRENCY`` (or any target outside that table) is ``currency_country_unverified``; a shipping price in
+  another ISO code than the price is ``shipping_currency_unverified``;
+- a preorder or backorder whose availability_date is before ``as_of`` (``availability_date_past``);
 - formatting-only differences the spec does not settle: "9.99USD", "USD 9.99", "9.99" with no code, "$9.99",
   "1,299.00 USD", "9,99 EUR", a lowercase code, more than 2 decimals, a minus sign, a zero price; "in stock",
   "In_Stock" or "InStock"; "Female"; "No" or "true" for identifier_exists; a GTIN with spaces or dashes;
-- a sale window whose ends are date-only or without an offset, whose end is not after its start, or that starts or
-  ends exactly at ``as_of`` (whether the ends are inclusive is not settled);
+- a sale window end in any other date-like form on a real date (date-only, no offset, fractional seconds, an
+  hours-only offset such as "+05"), an end not after the start, or a window that starts or ends exactly at
+  ``as_of`` (whether the ends are inclusive is not settled); an availability_date not in the strict shape;
+- a google_product_category text path whose first segment is not exactly a Google taxonomy top-level name
+  (``TOP_CATEGORIES``: HTML-escaped, localized, "id - path" or another letter case), when any apparel attribute is
+  missing (``category_unverified``): such text is never read as non-apparel;
+- identifier_exists "no" with a gtin or an mpn, or without a brand;
 - dependency failures: diagnostics given but unavailable (status "unavailable", "timeout" or "error"; any other
   status is malformed input) or the catalog unavailable (the same three statuses) put a
   review on EVERY row and make the report ``degraded`` (fail closed: no row passes on half the evidence). Errors
@@ -60,7 +75,7 @@ printable ASCII after trimming ASCII whitespace, or over 2000 characters, is not
 apply to it, and such an id is never matched to the catalog. Free text (title, description, brand, color, size,
 material, pattern) with an invisible (format), control (other than tab, "\n" and "\r"), surrogate, private-use or
 unassigned character gets the same review, and its own rules still run. Attribute names other than those above
-are read for nothing (not judged; disclosed).
+are read for nothing (not judged; disclosed). ``parse_tsv`` strips exactly one leading byte-order mark.
 
 Malformed input (not the documented shapes and exact types, a duplicate catalog id, a catalog currency other than
 the store's, past the size bounds) raises
@@ -93,6 +108,14 @@ ENUMS = {"condition": (("new", "refurbished", "used"), "condition_invalid", ()),
          "age_group": (("newborn", "infant", "toddler", "kids", "adult"), "age_group_invalid", ()),
          "identifier_exists": (("yes", "no"), "identifier_exists_invalid", ("true", "false"))}
 APPAREL_IDS, SIZED_IDS = frozenset({"166", "1604", "187"}), frozenset({"1604", "187"})
+# Google product taxonomy top-level names, exactly as written; any other text path is "unknown" (AEGIS C1 round 1)
+TOP_CATEGORIES = frozenset({"Animals & Pet Supplies", "Apparel & Accessories", "Arts & Entertainment",
+                            "Baby & Toddler", "Business & Industrial", "Cameras & Optics", "Electronics",
+                            "Food, Beverages & Tobacco", "Furniture", "Hardware", "Health & Beauty", "Home & Garden",
+                            "Luggage & Bags", "Mature", "Media", "Office Supplies", "Religious & Ceremonial",
+                            "Software", "Sporting Goods", "Toys & Games", "Vehicles & Parts"})
+COUNTRY_CURRENCY = {"US": "USD", "GB": "GBP", "CA": "CAD", "DE": "EUR", "FR": "EUR", "JP": "JPY", "BR": "BRL",
+                    "AU": "AUD", "MX": "MXN"}
 STRICT = frozenset({"id", "link", "image_link", "availability", "availability_date", "price", "sale_price",
                     "sale_price_effective_date", "gtin", "mpn", "condition", "gender", "age_group",
                     "identifier_exists", "item_group_id", "google_product_category", "shipping"})
@@ -125,6 +148,7 @@ FIXES = {
     "sale_price_invalid": "Give sale_price as a number and an ISO 4217 code, e.g. 14.99 USD, or remove it.",
     "sale_price_effective_date_invalid": "Give the sale window as start/end ISO 8601 date-times with offsets, "
                                          "e.g. 2026-11-20T00:00:00Z/2026-12-05T00:00:00Z.",
+    "gtin_invalid": "An all-zero GTIN is not a real GTIN: use the manufacturer's GTIN or set identifier_exists.",
     "gtin_not_numeric": "Give the GTIN as digits only (8, 12, 13 or 14), or leave it out and set identifier_exists.",
     "gtin_length": "Use a GTIN of 8, 12, 13 or 14 digits (check for a dropped leading zero).",
     "gtin_check_digit": "The GTIN's check digit is wrong: copy the GTIN again from the packaging or the supplier.",
@@ -154,25 +178,34 @@ REVIEWS = {
     "price_format_unverified": "UNVERIFIED: the spec's example is '<number> <ISO code>'; whether this form (or a zero "
                                "or negative price) is accepted is not settled.",
     "currency_unrecognized": "UNVERIFIED: a 3-letter code that is not in this validator's ISO 4217 list.",
+    "currency_country_unverified": "UNVERIFIED: the currency is not the target country's own currency (or the "
+                                   "country is not in this validator's table).",
+    "shipping_currency_unverified": "UNVERIFIED: a shipping price in another currency than the item's price.",
+    "availability_date_past": "A preorder or backorder whose availability_date is already past at as_of.",
+    "brand_unverified": "UNVERIFIED: a book (ISBN) with no brand; whether brand is required for books is not "
+                        "settled.",
     "currency_not_target": "UNVERIFIED: the currency is not the store's currency; Merchant Center may convert it.",
     "value_format_unverified": "UNVERIFIED: an allowed value in another letter case or spacing.",
     "availability_date_unverified": "UNVERIFIED: backorder without availability_date, or an availability_date that "
                                     "is not a full date-time with an offset.",
     "availability_unconfirmed": "The store's inventory does not plainly confirm this availability.",
-    "gtin_prefix_unverified": "UNVERIFIED: a GTIN-8 starting 0 or 2, a GTIN-12 starting 5, or a GTIN-14 with "
-                              "indicator 9 or a restricted or coupon prefix after its indicator.",
+    "gtin_prefix_unverified": "UNVERIFIED: in the GTIN-14 form, a GTIN-8 starting 0 or 2, 05 after the indicator "
+                              "(a GTIN-12 starting 5), indicator 9, or a restricted or coupon prefix after an "
+                              "indicator other than 0.",
     "gtin_formatting": "UNVERIFIED: the GTIN holds spaces or dashes.",
     "gtin_catalog_differs": "The feed's GTIN is not the store's barcode for this variant.",
     "gtin_in_catalog_not_in_feed": "The store has a barcode for this variant but the feed has no gtin.",
-    "identifier_exists_unverified": "UNVERIFIED: identifier_exists 'no' together with a gtin or without a brand, or "
+    "identifier_exists_unverified": "UNVERIFIED: identifier_exists 'no' together with a gtin or mpn, or without a "
+                                    "brand, or "
                                     "an unreadable identifier_exists where identifiers are missing.",
     "country_requirement_unverified": "UNVERIFIED: an apparel or variant attribute is missing for a target country "
                                       "outside BR, FR, DE, JP, GB and US.",
-    "category_unverified": "The category is missing or an id this validator does not know, so whether apparel "
-                           "attributes are required is not known.",
+    "category_unverified": "The category is missing, an id this validator does not know, or a text path it cannot "
+                           "read exactly, so whether apparel attributes are required is not known.",
     "sale_price_not_lower": "UNVERIFIED: the sale price is not lower than the price.",
-    "sale_window_unverified": "UNVERIFIED: the sale window's ends are date-only or have no offset, or the end is not "
-                              "after the start.",
+    "sale_window_unverified": "UNVERIFIED: a sale window end in an ISO 8601 form this validator does not read "
+                              "strictly (date-only, no offset, fractional seconds, an hours-only offset), or an end "
+                              "not after the start.",
     "sale_window_boundary": "UNVERIFIED: as_of is exactly at the sale window's start or end.",
     "variant_attributes_identical": "Rows in one item_group_id with identical variant attributes.",
     "not_in_catalog": "No catalog variant has this id.",
@@ -198,7 +231,7 @@ _CANONICAL = re.compile(r"(\d+(?:\.\d{1,2})?) ([A-Z]{3})")
 _FORMAT_VARIANT = re.compile(rf"-?\s*(?:{_CUR}\s*-?\s*{_NUM}|{_NUM}\s*{_CUR}?)")
 _BAD_CURRENCY = re.compile(rf"{_NUM}\s+\S+|\S+\s+{_NUM}")
 _DATETIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?(Z|[+-]\d\d:?\d\d)")
-_NAIVE = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d)?)?")
+_LOOSE_DATE = re.compile(r"\d{4}-\d\d-\d\d(?:[T ][0-9:.,+\-Z]*)?")
 _AS_OF = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:\d\d)")
 _CATALOG_PRICE = re.compile(r"\d{1,12}(?:\.\d{1,2})?")
 _ISSUE_CODE = re.compile(r"[a-z0-9_]{1,64}")
@@ -370,14 +403,19 @@ def _parse_datetime(v: str):
     return when
 
 
-def _naive_ok(v: str) -> bool:
-    if not _NAIVE.fullmatch(v):
-        return False
+def _date_end(v: str) -> str:
+    """"ok" for a strict date-time with an offset that is real; "error" for that strict shape with an impossible
+    value, or for text that is not date-like; "review" for any other date-like form on a real calendar date
+    (date-only, naive, fractional seconds, "+05"): the inverted default (AEGIS C1 round 1)."""
+    if _DATETIME.fullmatch(v):
+        return "ok" if _parse_datetime(v) is not None else "error"
+    if not _LOOSE_DATE.fullmatch(v):
+        return "error"
     try:
-        datetime.fromisoformat(v)
+        datetime(int(v[:4]), int(v[5:7]), int(v[8:10]))
     except ValueError:
-        return False
-    return True
+        return "error"
+    return "review"
 
 
 # ------------------------------------------------------------------ field rules
@@ -466,24 +504,27 @@ def _gs1_check_ok(digits: str) -> bool:
 
 
 def _gtin_rules(digits: str):
-    """(errors, reviews) for an all-digit string."""
+    """(errors, reviews) for an all-digit string. Every rule but the length reads the GTIN-14 form (zero-padded),
+    so one number gets one verdict whatever its written length (AEGIS C1 round 1)."""
+    if set(digits) == {"0"}:
+        return ["gtin_invalid"], []
     if len(digits) not in (8, 12, 13, 14):
         return ["gtin_length"], []
+    g14 = digits.zfill(14)
+    indicator, rest = g14[0], g14[1:]
     errors, reviews = [], []
-    if not _gs1_check_ok(digits):
+    if not _gs1_check_ok(g14):
         errors.append("gtin_check_digit")
-    if len(digits) in (12, 13):
-        as13 = digits.zfill(13)
-        if as13[:2] in ("02", "04") or as13[0] == "2":
-            errors.append("gtin_restricted_prefix")
-        elif as13[:2] in ("98", "99"):
-            errors.append("gtin_coupon_prefix")
-        elif len(digits) == 12 and digits[0] == "5":
+    if rest.startswith("00000"):                       # a GTIN-8 in the GTIN-13 form
+        if rest[5] in "02":
             reviews.append("gtin_prefix_unverified")
-    elif len(digits) == 8:
-        if digits[0] in "02":
-            reviews.append("gtin_prefix_unverified")
-    elif digits[0] == "9" or digits[1:3] in ("02", "04", "98", "99") or digits[1] == "2":
+    elif rest[:2] in ("02", "04") or rest[0] == "2":
+        (errors.append("gtin_restricted_prefix") if indicator == "0" else reviews.append("gtin_prefix_unverified"))
+    elif rest[:2] in ("98", "99"):
+        (errors.append("gtin_coupon_prefix") if indicator == "0" else reviews.append("gtin_prefix_unverified"))
+    elif rest[:2] == "05":
+        reviews.append("gtin_prefix_unverified")
+    if indicator == "9" and "gtin_prefix_unverified" not in reviews:
         reviews.append("gtin_prefix_unverified")
     return errors, reviews
 
@@ -494,6 +535,10 @@ def _valid_barcode(code: str) -> str | None:
         return None
     errors, reviews = _gtin_rules(code)
     return None if errors or reviews else code.zfill(14)
+
+
+def _is_isbn(gtin14) -> bool:
+    return bool(gtin14) and gtin14[0] == "0" and gtin14[1:4] in ("978", "979")
 
 
 def _check_gtin(r: _Row) -> str | None:
@@ -544,7 +589,7 @@ def _check_basics(r: _Row, dup_ids: set) -> None:
             r.error(f"{k}_invalid", k)
 
 
-def _check_enums(r: _Row) -> None:
+def _check_enums(r: _Row, as_of: datetime) -> None:
     av = r.readable("availability")
     if av and av not in AVAILABILITY:
         folded = av.lower().replace(" ", "_").replace("-", "_")
@@ -560,8 +605,12 @@ def _check_enums(r: _Row) -> None:
                 r.error("availability_date_missing", "availability_date")
             else:
                 r.review("availability_date_unverified", "availability_date")
-        elif date is not None and _parse_datetime(date) is None:
-            r.review("availability_date_unverified", "availability_date")
+        elif date is not None:
+            when = _parse_datetime(date)
+            if when is None:
+                r.review("availability_date_unverified", "availability_date")
+            elif when < as_of:
+                r.review("availability_date_past", "availability_date")
     for k, (allowed, code, extra) in ENUMS.items():
         val = r.readable(k)
         if val and val not in allowed:
@@ -571,16 +620,19 @@ def _check_enums(r: _Row) -> None:
                 r.error(code, k)
 
 
-def _check_identifiers(r: _Row) -> None:
+def _check_identifiers(r: _Row, gtin14) -> None:
     cond = r.readable("condition")
     if cond is None or (cond and cond.lower() != "new"):
         return                        # identifier rules are for new products only
     ie = r.readable("identifier_exists")
     has_gtin, has_mpn, has_brand = bool(r.get("gtin")), bool(r.get("mpn")), bool(r.get("brand"))
     if ie == "no":
-        if has_gtin or not has_brand:
+        if has_gtin or has_mpn or not has_brand:
             r.review("identifier_exists_unverified", "identifier_exists")
         return
+    if not has_brand and _is_isbn(gtin14) and ie in ("", "yes"):
+        r.review("brand_unverified", "brand")         # a book: brand is not settled (AEGIS C1 round 1)
+        has_brand = True
     lacking = ([("brand_missing", "brand")] if not has_brand else []) + \
               ([("identifier_missing", "gtin")] if not has_gtin and not has_mpn else [])
     if not lacking:
@@ -599,9 +651,11 @@ def _category(r: _Row):
         return False, False, False
     if cat.isdigit():
         return cat in APPAREL_IDS, cat in SIZED_IDS, cat in APPAREL_IDS
-    parts = [" ".join(p.split()).casefold() for p in cat.split(">")]
-    apparel = parts[0] == "apparel & accessories"
-    return apparel, apparel and len(parts) > 1 and parts[1] in ("clothing", "shoes"), True
+    parts = [" ".join(p.split()) for p in cat.split(">")]
+    if parts[0] not in TOP_CATEGORIES:          # escaped, localized, "id - path", other case: not read
+        return False, False, False
+    apparel = parts[0] == "Apparel & Accessories"
+    return apparel, apparel and len(parts) > 1 and parts[1].casefold() in ("clothing", "shoes"), True
 
 
 def _check_apparel(r: _Row, target: str) -> None:
@@ -617,9 +671,18 @@ def _check_apparel(r: _Row, target: str) -> None:
         r.review("category_unverified", "google_product_category")
 
 
+def _iso_code(text) -> str | None:
+    """The currency of a "<number> <CODE>" price whose code is in the ISO 4217 list, else None."""
+    m = _CANONICAL.fullmatch(text) if text else None
+    return m.group(2) if m and m.group(2) in ISO_4217 else None
+
+
 def _check_shipping(r: _Row, target: str, account) -> None:
     values = r.v.get("shipping") or []
-    if not values:
+    # shipping counts only when an entry is for the target country (an unreadable entry might be), or the account
+    # has shipping settings (AEGIS C1 round 1: entries only for other countries used to count)
+    covered = account is True or any(v is None or v.split(":")[0].upper() == target for v in values)
+    if not covered:
         if account is None:
             r.review("shipping_unconfirmed", "shipping")
         elif account is False:
@@ -627,7 +690,7 @@ def _check_shipping(r: _Row, target: str, account) -> None:
                 r.error("shipping_missing", "shipping")
             else:
                 r.review("shipping_requirement_unverified", "shipping")
-        return
+    price_code = _iso_code(r.readable("price"))
     for val in values:
         if val is None:
             continue
@@ -649,10 +712,17 @@ def _check_shipping(r: _Row, target: str, account) -> None:
             r.error("shipping_invalid", "shipping")
         elif kind != "ok":
             r.review("shipping_format_unverified", "shipping")
+        code = _iso_code(price)
+        if code and price_code and code != price_code:
+            r.review("shipping_currency_unverified", "shipping")
 
 
-def _check_prices(r: _Row, currency: str, as_of: datetime):
+def _check_prices(r: _Row, currency: str, as_of: datetime, target: str):
     """Judge price, sale_price and the sale window; return the effective price when it can be known, else None."""
+    for attr in ("price", "sale_price"):
+        code = _iso_code(r.readable(attr))
+        if code and COUNTRY_CURRENCY.get(target) != code:
+            r.review("currency_country_unverified", attr)
     price_kind = price_amount = None
     text = r.readable("price")
     if text:
@@ -676,13 +746,14 @@ def _check_prices(r: _Row, currency: str, as_of: datetime):
             r.error("sale_price_effective_date_invalid", "sale_price_effective_date")
             usable = False
         else:
-            start, end = (_parse_datetime(e.strip(_ASCII_WS)) for e in ends)
-            if start is None or end is None:
-                if all(_parse_datetime(e.strip(_ASCII_WS)) is not None or _naive_ok(e.strip(_ASCII_WS))
-                       for e in ends):
-                    r.review("sale_window_unverified", "sale_price_effective_date")
-                else:
-                    r.error("sale_price_effective_date_invalid", "sale_price_effective_date")
+            ends = [e.strip(_ASCII_WS) for e in ends]
+            kinds = [_date_end(e) for e in ends]
+            start, end = (_parse_datetime(e) for e in ends)
+            if "error" in kinds:
+                r.error("sale_price_effective_date_invalid", "sale_price_effective_date")
+                usable = False
+            elif "review" in kinds:
+                r.review("sale_window_unverified", "sale_price_effective_date")
                 usable = False
             elif end <= start:
                 r.review("sale_window_unverified", "sale_price_effective_date")
@@ -810,12 +881,12 @@ def _validate(store: dict) -> FeedReport:
     results = []
     for n, r in enumerate(rows):
         _check_basics(r, dup_ids)
-        _check_enums(r)
+        _check_enums(r, as_of)
         gtin14 = _check_gtin(r)
-        _check_identifiers(r)
+        _check_identifiers(r, gtin14)
         _check_apparel(r, target)
         _check_shipping(r, target, account)
-        effective = _check_prices(r, currency, as_of)
+        effective = _check_prices(r, currency, as_of, target)
         if catalog is not None and joinable(r):
             var = catalog.get(r.get("id"))
             if var is None:
@@ -861,6 +932,8 @@ def parse_tsv(text: str) -> list[dict]:
 
 def _parse_tsv(text: str) -> list[dict]:
     _bounded_str(text, "the TSV text", MAX_TOTAL)
+    if text.startswith("\ufeff"):
+        text = text[1:]                 # exactly one UTF-8 byte-order mark (AEGIS C1 round 1)
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()

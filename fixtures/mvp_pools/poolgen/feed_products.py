@@ -73,7 +73,8 @@ def _luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
-SAFE_LEADS = {8: ("1", "3", "4", "5", "6", "7", "8", "9"), 12: ("0", "1", "3", "6", "7", "8", "9"),
+SAFE_LEADS = {8: ("1", "3", "4", "5", "6", "7", "8", "9"),
+              12: ("01", "03", "06", "07", "08", "09", "1", "3", "6", "7", "8", "9"),   # never 0000 (a GTIN-8 form)
               13: ("3", "4", "5", "6", "7"), 14: ("13", "24", "35", "46", "57", "83")}
 
 
@@ -85,7 +86,7 @@ def _gtin(s: Stream, length: int, leads: tuple = (), check_ok: bool = True) -> s
         good = _check_digit(body)
         check = good if check_ok else str((int(good) + 1 + s.below(9)) % 10)
         g = body + check
-        if length >= 13 and _luhn(g):
+        if set(g) == {"0"} or (length >= 13 and _luhn(g)):
             continue                       # fixture safety: never a card-shaped number
         return g
 
@@ -218,10 +219,16 @@ def m_inventory(availability, qty, policy="deny", tracked=True, date=None):
     return m
 
 
-def m_shipping(fmt):
+def m_shipping(fmt, keep_target=False):
+    """Replace the shipping values; ``keep_target`` also keeps a valid entry for the target country."""
     def m(row, var, product, st, s):
-        row["shipping"] = [fmt(st["target"], st["currency"])]
+        row["shipping"] = ([f"{st['target']}:::4.99 {st['currency']}"] if keep_target else []) + \
+            [fmt(st["target"], st["currency"])]
     return m
+
+
+def _other(target):
+    return "CA" if target != "CA" else "US"
 
 
 def m_identifiers(**kw):
@@ -380,7 +387,31 @@ CLASSES: dict[str, tuple] = {
                                   {"condition_missing"}), ("catalog",)),
     "shipping_missing": (_simple(_set(shipping=None), {"shipping_missing"}), ("account_false", "listed")),
     "shipping_too_few_parts": (_simple(m_shipping(lambda t, c: f"{t}::Ground"), {"shipping_invalid"}), ()),
-    "shipping_country_invalid": (_simple(m_shipping(lambda t, c: f"USA:::4.99 {c}"), {"shipping_invalid"}), ()),
+    "shipping_country_invalid": (_simple(m_shipping(lambda t, c: f"USA:::4.99 {c}", keep_target=True),
+                                         {"shipping_invalid"}), ()),
+    "shipping_other_country_only": (_simple(m_shipping(lambda t, c: f"{_other(t)}:::4.99 {c}"), {"shipping_missing"}),
+                                    ("account_false", "listed")),
+    "shipping_other_country_unknown_account": (_simple(m_shipping(lambda t, c: f"{_other(t)}:::4.99 {c}"), (),
+                                                       {"shipping_unconfirmed"}), ("account_none",)),
+    "shipping_other_country_account_set": (_simple(m_shipping(lambda t, c: f"{_other(t)}:::4.99 {c}")), ("account_true",)),
+    "shipping_currency_differs": (_simple(m_shipping(lambda t, c: f"{t}:::4.99 {'EUR' if c != 'EUR' else 'USD'}"), (),
+                                          {"shipping_currency_unverified"}), ()),
+    "gtin_all_zero": (_simple(m_gtin_value(lambda s: "0" * s.pick((8, 12))), {"gtin_invalid"}), ()),
+    "availability_date_past": (_simple(m_inventory("preorder", 0, date="2026-11-01T00:00:00Z"), (),
+                                       {"availability_date_past"}), ()),
+    "identifier_exists_no_with_mpn": (_simple(m_identifiers(drop_gtin=True, identifier_exists="no",
+                                                            mpn=lambda s: f"MPN-{_letters(s, 8, True)}"), (),
+                                              {"identifier_exists_unverified"}), ()),
+    "sale_window_fractional_seconds": (_simple(m_sale("2026-11-20T00:00:00.500Z/2026-12-05T00:00:00Z"), (),
+                                               {"sale_window_unverified"}), ()),
+    "sale_window_hours_offset": (_simple(m_sale("2026-11-20T00:00:00+05/2026-12-05T00:00:00+05"), (),
+                                         {"sale_window_unverified"}), ()),
+    "isbn_no_brand": (_simple(lambda r, v, p, st, s: (m_gtin(13, ("978", "979"))(r, v, p, st, s), r.pop("brand")),
+                              (), {"brand_unverified"}), ()),
+    "category_unparsed": (_simple(_set(color=None, google_product_category=lambda s, st: s.pick((
+        "Apparel &amp; Accessories > Clothing", "1604 - Apparel & Accessories > Clothing",
+        "Bekleidung & Accessoires > Bekleidung", "apparel & accessories > clothing"))), (), {"category_unverified"},
+        kind="clothing"), ()),
     "shipping_price_invalid": (_simple(m_shipping(lambda t, c: f"{t}:::five {c}"), {"shipping_invalid"}), ()),
     "color_missing": (_apparel_drop("color", "accessory", {"color_missing"}), ("listed",)),
     "size_missing": (_apparel_drop("size", "clothing", {"size_missing"}), ("listed",)),
@@ -401,7 +432,9 @@ CLASSES: dict[str, tuple] = {
     "price_lowercase_code": (_simple(m_price(lambda a, c, s: f"{a} {c.lower()}"), (), {"price_format_unverified"}), ()),
     "price_zero": (_simple(m_price(lambda a, c, s: f"0.00 {c}", catalog="0.00"), (), {"price_format_unverified"}), ()),
     "currency_unrecognized": (_simple(m_price(lambda a, c, s: f"{a} QQQ"), (), {"currency_unrecognized"}), ()),
-    "currency_not_target": (_simple(m_price(lambda a, c, s: f"{a} EUR"), (), {"currency_not_target"}), ()),
+    "currency_not_target": (_simple(lambda r, v, p, st, s: (m_price(lambda a, c, s2: f"{a} EUR")(r, v, p, st, s),
+                                                            r.update(shipping=[f"{st['target']}:::4.99 EUR"])), (),
+                                    {"currency_not_target", "currency_country_unverified"}), ()),
     "availability_spaced": (_simple(_set(availability=lambda s, st: s.pick(("in stock", "In_Stock", "InStock"))), (),
                                     {"value_format_unverified"}), ()),
     "backorder_no_date": (_simple(m_inventory("backorder", 0, policy="continue"), (),
