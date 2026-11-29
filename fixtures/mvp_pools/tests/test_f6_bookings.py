@@ -33,14 +33,15 @@ class Shape(unittest.TestCase):
 
     def test_every_outcome_and_reason_is_present(self):
         outcomes = Counter(k["outcome"] for k in KEY)
-        self.assertEqual(set(outcomes), {"booked", "offer_alternatives", "take_message"})
+        self.assertEqual(set(outcomes), {"booked", "booked_previously", "in_progress", "offer_alternatives",
+                                         "take_message"})
         reasons = {r for k in KEY for r in k["reasons"]}
         for r in ("slot_taken", "outside_hours", "lead_time", "service_not_in_pack", "price_not_in_pack",
                   "caller_price_differs_from_pack", "authority_missing", "authority_wrong_tier", "authority_revoked",
                   "authority_not_yet_granted", "authority_wrong_client", "authority_wrong_action",
                   "authority_granter_unnamed", "local_time_ambiguous", "local_time_nonexistent", "off_grid",
                   "unknown_time_zone", "request_id_conflict", "calendar_unreadable", "vendor_write_failed",
-                  "rollback_failed", "readback_failed", "readback_conflict"):
+                  "rollback_failed", "readback_failed", "readback_conflict", "confirm_failed", "booking_in_progress"):
             self.assertIn(r, reasons)
         self.assertTrue(any(k["idempotent_replay"] for k in KEY))
         self.assertTrue(any(k["needs_person"] for k in KEY))
@@ -49,7 +50,7 @@ class Shape(unittest.TestCase):
         """Null cases book cleanly; the traps that look like faults but are not are booked too."""
         booked = Counter(k["class"] for k in KEY if k["outcome"] == "booked")
         for c in ("clean", "buffer", "hours", "lead_time", "overnight", "dst", "price", "authority", "duplicate_id",
-                  "concurrent", "vendor_fault", "stale_read"):
+                  "concurrent", "vendor_fault", "stale_read", "cross_client_id", "booked_previously"):
             self.assertGreater(booked[c], 0, c)
         self.assertEqual(Counter(k["outcome"] for k in KEY if k["class"] == "clean"), {"booked": 40})
 
@@ -99,6 +100,57 @@ class Shape(unittest.TestCase):
         for seed, pins in build.load_seeds()["dev_seeds"].items():
             self.assertIn("f6_booking_requests.jsonl", pins)
             self.assertIn("f6_answers.jsonl", pins)
+
+
+class RoundOne(unittest.TestCase):
+    """AEGIS round 1 (64480ab4): holds and confirmation (H1), client-scoped matching (H2), past replays."""
+
+    def test_cross_client_rows_share_a_request_id_with_another_client(self):
+        shared = 0
+        for b in SUBJECT:
+            klass = next(k["class"] for k in KEY if k["scenario_id"] == b["scenario_id"])
+            if klass != "cross_client_id":
+                continue
+            rid = b["requests"][0]["booking_request_id"]
+            others = [e for e in b["vendor"]["entries"] + [f["entry"] for f in b["vendor"]["faults"] if "entry" in f]
+                      if e["booking_request_id"] == rid]
+            self.assertTrue(others and all(e["client_id"] != b["pack"]["client_id"] for e in others))
+            shared += 1
+        self.assertEqual(shared, 10)
+        self.assertTrue(all(k["outcome"] != "booked" or not k["idempotent_replay"]
+                            for k in KEY if k["class"] == "cross_client_id"))
+
+    def test_no_pending_hold_is_ever_answered_booked(self):
+        for b in SUBJECT:
+            client = b["pack"]["client_id"]
+            for q in b["requests"]:
+                held = [e for e in b["vendor"]["entries"] if e["client_id"] == client
+                        and e["booking_request_id"] == q["booking_request_id"] and e["status"] == "pending"]
+                if held:
+                    rows = [k for k in KEY if k["booking_request_id"] == q["booking_request_id"]]
+                    self.assertTrue(all(k["outcome"] == "in_progress" for k in rows))
+
+    def test_the_stale_line_is_on_the_line_and_one_past(self):
+        people = Counter(k["needs_person"] for k in KEY if k["class"] == "in_progress")
+        self.assertEqual(people, {False: 4, True: 6})     # ages 0 and exactly 300 s: no; 301 s, 1 h, future: yes
+
+    def test_a_non_exact_read_back_always_asks_a_person(self):
+        for k in KEY:
+            if {"vendor_write_failed", "readback_conflict", "confirm_failed"} & set(k["reasons"]):
+                self.assertTrue(k["needs_person"], k)
+
+    def test_the_oracles_named_person_rule(self):
+        for name in ("\u3164", "\u30fc", "\u0640", "\u115f\u1160", "\uffa0", "  - ", ""):
+            self.assertFalse(f6_bookings_oracle.readable_name(name), repr(name))
+        for name in ("Owner (fixture)", "D", "7", "\u674e", "Jos\u00e9"):
+            self.assertTrue(f6_bookings_oracle.readable_name(name), repr(name))
+
+    def test_the_oracles_ownership_is_client_scoped(self):
+        w = f6_bookings_oracle.World(SUBJECT[0])
+        mine = {"client_id": SUBJECT[0]["pack"]["client_id"], "booking_request_id": "r", "booking_id": "bk-x"}
+        self.assertTrue(w.is_ours(mine, "r", "bk-y"))
+        self.assertTrue(w.is_ours(dict(mine, booking_request_id="q"), "r", "bk-x"))
+        self.assertFalse(w.is_ours(dict(mine, client_id="client-other"), "r", "bk-x"))
 
 
 class Oracle(unittest.TestCase):

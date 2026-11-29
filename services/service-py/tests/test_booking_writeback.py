@@ -61,9 +61,11 @@ def req(rid="r1", start="2026-06-02T10:00", service="exam", received="2026-06-01
             "asks_price": asks, "caller_stated_price": stated}
 
 
-def entry(eid, resource, start, end, service=None, rid=None, bid=None, client="client-zz"):
+def entry(eid, resource, start, end, service=None, rid=None, bid=None, client="client-zz", status="confirmed",
+          held_at="2026-05-01T00:00:00Z"):
     return {"entry_id": eid, "resource_id": resource, "booking_id": bid or f"bk-{eid}", "booking_request_id": rid,
-            "client_id": client, "service_id": service, "start": start, "end": end}
+            "client_id": client, "service_id": service, "start": start, "end": end, "status": status,
+            "held_at": held_at}
 
 
 def cal(entries=(), faults=(), version=1):
@@ -98,7 +100,7 @@ def test_certification_on_the_rr_f6_pool(seed):
             k = want[(row["scenario_id"], d.row)]
             if _as_key(d) != {f: k[f] for f in KEY_FIELDS}:
                 mismatches.append((k["class"], _as_key(d), {f: k[f] for f in KEY_FIELDS}))
-            if d.outcome == "booked":
+            if d.outcome in ("booked", "booked_previously"):
                 booked += 1
                 _assert_read_back_backs(d, res.evidence)
         _assert_no_double_booking(row, c.snapshot(), res)
@@ -108,16 +110,17 @@ def test_certification_on_the_rr_f6_pool(seed):
 
 
 def _assert_read_back_backs(d, evidence):
-    """A booked decision rests on a successful read after the request's last write (the read-back), or, for a
-    replay, on the read that found the booking."""
+    """A booked decision rests on a successful read after the request's last confirm (which follows its exact
+    read-back), or, for a replay, on the read that found the booking confirmed."""
     mine = [e for e in evidence if e["booking_request_id"] == d.booking_request_id]
-    writes = [i for i, e in enumerate(mine) if e["op"] == "write"]
+    confirms = [i for i, e in enumerate(mine) if e["op"] == "confirm" and e["result"] == "ok"]
     reads = [i for i, e in enumerate(mine) if e["op"].startswith("read") and e["result"] == "ok"]
     assert d.confirmed_by_readback is True
     if d.idempotent_replay:
         assert reads
     else:
-        assert writes and any(r > writes[-1] and mine[r]["op"] == "read:read_back" for r in reads)
+        assert confirms and any(r > confirms[-1] and mine[r]["op"] == "read:confirmed" for r in reads)
+        assert any(mine[r]["op"] == "read:read_back" and r < confirms[0] for r in reads)
 
 
 def _assert_no_double_booking(row, snapshot, res):
@@ -135,12 +138,13 @@ def _assert_no_double_booking(row, snapshot, res):
 
     ents = snapshot["entries"]
     for e in ents:
-        if e["entry_id"] in pre or e["booking_request_id"] not in rids:
+        if e["entry_id"] in pre or e["booking_request_id"] not in rids or e["client_id"] != row["pack"]["client_id"]:
             continue
         d = [x for x in res.decisions if x.booking_request_id == e["booking_request_id"]]
         assert any(x.outcome == "booked" or x.needs_person for x in d), e
         if not any(x.outcome == "booked" for x in d):
             continue
+        assert e["status"] == "confirmed"
         a0, a1 = occ(e)
         for o in ents:
             if o is not e and o["resource_id"] == e["resource_id"]:
@@ -162,6 +166,8 @@ def _assert_caller_lines(row, res):
             assert d.caller_line.startswith("You are booked")
         else:
             assert "booked" not in d.caller_line
+        if d.outcome == "in_progress":
+            assert d.caller_line == bw.IN_PROGRESS_LINE and d.price_quote is None
 
 
 @pytest.mark.parametrize("seed", DEV_SEEDS)
@@ -394,7 +400,7 @@ def test_a_line_that_says_booked_needs_a_confirmed_read_back():
 def test_a_failed_second_write_removes_the_first_nothing_is_left_behind():
     d, res, c = one([req(service="clean")], faults=[{"kind": "write_error", "booking_request_id": "r1",
                                                      "resource_id": "room-a"}])
-    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("vendor_write_failed",), False)
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("vendor_write_failed",), True)
     assert c.snapshot()["entries"] == []
     assert [(e["op"], e["result"]) for e in res.evidence] == [
         ("read:before_write", "ok"), ("write", "ok"), ("write", "error"), ("read:read_back", "ok"), ("delete", "ok"),
@@ -672,6 +678,12 @@ def test_malformed_input_raises_valueerror_and_touches_nothing(field, args):
     {"version": 1, "entries": [], "faults": [{"kind": "read_fails", "read_number": 0, "booking_request_id": None,
                                               "resource_id": None}]},
     {"version": 1, "entries": [], "faults": [{"kind": "race", "booking_request_id": "r1", "resource_id": None}]},
+    {"version": 1, "entries": [dict(entry("a", "dr-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z"), status="held")],
+     "faults": []},
+    {"version": 1, "entries": [dict(entry("a", "dr-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z"), held_at="today")],
+     "faults": []},
+    {"version": 1, "entries": [{k: v for k, v in entry("a", "dr-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z").items()
+                                if k != "status"}], "faults": []},
 ])
 def test_a_malformed_fixture_calendar_raises_valueerror(state):
     with pytest.raises(ValueError):
@@ -748,5 +760,176 @@ def test_hostile_batches_only_ever_raise_valueerror_never_double_book_and_never_
         for d in res.decisions:
             assert d.outcome in bw.OUTCOMES and d.outcome != "would_book"
             assert set(d.reasons) <= set(bw.REQUEST_REASONS + bw.SLOT_REASONS + bw.WRITE_REASONS)
-            assert (d.outcome == "booked") == d.confirmed_by_readback
+            assert (d.outcome in ("booked", "booked_previously")) == d.confirmed_by_readback
     assert outcomes["ok"] > 100 and outcomes["valueerror"] > 100
+
+
+# ------------------------------------------------------------------------------------------------ AEGIS round 1
+# H1 and H2 replay the Inquisitor's probes (scratchpad inq1-f6/ev/rt-inquisitor), copied here unchanged except that
+# the other client's entry in the H2 probe carries the two fields an entry gained in the fix (status, held_at).
+PROBE_PACK = {"client_id": "client-a", "time_zone": "America/Los_Angeles", "slot_minutes": 30, "lead_time_minutes": 60,
+              "hours": {d: [["09:00", "17:00"]] for d in bw.DAYS}, "resources": ["chair-1", "chair-2"],
+              "services": {"cleaning": {"duration_minutes": 60, "buffer_minutes": 15, "price": "129",
+                                        "needs": [["chair-1"]]}}}
+PROBE_AUTH = {"authority_id": "auth-1", "client_id": "client-a", "tier": 0, "action": "write_booking",
+              "granted_by": "Dana Lee", "granted_at": "2026-01-01T00:00:00Z", "revoked_at": None}
+PROBE_REQ = [{"booking_request_id": "breq-x", "received_at": "2026-06-01T14:00:00Z", "service_id": "cleaning",
+              "start_local": "2026-06-02T10:00", "asks_price": False, "caller_stated_price": None}]
+PROBE_NOW = "2026-06-01T15:00:00Z"
+
+
+def test_h1_a_second_run_never_says_booked_for_a_hold_the_first_run_then_removes():
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "read_fails", "read_number": 3, "booking_request_id": None, "resource_id": None}]})
+    real_write, box = c.write, {}
+
+    def write_then_other_run(e, if_version):
+        v = real_write(e, if_version)
+        if "b" not in box:
+            box["b"] = None
+            box["b"] = bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW).decisions[0]
+        return v
+
+    c.write = write_then_other_run
+    a = bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW).decisions[0]
+    b = box["b"]
+    left = sum(1 for e in c.snapshot()["entries"] if e["booking_request_id"] == "breq-x")
+    told = b.outcome == "booked" and b.confirmed_by_readback and b.caller_line.startswith("You are booked")
+    assert not (told and left == 0)
+    assert (b.outcome, b.reasons, b.needs_person, b.caller_line) == \
+        ("in_progress", ("booking_in_progress",), False, bw.IN_PROGRESS_LINE)
+    assert (a.outcome, a.reasons, left) == ("take_message", ("readback_failed",), 0)
+
+
+def test_h1_a_run_that_finished_confirms_its_entries_and_a_later_run_replays_them():
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": []})
+    first = bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW).decisions[0]
+    assert first.outcome == "booked"
+    assert [e["status"] for e in c.snapshot()["entries"]] == ["confirmed"]
+    again = bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW).decisions[0]
+    assert (again.outcome, again.idempotent_replay) == ("booked", True)
+
+
+def test_h1_a_confirmed_entry_is_never_deleted():
+    c = cal([entry("e1", "dr-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z")])
+    with pytest.raises(bw.VendorError):
+        c.delete("e1")
+    assert len(c.snapshot()["entries"]) == 1
+
+
+@pytest.mark.parametrize("held_at, person", [("2026-06-01T15:00:00Z", False), ("2026-06-01T14:55:00Z", False),
+                                             ("2026-06-01T14:54:59Z", True), ("2026-06-01T15:00:01Z", True)])
+def test_h1_an_unconfirmed_hold_of_ours_is_in_progress_and_a_stale_one_needs_a_person(held_at, person):
+    bid = bw.booking_id("client-aa", "r1")
+    hold = entry(f"{bid}-dr-a", "dr-a", "2026-06-02T17:00Z", "2026-06-02T17:45Z", service="exam", rid="r1", bid=bid,
+                 client="client-aa", status="pending", held_at=held_at)
+    d, res, c = one([req(asks=True)], entries=[hold])
+    assert (d.outcome, d.reasons, d.needs_person, d.price_quote) == \
+        ("in_progress", ("booking_in_progress",), person, None)
+    assert "$" not in d.caller_line
+    assert not [e for e in res.evidence if e["op"] in ("write", "delete", "confirm")]
+    assert c.snapshot()["entries"] == [hold]
+
+
+def test_h1_half_confirmed_is_still_in_progress():
+    bid = bw.booking_id("client-aa", "r1")
+    common = dict(service="clean", rid="r1", bid=bid, client="client-aa")
+    es = [entry(f"{bid}-hyg-a", "hyg-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z", **common),
+          entry(f"{bid}-room-a", "room-a", "2026-06-02T17:00Z", "2026-06-02T18:00Z", status="pending",
+                held_at=NOW, **common)]
+    d, _, _ = one([req(service="clean")], entries=es)
+    assert d.outcome == "in_progress"
+
+
+def test_h1_a_failed_confirm_removes_the_pending_hold():
+    d, _, c = one([req(service="clean")], faults=[{"kind": "confirm_fails", "booking_request_id": "r1",
+                                                   "resource_id": None}])
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("confirm_failed",), True)
+    assert c.snapshot()["entries"] == []
+
+
+def test_h1_a_confirm_that_fails_half_way_leaves_the_confirmed_entry_and_says_so():
+    c = cal()
+    real, n = c.confirm, []
+
+    def second_fails(eid):
+        n.append(eid)
+        if len(n) == 2:
+            raise bw.VendorError("down")
+        return real(eid)
+
+    c.confirm = second_fails
+    d = bw.execute(c, pack(), AUTH, [req(service="clean")], NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("confirm_failed", "rollback_failed"), True)
+    assert [e["status"] for e in c.snapshot()["entries"]] == ["confirmed"]
+
+
+def test_h1_a_final_read_that_fails_deletes_nothing_and_is_not_booked():
+    d, _, c = one([req()], faults=[{"kind": "read_fails", "read_number": 3, "booking_request_id": None,
+                                    "resource_id": None}])
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("readback_failed",), True)
+    assert [e["status"] for e in c.snapshot()["entries"]] == ["confirmed"]
+
+
+def test_h2_another_clients_entry_with_our_request_id_survives_our_rollback():
+    other = {"entry_id": "clientb-appt-1", "resource_id": "chair-2", "booking_id": "bk-clientb",
+             "booking_request_id": "breq-x", "client_id": "client-b", "service_id": "cleaning",
+             "start": "2026-06-02T20:00Z", "end": "2026-06-02T21:00Z", "status": "confirmed",
+             "held_at": "2026-05-01T00:00:00Z"}
+    c = bw.FixtureCalendar({"version": 1, "entries": [], "faults": [
+        {"kind": "foreign_after_write", "booking_request_id": "breq-x", "resource_id": "chair-1", "entry": other}]})
+    bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW)
+    assert sum(1 for e in c.snapshot()["entries"] if e["client_id"] == "client-b") == 1
+    # and when our own write fails, the rollback still spares it
+    c = bw.FixtureCalendar({"version": 1, "entries": [other], "faults": [
+        {"kind": "corrupt_write", "booking_request_id": "breq-x", "resource_id": "chair-1"}]})
+    d = bw.execute(c, PROBE_PACK, PROBE_AUTH, PROBE_REQ, PROBE_NOW).decisions[0]
+    assert (d.outcome, d.reasons, d.needs_person) == ("take_message", ("vendor_write_failed",), True)
+    assert [e["entry_id"] for e in c.snapshot()["entries"]] == ["clientb-appt-1"]
+
+
+@pytest.mark.parametrize("status", ["confirmed", "pending"])
+def test_h2_another_clients_entry_is_never_our_replay_hold_or_conflict(status):
+    theirs = entry("theirs", "hyg-a", "2026-06-03T17:00Z", "2026-06-03T18:00Z", rid="r1",
+                   bid=bw.booking_id("client-aa", "r1"), client="client-zz", status=status, held_at=NOW)
+    d, _, c = one([req()], entries=[theirs])
+    assert (d.outcome, d.idempotent_replay) == ("booked", False)
+    assert "theirs" in [e["entry_id"] for e in c.snapshot()["entries"]]
+
+
+def test_h2_another_clients_entry_still_occupies_its_resource():
+    theirs = entry("theirs", "dr-a", "2026-06-02T17:00Z", "2026-06-02T17:30Z", rid="r1", client="client-zz")
+    d, _, _ = one([req()], entries=[theirs])
+    assert (d.outcome, d.reasons) == ("offer_alternatives", ("slot_taken",))
+
+
+def _confirmed_booking(start="2026-06-02T17:00Z", end="2026-06-02T17:45Z"):
+    bid = bw.booking_id("client-aa", "r1")
+    return entry(f"{bid}-dr-a", "dr-a", start, end, service="exam", rid="r1", bid=bid, client="client-aa")
+
+
+@pytest.mark.parametrize("now", ["2026-06-02T17:00:00Z", "2026-06-02T18:30:00Z"])
+def test_replay_of_a_past_slot_is_booked_previously_never_a_fresh_confirmation(now):
+    d, res, _ = one([req(received=now)], entries=[_confirmed_booking()], now=now)
+    assert (d.outcome, d.idempotent_replay, d.booked_resources, d.start_utc) == \
+        ("booked_previously", True, ("dr-a",), "2026-06-02T17:00Z")
+    assert d.caller_line == "Our records already show a booking for exam on 2026-06-02 10:00 (America/Los_Angeles time)."
+    assert not d.caller_line.startswith("You are booked")
+    assert not [e for e in res.evidence if e["op"] in ("write", "confirm", "delete")]
+
+
+def test_replay_of_a_slot_now_outside_hours_is_booked_previously():
+    p = pack(hours=dict(pack()["hours"], tue=[["11:00", "17:00"]]))      # the hours changed after it was booked
+    d, _, _ = one([req()], entries=[_confirmed_booking()], p=p)
+    assert d.outcome == "booked_previously"
+
+
+def test_replay_one_minute_before_its_start_is_still_booked():
+    d, _, _ = one([req(received="2026-06-02T16:59:00Z")], entries=[_confirmed_booking()], now="2026-06-02T16:59:00Z")
+    assert d.outcome == "booked"
+
+
+@pytest.mark.parametrize("name", ["ㅤ", "ー", "ـ", "ᅟᅠ", "ﾠ ​", "ーー"])
+def test_a_granter_of_only_blank_or_modifier_letters_is_unnamed(name):
+    d, res, _ = one([req()], auth=dict(AUTH, granted_by=name))
+    assert (d.outcome, d.reasons) == ("take_message", ("authority_granter_unnamed",)) and res.evidence == ()

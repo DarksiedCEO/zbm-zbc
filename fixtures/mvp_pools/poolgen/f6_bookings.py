@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import unicodedata
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -43,6 +44,8 @@ POOL_ID = "f6-booking"
 SLOT = 15
 ALT_HORIZON = 720           # minutes scanned after the requested start for alternatives
 ALT_MAX = 3
+HOLD_STALE = 300            # seconds: an unconfirmed hold older than this needs a person
+CONFIRMED_AT = "2025-12-01T09:00:00Z"   # when the planted, already-confirmed entries were made
 EPOCH = datetime(1970, 1, 1)
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 # zone -> (standard offset in minutes, observes US DST)
@@ -261,11 +264,19 @@ class Vendor:
             raise VendorTimeout()
         return mine
 
+    def confirm(self, eid: str) -> None:
+        hit = [e for e in self.entries if e["entry_id"] == eid]
+        if self.down or not hit or any(self._fault("confirm_fails", e["booking_request_id"]) for e in hit):
+            raise VendorError("confirm failed")
+        for e in hit:
+            e["status"] = "confirmed"
+        self.version += 1
+
     def delete(self, eid: str) -> None:
         if self.down:
             raise VendorError("delete failed")
         for e in self.entries:
-            if e["entry_id"] == eid and self._fault("delete_fails", e["booking_request_id"]):
+            if e["entry_id"] == eid and (e["status"] == "confirmed" or self._fault("delete_fails", e["booking_request_id"])):
                 raise VendorError("delete failed")
         before = len(self.entries)
         self.entries = [e for e in self.entries if e["entry_id"] != eid]
@@ -286,6 +297,21 @@ def _em(text: str) -> int:
     return _minutes(datetime.strptime(text, "%Y-%m-%dT%H:%MZ"))
 
 
+_HANGUL_FILLERS = frozenset("\u115f\u1160\u3164\uffa0")
+
+
+def named(text: str) -> bool:
+    """A granter name a person can read: some letter (not a modifier letter) or digit that is not a Hangul filler,
+    once format characters, the combining grapheme joiner and variation selectors are set aside."""
+    for c in text:
+        cat = unicodedata.category(c)
+        if cat == "Cf" or c == "\u034f" or "\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef":
+            continue
+        if cat in ("Lu", "Ll", "Lt", "Lo", "Nd", "Nl", "No") and c not in _HANGUL_FILLERS:
+            return True
+    return False
+
+
 def authority_reasons(auth, client: str, now_s: int) -> list:
     if auth is None:
         return ["authority_missing"]
@@ -300,7 +326,7 @@ def authority_reasons(auth, client: str, now_s: int) -> list:
         out.append("authority_not_yet_granted")
     if auth["revoked_at"] is not None and _sec(auth["revoked_at"]) <= now_s:
         out.append("authority_revoked")
-    if not any(c.isalnum() for c in auth["granted_by"]):
+    if not named(auth["granted_by"]):
         out.append("authority_granter_unnamed")
     return out
 
@@ -446,8 +472,12 @@ class Sim:
                 version, entries = vendor.read()
             except VendorError:
                 return self._result("take_message", ["calendar_unreadable"], s), None
-            mine = [e for e in entries if e["booking_request_id"] == rid]
+            mine = self.ours(entries, rid, bid)
             if mine:
+                waiting = [e for e in mine if e["status"] != "confirmed"]
+                if waiting:
+                    stale = any(not 0 <= self.now_s - _sec(e["held_at"]) <= HOLD_STALE for e in waiting)
+                    return self._result("in_progress", ["booking_in_progress"], s, person=stale), None
                 if self._replay_matches(mine, svc, s, e_end, bid, client):
                     res = [e["resource_id"] for e in self._group_sorted(mine, svc)]
                     ids = {e["entry_id"] for e in mine}
@@ -455,6 +485,8 @@ class Sim:
                            and s < _em(o["end"]) + self.buf(o["service_id"])
                            and _em(o["start"]) < e_end + svc["buffer_minutes"] for r in res for o in entries):
                         return self._result("take_message", ["readback_conflict"], s, person=True), None
+                    if s * 60 <= self.now_s or not self.fits_hours(s, svc["duration_minutes"]):
+                        return self._result("booked_previously", (), s, res, bid, price, replay=True), None
                     return self._result("booked", (), s, res, bid, price, replay=True), None
                 return self._result("take_message", ["request_id_conflict"], s), None
             slot, chosen = self.slot_reasons(entries, svc, s)
@@ -463,7 +495,7 @@ class Sim:
                 return r, (svc, s)
             planned = [{"entry_id": entry_id(bid, r), "resource_id": r, "booking_id": bid, "booking_request_id": rid,
                         "client_id": client, "service_id": req["service_id"], "start": utc_text(s),
-                        "end": utc_text(e_end)} for r in chosen]
+                        "end": utc_text(e_end), "status": "pending", "held_at": self.row["now"]} for r in chosen]
             written, conflict = [], False
             for e in planned:
                 try:
@@ -495,29 +527,52 @@ class Sim:
                     except VendorError:
                         pass
                 return self._result("take_message", ["readback_failed"], s, person=True), None
-            ours = [e for e in back if e["booking_request_id"] == rid or e["booking_id"] == bid]
+            ours = self.ours(back, rid, bid)
             exact = sorted(map(_key, ours)) == sorted(map(_key, planned))
             clash = any(o["resource_id"] == p["resource_id"] and o["entry_id"] != p["entry_id"]
                         and _em(p["start"]) < _em(o["end"]) + self.buf(o["service_id"])
                         and _em(o["start"]) < _em(p["end"]) + svc["buffer_minutes"]
                         for p in planned for o in back)
             if exact and not clash:
+                for e in planned:
+                    try:
+                        vendor.confirm(e["entry_id"])
+                    except VendorError:
+                        clean = self._undo(vendor, ours, rid, bid)
+                        return self._result("take_message", ["confirm_failed"] + ([] if clean else ["rollback_failed"]),
+                                            s, person=True), None
+                try:
+                    _v, final = vendor.read()
+                except VendorError:
+                    return self._result("take_message", ["readback_failed"], s, person=True), None
+                if sorted(map(_key, self.ours(final, rid, bid))) != sorted(_key(dict(e, status="confirmed"))
+                                                                         for e in planned):
+                    return self._result("take_message", ["readback_failed"], s, person=True), None
                 return self._result("booked", (), s, chosen, bid, price), None
             why = "readback_conflict" if exact and clash else "vendor_write_failed"
-            failed = False
-            for e in sorted(ours, key=lambda x: x["entry_id"]):
-                try:
-                    vendor.delete(e["entry_id"])
-                except VendorError:
-                    failed = True
-            try:
-                _v, after = vendor.read()
-                if any(e["booking_request_id"] == rid or e["booking_id"] == bid for e in after):
-                    failed = True
-            except VendorError:
-                failed = True
-            return self._result("take_message", [why] + (["rollback_failed"] if failed else []), s, person=failed), None
+            clean = self._undo(vendor, ours, rid, bid)
+            return self._result("take_message", [why] + ([] if clean else ["rollback_failed"]), s, person=True), None
         raise AssertionError("unreachable")
+
+    def ours(self, entries: list, rid: str, bid: str) -> list:
+        """This client's entries for the request (client id and request id, or client id and booking id)."""
+        return [e for e in entries if e["client_id"] == self.pack["client_id"]
+                and (e["booking_request_id"] == rid or e["booking_id"] == bid)]
+
+    def _undo(self, vendor: Vendor, ours: list, rid: str, bid: str) -> bool:
+        clean = True
+        for e in sorted(ours, key=lambda x: x["entry_id"]):
+            try:
+                vendor.delete(e["entry_id"])
+            except VendorError:
+                clean = False
+        try:
+            _v, after = vendor.read()
+            if self.ours(after, rid, bid):
+                clean = False
+        except VendorError:
+            clean = False
+        return clean
 
     @staticmethod
     def _group_sorted(mine, svc):
@@ -542,7 +597,7 @@ class Sim:
 
 def _key(e: dict) -> tuple:
     return (e["entry_id"], e["resource_id"], e["booking_id"], e["booking_request_id"], e["client_id"],
-            e["service_id"], e["start"], e["end"])
+            e["service_id"], e["start"], e["end"], e["status"], e["held_at"])
 
 
 # ------------------------------------------------------------------------------------------------ planting
@@ -550,7 +605,8 @@ CLASSES = (
     ("clean", 40), ("multi_resource", 20), ("buffer", 30), ("hours", 30), ("lead_time", 16), ("overnight", 12),
     ("dst", 20), ("service_not_in_pack", 15), ("price", 20), ("authority", 20), ("duplicate_id", 10),
     ("concurrent", 12), ("vendor_fault", 30), ("stale_read", 12), ("off_grid", 5), ("unknown_zone", 5),
-    ("readback_conflict", 3),
+    ("readback_conflict", 3), ("in_progress", 10), ("booked_previously", 8), ("cross_client_id", 10),
+    ("confirm_fault", 6),
 )
 
 
@@ -577,13 +633,14 @@ class Ctx:
     def rid(self, k: int) -> str:
         return letters_id("breq", self.seed, POOL_ID, self.uid, k)
 
-    def block(self, resource: str, start: int, end: int, service=None, client=None, rid=None, bid=None) -> None:
+    def block(self, resource: str, start: int, end: int, service=None, client=None, rid=None, bid=None,
+              status: str = "confirmed", held_at: str = CONFIRMED_AT) -> None:
         k = len(self.entries)
         eid = entry_id(bid, resource) if bid else letters_id("ent", self.seed, self.uid, k)
         self.entries.append({"entry_id": eid, "resource_id": resource, "booking_id": bid or letters_id("bk", self.seed,
                                                                                                          self.uid, "x", k),
                              "booking_request_id": rid, "client_id": client or self.other, "service_id": service,
-                             "start": utc_text(start), "end": utc_text(end)})
+                             "start": utc_text(start), "end": utc_text(end), "status": status, "held_at": held_at})
 
     def request(self, service: str, local_m: int, received_s: int, *, intent: tuple, k=None, asks_price=False,
                 stated=None, rid=None) -> str:
@@ -1055,7 +1112,8 @@ def b_stale(ctx: Ctx) -> None:
         target, when, intent = (g[0], st, ("booked", ())) if len(g) > 1 else (g[0], st + 2880, ("booked", ()))
     race = {"entry_id": letters_id("ent", ctx.seed, ctx.uid, "race"), "resource_id": target,
             "booking_id": letters_id("bk", ctx.seed, ctx.uid, "race"), "booking_request_id": None,
-            "client_id": ctx.other, "service_id": None, "start": utc_text(when - 15), "end": utc_text(when + 45)}
+            "client_id": ctx.other, "service_id": None, "start": utc_text(when - 15), "end": utc_text(when + 45),
+            "status": "confirmed", "held_at": CONFIRMED_AT}
     ctx.faults.append({"kind": "race", "booking_request_id": rid, "resource_id": None, "entry": race})
     ctx.request(sid, lm, _received(ctx), rid=rid, intent=intent)
 
@@ -1093,12 +1151,125 @@ def b_readback_conflict(ctx: Ctx) -> None:
     r = svc["needs"][-1][0]                # after our last write, so no conditional write of ours sees it first
     foreign = {"entry_id": letters_id("ent", ctx.seed, ctx.uid, "late"), "resource_id": r,
                "booking_id": letters_id("bk", ctx.seed, ctx.uid, "late"), "booking_request_id": None,
-               "client_id": ctx.other, "service_id": None, "start": utc_text(st), "end": utc_text(st + 30)}
+               "client_id": ctx.other, "service_id": None, "start": utc_text(st), "end": utc_text(st + 30),
+               "status": "confirmed", "held_at": CONFIRMED_AT}
     ctx.faults.append({"kind": "foreign_after_write", "booking_request_id": rid, "resource_id": r, "entry": foreign})
     ctx.request(sid, lm, _received(ctx), rid=rid, intent=("take_message", ("readback_conflict",)))
 
 
-BUILDERS = {"clean": b_clean, "multi_resource": b_multi, "buffer": b_buffer, "hours": b_hours, "lead_time": b_lead,
+MULTI = {"dental": "cleaning", "medspa": "hydrafacial", "auto": "inspection"}
+SINGLE = {"dental": "exam", "medspa": "botox_consult", "auto": "oil_change"}
+
+
+def b_in_progress(ctx: Ctx) -> None:
+    """Our own entries are on file but not all confirmed: another run holds them. Never "booked" from that; a hold
+    older than the stale limit (or dated after now) also needs a person."""
+    s = ctx.s
+    sid = MULTI[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc)
+    st = _start_utc(ctx, lm)
+    _set_now(ctx, st)
+    rid = ctx.rid(0)
+    bid = booking_id(ctx.client, rid)
+    variant = ctx.variant % 5
+    age = {0: 0, 1: HOLD_STALE, 2: HOLD_STALE + 1, 3: 3600, 4: -60}[variant]
+    groups = svc["needs"] if variant != 3 else svc["needs"][:1]          # a half-written hold is in progress too
+    for k, g in enumerate(groups):
+        status = "confirmed" if variant == 0 and k == 0 else "pending"     # half confirmed: still in progress
+        ctx.block(g[0], st, st + svc["duration_minutes"], service=sid, client=ctx.client, rid=rid, bid=bid,
+                  status=status, held_at=utc_text_s(ctx.now_s - age))
+    ctx.request(sid, lm, _received(ctx), rid=rid, intent=("in_progress", ("booking_in_progress",)))
+
+
+def b_booked_previously(ctx: Ctx) -> None:
+    """A confirmed booking for this request is on file but its slot is past, or now outside hours: it is reported
+    as an existing booking, never as a fresh "you are booked"."""
+    s = ctx.s
+    sid = SINGLE[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    variant = ctx.variant % 4
+    windows = ctx.pack["hours"][DAYS[d.weekday()]]
+    if variant == 1:                              # the hours changed: the booked start is now before opening
+        lm = _lm(d, windows[0][0]) - 60
+    else:
+        lm = _daytime_slot(ctx, d, svc)
+    st = _start_utc(ctx, lm)
+    rid = ctx.rid(0)
+    bid = booking_id(ctx.client, rid)
+    for g in svc["needs"]:
+        ctx.block(g[0], st, st + svc["duration_minutes"], service=sid, client=ctx.client, rid=rid, bid=bid)
+    if variant in (0, 2):                         # the slot is in the past (2: it starts exactly now)
+        ctx.now_s = st * 60 + (3600 if variant == 0 else 0)
+        intent = ("booked_previously", ())
+    else:                                         # 1: before opening; 3 (not a fault): ahead and inside hours
+        _set_now(ctx, st)
+        intent = ("booked_previously", ()) if variant == 1 else ("booked", ())
+    ctx.request(sid, lm, ctx.now_s - 30, rid=rid, intent=intent)
+
+
+def b_cross_client(ctx: Ctx) -> None:
+    """Another client's entry carries the same request id (ids are unique only per client). It is never our replay,
+    never our hold, never our conflict and never deleted by our rollback; it occupies its resource like any entry."""
+    s = ctx.s
+    variant = ctx.variant % 5
+    sid = MULTI[ctx.template] if variant == 1 else SINGLE[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc) if variant != 4 else _lm(d, ctx.pack["hours"][DAYS[d.weekday()]][0][0]) + 30
+    st = _start_utc(ctx, lm)
+    _set_now(ctx, st)
+    rid = ctx.rid(0)
+    other_bid = booking_id(ctx.other, rid)
+    spare = [r for r in ctx.pack["resources"] if all(r not in g for g in svc["needs"])][0]
+    if variant in (0, 1, 3):                      # elsewhere on the calendar, same request id
+        ctx.block(spare, st + 1440, st + 1500, service=None, client=ctx.other, rid=rid, bid=other_bid)
+    if variant == 1:                              # our second write fails: the rollback must spare theirs
+        ctx.faults.append({"kind": "write_error", "booking_request_id": rid, "resource_id": svc["needs"][-1][0]})
+        intent = ("take_message", ("vendor_write_failed",))
+    elif variant == 2:                            # theirs is pending under our request id: not our hold
+        ctx.block(spare, st + 1440, st + 1500, service=None, client=ctx.other, rid=rid, bid=other_bid,
+                  status="pending", held_at=utc_text_s(ctx.now_s - 30))
+        intent = ("booked", ())
+    elif variant == 3:                            # theirs is written right after ours, on another resource
+        late = {"entry_id": letters_id("ent", ctx.seed, ctx.uid, "twin"), "resource_id": spare, "booking_id": other_bid,
+                "booking_request_id": rid, "client_id": ctx.other, "service_id": None, "start": utc_text(st + 2880),
+                "end": utc_text(st + 2940), "status": "confirmed", "held_at": CONFIRMED_AT}
+        ctx.faults.append({"kind": "foreign_after_write", "booking_request_id": rid,
+                           "resource_id": svc["needs"][-1][0], "entry": late})
+        intent = ("booked", ())
+    elif variant == 4:                            # theirs overlaps our slot: it occupies the resource
+        if ctx.template == "auto":
+            ctx.block("bay-b", st - 60, st + 120)
+        ctx.block(svc["needs"][0][0], st, st + 30, service=None, client=ctx.other, rid=rid, bid=other_bid)
+        intent = ("offer_alternatives", ("slot_taken",))
+    else:
+        intent = ("booked", ())
+    ctx.request(sid, lm, _received(ctx), rid=rid, intent=intent)
+
+
+def b_confirm_fault(ctx: Ctx) -> None:
+    s = ctx.s
+    variant = ctx.variant % 3
+    sid = MULTI[ctx.template] if variant == 1 else SINGLE[ctx.template]
+    svc = ctx.pack["services"][sid]
+    d = _pick_date(s, (0, 1, 2, 3, 4))
+    lm = _daytime_slot(ctx, d, svc)
+    _set_now(ctx, _start_utc(ctx, lm))
+    rid = ctx.rid(0)
+    if variant in (0, 1):                         # confirming fails: still pending, so it is removed
+        ctx.faults.append({"kind": "confirm_fails", "booking_request_id": rid, "resource_id": None})
+        intent = ("take_message", ("confirm_failed",))
+    else:                                         # confirmed, but the read that would show it fails: kept, a person checks
+        ctx.faults.append({"kind": "read_fails", "read_number": 3, "booking_request_id": None, "resource_id": None})
+        intent = ("take_message", ("readback_failed",))
+    ctx.request(sid, lm, _received(ctx), rid=rid, intent=intent)
+
+
+BUILDERS = {"in_progress": b_in_progress, "booked_previously": b_booked_previously, "cross_client_id": b_cross_client,
+            "confirm_fault": b_confirm_fault, "clean": b_clean, "multi_resource": b_multi, "buffer": b_buffer, "hours": b_hours, "lead_time": b_lead,
             "overnight": b_overnight, "dst": b_dst, "service_not_in_pack": b_unknown_service, "price": b_price,
             "authority": b_authority, "duplicate_id": b_duplicate, "concurrent": b_concurrent, "vendor_fault": b_fault,
             "stale_read": b_stale, "off_grid": b_off_grid, "unknown_zone": b_unknown_zone,

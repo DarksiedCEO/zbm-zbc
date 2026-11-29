@@ -63,37 +63,60 @@ Batches and concurrency. Requests are decided one at a time in a stated order: `
 requests for the same resources and time: the first in that order that can be booked is booked, and a later one gets
 ``slot_taken``; nothing else breaks the tie.
 
-Idempotency. ``booking_id`` is a pure function of the client id and the request id (``booking_id``), entry ids are
-``<booking_id>-<resource>``. When the calendar already holds entries for the request id, the request is
-``booked`` with ``idempotent_replay`` (no write) only when they are exactly one complete booking for this request
-(this client, service, start and end; one entry per need group; this booking id) and nothing else on the calendar
-overlaps them; an overlap is ``readback_conflict`` with ``needs_person``, anything else ``request_id_conflict``
-(take a message). A replay writes nothing, so it confirms what the calendar holds without re-checking hours or lead
-time. The same request twice in a batch (same id and details) is written once; the same id with other details is
-``request_id_conflict`` for the later one.
+Which entries are ours. An entry is this request's only when it carries this pack's client id AND (this request id
+or this client's booking id). Request ids are unique only per client: another client's entry under the same request
+id is never our replay, never our hold, never our conflict and never deleted by us; it occupies its resource like
+any other entry (AEGIS round 1, H2).
 
-Write and read-back (``execute``). Entries are written one resource at a time, each write conditional on the
-calendar version the last read returned (and our own writes since). A version conflict (the calendar changed after
-our read: a stale read) writes nothing; our earlier writes for the request are deleted and the request is decided
-again from a fresh read, once (a second conflict: ``calendar_busy``; a delete that fails on the way:
+Holds and confirmation. Every entry carries ``status`` (``pending`` or ``confirmed``) and ``held_at`` (the ``now`` of
+the run that wrote it). A run writes its entries ``pending``; only after an exact read-back does it confirm them, and
+only a later read showing every one of them ``confirmed`` lets it say "booked". ``delete`` never removes a confirmed
+entry, so a booking anyone could have been told about is never rolled back (AEGIS round 1, H1).
+
+Idempotency. ``booking_id`` is a pure function of the client id and the request id (``booking_id``), entry ids are
+``<booking_id>-<resource>``. When the calendar already holds entries of ours:
+- any of them still ``pending``: ``in_progress`` (``booking_in_progress``; the caller hears the in-progress message
+  line, never "booked"), with ``needs_person`` when any pending hold is older than ``HOLD_STALE_SECONDS`` or dated
+  after ``now`` (a run that did not finish);
+- all confirmed and exactly one complete booking for this request (this client, service, start and end; one entry per
+  need group; this booking id) that nothing else overlaps: ``booked`` with ``idempotent_replay`` (no write), or
+  ``booked_previously`` (the same, but the caller hears that the booking already exists, never a fresh "you are
+  booked") when its start is at or before ``now`` or no hours window holds it any more;
+- confirmed but overlapped by another entry: ``readback_conflict`` with ``needs_person``; anything else:
+  ``request_id_conflict``.
+A replay writes nothing and does not re-check the lead time. The same request twice in a batch (same id and details)
+is written once; the same id with other details is ``request_id_conflict`` for the later one.
+
+Write and read-back (``execute``). Entries are written one resource at a time, ``pending``, each write conditional on
+the calendar version the last read returned (and our own writes since). A version conflict (the calendar changed
+after our read: a stale read) writes nothing; our earlier writes for the request are deleted and the request is
+decided again from a fresh read, once (a second conflict: ``calendar_busy``; a delete that fails on the way:
 ``calendar_busy`` and ``rollback_failed`` with ``needs_person``). A write that fails, times out or returns no
-readable version stops the
-writes: the read-back decides. The caller is told ``booked`` only when the read-back shows exactly the planned
-entries for this request (every field) and no other entry overlapping them. Otherwise every entry carrying the
-request or booking id is deleted and a verifying read checks they are gone: ``vendor_write_failed`` (or
-``readback_conflict`` when the entries were exact but something else overlaps them); a delete that fails, or a
-verifying read that fails or still shows one, adds ``rollback_failed`` and ``needs_person``. A read-back that cannot
-be read is ``readback_failed`` with ``needs_person``: every planned entry is deleted on a best-effort basis, but
-nothing can confirm it (a person checks the calendar). A pre-read that fails is ``calendar_unreadable``; a closing
-read that fails leaves no alternatives (``alternatives_unavailable``). A calendar read whose content is not in the
-fixed entry form counts as a read that failed.
+readable version stops the writes: the read-back decides. When the read-back shows exactly the planned entries (every
+field, still pending) and nothing overlapping them, each is confirmed and a final read must show all of them
+confirmed: then ``booked``. Otherwise:
+- read-back not exact, or something overlaps: every pending entry of ours is deleted and a verifying read checks
+  none of ours is left (``vendor_write_failed``, or ``readback_conflict`` when ours were exact but something
+  overlaps them), always with ``needs_person``; a delete that fails, or a verifying read that fails or still shows
+  one, adds ``rollback_failed``;
+- a confirm that fails: ``confirm_failed`` with ``needs_person``, the same clean-up (an entry already confirmed is
+  left, which adds ``rollback_failed``);
+- a read-back that cannot be read: ``readback_failed`` with ``needs_person``; every planned (still pending) entry is
+  deleted on a best-effort basis, but nothing can confirm it;
+- a final read that fails or does not show all ours confirmed: ``readback_failed`` with ``needs_person``; nothing is
+  deleted (the entries may be confirmed).
+A pre-read that fails is ``calendar_unreadable``; a closing read that fails leaves no alternatives
+(``alternatives_unavailable``). A calendar read whose content is not in the fixed entry form counts as a read that
+failed.
 
 ``plan`` is the dry run: it reads the calendar once, decides every request the same way on a private copy (no
 vendor faults, so ``would_book`` instead of ``booked``), and writes nothing. ``execute`` decides and writes.
 
-What the caller hears (``caller_line``, None in a dry run) is one of three fixed forms built only from pack values and
-computed times: booked (service id, local date and time, zone, and the pack's price when asked), the alternatives
-(local times, and the pack's price when asked), or the message line. A take-message decision never states a price.
+What the caller hears (``caller_line``, None in a dry run) is one of five fixed forms built only from pack values and
+computed times: booked (service id, local date and time, zone, and the pack's price when asked), an existing booking
+(``booked_previously``: service id, local date and time, zone), the alternatives (local times, and the pack's price
+when asked), the in-progress line, or the message line. A take-message or in-progress decision never states a
+price.
 No free text from a request is ever repeated (so no health detail a caller gave can be).
 
 Malformed input (wrong types, unknown or missing keys, bad ids, times, sizes or values, a request received after
@@ -130,6 +153,8 @@ MAX_SERVICES = 100
 MAX_RESOURCES = 500
 MAX_FAULTS = 1_000
 AUTH_ACTION = "write_booking"
+HOLD_STALE_SECONDS = 300          # an unconfirmed hold older than this is a run that did not finish: a person checks
+STATUSES = ("pending", "confirmed")
 
 REQUEST_REASONS = ("authority_missing", "authority_wrong_tier", "authority_wrong_client", "authority_wrong_action",
                    "authority_granter_unnamed", "authority_not_yet_granted", "authority_revoked",
@@ -137,9 +162,12 @@ REQUEST_REASONS = ("authority_missing", "authority_wrong_tier", "authority_wrong
                    "date_out_of_range", "local_time_nonexistent", "local_time_ambiguous", "off_grid")
 SLOT_REASONS = ("outside_hours", "lead_time", "slot_taken")
 WRITE_REASONS = ("calendar_unreadable", "request_id_conflict", "calendar_busy", "vendor_write_failed",
-                 "readback_conflict", "readback_failed", "rollback_failed", "alternatives_unavailable")
-OUTCOMES = ("booked", "would_book", "offer_alternatives", "take_message")
+                 "readback_conflict", "readback_failed", "confirm_failed", "rollback_failed", "alternatives_unavailable",
+                 "booking_in_progress")
+OUTCOMES = ("booked", "would_book", "booked_previously", "in_progress", "offer_alternatives", "take_message")
 MESSAGE_LINE = "I will take a message, and someone from the office will call you back to confirm."
+IN_PROGRESS_LINE = ("That booking is still being confirmed. I will take a message, and someone from the office will "
+                    "call you back to confirm.")
 
 _EPOCH = datetime(1970, 1, 1)
 _ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
@@ -157,10 +185,10 @@ _AUTH_KEYS = frozenset({"authority_id", "client_id", "tier", "action", "granted_
 _REQUEST_KEYS = frozenset({"booking_request_id", "received_at", "service_id", "start_local", "asks_price",
                            "caller_stated_price"})
 _ENTRY_KEYS = frozenset({"entry_id", "resource_id", "booking_id", "booking_request_id", "client_id", "service_id",
-                         "start", "end"})
+                         "start", "end", "status", "held_at"})
 _VENDOR_KEYS = frozenset({"version", "entries", "faults"})
 FAULT_KINDS = frozenset({"write_error", "timeout_after_write", "timeout_no_write", "corrupt_write", "delete_fails",
-                         "outage_after_write", "read_fails", "race", "foreign_after_write"})
+                         "outage_after_write", "read_fails", "race", "foreign_after_write", "confirm_fails"})
 
 
 class VendorError(Exception):
@@ -179,17 +207,19 @@ class VersionConflict(Exception):
 class BookingDecision:
     row: int                          # the request's position in the batch as passed
     booking_request_id: str
-    outcome: str                      # booked / would_book (plan only) / offer_alternatives / take_message
+    outcome: str                      # booked / would_book (plan only) / booked_previously / in_progress /
+    #                                   offer_alternatives / take_message
     reasons: tuple                    # sorted; empty when booked or would_book
     start_utc: Optional[str]          # the requested start in UTC when it could be read, else None
-    end_utc: Optional[str]            # the appointment's end (without buffer) when booked or would_book
-    booked_resources: tuple           # in need-group order, when booked or would_book
+    end_utc: Optional[str]            # the appointment's end (without buffer): booked, would_book, booked_previously
+    booked_resources: tuple           # in need-group order, for the same three outcomes
     booking_id: Optional[str]
     alternatives: tuple               # UTC starts offered (offer_alternatives only)
     price_quote: Optional[str]        # the pack's price, when asked and the outcome is not take_message
     idempotent_replay: bool           # booked from entries already on the calendar for this request id (no write)
     needs_person: bool                # the calendar may hold something this run could not clean up or confirm
-    confirmed_by_readback: bool       # True only for booked: the entries were read back exactly
+    confirmed_by_readback: bool       # True only for booked and booked_previously (outside a dry run): a read showed
+    #                                   exactly this booking, every entry confirmed
     caller_line: Optional[str]        # what the caller is told (None in a dry run)
 
 
@@ -435,6 +465,9 @@ def _read_entry(e: object) -> dict:
     end = _entry_minute(_match(_ENTRY_TIME, d["end"], "an entry end"))
     if end <= start:
         raise ValueError("an entry ends before it starts")
+    if d["status"] not in STATUSES or type(d["status"]) is not str:
+        raise ValueError("an entry's status must be pending or confirmed")
+    _seconds(d["held_at"], "an entry's held_at")
     return dict(d)
 
 
@@ -482,8 +515,10 @@ class FixtureCalendar:
     (stores the entry with its end 15 minutes late and returns normally), ``delete_fails`` (every delete of that
     request's entries raises), ``outage_after_write`` (after that request's first stored entry every read and delete
     raises), ``read_fails`` (the n-th read raises), ``race`` (just before that request's first write another system
-    stores ``entry``, so the write meets a newer version) and ``foreign_after_write`` (another system stores ``entry``
-    right after that write). The state passed in is copied; it is never changed."""
+    stores ``entry``, so the write meets a newer version), ``foreign_after_write`` (another system stores ``entry``
+    right after that write) and ``confirm_fails`` (confirming that request's entries raises). An entry is written
+    ``pending`` and turned ``confirmed`` by ``confirm``; ``delete`` refuses a confirmed entry (a booking someone may
+    have been told about is never removed by the front desk). The state passed in is copied; it is never changed."""
 
     @_guarded
     def __init__(self, state: dict) -> None:
@@ -542,10 +577,26 @@ class FixtureCalendar:
             raise VendorTimeout("write timed out (injected; it was stored)")
         return mine
 
+    def confirm(self, entry_id: str) -> int:
+        """Mark one pending entry confirmed; return the new version."""
+        if self._down:
+            raise VendorError("confirm failed (injected outage)")
+        hit = [x for x in self._entries if x["entry_id"] == entry_id]
+        if not hit:
+            raise VendorError("no entry with that id")
+        if any(self._fault("confirm_fails", x["booking_request_id"]) for x in hit):
+            raise VendorError("confirm failed (injected)")
+        for x in hit:
+            x["status"] = "confirmed"
+        self._version += 1
+        return self._version
+
     def delete(self, entry_id: str) -> None:
         if self._down:
             raise VendorError("delete failed (injected outage)")
         hit = [x for x in self._entries if x["entry_id"] == entry_id]
+        if any(x["status"] == "confirmed" for x in hit):
+            raise VendorError("a confirmed entry is never deleted here")
         if any(self._fault("delete_fails", x["booking_request_id"]) for x in hit):
             raise VendorError("delete failed (injected)")
         if hit:
@@ -571,8 +622,15 @@ class _DryCalendar:
         self._version += 1
         return self._version
 
+    def confirm(self, entry_id: str) -> int:
+        for x in self._entries:
+            if x["entry_id"] == entry_id:
+                x["status"] = "confirmed"
+        self._version += 1
+        return self._version
+
     def delete(self, entry_id: str) -> None:
-        self._entries = [x for x in self._entries if x["entry_id"] != entry_id]
+        self._entries = [x for x in self._entries if x["entry_id"] != entry_id or x["status"] == "confirmed"]
 
 
 def _require_fixture(calendar: object) -> FixtureCalendar:
@@ -611,6 +669,7 @@ def _authority_reasons(a: Optional[dict], client: str, now_s: int) -> list:
 class _Run:
     def __init__(self, pack: dict, authority: Optional[dict], now_s: int, calendar, dry: bool) -> None:
         self.p, self.auth, self.now_s, self.cal, self.dry = pack, authority, now_s, calendar, dry
+        self.now_text = (_EPOCH + timedelta(seconds=now_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.vendor = calendar
         self.zone = pack["time_zone"] if pack["time_zone"] in ZONES else None
         self.evidence: list = []
@@ -642,6 +701,14 @@ class _Run:
             new, result = None, "error"
         self._log("write", entry["booking_request_id"], entry["entry_id"], result)
         return result, new
+
+    def confirm(self, rid: str, entry_id: str) -> bool:
+        try:
+            ok = type(self.cal.confirm(entry_id)) is int
+        except Exception:
+            ok = False
+        self._log("confirm", rid, entry_id, "ok" if ok else "failed")
+        return ok
 
     def delete(self, rid: str, entry_id: str) -> bool:
         try:
@@ -747,8 +814,13 @@ class _Run:
             if got is None:
                 return dict(out, reasons=["calendar_unreadable"])
             version, entries = got
-            mine = [e for e in entries if e["booking_request_id"] == rid]
+            mine = self._ours(entries, rid, bid)
             if mine:
+                unconfirmed = [e for e in mine if e["status"] != "confirmed"]
+                if unconfirmed:               # another run holds it and has not confirmed it: never "booked" from that
+                    stale = any(not 0 <= self.now_s - _seconds(e["held_at"], "held_at") <= HOLD_STALE_SECONDS
+                                for e in unconfirmed)
+                    return dict(out, outcome="in_progress", reasons=["booking_in_progress"], person=stale, quote=quote)
                 held = self._replay(mine, svc, q, start, bid)
                 if held is None:
                     return dict(out, reasons=["request_id_conflict"])
@@ -757,6 +829,10 @@ class _Run:
                 until = end + svc["buffer"]
                 if any(start < b and a < until for r in held for a, b in others.get(r, ())):
                     return dict(out, reasons=["readback_conflict"], person=True)    # on file, but overlapped
+                if start * 60 <= self.now_s or not self._fits_hours(start, svc["duration"]):
+                    # the booking stands, but its slot is past or now outside hours: never a fresh "you are booked"
+                    return dict(out, outcome="booked_previously", end=end, resources=tuple(held), bid=bid,
+                                quote=quote, replay=True, confirmed=not self.dry)
                 return dict(out, outcome="would_book" if self.dry else "booked", end=end, resources=tuple(held),
                             bid=bid, quote=quote, replay=True, confirmed=not self.dry)
             slot, chosen = self._slot(self._occupancy(entries), svc, start)
@@ -764,7 +840,7 @@ class _Run:
                 return dict(out, reasons=slot, quote=quote, pending=True)
             planned = [{"entry_id": f"{bid}-{r}", "resource_id": r, "booking_id": bid, "booking_request_id": rid,
                         "client_id": self.p["client_id"], "service_id": q["service_id"], "start": _utc_text(start),
-                        "end": _utc_text(end)} for r in chosen]
+                        "end": _utc_text(end), "status": "pending", "held_at": self.now_text} for r in chosen]
             written, result = [], "ok"
             for e in planned:
                 result, new = self.write(e, version)
@@ -782,28 +858,47 @@ class _Run:
             return self._confirm(out, planned, chosen, svc, rid, bid, start, end, quote)
         raise AssertionError("unreachable")
 
+    def _ours(self, entries: list, rid: str, bid: str) -> list:
+        """This client's entries for this request: its client id AND (the request id or the client-scoped booking id).
+        Another client's entry is never ours, whatever request id it carries (AEGIS round 1, H2)."""
+        client = self.p["client_id"]
+        return [e for e in entries if e["client_id"] == client and (e["booking_request_id"] == rid
+                                                                      or e["booking_id"] == bid)]
+
+    def _rollback(self, rid: str, bid: str, ours: list) -> bool:
+        """Delete our unconfirmed entries, then read to check none of ours is left. True when the calendar is clean."""
+        removed = all([self.delete(rid, e["entry_id"]) for e in sorted(ours, key=lambda e: e["entry_id"])])
+        after = self.read(rid, "verify_rollback")
+        return removed and after is not None and not self._ours(after[1], rid, bid)
+
     def _confirm(self, out, planned, chosen, svc, rid, bid, start, end, quote) -> dict:
-        """The read-back decides: booked only when exactly the planned entries are there and nothing overlaps them."""
+        """The read-back decides: the entries are confirmed only when exactly the planned ones are there (still
+        pending) and nothing overlaps them; "booked" only when a later read shows every one of them confirmed."""
         back = self.read(rid, "read_back")
         if back is None:
             for e in planned:
-                self.delete(rid, e["entry_id"])     # best effort; nothing can confirm it without a read
+                self.delete(rid, e["entry_id"])     # best effort (still pending); nothing can confirm it without a read
             return dict(out, reasons=["readback_failed"], person=True)
-        ours = [e for e in back[1] if e["booking_request_id"] == rid or e["booking_id"] == bid]
+        ours = self._ours(back[1], rid, bid)
         exact = sorted(map(_canonical, ours)) == sorted(map(_canonical, planned))
         planned_ids = {e["entry_id"] for e in planned}
         others = self._occupancy([e for e in back[1] if e["entry_id"] not in planned_ids])
         until = end + svc["buffer"]
         clash = any(start < b and a < until for r in chosen for a, b in others.get(r, ()))
-        if exact and not clash:
-            return dict(out, outcome="would_book" if self.dry else "booked", reasons=[], end=end,
-                        resources=tuple(chosen), bid=bid, quote=quote, confirmed=not self.dry)
-        removed = all([self.delete(rid, e["entry_id"]) for e in sorted(ours, key=lambda e: e["entry_id"])])
-        after = self.read(rid, "verify_rollback")
-        if after is None or any(e["booking_request_id"] == rid or e["booking_id"] == bid for e in after[1]):
-            removed = False
-        reasons = ["readback_conflict" if exact else "vendor_write_failed"] + ([] if removed else ["rollback_failed"])
-        return dict(out, reasons=reasons, person=not removed)
+        if not exact or clash:
+            clean = self._rollback(rid, bid, ours)
+            reasons = ["readback_conflict" if exact else "vendor_write_failed"] + ([] if clean else ["rollback_failed"])
+            return dict(out, reasons=reasons, person=True)            # a read-back that is not exact: a person looks
+        for e in planned:
+            if not self.confirm(rid, e["entry_id"]):
+                clean = self._rollback(rid, bid, ours)   # only still-pending entries can be deleted
+                return dict(out, reasons=["confirm_failed"] + ([] if clean else ["rollback_failed"]), person=True)
+        final = self.read(rid, "confirmed")
+        want = sorted(_canonical(dict(e, status="confirmed")) for e in planned)
+        if final is None or sorted(map(_canonical, self._ours(final[1], rid, bid))) != want:
+            return dict(out, reasons=["readback_failed"], person=True)    # confirmed entries are never deleted
+        return dict(out, outcome="would_book" if self.dry else "booked", reasons=[], end=end,
+                    resources=tuple(chosen), bid=bid, quote=quote, confirmed=not self.dry)
 
     def alternatives(self, entries: list, svc: dict, start: int) -> tuple:
         busy = self._occupancy(entries)
@@ -829,11 +924,15 @@ def _line(r: dict, run: _Run) -> Optional[str]:
         return None
     if r["outcome"] == "take_message":
         return MESSAGE_LINE
+    if r["outcome"] == "in_progress":
+        return IN_PROGRESS_LINE
     price = f" The price on file is ${r['quote']}." if r["quote"] is not None else ""
-    if r["outcome"] == "booked":
+    if r["outcome"] in ("booked", "booked_previously"):
         if not r["confirmed"]:
             raise AssertionError("a booked line without a read-back")        # never reached: guarded by decide()
         local = r["start"] + utc_offset(run.zone, r["start"])
+        if r["outcome"] == "booked_previously":
+            return f"Our records already show a booking for {r['svc_id']} on {_local_text(local)} ({run.zone} time)."
         return f"You are booked for {r['svc_id']} on {_local_text(local)} ({run.zone} time).{price}"
     times = [_local_text(_entry_minute(t) + utc_offset(run.zone, _entry_minute(t))) for t in r["alternatives"]]
     return f"That time is not available. I can offer {', '.join(times)}.{price}"
@@ -866,15 +965,15 @@ def _batch(calendar, pack, authority, requests, now, dry: bool) -> BatchResult:
     decisions = []
     for q in qs:
         r = results[q["row"]]
-        booked = r["outcome"] in ("booked", "would_book")
+        booked = r["outcome"] in ("booked", "would_book", "booked_previously")
         decisions.append(BookingDecision(
             row=q["row"], booking_request_id=q["rid"], outcome=r["outcome"], reasons=tuple(sorted(set(r["reasons"]))),
             start_utc=None if r["start"] is None else _utc_text(r["start"]),
             end_utc=_utc_text(r["end"]) if booked else None, booked_resources=tuple(r["resources"]) if booked else (),
             booking_id=r["bid"] if booked else None, alternatives=tuple(r["alternatives"]),
-            price_quote=r["quote"] if r["outcome"] != "take_message" else None,    # a message never states a price
+            price_quote=r["quote"] if r["outcome"] not in ("take_message", "in_progress") else None,   # no price then
             idempotent_replay=r["replay"],
-            needs_person=r["person"], confirmed_by_readback=r["outcome"] == "booked" and r["confirmed"],
+            needs_person=r["person"], confirmed_by_readback=r["outcome"] in ("booked", "booked_previously") and r["confirmed"],
             caller_line=_line(r, run)))
     return BatchResult(tuple(decisions), tuple(run.evidence))
 
@@ -886,6 +985,9 @@ class _FailingCalendar:
         raise VendorError("the dry run's read failed")
 
     def write(self, entry: dict, if_version: int) -> int:     # never reached: no read, no write
+        raise VendorError("no calendar")
+
+    def confirm(self, entry_id: str) -> int:
         raise VendorError("no calendar")
 
     def delete(self, entry_id: str) -> None:

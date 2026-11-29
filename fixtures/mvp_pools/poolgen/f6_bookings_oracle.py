@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -22,7 +23,8 @@ TABLE = frozenset({"America/Los_Angeles", "America/Denver", "America/Phoenix", "
 WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 CLASSES = frozenset({"clean", "multi_resource", "buffer", "hours", "lead_time", "overnight", "dst",
                      "service_not_in_pack", "price", "authority", "duplicate_id", "concurrent", "vendor_fault",
-                     "stale_read", "off_grid", "unknown_zone", "readback_conflict"})
+                     "stale_read", "off_grid", "unknown_zone", "readback_conflict", "in_progress",
+                     "booked_previously", "cross_client_id", "confirm_fault"})
 FIELDS = ("scenario_id", "row", "booking_request_id", "outcome", "reasons", "start_utc", "booked_resources", "booking_id",
           "alternatives", "price_quote", "idempotent_replay", "needs_person")
 
@@ -39,6 +41,15 @@ def _fmt(dt: datetime) -> str:
 def _bid(client: str, rid: str) -> str:
     h = hashlib.sha256(f"{client}|{rid}".encode("utf-8")).hexdigest()[:16]
     return "bk-" + "".join("abcdefghijklmnop"["0123456789abcdef".index(c)] for c in h)
+
+
+def readable_name(name: str) -> bool:
+    """At least one character a person reads as part of a name. Only these general categories count: upper, lower and
+    title-case letters, other letters, and decimal, letter and other numbers. Modifier letters (Lm: U+30FC, U+0640)
+    do not, nor do the four Hangul filler letters, which render blank."""
+    blank = {0x115F, 0x1160, 0x3164, 0xFFA0}
+    return any(unicodedata.category(ch) in {"Lu", "Ll", "Lt", "Lo", "Nd", "Nl", "No"} and ord(ch) not in blank
+               for ch in name)
 
 
 def instants(zone: ZoneInfo, wall: datetime) -> list:
@@ -119,12 +130,21 @@ class World:
             self.ver += 1
         return ("error", None) if self._f("timeout_after_write", rid, res) else ("ok", mine)
 
+    def confirm(self, eid) -> bool:
+        hit = [e for e in self.cal if e["entry_id"] == eid]
+        if self.outage or not hit or any(self._f("confirm_fails", e["booking_request_id"]) for e in hit):
+            return False
+        for e in hit:
+            e["status"] = "confirmed"
+        self.ver += 1
+        return True
+
     def delete(self, eid) -> bool:
         if self.outage:
             return False
         hit = [e for e in self.cal if e["entry_id"] == eid]
-        if any(self._f("delete_fails", e["booking_request_id"]) for e in hit):
-            return False
+        if any(e["status"] == "confirmed" or self._f("delete_fails", e["booking_request_id"]) for e in hit):
+            return False                     # a confirmed entry is never removed
         if hit:
             self.cal = [e for e in self.cal if e["entry_id"] != eid]
             self.ver += 1
@@ -182,7 +202,7 @@ class World:
                 ("authority_wrong_action", a["action"] != "write_booking"),
                 ("authority_not_yet_granted", _t(a["granted_at"]) > self.now),
                 ("authority_revoked", a["revoked_at"] is not None and _t(a["revoked_at"]) <= self.now),
-                ("authority_granter_unnamed", not any(ch.isalnum() for ch in a["granted_by"]))) if bad]
+                ("authority_granter_unnamed", not readable_name(a["granted_by"]))) if bad]
         svc = self.pack["services"].get(q["service_id"])
         if svc is None:
             why.append("service_not_in_pack")
@@ -227,7 +247,11 @@ class World:
             if got is None:
                 return dict(base, reasons=["calendar_unreadable"]), None
             ver, entries = got
-            prior = [e for e in entries if e["booking_request_id"] == rid]
+            prior = [e for e in entries if self.is_ours(e, rid, bid)]
+            if prior and any(e["status"] == "pending" for e in prior):
+                age_ok = all(timedelta(0) <= self.now - _t(e["held_at"]) <= timedelta(seconds=300)
+                             for e in prior if e["status"] == "pending")
+                return dict(base, outcome="in_progress", reasons=["booking_in_progress"], needs_person=not age_ok), None
             if prior:
                 gi = {r: k for k, grp in enumerate(svc["needs"]) for r in grp}
                 good = all(e["booking_id"] == bid and e["client_id"] == client and e["service_id"] == q["service_id"]
@@ -241,15 +265,16 @@ class World:
                     return dict(base, reasons=["readback_conflict"], needs_person=True), None
                 if good:
                     res = [e["resource_id"] for e in sorted(prior, key=lambda e: gi[e["resource_id"]])]
-                    return dict(base, outcome="booked", booked_resources=res, booking_id=bid, price_quote=quote,
-                                idempotent_replay=True), None
+                    gone = start <= self.now or not self.open_at(start, svc["duration_minutes"])
+                    return dict(base, outcome="booked_previously" if gone else "booked", booked_resources=res,
+                                booking_id=bid, price_quote=quote, idempotent_replay=True), None
                 return dict(base, reasons=["request_id_conflict"]), None
             why, picks = self.judge(entries, svc, start)
             if why:
                 return dict(base, outcome="pending", reasons=sorted(why), price_quote=quote), (svc, start)
             plan = [{"entry_id": f"{bid}-{r}", "resource_id": r, "booking_id": bid, "booking_request_id": rid,
-                     "client_id": client, "service_id": q["service_id"], "start": _fmt(start), "end": _fmt(stop)}
-                    for r in picks]
+                     "client_id": client, "service_id": q["service_id"], "start": _fmt(start), "end": _fmt(stop),
+                     "status": "pending", "held_at": self.b["now"]} for r in picks]
             done, state = [], "ok"
             for e in plan:
                 state, nv = self.write(e, ver)
@@ -270,7 +295,7 @@ class World:
                     self.delete(e["entry_id"])
                 return dict(base, reasons=["readback_failed"], needs_person=True), None
             _v, seen = back
-            mine = [e for e in seen if e["booking_request_id"] == rid or e["booking_id"] == bid]
+            mine = [e for e in seen if self.is_ours(e, rid, bid)]
             as_set = lambda xs: sorted(repr(sorted(x.items())) for x in xs)            # noqa: E731
             same = as_set(mine) == as_set(plan)
             mine_ids = {e["entry_id"] for e in plan}
@@ -278,14 +303,30 @@ class World:
             until = stop + timedelta(minutes=svc["buffer_minutes"])
             clash = any(self.busy(others, r, start, until) for r in picks)
             if same and not clash:
+                if not all(self.confirm(e["entry_id"]) for e in plan):
+                    ok = self.clean_up(mine, rid, bid)
+                    return dict(base, reasons=sorted(["confirm_failed"] + ([] if ok else ["rollback_failed"])),
+                                needs_person=True), None
+                last = self.read()
+                if last is None or as_set([e for e in last[1] if self.is_ours(e, rid, bid)]) != \
+                        as_set([dict(e, status="confirmed") for e in plan]):
+                    return dict(base, reasons=["readback_failed"], needs_person=True), None
                 return dict(base, outcome="booked", booked_resources=list(picks), booking_id=bid,
                             price_quote=quote), None
-            ok = all([self.delete(e["entry_id"]) for e in sorted(mine, key=lambda e: e["entry_id"])])
-            after = self.read()
-            if after is None or any(e["booking_request_id"] == rid or e["booking_id"] == bid for e in after[1]):
-                ok = False
+            ok = self.clean_up(mine, rid, bid)
             why = ["readback_conflict" if same else "vendor_write_failed"] + ([] if ok else ["rollback_failed"])
-            return dict(base, reasons=sorted(why), needs_person=not ok), None
+            return dict(base, reasons=sorted(why), needs_person=True), None
+
+    def is_ours(self, e, rid, bid) -> bool:
+        """Client-scoped: this client's entry under this request id or this client's booking id."""
+        if e["client_id"] != self.pack["client_id"]:
+            return False
+        return e["booking_request_id"] == rid or e["booking_id"] == bid
+
+    def clean_up(self, mine, rid, bid) -> bool:
+        ok = all([self.delete(e["entry_id"]) for e in sorted(mine, key=lambda e: e["entry_id"])])
+        after = self.read()
+        return ok and after is not None and not any(self.is_ours(e, rid, bid) for e in after[1])
 
     def run(self) -> list:
         qs = self.b["requests"]
