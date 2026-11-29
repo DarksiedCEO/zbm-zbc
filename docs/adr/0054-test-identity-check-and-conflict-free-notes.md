@@ -4,7 +4,8 @@ Status: implementation candidate on branch `claude/ci-counts-no-conflict-2026112
 `.github/workflows/ci.yml` and `devtools/` for this task). Not yet run in GitHub Actions; see "Not verified". Revised after AEGIS rt-counterfeit on 6025616d (three Highs and
 one review item), round 2 on 0c82e888 (one High, three review items) and round 3 on 2353aaf8 (four Highs, one
 review item), closed below; round 4 on a57cd5e4 (three findings the lead ruled equal-visibility review items, with
-the cheap hardening below and the limits disclosed); round 5 on 3109cfb4 (one High: a BOM-prefixed `.pth` import line).
+the cheap hardening below and the limits disclosed); round 5 on 3109cfb4 (one High: a BOM-prefixed `.pth` import line); round 6 on fd7e4f75 (a
+borderline High and a review item: the `.pth` scan could miss the base interpreter's site-packages).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -49,9 +50,12 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
   and a reason; empty today — every suite pins pytest alone, and anyio's entry point changes no collection). The
   listing interpreter also runs with `-s` and `PYTHONNOUSERSITE=1`, without `PYTHONUSERBASE`, `PYTHONSTARTUP`,
   `PYTHONHOME`, `PYTHONSAFEPATH`, `PYTHONINSPECT`, `PYTHONPLATLIBDIR` or `PYTHONEXECUTABLE` (round 3: a user-site
-  `.pth` set `PYTEST_PLUGINS` inside the process). Before any listing, every `.pth` file on the listing interpreter's
-  site-packages paths (asked with `-I -S`, so none runs while it is asked) must be named in the allowlist's
-  `pth_files` with a reason AND match one of its listed sha256 values, whether it holds an `import` line or not;
+  `.pth` set `PYTEST_PLUGINS` inside the process). Before any listing, every `.pth` file on the listing interpreter's site-packages paths — over-scanned, failing
+  closed (round 6): the site directories of `sys.prefix`, `sys.exec_prefix`, `sys.base_prefix`,
+  `sys.base_exec_prefix`, the venv itself, the base named by `pyvenv.cfg`'s `home` and the real executable's prefix,
+  whatever `include-system-site-packages` says (site.py reads a missing key as true, and under `-I -S` Python 3.14
+  reports the venv as `sys.prefix`); asked with `-I -S`, so none runs while it is asked — must be
+  named in the allowlist's `pth_files` with a reason AND match one of its listed sha256 values, whether it holds an `import` line or not;
   anything else fails closed (round 3: a package installed from a requirements.txt shipped a `.pth` that set
   `PYTEST_PLUGINS`; round 5: a name-only entry let a BOM-prefixed import line through — the check read raw bytes,
   while site.py on 3.13+ decodes `.pth` files as utf-8-sig and splits with `str.splitlines`). The lines that count as

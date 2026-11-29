@@ -1038,7 +1038,7 @@ class Identity(unittest.TestCase):
             paths = b"/opt/somewhere\n"
             code = b"import os; os.environ['PYTEST_PLUGINS'] = 'zbm_ci_select'\n"
             sha = lambda b: hashlib.sha256(b).hexdigest()
-            allow = {"pth_files": [{"name": "paths.pth", "sha256": [sha(paths)], "why": "path lines only"},
+            allow = {"pth_files": self.REAL_PTH + [{"name": "paths.pth", "sha256": [sha(paths)], "why": "path lines only"},
                                    {"name": "shim.pth", "sha256": [sha(code)], "why": "known"}],
                      "stdlib_customize": self.STDLIB_OK}
             self.assertIsNone(h.check_pth_files(py, allow))
@@ -1060,7 +1060,7 @@ class Identity(unittest.TestCase):
             self.assertIn("shim.pth (sha256", h.check_pth_files(py, allow))
             # name-only entries are not accepted any more
             self.assertIn("shim.pth (not in the allowlist's pth_files)",
-                          h.check_pth_files(py, {"pth_files": [{"name": "shim.pth", "why": "x"}],
+                          h.check_pth_files(py, {"pth_files": self.REAL_PTH + [{"name": "shim.pth", "why": "x"}],
                                                  "stdlib_customize": self.STDLIB_OK}))
         finally:
             shutil.rmtree(v)
@@ -1097,6 +1097,8 @@ class Identity(unittest.TestCase):
             shutil.rmtree(v)
 
     STDLIB_OK = json.loads((HERE / "hygiene_allowlist.json").read_text()).get("stdlib_customize", [])
+    # the base interpreter's own .pth files are scanned too (round 6): synthetic allowlists keep the real entries
+    REAL_PTH = json.loads((HERE / "hygiene_allowlist.json").read_text()).get("pth_files", [])
 
     def _venv(self, h):
         v = Path(tempfile.mkdtemp(prefix="hyg-site-"))
@@ -1110,7 +1112,7 @@ class Identity(unittest.TestCase):
         """Round 4: a sitecustomize.py a requirements.txt package drops into site-packages runs at start-up."""
         h = _module()
         real = json.loads((HERE / "hygiene_allowlist.json").read_text())
-        allow = {"pth_files": [], "stdlib_customize": real.get("stdlib_customize", [])}
+        allow = {"pth_files": self.REAL_PTH + [], "stdlib_customize": real.get("stdlib_customize", [])}
         v, py, sp = self._venv(h)
         try:
             self.assertIsNone(h.check_pth_files(py, allow))     # the interpreter's own stdlib one, if any, passes
@@ -1139,7 +1141,7 @@ class Identity(unittest.TestCase):
         try:
             pth = b"import _virtualenv"
             good = "def x():\n    pass\n"
-            allow = {"pth_files": [{"name": "_virtualenv.pth", "sha256": [hashlib.sha256(pth).hexdigest()],
+            allow = {"pth_files": self.REAL_PTH + [{"name": "_virtualenv.pth", "sha256": [hashlib.sha256(pth).hexdigest()],
                                     "modules": {"_virtualenv": [hashlib.sha256(good.encode()).hexdigest()]},
                                     "why": "uv"}], "stdlib_customize": self.STDLIB_OK}
             (sp / "_virtualenv.pth").write_bytes(pth)
@@ -1151,7 +1153,7 @@ class Identity(unittest.TestCase):
             (sp / "_virtualenv").mkdir()                             # a package of that name instead
             (sp / "_virtualenv" / "__init__.py").write_text(good)
             self.assertIn("imported by the allowlisted _virtualenv.pth", h.check_pth_files(py, allow))
-            del allow["pth_files"][0]["modules"]
+            del allow["pth_files"][-1]["modules"]
             self.assertIn("imports _virtualenv, which the allowlist does not pin by sha256",
                           h.check_pth_files(py, allow))
         finally:
@@ -1164,6 +1166,33 @@ class Identity(unittest.TestCase):
                                "--list-cmd", 'cat listing.txt; case "$PWD" in *base-src*) touch planted;; esac')
         self.assertEqual(rc, 1, out)
         self.assertIn("the extracted base tree changed while it was listed", out)
+
+    def test_the_scan_always_covers_the_base_interpreters_site_packages(self):
+        """Round 6: a pyvenv.cfg without `include-system-site-packages` (site.py reads it as true), or Python 3.14
+        reporting the venv as sys.prefix under -I -S, must not drop the base's site-packages from the scan."""
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-base-"))
+        try:
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(v / "venv")], check=True)
+            py = str(v / "venv" / "bin" / "python")
+            cfg = v / "venv" / "pyvenv.cfg"
+            home = next(ln.partition("=")[2].strip() for ln in cfg.read_text().splitlines()
+                        if ln.partition("=")[0].strip() == "home")
+            base = os.path.normpath(os.path.dirname(home))
+            real_base = os.path.normpath(sys.base_prefix)
+            for text in (cfg.read_text(),                                               # key = false
+                         "".join(ln + "\n" for ln in cfg.read_text().splitlines()      # key missing
+                                 if not ln.startswith("include-system-site-packages"))):
+                with self.subTest(cfg=text):
+                    cfg.write_text(text)
+                    q = json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True,
+                                                  text=True, check=True).stdout)
+                    self.assertIn(base, q["prefixes"])
+                    self.assertIn(real_base, q["prefixes"])
+                    self.assertTrue(any(d.startswith(real_base + os.sep) and d.endswith("site-packages")
+                                        for d in q["site"]), q["site"])
+        finally:
+            shutil.rmtree(v)
 
     def test_a_pth_file_fails_the_run_closed(self):
         """End to end: the run's own interpreter is asked first; the self-test's interpreter must be clean (the

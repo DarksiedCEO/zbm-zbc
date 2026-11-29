@@ -514,19 +514,35 @@ def tree_manifest(root: Path) -> dict[str, str]:
 
 PTH_QUERY = r"""
 import json, os, site, sys, sysconfig
+# Over-scan, failing closed (AEGIS rt-counterfeit round 6): every prefix site.py could take site-packages from —
+# sys.prefix / exec_prefix / base_prefix / base_exec_prefix, the venv's own directory, the base interpreter named by
+# pyvenv.cfg's `home`, and the real executable's prefix — whatever `include-system-site-packages` says (site.py
+# reads a missing key as true, and under -I -S Python 3.14 already reports the venv as sys.prefix).
 d = os.path.dirname(sys.executable)
 cfg = next((c for c in (os.path.join(d, "pyvenv.cfg"), os.path.join(os.path.dirname(d), "pyvenv.cfg"))
             if os.path.isfile(c)), None)
-prefixes = [sys.prefix, sys.exec_prefix]
+prefixes = [sys.prefix, sys.exec_prefix, getattr(sys, "base_prefix", sys.prefix),
+            getattr(sys, "base_exec_prefix", sys.exec_prefix),
+            os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))]
 if cfg:
-    system = "false"
+    prefixes.insert(0, os.path.dirname(cfg))
     for line in open(cfg, encoding="utf-8", errors="replace"):
         k, _, v = line.partition("=")
-        if k.strip().lower() == "include-system-site-packages":
-            system = v.strip().lower()
-    prefixes = [os.path.dirname(cfg)] + (prefixes if system == "true" else [])
+        if k.strip().lower() == "home" and v.strip():
+            home = v.strip()
+            prefixes.append(os.path.dirname(home))
+            prefixes.append(os.path.dirname(os.path.dirname(os.path.realpath(os.path.join(home, "python3")))))
+prefixes = list(dict.fromkeys(os.path.normpath(p) for p in prefixes if p))
+dirs = list(site.getsitepackages(prefixes))
+for p in prefixes:
+    for key in ("purelib", "platlib"):
+        try:
+            dirs.append(sysconfig.get_paths(vars={"base": p, "platbase": p, "installed_base": p,
+                                                  "installed_platbase": p})[key])
+        except Exception:
+            pass
 paths = sysconfig.get_paths()
-print(json.dumps({"site": site.getsitepackages(prefixes), "path": sys.path,
+print(json.dumps({"site": list(dict.fromkeys(dirs)), "path": sys.path, "prefixes": prefixes,
                   "stdlib": [paths["stdlib"], paths["platstdlib"]]}))
 """
 CUSTOMIZE = ("sitecustomize", "usercustomize")
