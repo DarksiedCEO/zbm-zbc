@@ -26,7 +26,10 @@ Verdicts, in the order the rules are applied:
 7. Some part of the answer is stated only by profile claims older than ``stale_after_days`` (strictly older; exactly
    that age is fresh): ``stale`` (``only_old_content``). Freshness is judged per fact (round 5): for hours, each day
    of the week needs a fresh profile claim stating it; every other topic's answer is one fact (``_parts``).
-8. Otherwise ``answered`` (``consistent``).
+8. A service area stated by text (a web page, FAQ entry, review or owner reply) with a city that neither a fresh
+   Business Profile service-area field nor a second independent text source names: ``needs_review``
+   (``area_uncorroborated``), so a title-cased non-city item ("Mesa Discontinued") is never answered from one page.
+9. Otherwise ``answered`` (``consistent``).
 "Profile" claims are Business Profile fields, website snippets and FAQ-pack entries; reviews and owner replies are not.
 
 Fixes: ``answered`` has none. ``needs_review`` is ``person_checks`` (targets: the unreadable claims and the unavailable
@@ -1318,10 +1321,37 @@ def _judge(q: dict, claims: list[_Claim], down: list[str], home: str, as_of: dat
         verdict, reason = "needs_review", "hours_incomplete"
     elif _parts(topic, (v for _c, v in profile)) - _parts(topic, (v for c, v in profile if c.days <= limit)):
         verdict, reason = "stale", "only_old_content"     # a part (a day of the week) has only old support
+    elif topic == "service_area" and _lone_area_claims(answers, limit):
+        verdict, reason = "needs_review", "area_uncorroborated"
     else:
         verdict, reason = "answered", "consistent"
     cited = tuple(sorted(c.id for c, _v in bearing))
-    return verdict, reason, cited, _fix(q, verdict, answers, unread, bearing, down, limit)
+    checks = unread + (_lone_area_claims(answers, limit) if reason == "area_uncorroborated" else [])
+    return verdict, reason, cited, _fix(q, verdict, answers, checks, bearing, down, limit)
+
+
+# a text claim's independent source: two pages of one website, or a review and its owner reply, are one source
+_TEXT_SOURCE = {"web": "website", "faq": "faq_pack", "review": "reviews", "reply": "reviews"}
+
+
+def _lone_area_claims(answers, limit: int) -> list:
+    """The text claims holding a city that no fresh Business Profile service-area field and no text claim from
+    another source (``_TEXT_SOURCE``) names. The Business Profile field alone may answer; a city named by one text
+    source only is checked by a person (lead ruling before AEGIS round 6)."""
+    structured: set = set()
+    for c, v in answers:
+        if c.kind == "gbp" and c.days <= limit:
+            structured |= v
+    lone = []
+    for c, v in answers:
+        if c.kind == "gbp":
+            continue
+        for city in v:
+            others = {_TEXT_SOURCE[d.kind] for d, w in answers if d.kind != "gbp" and city in w}
+            if city not in structured and others <= {_TEXT_SOURCE[c.kind]}:
+                lone.append(c)
+                break
+    return lone
 
 
 def _parts(topic: str, values) -> set:
@@ -1351,7 +1381,7 @@ def _fix(q, verdict, answers, unread, bearing, down, limit) -> Optional[tuple]:
     where = LOCATION.get(topic, "gbp:attributes")
     if verdict == "answered":
         return None
-    if verdict == "needs_review":
+    if verdict == "needs_review":       # ``unread`` here also holds the uncorroborated service-area claims
         targets = sorted([c.id for c in unread] + [f"source:{n}" for n in down])
         return "person_checks", tuple(targets or [where]), None, None
     # an unavailable FAQ pack contributes no claims (``_read_claims``), so it can never be the source of a fact

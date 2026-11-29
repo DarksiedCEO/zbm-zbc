@@ -114,7 +114,12 @@ class Coverage(unittest.TestCase):
             for q in k["questions"]:
                 if q["case"] == "answered_line":
                     self.assertEqual([ages[c] for c in q["cited"]], [s["stale_after_days"]])
-                    self.assertEqual(q["verdict"], "answered")
+                    if q["question_id"] == ask_maps.QUESTION_IDS["service_area"] and \
+                            q["cited"] != ["gbp:service_area"]:
+                        # one text source for a service area is uncorroborated (lead ruling before round 6)
+                        self.assertEqual(q["reason"], "area_uncorroborated")
+                    else:
+                        self.assertEqual(q["verdict"], "answered")
                     on_line += 1
                 if q["case"] == "stale_old_only" and min(ages[c] for c in q["cited"]) == s["stale_after_days"] + 1:
                     self.assertEqual(q["verdict"], "stale")
@@ -665,6 +670,56 @@ class RoundFive(unittest.TestCase):
         errors = []
         with mock.patch.object(ask_maps_oracle, "_youngest",
                                lambda topic, prof: {0: min(c["days"] for c in prof)}):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
+
+
+class AreaCorroboration(unittest.TestCase):
+    """Lead ruling before AEGIS round 6: a service area stated by text counts only with a fresh Business Profile field
+    or a second independent text source. Planted: one page with a title-cased non-city item, real cities from one text
+    source, the same list from two sources, an old profile field beside a fresh page; an oracle without the rule
+    disagrees with the key."""
+
+    WANT = {"area_text_noncity": ("needs_review", "area_uncorroborated"),
+            "area_text_single": ("needs_review", "area_uncorroborated"),
+            "area_text_two_sources": ("answered", "consistent"),
+            "area_old_profile_fresh_text": ("needs_review", "area_uncorroborated")}
+
+    def test_the_cases_are_planted_in_both_languages_with_their_verdicts(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            lang = {s["business_id"]: s["language"] for s in subjects}
+            seen = set()
+            for k in key:
+                for q in k["questions"]:
+                    if q["case"] in self.WANT:
+                        self.assertEqual((q["verdict"], q["reason"]), self.WANT[q["case"]], (seed, q))
+                        seen.add((q["case"], lang[k["business_id"]]))
+            self.assertEqual(seen, {(c, lg) for c in self.WANT for lg in ("en", "es")}, seed)
+
+    def test_every_non_city_form_is_read_as_a_list_by_the_oracle(self):
+        for lang in ("en", "es"):
+            for form in ask_maps.NONCITY_AREAS[lang]:
+                for c in (("Phoenix", "Tempe", "Mesa"), ("Rancho Cucamonga", "San Bernardino", "Rialto")):
+                    got = ask_maps_oracle.read_area(form.format(a=c[0], b=c[1], c=c[2]))
+                    self.assertIsInstance(got, frozenset, form)
+
+    def test_no_text_only_service_area_is_answered_from_one_source(self):
+        families = {"web": "site", "faq": "pack", "rv": "reviews"}
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            _subjects, key = ask_maps.generate(seed)
+            for q in _rows(key):
+                if q["question_id"] != ask_maps.QUESTION_IDS["service_area"] or q["verdict"] != "answered":
+                    continue
+                if "gbp:service_area" in q["cited"]:
+                    continue
+                fams = {families[c.split(":")[0][:3] if c.startswith(("web", "faq")) else "rv"] for c in q["cited"]}
+                self.assertGreaterEqual(len(fams), 2, (seed, q))
+
+    def test_an_oracle_without_corroboration_disagrees(self):
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "_uncorroborated", lambda answers, limit: []):
             for seed in ("dev-a", "dev-b", "dev-c"):
                 errors += ask_maps_oracle.check(*ask_maps.generate(seed))
         self.assertTrue(errors)

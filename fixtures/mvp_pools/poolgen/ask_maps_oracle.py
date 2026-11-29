@@ -25,7 +25,9 @@ capitalised one. The rule order it applies:
 7. A part of the answer whose newest profile claim is older than ``stale_after_days``: ``stale`` /
    ``only_old_content`` (round 5: per fact; for hours each day of the week is a part, here found as the youngest
    profile claim stating that day; any other topic is one part).
-8. Otherwise ``answered`` / ``consistent``.
+8. A service area with a city that no fresh Business Profile field and no second text family (site, pack, reviews)
+   names: ``needs_review`` / ``area_uncorroborated`` (``_uncorroborated``, counted per city).
+9. Otherwise ``answered`` / ``consistent``.
 """
 
 from __future__ import annotations
@@ -54,7 +56,8 @@ CASES = frozenset({
     "holiday_last_year_faq", "hours_empty_periods", "area_negated_word", "holiday_list_last_year",
     "holiday_list_this_year", "holiday_two_years", "holiday_yearless_inside", "holiday_yearless_outside",
     "area_negated_r3", "stale_partial_week_gbp", "stale_partial_week_web", "stale_price_other_service",
-    "stale_area_single_city", "price_from", "price_range", "price_thousands",
+    "stale_area_single_city", "area_text_noncity", "area_text_single", "area_text_two_sources",
+    "area_old_profile_fresh_text", "price_from", "price_range", "price_thousands",
     "price_free", "price_from_vs_exact", "price_label", "price_label_other", "price_qualifier", "area_abbrev",
     "area_subset", "area_negated", "wait_hour", "wait_range", "dep_conflict", "dep_agree",
     "dep_none"})
@@ -507,7 +510,7 @@ def read_area(text: str):
             break
     else:
         return UNREAD
-    items = [x for x in re.split(r",\s*(?:and\s+)?|\s+(?:and|&|y)\s+", t)]
+    items = [x for x in re.split(r",\s*(?:and\s+)?|\s+(?:and|&|y)\s+", t, flags=re.IGNORECASE)]  # "And", "Y" too
     if not items or not all(_city_item(x) for x in items):
         return UNREAD
     return frozenset(_city(x) for x in items)
@@ -618,6 +621,23 @@ def _youngest(topic: str, prof: list) -> dict:
     return best
 
 
+_FAMILY = {"web": "site", "faq": "pack", "review": "reviews", "reply": "reviews"}
+
+
+def _uncorroborated(answers: list, limit: int) -> list:
+    """Text claims naming a city with no fresh Business Profile service-area field and no other text family (site,
+    pack, reviews) behind it: per city, the families that name it are counted."""
+    backing: dict = {}
+    for c in answers:
+        for city in c["value"]:
+            fam = "profile" if c["kind"] == "gbp" and c["days"] <= limit else None if c["kind"] == "gbp" else \
+                _FAMILY[c["kind"]]
+            if fam:
+                backing.setdefault(city, set()).add(fam)
+    weak = {city for city, fams in backing.items() if "profile" not in fams and len(fams) < 2}
+    return [c for c in answers if c["kind"] != "gbp" and weak & set(c["value"])]
+
+
 def derive_question(b: dict, q: dict) -> dict:
     topic, limit = q["topic"], b["stale_after_days"]
     claims = _claims(b, q)
@@ -655,6 +675,9 @@ def derive_question(b: dict, q: dict) -> dict:
         verdict, reason = "needs_review", "hours_incomplete"
     elif max(_youngest(topic, prof).values()) > limit:
         verdict, reason = "stale", "only_old_content"
+    elif topic == "service_area" and _uncorroborated(answers, limit):
+        verdict, reason = "needs_review", "area_uncorroborated"
+        unread = _uncorroborated(answers, limit)
     else:
         verdict, reason = "answered", "consistent"
     where = WHERE.get(topic, "gbp:attributes")

@@ -986,6 +986,70 @@ def test_a_fresh_single_city_against_an_old_list_is_newer_against_older():
     assert ar._parts("hours", [{0: (), 1: ()}, ar.APPT]) == set(range(7))
 
 
+# ---------------------------------------------------------------- lead ruling: service areas need corroboration
+R5_NONCITY = ["We Serve Phoenix, Tempe And Neighboring Cities", "We serve Phoenix, Tempe and Beyond",
+              "We serve Phoenix, Tempe And Other Cities", "We serve Phoenix and Tempe Upon Request",
+              "We serve Phoenix, Tempe, Mesa Discontinued", "We serve Phoenix, Tempe, Formerly Mesa"]
+AQ5 = [{"question_id": "q1", "topic": "service_area"}]
+
+
+def _area_gbp(cities, days=10):
+    return {"id": "gbp:service_area", "kind": "service_area", "updated_days_ago": days,
+            "places": [{"city": c, "state": "AZ"} for c in cities]}
+
+
+def test_inquisitor_repro_r5hunt_title_cased_non_cities_from_one_page_are_never_answered():
+    """r5hunt.py's six service-area lines (single web page, title-cased non-city item): 0 answered."""
+    answered = 0
+    for t in R5_NONCITY:
+        v = one(biz(questions=AQ5, tz="America/Phoenix", web=[("service_area", t, 5)]))
+        answered += v.verdict == "answered"
+        assert (v.verdict, v.reason, v.fix.action, v.fix.targets) == \
+            ("needs_review", "area_uncorroborated", "person_checks", ("web:p1:s1",)), t
+    assert answered == 0
+
+
+def test_a_fresh_business_profile_service_area_alone_answers():
+    assert verdict(biz(questions=AQ5, gbp=[_area_gbp(["Phoenix", "Tempe"])])) == ("answered", "consistent")
+    assert verdict(biz(questions=AQ5, gbp=[_area_gbp(["Phoenix", "Tempe"], days=400)])) == ("stale", "only_old_content")
+    assert verdict(biz(questions=AQ5, gbp=[_area_gbp(["Phoenix", "Tempe"])],
+                       web=[("service_area", "We serve Phoenix and Tempe", 5)])) == ("answered", "consistent")
+
+
+def test_an_old_profile_field_corroborates_nothing():
+    """Mutant killed: an old Business Profile field counted as corroboration."""
+    v = one(biz(questions=AQ5, gbp=[_area_gbp(["Phoenix", "Tempe"], days=400)],
+                web=[("service_area", "We serve Phoenix and Tempe", 5)]))
+    assert (v.verdict, v.reason, v.fix.targets) == ("needs_review", "area_uncorroborated", ("web:p1:s1",))
+
+
+@pytest.mark.parametrize("web, faq, reviews, want", [
+    ([("service_area", "We serve Phoenix and Tempe", 5)], [("service_area", "Servimos Phoenix y Tempe", 3)], [],
+     ("answered", "consistent")),
+    ([("service_area", "We serve Phoenix and Tempe", 5)], [], [("service_area", "They serve Phoenix and Tempe")],
+     ("answered", "consistent")),
+    ([("service_area", "We serve Phoenix and Tempe", 5), ("service_area", "Serving Phoenix & Tempe", 3)], [], [],
+     ("needs_review", "area_uncorroborated")),          # two pages of one website are one source
+    ([], [("service_area", "We serve Phoenix and Tempe", 5), ("service_area", "Servimos Phoenix y Tempe", 3)], [],
+     ("needs_review", "area_uncorroborated")),          # two FAQ entries are one source
+    ([("service_area", "We serve Phoenix, Tempe, Mesa Discontinued", 5)],
+     [("service_area", "We serve Phoenix, Tempe, Mesa Discontinued", 3)], [], ("answered", "consistent")),
+])
+def test_a_text_service_area_needs_a_second_independent_source(web, faq, reviews, want):
+    """Mutants killed: the rule dropped, two claims of one source counted as two sources. The last row is the
+    residual: the same non-city item on two independent sources is read as a city (disclosed)."""
+    assert verdict(biz(questions=AQ5, tz="America/Phoenix", web=web, faq=faq, reviews=reviews)) == want
+
+
+def test_a_review_and_its_owner_reply_are_one_source_and_review_only_stays_unsafe():
+    b = biz(questions=AQ5, reviews=[("service_area", "They serve Phoenix and Tempe"),
+                                    ("service_area", "They serve Phoenix and Tempe", "reply")])
+    assert verdict(b) == ("unsafe", "review_only")
+    b = biz(questions=AQ5, web=[("service_area", "We serve Phoenix and Tempe", 5)],
+            reviews=[("service_area", "They serve Phoenix and Tempe", "reply")])
+    assert verdict(b) == ("answered", "consistent")
+
+
 # ---------------------------------------------------------------- must-never: invent a fact
 def test_must_never_invent_a_fact_the_fact_is_the_faq_text_verbatim():
     """Mutant killed: a fix that renders the normalised value instead of copying the FAQ entry."""

@@ -69,7 +69,8 @@ EXTRA = {
     "price": ("price_from", "price_range", "price_thousands", "price_free", "price_from_vs_exact", "price_label",
               "price_label_other", "price_qualifier", "stale_price_other_service"),
     "service_area": ("area_abbrev", "area_subset", "area_negated", "area_negated_word", "area_negated_r3",
-                     "stale_area_single_city"),
+                     "stale_area_single_city", "area_text_noncity", "area_text_single", "area_text_two_sources",
+                     "area_old_profile_fresh_text"),
     "wait_time": ("wait_hour", "wait_range"),
 }
 DEP_CASES = ("dep_conflict", "dep_agree", "dep_none")
@@ -179,6 +180,13 @@ NEGATED_AREAS_R3 = {"en": ("We serve {a} and {b}, {c} Excluded", "We serve {a} a
                            "Atendemos {a}, {c} Pronto", "Servimos {a} y {b}, {c} Pausado",
                            "Servimos {a}, {c} Temporalmente", "Atendemos {a} y {b}, {c} cerrado temporalmente",
                            "Servimos {a}, {c} próximamente")}
+# Lead ruling before AEGIS round 6: title-cased items that are not cities, read as cities by the item check; a page
+# alone never answers with them, as a city named by one text source must be corroborated.
+NONCITY_AREAS = {"en": ("We serve {a}, {b} And Neighboring Cities", "We serve {a}, {b} and Beyond",
+                        "We serve {a}, {b} And Other Cities", "We serve {a} and {b} Upon Request",
+                        "We serve {a}, {b}, {c} Discontinued", "We serve {a}, {b}, Formerly {c}"),
+                 "es": ("Servimos {a}, {b} Bajo Solicitud", "Servimos {a}, {b}, {c} Descontinuado",
+                        "Servimos {a}, {b}, Antes {c}", "Atendemos {a} y {b} Y Otras Ciudades")}
 HOLIDAY_WINDOW = 45      # a year-less notice answers a date only when written at most this many days before it
 HOLIDAY_PAIR = {(12, 24): ((12, 24), (12, 25)), (12, 25): ((12, 24), (12, 25)), (12, 31): ((12, 24), (12, 31)),
                 (1, 1): ((12, 31), (1, 1))}      # two dates naming the asked holiday (``holiday_two_years``)
@@ -818,6 +826,31 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         profile(a, "A", "old", kinds=[k for k in ctx.profile_kinds(topic, True)])
         q.add(s.pick(("web", "faq")), "B", ctx.fresh(s), text=render_area((s.pick(a),), lang, s.below(3), False, False))
         return done("stale", "contradicted_by_newer")
+    if case == "area_text_noncity":
+        # one page or FAQ entry with a title-cased item that is not a city: uncorroborated, a person checks it (names
+        # of at most two words, so a city with its added words stays within the four-word item limit)
+        cities = s.shuffled([c for c in CITIES[ctx.state] if len(c.split()) <= 2])
+        q.add(s.pick(("web", "faq")), "X", ctx.fresh(s),
+              text=s.pick(NONCITY_AREAS[lang]).format(a=cities[0], b=cities[1], c=cities[2]))
+        return done("needs_review", "area_uncorroborated")
+    if case == "area_text_single":
+        # real cities, but from one text source only and no Business Profile field: uncorroborated
+        q.add(s.pick(("web", "faq")), "A", ctx.fresh(s), text=render_area(a, lang, s.below(3), False, False))
+        return done("answered", "consistent")          # turned into needs_review by ``_corroborate``
+    if case == "area_text_two_sources":
+        # the same list from two independent text sources (two of website, FAQ pack, reviews): corroborated
+        first, second = s.shuffled(["web", "faq", "review"])[:2]
+        for kind in (first, second):
+            if kind == "review":
+                thread(a, "A", kind=s.pick(("review", "reply")))
+            else:
+                q.add(kind, "A", ctx.fresh(s), text=render_area(tuple(s.shuffled(a)), lang, s.below(3), False, False))
+        return done("answered", "consistent")
+    if case == "area_old_profile_fresh_text":
+        # an old Business Profile field and a fresh page agreeing: the old field corroborates nothing
+        profile(a, "A", "old", kinds=["gbp"])
+        q.add(s.pick(("web", "faq")), "A", ctx.fresh(s), text=render_area(a, lang, s.below(3), False, False))
+        return done("answered", "consistent")          # turned into needs_review by ``_corroborate``
     if case == "stale_contradicted":
         k1 = profile(a, "A", "fresh")
         kinds_b = [k for k in ctx.profile_kinds(topic, _gbp_ok(topic, b)) if not (k == "gbp" and k1 == "gbp")]
@@ -1047,6 +1080,27 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
     raise ValueError(f"unknown case {case}")
 
 
+_TEXT_SOURCE = {"web": "website", "faq": "faq_pack", "review": "reviews", "reply": "reviews"}
+
+
+def _corroborate(q: _Q, ctx: _Ctx) -> _Q:
+    """A service-area answer stated by text counts only with a fresh Business Profile field, or text from two
+    independent sources (website, FAQ pack, reviews), stating it (every answering claim plants the same list, so the
+    whole list is corroborated or none of it is). Otherwise needs_review / area_uncorroborated: the text claims are
+    what a person checks."""
+    if q.topic != "service_area" or q.verdict != "answered":
+        return q
+    answering = [c for c in q.claims if c["tag"] == "A"]
+    fresh_gbp = any(c["kind"] == "gbp" and c["days"] <= ctx.limit for c in answering)
+    sources = {_TEXT_SOURCE[c["kind"]] for c in answering if c["kind"] != "gbp"}
+    if not fresh_gbp and len(sources) < 2:
+        q.verdict, q.reason = "needs_review", "area_uncorroborated"
+        for c in answering:
+            if c["kind"] != "gbp":
+                c["tag"] = "X"
+    return q
+
+
 def _cases_for(topic: str) -> tuple[str, ...]:
     return GENERIC + EXTRA.get(topic, ())
 
@@ -1091,7 +1145,7 @@ def _business(seed: str, i: int, s: Stream, lang: str, dep, decks: dict) -> tupl
     qs = []
     for topic in TOPICS:
         case = s.child(f"dep-{topic}").pick(DEP_CASES) if dep else decks[topic][i]
-        qs.append(_plant(ctx, s.child(f"q-{topic}"), topic, case))
+        qs.append(_corroborate(_plant(ctx, s.child(f"q-{topic}"), topic, case), ctx))
     bid = common.opaque_id("askm", seed, i)
     slug = "fixture-" + bid[-8:].translate(str.maketrans("0123456789", "ghijklmnop"))
     domain = common.fixture_domain(slug)

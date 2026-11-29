@@ -432,6 +432,11 @@ module), so it is byte-identical on every Python version and platform.
   the traps `stale_partial_week_gbp` / `stale_partial_week_web` (an old full week and a fresh claim on some days),
   `stale_price_other_service` (a fresh price for another service) and `stale_area_single_city` (a fresh single city
   against an old list) are planted in both languages, and an oracle that judges freshness per question disagrees.
+- **Service-area corroboration** (lead ruling before AEGIS round 6): a service area stated by text counts only with
+  a fresh Business Profile field or text from a second independent source (website, FAQ pack, reviews); the
+  generator derives it from its plants (`_corroborate`) and the oracle per city (`_uncorroborated`). Traps:
+  `area_text_noncity` (a title-cased non-city item on one page), `area_text_single`, `area_text_two_sources` and
+  `area_old_profile_fresh_text`, in both languages.
 - **Year-less dates** (round 3) answer the asked date only when the source that states them (its page, entry,
   review or reply) is dated on or before it and at most 45 days before it; otherwise they are unreadable (a person
   checks). A list with the year written fewer times than it names dates is unreadable for each date it names (round
@@ -447,4 +452,4 @@ module), so it is byte-identical on every Python version and platform.
   sentences, non-answers, holiday names, zone labels, the service names a price label may carry), so a form missing
   from all three would be missed in all three.
   Topic tagging is upstream: every claim arrives tagged with the topic it states; a mis-tagged claim is out of scope.
-  Only the two seo_l3 files are pinned in `seeds/dev.json` (re-pinned for AEGIS rounds 1 to 5); no other set changed.
+  Only the two seo_l3 files are pinned in `seeds/dev.json` (re-pinned for AEGIS rounds 1 to 5 and the lead ruling on service areas); no other set changed.
