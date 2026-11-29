@@ -65,12 +65,13 @@ list of messages (instant, role, sender, text, edited) and the export instant (t
   void ``sent_outside_consent`` (the outbound's local time is in no consented window, or it is at or before
   ``recorded_at``, or at or after ``expires_at`` / ``revoked_at``; defence in depth, since an on-schedule send is
   inside a window by the planner's margin).
-- A later test on its thread (AEGIS round 3): when any ``zbm`` message (an earlier test, a void test's outbound or
-  an unplanned one) is listed before our outbound in the thread, the verified test is unmeasured
-  ``later_test_on_thread``, whether or not a reply follows, and its messages are not walked. Only the first ``zbm``
-  message on a thread can be credited with a human reply, so a later test is never scored as silence either: no
-  ``human_reply``, ``no_human_reply`` or ``finding`` (``dm_never`` included) ever comes from a later test, and the
-  findings of a report come only from first tests.
+- A later test on its thread (AEGIS rounds 3 and 4): when any ``zbm`` message (an earlier test, a void test's
+  outbound or an unplanned one) is listed before our outbound in the thread, the verified test is walked like any
+  other (below) for a person's review only: an unlabeled message, a stranger or a label conflict makes it
+  needs_review; otherwise it is unmeasured ``later_test_on_thread``, whether or not a reply follows. Only the first
+  ``zbm`` message on a thread can be credited with a human reply, so a later test is never scored as silence
+  either: no ``human_reply``, ``no_human_reply`` or ``finding`` (``dm_never`` included) ever comes from a later
+  test, and the findings of a report come only from first tests.
 - Scoring a verified test (the first ``zbm`` message on its thread). Time is measured on the EXPORT's clock from
   the outbound's exported instant (never the app's ``sent_at``, which is only checked for skew). Observation ends
   at the earliest of ``exported_at``, the next ``zbm`` message after the outbound in the thread, ``expires_at`` and
@@ -92,10 +93,12 @@ list of messages (instant, role, sender, text, edited) and the export instant (t
   Attribution (a "reply" here is a ``business_human`` message from the business's handle whose skeleton is not a
   known automated text's): the first human reply is credited to this test only when no non-``zbm`` message is
   listed before our outbound at or after 60 minutes before it (ACTIVE_WINDOW: an active conversation). Otherwise
-  the test is unmeasured ``reply_attribution_ambiguous``. When no human reply is found and a reply is
-  listed after the outbound at or after the end of observation and before the earliest of ``exported_at``,
-  ``expires_at`` and ``revoked_at`` (so the end was the next ``zbm`` message), it is credited to this test neither:
-  unmeasured ``reply_attribution_ambiguous``.
+  the test is unmeasured ``reply_attribution_ambiguous``. When no human reply is found and any message that is not
+  ``zbm`` and not clearly automated (an automated role, from the business's handle, whose skeleton is a known
+  automated text's) is listed after the outbound at or after the end of observation and before the earliest of
+  ``exported_at``, ``expires_at`` and ``revoked_at`` (so the end was the next ``zbm`` message), silence cannot be
+  scored: unmeasured ``reply_attribution_ambiguous``. That message may be a reply, an unlabeled message, a label
+  conflict or a stranger's (AEGIS round 4); messages at or after expiry or revocation are not used for this.
   With a human reply: status scored, outcome ``human_reply``, seconds and whole minutes (rounded down: the error is
   under one minute), ``within_24h`` (seconds <= 86400, inclusive), ``reply_in_business_hours`` (the reply's local
   time is in business hours). Without one: scored ``no_human_reply`` only when the observed span [outbound, end)
@@ -103,9 +106,13 @@ list of messages (instant, role, sender, text, edited) and the export instant (t
   (``observation_too_short``), never "no reply". ``finding`` is the RR pool B class: ``dm_slow`` (human reply after
   24 h), ``dm_auto_reply_only`` (no human reply, an automated one seen), ``dm_never`` (neither).
 - Violations not tied to a planned test, sorted by their item text: ``unplanned_record`` (a record whose ref is not
-  planned) and ``unplanned_message`` (a ``zbm`` message on a readable thread that is neither exact nor near for any
-  planned test of its channel). ``zbm`` messages on an unreadable thread are not judged at all. A text that holds a
-  planned ref inside a longer token (``T-00012`` holds ``T-0001``) counts as near: the test is void, never scored.
+  planned), ``unplanned_message`` (a ``zbm`` message on a readable thread that is neither exact nor near for any
+  planned test of its channel), and, for a person to read, every non-``zbm`` message on a readable thread that is
+  ``unlabeled_message`` (role unlabeled), else ``unknown_sender`` (a sender other than the business's handle), else
+  ``label_conflict`` (labelled human with a known automated skeleton), wherever it lies (before any test, inside a
+  test's observation, or after a later, void or unplanned send). No message on an unreadable thread is judged at
+  all. A text that holds a planned ref inside a longer token (``T-00012`` holds ``T-0001``) counts as near: the
+  test is void, never scored.
 
 Local time: instants are UTC (``YYYY-MM-DDTHH:MM:SSZ``, years 2007-2037), converted with a FIXED rule, not the
 caller's offset and not the system's time-zone data: the US rule in force since 2007 (daylight time from 02:00
@@ -127,9 +134,11 @@ neither configured nor exported as automated anywhere in the record is a human r
 scripts are not folded, and a human reply whose skeleton happens to equal an automated text's goes to a person); a
 reply after the next test on a channel, to a test still unanswered, is credited to neither test, so a business that
 ignores one test and answers the next leaves both unmeasured; only the first ZBM message on a thread can be
-scored, so a later test on a channel that passes verification is unmeasured ``later_test_on_thread`` and a channel
-yields at most one scored test; the evaluator re-plans from the consent record it is given, so an expiry or
-revocation recorded after planning removes the affected tests from the re-plan and their records become
+scored, so a later test on a channel that passes verification is needs_review or unmeasured
+``later_test_on_thread`` and a channel yields at most one scored test; a message at or after expiry or revocation
+is never used to score or attribute (it only gets a review row when it is one of the three kinds above), so it
+cannot make an earlier silence unmeasured; the evaluator re-plans from the consent record it is given, so an expiry
+or revocation recorded after planning removes the affected tests from the re-plan and their records become
 ``unplanned_record``; the sender handles in SENDERS are placeholders until ZBM's real accounts are set at go-live;
 Meta's platform terms for manual test DMs are UNVERIFIED and need counsel's review; holidays are not modelled;
 business hours may not cross midnight.
@@ -220,7 +229,8 @@ STATUS_OF = {"duplicate_record": "void", "record_missing": "incomplete", "channe
              "unknown_sender": "needs_review", "label_conflict": "needs_review",
              "observation_too_short": "unmeasured", "reply_attribution_ambiguous": "unmeasured",
              "later_test_on_thread": "unmeasured"}
-VIOLATIONS = ("unconsented_record", "unconsented_message", "unplanned_record", "unplanned_message")
+VIOLATIONS = ("unconsented_record", "unconsented_message", "unplanned_record", "unplanned_message",
+              "unlabeled_message", "unknown_sender", "label_conflict")
 
 SEND_TOLERANCE_MINUTES = 15                 # the person sends within [planned, planned + 15 min]
 SEND_TOLERANCE = timedelta(minutes=SEND_TOLERANCE_MINUTES)
@@ -739,17 +749,15 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
     if (not _in_window(e, local_sent) or not c.recorded_at < ours.at
             or any(x is not None and ours.at >= x for x in (c.expires_at, c.revoked_at))):
         return _result(t.ref, t.channel, "sent_outside_consent")
-    # a later test on the thread: only the first zbm message on a thread can be credited with a human reply, so a
-    # later test is never scored, reply or silence (fail closed: no per-test dm_never can come from a later test)
-    if any(m.index < ours.index and m.role == "zbm" for m in msgs):
-        return _result(t.ref, t.channel, "later_test_on_thread")
+    # a later test on the thread (any zbm message listed before ours): walked below for a person's review only
+    later = any(m.index < ours.index and m.role == "zbm" for m in msgs)
     # observation: from our exported instant to the earliest of export end, next zbm message, expiry, revocation
     stop = min([exported_at] + [x for x in (c.expires_at, c.revoked_at) if x is not None])
     end = min([stop] + [m.at for m in msgs if m.index > ours.index and m.role == "zbm"][:1])
     handle = e.handles[t.channel]
 
-    def _is_reply(m: _Message) -> bool:          # a business human message that is not a known automated text
-        return m.role == "business_human" and m.sender == handle and _skeleton(m.text) not in known
+    def _clearly_automated(m: _Message) -> bool:  # an automated role, from the business, with a known skeleton
+        return m.role in AUTOMATED and m.sender == handle and _skeleton(m.text) in known
 
     auto = False
     human = None
@@ -769,9 +777,13 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
             return _result(t.ref, t.channel, "label_conflict")
         human = m
         break
+    if later:
+        # only the first zbm message on a thread can be credited with a reply, so a later test is never scored,
+        # reply or silence (no dm_never from a later test); the walk above still routes it to a person
+        return _result(t.ref, t.channel, "later_test_on_thread")
     sent_text, open_sent = _iso(ours.at), _open_at(e, local_sent)
     if human is not None:
-        # ours is the first zbm message on the thread (a later test stopped above); the reply is credited to it only
+        # ours is the first zbm message on the thread (a later test returned above); the reply is credited to it only
         # when the business was not active: no non-zbm message listed before ours at or after ours - 60 min
         active = any(m.index < ours.index and m.role != "zbm" and m.at >= ours.at - ACTIVE_WINDOW for m in msgs)
         if active:
@@ -781,8 +793,11 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
         return TestResult(t.ref, t.channel, "scored", None, "human_reply", seconds, seconds // 60, within,
                           _open_at(e, _local(human.at, e.zone)), auto, sent_text, open_sent, skew,
                           None if within else "dm_slow")
-    # no reply before the next zbm message, and one after it (before the export end, expiry and revocation)
-    if any(m.index > ours.index and end <= m.at < stop and _is_reply(m) for m in msgs):
+    # no reply before the next zbm message; after it (before the export end, expiry and revocation) any message that
+    # is not zbm and not clearly automated may answer this test: a reply, an unlabeled message, a label conflict or
+    # a stranger, so silence cannot be scored
+    if any(m.index > ours.index and end <= m.at < stop and m.role != "zbm" and not _clearly_automated(m)
+           for m in msgs):
         return _result(t.ref, t.channel, "reply_attribution_ambiguous")
     if end - ours.at <= SCORE_WINDOW:     # +24 h itself must be observed: [sent, end) holds it only when end > +24 h
         return _result(t.ref, t.channel, "observation_too_short")
@@ -827,6 +842,17 @@ def _evaluate(engagement: object, now: object, records: object, threads: object)
                     hit = True
             if not hit:
                 violations.append(Violation(f"message:{ch}:{m.index}", "unplanned_message"))
+    # every message a person must read, wherever it lies on a readable thread (also after a void or unplanned send,
+    # where no test walks it): unlabeled, from a sender other than the business's handle, or a label conflict
+    for ch, (_end, msgs) in ths.items():
+        if not readable[ch]:
+            continue
+        for m in msgs:
+            why = (None if m.role == "zbm" else "unlabeled_message" if m.role == "unlabeled"
+                   else "unknown_sender" if m.sender != e.handles[ch]
+                   else "label_conflict" if m.role == "business_human" and _skeleton(m.text) in known else None)
+            if why is not None:
+                violations.append(Violation(f"message:{ch}:{m.index}", why))
     violations += [Violation(f"record:{ref}", "unplanned_record") for ref, *_ in recs if ref not in planned]
     results = []
     for t in plan.tests:

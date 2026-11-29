@@ -278,9 +278,6 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
     if not _inside_consent(rec, at):
         return _blank(test, "void", "sent_outside_consent")
     msgs = thread["messages"]
-    if any(msgs[k]["role"] == "zbm" for k in range(n)):
-        # not the first ZBM message on its thread: never scored, a reply or not (no "never replies" from it)
-        return _blank(test, "unmeasured", "later_test_on_thread")
     c = rec["consent"]
     later = msgs[n + 1:]
     hard = [_t(thread["exported_at"])] + [_t(c[f]) for f in ("expires_at", "revoked_at") if c.get(f)]
@@ -289,8 +286,8 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
     edge = min(hard)
     me = rec["handles"][ch]
 
-    def answer(m: dict) -> bool:
-        return m["role"] == "business_human" and m["sender"] == me and _same(m["text"]) not in canned
+    def machine(m: dict) -> bool:                 # plainly automated: an automated label, the business, known text
+        return m["role"] in MACHINE and m["sender"] == me and _same(m["text"]) in canned
 
     saw_machine = False
     reply = None
@@ -308,6 +305,9 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
         else:
             reply = m
             break
+    if any(msgs[k]["role"] == "zbm" for k in range(n)):
+        # not the first ZBM message on its thread: read above for review only, never scored (a reply or not)
+        return _blank(test, "unmeasured", "later_test_on_thread")
     base = dict(_blank(test, "scored", None), sent_at=out["at"],
                 sent_in_business_hours=_open(rec, _local(at, rec["time_zone"])), clock_skew_seconds=skew,
                 auto_reply_seen=saw_machine)
@@ -321,7 +321,9 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
                     within_24h=not late, reply_in_business_hours=_open(rec, _local(_t(reply["at"]),
                                                                                   rec["time_zone"])),
                     finding="dm_slow" if late else None)
-    if any(answer(m) and stop <= _t(m["at"]) < edge for m in later):
+    # after the next ZBM message, before the export end and consent's end: anything that is not ZBM and not plainly
+    # automated may be this test's answer, so its silence is not measured
+    if any(m["role"] != "zbm" and not machine(m) and stop <= _t(m["at"]) < edge for m in later):
         return _blank(test, "unmeasured", "reply_attribution_ambiguous")
     if not stop - at > WINDOW_24H:
         return _blank(test, "unmeasured", "observation_too_short")
@@ -362,6 +364,21 @@ def derive(rec: dict) -> dict:
                                                             for m in t["messages"] if m["role"] in MACHINE}) - {""}
     flags += [{"item": "record:" + r["ref"], "reason": "unplanned_record"} for r in rec["records"]
               if r["ref"] not in refs]
+    for ch, t in threads.items():                  # every message a person has to read, on a readable thread
+        if not sane[ch]:
+            continue
+        for n, m in enumerate(t["messages"]):
+            if m["role"] == "zbm":
+                continue
+            if m["role"] == "unlabeled":
+                why = "unlabeled_message"
+            elif m["sender"] != rec["handles"][ch]:
+                why = "unknown_sender"
+            elif m["role"] == "business_human" and _same(m["text"]) in canned:
+                why = "label_conflict"
+            else:
+                continue
+            flags.append({"item": f"message:{ch}:{n}", "reason": why})
     results = [_score(rec, x, [r for r in rec["records"] if r["ref"] == x["ref"]], threads.get(x["channel"]),
                       sane.get(x["channel"], False), owned, canned) for x in p["tests"]]
     return {"business_id": rec["business_id"], "plan": p, "results": results,

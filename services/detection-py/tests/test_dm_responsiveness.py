@@ -881,21 +881,34 @@ def test_an_active_hour_does_not_turn_a_silence_into_a_reply_or_an_ambiguity():
     assert (r.status, r.finding) == ("scored", "dm_never")
 
 
-def test_only_a_real_reply_after_the_next_test_makes_the_earlier_one_ambiguous():
-    """A has no reply before B. After B, an automated message, a human-labelled copy of an automated text or a
-    stranger's message is not a reply that may answer A, so A stays a measured silence; a real reply makes it
-    ambiguous. B is never scored (an earlier ZBM message is on the thread)."""
+AMB = "reply_attribution_ambiguous"
+
+
+def test_only_a_clearly_automated_message_after_the_next_test_keeps_the_earlier_silence():
+    """AEGIS round 4, ruling 1: A has no reply before B. After B, only an automated message from the business with a
+    known skeleton leaves A a measured silence. A real reply, a human-labelled copy of an automated text, an unlabeled
+    message, a stranger's message (human or automated) or an automated message whose skeleton is empty may answer A,
+    so A is unmeasured; and B, walked for review, goes to a person for the last four kinds. B is never scored."""
     a, b = plan(engagement(request={"tests": 2, "horizon_days": 14})).tests
     away = "We are away right now."
     sb = T(b.at)
-    for after, a_reason in (([(sb + timedelta(seconds=5), "business_away_message", away)], None),
-                            ([(sb + timedelta(seconds=5), "business_away_message", away),
-                              (sb + timedelta(seconds=60), "business_human", away.upper() + "!")], None),
-                            ([(sb + timedelta(seconds=60), "business_human", "Hi!", "someone_else_page")], None),
-                            ([(sb + timedelta(seconds=60), "business_human", "Hi!")], "reply_attribution_ambiguous")):
+    auto = (sb + timedelta(seconds=5), "business_away_message", away)
+    for after, a_reason, b_row in (
+            ([auto], None, ("unmeasured", "later_test_on_thread")),
+            ([auto, (sb + timedelta(seconds=60), "business_human", away.upper() + "!")], AMB,
+             ("needs_review", "label_conflict")),
+            ([(sb + timedelta(seconds=60), "business_human", "Hi!", "someone_else_page")], AMB,
+             ("needs_review", "unknown_sender")),
+            ([(sb + timedelta(seconds=60), "business_away_message", away, "someone_else_page")], AMB,
+             ("needs_review", "unknown_sender")),
+            ([(sb + timedelta(seconds=60), "unlabeled", "Hi!")], AMB, ("needs_review", "unlabeled_message")),
+            ([(sb + timedelta(seconds=60), "business_auto_reply", "!!!")], AMB,
+             ("unmeasured", "later_test_on_thread")),
+            ([(sb + timedelta(seconds=60), "business_human", "Hi!")], AMB, ("unmeasured", "later_test_on_thread"))):
         (ra, rb), _sa, _sb = _two(after)
         assert ra.reason == a_reason, after
-        assert (rb.status, rb.reason) == ("unmeasured", "later_test_on_thread"), after
+        assert (rb.status, rb.reason) == b_row, after
+        assert rb.finding is None and rb.outcome is None, after
         if a_reason is None:
             assert (ra.status, ra.finding) == ("scored", "dm_never"), after
 
@@ -1002,9 +1015,10 @@ def test_t2active_a_silent_later_test_after_a_business_follow_up_is_not_dm_never
     assert _row(r2) == LATER
 
 
-def test_a_later_test_is_unmeasured_after_a_void_or_unplanned_zbm_message_too():
+def test_a_later_test_is_never_scored_after_a_void_or_unplanned_zbm_message_too():
     """Any ZBM message listed before ours makes ours a later test: a void test's outbound (here an edited one) or an
-    unplanned message. A first test is still scored; nothing after the earlier message is walked."""
+    unplanned message. A first test is still scored. A later test is still walked for review (AEGIS round 4,
+    ruling 2): an unlabeled message after it sends it to a person, never to a score."""
     eng = engagement(request={"tests": 2, "horizon_days": 14})
     a, b = plan(eng).tests
     sa, sb = T(a.at), T(b.at)
@@ -1012,6 +1026,11 @@ def test_a_later_test_is_unmeasured_after_a_void_or_unplanned_zbm_message_too():
                   {"at": Z(sa), "role": "zbm", "sender": a.sender, "text": "hello", "edited": False}):
         th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=3)),
                "messages": [first, out_msg(b, sb), biz(sb + timedelta(seconds=90), "unlabeled")]}]
+        rep = s6.evaluate(eng, now=NOW, records=[record(a, sa), record(b, sb)], threads=th)
+        rb = rep.results[1]
+        assert _row(rb) == ("needs_review", "unlabeled_message", None, None, None)
+        assert ("message:instagram_dm:2", "unlabeled_message") in [(v.item, v.reason) for v in rep.violations]
+        th[0]["messages"] = [first, out_msg(b, sb), biz(sb + timedelta(seconds=90))]
         rb = s6.evaluate(eng, now=NOW, records=[record(a, sa), record(b, sb)], threads=th).results[1]
         assert _row(rb) == LATER
     th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=3)), "messages": [out_msg(b, sb)]}]
@@ -1030,6 +1049,85 @@ def test_void_and_incomplete_come_before_the_later_test_rule():
     assert (ra.finding, rb.status, rb.reason) == ("dm_never", "void", "message_edited")
     ra, rb = s6.evaluate(eng, now=NOW, records=[record(a, sa)], threads=th).results
     assert (rb.status, rb.reason) == ("incomplete", "record_missing")
+
+
+# hidden.py (AEGIS round 4, rt-inquisitor), copied: T1 unanswered; T2 (verified) 48 h+ later; 49 min after T2 the
+# business's own handle answers T1 by its ref, labelled human (control), exported unlabeled, or labelled human with
+# the configured away text (a label conflict).
+HIDDEN_AWAY = "Thanks for reaching out! We're away right now and will reply as soon as we can."
+
+
+@pytest.mark.parametrize("case, role, text, t2_row", [
+    ("control", "business_human", None, LATER),
+    ("unlabeled", "unlabeled", None, ("needs_review", "unlabeled_message", None, None, None)),
+    ("label_conflict", "business_human", HIDDEN_AWAY, ("needs_review", "label_conflict", None, None, None)),
+    ("stranger", "business_human", None, ("needs_review", "unknown_sender", None, None, None)),
+])
+def test_hidden_a_message_after_a_later_test_never_leaves_the_first_silence_scored(case, role, text, t2_row):
+    """AEGIS round 4 (hidden.py printed CLAIM_FALSIFIED for the unlabeled and label-conflict cases: T1 scored
+    dm_never with no needs_review row). Now T1 is unmeasured reply_attribution_ambiguous in every case, T2 is walked
+    and goes to a person when the message must be read, and that message also gets a review row."""
+    e = engagement(request={"tests": 2, "horizon_days": 14}, handles={"instagram_dm": IG, "facebook_message": None},
+                   automated_texts=[HIDDEN_AWAY])
+    t1, t2 = s6.plan_tests(e, now=NOW).tests[:2]
+    assert t1.channel == t2.channel
+    s1, s2 = T(t1.at) + timedelta(seconds=60), T(t2.at) + timedelta(seconds=60)
+    answer = f"Re {t1.ref}: so sorry for the slow reply - yes, we can help, are you free Tuesday?"
+    late = biz(s2 + timedelta(minutes=49), role, text or answer, "someone_else_page" if case == "stranger" else IG)
+    th = [{"channel": "instagram_dm", "exported_at": Z(s2 + timedelta(days=2)),
+           "messages": [out_msg(t1, s1), out_msg(t2, s2), late]}]
+    rep = s6.evaluate(e, now=NOW, records=[record(t1, s1), record(t2, s2)], threads=th)
+    r1, r2 = rep.results
+    assert _row(r1) == ("unmeasured", AMB, None, None, None)
+    assert _row(r2) == t2_row
+    rows = [(v.item, v.reason) for v in rep.violations]
+    assert rows == ([] if case == "control" else [("message:instagram_dm:2", t2_row[1])])
+    # the marker condition of hidden.py
+    assert not (r1.status == "scored" and r1.finding in ("dm_never", "dm_auto_reply_only")
+                and not any(r.status == "needs_review" for r in rep.results))
+
+
+@pytest.mark.parametrize("role, sender, text, why", [
+    ("unlabeled", IG, "Hi!", "unlabeled_message"), ("business_human", "someone_else_page", "Hi!", "unknown_sender"),
+    ("meta_faq", "someone_else_page", "Hours: 9-5", "unknown_sender"),
+    ("business_human", IG, HIDDEN_AWAY.upper(), "label_conflict")])
+def test_a_message_after_a_void_send_gets_a_review_row_and_the_first_silence_is_unmeasured(role, sender, text,
+                                                                                           why):
+    """AEGIS round 4, ruling 1: no test walks a message after a void send (here B's outbound was edited), so the
+    message itself is a review row; A, silent before B, is unmeasured."""
+    e = engagement(request={"tests": 2, "horizon_days": 14}, automated_texts=[HIDDEN_AWAY])
+    a, b = plan(e).tests
+    sa, sb = T(a.at), T(b.at)
+    th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=3)),
+           "messages": [out_msg(a, sa), out_msg(b, sb, edited=True), biz(sb + timedelta(seconds=60), role, text,
+                                                                          sender)]}]
+    rep = s6.evaluate(e, now=NOW, records=[record(a, sa), record(b, sb)], threads=th)
+    ra, rb = rep.results
+    assert (ra.status, ra.reason, rb.reason) == ("unmeasured", AMB, "message_edited")
+    assert [(v.item, v.reason) for v in rep.violations] == [("message:instagram_dm:2", why)]
+
+
+def test_review_rows_cover_every_kind_anywhere_on_a_readable_thread_and_none_on_an_unreadable_one():
+    """Before any test, inside a scored test's observation and after it: each unlabeled, stranger or label-conflict
+    message is a review row (precedence unlabeled, then sender, then label); a plain reply or an automated message
+    is none. Nothing on an unreadable thread is judged."""
+    e = engagement(request={"tests": 1, "horizon_days": 14}, automated_texts=[HIDDEN_AWAY])
+    t = plan(e).tests[0]
+    sent = T(t.at)
+    msgs = [biz(sent - timedelta(days=2), "unlabeled", HIDDEN_AWAY, "someone_else_page"),
+            biz(sent - timedelta(days=1), "business_human", HIDDEN_AWAY, "someone_else_page"),
+            out_msg(t, sent), biz(sent + timedelta(seconds=5), "business_away_message", HIDDEN_AWAY),
+            biz(sent + timedelta(seconds=60), "business_human", HIDDEN_AWAY + "!!"),
+            biz(sent + timedelta(seconds=90)), biz(sent + timedelta(seconds=99), "meta_faq", "")]
+    th = [{"channel": "instagram_dm", "exported_at": Z(sent + timedelta(days=3)), "messages": msgs}]
+    rep = s6.evaluate(e, now=NOW, records=[record(t, sent)], threads=th)
+    assert [(v.item, v.reason) for v in rep.violations] == [
+        ("message:instagram_dm:0", "unlabeled_message"), ("message:instagram_dm:1", "unknown_sender"),
+        ("message:instagram_dm:4", "label_conflict")]
+    assert (rep.results[0].status, rep.results[0].reason) == ("needs_review", "label_conflict")
+    th[0]["exported_at"] = Z(sent)                 # messages after the export: unreadable, nothing judged
+    rep = s6.evaluate(e, now=NOW, records=[record(t, sent)], threads=th)
+    assert (rep.results[0].reason, rep.violations) == ("thread_unreadable", ())
 
 
 @pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])

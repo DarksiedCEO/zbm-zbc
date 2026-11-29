@@ -442,7 +442,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             msgs[ch].append([at, seq[0], {"at": _iso(at), "role": role, "sender": sender, "text": text,
                                           "edited": edited}])
 
-        hs, rp, xs = s.child("send"), s.child("reply"), s.child("extra")
+        hs, rp, xs, vr = s.child("send"), s.child("reply"), s.child("extra"), s.child("void-review")
         if gates:
             # the harness acted anyway sometimes: nothing is verified or scored, all of it is a violation
             if xs.chance(1, 3):
@@ -529,8 +529,15 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     # the business answers a test that is not scored: it is never credited
                     top = 7200 if limit is None else min(7200, int((limit - sent).total_seconds()))
                     if top > 120:
-                        say(ch, sent + timedelta(seconds=rp.between(120, top)), "business_human", handles[ch],
-                            rp.pick(REPLIES["human"][language]))
+                        at, text = sent + timedelta(seconds=rp.between(120, top)), rp.pick(REPLIES["human"][language])
+                        kind = vr.pick(("human",) * 5 + ("unlabeled", "stranger", "conflict"))
+                        if kind == "conflict" and not automated_texts:
+                            kind = "unlabeled"
+                        # after a send that is not verified (so no test walks it), sometimes a message a person
+                        # must read: unlabeled, a stranger's, or a human label on a configured automated text
+                        say(ch, at, "unlabeled" if kind == "unlabeled" else "business_human",
+                            "someone_else_page" if kind == "stranger" else handles[ch],
+                            _variant(vr, vr.pick(automated_texts)) if kind == "conflict" else text)
                 continue
             # a verified test: what the business did
             if ref in carried:
@@ -649,6 +656,11 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 rec_list.append({"ref": ref, "channel": ch, "sent_at": _iso(now), "sent_text": "extra"})
                 violations.append({"item": f"record:{ref}", "reason": "unplanned_record"})
 
+        # --- the known automated texts (configured, and every exported automated message)
+        known = {_fold(x) for x in automated_texts} | {_fold(m[2]["text"]) for c in CHANNELS for m in msgs[c]
+                                                         if m[2]["role"] in AUTOMATED}
+        known.discard("")                 # an empty skeleton never matches
+
         # --- the threads and their export instants
         threads, exported_of = [], {}
         for ch in CHANNELS:
@@ -679,6 +691,12 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             exported_of[ch] = exported
             for n, m in enumerate(items):
                 if m["role"] != "zbm":
+                    # every message a person must read on a readable thread, wherever it lies
+                    review = ("unlabeled_message" if m["role"] == "unlabeled" else "unknown_sender"
+                              if m["sender"] != handles[ch] else "label_conflict"
+                              if m["role"] == "business_human" and _fold(m["text"]) in known else None)
+                    if review and not gates and fault[ch] not in ("unordered", "after_export"):
+                        violations.append({"item": f"message:{ch}:{n}", "reason": review})
                     continue
                 if gates:
                     violations.append({"item": f"message:{ch}:{n}", "reason": "unconsented_message"})
@@ -688,13 +706,12 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             violations += [{"item": f"record:{r['ref']}", "reason": "unconsented_record"} for r in rec_list]
 
         # --- attribution: a reply may answer an earlier unanswered test, so it is credited to neither
-        known = {_fold(x) for x in automated_texts} | {_fold(m[2]["text"]) for c in CHANNELS for m in msgs[c]
-                                                         if m[2]["role"] in AUTOMATED}
-        known.discard("")                 # an empty skeleton never matches
         for ch in CHANNELS:
             rows = sorted(msgs[ch], key=lambda m: (m[0], m[1]))
-            replies = [(m[0], m[1]) for m in rows if m[2]["role"] == "business_human"
-                       and m[2]["sender"] == handles[ch] and _fold(m[2]["text"]) not in known]
+            # anything but a ZBM message or an automated message of the business with a known text may answer an
+            # earlier test: a reply, an unlabeled message, a label conflict or a stranger's (AEGIS round 4)
+            replies = [(m[0], m[1]) for m in rows if m[2]["role"] != "zbm" and not (
+                m[2]["role"] in AUTOMATED and m[2]["sender"] == handles[ch] and _fold(m[2]["text"]) in known)]
             zbms = [(m[0], m[1]) for m in rows if m[2]["role"] == "zbm"]
             stop = min([x for x in (exported_of.get(ch), cend) if x is not None], default=None)
             others = [(m[0], m[1]) for m in rows if m[2]["role"] != "zbm"]
@@ -704,11 +721,11 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     continue
                 sent, sq, observed_to = ends[ref]
                 ours = (sent, sq)
+                if res["status"] == "needs_review":
+                    continue                # a planted review message, later test or not, goes to a person
                 if any(z < ours for z in zbms):
                     # a later test on the thread (any ZBM message before it): never scored, reply or silence
                     results[ref] = _result(ref, ch, "unmeasured", "later_test_on_thread")
-                    continue
-                if res["status"] == "needs_review":
                     continue
                 if res["outcome"] == "human_reply":
                     # credited to the first ZBM message on the thread only when nothing but ZBM's messages lies in
