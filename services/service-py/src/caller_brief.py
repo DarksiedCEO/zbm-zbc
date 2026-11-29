@@ -24,12 +24,15 @@ Rules:
 - Every output line carries the id of every record it states a fact from; a line with no source is not produced.
   Lines are fixed templates filled only with ids, times, enumerated codes, need labels from RR-F3's lists (or
   "appointment request"), counts, the caller's number, a summary's callback number (an exact +1 number) and a name
-  that passed the name rule below. No record's free text is ever copied.
+  that passed the name rule below, shown only in quotes after "name on record" and cut to 60 characters. No
+  record's free text is ever copied. Before the brief is returned, every cited id is checked to be a record of this
+  client; any other id raises ValueError.
 - Only records of the request's client are used (``consent_keeper.normalise_client``); another client's record is
   validated like any other, then never shown, cited or used. Numbers are read with ``consent_keeper.normalise_number`` (RR-F5's).
 - A record is about this number when its contact's phone is the request's number. A ``number_reassigned`` consent
   event for this client and number cuts history: every call, text and ticket at or before the latest such event is
-  never shown, cited or used.
+  never shown, cited or used. A call, text or ticket at this number (after the cut) dated after ``now`` is never shown
+  or used either; one line counts and cites them. A reassignment event applies whatever its time.
 - Identity: a call is the confirmed caller's only when it names exactly one RR-F3 summary whose ``name`` equals the
   request's ``confirmed_name``, both read by the name rule. Every other call (no summary, no name, another name, a
   name the rule cannot read, no confirmed name on the request), every text (no text record carries a name) and every
@@ -53,22 +56,29 @@ Rules:
   mood is stated (never "calm", never a guess).
 - Say first, the first that applies: ``confirm_identity`` (there is history or an open issue at this number but no
   confirmed call); ``broken_promise`` (an overdue promise); ``open_complaint``; ``open_promise``. Otherwise none.
-- No health detail: names, need labels and every finished line are checked with RR-F3's own health pattern
-  (``call_summarizer._HEALTH``), not a new list. A name it matches is never displayed; a need label it matches, or
-  one outside RR-F3's label lists, is shown as "appointment request" (RR-F3's rule); a line it still matches is
-  dropped (counted in ``withheld_lines``).
-- Two copies of one record (same type and id) that differ in a field this module reads are a conflict: neither copy
-  is used, and one line names the id for a person to check. Copies that differ only in fields it never reads are one
-  record. A summary named by two shown calls belongs to neither (a conflict too). Conflicting copies of a
-  reassignment event all count (the cut only removes more history).
+  Its date is the earliest overdue promise, the earliest open complaint (by time, then id) or the earliest open
+  promise: the records' file order never changes a line.
+- No health detail: ``has_health_term`` reads RR-F3's own pattern (``call_summarizer._HEALTH``) and a short list of
+  Spanish forms it lacks (``_HEALTH_ES``, the lead's AEGIS round-1 ruling), on the text, the text with accents folded
+  and the text with "." or "-" between letters removed; for names and ids also two or three neighbouring words or
+  parts joined. A name it matches is never displayed; a need label it matches, or one outside RR-F3's label lists,
+  is shown as "appointment request"; a line it still matches is dropped (counted in ``withheld_lines``); ``render``
+  prints a cited id it matches as "id withheld".
+- Two copies of one record of this client (same type and id) that differ in a field this module reads are a
+  conflict: neither copy is used, and one line names the id for a person to check. Copies that differ only in fields
+  it never reads are one record. Conflicting copies of a reassignment event all count (the cut only removes more
+  history). A call naming a summary this client does not hold gets a "Record missing" line citing the call (never
+  the missing id); one summary named by two or more shown calls is used for none of them (a line cites the calls and
+  the summary; it is not a conflict).
 - Malformed input raises ValueError and nothing else: a request or record that is not an exact ``dict`` with
   plain-text keys, a field of the wrong exact type (``bool`` is not an int, a ``str`` subclass is not text), an
   unknown record type or enumerated value, an id outside ``[A-Za-z0-9._:-]{1,128}``, a time that is not exactly
   ``YYYY-MM-DDTHH:MM:SSZ`` (a real date, years 1970-2199), text over its bound, more than ``MAX_RECORDS`` records,
   an id used by two record types within the client, a reassignment event whose number cannot be read, or a request
   number that cannot be read. The input is never changed.
-- Cost: O(R log R) time and O(R) memory for R records (one validation pass with bounded field sizes, dictionary
-  indexes, one sort per list, a binary search per promise); no step compares every record with every other.
+- Cost: O(R log R) time and O(R) memory for R records (one validation pass with bounded field sizes, each record's
+  copies held in a dictionary keyed by their projection, dictionary indexes, one sort per list, a binary search per
+  promise); no step compares every record with every other.
 """
 
 from __future__ import annotations
@@ -85,7 +95,7 @@ import call_summarizer
 from consent_keeper import KINDS as CONSENT_KINDS
 from consent_keeper import T_LIMIT, normalise_client, normalise_number
 
-_HEALTH = call_summarizer._HEALTH            # RR-F3's health pattern, reused exactly (never a second list)
+_HEALTH = call_summarizer._HEALTH            # RR-F3's health pattern, the same object (Spanish additions: _HEALTH_ES)
 MAX_RECORDS = 10000
 _ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _TS = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z")
@@ -105,6 +115,7 @@ PROMISE_STATUSES = ("kept", "overdue", "open", "other_number")
 _ID_FIELD = {"contact": "contact_id", "call": "call_id", "call_summary": "transcript_id", "message": "message_id",
              "ticket": "ticket_id", "consent_event": "event_id"}
 NAME_MAX, NEED_MAX, ACTION_MAX, NUMBER_MAX = 80, 64, 400, 64
+NAME_SHOWN = 60
 _EPOCH = datetime(1970, 1, 1)
 _YEAR_2200 = calendar.timegm((2200, 1, 1, 0, 0, 0))
 
@@ -145,6 +156,9 @@ class Brief:
     reassigned_events: tuple
     lines: tuple
     withheld_lines: int
+    missing_summary: tuple = ()     # shown call ids whose transcript_ref names no summary this client holds
+    shared_summary: tuple = ()      # ((summary id, (call ids, ...)), ...): one summary named by two or more calls
+    future_ignored: tuple = ()      # ids of this client's records at this number dated after now
 
 
 # ------------------------------------------------------------------------------------------------------ reading
@@ -225,16 +239,45 @@ def display_form(raw: object) -> Optional[str]:
 
 
 def _shown_name(raw: object) -> Optional[str]:
-    """A name that may be printed: readable by the name rule and free of RR-F3's health terms."""
+    """A name that may be printed: readable by the name rule, free of health terms (``has_health_term``, deep), at
+    most NAME_SHOWN characters (longer names are cut and end in "...")."""
     shown = display_form(raw)
-    return shown if shown is not None and not _HEALTH.search(shown) else None
+    if shown is None or has_health_term(shown, deep=True):
+        return None
+    return shown if len(shown) <= NAME_SHOWN else shown[:NAME_SHOWN - 3].rstrip() + "..."
+
+
+# Spanish forms RR-F3's pattern lacks, read on accent-folded text (AEGIS F7 round 1, R1)
+_HEALTH_ES = re.compile(r"\b(?:depresi|presion (?:alta|arterial)|tension alta|azucar alta|infarto|cardiopat|"
+                        r"insuficiencia (?:renal|cardiaca)|quimioterap|dialisis|epilepsia|esquizofren|hipertens|"
+                        r"diabet|embaraz|cancer|vih\b|sida\b)", re.IGNORECASE)
+_JOINED = re.compile(r"(?<=[^\W\d_])[.\-](?=[^\W\d_])")
+
+
+def _fold(text: str) -> str:
+    """NFKD with every combining mark removed: "Depresión" reads "Depresion"."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def has_health_term(text: str, deep: bool = False) -> bool:
+    """RR-F3's health pattern (``call_summarizer._HEALTH``, the same object) or the Spanish forms above, on the text,
+    on the text with accents folded, and on the text with a "." or "-" between two letters removed ("Pre-gnant",
+    "H.I.V."). ``deep`` (names and ids, short strings) also reads two or three neighbouring words or id parts joined
+    ("Pre gnant", "dx_dia_betes")."""
+    variants = {text, _fold(text)}
+    variants |= {_JOINED.sub("", v) for v in tuple(variants)}
+    if deep:
+        for v in tuple(variants):
+            parts = [x for x in re.split(r"[\s._:\-]+", v) if x]
+            variants |= {"".join(parts[i:i + n]) for n in (2, 3) for i in range(len(parts) - n + 1)}
+    return any(_HEALTH.search(v) or _HEALTH_ES.search(v) for v in variants)
 
 
 def need_label(need: str) -> str:
-    """RR-F3's own rule: a label outside its lists, or one its health pattern matches, is "appointment request"."""
+    """RR-F3's own rule: a label outside its lists, or one with a health term, is "appointment request"."""
     label = need.replace("_", " ")
     if need not in call_summarizer.FIXED_NEEDS and need not in call_summarizer.KNOWN_PACK_LABELS or \
-            _HEALTH.search(label):
+            has_health_term(label):
         return "appointment request"
     return label
 
@@ -315,7 +358,7 @@ def _record(r: object, i: int) -> tuple:
 def _when(t: int) -> str:
     if not 0 <= t < _YEAR_2200:
         return "unknown time"
-    return (_EPOCH + timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M UTC")
+    return (_EPOCH + timedelta(seconds=t)).strftime("%Y-%m-%d at %H:%M UTC")
 
 
 def _callback_forms(n: str) -> tuple:
@@ -327,9 +370,9 @@ def _callback_forms(n: str) -> tuple:
 
 def make_line(section: str, text: str, sources) -> Optional[Line]:
     """The one way a line is made: None when no record id stands behind it (a fact with no source is never stated)
-    or when RR-F3's health pattern matches its text."""
+    or when ``has_health_term`` matches its text."""
     src = tuple(sorted({x for x in sources if type(x) is str and x}))
-    if not src or _HEALTH.search(text):
+    if not src or has_health_term(text):
         return None
     return Line(section, text, src)
 
@@ -347,18 +390,19 @@ def build_brief(request: dict, records: list) -> Brief:
         raise ValueError(f"at most {MAX_RECORDS} records")
     parsed = [_record(r, i) for i, r in enumerate(records)]      # every record is checked, any client's
 
-    versions: dict[tuple, list] = {}
+    # every distinct projection of each (type, id), in a dict keyed by the projection: O(1) per copy (AEGIS round 1,
+    # H2: a list membership test made many differing copies of one id quadratic)
+    versions: dict[tuple, dict] = {}
     kind_of: dict[str, str] = {}
     for kind, rclient, rid, proj in parsed:
         if rclient != client:
-            continue                                              # another client's record is never read
+            continue                                              # another client's record is never used
         if kind_of.setdefault(rid, kind) != kind:
             raise ValueError(f"id {rid!r} is used by two record types")
-        vs = versions.setdefault((kind, rid), [])
-        if proj not in vs:
-            vs.append(proj)
-    one = {k: v[0] for k, v in versions.items() if len(v) == 1}
-    conflicted = {k: v for k, v in versions.items() if len(v) > 1}
+        versions.setdefault((kind, rid), {})[proj] = None
+    own_ids = set(kind_of)
+    one = {k: next(iter(v)) for k, v in versions.items() if len(v) == 1}
+    conflicted = {k: tuple(v) for k, v in versions.items() if len(v) > 1}
 
     here = {rid for (kind, rid), p in one.items() if kind == "contact" and p[0] == number}
     cut, reassigned = None, set()
@@ -372,30 +416,38 @@ def build_brief(request: dict, records: list) -> Brief:
     def live(t: int) -> bool:
         return cut is None or t > cut
 
-    calls = {rid: p for (kind, rid), p in one.items() if kind == "call" and p[0] in here and live(p[3])}
-    msgs = {rid: p for (kind, rid), p in one.items() if kind == "message" and p[0] in here and live(p[4])}
-    tickets = {rid: p for (kind, rid), p in one.items() if kind == "ticket" and p[0] in here and live(p[3])}
+    when_of = {"call": 3, "message": 4, "ticket": 3}             # the time field in each projection
+    calls, msgs, tickets, future = {}, {}, {}, set()
+    for (kind, rid), p in one.items():
+        if kind in when_of and p[0] in here and live(p[when_of[kind]]):
+            if p[when_of[kind]] > now:
+                future.add(rid)                                   # dated after now: never shown or used (round 1, R3)
+            else:
+                {"call": calls, "message": msgs, "ticket": tickets}[kind][rid] = p
 
     conflicts = set(rid for (kind, rid) in conflicted if kind == "consent_event" and rid in reassigned)
     tainted_tickets = set()
     for (kind, rid), vs in conflicted.items():
         if kind == "contact" and any(p[0] == number for p in vs):
             conflicts.add(rid)
-        elif kind == "call" and any(p[0] in here and live(p[3]) for p in vs):
+        elif kind in when_of and any(p[0] in here and live(p[when_of[kind]]) for p in vs):
+            if all(p[when_of[kind]] > now for p in vs if p[0] in here and live(p[when_of[kind]])):
+                future.add(rid)
+                continue
             conflicts.add(rid)
-            tainted_tickets |= {p[1] for p in vs if p[1] is not None}
-        elif kind == "message" and any(p[0] in here and live(p[4]) for p in vs):
-            conflicts.add(rid)
-            tainted_tickets |= {p[1] for p in vs if p[1] is not None}
-        elif kind == "ticket" and any(p[0] in here and live(p[3]) for p in vs):
-            conflicts.add(rid)
-    ref_count: dict[str, int] = {}
-    for p in calls.values():
+            if kind != "ticket":
+                tainted_tickets |= {p[1] for p in vs if p[1] is not None}
+
+    # summaries: a call names one by transcript_ref. Two shown calls naming one summary: it is used for neither. A
+    # summary this client does not hold: "record missing", citing the calls, never the missing id (round 1, H1)
+    by_ref: dict[str, list] = {}
+    for rid, p in calls.items():
         if p[6] is not None:
-            ref_count[p[6]] = ref_count.get(p[6], 0) + 1
-    shared = {ref for ref, n in ref_count.items() if n > 1}
-    conflicts |= shared
-    conflicts |= {ref for ref in ref_count if ("call_summary", ref) in conflicted}
+            by_ref.setdefault(p[6], []).append(rid)
+    missing = sorted(rid for ref, rids in by_ref.items() if ("call_summary", ref) not in versions for rid in rids)
+    shared = {ref: tuple(sorted(rids)) for ref, rids in by_ref.items()
+              if len(rids) > 1 and ("call_summary", ref) in versions}
+    conflicts |= {ref for ref in by_ref if ("call_summary", ref) in conflicted}
 
     def summary(p: tuple) -> Optional[tuple]:
         ref = p[6]
@@ -428,7 +480,8 @@ def build_brief(request: dict, records: list) -> Brief:
         attributed = bool(refs) and all(r in mine for r in refs) and tid not in texted and tid not in tainted_tickets
         (ic if attributed else ip).append((p[3], tid))
         if attributed and "complaint" in p[2]:
-            complaint.append(tid)
+            complaint.append((p[3], tid))
+    complaint.sort()                                              # earliest first, by time then id (round 1, R4)
 
     # -------------------------------------------------------------------------------- promises
     answered_out = sorted((p[3], rid) for rid, p in calls.items() if p[2] == "outbound" and p[5] == "answered")
@@ -457,6 +510,9 @@ def build_brief(request: dict, records: list) -> Brief:
     def promise_ids(pr: Promise) -> set:
         return {x for x in (pr.call_id, pr.summary_id, pr.ticket_id) if x}
 
+    def earliest(status: str) -> Promise:
+        return min((pr for pr in plist if pr.status == status), key=lambda pr: (calls[pr.call_id][3], pr.call_id))
+
     # -------------------------------------------------------------------------------- mood
     mood_src: set[str] = set()
     signals = []
@@ -464,7 +520,7 @@ def build_brief(request: dict, records: list) -> Brief:
         mood_src |= {x for pr in plist if pr.status == "overdue" for x in promise_ids(pr)}
         signals.append("an overdue callback")
     if complaint:
-        mood_src |= set(complaint)
+        mood_src |= {tid for _, tid in complaint}
         signals.append("an open complaint")
     if mine:
         latest = max(calls[r][3] for r in mine)
@@ -479,14 +535,19 @@ def build_brief(request: dict, records: list) -> Brief:
     ip_ = [r[0] for r in _newest(ip)]
     if not hc_ and (hp_ or ip_):
         say, say_src = "confirm_identity", sorted({x for r in hp_ for x in r if x} | set(ip_))
+        say_text = "Say first: ask who is calling. Records on this number are not confirmed as this caller's."
     elif any(pr.status == "overdue" for pr in plist):
         say, say_src = "broken_promise", sorted({x for pr in plist if pr.status == "overdue" for x in promise_ids(pr)})
+        say_text = (f"Say first: apologise. A callback owed since {_when(calls[earliest('overdue').call_id][3])} "
+                    "is not on record.")
     elif complaint:
-        say, say_src = "open_complaint", sorted(complaint)
+        say, say_src = "open_complaint", sorted(tid for _, tid in complaint)
+        say_text = f"Say first: acknowledge the open complaint (ticket opened {_when(complaint[0][0])})."
     elif any(pr.status == "open" for pr in plist):
         say, say_src = "open_promise", sorted({x for pr in plist if pr.status == "open" for x in promise_ids(pr)})
+        say_text = f"Say first: you are returning their call of {_when(calls[earliest('open').call_id][3])}."
     else:
-        say, say_src = None, []
+        say, say_src, say_text = None, [], None
 
     # -------------------------------------------------------------------------------- lines
     lines: list[Line] = []
@@ -498,25 +559,14 @@ def build_brief(request: dict, records: list) -> Brief:
         if ln is not None:
             lines.append(ln)
         elif any(sources):
-            withheld += 1                                     # RR-F3's health pattern matched: the line is not shown
+            withheld += 1                                     # a health term matched: the line is not shown
 
     if hc_:
         sids = [s for _, s in hc_ if s]
-        emit("identity", f"Caller: {shown_name or 'name withheld'} at {number}; name and number match "
-                         f"{len(hc_)} earlier call(s).", sids)
-    if say == "confirm_identity":
-        emit("say_first", "Say first: ask who is calling. Records on this number are not confirmed as this "
-                          "caller's.", say_src)
-    elif say == "broken_promise":
-        first = min((pr for pr in plist if pr.status == "overdue"), key=lambda pr: calls[pr.call_id][3])
-        emit("say_first", f"Say first: apologise. A callback owed since {_when(calls[first.call_id][3])} is not on "
-                          "record.", say_src)
-    elif say == "open_complaint":
-        emit("say_first", f"Say first: acknowledge the open complaint (ticket opened "
-                          f"{_when(tickets[complaint[0]][3])}).", say_src)
-    elif say == "open_promise":
-        first = min((pr for pr in plist if pr.status == "open"), key=lambda pr: calls[pr.call_id][3])
-        emit("say_first", f"Say first: you are returning their call of {_when(calls[first.call_id][3])}.", say_src)
+        who = f'name on record "{shown_name}"' if shown_name else "name withheld"
+        emit("identity", f"Caller: {who} at {number}; name and number match {len(hc_)} earlier call(s).", sids)
+    if say_text:
+        emit("say_first", say_text, say_src)
     if mood_src:
         emit("mood", f"Mood: likely upset (recorded: {', '.join(signals)}).", mood_src)
     for pr in plist:
@@ -553,8 +603,8 @@ def build_brief(request: dict, records: list) -> Brief:
                 text += "; urgency: emergency"
             if not confirmed:
                 nm = _shown_name(s[0])
-                text += f"; name on record: {nm}" if nm else ("; name on record withheld" if s[0] else
-                                                              "; no confirmed name")
+                text += f'; name on record: "{nm}"' if nm else ("; name on record withheld" if s[0] else
+                                                                "; no confirmed name")
         elif not confirmed:
             text += "; no confirmed name"
         return text + "."
@@ -567,20 +617,39 @@ def build_brief(request: dict, records: list) -> Brief:
         emit("possible_match", "Possible match, confirm: " + history_text(rid, sid, False), (rid, sid))
     if reassigned:
         emit("notice", f"This number was reassigned on {_when(cut)}; history before then is not shown.", reassigned)
+    for rid in missing:
+        emit("notice", f"Record missing: the call of {_when(calls[rid][3])} names a summary that is not on record; "
+                       "a person checks.", (rid,))
+    for ref, rids in sorted(shared.items()):
+        emit("notice", f"One summary record is named by {len(rids)} calls; it is used for none of them. A person "
+                       "checks.", rids + (ref,))
+    if future:
+        emit("notice", f"{len(future)} record(s) dated after now were ignored.", future)
     for rid in sorted(conflicts):
-        emit("conflict", f"Records disagree: two versions of record {rid}; neither is used. A person checks.", (rid,))
+        emit("conflict", conflict_text(rid), (rid,))
 
+    stray = {x for ln in lines for x in ln.sources} - own_ids
+    if stray:                                          # fail closed: a line may cite only this client's records
+        raise ValueError(f"internal check: {len(stray)} cited id(s) are not this client's records")
     return Brief(client, number, "brief" if (hc_ or hp_ or ic_ or ip_) else "no_history",
                  "confirmed" if hc_ else "unconfirmed", tuple(tuple(r) for r in hc_), tuple(tuple(r) for r in hp_),
                  tuple(ic_), tuple(ip_), tuple(plist), "upset" if mood_src else None, tuple(sorted(mood_src)),
-                 say, tuple(say_src), tuple(sorted(conflicts)), tuple(sorted(reassigned)), tuple(lines), withheld)
+                 say, tuple(say_src), tuple(sorted(conflicts)), tuple(sorted(reassigned)), tuple(lines), withheld,
+                 tuple(missing), tuple(sorted(shared.items())), tuple(sorted(future)))
+
+
+def conflict_text(rid: str) -> str:
+    return f"Records disagree: record {rid} exists in two or more different versions; none is used. A person checks."
 
 
 def render(brief: Brief) -> str:
-    """The one screen: every line followed by the record ids it came from."""
+    """The one screen: every line followed by the record ids it came from. An id that carries a health term
+    (``has_health_term``, deep) is printed as "id withheld"."""
     head = f"Caller brief for {brief.number}" + ("" if brief.outcome == "brief" else " (no records for this number)")
-    return "\n".join([head] + [f"- {ln.text} [{', '.join(ln.sources)}]" for ln in brief.lines])
+    def shown(rid: str) -> str:
+        return "id withheld" if has_health_term(rid, deep=True) else rid
+    return "\n".join([head] + [f"- {ln.text} [{', '.join(shown(x) for x in ln.sources)}]" for ln in brief.lines])
 
 
-__all__ = ["Brief", "Line", "MAX_RECORDS", "Promise", "build_brief", "display_form", "make_line", "name_key", "need_label",
+__all__ = ["Brief", "Line", "MAX_RECORDS", "Promise", "build_brief", "conflict_text", "display_form", "has_health_term", "make_line", "name_key", "need_label",
            "parse_time", "render"]

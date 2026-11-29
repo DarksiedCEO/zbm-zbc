@@ -49,7 +49,8 @@ from .common import Stream
 POOL_ID = "frontdesk-f7-caller-briefs"
 CLASSES = ("empty", "simple", "household", "unconfirmed", "name_mismatch", "name_format", "reassigned",
            "promise_kept", "promise_overdue", "promise_open", "complaint_open", "complaint_resolved",
-           "complaint_and_overdue", "conflict", "health_words", "tenant", "out_of_order", "refused", "busy")
+           "complaint_and_overdue", "conflict", "health_words", "tenant", "out_of_order", "refused", "busy",
+           "ghost_ref", "foreign_ref", "future_dated", "reversed_order")
 PER_CLASS = 18
 BUSY_COUNT = 6
 T0 = calendar.timegm((2026, 9, 1, 0, 0, 0))
@@ -66,6 +67,10 @@ _DIGIT_RUN = re.compile(r"\d{5,}")
 
 def _iso(t: int) -> str:
     return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _shown_time(t: int) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d at %H:%M UTC")
 
 
 def _id(prefix: str, seed: str, *parts: object) -> str:
@@ -112,6 +117,10 @@ class _Scenario:
         self.forbidden: list[str] = []
         self.text_ticket: str | None = None
         self.refused = False
+        self.missing: list[str] = []
+        self.shared: list = []
+        self.future: list[str] = []
+        self.complaints: list[tuple] = []             # (created time, ticket id) of the caller's open complaints
 
     def new_id(self, prefix: str) -> str:
         self.cnt += 1
@@ -141,7 +150,7 @@ class _Scenario:
                  summarize: bool = True, direction: str = "inbound", outcome: str = "answered",
                  need: str | None = None, next_action: str = NO_CALLBACK, callback: str | None = None,
                  ticket_status: str = "resolved", categories: tuple = (), ticket: bool = True,
-                 text: str | None = None) -> dict:
+                 text: str | None = None, ref: str | None = None) -> dict:
         client = client or self.client
         contact = contact or self.contact
         tk = self.add_ticket(client, contact, t, ticket_status, categories) if ticket else None
@@ -149,7 +158,7 @@ class _Scenario:
         call = self.add({"record_type": "call", "client_id": client, "call_id": self.new_id("call"),
                          "contact_id": contact, "ticket_id": tk["ticket_id"] if tk else None, "direction": direction,
                          "started_at": _iso(t), "duration_seconds": self.s.between(20, 900), "outcome": outcome,
-                         "voicemail_ref": None, "transcript_ref": tid})
+                         "voicemail_ref": None, "transcript_ref": ref or tid})
         summ = None
         if summarize:
             need = need or self.s.pick(BASE_NEEDS)
@@ -243,7 +252,8 @@ class _Scenario:
                     "history_possible": [], "open_issues_confirmed": [], "open_issues_possible": [],
                     "promises": [], "mood": None, "mood_sources": [], "say_first": None, "say_first_sources": [],
                     "conflicts": [], "reassigned_events": [], "never_shown": sorted(all_ids),
-                    "forbidden_terms": sorted(set(self.forbidden))}
+                    "forbidden_terms": sorted(set(self.forbidden)), "missing_summary": [], "shared_summary": [],
+                    "future_ignored": [], "say_first_text": None, "conflict_lines": []}
 
         def newest(rows):
             return [list(r[1:]) for r in sorted(rows, key=lambda r: (-r[0], r[1]))]
@@ -257,24 +267,38 @@ class _Scenario:
         elif any(p[2] == "overdue" for p in promises):
             say, src = "broken_promise", sorted({x for p in promises if p[2] == "overdue" for x in (p[0], p[1], p[3])
                                                  if x})
-        elif self.complaint_tickets:
-            say, src = "open_complaint", sorted(self.complaint_tickets)
+        elif self.complaints:
+            say, src = "open_complaint", sorted(tid for _t, tid in self.complaints)
         elif any(p[2] == "open" for p in promises):
             say, src = "open_promise", sorted({x for p in promises if p[2] == "open" for x in (p[0], p[1], p[3])
                                                if x})
         else:
             say, src = None, []
+        times = {c: t for t, c, _s, _st, _tk, _kb in self.promises}
+        text = {"confirm_identity": "Say first: ask who is calling. Records on this number are not confirmed as "
+                                    "this caller's.",
+                "broken_promise": "Say first: apologise. A callback owed since {} is not on record.",
+                "open_complaint": "Say first: acknowledge the open complaint (ticket opened {}).",
+                "open_promise": "Say first: you are returning their call of {}.", None: None}[say]
+        if say in ("broken_promise", "open_promise"):
+            st = "overdue" if say == "broken_promise" else "open"
+            text = text.format(_shown_time(min(times[p[0]] for p in promises if p[2] == st)))
+        elif say == "open_complaint":
+            text = text.format(_shown_time(min(self.complaints)[0]))
         cited = {x for r in hc + hp for x in r if x} | set(ic) | set(ip) | set(self.mood_sources) | set(src) | \
-            {x for p in promises for x in (p[0], p[1], p[3], p[4]) if x} | self.conflicts | set(self.reassigned)
+            {x for p in promises for x in (p[0], p[1], p[3], p[4]) if x} | self.conflicts | set(self.reassigned) | \
+            set(self.missing) | {x for ref, cids in self.shared for x in [ref, *cids]} | set(self.future)
         return {"scenario_id": sid, "outcome": "brief" if (hc or hp or ic or ip) else "no_history",
                 "identity": "confirmed" if hc else "unconfirmed", "history_confirmed": hc, "history_possible": hp,
                 "open_issues_confirmed": ic, "open_issues_possible": ip, "promises": promises,
                 "mood": "upset" if self.mood_sources else None, "mood_sources": sorted(self.mood_sources),
                 "say_first": say, "say_first_sources": src, "conflicts": sorted(self.conflicts),
                 "reassigned_events": sorted(self.reassigned), "never_shown": sorted(all_ids - cited),
-                "forbidden_terms": sorted(set(self.forbidden))}
-
-    complaint_tickets: tuple = ()
+                "forbidden_terms": sorted(set(self.forbidden)), "missing_summary": sorted(self.missing),
+                "shared_summary": sorted([r, sorted(c)] for r, c in self.shared),
+                "future_ignored": sorted(self.future), "say_first_text": text,
+                "conflict_lines": [f"Records disagree: record {rid} exists in two or more different versions; none "
+                                   f"is used. A person checks." for rid in sorted(self.conflicts)]}
 
     @staticmethod
     def _rid(r: dict) -> str:
@@ -365,7 +389,7 @@ def _plant(sc: _Scenario, cls: str, v: int) -> None:
         if status == "open":
             sc.issues["confirmed"].append((t, c["ticket"]["ticket_id"]))
             sc.mood_sources.add(c["ticket"]["ticket_id"])
-            sc.complaint_tickets = (c["ticket"]["ticket_id"],)
+            sc.complaints.append((t, c["ticket"]["ticket_id"]))
         sc.person(p, "confirmed", 1, 0, missed=False, needs=("hours", "reschedule"))   # latest summary: no complaint
     elif cls == "complaint_and_overdue":
         sc.person(p, "confirmed", s.between(0, 1), 0)
@@ -374,7 +398,7 @@ def _plant(sc: _Scenario, cls: str, v: int) -> None:
         sc.tag("confirmed", t, c["call"]["call_id"], c["summary"]["transcript_id"])
         sc.issues["confirmed"].append((t, c["ticket"]["ticket_id"]))
         sc.mood_sources.add(c["ticket"]["ticket_id"])
-        sc.complaint_tickets = (c["ticket"]["ticket_id"],)
+        sc.complaints.append((t, c["ticket"]["ticket_id"]))
         sc.promise(p, v % 3, "overdue")
     elif cls == "conflict":
         calls = sc.person(p, "confirmed", s.between(2, 3), s.between(0, 1), missed=False)
@@ -447,6 +471,68 @@ def _plant(sc: _Scenario, cls: str, v: int) -> None:
         for _ in range(30):
             sc.person(p, "confirmed", 5, 5, missed=False)
             sc.person(q, "possible", 1, 0, missed=False)
+    elif cls == "ghost_ref":     # two calls name one transcript: no summary (record missing) or one (shared)
+        sc.person(p, "confirmed", s.between(1, 2), 0, missed=False)
+        ref = sc.new_id("tr")
+        cids = []
+        for _ in range(2):
+            t = sc.tick()
+            c = sc.add_call(t, None, summarize=False, ref=ref)
+            sc.tag("possible", t, c["call"]["call_id"])
+            cids.append(c["call"]["call_id"])
+        if v % 2:
+            sc.add({"record_type": "call_summary", "client_id": sc.client, "transcript_id": ref, "name": p,
+                    "callback_number": None, "need": "hours", "urgency": "routine", "next_action": NO_CALLBACK,
+                    "low_confidence_flagged": False, "corrected_value_used": False, "possible_emergency": False,
+                    "notes": [], "text": f"{p} - hours. {NO_CALLBACK}"})
+            sc.shared.append((ref, cids))
+        else:
+            sc.missing += cids
+        sc.person(p, "confirmed", 1, 0, missed=False)
+    elif cls == "foreign_ref":   # a call names a summary only another client holds (under the caller's own name)
+        sc.person(p, "confirmed", s.between(0, 2), 0, missed=False)
+        ref = sc.new_id("tr")
+        t = sc.tick()
+        c = sc.add_call(t, None, summarize=False, ref=ref)
+        sc.tag("possible", t, c["call"]["call_id"])
+        sc.missing.append(c["call"]["call_id"])
+        sc.add({"record_type": "call_summary", "client_id": sc.other_client, "transcript_id": ref, "name": p,
+                "callback_number": sc.number, "need": "complaint", "urgency": "routine",
+                "next_action": f"Call back at {sc.number}.", "low_confidence_flagged": False,
+                "corrected_value_used": False, "possible_emergency": False, "notes": [], "text": "x"})
+    elif cls == "future_dated":  # records dated after now: never shown, never keep a promise, counted
+        sc.person(p, "confirmed", s.between(1, 2), s.between(0, 1), missed=False)
+        if v % 2:
+            sc.promise(p, 0, "overdue")
+        else:
+            sc.now = sc.tick(60, 3600)
+        later = sc.now
+        for kind in ("call", "text", "outbound", "ticket")[: 2 + v % 3]:
+            later += s.between(1, 86400)
+            if kind == "call":
+                c = sc.add_call(later, p, need="complaint", ticket_status="open", categories=("complaint",))
+                sc.future += [c["call"]["call_id"], c["ticket"]["ticket_id"]]
+            elif kind == "text":
+                fresh = sc.text_ticket is None             # its texts ticket is created now, dated after now too
+                sc.future.append(sc.add_text(later)["message_id"])
+                if fresh:
+                    sc.future.append(sc.text_ticket)
+            elif kind == "outbound":
+                c = sc.add_call(later, None, summarize=False, direction="outbound", outcome="answered", ticket=False)
+                sc.future.append(c["call"]["call_id"])
+            else:
+                sc.future.append(sc.add_ticket(sc.client, sc.contact, later, "open", ("complaint",))["ticket_id"])
+    elif cls == "reversed_order":   # two open complaints, records written newest first
+        sc.person(p, "confirmed", s.between(0, 1), 0, missed=False)
+        for _ in range(2):
+            t = sc.tick()
+            c = sc.add_call(t, p, need="hours", ticket_status="open", categories=("complaint",))
+            sc.tag("confirmed", t, c["call"]["call_id"], c["summary"]["transcript_id"])
+            sc.issues["confirmed"].append((t, c["ticket"]["ticket_id"]))
+            sc.mood_sources.add(c["ticket"]["ticket_id"])
+            sc.complaints.append((t, c["ticket"]["ticket_id"]))
+        sc.person(p, "confirmed", 1, 0, missed=False, needs=("hours",))
+        sc.records.reverse()
     if sc.now is None:
         sc.now = sc.tick(60, 3 * 86400)
 
@@ -461,7 +547,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         _plant(sc, cls, v)
         sid = _id("f7", seed, n)
         records = root.child(f"shuffle{n}").shuffled(sc.records)
-        if cls == "out_of_order":       # keep the planted "later call written first" order for this class
+        if cls in ("out_of_order", "reversed_order"):   # keep the planted file order for these classes
             records = sc.records
         rows = [dict(r, fixture=common.FIXTURE_LABEL) if isinstance(r, dict) else r for r in records]
         scenarios.append({"fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "scenario_id": sid,

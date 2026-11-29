@@ -7,6 +7,7 @@ generator or the agent beyond ``common``.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
 from . import common
@@ -33,6 +34,10 @@ def _ts(text) -> int:
     if d.strftime("%Y-%m-%dT%H:%M:%SZ") != text:
         raise ValueError("time")
     return int((d - datetime(1970, 1, 1, tzinfo=timezone.utc)).total_seconds())
+
+
+def _when(t: int) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d at %H:%M UTC")
 
 
 def _num(text) -> str | None:
@@ -81,64 +86,81 @@ def derive(scenario: dict) -> dict:
         return {"scenario_id": sid, "outcome": "refused", "identity": None, "history_confirmed": [],
                 "history_possible": [], "open_issues_confirmed": [], "open_issues_possible": [], "promises": [],
                 "mood": None, "mood_sources": [], "say_first": None, "say_first_sources": [], "conflicts": [],
-                "reassigned_events": [], "never_shown": sorted(ids), "forbidden_terms": []}
+                "reassigned_events": [], "never_shown": sorted(ids), "forbidden_terms": [], "missing_summary": [],
+                "shared_summary": [], "future_ignored": [], "say_first_text": None, "conflict_lines": []}
     client, number, now = req["client_id"], _num(req["number"]), _ts(req["now"])
     want = _name(req.get("confirmed_name"))
 
-    versions: dict[tuple, list] = {}
-    for r in records:
-        if r["client_id"] != client:
-            continue                                   # another client's record is never read
-        rid = r[TYPES[r["record_type"]]]
-        vs = versions.setdefault((r["record_type"], rid), [])
-        seen = {f: r.get(f) for f in READ[r["record_type"]]}
-        if seen not in vs:                             # copies that differ only in fields nobody reads are one
-            vs.append(seen)
-    one = {k: v[0] for k, v in versions.items() if len(v) == 1}
-    conflicted = {k for k, v in versions.items() if len(v) > 1}
+    # Group this client's copies by (type, id): sort the copies' read fields as canonical text and keep the distinct
+    # texts. One distinct text is a record; two or more are a conflict. (Copies of another client never enter.)
+    mine_rows = sorted(((r["record_type"], r[TYPES[r["record_type"]]],
+                         common.canonical_json({f: r.get(f) for f in READ[r["record_type"]]}))
+                        for r in records if r["client_id"] == client))
+    groups: dict[tuple, list] = {}
+    for kind, rid, text in mine_rows:
+        g = groups.setdefault((kind, rid), [])
+        if not g or g[-1] != text:
+            g.append(text)
+    held = {key: [json.loads(t) for t in texts] for key, texts in groups.items()}
+    single = {key: vs[0] for key, vs in held.items() if len(vs) == 1}
 
     def get(kind, rid):
-        return one.get((kind, rid))
+        return single.get((kind, rid))
 
-    here = {k[1] for k, c in one.items() if k[0] == "contact" and _num(c["phone"]) == number}
-    cut = None
-    reassigned = []
-    for (kind, rid), vs in versions.items():
+    here = {rid for (kind, rid), c in single.items() if kind == "contact" and _num(c["phone"]) == number}
+    cuts = [(e["t"], rid) for (kind, rid), vs in held.items() if kind == "consent_event" for e in vs
+            if e["kind"] == "number_reassigned" and _num(e["number"]) == number]
+    cut = max(t for t, _ in cuts) if cuts else None
+    reassigned = sorted({rid for _, rid in cuts})
+
+    # Each dated record at this number after the cut is one of: shown (at or before now), future (after now).
+    # A conflicting dated record is a conflict when any copy of it is shown-dated, else future when any is future.
+    shown: dict[str, dict] = {"call": {}, "message": {}, "ticket": {}}
+    future, conflicts = set(), set()
+    tainted = set()
+    for (kind, rid), vs in held.items():
+        if kind == "contact":
+            if len(vs) > 1 and any(_num(v["phone"]) == number for v in vs):
+                conflicts.add(rid)
+            continue
         if kind == "consent_event":
-            for e in vs:
-                if e["kind"] == "number_reassigned" and _num(e["number"]) == number:
-                    cut = e["t"] if cut is None else max(cut, e["t"])
-                    if rid not in reassigned:
-                        reassigned.append(rid)
+            if len(vs) > 1 and rid in reassigned:
+                conflicts.add(rid)
+            continue
+        if kind == "call_summary":
+            continue
+        stamps = [_ts(v[WHEN[kind]]) for v in vs if v["contact_id"] in here and (cut is None or _ts(v[WHEN[kind]]) > cut)]
+        if not stamps:
+            continue
+        if len(vs) == 1:
+            if stamps[0] > now:
+                future.add(rid)
+            else:
+                shown[kind][rid] = vs[0]
+        elif any(t <= now for t in stamps):
+            conflicts.add(rid)
+            if kind in ("call", "message"):
+                tainted |= {v["ticket_id"] for v in vs if v["ticket_id"]}
+        else:
+            future.add(rid)
+    calls = list(shown["call"].values())
+    msgs = list(shown["message"].values())
 
-    def live(t):
-        return cut is None or t > cut
-
-    conflicts = set()
-    for kind, rid in conflicted:
-        vs = versions[(kind, rid)]
-        if kind == "consent_event" and rid in reassigned:
-            conflicts.add(rid)
-        elif kind in ("call", "message", "ticket") and any(v["contact_id"] in here and live(_ts(v[WHEN[kind]]))
-                                                           for v in vs):
-            conflicts.add(rid)
-        elif kind == "contact" and any(_num(v["phone"]) == number for v in vs):
-            conflicts.add(rid)
-    calls = [c for k, c in one.items() if k[0] == "call" and c["contact_id"] in here and live(_ts(c["started_at"]))]
-    msgs = [m for k, m in one.items() if k[0] == "message" and m["contact_id"] in here and live(_ts(m["at"]))]
-    for kind, rid in conflicted:          # a summary with two versions that a shown call names
-        if kind == "call_summary" and any(c["transcript_ref"] == rid for c in calls):
-            conflicts.add(rid)
-    refs: dict = {}
+    # Summary links: count the shown calls per transcript_ref; a ref this client holds no summary for is "missing"
+    # (the calls are cited, never the ref); a held ref named by two or more calls is "shared" and used by none.
+    naming: dict[str, list] = {}
     for c in calls:
         if c["transcript_ref"]:
-            refs[c["transcript_ref"]] = refs.get(c["transcript_ref"], 0) + 1
-    shared = {r for r, n in refs.items() if n > 1}     # one summary named by two calls belongs to neither
-    conflicts |= shared
+            naming.setdefault(c["transcript_ref"], []).append(c["call_id"])
+    held_refs = {rid for (kind, rid) in held if kind == "call_summary"}
+    missing = sorted(cid for ref, cids in naming.items() if ref not in held_refs for cid in cids)
+    shared = sorted([ref, sorted(cids)] for ref, cids in naming.items() if ref in held_refs and len(cids) > 1)
+    shared_refs = {ref for ref, _ in shared}
+    conflicts |= {ref for ref in naming if ref in held_refs and len(held[("call_summary", ref)]) > 1}
 
     def summary(c):
         ref = c["transcript_ref"]
-        return get("call_summary", ref) if ref and ref not in shared else None
+        return get("call_summary", ref) if ref and ref not in shared_refs else None
 
     def mine(c):
         s = summary(c)
@@ -151,10 +173,8 @@ def derive(scenario: dict) -> dict:
     for m in msgs:
         hp.append((_ts(m["at"]), m["message_id"], None))
 
-    tickets = {k[1]: t for k, t in one.items() if k[0] == "ticket" and t["contact_id"] in here
-               and live(_ts(t["created_at"]))}
-    conflicted_call_refs = {v.get("ticket_id") for (kind, _r) in conflicted if kind in ("call", "message")
-                            for v in versions[(kind, _r)] if v["contact_id"] in here and live(_ts(v[WHEN[kind]]))}
+    tickets = shown["ticket"]
+    conflicted_call_refs = tainted
     ic, ip, complaint = [], [], []
     for tid, t in tickets.items():
         if t["status"] not in OPEN:
@@ -164,7 +184,8 @@ def derive(scenario: dict) -> dict:
             and tid not in conflicted_call_refs
         (ic if attributed else ip).append((_ts(t["created_at"]), tid))
         if attributed and "complaint" in t["categories"]:
-            complaint.append(tid)
+            complaint.append((_ts(t["created_at"]), tid))
+    complaint.sort()
 
     promises = []
     for c in calls:
@@ -195,7 +216,7 @@ def derive(scenario: dict) -> dict:
     for _t, cid, sid2, st, tkid, _kb in promises:
         if st == "overdue":
             mood |= {x for x in (cid, sid2, tkid) if x}
-    mood |= set(complaint)
+    mood |= {tid for _t, tid in complaint}
     mine_calls = [(_ts(c["started_at"]), c) for c in calls if mine(c)]
     if mine_calls:
         latest = max(t for t, _c in mine_calls)
@@ -209,24 +230,34 @@ def derive(scenario: dict) -> dict:
     ic_ = [r[1] for r in sorted(ic, key=lambda r: (-r[0], r[1]))]
     ip_ = [r[1] for r in sorted(ip, key=lambda r: (-r[0], r[1]))]
     pr = [[c, s, st, tk, kb] for _t, c, s, st, tk, kb in sorted(promises, key=lambda r: (-r[0], r[1]))]
+    first = {st: min((t0, c) for t0, c, _s, st2, _tk, _kb in promises if st2 == st)
+             for st in ("overdue", "open") if any(p[3] == st for p in promises)}
     if not hc_ and (hp_ or ip_):
         say, src = "confirm_identity", sorted({x for r in hp_ for x in r if x} | set(ip_))
-    elif any(p[2] == "overdue" for p in pr):
+        text = "Say first: ask who is calling. Records on this number are not confirmed as this caller's."
+    elif "overdue" in first:
         say, src = "broken_promise", sorted({x for p in pr if p[2] == "overdue" for x in (p[0], p[1], p[3]) if x})
+        text = f"Say first: apologise. A callback owed since {_when(first['overdue'][0])} is not on record."
     elif complaint:
-        say, src = "open_complaint", sorted(complaint)
-    elif any(p[2] == "open" for p in pr):
+        say, src = "open_complaint", sorted(tid for _t, tid in complaint)
+        text = f"Say first: acknowledge the open complaint (ticket opened {_when(complaint[0][0])})."
+    elif "open" in first:
         say, src = "open_promise", sorted({x for p in pr if p[2] == "open" for x in (p[0], p[1], p[3]) if x})
+        text = f"Say first: you are returning their call of {_when(first['open'][0])}."
     else:
-        say, src = None, []
+        say, src, text = None, [], None
     cited = {x for r in hc_ + hp_ for x in r if x} | set(ic_) | set(ip_) | mood | set(src) | conflicts | \
-        set(reassigned) | {x for p in pr for x in (p[0], p[1], p[3], p[4]) if x}
+        set(reassigned) | {x for p in pr for x in (p[0], p[1], p[3], p[4]) if x} | set(missing) | \
+        {x for ref, cids in shared for x in [ref, *cids]} | future
     return {"scenario_id": sid, "outcome": "brief" if (hc_ or hp_ or ic_ or ip_) else "no_history",
             "identity": "confirmed" if hc_ else "unconfirmed", "history_confirmed": hc_, "history_possible": hp_,
             "open_issues_confirmed": ic_, "open_issues_possible": ip_, "promises": pr,
             "mood": "upset" if mood else None, "mood_sources": sorted(mood), "say_first": say,
             "say_first_sources": src, "conflicts": sorted(conflicts), "reassigned_events": sorted(reassigned),
-            "never_shown": sorted(ids - cited), "forbidden_terms": None}
+            "never_shown": sorted(ids - cited), "forbidden_terms": None, "missing_summary": missing,
+            "shared_summary": shared, "future_ignored": sorted(future), "say_first_text": text,
+            "conflict_lines": [f"Records disagree: record {rid} exists in two or more different versions; none is "
+                               f"used. A person checks." for rid in sorted(conflicts)]}
 
 
 def check(scenarios: list[dict], key: list[dict]) -> list[str]:

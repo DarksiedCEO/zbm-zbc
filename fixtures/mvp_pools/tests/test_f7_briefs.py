@@ -53,6 +53,46 @@ class Shape(unittest.TestCase):
         self.assertTrue(any(k["outcome"] == "refused" for k in KEY))
         self.assertTrue(any(k["open_issues_possible"] for k in KEY))
         self.assertTrue(any(k["history_confirmed"] and k["history_possible"] for k in KEY))
+        self.assertTrue(any(k["missing_summary"] and k["case"] == "ghost_ref" for k in KEY))
+        self.assertTrue(any(k["shared_summary"] for k in KEY))
+        self.assertTrue(any(k["missing_summary"] and k["case"] == "foreign_ref" for k in KEY))
+        self.assertTrue(any(k["future_ignored"] for k in KEY))
+        self.assertTrue(all(k["say_first_text"] is None or k["say_first_text"].startswith("Say first: ") for k in KEY))
+
+    def test_a_missing_or_foreign_summary_id_is_never_cited(self):
+        for s, k in zip(SCN, KEY):
+            if k["case"] not in ("ghost_ref", "foreign_ref") or not k["missing_summary"]:
+                continue
+            refs = {r["transcript_ref"] for r in s["records"] if r.get("call_id") in k["missing_summary"]}
+            own = {r.get("transcript_id") for r in s["records"] if r.get("client_id") == s["request"]["client_id"]}
+            self.assertFalse(refs & own)
+            every = {r.get(f) for r in s["records"] for f in ("call_id", "transcript_id", "message_id", "ticket_id",
+                                                               "contact_id", "event_id")} - {None}
+            self.assertFalse(refs & (every - set(k["never_shown"])))      # never among the cited ids
+            self.assertFalse(refs & {x for row in k["history_possible"] for x in row if x})
+
+    def test_future_records_are_after_now_and_never_in_history(self):
+        for s, k in zip(SCN, KEY):
+            if not k["future_ignored"]:
+                continue
+            shown = {x for row in k["history_confirmed"] + k["history_possible"] for x in row if x}
+            self.assertFalse(set(k["future_ignored"]) & shown)
+            for r in s["records"]:
+                rid = r.get("call_id") or r.get("message_id") or r.get("ticket_id")
+                if rid in k["future_ignored"]:
+                    when = r.get("started_at") or r.get("at") or r.get("created_at")
+                    self.assertGreater(when, s["request"]["now"])
+
+    def test_reversed_order_files_are_written_newest_first_and_name_the_earliest_complaint(self):
+        for s, k in zip(SCN, KEY):
+            if k["case"] != "reversed_order":
+                continue
+            times = [r["started_at"] for r in s["records"] if r.get("record_type") == "call"
+                     and r["client_id"] == s["request"]["client_id"] and r["contact_id"] == s["records"][-1].get("contact_id")]
+            self.assertEqual(k["say_first"], "open_complaint")
+            first = min(r["created_at"] for r in s["records"] if r.get("ticket_id") in k["say_first_sources"]
+                        and r["record_type"] == "ticket")
+            self.assertIn(first[:10] + " at " + first[11:16] + " UTC", k["say_first_text"])
 
     def test_another_clients_record_at_the_same_number_is_in_every_scenario_and_never_shown(self):
         for s, k in zip(SCN, KEY):
