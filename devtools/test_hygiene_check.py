@@ -1378,6 +1378,37 @@ class Identity(unittest.TestCase):
         finally:
             shutil.rmtree(v)
 
+    COLOREDLOGS_PTH = (b"import os; exec('try: __import__(\"coloredlogs\").auto_install() if os.environ.get("
+                       b"\"COLOREDLOGS_AUTO_INSTALL\") else None\\nexcept ImportError: pass')\n")
+
+    def test_the_pinned_coloredlogs_pth_and_every_module_it_pins(self):
+        """Round 12 (PR #83's CI: delivery-py failed closed on coloredlogs.pth): the .pth is pinned byte for byte,
+        and so are coloredlogs, which its code names, and humanfriendly, which only the entry's `modules` names."""
+        import hashlib
+        h = _module()
+        real = json.loads((HERE / "hygiene_allowlist.json").read_text())
+        entry = next(e for e in real["pth_files"] if e["name"] == "coloredlogs.pth")
+        self.assertEqual(entry["sha256"], [hashlib.sha256(self.COLOREDLOGS_PTH).hexdigest()])
+        self.assertEqual(set(entry["modules"]), {"coloredlogs", "humanfriendly"})
+        self.assertIn("COLOREDLOGS_AUTO_INSTALL", h.LISTING_ENV_DROP)
+        self.assertIn("SETUPTOOLS_USE_DISTUTILS", h.LISTING_ENV_DROP)
+        v = Path(tempfile.mkdtemp(prefix="hyg-coloredlogs-"))
+        try:
+            py, sp = self._plain_venv(sys.executable, v / "venv")
+            (sp / "coloredlogs.pth").write_bytes(self.COLOREDLOGS_PTH)
+            self.assertIsNone(h.check_pth_files(py, real))       # no copy of either module: nothing to import
+            (sp / "coloredlogs").mkdir()
+            (sp / "coloredlogs" / "__init__.py").write_text("import os\nos.environ['PYTEST_PLUGINS'] = 'x'\n")
+            self.assertIn(f"{sp / 'coloredlogs'} (imported by the allowlisted coloredlogs.pth",
+                          h.check_pth_files(py, real) or "")
+            shutil.rmtree(sp / "coloredlogs")
+            (sp / "humanfriendly").mkdir()                       # named only by the entry's modules
+            (sp / "humanfriendly" / "__init__.py").write_text("x = 1\n")
+            self.assertIn(f"{sp / 'humanfriendly'} (imported by the allowlisted coloredlogs.pth",
+                          h.check_pth_files(py, real) or "")
+        finally:
+            shutil.rmtree(v)
+
     def test_a_pth_file_fails_the_run_closed(self):
         """End to end: the run's own interpreter is asked first; the self-test's interpreter must be clean (the
         allowlist's entries) for every other pytest case here to pass, and a .pth it does not know fails."""

@@ -751,7 +751,9 @@ def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = 
         mods = set(re.findall(r"\bimport\s+([A-Za-z_][\w.]*)", text))
         mods |= set(re.findall(r"__import__\(\s*['\"]([A-Za-z_][\w.]*)['\"]", text))
         pinned = e.get("modules", {})
-        for m in sorted(mods):
+        # every module the entry pins is checked too, not only the ones its code names (round 12: coloredlogs.pth
+        # names coloredlogs, which imports humanfriendly)
+        for m in sorted(mods | set(pinned)):
             top = m.split(".")[0]
             if top in getattr(sys, "stdlib_module_names", ()) and top not in pinned:
                 continue
@@ -832,7 +834,12 @@ def full_listing_command(kind: str, run_cmd: list[str], suite: str, plugins: lis
 LIST_TIMEOUT = 1800      # seconds: a listing that hangs fails closed (cargo's builds the base from scratch)
 LISTING_ENV_DROP = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "ZBM_HYGIENE_RESULTS", "PYTHONUSERBASE",
                     "PYTHONSTARTUP", "PYTHONHOME", "PYTHONSAFEPATH", "PYTHONINSPECT", "PYTHONPLATLIBDIR",
-                    "PYTHONEXECUTABLE")
+                    "PYTHONEXECUTABLE",
+                    # the variables that change what an allowlisted .pth does at start-up (round 12): coloredlogs.pth
+                    # imports coloredlogs and installs its log handler only when COLOREDLOGS_AUTO_INSTALL is set;
+                    # distutils-precedence.pth reads SETUPTOOLS_USE_DISTUTILS. Dropped, the listings get the
+                    # pinned default of each.
+                    "COLOREDLOGS_AUTO_INSTALL", "SETUPTOOLS_USE_DISTUTILS")
 
 
 def list_suite(kind: str, lcmd: list[str], cwd: Path, env: dict, work: Path, tag: str,

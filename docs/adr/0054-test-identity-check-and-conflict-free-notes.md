@@ -269,6 +269,20 @@ the stdout-only rule changes nothing for them; what remains is a process a test 
 stdout without a newline — that can still split an outcome line and fail the run closed (a false red, never a
 false green).
 
+## Round 12: the first-CI `.pth` pin (coloredlogs)
+
+PR #83's CI failed `delivery-py (3.13)` closed on `.venv/lib/python3.13/site-packages/coloredlogs.pth` (and its
+`lib64` path): the first-run case the "First CI run" note above predicted, with the file named. Pinned, the rule
+unchanged: the entry holds the `.pth`'s sha256 (coloredlogs 15.0.1, the wheel `uv.lock` pins, its sha256 checked
+against the lock), the `coloredlogs` package its code names and the `humanfriendly` 10.0 package coloredlogs imports
+(every module an entry pins is now checked, not only those its code names). Its one line imports coloredlogs and
+installs a log handler only when `COLOREDLOGS_AUTO_INSTALL` is set; that variable, and `SETUPTOOLS_USE_DISTUTILS`
+(read by `distutils-precedence.pth`), are dropped from the listing environment. Every other wheel `uv.lock` installs
+on Linux x86_64 for Python 3.12 and 3.13 was downloaded, checked against the lock's sha256 and searched: only
+setuptools 84.0.0 ships a `.pth` (`distutils-precedence.pth`, already pinned). The lock's sdist-only packages
+(grpcio, grpcio-tools, jsonschema-rs, audioop-lts, forbiddenfruit) carry `sys_platform == 'never'` and are not
+installed; pywin32 is Windows-only; the two git-sourced deer-flow packages are built from their pinned commit.
+
 ## Same visibility as the old check: dependency changes are a trust boundary
 
 Round 4 found three ways a branch can still shape the listings, all of which need the branch to ADD OR CHANGE a

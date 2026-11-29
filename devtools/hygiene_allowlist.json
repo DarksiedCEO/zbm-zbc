@@ -148,6 +148,21 @@
       "sha256": [
         "442291ba22e04b8bee0cf1a2a7105672d708479c7d8a48ac7e4895f0719b584e"
       ]
+    },
+    {
+      "name": "coloredlogs.pth",
+      "sha256": [
+        "dda83a855986efa5cd87f0248b0199c0086eb0e8e7fece7d6741959c5ce39536"
+      ],
+      "modules": {
+        "coloredlogs": [
+          "cbc4d3653e18e708456f1cbcb2a4c2273da2bdd657cc22a081519a9c7220fbb9"
+        ],
+        "humanfriendly": [
+          "f559e4aaa0ba3b0b3409842a3cbca493975886b8048d40b6f7df06824e0156fe"
+        ]
+      },
+      "why": "coloredlogs 15.0.1 (delivery-py's uv.lock; wheel coloredlogs-15.0.1-py2.py3-none-any.whl, sha256 612ee75c... = the lock's hash). One line: `import os; exec('try: __import__(\"coloredlogs\").auto_install() if os.environ.get(\"COLOREDLOGS_AUTO_INSTALL\") else None\\nexcept ImportError: pass')` - it imports coloredlogs and installs a log handler only when COLOREDLOGS_AUTO_INSTALL is set, which the listings drop (LISTING_ENV_DROP). The coloredlogs package and the humanfriendly package it imports (humanfriendly 10.0, wheel humanfriendly-10.0-py2.py3-none-any.whl, sha256 1697e1a8... = the lock's hash) are pinned by sha256 of their package directories. Found by PR #83's first CI run (delivery-py failed closed on it, round 12)."
     }
   ],
   "platform_only_tests": {
