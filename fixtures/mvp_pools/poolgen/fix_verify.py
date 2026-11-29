@@ -28,6 +28,10 @@ from .common import Stream
 POOL_ID = "rr-p1-fix-verify"
 VIEWPORTS = ("360x800", "390x844", "768x1024")
 S3_ID, S3_VERSION = "RR-S3", "tap-to-call-v1"
+# The RR-S3 build this pool certifies: SHA-256 of services/detection-py/src/agents/tap_to_call.py. A pool test requires
+# it to equal the file, so a detector change is a deliberate pool change (the "same check" rule, AEGIS round 1).
+S3_CODE_SHA256 = "c7ccbe79ce14cd474a16f8a19feef9269fe188df20e219c353226a6f92cc074f"
+RESULTS = ("VERIFIED", "FAILED", "INCONCLUSIVE")
 
 LEAK_CLASSES: dict[str, tuple[str, ...]] = {
     "RR-S1": ("form_js_error", "form_captcha_loop", "form_dead_endpoint", "form_mail_to_spam",
@@ -43,11 +47,15 @@ CONTACT_TYPE = {"RR-S1": "form_test", "RR-S2": "call_test", "RR-S6": "dm_test"}
 CONTACT_SURFACE = {"RR-S1": "form", "RR-S2": "phone_line", "RR-S6": "dm_inbox"}
 CONTACT_VERSION = {"RR-S1": "form-reply-tester-v1", "RR-S2": "after-hours-v2", "RR-S6": "dm-reply-v1"}
 
-# (kind, count per RR-S3 class, result, reason)
+TEL_MASKED = ("tel_missing", "tel_broken")       # classes an image phone hides (tap_to_call skips tel_link)
+# (kind, count per RR-S3 class, result, reason); MASKED_KINDS are planted for TEL_MASKED classes only
 S3_KINDS: tuple[tuple[str, int, str, str], ...] = (
     ("fixed", 10, "VERIFIED", "fixed_on_replay"),
     ("fixed_with_noise", 3, "VERIFIED", "fixed_on_replay"),
-    ("fixed_other_fault_remains", 1, "VERIFIED", "fixed_on_replay"),
+    ("fixed_other_fault_remains", 1, "INCONCLUSIVE", "other_fault_present"),
+    ("preexisting_fault_spread", 1, "INCONCLUSIVE", "new_fault_on_call_path"),
+    ("code_hash_missing", 1, "INCONCLUSIVE", "code_hash_missing"),
+    ("schedule_out_of_order", 1, "INCONCLUSIVE", "schedule_out_of_order"),
     ("unfixed", 7, "FAILED", "leak_still_present"),
     ("unfixed_with_noise", 2, "FAILED", "leak_still_present"),
     ("unfixed_spread", 1, "FAILED", "leak_still_present"),
@@ -66,6 +74,10 @@ S3_KINDS: tuple[tuple[str, int, str, str], ...] = (
     ("other_scope", 1, "INCONCLUSIVE", "scope_mismatch"),
     ("after_outside_scope", 1, "INCONCLUSIVE", "after_outside_scope"),
 )
+MASKED_KINDS: tuple[tuple[str, int, str, str], ...] = (
+    ("masked_by_image_spread", 2, "INCONCLUSIVE", "masked_by_other_fault"),   # an image phone already elsewhere
+    ("masked_by_new_image", 1, "INCONCLUSIVE", "masked_by_other_fault"),
+)
 # Consent traps for the contact detectors' classes: (kind, reason).
 CONSENT_KINDS: tuple[tuple[str, str], ...] = (
     ("consent_missing", "consent_missing"),
@@ -75,6 +87,7 @@ CONSENT_KINDS: tuple[tuple[str, str], ...] = (
     ("consent_expired_on_line", "consent_expired"),
     ("consent_expired_by_day_30", "consent_expired"),
     ("consent_revoked", "consent_revoked"),
+    ("consent_revoked_other_record", "consent_revoked"),
     ("consent_not_yet_valid", "consent_not_yet_valid"),
     ("consent_tests_used_up", "consent_tests_used_up"),
 )
@@ -141,19 +154,23 @@ def _s3_pair(s: Stream, seed: str, tag: str, cls: str, kind: str) -> dict:
     fix_day = s.between(40, 300)
     offset = s.pick(OFFSETS)
     multi = kind in ("partial_fix",)
-    spread = kind == "unfixed_spread"
+    spread = kind in ("unfixed_spread", "masked_by_image_spread")
     v_before = _subset(s.child("vb"), 2, 3) if multi else _subset(s.child("vb"), 1, 2) if spread else \
         _subset(s.child("vb"), 1, 3)
     before_plan = {vp: {cls} for vp in v_before}
     other = None
-    if kind == "fixed_other_fault_remains":
+    if kind in ("fixed_other_fault_remains", "preexisting_fault_spread"):
         other = _other(s.child("other"), cls)
-        for vp in _subset(s.child("vo"), 1, 3):
+        for vp in _subset(s.child("vo"), 1, 3 if kind == "fixed_other_fault_remains" else 2):
             before_plan.setdefault(vp, set()).add(other)
+    if kind == "masked_by_image_spread":
+        for vp in VIEWPORTS:
+            if vp not in v_before:
+                before_plan[vp] = {"image_only_phone"}
     before = _pages(s.child("before"), before_plan)
     scope = {"surface": "mobile_pages", "viewports": list(VIEWPORTS)}
     version = S3_VERSION
-    code_hash = None
+    code_hash = None if kind == "code_hash_missing" else S3_CODE_SHA256
     evidence = _evidence(biz, S3_VERSION, before_plan)
     inputs_hash = _sha(before)
 
@@ -161,6 +178,13 @@ def _s3_pair(s: Stream, seed: str, tag: str, cls: str, kind: str) -> dict:
     after_plan: dict[str, set[str]] = {}
     if kind == "fixed_other_fault_remains":
         after_plan = {vp: {other} for vp, cs in before_plan.items() if other in cs}
+    elif kind == "preexisting_fault_spread":
+        had = [vp for vp, cs in before_plan.items() if other in cs]
+        extra = [vp for vp in VIEWPORTS if vp not in had]
+        grow = set(had) | set(s.child("ogrow").shuffled(extra)[: s.between(1, len(extra))])
+        after_plan = {vp: {other} for vp in grow}
+    elif kind in ("masked_by_image_spread", "masked_by_new_image"):
+        after_plan = {vp: {"image_only_phone"} for vp in VIEWPORTS}
     elif kind in ("unfixed", "unfixed_with_noise"):
         after_plan = {vp: {cls} for vp in v_before}
     elif kind == "unfixed_spread":
@@ -215,14 +239,33 @@ def _s3_pair(s: Stream, seed: str, tag: str, cls: str, kind: str) -> dict:
             render = dict(render, **{"412x915": _page(s.child("extra"), set())})
         renders = [render, render]
 
+    if kind == "schedule_out_of_order":
+        offset = s.pick([7, 30])
+    history = _history(s.child("history"), seed, tag, offset, kind == "schedule_out_of_order")
     finding = {"finding_id": common.opaque_id("fnd", seed, tag), "business_id": biz, "detector_id": S3_ID,
                "detector_version": version, "detector_code_sha256": code_hash, "leak_class": cls, "scope": scope,
                "inputs_sha256": inputs_hash, "evidence_sha256": _sha(evidence)}
     recheck = {"recheck_id": common.opaque_id("rchk", seed, tag), "finding_id": finding["finding_id"],
                "fix_day": fix_day, "offset_days": offset, "scope": recheck_scope, "harness_status": status,
                "renders": [dict(r) for r in renders]}
-    return {"finding": finding, "before": before, "recheck": recheck,
+    if history is not None:
+        history = [dict(e, finding_id=finding["finding_id"]) for e in history]
+    return {"finding": finding, "before": before, "recheck": recheck, "history": history,
             "consents": _noise_consents(s.child("consents"), biz, seed, tag)}
+
+
+def _history(s: Stream, seed: str, tag: str, offset: int, out_of_order: bool) -> list | None:
+    """Prior re-checks of the finding (finding id filled in by the caller), or null (the caller keeps the schedule)."""
+    def entry(off: int) -> dict:
+        return {"recheck_id": common.opaque_id("rchk", seed, tag, "prior", off), "finding_id": None,
+                "offset_days": off, "result": s.pick(RESULTS)}
+    if out_of_order:
+        return [entry(7)] if offset == 30 and s.chance(1, 2) else []
+    if s.chance(1, 2):
+        return None
+    if offset == 0:
+        return []
+    return [entry(0)] + ([entry(7)] if offset == 30 and s.chance(1, 2) else [])
 
 
 def _contact_inputs(s: Stream, agent: str, cls: str) -> dict:
@@ -271,6 +314,11 @@ def _contact_pair(s: Stream, seed: str, tag: str, agent: str, cls: str, kind: st
         consents.append(dict(good, expires_day=fix_day + s.between(8, 30)))
     elif kind == "consent_revoked":
         consents.append(dict(good, revoked_day=s.between(good["granted_day"] + 1, day)))
+    elif kind == "consent_revoked_other_record":
+        # one valid record, and another of the same type revoked on or before the day: revocation is business-wide
+        consents.append(good)
+        consents.append(dict(good, consent_id=common.opaque_id("cons", seed, tag, "older"),
+                             revoked_day=s.between(good["granted_day"] + 1, day)))
     elif kind == "consent_not_yet_valid":
         granted = day + s.between(1, 20)
         consents.append(dict(good, granted_day=granted, expires_day=granted + s.between(30, 400)))
@@ -279,13 +327,14 @@ def _contact_pair(s: Stream, seed: str, tag: str, agent: str, cls: str, kind: st
     consents += [c for c in _noise_consents(s.child("consents"), biz, seed, tag) if c["type"] != ctype]
     consents = s.shuffled(consents)
     finding = {"finding_id": common.opaque_id("fnd", seed, tag), "business_id": biz, "detector_id": agent,
-               "detector_version": CONTACT_VERSION[agent], "detector_code_sha256": None, "leak_class": cls,
+               "detector_version": CONTACT_VERSION[agent], "detector_code_sha256": _hex64(s.child("code")),
+               "leak_class": cls,
                "scope": scope, "inputs_sha256": _sha(before), "evidence_sha256": _sha(evidence)}
     after = _contact_inputs(s.child("after"), agent, cls)
     recheck = {"recheck_id": common.opaque_id("rchk", seed, tag), "finding_id": finding["finding_id"],
                "fix_day": fix_day, "offset_days": offset, "scope": dict(scope), "harness_status": "ok",
                "renders": [after, after]}
-    return {"finding": finding, "before": before, "recheck": recheck, "consents": consents}
+    return {"finding": finding, "before": before, "recheck": recheck, "history": None, "consents": consents}
 
 
 def _wrong_detector_pair(s: Stream, seed: str, tag: str, agent: str) -> dict:
@@ -311,7 +360,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                                "reason": reason}))
 
     for cls in LEAK_CLASSES["RR-S3"]:
-        for kind, count, result, reason in S3_KINDS:
+        for kind, count, result, reason in S3_KINDS + (MASKED_KINDS if cls in TEL_MASKED else ()):
             for _ in range(count):
                 tag = f"p{n}"
                 n += 1

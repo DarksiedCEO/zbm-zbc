@@ -5,6 +5,7 @@ the four parts of a re-check request (finding, stored before-inputs, re-check, c
 
 import ast
 import copy
+import dataclasses
 import hashlib
 import json
 import sys
@@ -20,6 +21,7 @@ POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
 MODULE = Path(p1.__file__)
 BID = "svc-0123456789abcdef"
 VPS = list(s3.REQUIRED_VIEWPORTS)
+CODE = hashlib.sha256(Path(s3.__file__).read_bytes()).hexdigest()
 
 
 def sha(obj):
@@ -54,12 +56,12 @@ def request(cls="tel_missing", before=None, after=None, renders=None, vps=VPS, *
     after = after if after is not None else pages(vps)
     scope = {"surface": "mobile_pages", "viewports": sorted(vps)}
     finding = {"finding_id": "fnd-00000000000000aa", "business_id": BID, "detector_id": "RR-S3",
-               "detector_version": s3.AGENT_ID, "detector_code_sha256": None, "leak_class": cls, "scope": scope,
+               "detector_version": s3.AGENT_ID, "detector_code_sha256": CODE, "leak_class": cls, "scope": scope,
                "inputs_sha256": sha(before), "evidence_sha256": sha(evidence(before))}
     recheck = {"recheck_id": "rchk-00000000000000aa", "finding_id": finding["finding_id"], "fix_day": 100,
                "offset_days": 7, "scope": copy.deepcopy(scope), "harness_status": "ok",
                "renders": renders if renders is not None else [after, copy.deepcopy(after)]}
-    req = {"finding": finding, "before": before, "recheck": recheck, "consents": []}
+    req = {"finding": finding, "before": before, "recheck": recheck, "consents": [], "history": None}
     for k, v in over.items():
         part, field = k.split("__")
         req[part][field] = v
@@ -67,7 +69,7 @@ def request(cls="tel_missing", before=None, after=None, renders=None, vps=VPS, *
 
 
 def run(req):
-    return p1.verify(req["finding"], req["before"], req["recheck"], req["consents"])
+    return p1.verify(req["finding"], req["before"], req["recheck"], req["consents"], req["history"])
 
 
 # ---------------------------------------------------------------- certification on the RR-P1 pool
@@ -83,9 +85,9 @@ def _grade(seed):
     by_id = {k["recheck_id"]: k for k in key}
     wrong, tally = [], Counter()
     for row in subjects:
-        assert set(row) == {"fixture", "pool", "generator", "finding", "before", "recheck", "consents"}
+        assert set(row) == {"fixture", "pool", "generator", "finding", "before", "recheck", "consents", "history"}
         want = by_id[row["recheck"]["recheck_id"]]
-        got = p1.verify(row["finding"], row["before"], row["recheck"], row["consents"])
+        got = p1.verify(row["finding"], row["before"], row["recheck"], row["consents"], row["history"])
         tally[(want["result"], got.result)] += 1
         if (got.result, got.reason) != (want["result"], want["reason"]):
             wrong.append((want["kind"], want["result"], want["reason"], got.result, got.reason))
@@ -104,12 +106,12 @@ def test_certification_matches_the_key_exactly(seed):
 
 def test_every_inconclusive_in_the_pool_has_a_reason_and_no_clean_pair_is_inconclusive():
     fv = _pool()
-    clean = {k for k, _n, r, _w in fv.S3_KINDS if r != "INCONCLUSIVE"}
+    clean = {k for k, _n, r, _w in fv.S3_KINDS + fv.MASKED_KINDS if r != "INCONCLUSIVE"}
     for seed in ("dev-a", "dev-b", "dev-c"):
         subjects, key = fv.generate(seed)
         kinds = {k["recheck_id"]: k["kind"] for k in key}
         for row in subjects:
-            got = p1.verify(row["finding"], row["before"], row["recheck"], row["consents"])
+            got = p1.verify(row["finding"], row["before"], row["recheck"], row["consents"], row["history"])
             assert got.reason
             if kinds[row["recheck"]["recheck_id"]] in clean:
                 assert got.result != "INCONCLUSIVE"
@@ -154,14 +156,50 @@ def test_a_partial_fix_is_inconclusive():
     assert (r.result, r.reason) == ("INCONCLUSIVE", "partial_fix")
 
 
-def test_a_new_fault_on_the_call_path_is_inconclusive_but_an_old_one_may_remain():
-    swapped = pages(**{VPS[0]: page(phone_display="image", tel_link="missing")})
+def test_a_new_fault_on_the_call_path_is_inconclusive():
+    swapped = pages(**{VPS[0]: page(tel_link="ok", popup_covers_call_button=True)})
     assert run(request(after=swapped)).reason == "new_fault_on_call_path"
+    # tel_missing -> tel_broken at the same viewport: the detector still reads the link, so this is a new pair
+    assert run(request(after=pages(**{VPS[0]: page(tel_link="malformed")}))).reason == "new_fault_on_call_path"
+
+
+def test_a_fault_that_was_already_there_blocks_verified():
+    """AEGIS round 1 ruling 1(a): VERIFIED needs the detector's own verdict clean (one_tap_call == yes)."""
     before = pages(**{VPS[0]: page(tel_link="missing", call_button_px=10)})
     after = pages(**{VPS[0]: page(call_button_px=10)})
     r = run(request(before=before, after=after))
-    assert (r.result, r.reason) == ("VERIFIED", "fixed_on_replay")
+    assert (r.result, r.reason) == ("INCONCLUSIVE", "other_fault_present")
     assert run(request("tap_target_small", before=before, after=after)).result == "FAILED"
+
+
+def test_a_preexisting_fault_spreading_to_new_viewports_is_a_new_fault():
+    """Ruling 1(c): a fault at a (class, viewport) pair that was clean before."""
+    before = pages(**{VPS[0]: page(tel_link="missing"), VPS[1]: page(popup_covers_call_button=True)})
+    after = pages(**{vp: page(popup_covers_call_button=True) for vp in VPS})
+    assert run(request(before=before, after=after)).reason == "new_fault_on_call_path"
+
+
+@pytest.mark.parametrize("cls, link", [("tel_missing", "missing"), ("tel_broken", "malformed")])
+def test_an_image_phone_masking_the_tel_check_is_never_verified(cls, link):
+    """AEGIS round 1 High: the image phone was already on the page and spreads to every viewport. tap_to_call skips
+    tel_link wherever the phone is an image, so the tel_* class vanishes without a fix."""
+    image = page(phone_display="image", tel_link="missing")
+    before = pages(**{VPS[0]: page(tel_link=link), VPS[1]: dict(image), VPS[2]: dict(image)})
+    after = pages(**{vp: dict(image) for vp in VPS})
+    r = run(request(cls, before=before, after=after))
+    assert (r.result, r.reason) == ("INCONCLUSIVE", "masked_by_other_fault")
+    # an image phone that is new everywhere masks too, and the masked check is named before the new pairs
+    r = run(request(cls, before=pages(**{VPS[0]: page(tel_link=link)}), after=after))
+    assert r.reason == "masked_by_other_fault"
+    # only the tel_* classes are masked by it; for a pop-up fix the image phone is a new fault
+    pop = pages(**{VPS[0]: page(popup_covers_call_button=True)})
+    assert run(request("popup_covers_call", before=pop, after=after)).reason == "new_fault_on_call_path"
+
+
+def test_the_mask_list_is_exactly_what_tap_to_call_skips():
+    assert p1.S3_MASKS == {"tel_missing": ("image_only_phone",), "tel_broken": ("image_only_phone",)}
+    src = Path(s3.__file__).read_text(encoding="utf-8")
+    assert 'if display == "image":\n        found.add("image_only_phone")\n    elif tel == "missing":' in src
 
 
 def test_the_detectors_needs_review_never_becomes_verified():
@@ -178,16 +216,16 @@ def test_another_detector_version_is_never_verified(version):
 
 
 def test_the_code_hash_must_be_the_replayed_detectors_source():
-    real = hashlib.sha256(Path(s3.__file__).read_bytes()).hexdigest()
-    assert run(request(finding__detector_code_sha256=real)).result == "VERIFIED"
+    assert run(request(finding__detector_code_sha256=CODE)).result == "VERIFIED"
     assert run(request(finding__detector_code_sha256="0" * 64)).reason == "code_hash_mismatch"
+    r = run(request(finding__detector_code_sha256=None))
+    assert (r.result, r.reason, r.replays_run) == ("INCONCLUSIVE", "code_hash_missing", 0)
 
 
 def test_an_unreadable_code_hash_is_inconclusive(monkeypatch):
-    monkeypatch.setitem(p1.REPLAYABLE, "RR-S3", p1.REPLAYABLE["RR-S3"].__class__(
-        s3.AGENT_ID, None, p1._s3_scope, p1._s3_in_scope, p1._s3_run))
-    assert run(request(finding__detector_code_sha256="0" * 64)).reason == "code_hash_unavailable"
-    assert run(request()).result == "VERIFIED"            # no hash in the finding: the version decides
+    monkeypatch.setitem(p1.REPLAYABLE, "RR-S3", dataclasses.replace(p1.REPLAYABLE["RR-S3"], code_sha256=None))
+    assert run(request()).reason == "code_hash_unavailable"
+    assert run(request(finding__detector_code_sha256=None)).reason == "code_hash_missing"
 
 
 def test_another_scope_is_never_verified():
@@ -242,17 +280,37 @@ def test_a_detector_not_on_this_build_is_inconclusive():
     assert set(p1.REPLAYABLE) == {"RR-S3"}
 
 
-def test_the_replay_is_the_real_detector(monkeypatch):
-    calls = []
-    real = s3.detect
-
-    def spy(mobile, *, business_id):
-        calls.append(business_id)
-        return real(mobile, business_id=business_id)
+def test_the_replay_is_the_real_detector():
     req = request()
-    monkeypatch.setattr(s3, "detect", spy)
+    r = run(req)
+    assert r.result == "VERIFIED"
+    assert r.after_evidence_sha256 == sha(evidence(req["recheck"]["renders"][0]))
+    assert p1._s3_run.__globals__["_s3"] is s3
+
+
+def _spy(mobile, *, business_id):
+    raise AssertionError("a changed detector must never be replayed")
+
+
+@pytest.mark.parametrize("patch", [
+    lambda mp: mp.setattr(s3, "detect", _spy),
+    lambda mp: mp.setattr(s3, "TAP_TARGET_MIN_PX", 23),
+    lambda mp: mp.setattr(s3, "AGENT_ID", "".join(["tap-to-call-v", "1"])),  # same value, new object
+    lambda mp: mp.setattr(s3, "FAULTS", s3.FAULTS[:-1]),
+    lambda mp: mp.setattr(s3._judge, "__code__", s3._enum.__code__),
+    lambda mp: mp.setattr(s3._enum, "__defaults__", (1,)),
+    lambda mp: mp.setattr(s3, "injected", 1, raising=False),
+    lambda mp: mp.delattr(s3, "MAX_PX"),
+    lambda mp: mp.setattr(s3.TapToCallReport, "external_calls", 1),
+    lambda mp: mp.setattr(p1, "_file_sha256", lambda path: "0" * 64),         # the source file now reads differently
+])
+def test_a_detector_changed_in_process_is_never_replayed(monkeypatch, patch):
+    req = request()
+    patch(monkeypatch)
+    r = run(req)
+    assert (r.result, r.reason, r.replays_run) == ("INCONCLUSIVE", "detector_changed_in_process", 0)
+    monkeypatch.undo()
     assert run(req).result == "VERIFIED"
-    assert calls == [BID, BID]
 
 
 def test_a_detector_that_refuses_the_inputs_is_inconclusive():
@@ -289,6 +347,7 @@ def contact_request(agent="RR-S1", cls="form_dead_endpoint", consents=()):
     before = {"endpoint_status": 404}
     req = request()
     req["finding"].update(detector_id=agent, leak_class=cls, detector_version="form-reply-tester-v1",
+                          detector_code_sha256="1" * 64,
                           scope={"surface": "form"}, inputs_sha256=sha(before), evidence_sha256="1" * 64)
     req["recheck"].update(scope={"surface": "form"}, renders=[{"endpoint_status": 200}] * 2)
     req["before"], req["consents"] = before, list(consents)
@@ -305,7 +364,8 @@ def fake_s1(monkeypatch):
         bad = inputs.get("endpoint_status") != 200
         where = {"form_dead_endpoint": {"form"}} if bad else {}
         return {"detector_id": "RR-S1", "findings": sorted(where)}, where, "no" if bad else "yes"
-    fake = p1._Replay("form-reply-tester-v1", None, lambda s: None, lambda s, x: type(x) is dict, run_s1)
+    fake = p1._Replay("form-reply-tester-v1", "1" * 64, {}, lambda s: None, lambda s, x: type(x) is dict, run_s1,
+                      lambda: True)
     monkeypatch.setitem(p1.REPLAYABLE, "RR-S1", fake)
     return calls
 
@@ -322,6 +382,11 @@ def fake_s1(monkeypatch):
     ([consent(tests_used=3)], "consent_tests_used_up"),
     ([consent(tests_used=9)], "consent_tests_used_up"),
     ([consent(expires_day=50), consent(consent_id="cons-00000000000000bb", revoked_day=20)], "consent_revoked"),
+    # ruling 4: a revocation is business-wide from its day, even with a valid record, even one granted later
+    ([consent(), consent(consent_id="cons-00000000000000bb", revoked_day=107)], "consent_revoked"),
+    ([consent(), consent(consent_id="cons-00000000000000bb", revoked_day=60)], "consent_revoked"),
+    ([consent(granted_day=70), consent(consent_id="cons-00000000000000bb", granted_day=5, revoked_day=60)],
+     "consent_revoked"),
 ])
 def test_no_contact_recheck_runs_without_valid_consent(fake_s1, records, reason):
     r = run(contact_request(consents=records))
@@ -335,6 +400,46 @@ def test_a_valid_consent_lets_the_recheck_run(fake_s1):
     assert r.reason == "original_not_reproduced" and len(fake_s1) == 1   # the fake's evidence differs from "1"*64
     two = [consent(consent_id="cons-00000000000000bb", expires_day=50), consent(consent_id="cons-00000000000000cc")]
     assert run(contact_request(consents=two)).consent_id == "cons-00000000000000cc"
+    # a revocation dated after the re-check day is not yet in force for the other records (its own record is out)
+    later = [consent(consent_id="cons-00000000000000bb", revoked_day=108), consent(consent_id="cons-00000000000000cc")]
+    assert run(contact_request(consents=later)).consent_id == "cons-00000000000000cc"
+    other_business = [consent(), consent(consent_id="cons-00000000000000bb", business_id="svc-ffffffffffffffff",
+                                         revoked_day=20)]
+    other_type = [consent(), consent(consent_id="cons-00000000000000bb", type="dm_test", revoked_day=20)]
+    assert run(contact_request(consents=other_business)).consent_id == "cons-00000000000000aa"
+    assert run(contact_request(consents=other_type)).consent_id == "cons-00000000000000aa"
+
+
+# ---------------------------------------------------------------- the schedule (ruling 5)
+def prior(offset, rid="rchk-00000000000000b0", result="VERIFIED"):
+    return {"recheck_id": rid, "finding_id": "fnd-00000000000000aa", "offset_days": offset, "result": result}
+
+
+@pytest.mark.parametrize("offset, history, reason", [
+    (7, [], "schedule_out_of_order"),
+    (30, [], "schedule_out_of_order"),
+    (30, [prior(7)], "schedule_out_of_order"),
+    (7, [prior(30)], "schedule_out_of_order"),
+    (7, [prior(0)], "fixed_on_replay"),
+    (30, [prior(0, result="FAILED"), prior(7, "rchk-00000000000000b1")], "fixed_on_replay"),
+    (0, [], "fixed_on_replay"),
+    (7, None, "fixed_on_replay"),                     # no history: the caller enforces the schedule
+    (30, None, "fixed_on_replay"),
+])
+def test_a_later_recheck_needs_a_day_0_recheck_in_history(offset, history, reason):
+    r = run({**request(recheck__offset_days=offset), "history": history})
+    assert r.reason == reason
+    assert r.replays_run == (0 if reason == "schedule_out_of_order" else 2)
+
+
+@pytest.mark.parametrize("history", [
+    "x", {}, [prior(0)] * 2, [prior(0, rid="rchk-00000000000000aa")], [dict(prior(0), finding_id="fnd-00000000000000bb")],
+    [dict(prior(0), offset_days=14)], [dict(prior(0), offset_days=True)], [dict(prior(0), result="verified")],
+    [{**prior(0), "extra": 1}], [prior(0, rid=f"rchk-{i:016x}") for i in range(17)],
+])
+def test_hostile_history_raises_value_error(history):
+    with pytest.raises(ValueError):
+        run({**request(), "history": history})
 
 
 @pytest.mark.parametrize("agent, cls, ctype", [("RR-S1", "form_slow_reply", "form_test"),
@@ -439,7 +544,8 @@ def test_only_the_standard_library_and_the_real_detector_are_imported():
             mods |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             mods.add(node.module)
-    assert mods == {"__future__", "copy", "hashlib", "json", "re", "dataclasses", "pathlib", "typing", "agents"}
+    assert mods == {"__future__", "copy", "hashlib", "json", "marshal", "re", "types", "dataclasses", "pathlib",
+                    "typing", "agents"}
     text = MODULE.read_text(encoding="utf-8")
     assert "poolgen" not in text and "oracle" not in text
     assert "time" not in {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}

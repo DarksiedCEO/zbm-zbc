@@ -5,45 +5,59 @@ INCONCLUSIVE, with the before/after evidence pair.
 
 Inverted default. VERIFIED is given only when every gate below passes: the replayed check is the same check that
 found the leak, the stored before-inputs reproduce the recorded evidence, the harness gave two or more identical
-renders of exactly the same scope, and the replayed detector no longer finds the class anywhere. Any doubt gives
-INCONCLUSIVE with one reason (the first gate that fails), never VERIFIED.
+renders of exactly the same scope, and the replayed detector's own verdict is clean. Any doubt gives INCONCLUSIVE with
+one reason (the first gate that fails), never VERIFIED.
 
 At MVP this is a deterministic evaluator: no network, no clock (the fix day and the re-check offset are inputs), no
 randomness, standard library only plus the real detectors in this package. It does not reimplement a detector: the
 replay calls the detector module's own ``detect``. The detectors it can replay are those in ``REPLAYABLE``; on this
 build that is only RR-S3 (``agents.tap_to_call``), the one pool-B detector on main. A finding from any other detector
-gets INCONCLUSIVE ``detector_not_on_build`` (after the consent gate).
+gets INCONCLUSIVE ``detector_not_on_build`` (after the consent and schedule gates).
 
 Gates, in this order (the first that fails is the reason):
 1. ``class_not_of_detector``: the leak class is not one the named detector reports (pool-B class lists).
-2. Consent, for the contact detectors only (RR-S1 form tests, RR-S2 after-hours calls, RR-S6 DMs): a consent record
-   for this business and this test type must be valid on the re-check day (fix day + offset): not revoked (a record
-   with any revocation day never authorises a re-check), granted on or before the day, the day strictly before
-   ``expires_day``, and ``tests_used < max_tests``. With no valid record the reason is ``consent_missing`` (no record
-   of this business and type), else the first of ``consent_revoked``, ``consent_expired``, ``consent_not_yet_valid``,
-   ``consent_tests_used_up`` that any record shows. This gate comes before any detector is run (the request is
-   only validated before it), so a check without valid consent is never re-run.
-3. ``detector_not_on_build``: the detector has no replay here.
-4. ``version_mismatch``: the finding's detector version is not the replayed detector's ``AGENT_ID``.
-5. ``code_hash_mismatch`` / ``code_hash_unavailable``: the finding carries a code hash and it is not the SHA-256 of
-   the replayed detector's source file (read once at import), or that file could not be read.
-6. ``scope_mismatch``: the re-check's scope is not exactly the finding's scope. On reaching this gate, a finding
+2. Consent, for the contact detectors only (RR-S1 form tests, RR-S2 after-hours calls, RR-S6 DMs). Revocation is
+   business-wide: when any record of this business and test type has a revocation day on or before the re-check day
+   (fix day + offset), every record of that type for that business is revoked (``consent_revoked``), including one
+   granted after the revocation. Otherwise a record must be valid on the re-check day: no revocation day of its own
+   (a record carrying a revocation, even one dated later, never authorises a re-check), granted on or before the day,
+   the day strictly before ``expires_day``, and ``tests_used < max_tests``. With no valid record the reason is
+   ``consent_missing`` (no record of this business and type), else the first of ``consent_revoked``,
+   ``consent_expired``, ``consent_not_yet_valid``, ``consent_tests_used_up`` that any record shows. This gate comes
+   before any detector is run (the request is only validated before it), so a check without valid consent is never
+   re-run.
+3. ``schedule_out_of_order``: ``history`` (the prior re-check results for this finding) is given, the offset is 7 or
+   30, and history holds no day-0 re-check. With ``history=None`` the schedule is not checked: the caller enforces it.
+4. ``detector_not_on_build``: the detector has no replay here.
+5. ``detector_changed_in_process``: the replayed detector's source file hash, or any of its module-level bindings
+   (each function and its compiled code, defaults and identity; each constant's value; each class's attributes and
+   identity; each other object's identity, and the value of a list, dict or set), differs from what was recorded
+   when this module was imported.
+6. ``version_mismatch``: the finding's detector version is not the replayed detector's ``AGENT_ID``.
+7. ``code_hash_missing`` (the finding has no code hash), ``code_hash_unavailable`` (the detector's source could not
+   be read at import), ``code_hash_mismatch`` (the finding's hash is not the SHA-256 of that source file).
+8. ``scope_mismatch``: the re-check's scope is not exactly the finding's scope. On reaching this gate, a finding
    scope that is not well formed for the replayed detector raises ValueError (scopes are only JSON-checked before).
-7. ``missing_before_evidence`` (no stored before-inputs), ``inputs_hash_mismatch`` (they do not hash to the finding's
+9. ``missing_before_evidence`` (no stored before-inputs), ``inputs_hash_mismatch`` (they do not hash to the finding's
    ``inputs_sha256``), ``inputs_outside_scope`` (they are not an object holding exactly the scope's viewports).
-8. ``replay_refused_before`` (the detector refuses the stored inputs), ``original_not_reproduced`` (the replay's
+10. ``replay_refused_before`` (the detector refuses the stored inputs), ``original_not_reproduced`` (the replay's
    evidence does not hash to the finding's ``evidence_sha256``, or does not hold the class).
-9. ``rate_limited`` / ``harness_failed``: the harness status is not ``ok``.
-10. ``too_few_renders`` (fewer than 2), ``flaky_render`` (the renders differ).
-11. ``after_outside_scope``: the render is not an object holding exactly the scope's viewports.
-12. ``missing_after_evidence``: a viewport in the scope was not rendered.
-13. ``replay_refused_after``: the detector refuses the render.
+11. ``rate_limited`` / ``harness_failed``: the harness status is not ``ok``.
+12. ``too_few_renders`` (fewer than 2), ``flaky_render`` (the renders differ).
+13. ``after_outside_scope``: the render is not an object holding exactly the scope's viewports.
+14. ``missing_after_evidence``: a viewport in the scope was not rendered.
+15. ``replay_refused_after``: the detector refuses the render.
 Then, with B the viewports where the replayed before-check finds the class and A those where the after-check does:
 - FAILED ``leak_still_present`` when B is a subset of A (still everywhere it was);
 - INCONCLUSIVE ``partial_fix`` when A is not empty (fixed at some viewports, not all);
-- INCONCLUSIVE ``new_fault_on_call_path`` when the after-check finds a class the before-check did not;
-- INCONCLUSIVE ``detector_needs_review`` when the detector's own verdict is ``needs_review``;
-- otherwise VERIFIED ``fixed_on_replay``. Another class that was already in the before-check may remain.
+- INCONCLUSIVE ``masked_by_other_fault`` when the after-check finds, at any viewport, a fault that makes the detector
+  skip the check for the class (RR-S3: ``image_only_phone`` masks ``tel_missing`` and ``tel_broken``, because
+  ``tap_to_call`` reads ``tel_link`` only when the phone is not an image; no other RR-S3 fault masks another);
+- INCONCLUSIVE ``new_fault_on_call_path`` when the after-check finds a fault at a (class, viewport) pair that was
+  clean before;
+- INCONCLUSIVE ``other_fault_present`` when the detector's verdict is ``no`` (a fault that was already there remains);
+- INCONCLUSIVE ``detector_needs_review`` when its verdict is ``needs_review``;
+- otherwise (verdict ``yes``: no fault at any viewport) VERIFIED ``fixed_on_replay``.
 
 Hashes are SHA-256 hex of the canonical JSON (sorted keys, no spaces, ``ensure_ascii=False``). The evidence hashed is
 ``{"detector_id", "detector_version", "business_id", "one_tap_call", "findings": [[class, sorted viewports], ...]}``
@@ -58,6 +72,15 @@ Disclosed limits: only RR-S3 is replayable on this build (RR-S1, S2, S4, S5 and 
 ``detector_not_on_build`` when they pass the gates before it); the time-of-day test window in a consent is the contact
 detector's job, not checked here; the harness's renders are trusted as what the page showed, and two identical
 renders can still both be wrong; the code hash is of the detector's own source file only, not of modules it imports.
+The in-process check (gate 5) compares the detector module's own bindings with those seen at import. Code already
+running in this process can still lie to it:
+- it can change what the detector depends on outside its module (``re``, ``dataclasses``, builtins);
+- it can patch this verifier itself (``REPLAYABLE``, the recorded fingerprint);
+- it can change the detector between the check and the replay (nothing is locked);
+- it can alter objects in ways the fingerprint does not read (a mutable value inside a tuple's repr-identical
+  object, a class's metaclass);
+- it can have changed the module before this verifier was imported.
+The source hash is of the file on disk, which is not proven to be the code that was compiled and loaded.
 """
 
 from __future__ import annotations
@@ -65,7 +88,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import marshal
 import re
+import types
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -78,6 +103,7 @@ OFFSETS = (0, 7, 30)
 RESULTS = ("VERIFIED", "FAILED", "INCONCLUSIVE")
 MIN_RENDERS, MAX_RENDERS = 2, 3
 MAX_CONSENTS = 32
+MAX_HISTORY = 16
 MAX_DAY = 100_000
 MAX_TESTS = 1000
 MAX_STR = 256
@@ -103,6 +129,7 @@ FINDING_FIELDS = frozenset({"finding_id", "business_id", "detector_id", "detecto
                             "leak_class", "scope", "inputs_sha256", "evidence_sha256"})
 RECHECK_FIELDS = frozenset({"recheck_id", "finding_id", "fix_day", "offset_days", "scope", "harness_status",
                             "renders"})
+HISTORY_FIELDS = frozenset({"recheck_id", "finding_id", "offset_days", "result"})
 CONSENT_FIELDS = frozenset({"consent_id", "business_id", "type", "granted_day", "expires_day", "revoked_day",
                             "tests_used", "max_tests"})
 
@@ -129,14 +156,55 @@ def _file_sha256(path: str) -> Optional[str]:
         return None
 
 
+def _code_digest(code: types.CodeType) -> str:
+    return hashlib.sha256(marshal.dumps(code)).hexdigest()
+
+
+def _binding(obj: object) -> tuple:
+    """What one module-level name is bound to, for the in-process change check (compared with ``is`` and ``==``)."""
+    if isinstance(obj, types.FunctionType):
+        return ("function", obj, _code_digest(obj.__code__), repr(obj.__defaults__), repr(obj.__kwdefaults__))
+    if obj is None or type(obj) in (str, int, bool, bytes, tuple, frozenset):
+        return ("value", obj, repr(obj))
+    if isinstance(obj, re.Pattern):
+        return ("pattern", obj, obj.pattern, obj.flags)
+    if isinstance(obj, type):
+        attrs = []
+        for k, v in sorted(vars(obj).items()):
+            attrs.append((k, _code_digest(v.__code__)) if isinstance(v, types.FunctionType) else (k, repr(v)))
+        return ("class", obj, repr(attrs))
+    if isinstance(obj, (list, dict, set)):
+        return ("mutable", obj, repr(obj))
+    return ("object", obj)
+
+
+def _module_state(module: types.ModuleType) -> tuple:
+    """(source file SHA-256 or None, every non-dunder module-level binding)."""
+    origin = getattr(module, "__file__", None)
+    source = _file_sha256(origin) if type(origin) is str else None
+    names = tuple((k, _binding(v)) for k, v in sorted(vars(module).items()) if not k.startswith("__"))
+    return source, names
+
+
+def _same_state(a: tuple, b: tuple) -> bool:
+    if a[0] != b[0] or len(a[1]) != len(b[1]):
+        return False
+    for (ka, va), (kb, vb) in zip(a[1], b[1]):
+        if ka != kb or len(va) != len(vb) or va[0] != vb[0] or va[1] is not vb[1] or va[2:] != vb[2:]:
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class _Replay:
     """One replayable detector: its version, its source hash and the adapter that runs its own ``detect``."""
     version: str
     code_sha256: Optional[str]
+    masks: dict                                            # class -> classes that make the detector skip its check
     check_scope: Callable[[object], None]                  # raises ValueError on a malformed scope
     inputs_viewports: Callable[[dict, object], bool]       # do these inputs hold exactly the scope?
     run: Callable[[str, object], tuple]                    # -> (evidence dict, {class: set of viewports}, verdict)
+    unchanged: Callable[[], bool]                          # is the detector module as it was at import?
 
 
 def _s3_scope(scope: object) -> None:
@@ -167,8 +235,14 @@ def _s3_run(business_id: str, pages: object) -> tuple:
     return evidence, where, report.one_tap_call
 
 
+# tap_to_call reads tel_link only when phone_display is not "image" (``if display == "image": ... elif tel ...``), so
+# an image phone hides tel_missing and tel_broken. The other checks (pop-up, tap size) run whatever else is found.
+S3_MASKS = {"tel_missing": ("image_only_phone",), "tel_broken": ("image_only_phone",)}
+_S3_STATE = _module_state(_s3)
+
 REPLAYABLE: dict[str, _Replay] = {
-    "RR-S3": _Replay(_s3.AGENT_ID, _file_sha256(_s3.__file__), _s3_scope, _s3_in_scope, _s3_run),
+    "RR-S3": _Replay(_s3.AGENT_ID, _S3_STATE[0], S3_MASKS, _s3_scope, _s3_in_scope, _s3_run,
+                     lambda: _same_state(_module_state(_s3), _S3_STATE)),
 }
 
 
@@ -317,12 +391,34 @@ def _consents(cs: object) -> list:
     return cs
 
 
+def _history(h: object, finding_id: str, recheck_id: str) -> Optional[list]:
+    if h is None:
+        return None
+    if type(h) is not list or len(h) > MAX_HISTORY:
+        raise ValueError(f"history must be null or a list of at most {MAX_HISTORY}")
+    ids = set()
+    for e in h:
+        e = _fields(e, HISTORY_FIELDS, "history entry")
+        ids.add(_text(e["recheck_id"], "history recheck_id", _ID["recheck_id"]))
+        if _text(e["finding_id"], "history finding_id", _ID["finding_id"]) != finding_id:
+            raise ValueError("history holds a re-check of another finding")
+        if type(e["offset_days"]) is not int or e["offset_days"] not in OFFSETS:
+            raise ValueError(f"history offset_days must be one of {OFFSETS}")
+        if type(e["result"]) is not str or e["result"] not in RESULTS:
+            raise ValueError(f"history result must be exactly one of {RESULTS}")
+    if len(ids) != len(h) or recheck_id in ids:
+        raise ValueError("history re-check ids must be unique and not this re-check's")
+    return h
+
+
 def _consent_gate(consents: list, business_id: str, ctype: str, day: int) -> tuple[Optional[str], Optional[str]]:
     """(consent_id, None) for the first valid record by consent id, else (None, reason)."""
     mine = sorted((c for c in consents if c["business_id"] == business_id and c["type"] == ctype),
                   key=lambda c: c["consent_id"])
     if not mine:
         return None, "consent_missing"
+    if any(c["revoked_day"] is not None and c["revoked_day"] <= day for c in mine):
+        return None, "consent_revoked"            # business-wide, from the revocation day
     reasons = []
     for c in mine:
         if c["revoked_day"] is not None:
@@ -339,20 +435,23 @@ def _consent_gate(consents: list, business_id: str, ctype: str, day: int) -> tup
 
 
 # ---------------------------------------------------------------- the verifier
-def verify(finding: dict, before: object, recheck: dict, consents: list) -> VerifyRecord:
-    """Re-check one finding. Malformed input raises ValueError and nothing else."""
+def verify(finding: dict, before: object, recheck: dict, consents: list, history: Optional[list] = None
+           ) -> VerifyRecord:
+    """Re-check one finding. ``history``: the prior re-checks of this finding, or None (the caller enforces the
+    schedule). Malformed input raises ValueError and nothing else."""
     try:
-        return _verify(finding, before, recheck, consents)
+        return _verify(finding, before, recheck, consents, history)
     except ValueError:
         raise
     except Exception as exc:            # defensive: no other exception type escapes
         raise ValueError("the re-check request cannot be read") from exc
 
 
-def _verify(finding: object, before: object, recheck: object, consents: object) -> VerifyRecord:
+def _verify(finding: object, before: object, recheck: object, consents: object, history: object) -> VerifyRecord:
     f = _finding(finding)
     r = _recheck(recheck, f["finding_id"])
     cs = _consents(consents)
+    hist = _history(history, f["finding_id"], r["recheck_id"])
     if before is not None:
         _json(before, "before")
     agent, cls, biz = f["detector_id"], f["leak_class"], f["business_id"]
@@ -379,16 +478,22 @@ def _verify(finding: object, before: object, recheck: object, consents: object) 
         if reason:
             return inconclusive(reason)
         rec["consent_id"] = consent_id
-    # 3-6: the same check
+    # 3: the schedule, when the caller gives the history
+    if hist is not None and r["offset_days"] != 0 and not any(e["offset_days"] == 0 for e in hist):
+        return inconclusive("schedule_out_of_order")
+    # 4-8: the same check
     if replay is None:
         return inconclusive("detector_not_on_build")
+    if not replay.unchanged():
+        return inconclusive("detector_changed_in_process")
     if f["detector_version"] != replay.version:
         return inconclusive("version_mismatch")
-    if f["detector_code_sha256"] is not None:
-        if replay.code_sha256 is None:
-            return inconclusive("code_hash_unavailable")
-        if f["detector_code_sha256"] != replay.code_sha256:
-            return inconclusive("code_hash_mismatch")
+    if f["detector_code_sha256"] is None:
+        return inconclusive("code_hash_missing")
+    if replay.code_sha256 is None:
+        return inconclusive("code_hash_unavailable")
+    if f["detector_code_sha256"] != replay.code_sha256:
+        return inconclusive("code_hash_mismatch")
     replay.check_scope(f["scope"])
     if _canonical(r["scope"]) != _canonical(f["scope"]):
         return inconclusive("scope_mismatch")
@@ -436,8 +541,13 @@ def _verify(finding: object, before: object, recheck: object, consents: object) 
         return done("FAILED", "leak_still_present")
     if v_after:
         return inconclusive("partial_fix")
-    if set(where_after) - set(where_before):
+    if any(m in where_after for m in replay.masks.get(cls, ())):
+        return inconclusive("masked_by_other_fault")
+    pairs_before = {(c, vp) for c, vps in where_before.items() for vp in vps}
+    if any((c, vp) not in pairs_before for c, vps in where_after.items() for vp in vps):
         return inconclusive("new_fault_on_call_path")
-    if verdict_after == "needs_review":
+    if verdict_after == "no":
+        return inconclusive("other_fault_present")
+    if verdict_after != "yes":
         return inconclusive("detector_needs_review")
     return done("VERIFIED", "fixed_on_replay")

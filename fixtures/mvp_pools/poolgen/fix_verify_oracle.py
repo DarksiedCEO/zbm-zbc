@@ -17,6 +17,10 @@ import hashlib
 from . import common
 
 REPLAYABLE = {"RR-S3": "tap-to-call-v1"}
+# The tap_to_call.py source this pool certifies (its own copy; a pool test checks it against the file and the generator).
+CODE_SHA256 = {"RR-S3": "c7ccbe79ce14cd474a16f8a19feef9269fe188df20e219c353226a6f92cc074f"}
+# A fault after which the detector does not run the class's check: an image phone means tel_link is never read.
+MASKED_BY = {"tel_missing": {"image_only_phone"}, "tel_broken": {"image_only_phone"}}
 TAP_MIN = 24
 CLASS_AGENT = {
     **{c: "RR-S1" for c in ("form_js_error", "form_captcha_loop", "form_dead_endpoint", "form_mail_to_spam",
@@ -76,6 +80,8 @@ def _consent_reason(row: dict, agent: str) -> str | None:
     mine = [c for c in row["consents"] if c["business_id"] == biz and c["type"] == CONSENT_FOR[agent]]
     if not mine:
         return "consent_missing"
+    if any(c["revoked_day"] is not None and c["revoked_day"] <= day for c in mine):
+        return "consent_revoked"
     reasons = []
     for c in mine:
         if c["revoked_day"] is not None:
@@ -102,12 +108,17 @@ def derive(row: dict) -> tuple[str, str]:
         reason = _consent_reason(row, agent)
         if reason:
             return inc, reason
+    hist = row["history"]
+    if hist is not None and rc["offset_days"] in (7, 30) and 0 not in [e["offset_days"] for e in hist]:
+        return inc, "schedule_out_of_order"
     if agent not in REPLAYABLE:
         return inc, "detector_not_on_build"
     if f["detector_version"] != REPLAYABLE[agent]:
         return inc, "version_mismatch"
-    if f["detector_code_sha256"] is not None:
-        return inc, "code_hash_mismatch"          # the pool never holds a real code hash
+    if f["detector_code_sha256"] is None:
+        return inc, "code_hash_missing"
+    if f["detector_code_sha256"] != CODE_SHA256[agent]:
+        return inc, "code_hash_mismatch"
     if rc["scope"] != f["scope"]:
         return inc, "scope_mismatch"
     if before is None:
@@ -141,9 +152,16 @@ def derive(row: dict) -> tuple[str, str]:
         return "FAILED", "leak_still_present"
     if v_after:
         return inc, "partial_fix"
-    if set(where_after) - set(_where(before)):
-        return inc, "new_fault_on_call_path"
-    if _evidence(f["business_id"], f["detector_version"], after)["one_tap_call"] == "needs_review":
+    if MASKED_BY.get(cls, set()) & set(where_after):
+        return inc, "masked_by_other_fault"
+    where_before = _where(before)
+    for c, vps in where_after.items():
+        if vps - where_before.get(c, set()):
+            return inc, "new_fault_on_call_path"
+    verdict = _evidence(f["business_id"], f["detector_version"], after)["one_tap_call"]
+    if verdict == "no":
+        return inc, "other_fault_present"
+    if verdict != "yes":
         return inc, "detector_needs_review"
     return "VERIFIED", "fixed_on_replay"
 
