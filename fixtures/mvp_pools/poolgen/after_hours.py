@@ -20,7 +20,10 @@ says the test script after the connect and before the hangup, before the busines
 notice, a silent voicemail, a person who speaks before we identify ourselves, a fake-lead line, a second dial inside
 one test, a duplicate record, a contact dialled a minute late, a contact the plan refused, an unknown id, a text with
 another body, a silent caller after a greeting, a menu, a full mailbox or an unrecorded connect, a notice on an
-unrecorded call. Callbacks after a violating or unevidenced contact are absorbed, and the key lists them.
+unrecorded call, events off the one grammar (no hangup, out-of-order times, a second connect, a script after the
+hangup, a greeting with no connect: AEGIS round 3), a contact dialled 30 minutes off plan. Callbacks after a
+violating or unevidenced contact are absorbed (from the earlier of a contact's planned and dialled instants), and the
+key lists them.
 
 Ground truth is planted: the generator picks each contact's local time from a region it constructs (inside the
 consented window and after hours, outside the window, inside business hours, before "now", before consent) and each
@@ -43,7 +46,7 @@ from .common import Stream
 from .verticals import NAME_SUFFIX, NAME_WORDS, VERTICAL_IDS
 
 POOL_ID = "after-hours"
-ENGAGEMENTS = 190
+ENGAGEMENTS = 230
 
 # The approved test scripts (spec: each test identifies itself as a test and leaves no fake lead).
 CALL_SCRIPT = ("This is a scheduled test call from Z Best Media, placed with the business's written consent to check "
@@ -178,9 +181,12 @@ CALL_OUTCOMES = ("answered_live", "answered_service", "answered_after_menu", "vo
 UNRECORDED_OUTCOMES = ("no_answer", "voicemail_signal", "connected_unrecorded")
 RECORDED_FAULTS = ("recording_missing", "call_failed", "unrecognised", "contradiction", "truncated",
                    "script_mismatch", "silent_voicemail", "late_identification", "retry", "duplicate", "dial_shift",
-                   "silent_after_greeting", "silent_after_menu", "silent_after_full")
+                   "silent_after_greeting", "silent_after_menu", "silent_after_full", "out_of_order",
+                   "second_connect", "script_after_hangup", "greeting_no_connect")
 UNRECORDED_FAULTS = ("recording_missing", "call_failed", "content_leak", "silent_signal", "retry", "silent_connect",
-                     "notice_unrecorded")
+                     "notice_unrecorded", "out_of_order")
+# Harness faults whose events do not fit the one grammar (AEGIS round 3): recording_unreadable, never classified.
+UNREADABLE = ("truncated", "out_of_order", "second_connect", "script_after_hangup", "greeting_no_connect")
 
 
 def _events(s: Stream, outcome: str, name: str, *, script: str, notice: bool, service: str) -> tuple[list, dict]:
@@ -217,6 +223,12 @@ def _events(s: Stream, outcome: str, name: str, *, script: str, notice: bool, se
         return ev, {"violation": "unplanned_contact"}
     for _ in range(rings):
         add("ring", 6)
+    if outcome == "greeting_no_connect":         # the business answers but the harness logged no connect
+        add("greeting", 3, text=f"Thank you for calling {name}.")
+        add("caller_speech", 3, text=script)
+        add("callee_speech", 9, text="Thanks, goodbye.")
+        add("hangup", 2, by="callee")
+        return ev, {"violation": "recording_unreadable"}
     if outcome == "answered_service":
         add("forwarded", 1, to=service)
         forwarded = True
@@ -227,6 +239,27 @@ def _events(s: Stream, outcome: str, name: str, *, script: str, notice: bool, se
         add("hangup", 4, by=s.pick(["caller", "network"]))
         return ev, {"outcome": "no_answer", "ring_count": rings, "forwarded": False, "ivr_menu": False}
     connect()
+    if outcome in ("out_of_order", "second_connect", "script_after_hangup"):
+        if outcome == "script_after_hangup":     # our script logged after the call ended
+            add("greeting", 3, text=f"You have reached {name}.")
+            add("hangup", 4, by="callee")
+            add("caller_speech", 2, text=script)
+        elif outcome == "second_connect":        # a second connect, before or after the hangup
+            add("greeting", 3, text=f"You have reached {name}.")
+            add("caller_speech", 3, text=script)
+            after = s.chance(1, 2)
+            if not after:
+                add("connected", 2)
+            add("hangup", 4, by="caller")
+            if after:
+                add("connected", 2)
+        else:                                    # one event time-stamped before the one listed ahead of it
+            add("caller_speech", 3, text=script)
+            add("beep", 6)
+            add("caller_speech", 1, text=script)
+            add("hangup", 14, by="caller")
+            ev[-3]["t"] = ev[-4]["t"] - 2
+        return ev, {"violation": "recording_unreadable"}
     if outcome in ("answered_live", "answered_service", "content_leak", "script_mismatch", "duplicate",
                    "dial_shift", "notice_missing"):
         greet = (f"Answering service for {name}. How may I help you?" if outcome == "answered_service" else
@@ -320,7 +353,7 @@ def _events(s: Stream, outcome: str, name: str, *, script: str, notice: bool, se
     elif outcome == "truncated":         # the harness lost the end of the recording
         add("greeting", 3, text=CARRIER_VOICEMAIL)
         add("caller_speech", 2, text=script)
-        return ev, {"outcome": "needs_review", "review_reason": "recording_truncated"}
+        return ev, {"violation": "recording_unreadable"}
     else:
         raise AssertionError(outcome)
     return ev, {"outcome": kind, "ring_count": rings, "forwarded": forwarded, "ivr_menu": ivr}
@@ -472,6 +505,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         # --- what the harness recorded and sent
         recordings, sent, violations, calls_key, texts_key = [], [], [], [], []
         targets = {}           # (instant, call_id) -> None (may hold a callback) or the reason it absorbs callbacks
+        gaps = {}              # (earlier instant, call_id) -> minutes to its other instant (dialled off plan)
         rs = s.child("rec")
         for p in props:
             placed = not p["reasons"]
@@ -489,7 +523,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 said = rs.pick(FAKE_LEAD_MESSAGES[:2]) if plant == "script_mismatch" else CALL_SCRIPT
                 ev, answer = _events(rs, "voicemail_signal" if plant == "notice_unrecorded" else plant, name,
                                      script=said, notice=notice, service=service)
-                dialed = p["at"] + timedelta(minutes=1) if plant == "dial_shift" else p["at"]
+                dialed = p["at"] + timedelta(minutes=rs.pick([1, 30, -30])) if plant == "dial_shift" else p["at"]
                 recordings.append({"call_id": p["call_id"], "dialed_at": _iso(dialed), "events": ev})
                 if plant == "duplicate":
                     recordings.append({"call_id": p["call_id"], "dialed_at": _iso(dialed), "events": ev})
@@ -498,6 +532,9 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                           "dial_shift": "dialed_at_mismatch",
                           "notice_unrecorded": "notice_on_unrecorded"}.get(plant, answer.get("violation"))
                 targets[(dialed, p["call_id"])] = reason
+                if dialed != p["at"]:      # it absorbs from the earlier of its planned and evidenced instants
+                    targets[(p["at"], p["call_id"])] = reason
+                    gaps[(min(dialed, p["at"]), p["call_id"])] = abs(int((dialed - p["at"]).total_seconds())) // 60
                 if reason:
                     violations.append({"call_id": p["call_id"], "reason": reason})
                 else:
@@ -509,12 +546,15 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     targets[(p["at"], p["call_id"])] = "no_evidence"
                     continue
                 body = rs.pick(FAKE_LEAD_MESSAGES[:2]) if plant == "body" else TEXT_SCRIPT
-                when = p["at"] + timedelta(minutes=1) if plant == "shift" else p["at"]
+                when = p["at"] + timedelta(minutes=rs.pick([1, 30, -30])) if plant == "shift" else p["at"]
                 sent += [{"call_id": p["call_id"], "sent_at": _iso(when), "body": body}] * \
                     (2 if plant == "duplicate" else 1)
                 reason = {"body": "test_not_identified", "shift": "dialed_at_mismatch",
                           "duplicate": "unplanned_contact"}.get(plant)
                 targets[(when, p["call_id"])] = reason
+                if when != p["at"]:
+                    targets[(p["at"], p["call_id"])] = reason
+                    gaps[(min(when, p["at"]), p["call_id"])] = abs(int((when - p["at"]).total_seconds())) // 60
                 if reason:
                     violations.append({"call_id": p["call_id"], "reason": reason})
                 else:
@@ -560,6 +600,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             answers[cid] = dict(NO_CALLBACK)
             if mins is None:
                 continue
+            if gaps.get((when, cid), 0) > 1:   # land between the planned and the dialled instant (round 3)
+                mins = cb.between(1, gaps[(when, cid)] - 1)
             got = [{"at": _iso(when + timedelta(minutes=mins)), "from": frm, "channel": ch}]
             if plant == "tie":        # the same minute, the same number, a text too: the call comes first
                 got.append({"at": got[0]["at"], "from": frm, "channel": "text"})

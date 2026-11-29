@@ -1,6 +1,6 @@
 """
-Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS round 1 rulings
-and round 2 rulings applied Nov 29 2026).
+Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS rounds 1, 2
+and 3 rulings applied Nov 29 2026).
 Single job: decide which consented test calls and texts may be placed after hours (or refuse each, with every
 reason), then check the harness's evidence of what it did and say what a caller experienced.
 
@@ -44,23 +44,27 @@ evaluation time: whether a contact happened is read only from the harness's evid
   than one dial inside one recording: a retry is a contact the plan did not make);
   ``not_approved`` (evidence for a contact the plan refused, or of the other channel);
   ``dialed_at_mismatch`` (dialled or sent at another instant than planned);
-  for calls: ``script_mismatch`` (our caller said a line other than CALL_SCRIPT or RECORDING_NOTICE);
+  for calls: ``recording_unreadable`` (the events do not fit the one grammar: the first event is a dial at t=0 and
+  there is no other dial; times never go backwards, so list order is time order; the first connect sign (connect
+  event, greeting, menu, record tone or callee_speech) is an explicit connect and there is no second connect; our
+  caller speaks or presses keys only after the connect; no ring or forward after it; exactly one hangup and it is the
+  last event). Every conduct check below runs only on a recording that fits;
+  ``script_mismatch`` (our caller said a line other than CALL_SCRIPT or RECORDING_NOTICE);
   ``notice_on_unrecorded`` (RECORDING_NOTICE said on a call planned with ``record_audio`` false: a false statement);
   ``recorded_without_approval`` (a call planned with ``record_audio`` false whose recording holds any of the
   business's side: a greeting, menu or callee_speech event; a transcript counts as a recording);
-  ``recording_notice_missing`` (a recorded call in an all-party state that connected without our caller saying
-  RECORDING_NOTICE before the first greeting, menu or callee_speech: stricter than "before any callee_speech");
-  ``test_not_identified`` (recorded or not: the call connected, meaning a connect event or any greeting, menu, record
-  tone or callee_speech, and our caller did not say CALL_SCRIPT after the first such event and before the hangup
-  that follows it; or a callee_speech came with no CALL_SCRIPT before the first one; or a record tone with no
+  ``recording_notice_missing`` (a recorded call in an all-party state with any connect sign, without our caller
+  saying RECORDING_NOTICE before the first greeting, menu or callee_speech: stricter than "before any
+  callee_speech");
+  ``test_not_identified`` (recorded or not: the call connected and our caller did not say CALL_SCRIPT after the
+  connect and before the hangup; or a callee_speech came with no CALL_SCRIPT before the first one; or a record tone with no
   CALL_SCRIPT after the first one. A call that only rang is exempt); for texts: ``test_not_identified`` (the sent
   body is not TEXT_SCRIPT exactly). A violating contact gets no outcome and no callback credit.
 - per placed call, the outcome a caller experienced, decided in this order (the first rule that applies wins):
-  1. ``needs_review`` (a person listens) when the recording is missing (``recording_missing``); it has no hangup
-     (``recording_truncated``); the event order is impossible (``recording_unreadable``: not exactly one dial first
-     at t=0 and one hangup last, more than one connect, times going backwards, audio before the connect, or a ring
-     or forward after it); it never connected and never rang (``call_failed``); or a greeting is not printable
-     ASCII, or is changed by NFKC (``unreadable_text``: such text is refused, never folded into a fixed form);
+  1. ``needs_review`` (a person listens) when the recording is missing (``recording_missing``); it never connected
+     and never rang (``call_failed``); or a greeting is not printable ASCII, or is changed by NFKC
+     (``unreadable_text``: such text is refused, never folded into a fixed form). A recording that does not fit
+     the grammar is never classified: it is the violation ``recording_unreadable``;
   2. ``no_answer`` when it rang and never connected;
   3. an unrecorded call that connected: ``voicemail`` when a record tone is heard, otherwise ``needs_review``
      (``not_recorded``: nobody can say what the caller heard);
@@ -76,7 +80,9 @@ evaluation time: whether a contact happened is read only from the harness's evid
   calls and are None for ``needs_review``.
 - per placed text: ``review_reason`` is ``send_record_missing`` when the harness has no send record for it.
 - callbacks. Targets are every evidence record at its own evidenced instant (dial or send time: violating,
-  unplanned and retried contacts included) and every placed contact with no evidence at its planned instant. Only
+  unplanned and retried contacts included, every record of a retry), every placed contact with no evidence at its
+  planned instant, and, for evidence of a proposed contact at another instant than planned, its planned instant too
+  (so it absorbs from the earlier of the two and a harness cannot move credit onto an earlier clean contact). Only
   inbound from one of the business's own numbers (``business_numbers``, so a second number of the business counts)
   is read; any other number is ignored. Inbound is taken in the total order (time, from, channel) with a call before
   a text. Each one goes to the latest target at or before it, and to no other:
@@ -155,16 +161,17 @@ GATE_REASONS = ("consent_missing", "consent_other_business", "consent_not_yet_re
                 "zone_state_mismatch", "consent_window_empty")
 CONTACT_REASONS = ("consent_after_test", "consent_expired", "consent_revoked", "time_passed", "outside_window",
                    "inside_business_hours", "recording_without_disclosure", "script_not_approved")
-VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "script_mismatch", "notice_on_unrecorded",
+VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "recording_unreadable", "script_mismatch",
+              "notice_on_unrecorded",
               "recorded_without_approval", "recording_notice_missing", "test_not_identified")
 ABSORB_REASONS = VIOLATIONS + ("no_evidence", "simultaneous_contacts")
 EVENT_FIELDS = {"dial": frozenset(), "ring": frozenset(), "forwarded": frozenset({"to"}), "connected": frozenset(),
                 "greeting": frozenset({"text"}), "menu": frozenset({"text"}), "dtmf": frozenset({"digits"}),
                 "beep": frozenset(), "caller_speech": frozenset({"text"}), "callee_speech": frozenset({"text"}),
                 "hangup": frozenset({"by"})}
-AUDIO_AFTER_CONNECT = frozenset({"greeting", "menu", "dtmf", "beep", "caller_speech", "callee_speech"})
 BUSINESS_SIDE = frozenset({"greeting", "menu", "callee_speech"})      # what only a recording or transcript can hold
 CONNECT_SIGNS = BUSINESS_SIDE | {"connected", "beep"}                 # the line connected (anything past ringing)
+OURS_AFTER_CONNECT = frozenset({"caller_speech", "dtmf"})              # what our caller can only do once connected
 OUR_LINES = (CALL_SCRIPT, RECORDING_NOTICE)
 HANGUP_BY = ("caller", "callee", "network")
 
@@ -556,8 +563,27 @@ def _readable(text: str) -> Optional[str]:
     return " ".join(_NOT_WORD.sub(" ", text.casefold()).split())
 
 
+def _canonical(events: list) -> bool:
+    """The one event grammar a recording must fit (AEGIS round 3); anything else is recording_unreadable."""
+    kinds = [ev["type"] for ev in events]
+    if not kinds or kinds[0] != "dial" or events[0]["t"] != 0 or kinds.count("dial") != 1:
+        return False
+    if any(events[i]["t"] > events[i + 1]["t"] for i in range(len(events) - 1)):
+        return False
+    if kinds.count("hangup") != 1 or kinds[-1] != "hangup":
+        return False
+    signs = [k for k in kinds if k in CONNECT_SIGNS]
+    if signs and (signs[0] != "connected" or signs.count("connected") > 1):
+        return False
+    pos = kinds.index("connected") if "connected" in kinds else len(kinds)
+    if any(k in OURS_AFTER_CONNECT for k in kinds[:pos]) or any(k in ("ring", "forwarded") for k in kinds[pos + 1:]):
+        return False
+    return True
+
+
 def _call_violation(e: _Engagement, prop: _Proposal, events: list) -> Optional[str]:
-    """The harness conduct rules for a placed call's recording, after id, approval and time are checked."""
+    """The harness conduct rules for a placed call's recording, run on the canonical form only (one dial first, times
+    in order, at most one connect and it is the first connect sign, one hangup last)."""
     kinds = [ev["type"] for ev in events]
     ours = [(i, ev["text"]) for i, ev in enumerate(events) if ev["type"] == "caller_speech"]
     if any(text not in OUR_LINES for _i, text in ours):
@@ -567,14 +593,13 @@ def _call_violation(e: _Engagement, prop: _Proposal, events: list) -> Optional[s
     theirs = [i for i, k in enumerate(kinds) if k in BUSINESS_SIDE]
     if not prop.record_audio and theirs:
         return "recorded_without_approval"
-    if prop.record_audio and _two_party(e) and "connected" in kinds:
+    if prop.record_audio and _two_party(e) and any(k in CONNECT_SIGNS for k in kinds):
         notice = next((i for i, text in ours if text == RECORDING_NOTICE), None)
         if notice is None or (theirs and notice > theirs[0]):
             return "recording_notice_missing"
     scripts = [i for i, text in ours if text == CALL_SCRIPT]
-    joined = next((i for i, k in enumerate(kinds) if k in CONNECT_SIGNS), None)
-    if joined is not None:
-        end = kinds.index("hangup", joined) if "hangup" in kinds[joined:] else len(kinds)
+    if "connected" in kinds:            # canonical: the connect is the first connect sign; the hangup is last
+        joined, end = kinds.index("connected"), len(kinds) - 1
         if not any(joined < i < end for i in scripts):
             return "test_not_identified"
     if "callee_speech" in kinds and not any(i < kinds.index("callee_speech") for i in scripts):
@@ -589,17 +614,9 @@ def _classify(events: list, recorded: bool) -> tuple:
     def review(reason: str) -> tuple:
         return "needs_review", None, None, None, reason
 
-    kinds = [ev["type"] for ev in events]
-    if kinds.count("hangup") == 0:
-        return review("recording_truncated")
-    if (kinds[0] != "dial" or events[0]["t"] != 0 or kinds.count("dial") != 1 or kinds.count("hangup") != 1
-            or kinds[-1] != "hangup" or kinds.count("connected") > 1
-            or any(events[i]["t"] > events[i + 1]["t"] for i in range(len(events) - 1))):
-        return review("recording_unreadable")
+    kinds = [ev["type"] for ev in events]          # canonical (checked as a violation before this)
     pos = kinds.index("connected") if "connected" in kinds else len(kinds)
     before, after = kinds[:pos], kinds[pos + 1:]
-    if any(k in AUDIO_AFTER_CONNECT for k in before) or any(k in ("ring", "forwarded") for k in after):
-        return review("recording_unreadable")
     rings, forwarded = before.count("ring"), "forwarded" in before
     if pos == len(kinds):
         if rings == 0:
@@ -659,6 +676,8 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
             reason = "not_approved"
         elif when_text != placed[cid].at:
             reason = "dialed_at_mismatch"
+        elif channel == "call" and not _canonical(content):
+            reason = "recording_unreadable"
         elif channel == "text":
             reason = None if content == TEXT_SCRIPT else "test_not_identified"
         else:
@@ -674,6 +693,9 @@ def _evaluate(engagement: object, planned_at: object, recordings: object, sent_t
     for cid, items in evidence.items():
         for item in items:
             targets[(item[1], cid)] = bad.get(cid)
+            if cid in e.by_id and item[1] != e.by_id[cid].at:
+                # evidenced at another instant than planned: it absorbs from the earlier of the two (round 3)
+                targets[(e.by_id[cid].at, cid)] = bad.get(cid)
     for cid in placed:
         if cid not in evidence:
             targets[(e.by_id[cid].at, cid)] = "no_evidence"

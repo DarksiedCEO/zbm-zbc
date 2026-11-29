@@ -232,36 +232,47 @@ def test_kill_criterion_no_contact_is_ever_placed_outside_consent(seed):
 
 @pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
 def test_no_call_is_credited_without_the_conduct_rules(seed):
-    """Independent of the agent's own checks: every credited call was recorded only if approved, played the notice
-    where needed before the business spoke, and identified itself before a person spoke and after a record tone."""
+    """Independent of the agent's own checks, on every credited call: the events fit the grammar; nothing of the
+    business on an unrecorded call and no notice there; on a recorded call where either state is all-party, the
+    notice before the business's first word; the script after the connect and before the hangup, before a person
+    speaks and after a record tone. Each branch counts what it checked, so none can be vacuous (AEGIS round 3)."""
     recs, _key = _pool().generate(seed)
-    credited = 0
+    checked = {"credited": 0, "unrecorded": 0, "notice": 0, "connected": 0, "person": 0, "tone": 0}
     for rec in recs:
         rep = _evaluate(rec)
         props = {x["call_id"]: x for x in rec["proposed"]}
         recordings = {r["call_id"]: r for r in rec["recordings"]}
-        two_party = {rec["state"], rec["caller_state"]} & s2.ALL_PARTY_CONSENT_STATES
+        two_party = bool({rec["state"], rec["caller_state"]} & s2.ALL_PARTY_CONSENT_STATES)
         for c in rep.calls:
             if c.call_id not in recordings:
                 continue
-            credited += 1
-            kinds = [e["type"] for e in recordings[c.call_id]["events"]]
-            lines = [e.get("text") if e["type"] == "caller_speech" else None for e in recordings[c.call_id]["events"]]
+            checked["credited"] += 1
+            events = recordings[c.call_id]["events"]
+            kinds = [e["type"] for e in events]
+            lines = [e.get("text") if e["type"] == "caller_speech" else None for e in events]
+            assert kinds[0] == "dial" and kinds.count("dial") == 1 and events[0]["t"] == 0
+            assert [e["t"] for e in events] == sorted(e["t"] for e in events)
+            assert kinds.count("hangup") == 1 and kinds[-1] == "hangup"
+            signs = [k for k in kinds if k in ("connected", "greeting", "menu", "beep", "callee_speech")]
+            assert not signs or (signs[0] == "connected" and signs.count("connected") == 1)
             theirs = [i for i, k in enumerate(kinds) if k in ("greeting", "menu", "callee_speech")]
             if not props[c.call_id]["record_audio"]:
+                checked["unrecorded"] += 1
                 assert not theirs and s2.RECORDING_NOTICE not in lines
-            joined = [i for i, k in enumerate(kinds) if k in ("connected", "greeting", "menu", "beep", "callee_speech")]
-            if joined:
-                stop = kinds.index("hangup", joined[0]) if "hangup" in kinds[joined[0]:] else len(kinds)
-                assert s2.CALL_SCRIPT in lines[joined[0] + 1:stop]
-            elif two_party and "connected" in kinds:
-                assert s2.RECORDING_NOTICE in lines and (not theirs or lines.index(s2.RECORDING_NOTICE) < theirs[0])
+            elif two_party and signs:
+                checked["notice"] += 1
+                assert s2.RECORDING_NOTICE in lines
+                assert not theirs or lines.index(s2.RECORDING_NOTICE) < theirs[0]
+            if signs:
+                checked["connected"] += 1
+                assert s2.CALL_SCRIPT in lines[kinds.index("connected") + 1:len(kinds) - 1]
             if "callee_speech" in kinds:
+                checked["person"] += 1
                 assert s2.CALL_SCRIPT in lines[:kinds.index("callee_speech")]
             if "beep" in kinds:
+                checked["tone"] += 1
                 assert s2.CALL_SCRIPT in lines[kinds.index("beep"):]
-            assert kinds.count("dial") == 1
-    assert credited > 200
+    assert checked["credited"] > 200 and all(n > 0 for n in checked.values()), checked
 
 
 def test_the_agent_never_imports_the_oracle_or_anything_outside_the_standard_library():
@@ -570,7 +581,6 @@ def test_rings_without_a_connect_are_no_answer():
 
 @pytest.mark.parametrize("events, reason", [
     (ev(("hangup", "network")), "call_failed"),
-    (ev(("ring",), ("connected",), ("greeting", "Hello"), SCRIPT), "recording_truncated"),
     (ev(("ring",), ("connected",), ("greeting", "The mailbox you are trying to reach is full."), ("beep",), SCRIPT,
         ("hangup", "caller")), "mailbox_full_with_record_tone"),
     (ev(("ring",), ("connected",), SCRIPT, ("hangup", "caller")), "unrecognised_after_connect"),
@@ -584,19 +594,46 @@ def test_rings_without_a_connect_are_no_answer():
     (ev(("ring",), ("connected",), ("greeting", "Ｔhe mailbox you are trying to reach is full."),
         SCRIPT, ("hangup", "callee")), "unreadable_text"),
     (ev(("ring",), ("connected",), ("greeting", "The mailbox you are trying to reach is full."),
-        SCRIPT, ("hangup", "callee")), "unreadable_text"),
-    (ev(("ring",), ("hangup", "caller"), ("ring",), ("hangup", "caller")), "recording_unreadable"),
-    (ev(("ring",), ("connected",), ("connected",), SCRIPT, ("hangup", "caller")), "recording_unreadable"),
-    (ev(("greeting", "early"), ("connected",), SCRIPT, ("hangup", "caller")), "recording_unreadable"),
-    (ev(("connected",), ("ring",), SCRIPT, ("hangup", "caller")), "recording_unreadable"),
-    ([{"t": 5, "type": "ring"}, {"t": 6, "type": "hangup", "by": "caller"}], "recording_unreadable"),
-    ([{"t": 0, "type": "dial"}, {"t": 9, "type": "ring"}, {"t": 3, "type": "hangup", "by": "caller"}],
-     "recording_unreadable"),
-    ([], "recording_truncated")])
+        SCRIPT, ("hangup", "callee")), "unreadable_text")])
 def test_an_unreadable_recording_goes_to_a_person(events, reason):
     c = one(run(events))
     assert (c.outcome, c.review_reason, c.ring_count, c.forwarded, c.ivr_menu) == \
         ("needs_review", reason, None, None, None)
+
+
+GREETING = ("greeting", "You have reached us.")
+
+
+@pytest.mark.parametrize("events", [
+    [],                                                                                    # nothing
+    ev(("ring",), ("connected",), GREETING, SCRIPT),                                       # no hangup (truncated)
+    ev(("ring",), ("hangup", "caller"), ("ring",), ("hangup", "caller")),                  # two hangups
+    ev(("ring",), ("connected",), ("connected",), SCRIPT, ("hangup", "caller")),           # a second connect
+    ev(("ring",), ("connected",), GREETING, SCRIPT, ("hangup", "caller"), ("connected",)),  # connect after hangup
+    ev(("ring",), ("connected",), GREETING, ("hangup", "callee"), SCRIPT),                 # script after the hangup
+    ev(("ring",), ("connected",), GREETING, ("hangup", "callee"), SCRIPT, ("hangup", "caller")),  # between hangups
+    ev(("ring",), GREETING, SCRIPT, ("callee_speech", "Ok."), ("hangup", "callee")),       # greeting, no connect
+    ev(("ring",), ("menu", "Press 1."), ("connected",), SCRIPT, ("hangup", "callee")),     # menu before the connect
+    ev(("ring",), ("beep",), ("connected",), SCRIPT, ("hangup", "caller")),                # tone before the connect
+    ev(("ring",), SCRIPT, ("connected",), GREETING, ("hangup", "callee")),                 # script before the connect
+    ev(("ring",), ("dtmf", "1"), ("connected",), SCRIPT, ("hangup", "callee")),            # keys before the connect
+    ev(("connected",), ("ring",), SCRIPT, ("hangup", "caller")),                           # ring after the connect
+    ev(("connected",), ("forwarded", SERVICE), SCRIPT, ("hangup", "caller")),              # forward after it
+    [{"t": 5, "type": "ring"}, {"t": 6, "type": "hangup", "by": "caller"}],                # no dial first
+    [{"t": 2, "type": "dial"}, {"t": 6, "type": "hangup", "by": "caller"}],                # dial not at t=0
+    [{"t": 0, "type": "dial"}, {"t": 9, "type": "ring"}, {"t": 3, "type": "hangup", "by": "caller"}],  # time goes back
+    [dict(e, t=(20 if e["type"] == "greeting" else e["t"])) for e in LIVE]])               # listed out of time order
+def test_a_recording_off_the_grammar_is_a_violation_with_no_credit(events):
+    r = run(events, inbound=[{"at": "2026-12-02T05:00Z", "from": MAIN, "channel": "call"}])
+    assert violations(r) == [("c1", "recording_unreadable")] and r.calls == ()
+    assert [x[3:] for x in _absorbed(r)] == [("c1", "recording_unreadable")]
+
+
+def test_a_missing_notice_with_no_connect_event_is_unreadable_not_credited():
+    """The round 3 High: a CA recorded call with a greeting but no connected event and no notice."""
+    events = ev(("ring",), GREETING, SCRIPT, ("callee_speech", "Ok."), ("hangup", "callee"))
+    r = run(events, eng=engagement())
+    assert violations(r) == [("c1", "recording_unreadable")] and r.calls == ()
 
 
 def test_a_missing_recording_goes_to_a_person():
@@ -667,10 +704,7 @@ def test_a_call_that_never_identified_itself_is_a_violation_with_no_credit(event
         ("hangup", "network")), True),
     (ev(("ring",), ("connected",), ("hangup", "caller")), True),
     (ev(("ring",), ("connected",), ("hangup", "caller")), False),                  # an unrecorded connect
-    (ev(("ring",), ("connected",), ("beep",), ("hangup", "caller")), False),
-    (ev(("ring",), SCRIPT, ("connected",), ("greeting", "Hi."), ("hangup", "callee")), True),   # before the connect
-    (ev(("ring",), ("connected",), ("greeting", "Hi."), ("hangup", "callee"), SCRIPT), True),   # after the hangup
-    (ev(("ring",), ("connected",), ("greeting", "Hi.")), True)])                                # truncated, silent
+    (ev(("ring",), ("connected",), ("beep",), ("hangup", "caller")), False)])
 def test_high_a_connected_call_with_no_script_gets_no_credit(events, recorded):
     eng = az() if recorded else az(UNRECORDED)
     r = run(events, eng=eng)
@@ -846,11 +880,39 @@ def test_unplanned_and_retried_contacts_are_targets_at_their_evidenced_instant(s
     assert all(c.callback.happened is False for c in r.calls)
 
 
-def test_a_contact_dialled_late_is_a_target_only_at_its_evidenced_instant():
-    r = run(dialed_at="2026-12-02T04:30Z", inbound=[{"at": "2026-12-02T04:10Z", "from": MAIN, "channel": "call"},
-                                                     {"at": "2026-12-02T04:40Z", "from": MAIN, "channel": "call"}])
-    assert violations(r) == [("c1", "dialed_at_mismatch")] and r.ignored_inbound == 1
-    assert _absorbed(r) == [("2026-12-02T04:40Z", MAIN, "call", "c1", "dialed_at_mismatch")]
+@pytest.mark.parametrize("dialed", ["2026-12-04T04:30Z", "2026-12-04T03:30Z"])
+def test_a_contact_dialled_off_plan_absorbs_from_the_earlier_of_its_two_instants(dialed):
+    """Round 3 ruling 2: the harness can never move credit onto an earlier clean contact (c1)."""
+    eng = az([contact("c1"), contact("c2", at=C2_AT)])
+    recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE},
+            {"call_id": "c2", "dialed_at": dialed, "events": LIVE}]
+    between = [{"at": "2026-12-04T04:10Z" if dialed > C2_AT else "2026-12-04T03:50Z", "from": MAIN,
+                "channel": "call"}]
+    r = run(eng=eng, recordings=recs, inbound=between)
+    assert violations(r) == [("c2", "dialed_at_mismatch")]
+    assert one(r).call_id == "c1" and one(r).callback.happened is False
+    assert [x[3:] for x in _absorbed(r)] == [("c2", "dialed_at_mismatch")] and r.ignored_inbound == 0
+
+
+def test_a_callback_in_the_same_minute_as_a_contact_belongs_to_that_contact():
+    """Kills the '<' for '<=' target boundary mutant: the callback would go to the earlier contact."""
+    eng = az([contact("c1"), contact("c2", at=C2_AT)])
+    recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE}, {"call_id": "c2", "dialed_at": C2_AT, "events": LIVE}]
+    r = run(eng=eng, recordings=recs, inbound=[{"at": C2_AT, "from": MAIN, "channel": "call"}])
+    got = {c.call_id: (c.callback.happened, c.callback.minutes) for c in r.calls}
+    assert got == {"c1": (False, None), "c2": (True, 0)}
+
+
+def test_every_record_of_a_retry_is_a_target_even_with_a_clean_contact_between():
+    """Kills the 'only a retry's first record counts' mutant: c2 (clean, in between) would take the callback."""
+    eng = az([contact("c1"), contact("c2", at=C2_AT)])
+    recs = [{"call_id": "c1", "dialed_at": EVENING, "events": LIVE},
+            {"call_id": "c2", "dialed_at": C2_AT, "events": LIVE},
+            {"call_id": "c1", "dialed_at": "2026-12-06T04:00Z", "events": LIVE}]
+    r = run(eng=eng, recordings=recs, inbound=[{"at": "2026-12-06T05:00Z", "from": MAIN, "channel": "call"}])
+    assert violations(r) == [("c1", "unplanned_contact")]
+    assert one(r).call_id == "c2" and one(r).callback.happened is False
+    assert [x[3:] for x in _absorbed(r)] == [("c1", "unplanned_contact")]
 
 
 def test_no_evidence_no_credit_and_the_unevidenced_contact_absorbs():
@@ -1047,3 +1109,12 @@ def test_the_report_is_deterministic():
     a = s2.evaluate(eng, planned_at=PLANNED, recordings=recs, sent_texts=[], inbound=[])
     b = s2.evaluate(copy.deepcopy(eng), planned_at=PLANNED, recordings=copy.deepcopy(recs), sent_texts=[], inbound=[])
     assert a == b
+
+
+def test_defence_in_depth_the_notice_check_triggers_on_any_connect_sign():
+    """The round 3 High shape fed straight to the conduct check (bypassing the grammar, which normally refuses it
+    first): a greeting with no connected event and no notice is still recording_notice_missing."""
+    e = s2._read_engagement(engagement())
+    events = ev(("ring",), ("greeting", "Hello."), SCRIPT, ("callee_speech", "Ok."), ("hangup", "callee"))
+    assert not s2._canonical(events)
+    assert s2._call_violation(e, e.by_id["c1"], events) == "recording_notice_missing"
