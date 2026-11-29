@@ -97,6 +97,8 @@
       }
     ]
   },
+  "_listing_plugins_doc": "ADR 0054 (AEGIS rt-counterfeit round 2): the full listings run with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, PYTEST_PLUGINS and PYTEST_ADDOPTS cleared and PYTHONPATH set to the listing's own directory, so a plugin a branch installs (a pytest11 entry point from a requirements.txt) or injects through the job environment cannot shape them. 'listing_plugins' names the only third-party plugins they load, each with -p and a reason. Empty on purpose: every Python suite pins pytest alone; anyio (a dependency of httpx/starlette) installs a pytest11 entry point, but no suite uses the anyio marker or the anyio_backend fixture, so it changes no collection (checked Nov 28 2026: every suite collects the same test functions with the same case counts with autoload on and off; sales-py, service-py and seo-py have a few parameter ids that differ between ANY two collections, random or time-based bytes).",
+  "listing_plugins": [],
   "platform_only_tests": {
     "rust:ledger-rust": [
       {

@@ -428,7 +428,8 @@ def orchestrated_ignore(suite, skipped):
 # and the run lacks must be listed, with a reason, in a docs/test-removals/*.md file the change itself adds or edits.
 # Additions need no edit anywhere, so two branches that add tests to one suite never touch the same line.
 
-GO_TEST_ID = re.compile(r"^(?:Test|Fuzz)\w*$")
+# Example functions count too: `go test -list` prints those with an `// Output:` comment, and they run (`=== RUN`)
+GO_TEST_ID = re.compile(r"^(?:Test|Fuzz|Example)\w*$")
 
 
 def _executed_from_output(kind: str, text: str) -> int | None:
@@ -514,36 +515,58 @@ def suite_home(suite: str, tree: Path = REPO) -> str | None:
     return None
 
 
-def full_listing_command(kind: str, run_cmd: list[str], suite: str) -> list[str]:
+def listing_plugins(allow: dict | None = None) -> list[str]:
+    """The pytest plugins a full listing loads besides the hygiene plugin (allowlist "listing_plugins", each with a
+    reason). Plugin autoloading is OFF in the listings, so nothing a branch installs or injects can shape them."""
+    allow = load_allowlist() if allow is None else allow
+    return [e["plugin"] for e in allow.get("listing_plugins", []) if e.get("plugin") and e.get("why")]
+
+
+def full_listing_command(kind: str, run_cmd: list[str], suite: str, plugins: list[str] | None = None) -> list[str]:
     """The fixed command that lists every test of the suite. Only the interpreter / tool and ``--locked`` come from
     the run's command; no selection argument does."""
     if kind == "pytest":
         i = run_cmd.index("-m")
+        extra = [x for name in (listing_plugins() if plugins is None else plugins) for x in ("-p", name)]
         return run_cmd[:i] + ["-c", PYTEST_BOOT.format(plugin=str(PLUGIN_DIR)), "--collect-only", "-q", "-p",
-                              "no:cacheprovider", "-o", "addopts=", *SUITE_PATHS.get(suite, [])]
+                              "no:cacheprovider", *extra, "-o", "addopts=", *SUITE_PATHS.get(suite, [])]
     if kind == "cargo":
         return [run_cmd[0], "test"] + (["--locked"] if "--locked" in run_cmd else []) + ["--", "--list"]
     return [run_cmd[0], "test", "-list", ".", "./..."]
 
 
-def list_suite(kind: str, lcmd: list[str], cwd: Path, env: dict, work: Path, tag: str) -> tuple[Counter | None, str]:
-    """Run a full listing in ``cwd``; (ids, note), ids None when the listing failed (the caller fails closed)."""
+LIST_TIMEOUT = 1800      # seconds: a listing that hangs fails closed (cargo's builds the base from scratch)
+LISTING_ENV_DROP = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "ZBM_HYGIENE_RESULTS")
+
+
+def list_suite(kind: str, lcmd: list[str], cwd: Path, env: dict, work: Path, tag: str,
+               timeout: float = LIST_TIMEOUT) -> tuple[Counter | None, str]:
+    """Run a full listing in ``cwd``; (ids, note), ids None when the listing failed (the caller fails closed).
+    pytest listings get no plugin from the job: autoload off, PYTEST_PLUGINS / PYTEST_ADDOPTS cleared, PYTHONPATH
+    the listing's own directory (AEGIS rt-counterfeit round 2)."""
     ltmp = work / f"{tag}-tmp"
     ltmp.mkdir(exist_ok=True)
-    lenv = {k: v for k, v in env.items() if k not in ("PYTEST_ADDOPTS", "ZBM_HYGIENE_RESULTS")}
+    lenv = {k: v for k, v in env.items() if k not in LISTING_ENV_DROP}
     lenv.update(TMPDIR=str(ltmp), TMP=str(ltmp), TEMP=str(ltmp), **{MARKER_ENV: uuid.uuid4().hex})
     results = work / f"{tag}-results.json"
     if kind == "pytest":
-        lenv["ZBM_HYGIENE_RESULTS"] = str(results)
+        lenv.update(ZBM_HYGIENE_RESULTS=str(results), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONPATH=str(cwd))
     print(f"hygiene_check: full listing ({tag}) in {cwd}: {shlex.join(lcmd)}", flush=True)
     try:
         p = subprocess.Popen(lcmd, cwd=cwd, env=lenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              start_new_session=True)
-        out_b, _ = p.communicate()
+        timed_out = False
+        try:
+            out_b, _ = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
         try:
             os.killpg(p.pid, signal.SIGKILL)       # nothing a listing started may outlive it
         except (ProcessLookupError, PermissionError):
             pass
+        if timed_out:
+            out_b, _ = p.communicate()
+            return None, f"the {tag} listing did not finish within {timeout:g} s"
     except OSError as e:
         return None, f"the {tag} listing could not start: {e}"
     finally:
@@ -571,7 +594,11 @@ def _ran_from_output(kind: str, text: str) -> Counter:
     """The tests that have an outcome in the run (cargo: ok/FAILED/ignored; go: top-level PASS/FAIL/SKIP)."""
     if kind == "cargo":
         return Counter(re.findall(r"^test (.+?) \.\.\. (?:ok|FAILED|ignored)", text, re.M))
-    return Counter(n for n in re.findall(r"^--- (?:PASS|FAIL|SKIP): (\S+)", text, re.M) if GO_TEST_ID.match(n))
+    # an outcome line alone is not enough: a test can print "--- PASS: TestX" itself (AEGIS rt-counterfeit round 2);
+    # the runner's own `=== RUN` line must be there too (forging both fools the old count check as well)
+    outs = Counter(n for n in re.findall(r"^--- (?:PASS|FAIL|SKIP): (\S+)", text, re.M) if GO_TEST_ID.match(n))
+    runs = Counter(n for n in re.findall(r"^=== RUN\s+(\S+)$", text, re.M) if GO_TEST_ID.match(n))
+    return outs & runs
 
 
 def coverage_problems(suite: str, listing: Counter, ran: Counter, kind: str = "") -> list[str]:
@@ -624,6 +651,53 @@ def suite_on_base(sha: str, suite: str, cwd_rel: str) -> str | None:
 
 REMOVAL_LINE = re.compile(r"^- `([^`]+)` `(.+?)` (?:—|--|-) (\S.*?)\s*$")
 MOVED_PREFIX = "moved: "
+_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
+_QUOTES = dict.fromkeys(map(ord, "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u00ab\u00bb\u2039\u203a\u00b4`\""),
+                        "'")
+
+
+def removal_key(line: str) -> tuple[str, str, str]:
+    """A removal line as compared with the base's lines (AEGIS rt-counterfeit round 2): NFKC, every dash and quote
+    unified, white space collapsed, casefolded, and the reason without punctuation, so a near-copy of an old entry
+    (another dash, another case, extra spaces or full stops) is the same entry and allows nothing."""
+    import unicodedata
+    t = unicodedata.normalize("NFKC", line).translate(_DASHES).translate(_QUOTES)
+    t = " ".join(t.split()).casefold()
+    m = re.match(r"^- '([^']+)' '(.+?)' -+ (.*)$", t)
+    if m is None:
+        return ("", t, "")
+    reason = " ".join("".join(c for c in m.group(3) if not unicodedata.category(c).startswith(("P", "S"))).split())
+    return (m.group(1), m.group(2), reason)
+
+
+def validate_moved(moved: str, sha: str, suite: str, cwd_rel: str, root: Path) -> tuple[Path | None, str]:
+    """The base directory a `moved:` entry names, or (None, why it is refused): it must be a plain relative path
+    inside the base tree (no ``..``, no absolute path, no symlink on the way), exist on the base, and be the suite's
+    old home — its conventional directory, a ``--cwd`` of the base's ci.yml, or a directory git reports files renamed
+    from into the new ``--cwd``."""
+    parts = moved.split("/")
+    if (not moved or moved.startswith("/") or "\\" in moved or ":" in moved
+            or any(x in ("", ".", "..") for x in parts)):
+        return None, f"the `moved:` entry {moved!r} is not a plain relative directory"
+    base_root = root.resolve()
+    cur = root
+    for x in parts:
+        cur = cur / x
+        if cur.is_symlink():
+            return None, f"the `moved:` entry {moved!r} passes through a symlink on the base"
+    if not cur.is_dir() or not cur.resolve().is_relative_to(base_root):
+        return None, f"the `moved:` entry names {moved}, which is not a directory of the base"
+    name = suite.partition(":")[2]
+    homes = {SUITE_CWD[suite]} if suite in SUITE_CWD else {f"services/{name}", f"apps/{name}"}
+    ci = _git_ok("show", f"{sha}:.github/workflows/ci.yml") or ""
+    renamed = _git_ok("diff", "-M", "--name-status", "--diff-filter=R", sha, "HEAD") or ""
+    from_old = any(f[1].startswith(moved + "/") and (f[2] == cwd_rel or f[2].startswith(cwd_rel + "/"))
+                   for f in (ln.split("\t") for ln in renamed.splitlines() if ln.startswith("R")) if len(f) >= 3)
+    if not (moved in homes or re.search(rf"--cwd \"?{re.escape(moved)}\"?(?:\s|$)", ci) or from_old):
+        return None, (f"the `moved:` entry names {moved}, which is not the suite's old home (not its conventional "
+                      f"directory, no --cwd of the base's ci.yml, and git reports no file renamed from it into "
+                      f"{cwd_rel})")
+    return cur, ""
 
 
 def read_removals(base_sha: str, suite: str) -> tuple[dict[str, str], str | None, list[str]]:
@@ -639,7 +713,8 @@ def read_removals(base_sha: str, suite: str) -> tuple[dict[str, str], str | None
                                                           f"{d.stderr.strip()}")]
     on_base: set[str] = set()
     for path in (_git_ok("ls-tree", "-r", "--name-only", base_sha, "--", REMOVALS_DIR + "/") or "").splitlines():
-        on_base |= {x.strip() for x in (_git_ok("show", f"{base_sha}:{path}") or "").splitlines()}
+        on_base |= {removal_key(x) for x in (_git_ok("show", f"{base_sha}:{path}") or "").splitlines()
+                    if x.strip()}
     found: dict[str, str] = {}
     moved: str | None = None
     problems: list[str] = []
@@ -664,7 +739,7 @@ def read_removals(base_sha: str, suite: str) -> tuple[dict[str, str], str | None
             problems.append(violation("R6-identity", f"{path}:{n}", "not an entry ``- `<suite>` `<test id>` — "
                                                                    "<reason>``"))
             continue
-        if text.strip() in on_base:
+        if removal_key(text) in on_base:
             print(f"hygiene_check: {path}:{n} repeats an entry the base already has; it allows nothing",
                   flush=True)
             continue
@@ -862,13 +937,14 @@ def cmd_run(a: argparse.Namespace) -> int:
                         else full_listing_command(kind, run_cmd_orig, suite))
                 if kind == "pytest" and a.list_cmd:
                     early.append(violation("R6-identity", suite, "--list-cmd is for cargo and go suites"))
-                head_full, note = list_suite(kind, lcmd, cwd, env, work, "head")
+                head_full, note = list_suite(kind, lcmd, cwd, env, work, "head", a.list_timeout)
                 if head_full is None:
                     early.append(violation("R6-identity", suite, f"HEAD's full listing failed, so the identity check "
                                                                  f"fails closed: {note}"))
                 root = work / "base-src"
                 err = extract_tree(base_sha, root)
                 bnote = ""
+                used_moved = False
                 try:
                     bcwd = root / cwd_rel
                     if err:
@@ -876,10 +952,9 @@ def cmd_run(a: argparse.Namespace) -> int:
                     elif not bcwd.is_dir():
                         evidence = suite_on_base(base_sha, suite, cwd_rel)
                         if moved:
-                            bcwd = root / moved
-                            if not bcwd.is_dir():
-                                err = f"the `moved:` entry names {moved}, which does not exist on the base"
-                            else:
+                            vcwd, err = validate_moved(moved, base_sha, suite, cwd_rel, root)
+                            if vcwd is not None:
+                                bcwd, used_moved = vcwd, True
                                 print(f"hygiene_check: {cwd_rel} is new; the suite lived in {moved} on the base "
                                       "(its `moved:` entry)", flush=True)
                         elif evidence:
@@ -898,7 +973,10 @@ def cmd_run(a: argparse.Namespace) -> int:
                             # mtimes, so cargo would find HEAD's test binary fresh and list HEAD again (seen in
                             # the rt-counterfeit cargo-skip probe). The base builds in its own directory.
                             benv["CARGO_TARGET_DIR"] = str(work / "base-target")
-                        base_ids, bnote = list_suite(kind, lcmd_b, bcwd, benv, work, "base")
+                        base_ids, bnote = list_suite(kind, lcmd_b, bcwd, benv, work, "base", a.list_timeout)
+                        if used_moved and base_ids is not None and not base_ids:
+                            base_ids, bnote = None, (f"the `moved:` entry names {moved}, where the suite has no "
+                                                     "test on the base")
                     elif err:
                         bnote = err
                 finally:
@@ -1051,6 +1129,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         else:
             problems += identity_problems(suite, kind, base_ids, head_full, removals)
             problems += coverage_problems(suite, head_full, ran_ids, kind)
+            if kind == "cargo" and count is not None and count < sum(head_full.values()):
+                # libtest's own summaries: a test can print a forged "test X ... ok" line, not a summary of its own
+                # binary (AEGIS rt-counterfeit round 2; the old count check read these same summaries)
+                problems.append(violation("R6-coverage", suite, f"cargo's test-result summaries count {count} test(s), "
+                                                                f"the full listing has {sum(head_full.values())}"))
             gone = sum((base_ids - head_full).values())
             new = sum((head_full - base_ids).values())
             count_note += (f"; vs base {base_sha[:12]}: {new} id(s) new, {gone} gone"
@@ -1841,6 +1924,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--list-cmd", help="shell command that prints the suite's full listing (cargo/go format), run in "
                                       "the --cwd of HEAD and of the base tree; default: the suite's own runner. For "
                                       "the self-test only: refused in GitHub Actions")
+    r.add_argument("--list-timeout", type=float, default=LIST_TIMEOUT,
+                   help=f"seconds a full listing may take before it fails closed (default {LIST_TIMEOUT})")
     r.add_argument("command", nargs=argparse.REMAINDER)
     lp = sub.add_parser("lint", help="static rules L1-L4 over the whole tree")
     lp.add_argument("--rules", help="comma list of L1,L2,L3,L4 (default all)")

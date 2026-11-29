@@ -812,6 +812,169 @@ class Identity(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("but the suite did (its row in the base's docs/test-counts.md)", out)
 
+    # AEGIS rt-counterfeit round 2: plugins from the job environment or installed by the branch cannot shape the
+    # listings; one that deselects in the run is caught by coverage
+    SELECT = ("def pytest_collection_modifyitems(config, items):\n"
+              "    keep = [i for i in items if not i.nodeid.endswith('::test_b')]\n"
+              "    config.hook.pytest_deselected(items=[i for i in items if i not in keep])\n    items[:] = keep\n")
+
+    def test_a_plugin_from_the_job_environment_cannot_shape_the_listings(self):
+        base = self.commit_tests(self.AB)
+        pd = self.r.root / "devtools" / "ci_plugins"
+        pd.mkdir()
+        (pd / "zbm_ci_select.py").write_text(self.SELECT)
+        self.commit_tests(self.AB)
+        rc, out = self.run_py(base, env=self.r.env(PYTEST_PLUGINS="zbm_ci_select", PYTHONPATH=str(pd)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"R6-coverage python:probe-py: 1 test(s) of the suite's full listing did not run", out)
+        self.assertIn(self.ID_B, out)
+
+    def test_an_entry_point_plugin_the_branch_installs_cannot_shape_the_listings(self):
+        """A pytest11 entry point (what `pip install -r requirements.txt` gives a plugin package), visible on the
+        listing's own sys.path: autoload is off there, so only the run loads it."""
+        base = self.commit_tests(self.AB)
+        svc = self.t.parent
+        (svc / "zbm_ci_select.py").write_text(self.SELECT)
+        di = svc / "zbm_ci_select-1.0.dist-info"
+        di.mkdir()
+        (di / "METADATA").write_text("Metadata-Version: 2.1\nName: zbm-ci-select\nVersion: 1.0\n")
+        (di / "entry_points.txt").write_text("[pytest11]\nzbm_ci_select = zbm_ci_select\n")
+        self.commit_tests(self.AB)
+        rc, out = self.run_py(base)
+        self.assertIn("1 deselected", out)                        # the run did load it
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"R6-coverage python:probe-py: 1 test(s) of the suite's full listing did not run", out)
+
+    def test_a_conftest_that_deselects_on_head_only_is_caught(self):
+        base = self.commit_tests(self.AB)
+        (self.t.parent / "conftest.py").write_text(
+            "def pytest_collection_modifyitems(config, items):\n"
+            "    items[:] = [i for i in items if not i.nodeid.endswith('::test_b')]\n")
+        self.commit_tests(self.AB)
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"missing here and not listed in docs/test-removals/: {self.ID_B}", out)
+
+    def test_a_conftest_that_deselects_in_the_run_only_is_caught(self):
+        base = self.commit_tests(self.AB)
+        (self.t.parent / "conftest.py").write_text(
+            "def pytest_collection_modifyitems(config, items):\n"
+            "    if not config.option.collectonly:\n"
+            "        items[:] = [i for i in items if not i.nodeid.endswith('::test_b')]\n")
+        self.commit_tests(self.AB)
+        rc, out = self.run_py(base)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"R6-coverage python:probe-py: 1 test(s) of the suite's full listing did not run", out)
+
+    def test_removal_lines_are_compared_after_normalising(self):
+        """A near-copy of an old entry (another dash, case, spacing or punctuation) allows nothing."""
+        old = f"- `python:probe-py` `{self.ID_B}` — moved to test_other (Oct)"
+        for name, copy in (("dash", old.replace(" — ", " -- ")), ("case", old.replace("(Oct)", "(oct)")),
+                           ("spacing", old.replace("moved to", "moved   to") + "  "),
+                           ("punctuation", old.replace("(Oct)", "Oct.")),
+                           ("quotes", old.replace("test_other", "\u201ctest_other\u201d"))):
+            with self.subTest(name):
+                r = _Repo()
+                try:
+                    t = r.root / "services" / "probe-py" / "tests"
+                    t.mkdir(parents=True)
+                    (t / "test_probe.py").write_text(self.AB)
+                    (r.root / "docs" / "test-removals").mkdir()
+                    (r.root / "docs" / "test-removals" / "old.md").write_text(old + "\n")
+                    base = r.commit("base")
+                    (t / "test_probe.py").write_text("def test_a():\n    pass\n")
+                    (r.root / "docs" / "test-removals" / "new.md").write_text(copy + "\n")
+                    r.commit("head")
+                    self.r, saved = r, self.r
+                    self.t = t
+                    rc, out = self.run_py(base)
+                    self.r = saved
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn("repeats an entry the base already has; it allows nothing", out)
+                finally:
+                    r.close()
+
+    def test_a_moved_entry_is_validated(self):
+        base = self.commit_tests(self.AB)
+        (self.r.root / "unrelated").mkdir()
+        (self.r.root / "unrelated" / "x.txt").write_text("x\n")
+        (self.r.root / "services" / "empty-py").mkdir()
+        (self.r.root / "services" / "empty-py" / "README.md").write_text("x\n")
+        os.symlink("../services/probe-py", self.r.root / "unrelated" / "link")
+        base = self.r.commit("base with an unrelated dir, an empty service and a symlink")
+        self.r.git("mv", "services/probe-py", "services/probe2-py")
+        (self.r.root / "services" / "probe2-py" / "tests" / "test_probe.py").write_text("def test_a():\n    pass\n")
+        d = self.r.root / "docs" / "test-removals"
+        d.mkdir(exist_ok=True)
+        cases = [("traversal", "../../../../../..", "is not a plain relative directory"),
+                 ("absolute", "/etc", "is not a plain relative directory"),
+                 ("dot", "services/./probe-py", "is not a plain relative directory"),
+                 ("symlink", "unrelated/link", "passes through a symlink on the base"),
+                 ("missing", "services/nowhere-py", "which is not a directory of the base"),
+                 ("unrelated", "unrelated", "which is not the suite's old home")]
+        for name, target, msg in cases:
+            with self.subTest(name):
+                (d / "move.md").write_text(f"- `python:probe-py` `moved: {target}` — reorganised\n")
+                self.r.commit(name)
+                rc, out = self.run_py(base, cwd="services/probe2-py")
+                self.assertEqual(rc, 1, out)
+                self.assertIn(msg, out)
+
+    def test_a_moved_entry_naming_a_home_without_tests_fails(self):
+        (self.r.root / "services" / "probe-py").mkdir(parents=True, exist_ok=True)
+        (self.r.root / "services" / "probe-py" / "README.md").write_text("no tests here\n")
+        (self.r.root / "docs" / "test-counts.md").write_text(
+            "| Suite | Tests | Counted by |\n|---|---|---|\n| `python:probe-py` | 2 | pytest collection |\n")
+        shutil.rmtree(self.t)
+        base = self.r.commit("base: the suite's row and an empty home")
+        nd = self.r.root / "services" / "probe2-py" / "tests"
+        nd.mkdir(parents=True)
+        (nd / "test_probe.py").write_text("def test_a():\n    pass\n")
+        d = self.r.root / "docs" / "test-removals"
+        d.mkdir(exist_ok=True)
+        (d / "move.md").write_text("- `python:probe-py` `moved: services/probe-py` — renamed\n")
+        self.r.commit("head")
+        rc, out = self.run_py(base, cwd="services/probe2-py")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("where the suite has no test on the base", out)
+
+    def test_a_listing_that_hangs_fails_closed(self):
+        base = self.listing(["TestA"])
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestA (0s)\n'", "go", "--base", base,
+                               "--list-cmd", "sleep 30; cat listing.txt", "--list-timeout", "1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HEAD's full listing failed, so the identity check fails closed: the head listing did not "
+                      "finish within 1 s", out)
+
+    def test_forged_outcome_lines_do_not_count(self):
+        """A test that prints another test's outcome line: go needs the runner's `=== RUN` too, cargo's summaries
+        must count the whole listing (both caught by the old count check)."""
+        base = self.listing(["TestA", "TestB"])
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestB (0.00s)\n--- PASS: TestA (0.00s)\n'", "go",
+                               "--base", base, "--list-cmd", "cat listing.txt")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("R6-coverage go:probe: 1 test(s) of the suite's full listing did not run", out)
+        base = self.listing(["a: test", "b: test"])
+        forged = ("echo 'test a ... ok'; echo 'test b ... ok'; "
+                  "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out'")
+        rc, out = self.r.suite(forged, "cargo", "--base", base, "--list-cmd", "cat listing.txt")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("R6-coverage go:probe: cargo's test-result summaries count 1 test(s), the full listing has 2",
+                      out)
+
+    def test_go_examples_are_tests(self):
+        """`go test -list` prints an Example with `// Output:`, and it runs: losing one, or not running it, fails."""
+        base = self.listing(["TestA", "Example_goneB"])
+        rc, out = self.go_run(base, ["TestA", "Example_goneB"])
+        self.assertEqual(rc, 0, out)
+        rc, out = self.go_run(base, ["TestA"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("R6-coverage go:probe: 1 test(s) of the suite's full listing did not run", out)
+        self.listing(["TestA"])
+        rc, out = self.go_run(base, ["TestA"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HYGIENE R6-identity go:probe: Example_goneB is on the base and missing here", out)
+
     # go and cargo: both trees are listed by the suite's own runner; here a planted listing file read by --list-cmd
     def listing(self, lines: list[str], msg: str = "listing") -> str:
         (self.r.root / "listing.txt").write_text("".join(f"{x}\n" for x in lines))
@@ -822,7 +985,7 @@ class Identity(unittest.TestCase):
         return self.r.suite(f"printf '{out}'", "go", "--base", base, "--list-cmd", "cat listing.txt", *extra)
 
     def test_go_removal_rename_and_duplicate_names(self):
-        base = self.listing(["TestA", "TestB", "BenchmarkX", "ExampleY", "ok  \tprobe\t0.01s"])
+        base = self.listing(["TestA", "TestB", "BenchmarkX", "ok  \tprobe\t0.01s"])
         self.listing(["TestA", "TestB", "TestC"])
         rc, out = self.go_run(base, ["TestA", "TestB", "TestC"])
         self.assertEqual(rc, 0, out)

@@ -207,7 +207,9 @@ row of `docs/test-counts.md`, so any two such branches conflicted). Each pytest,
 base commit (`hygiene_check.py base`: a pull request's merge commit's first parent, i.e. the base tip it was merged
 onto; a push to main's `github.event.before`, fetched at depth 1 if the clone lacks it; any other event
 merge-base(HEAD, origin/main); checkouts use `fetch-depth: 2`). The suite is listed in full on both sides with a fixed
-command that takes none of the run's selection (ADR 0054 "Full listings"). The run then extracts that commit with `git archive` into its work directory, lists the same suite
+command that takes none of the run's selection (ADR 0054 "Full listings"); pytest listings load no plugin from the
+job (autoload off, `PYTEST_PLUGINS` / `PYTEST_ADDOPTS` cleared, `PYTHONPATH` the listing's own directory; only the
+allowlist's `listing_plugins`), and every listing has a timeout. The run then extracts that commit with `git archive` into its work directory, lists the same suite
 there with its own runner (pytest `--collect-only` through the plugin, `cargo test --locked -- --list`, `go test -list
 .`) before the R1-R4 window opens, and compares: a test on the base and not in the run fails unless the branch's own
 `docs/test-removals/<branch-slug>.md` lists it. A pytest function keeping at least as many parametrized cases may

@@ -18,14 +18,17 @@ Each entry is one line:
   name (`TestServerTimeouts`). A pytest id without its `[…]` (the function) covers every parametrized case of it.
 - The separator is ` — ` (an em dash; ` -- ` or ` - ` also work) and the reason is required.
 - A suite whose directory moved: ``- `<suite>` `moved: <old dir>` — <reason>`` (for example
-  `moved: services/creative-py`); the base is then listed from the old directory.
+  `moved: services/creative-py`); the base is then listed from the old directory. It must be a plain relative path
+  (no `..`, no absolute path, no symlink), exist on the base, be the suite's old home (its conventional directory,
+  a `--cwd` of the base's ci.yml, or where git sees the files renamed from), and hold the suite's tests there.
 
 Rules the check applies:
 
 - Only lines the change ADDS count (`git diff -U0 --no-renames <base> HEAD -- docs/test-removals/`), and an added
   line that already exists in a removal file on the base allows nothing: touching or renaming an old file brings
   none of its entries back. An entry merged earlier is history, not a standing permission: removing the same test
-  again later needs a new line (a new reason).
+  again later needs a new line (a new reason). Lines are compared after normalising (case, white space, every kind
+  of dash and quote, and punctuation in the reason), so a near-copy of an old line allows nothing either.
 - A rename is a removal plus an addition: list the old id.
 - A pytest function that keeps at least as many parametrized cases may change their ids without an entry (some
   ids are not reproducible, for example bytes holding a timestamp); losing a case needs an entry.
@@ -35,6 +38,7 @@ Rules the check applies:
   compared on the same OS on both sides, so they never need an entry for being absent there.
 
 Not checked (the same as the old count check): a test turned into a skip with a reason on the suite's allowlist,
-a parametrized function swapping its cases for others, and a change that edits the validator itself.
+a parametrized function swapping its cases for others, a `conftest.py` hook present unchanged on both sides, and a
+change that edits the validator itself. See ADR 0054 "What is still not checked".
 
 This README is never read as a removal file.

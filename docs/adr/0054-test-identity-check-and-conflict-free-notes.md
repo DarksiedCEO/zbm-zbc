@@ -2,7 +2,7 @@
 
 Status: implementation candidate on branch `claude/ci-counts-no-conflict-20261128` (founder-authorized change to
 `.github/workflows/ci.yml` and `devtools/` for this task). Not yet run in GitHub Actions; see "Not verified". Revised after AEGIS rt-counterfeit on 6025616d (three Highs and
-one review item, closed below).
+one review item) and round 2 on 0c82e888 (one High, three review items), closed below.
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -39,13 +39,24 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
   -list . ./...` from the suite's directory. The base tree is extracted with `git archive` into the run's work
   directory (outside the checkout and `/tmp`; nothing in `.git` changes); cargo builds it in its own target
   directory (sharing HEAD's `target/` made cargo list HEAD's test binary: `git archive` gives the base's sources the
-  commit's older mtimes, so cargo found HEAD's binary fresh). A run whose `--cwd` is not the suite's own directory
+  commit's older mtimes, so cargo found HEAD's binary fresh). No plugin from the job shapes a pytest listing
+  (round 2 High: a plugin through `PYTEST_PLUGINS` + `PYTHONPATH`, or a `pytest11` entry point installed from a
+  service's requirements.txt, deselected a test on the base, on HEAD and in the run alike): the listings run with
+  `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `PYTEST_PLUGINS` and `PYTEST_ADDOPTS` cleared and `PYTHONPATH` set to the
+  listing's own directory, and load only the hygiene plugin plus the allowlist's `listing_plugins` (each with `-p`
+  and a reason; empty today — every suite pins pytest alone, and anyio's entry point changes no collection). The run
+  keeps its environment: a plugin that deselects there leaves a listed test without an outcome, which coverage
+  fails. Every listing has a timeout (`--list-timeout`, default 1800 s) and fails closed when it is hit. Go
+  `Example` functions count as tests (`go test -list` prints those with an `// Output:` comment, and they run). A
+  run whose `--cwd` is not the suite's own directory
   (`services/<name>`, `apps/<name>`) fails, since a narrower directory would narrow both listings.
 - Identity: a test of the base's full listing that HEAD's full listing lacks fails (`HYGIENE R6-identity`) unless a
   line ADDED by the branch to `docs/test-removals/*.md` lists it with a reason (format:
   `docs/test-removals/README.md`). Only the `+` lines of `git diff -U0 --no-renames <base> HEAD --
   docs/test-removals/` count, and an added line that already exists in a removal file on the base allows nothing
-  (H2: a blank-line touch or a pure rename of an old file used to bring all its entries back). One file per branch,
+  (H2: a blank-line touch or a pure rename of an old file used to bring all its entries back). Lines are compared
+  after normalising (NFKC, every Unicode dash and quote unified, white space collapsed, casefolded, punctuation and
+  symbols dropped from the reason), so a near-copy of an old entry allows nothing either. One file per branch,
   so removals never conflict either. A rename is a removal plus an addition. An entry for a test HEAD still has
   fails.
 - Coverage: every test of HEAD's full listing must have an outcome in the run itself — passed, failed, or skipped
@@ -56,8 +67,11 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
 - Moved suites (H3): when the suite's `--cwd` does not exist on the base, the base is checked for the suite: its row
   in the base's `docs/test-counts.md`, its id in the base's ci.yml, its own directory on the base, or files git sees
   as renamed into the new directory. If any is found, the job fails unless the branch adds a ``- `<suite>` `moved:
-  <old dir>` — <reason>`` line, and the base is then listed from that old directory. Only a suite id the base has no
-  trace of passes, with a notice.
+  <old dir>` — <reason>`` line, and the base is then listed from that old directory. The `moved:` target is
+  validated: a plain relative path inside the base tree (no `..`, no absolute path, no symlink on the way), an
+  existing directory of the base, and the suite's old home — its conventional directory, a `--cwd` of the base's
+  ci.yml, or a directory git reports files renamed from into the new `--cwd`; a target where the suite has no test
+  on the base fails. Only a suite id the base has no trace of passes, with a notice.
 - Additions need no edit anywhere. Two branches that add tests to one suite and their own ADR amendment files merge
   in either order without a conflict (simulated on this branch: see the commit's report).
 - pytest parametrization: the unit is the test function with its number of cases. A function that keeps at least as
@@ -104,6 +118,20 @@ per-OS count arithmetic and is now found by name.
   turn a test into such a skip. The old count check counted it too.
 - A parametrized function may swap its cases for other cases (same function, at least as many cases) without an
   entry. The old count check allowed any swap that kept the total.
+- A `conftest.py` hook (`pytest_collection_modifyitems`, `pytest_pyfunc_call`, …) runs in the listings and the run,
+  from each side's own tree. One the branch ADDS (or changes) is caught: on HEAD it deselects from the listing (a
+  base test goes missing) or from the run only (a listed test gets no outcome). One present, unchanged, on BOTH
+  sides shapes both listings the same way; that is the same limit as the old count check, which counted what the
+  same conftest let through.
+- The suite's own code can still lie about a test it collects, as it could to the old check: a conftest that
+  makes `pytest_pyfunc_call` return without calling the body, one that rewrites the results file the plugin writes,
+  or a module that parametrizes differently when it sees `--collect-only`. (A test printing another test's outcome
+  line no longer counts: go needs the runner's own `=== RUN` line as well, and cargo's `test result:` summaries must
+  count at least the whole listing — the same summaries the old count check read.)
+- Code that runs at interpreter start-up (a `.pth` file of an installed package) runs in the listings too: the
+  listings keep the job's interpreter and site-packages, because the suites' own dependencies live there. A branch
+  could add such a package through a requirements.txt (visible in the diff); closing it would mean listing in a
+  separately provisioned environment.
 - The branch controls its own validator: `devtools/`, `.github/workflows/ci.yml` and the allowlist are files of the
   pull request, so a branch can weaken the check in the same change. This was equally true of the count check.
   Recommendation for Andre (his decision; no file is created here): a CODEOWNERS entry for `devtools/` and
