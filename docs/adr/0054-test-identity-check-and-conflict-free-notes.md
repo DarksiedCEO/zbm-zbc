@@ -1,7 +1,8 @@
 # ADR 0054 — Test identity against the base instead of a committed count; per-lane ADR amendment files
 
 Status: implementation candidate on branch `claude/ci-counts-no-conflict-20261128` (founder-authorized change to
-`.github/workflows/ci.yml` and `devtools/` for this task). Not yet run in GitHub Actions; see "Not verified".
+`.github/workflows/ci.yml` and `devtools/` for this task). Not yet run in GitHub Actions; see "Not verified". Revised after AEGIS rt-counterfeit on 6025616d (three Highs and
+one review item, closed below).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -23,21 +24,40 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
 
 ### R6 compares test identities with the base commit
 
-- Each CI test job resolves a base commit (`hygiene_check.py base`): on a pull request, the first parent of the
-  merge commit `actions/checkout` checks out (`refs/pull/N/merge`) — the base tip the PR was merged onto, so the
-  comparison is exactly "what merging this now would remove"; on a push, `github.event.before` (fetched at depth 1
-  when the clone lacks it); otherwise, and for a branch's first push, HEAD's first parent. The checkouts use
-  `fetch-depth: 2` so the merge commit's parents are present. No base, no job: the step exits 2.
-- `hygiene_check.py run --base <sha>` extracts that commit's tree with `git archive` into the run's work directory
-  (outside the checkout and `/tmp`; nothing in `.git` changes) and lists the same suite there with its own runner,
-  before the run's R1-R4 window opens: pytest `--collect-only` through the same plugin (node ids), `cargo test
-  --locked -- --list` (sharing the head's `target/`, so only the crate itself is rebuilt), `go test -list .` with the
-  run's packages and build tags. The run itself records its ids (the plugin now writes every collected node id;
-  cargo `test <name> ... <outcome>` lines, doc tests included; go top-level `=== RUN Test*/Fuzz*`).
-- A test the base has and the run lacks fails (`HYGIENE R6-identity`) unless a `docs/test-removals/*.md` file that
-  differs between the base and HEAD lists it with a reason (format: `docs/test-removals/README.md`). One file per
-  branch, so removals never conflict either. An entry merged earlier allows nothing later. A rename is a removal plus
-  an addition. An entry for a test the run still collects fails.
+- Each CI test job resolves a base commit (`hygiene_check.py base --ref "$GITHUB_REF"`): on a pull request, the
+  first parent of the merge commit `actions/checkout` checks out (`refs/pull/N/merge`) — the base tip the PR was
+  merged onto, so the comparison is exactly "what merging this now would remove"; on a push to `main`,
+  `github.event.before` (fetched at depth 1 when the clone lacks it); on anything else — `workflow_dispatch`, a
+  branch's first push, any later push to `integration-**` or another branch — `merge-base(HEAD, origin/main)`
+  (main is fetched, and the history deepened when the clone is shallow), so a removal made in an earlier commit of
+  the branch is still compared with main. The checkouts use `fetch-depth: 2`. No base, no job: the step exits 2.
+- Full listings on both sides (AEGIS rt-counterfeit H1). The suite is listed IN FULL, on HEAD and on the base, with
+  a fixed command that takes none of the run's selection, before the run's R1-R4 window opens: pytest
+  `--collect-only -o addopts=` through the same plugin, from the suite's directory, with no `-k`, `-m`,
+  `--deselect` or path argument and `PYTEST_ADDOPTS` unset (the cold-ledger suite's one file is named in
+  `hygiene_check.py`, not taken from ci.yml); `cargo test [--locked] -- --list` with no filter or `--skip`; `go test
+  -list . ./...` from the suite's directory. The base tree is extracted with `git archive` into the run's work
+  directory (outside the checkout and `/tmp`; nothing in `.git` changes); cargo builds it in its own target
+  directory (sharing HEAD's `target/` made cargo list HEAD's test binary: `git archive` gives the base's sources the
+  commit's older mtimes, so cargo found HEAD's binary fresh). A run whose `--cwd` is not the suite's own directory
+  (`services/<name>`, `apps/<name>`) fails, since a narrower directory would narrow both listings.
+- Identity: a test of the base's full listing that HEAD's full listing lacks fails (`HYGIENE R6-identity`) unless a
+  line ADDED by the branch to `docs/test-removals/*.md` lists it with a reason (format:
+  `docs/test-removals/README.md`). Only the `+` lines of `git diff -U0 --no-renames <base> HEAD --
+  docs/test-removals/` count, and an added line that already exists in a removal file on the base allows nothing
+  (H2: a blank-line touch or a pure rename of an old file used to bring all its entries back). One file per branch,
+  so removals never conflict either. A rename is a removal plus an addition. An entry for a test HEAD still has
+  fails.
+- Coverage: every test of HEAD's full listing must have an outcome in the run itself — passed, failed, or skipped
+  (R5 then judges the reason); a platform-only test is absent from the listing where it does not exist. A test
+  collected but never run fails (`HYGIENE R6-coverage`): this catches a run narrowed by ci.yml (`-k`, `-m`,
+  `--deselect`, paths, `PYTEST_ADDOPTS`, ini `addopts`, `-- --skip`, a go package pattern) and a session the suite
+  itself ends early (`pytest.exit(returncode=0)` in a conftest hook).
+- Moved suites (H3): when the suite's `--cwd` does not exist on the base, the base is checked for the suite: its row
+  in the base's `docs/test-counts.md`, its id in the base's ci.yml, its own directory on the base, or files git sees
+  as renamed into the new directory. If any is found, the job fails unless the branch adds a ``- `<suite>` `moved:
+  <old dir>` — <reason>`` line, and the base is then listed from that old directory. Only a suite id the base has no
+  trace of passes, with a notice.
 - Additions need no edit anywhere. Two branches that add tests to one suite and their own ADR amendment files merge
   in either order without a conflict (simulated on this branch: see the commit's report).
 - pytest parametrization: the unit is the test function with its number of cases. A function that keeps at least as
@@ -45,12 +65,12 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
   are not reproducible — seo-py's `test_h1_supported_codings_decode` parametrizes over gzip bytes that embed the
   compression time, so the same tree collected twice gives different ids.
 - go and cargo: exact names as a multiset (the same name in two packages or binaries is counted twice).
-- Fail closed: the base not a commit of the clone, `git archive` failing, the base's collection exiting with an error
-  (a syntax or import error there, a cargo or go build failure), or this run's ids unreadable, each fail the job. A
-  suite whose directory does not exist on the base (a new service) has nothing to lose and passes with a notice. In
-  GitHub Actions (`GITHUB_ACTIONS=true`) a pytest, cargo or go run without `--base` fails; locally it is skipped with
-  a printed line. `devtools/test_hygiene_check.py` (`CiWiring`) fails when a ci.yml pytest, cargo or go run lacks
-  `--base "$BASE_SHA"`, its job lacks the base step, or its checkout lacks `fetch-depth: 2`.
+- Fail closed: the base not a commit of the clone, `git archive` failing, either full listing exiting with an error
+  (a syntax or import error, a cargo or go build failure), or this run's outcomes unreadable, each fail the job. In
+  GitHub Actions (`GITHUB_ACTIONS=true`) a pytest, cargo or go run without `--base`, or with the self-test's
+  `--list-cmd`, fails; locally a run without `--base` is skipped with a printed line. `devtools/test_hygiene_check.py`
+  (`CiWiring`) fails when a ci.yml pytest, cargo or go run lacks `--base "$BASE_SHA"` or has `--list-cmd`, its job
+  lacks the base step (with `--ref`), or its checkout lacks `fetch-depth: 2`.
 - Kept exactly: R5 (expected skips) and the platform-only rules (a named test present where it should run, absent
   elsewhere). Base and run are listed on the same runner, so a platform-only test is absent on both sides on another
   OS and never reads as a removal.
@@ -74,14 +94,27 @@ suite with little churn; a branch that changes its tests still edits that row.
 ## What was removed and what replaced it
 
 Removed: the exact-count comparison for pytest, cargo and go suites (`docs/test-counts.md says N, this run counted
-M`). Replaced by the per-test comparison with the base commit above, which is stricter: a branch that deletes one
+M`). Replaced by the full-listing identity and coverage checks above, which are stricter: a branch that deletes one
 test and adds another passed the count check and fails this one; a lost test on macOS was found only through the
 per-OS count arithmetic and is now found by name.
 
+## What is still not checked (the same limits as the old count check)
+
+- A test skipped for a reason on the suite's allowlist (`expected_skips`) counts as having an outcome: a branch can
+  turn a test into such a skip. The old count check counted it too.
+- A parametrized function may swap its cases for other cases (same function, at least as many cases) without an
+  entry. The old count check allowed any swap that kept the total.
+- The branch controls its own validator: `devtools/`, `.github/workflows/ci.yml` and the allowlist are files of the
+  pull request, so a branch can weaken the check in the same change. This was equally true of the count check.
+  Recommendation for Andre (his decision; no file is created here): a CODEOWNERS entry for `devtools/` and
+  `.github/` plus branch protection that requires a code-owner review, so a change to the validator cannot merge
+  without someone outside the lane reading it.
+
 ## Consequences and risks
 
-- Cost: each job lists the base once. pytest collection takes seconds; ledger-rust rebuilds its own crate once more
-  for the base (dependencies come from the shared `target/`); go builds the base's test binaries without `-race`.
+- Cost: each job lists HEAD and the base once more. pytest collection takes seconds; ledger-rust builds the base
+  in a separate target directory (its dependencies too, a few minutes; the HEAD listing reuses `target/`); go builds
+  the base's test binaries without `-race` (the build cache is content-addressed, so this is shared safely).
 - A pull request that removes a Python dependency the base's tests import makes the base's collection fail in the
   head's environment, which fails the job closed. There is no override; the remedy is to land the dependency removal
   after the tests that need it are gone, or to change this rule.
@@ -93,7 +126,7 @@ per-OS count arithmetic and is now found by name.
 ## Not verified
 
 Local only: the base resolution for real GitHub events (merge ref parents, `github.event.before`, the depth-1 fetch
-of a deeper `before`), the macOS runners' `python3` (the base step and the ledger-rust / orchestrator-go hygiene runs
+of a deeper `before`, the fetch and unshallow of `origin/main` for other events), the macOS runners' `python3` (the base step and the ledger-rust / orchestrator-go hygiene runs
 use the runner's `python3`; extraction needs Python's tar `filter="data"`, present in 3.12+ and backported to 3.9.17+,
 3.10.12+, 3.11.4+), and the cargo and go listings on the real suites (this machine's go and cargo cannot build them;
 their parsing is covered by the self-test with planted listings).

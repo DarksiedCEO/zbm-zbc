@@ -105,8 +105,9 @@ def pytest_sessionfinish(session, exitstatus):
     counts: dict[str, int] = {}
     for o in _STATE["outcomes"].values():
         counts[o] = counts.get(o, 0) + 1
+    # outcomes per node id: the wrapper requires every test of the suite's full listing to have one (ADR 0054)
     result = {"collected": _STATE["collected"], "nodeids": _STATE.get("nodeids", []), "counts": counts,
-              "skips": _STATE["skips"], "exitstatus": int(exitstatus)}
+              "outcomes": _STATE["outcomes"], "skips": _STATE["skips"], "exitstatus": int(exitstatus)}
     path = os.environ.get("ZBM_HYGIENE_RESULTS")
     if path:
         Path(path).write_text(json.dumps(result, indent=1, sort_keys=True))

@@ -182,7 +182,7 @@ and on Linux the wrapper is its child subreaper. The job fails when, for that ru
 | R3 tmp | the private TMPDIR is not empty at the end, or a new entry appeared directly in `/tmp` |
 | R4 procs | a process of the suite is still alive after its command exited (it is then listed and killed by PID) |
 | R5 skips | a test was skipped (Python), skipped (Go `--- SKIP`), ignored (cargo) or skipped (node) for a reason not on the suite's `expected_skips` list in `devtools/hygiene_allowlist.json` — scout C3-5: before, `-rs` only printed skips |
-| R6 tests | (ADR 0054) the suite collected no test, or executed none (every test skipped); or — pytest, cargo and go suites, `--base "$BASE_SHA"` — a test the same suite has on the base commit is missing from the run and no `docs/test-removals/*.md` file changed by the branch lists it with a reason (`R6-identity`; additions need no edit; format and rules in `docs/test-removals/README.md`); a platform-only test (below) runs where it should not or is missing where it should run. The dashboard (`node --test` cannot list tests without running them) still compares its count with its row in `docs/test-counts.md` |
+| R6 tests | (ADR 0054) the suite collected no test, or executed none (every test skipped); or — pytest, cargo and go suites, `--base "$BASE_SHA"` — a test of the suite's FULL listing on the base commit is missing from HEAD's full listing and no line the branch adds to `docs/test-removals/*.md` lists it with a reason (`R6-identity`), or a test of HEAD's full listing has no outcome in the run (`R6-coverage`: the run was narrowed or stopped early; additions need no edit; format and rules in `docs/test-removals/README.md`); a platform-only test (below) runs where it should not or is missing where it should run. The dashboard (`node --test` cannot list tests without running them) still compares its count with its row in `docs/test-counts.md` |
 
 `lint` (job `hygiene-static`): L1 a test asserting an upper bound on a wall-clock delta against a literal — or
 against a name bound only to a literal (`PROMPT = 1.0`, `const PROMPT: Duration = Duration::from_secs(1)`, `const
@@ -205,8 +205,9 @@ and a lost test would have been hidden had the platform gate been removed at the
 Test identity (ADR 0054; it replaced the per-suite count, which made every branch that added a test edit the same
 row of `docs/test-counts.md`, so any two such branches conflicted). Each pytest, cargo and go job first resolves its
 base commit (`hygiene_check.py base`: a pull request's merge commit's first parent, i.e. the base tip it was merged
-onto; a push's `github.event.before`, fetched at depth 1 if the clone lacks it; else HEAD's first parent; checkouts use
-`fetch-depth: 2`). The run then extracts that commit with `git archive` into its work directory, lists the same suite
+onto; a push to main's `github.event.before`, fetched at depth 1 if the clone lacks it; any other event
+merge-base(HEAD, origin/main); checkouts use `fetch-depth: 2`). The suite is listed in full on both sides with a fixed
+command that takes none of the run's selection (ADR 0054 "Full listings"). The run then extracts that commit with `git archive` into its work directory, lists the same suite
 there with its own runner (pytest `--collect-only` through the plugin, `cargo test --locked -- --list`, `go test -list
 .`) before the R1-R4 window opens, and compares: a test on the base and not in the run fails unless the branch's own
 `docs/test-removals/<branch-slug>.md` lists it. A pytest function keeping at least as many parametrized cases may
