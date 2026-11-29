@@ -1773,3 +1773,29 @@ test, ordinary records (Crawl-delay, Host, Sitemap, Request-rate, Noindex, Clean
 plants `lenient_key` (5 per seed). **Info:** `STAR_LIKE` gains U+2051, U+229B, U+A673, U+273B, U+273D, U+274B,
 U+2736, U+20F0 and U+1031F, and "%252A" is star-like. Six hand mutations of the new guards each fail a test. C3 pins
 regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 5 for SEO-C3 (Nov 28 2026, on af05f89d): the specificity ruling held (0 false allows over 61,785 fuzzed
+verdicts). One High fixed: **a misspelt key with whitespace for a colon** (`Disalow /private`, `Diasllow\t/private`,
+`Disallowed /private`) was reachable for all five crawlers, because the no-colon branch compared the first word's
+letters for equality only. The directive-like test (equal, starts with, or within the edit limit) now runs on the
+first word of every line that has no colon, cut at whitespace, `=` or a look-alike colon (U+FF1A, U+FE55, U+2236,
+U+0589, U+A789); the 14 typo forms, 8 colon stand-ins and the reviewer's lenient-key list are tests (0 silent).
+Review items fixed: **line separators** (VT, FF, FS, GS, RS, NEL, U+2028, U+2029) anywhere in the file now send every
+crawler to review (`line_separator`), since a `splitlines` reader, Wave 1 among them, sees a directive after one
+inside a comment or a Sitemap value; this supersedes round 3's reading of `\x0b*` as `*` (that file is now review).
+A test pins the set to exactly the characters `str.splitlines` breaks at besides CR and LF, and 32 separator / host
+combinations, including the reviewer's 12 (60 verdicts), are tests; planted as `separator_hides_directive`, and the
+scenarios that already carried such a character now expect `line_separator` too. **Ambiguity with want=block:** the
+round-4 note promised "never reachable / ok", but a crawler the client wanted blocked, with one path blocked and
+another ambiguous, came back blocked / ok; now any `specificity_ambiguous` or `path_ambiguous_encoding` path with
+want=block makes the verdict review, unless a whole-site block (robots 5xx, a CDN / WAF / bot-fight block or a
+refused verified probe) already covers every path; with want=allow the blocked path still makes it blocked /
+blocked_but_wanted. The gate, oracle and generator apply the same rule, with tests. **Over-blocking:** "allow" now
+takes one edit, not two (two caught "All", "Low", "Flow", "Slow", "Below", "Hallo", "Ally"); "user-agent" and
+"disallow" keep two. Re-measured on the reviewer's 33 ordinary records: 7 still go to review, down from 14:
+`Alloy` and `Aallow` (one edit from "allow") and the prefix forms `Allowed-Origins`, `Allow-AI`, `Disallows-list`,
+`Disallow-AI-training`, `Useragent-note` (accepted: a key that starts with a directive word costs a person's look,
+and is never silently dropped). Gate against oracle over 85,000 fuzzed files and rule pairs (with want=allow and
+want=block): 0 differences; five hand mutations of the new guards each fail a test. C3 pins regenerated (C3 files
+only); DEV seeds: 0 mismatches.
+

@@ -14,12 +14,15 @@ robots.txt
   4,096 allow / disallow lines: review (``robots_over_limits``). A leading BOM is ignored. Lines end at CR, LF or CRLF
   only. ``#`` starts a comment. Keys: user-agent (also "useragent", "_" for "-", any case), allow, disallow; any other
   record is ignored and does not end a run of user-agent lines (2.2.4). A key that is none of these but whose folded
-  letters equal, start with or are within two edits of one, or a known key then whitespace and no colon: review for
-  every crawler (``robots_suspect_rule``);
+  letters equal or start with one, or are within two edits of user-agent / disallow or one of allow, also as the
+  first word of a line with no colon (cut at whitespace, "=" or a look-alike colon): review for every crawler
+  (``robots_suspect_rule``). VT, FF, FS, GS, RS, NEL, U+2028 or U+2029 anywhere: review for every crawler
+  (``line_separator``);
 - a user-agent value, stripped of space, tab, VT and FF, is exactly ``*`` or a token of letters, "_" and "-",
   optionally followed by "/version". A token that is not the crawler's but has the crawler's letters (case, "-" and
   "_" aside), or a malformed value whose folded letters (the gate's look-alike fold, vendored as ``lookalikes.py``)
-  contain the crawler's, or a malformed value holding ``*``, a look-alike of it, "%2A" or "%252A" (every crawler): review
+  contain the crawler's, or a malformed value holding ``*``, a look-alike of it, "%2A" or "%252A" (every crawler):
+  review
   (``robots_ambiguous_user_agent``). A malformed value addresses no crawler;
 - a rule holding a control, line-separator, invisible (format or default-ignorable) or surrogate character, U+2800,
   or any whitespace but space and tab, longer than 2,000 characters, with more
@@ -37,7 +40,8 @@ HTTP (not Google-Extended, which sends no requests)
   (anything else, or another ``cf-mitigated`` value): inconclusive is ``probe_inconclusive``; an edge layer whose action
   is block or a challenge with a denied probe is ``<layer>_blocks``, with an ok probe ``probe_conflict``; no edge block
   and a denied probe is ``probe_denied`` when verified and ``spoofed_probe_denied`` when spoofed.
-The verdict is blocked when any reason is a block, review when any other reason stands, reachable otherwise.
+The verdict is blocked when any reason is a block, review when any other reason stands, reachable otherwise; with
+want=block, a per-path ambiguity (specificity or encoding) is review unless a whole-site block covers every path.
 """
 
 from __future__ import annotations
@@ -80,7 +84,8 @@ def edits(a: str, b: str) -> int:
 
 
 def directive_like(word: str) -> bool:
-    return word != "" and any(word.startswith(d) or edits(word, d) <= 2 for d in ("useragent", "allow", "disallow"))
+    return word != "" and any(word.startswith(d) or edits(word, d) <= n
+                              for d, n in (("useragent", 2), ("allow", 1), ("disallow", 2)))
 
 
 def starry(value: str) -> bool:
@@ -155,8 +160,8 @@ def read_robots(text: str):
         if not body:
             continue
         if ":" not in body:
-            parts = body.split(None, 1)
-            if len(parts) == 2 and letters(parts[0]) in ("useragent", "allow", "disallow"):
+            parts = re.split("[ \t=\uff1a\ufe55\u2236\u0589\ua789]+", body, maxsplit=1)
+            if len(parts) == 2 and directive_like(letters(parts[0])):
                 suspect_all = True
             continue
         key, value = body.split(":", 1)
@@ -209,6 +214,8 @@ def robots_reasons(cfg: dict, name: str) -> tuple[set, set]:
     named = [g for g in groups if any(a is not None and a.lower() == name.lower() for a in g[0])]
     mine = named or [g for g in groups if "*" in g[0]]
     reasons = set()
+    if any(ch in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029" for ch in text):
+        reasons.add("line_separator")                 # other readers end a line there: every crawler, review
     if suspect_all or any(odd for g in mine for _a, _v, odd in g[1]):
         reasons.add("robots_suspect_rule")
     if ambiguous[name]:
@@ -285,6 +292,10 @@ def derive(cfg: dict) -> dict:
         rr, blocked = robots_reasons(cfg, name)
         reasons = rr | http_reasons(cfg, name)
         verdict = "blocked" if reasons & BLOCKS else "review" if reasons else "reachable"
+        if cfg["crawlers"][name]["want"] == "block" and reasons & {"specificity_ambiguous", "path_ambiguous_encoding"} \
+                and not reasons & {"robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks",
+                                   "probe_denied"}:
+            verdict = "review"
         want = cfg["crawlers"][name]["want"]
         finding = "person_checks" if verdict == "review" else \
             ("ok" if want == "block" else "blocked_but_wanted") if verdict == "blocked" else \

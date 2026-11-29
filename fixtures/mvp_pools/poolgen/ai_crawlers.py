@@ -62,12 +62,17 @@ MIXED_SPELLING = (
     ("/a\u00f1o/", "/*/index", "/a%C3%B1o/index", "review"),   # encoded 10 vs 8; decoded 6 vs 8
 )
 LENIENT_KEYS = ("Disallow /", "Disallowed: /", "Disalow: /", "Dissallow: /", "Disallow-all: /", "Diasllow: /",
-                "Disallaw: /", "User-agents: *")
+                "Disallaw: /", "User-agents: *", "Disalow /", "Diasllow\t/", "Disallowed /", "Disallow=/",
+                "Disallow\uff1a/")
+# characters other readers end a line at (Python's splitlines); any of them anywhere is review for every crawler
+LINE_SEPARATORS = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 # malformed user-agent values a reader may take as the global group
 STAR_FORMS = ("* all", "*\tall crawlers", "*\x0bcrawlers", "*bot", "*/1.0", "\u00a0*", "\u3000*", "\u200b*",
               "\uff0a", "\u2217", "%2A")
 SEPARATORS = ("\u2028", "\u2029", "\x85", "\x0b", "\x0c")
 
+PER_PATH = frozenset({"specificity_ambiguous", "path_ambiguous_encoding"})
+WHOLE_SITE = frozenset({"robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks", "probe_denied"})
 BLOCKING = frozenset({"robots_disallowed", "robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks",
                       "probe_denied"})
 
@@ -82,7 +87,7 @@ ROBOTS_SCENARIOS = (
     ("robots_5xx", 5), ("robots_429", 4), ("robots_redirect", 5), ("robots_not_fetched", 4),
     ("rules_before_agent", 4), ("empty_disallow", 5), ("googlebot_is_not_extended", 5),
     ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4), ("malformed_star_agent", 6),
-    ("mixed_spelling_specificity", 10), ("lenient_key", 5), ("ascii_ws_star", 3),
+    ("mixed_spelling_specificity", 10), ("lenient_key", 6), ("separator_hides_directive", 5), ("ascii_ws_star", 3),
 )
 HTTP_SCENARIOS = (
     ("waf_block", 12), ("cdn_block", 8), ("bot_fight_challenge", 12), ("bot_fight_verified_exempt", 10),
@@ -197,6 +202,8 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
         need("/blog/post-1")
         lines += ["", f"User-agent: {t}", f"Disallow: /blog/{s.pick(SEPARATORS)}Allow: /"]
         out[t]["reasons"].add("robots_suspect_rule")
+        for c in CRAWLERS:
+            out[c]["reasons"].add("line_separator")          # every SEPARATORS character is a line separator
     elif scenario == "reserved_escape_rule":
         need("/files/a/b")
         lines += ["", f"User-agent: {t}", s.pick(["Disallow: /files/a%2Fb", "Disallow: /files/a%2fb",
@@ -258,9 +265,12 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
         for c in CRAWLERS:
             out[c]["reasons"].add("robots_suspect_rule")
     elif scenario == "malformed_star_agent":
-        lines += ["", "User-agent: " + s.pick(STAR_FORMS), "Disallow: /"]
+        form = s.pick(STAR_FORMS)
+        lines += ["", "User-agent: " + form, "Disallow: /"]
         for c in CRAWLERS:
             out[c]["reasons"].add("robots_ambiguous_user_agent")   # a reader may take it as the global group
+            if any(ch in LINE_SEPARATORS for ch in form):
+                out[c]["reasons"].add("line_separator")
     elif scenario == "mixed_spelling_specificity":
         disallow, allow, path, outcome = s.pick(MIXED_SPELLING)
         need(path)
@@ -276,7 +286,13 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
     elif scenario == "ascii_ws_star":
         lines = ["User-agent: " + s.pick(["\x0b*", "\x0c*", "\x0b* \x0c"]), "Disallow: /"]   # stripped: "*"
         for c in CRAWLERS:
-            block(c, *paths)
+            out[c]["reasons"].add("line_separator")   # round 5: VT / FF anywhere sends the file to review
+    elif scenario == "separator_hides_directive":
+        host = s.pick(["# note{}Disallow: /", "Sitemap: https://www.example.com/s.xml{}Disallow: /",
+                       "Crawl-delay{}Disallow: /"])
+        lines += [host.format(s.pick(sorted(LINE_SEPARATORS)))]
+        for c in CRAWLERS:
+            out[c]["reasons"].add("line_separator")
     elif scenario == "invalid_agent_unrelated":
         lines += ["", s.pick(["User-agent: Some Other Bot", "User-agent: (fixture crawler)", "User-agent: /tools"]),
                   "Disallow: /"]
@@ -418,6 +434,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         for c in CRAWLERS:
             reasons = r_out[c]["reasons"] | h_out[c]
             verdict = "blocked" if reasons & BLOCKING else "review" if reasons else "reachable"
+            if wants[c] == "block" and reasons & PER_PATH and not reasons & WHOLE_SITE:
+                verdict = "review"      # a path the client wants blocked may be reachable
             answers[c] = {"verdict": verdict, "finding": _finding(wants[c], verdict), "reasons": sorted(reasons),
                           "blocked_paths": sorted(r_out[c]["blocked_paths"])}
         key.append({"config_id": cid, "crawlers": answers})

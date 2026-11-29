@@ -142,8 +142,8 @@ def test_a_leading_bom_and_cr_or_crlf_line_ends():
 def test_a_line_separator_inside_a_rule_is_review(sep):
     text = f"User-agent: ClaudeBot\nDisallow: /blog/{sep}Allow: /\n"
     v = one(text)
-    assert v.verdict == "review" and v.reasons == ("robots_suspect_rule",)
-    assert run(cfg(text))["Bingbot"].verdict == "reachable"               # another group: unaffected
+    assert v.verdict == "review" and v.reasons == ("line_separator", "robots_suspect_rule")
+    assert run(cfg(text))["Bingbot"].reasons == ("line_separator",)        # round 5: the whole file goes to review
 
 
 @pytest.mark.parametrize("ch", ["\u200b", "\u2060", "\ufeff", "\u00ad", "\u00a0", "\u3000", "\udcff", "\x00", "\x7f"])
@@ -415,13 +415,20 @@ def test_ordinary_other_records_stay_ignored(key):
                                    "\u273d", "\u274b", "\u2736", "x\u20f0", "\U0001031f", "%252A", "%252a"])
 def test_a_malformed_star_user_agent_is_review_for_everyone(agent):
     out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
-    assert {v.reasons for v in out.values()} == {("robots_ambiguous_user_agent",)}
+    assert all(v.verdict == "review" and "robots_ambiguous_user_agent" in v.reasons for v in out.values())
 
 
-@pytest.mark.parametrize("agent", ["*", "\x0b*", "\x0c*", "\x0b* \x0c", " *\t"])
-def test_a_star_with_only_ascii_whitespace_around_it_is_the_global_group(agent):
+@pytest.mark.parametrize("agent", ["*", " *\t"])
+def test_a_star_with_only_space_or_tab_around_it_is_the_global_group(agent):
     out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
     assert {v.verdict for v in out.values()} == {"blocked"}
+
+
+@pytest.mark.parametrize("agent", ["\x0b*", "\x0c*", "\x0b* \x0c"])
+def test_vt_or_ff_around_a_star_sends_the_file_to_review(agent):
+    """Round 3 read these as "*"; round 5 sends any line-separator character to review for every crawler."""
+    out = run(cfg(f"User-agent: {agent}\nDisallow: /\n"))
+    assert {(v.verdict, v.reasons) for v in out.values()} == {("review", ("line_separator",))}
 
 
 # the reviewer's hand cases (inq3-c3 oracle_indep.out): the oracle now folds exactly as the gate does
@@ -513,6 +520,89 @@ def test_gate_and_oracle_agree_on_mixed_spelling_rules():
                 diffs.append((text, path))
     assert diffs == [], diffs[:3]
     assert {"blocked", "reachable"} <= verdicts
+
+
+# AEGIS round 5 High: a misspelt key with whitespace (or "=" or a look-alike colon) where the colon should be
+TYPO_KEYS = ["Disalow", "Dissallow", "Dissalow", "Diasllow", "Disallaw", "Disallowed", "Disallw"]
+
+
+@pytest.mark.parametrize("key", TYPO_KEYS)
+@pytest.mark.parametrize("sep", [" ", "\t"])
+def test_a_misspelt_key_without_a_colon_is_review(key, sep):
+    out = run(cfg(f"User-agent: *\n{key}{sep}/private\n", paths=("/private/a",)))
+    assert {(v.verdict, v.reasons) for v in out.values()} == {("review", ("robots_suspect_rule",))}
+
+
+@pytest.mark.parametrize("sep", ["=", "\uff1a", "\ufe55", "\u2236", "\u0589", "\ua789", "\uff1a ", " = "])
+def test_equals_or_a_look_alike_colon_stands_for_the_colon(sep):
+    out = run(cfg(f"User-agent: *\nDisallow{sep}/private\n", paths=("/private/a",)))
+    assert {v.verdict for v in out.values()} == {"review"}
+
+
+LINESEP = ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+LINESEP_HOSTS = ["# note{}Disallow: /private", "Sitemap: https://e.test/s.xml{}Disallow: /private",
+                 "Crawl-delay{}Disallow: /private", "xyz{}Disallow: /private"]
+
+
+@pytest.mark.parametrize("sep", LINESEP)
+@pytest.mark.parametrize("host", LINESEP_HOSTS)
+def test_a_line_separator_anywhere_is_review_for_every_crawler(sep, host):
+    """inq5-c3 linesep5.py (its 6 separators x 2 hosts, 60 verdicts) and more: a splitlines reader sees a
+    directive after the separator; the gate sends the file to review."""
+    text = "User-agent: *\n" + host.format(sep) + "\n"
+    out = run(cfg(text, paths=("/private/a",)))
+    assert {(v.verdict, v.reasons) for v in out.values()} == {("review", ("line_separator",))}
+    assert not wave1.parse(text).allowed("ClaudeBot", "/private/a")       # what a splitlines reader decides
+
+
+def test_line_separators_are_the_eight_splitlines_breaks_beside_cr_and_lf():
+    assert gate.LINE_SEPARATORS == {ch for ch in map(chr, range(0x3000)) if len(("a" + ch + "a").splitlines()) == 2} \
+        - {"\n", "\r"}
+
+
+# AEGIS round 5: with want=block, an ambiguous path must not hide behind another blocked path
+def ambiguous_and_blocked(want, edge=None):
+    text = "User-agent: *\nAllow: /%C3\nDisallow: /*x*\nDisallow: /y\n"
+    return run(cfg(text, paths=("/%C3x", "/y"), ClaudeBot={"want": want, "edge": edge or []}))["ClaudeBot"]
+
+
+def test_want_block_with_an_ambiguous_path_is_review_not_ok():
+    v = ambiguous_and_blocked("block")
+    assert (v.verdict, v.finding) == ("review", "person_checks")
+    assert v.reasons == ("robots_disallowed", "specificity_ambiguous") and v.blocked_paths == ("/y",)
+
+
+def test_want_allow_with_an_ambiguous_path_and_a_blocked_one_stays_blocked():
+    v = ambiguous_and_blocked("allow")
+    assert (v.verdict, v.finding) == ("blocked", "blocked_but_wanted")
+
+
+def test_a_whole_site_block_covers_the_ambiguous_path():
+    v = run(cfg("User-agent: *\nAllow: /%C3\nDisallow: /*x*\n", paths=("/%C3x",),
+                ClaudeBot={"want": "block", "edge": waf(), "probe": dict(OK, status=403)}))["ClaudeBot"]
+    assert (v.verdict, v.finding) == ("blocked", "ok")
+
+
+def test_want_block_with_an_ambiguously_encoded_path_is_review():
+    v = run(cfg("User-agent: *\nDisallow: /y\n", paths=("/a%2Fb", "/y"), ClaudeBot={"want": "block"}))["ClaudeBot"]
+    assert (v.verdict, v.finding) == ("review", "person_checks")
+
+
+# AEGIS round 5 info: "allow" now one edit; the reviewer's 33 ordinary records, re-measured
+ORDINARY_33 = ["Crawl-delay: 5", "Host: example.com", "Sitemap: https://e.test/s.xml", "Request-rate: 1/5",
+               "Noindex: /x", "Clean-param: ref /", "Visit-time: 0600-0845", "Content-Signal: search=yes, ai-train=no",
+               "Content-Usage: train-ai=n", "Allowed-Origins: *", "All: x", "Alloy: x", "Below: x", "Flow: x",
+               "Disclaimer: x", "Useragent-note: x", "Agent: x", "Policy: x", "Comment: x", "Nofollow: /x",
+               "Noarchive: /x", "Allow-AI: no", "Disallow-AI-training: /", "Cache-delay: 1", "Default: x", "Hallo: x",
+               "Slow: x", "Ally: x", "Alias: x", "Low: x", "Aallow: x", "Disallows-list: x", "Preferred-host: x"]
+STILL_REVIEW = {"Allowed-Origins: *", "Useragent-note: x", "Allow-AI: no", "Disallow-AI-training: /",
+                "Disallows-list: x", "Alloy: x", "Aallow: x"}      # prefix forms, and one edit from "allow"
+
+
+@pytest.mark.parametrize("record", ORDINARY_33)
+def test_ordinary_records_and_the_remaining_over_blocks(record):
+    v = one("User-agent: *\nAllow: /\n" + record + "\n")
+    assert (v.verdict == "review") is (record in STILL_REVIEW), (record, v.reasons)
 
 
 # ---------------------------------------------------------------- HTTP and edge

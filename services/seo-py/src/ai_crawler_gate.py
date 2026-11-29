@@ -42,9 +42,13 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   gate matches these octet by octet as 2.2.2 says, but Wave 1 decodes "%2F" to "/" and "%2A" to a wildcard, so
   readers disagree); and for every crawler when a key that is not user-agent, allow or disallow looks like one once
   invisible characters and look-alikes are folded and everything but letters is set aside: its letters equal one
-  ("Dis" + soft hyphen + "allow", "User agent"), start with one ("Disallowed", "User-agents") or are within two
-  edits of one ("Disalow", "Diasllow"), or a known key is followed by whitespace with no colon ("Disallow /"),
-  since a lenient reader takes these as the directive;
+  ("Dis" + soft hyphen + "allow", "User agent"), start with one ("Disallowed", "User-agents"), or are within two
+  edits of user-agent or disallow or one edit of allow ("Disalow", "Diasllow", "Aallow"); the same test runs on the
+  first word of a line with no colon, cut at whitespace, "=" or a look-alike colon ("Disalow /x", "Disallow=/x",
+  full-width colon), since a lenient reader takes these as the directive;
+- review ``line_separator`` for every crawler when the file holds VT, FF, FS, GS, RS, NEL, U+2028 or U+2029
+  anywhere (Python's ``splitlines`` readers, Wave 1 among them, end a line there, so a comment or Sitemap value can
+  hide a directive; RFC 9309 does not). This also covers VT or FF around a user-agent value;
 - a user-agent value is stripped of space, tab, VT and FF (as Google's parser strips ASCII whitespace), then is valid
   when it is exactly ``*`` or a token of letters, "_" and "-" with an optional "/version";
 - review ``robots_ambiguous_user_agent`` when a valid token has the crawler's letters but is not its token
@@ -72,6 +76,9 @@ block and a denied probe: ``probe_denied`` when verified, ``spoofed_probe_denied
 
 Verdict: ``blocked`` when any reason is a block (robots_disallowed, robots_unreachable, cdn_blocks, waf_blocks,
 bot_fight_blocks, probe_denied), else ``review`` when any reason stands (a person checks), else ``reachable``.
+When the client wants the crawler blocked and a path is ``specificity_ambiguous`` or ``path_ambiguous_encoding``, the
+verdict is ``review`` even if another path is blocked, unless a whole-site block (robots 5xx, a CDN / WAF /
+bot-fight block or a refused verified probe) already covers every path: an ambiguous path may be reachable.
 Finding against the client's wish: ``ok``, ``blocked_but_wanted``, ``reachable_but_unwanted`` or ``person_checks``.
 """
 
@@ -94,9 +101,12 @@ BLOCKING = frozenset({"robots_disallowed", "robots_unreachable", "cdn_blocks", "
                       "probe_denied"})
 REVIEW_REASONS = frozenset({"robots_not_fetched", "robots_redirect_unresolved", "robots_rate_limited",
                             "robots_over_limits", "robots_suspect_rule", "robots_ambiguous_user_agent",
-                            "path_ambiguous_encoding", "specificity_ambiguous", "baseline_not_fetched",
+                            "path_ambiguous_encoding", "specificity_ambiguous", "line_separator",
+                            "baseline_not_fetched",
                             "baseline_not_ok", "probe_not_fetched",
                             "edge_not_reported", "probe_inconclusive", "probe_conflict", "spoofed_probe_denied"})
+PER_PATH_REVIEW = frozenset({"specificity_ambiguous", "path_ambiguous_encoding"})
+WHOLE_SITE_BLOCKS = frozenset({"robots_unreachable", "cdn_blocks", "waf_blocks", "bot_fight_blocks", "probe_denied"})
 FIX_LAYER = {"robots_disallowed": "robots", "robots_unreachable": "robots", "cdn_blocks": "cdn", "waf_blocks": "waf",
              "bot_fight_blocks": "bot_fight", "probe_denied": "origin"}
 
@@ -342,12 +352,17 @@ def matches(rule: tuple, path: str) -> bool:
 _ROBOTS_TXT = "/robots.txt"
 
 
-_DIRECTIVE_LETTERS = ("useragent", "allow", "disallow")
+# how many edits from each directive still read as it: 1 for the short "allow" (2 caught "All", "Flow", "Below")
+_DIRECTIVE_EDITS = {"useragent": 2, "allow": 1, "disallow": 2}
+# what may stand for the colon on a line that has none: whitespace, "=", and look-alike colons
+_NO_COLON_SPLIT = re.compile("[ \t=\uff1a\ufe55\u2236\u0589\ua789]+")
+# characters other readers (Python's splitlines: Wave 1, urllib.robotparser) end a line at; RFC 9309 does not
+LINE_SEPARATORS = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
 
-def _within_two_edits(a: str, b: str) -> bool:
-    """Levenshtein distance of at most 2 (insert, delete, substitute), with an early length cut."""
-    if abs(len(a) - len(b)) > 2:
+def _within_edits(a: str, b: str, limit: int) -> bool:
+    """Levenshtein distance of at most ``limit`` (insert, delete, substitute), with an early length cut."""
+    if abs(len(a) - len(b)) > limit:
         return False
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
@@ -355,12 +370,14 @@ def _within_two_edits(a: str, b: str) -> bool:
         for j, cb in enumerate(b, 1):
             cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
         prev = cur
-    return prev[-1] <= 2
+    return prev[-1] <= limit
 
 
 def _looks_like_directive(letters: str) -> bool:
-    """An unknown key whose letters equal, start with, or are within two edits of user-agent, allow or disallow."""
-    return bool(letters) and any(letters.startswith(d) or _within_two_edits(letters, d) for d in _DIRECTIVE_LETTERS)
+    """An unknown key whose letters equal or start with user-agent, allow or disallow, or are within two edits of
+    user-agent or disallow, or one edit of allow."""
+    return bool(letters) and any(letters.startswith(d) or _within_edits(letters, d, n)
+                                 for d, n in _DIRECTIVE_EDITS.items())
 
 
 def _star_like(value: str) -> bool:
@@ -381,6 +398,7 @@ _TOKEN_LETTERS = {name: _letters(name) for name in CRAWLERS}
 class _View:
     over_limits: bool = False
     suspect_all: bool = False
+    line_separator: bool = False
     parsed: Optional[robots_parser.Robots] = None
     suspect_groups: set = field(default_factory=set)
     ambiguous: set = field(default_factory=set)
@@ -393,6 +411,7 @@ def _read(text: str) -> _View:
     if len(text) > MAX_BYTES or len(text.encode("utf-8", "surrogatepass")) > MAX_BYTES:
         view.over_limits = True
         return view
+    view.line_separator = any(ch in LINE_SEPARATORS for ch in text)
     if text.startswith("\ufeff"):
         text = text[1:]
     lines = _EOL.split(text)
@@ -407,9 +426,9 @@ def _read(text: str) -> _View:
         if not body:
             continue
         if ":" not in body:
-            first = body.split(None, 1)
-            if len(first) == 2 and _letters(first[0]) in _DIRECTIVE_LETTERS:
-                view.suspect_all = True        # "Disallow /": a lenient reader takes it as the directive
+            first = _NO_COLON_SPLIT.split(body, 1)
+            if len(first) == 2 and _looks_like_directive(_letters(first[0])):
+                view.suspect_all = True        # "Disallow /", "Disalow /x", "Disallow=/x": a lenient reader's directive
             continue
         key, value = body.split(":", 1)
         key, value = key.strip(" \t"), value.strip(" \t")
@@ -531,6 +550,9 @@ def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, path
                  if (kind == "named" and any(a.lower() == name.lower() for a in g.agents))
                  or (kind == "star" and "*" in g.agents))
     reasons, evidence = set(), []
+    if view.line_separator:
+        reasons.add("line_separator")
+        evidence.append("robots.txt holds a character other readers end a line at (VT, FF, FS-RS, NEL, U+2028/9)")
     if view.suspect_all or any(i in view.suspect_groups for i in mine):
         reasons.add("robots_suspect_rule")
         evidence.append("a rule or key in the group that applies cannot be read the same way by every crawler")
@@ -639,6 +661,8 @@ def _evaluate(config: dict) -> GateReport:
             reasons |= h_reasons
             evidence += h_evidence
         verdict = "blocked" if reasons & BLOCKING else "review" if reasons else "reachable"
+        if entry["want"] == "block" and reasons & PER_PATH_REVIEW and not reasons & WHOLE_SITE_BLOCKS:
+            verdict = "review"      # a path the client wants blocked may be reachable: never "blocked / ok"
         finding = _finding(entry["want"], verdict)
         handoff = None
         if finding == "blocked_but_wanted":
