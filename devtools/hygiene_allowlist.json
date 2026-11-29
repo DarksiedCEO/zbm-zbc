@@ -106,9 +106,10 @@
       "sha256": [
         "69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d"
       ],
-      "why": "uv venv (delivery-py's .venv, uv sync): one line `import _virtualenv`, uv's own venv shim; _virtualenv.py pinned by sha256 (uv 0.11.32's; CI's uv 0.8.17 writes its own: a mismatch fails closed and is re-pinned here)",
+      "why": "uv venv (delivery-py's .venv, uv sync): one line `import _virtualenv` (the same bytes in uv 0.8.17, CI's setup-uv pin, and 0.11.32, this machine's), uv's own venv shim. _virtualenv.py pinned by sha256: 6cf30c56... is uv 0.8.17's (crates/uv-virtualenv/src/_virtualenv.py of the PyPI sdist uv-0.8.17.tar.gz, sha256 2afd4525...; uv writes it verbatim), cfb3db86... is uv 0.11.32's",
       "modules": {
         "_virtualenv": [
+          "6cf30c56faf2a55228914dbbd17f8088ed371ebb08f5e7fa6fd931f913fcaf1d",
           "cfb3db86aaa53bb62b5ff764970bec2d71c9228590a0ebec57f6ec926cc0bf1a"
         ]
       }
@@ -118,7 +119,7 @@
       "sha256": [
         "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
       ],
-      "why": "setuptools' distutils shim (imports os, reads SETUPTOOLS_USE_DISTUTILS); present wherever setuptools is installed; the _distutils_hack package it imports pinned by sha256 (setuptools on this machine's /usr/local and /usr Pythons)",
+      "why": "setuptools' distutils shim (imports os, reads SETUPTOOLS_USE_DISTUTILS); present wherever setuptools is installed; the _distutils_hack package it imports pinned by sha256: 2aa5c04b... is setuptools 84.0.0's (delivery-py's uv.lock pin; wheel from PyPI, the same digest as this machine's /usr/local setuptools), 6a3fa687... is this machine's Debian /usr/lib/python3 setuptools; the .pth itself is byte-identical in setuptools 84.0.0",
       "modules": {
         "_distutils_hack": [
           "2aa5c04bbb6c7f76155558e9e2b0b376334e9740d6dba578d0eeb8f3af922eae",
@@ -131,7 +132,7 @@
       "sha256": [
         "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
       ],
-      "why": "the same setuptools shim under the name newer setuptools / Debian's python3-setuptools give it; the _distutils_hack package it imports pinned by sha256 (setuptools on this machine's /usr/local and /usr Pythons)",
+      "why": "the same setuptools shim under the name newer setuptools / Debian's python3-setuptools give it; the _distutils_hack package it imports pinned by sha256: 2aa5c04b... is setuptools 84.0.0's (delivery-py's uv.lock pin; wheel from PyPI, the same digest as this machine's /usr/local setuptools), 6a3fa687... is this machine's Debian /usr/lib/python3 setuptools; the .pth itself is byte-identical in setuptools 84.0.0",
       "modules": {
         "_distutils_hack": [
           "2aa5c04bbb6c7f76155558e9e2b0b376334e9740d6dba578d0eeb8f3af922eae",

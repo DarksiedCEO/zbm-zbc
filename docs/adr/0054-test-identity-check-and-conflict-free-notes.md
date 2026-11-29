@@ -200,6 +200,23 @@ each Andre's decision (nothing here is created by this change):
 - `required` (the one check branch protection requires) needs the same jobs as before; any new failure mode above
   turns it red, which is the intent.
 
+## First CI run: start-up code pins
+
+The listings fail closed on any `.pth`, imported module or `sitecustomize` that `devtools/hygiene_allowlist.json`
+does not pin. Pinned from the exact versions CI installs, where ci.yml determines them: uv 0.8.17 (setup-uv's
+`version`; its `_virtualenv.pth` and `_virtualenv.py`, from the PyPI sdist) and setuptools 84.0.0 (delivery-py's
+`uv.lock`; its `distutils-precedence.pth` and `_distutils_hack`, from the PyPI wheel). NOT determined by ci.yml:
+the exact setup-python interpreters (`python-version: "3.12"` / `"3.13"` take the image's newest patch release)
+and what they ship besides pip (no `.pth` or `sitecustomize.py` is expected; none is pinned), and whatever pip
+version or extra packages those images carry. If one ships start-up code, the first CI run fails with
+
+    HYGIENE R6-identity python:<svc>: the base <sha> could not be listed, so the identity check fails closed: the
+    listing interpreter has start-up code that is not allowlisted, so the listings fail closed: <path> (<reason>)
+
+and the one-line fix is to add the named file to the allowlist after reading it: `{"name": "<file>.pth", "sha256":
+["<sha256 printed>"], "why": "<what it is>"}` in `pth_files` (a module it imports: its printed sha256 in that
+entry's `modules`; a stdlib `sitecustomize.py`: its sha256 in `stdlib_customize`).
+
 ## Not verified
 
 Local only: the base resolution for real GitHub events (merge ref parents, `github.event.before`, the depth-1 fetch
