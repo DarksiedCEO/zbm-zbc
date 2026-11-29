@@ -1894,3 +1894,483 @@ passes canonical URLs, so plan results are unchanged. A relative Location's frag
 URL's (a bad percent-encoding makes the walk `unknown`); previously only absolute URLs' fragments were checked.
 Tests cover each case, and each new check fails a test when removed (the reviewer's surviving fragment-check mutant
 is now killed).
+## Amendment — SEO-X3 schema generator and validator (Nov 28 2026; MVP spec v0.1, SEO-X3)
+
+`services/seo-py/src/schema_markup.py`, one job: write the JSON-LD a page supports from the client's own structured
+data, and check JSON-LD a page already carries. Deterministic, standard library only (plus the shared `nap.phone_key`),
+no network, no clock, no LLM. Fixture-only: nothing is fetched or published from here; generated blocks are a proposal
+that goes through SEO-X1's approval path. Input: the client data (business, product, FAQ, breadcrumb trail), the
+page's visible content model (text runs, image and link addresses, shown prices, reviews, rating summary, FAQ pairs,
+breadcrumb), the types the template asks for, the content and client-data statuses, and the existing scripts.
+Output (`run`): the blocks, every refusal (type, property, reason, list index), a verdict and exact findings per
+script, and an advisory when FAQPage is written.
+
+| Rule | Behaviour |
+|---|---|
+| Types with rules | LocalBusiness and 8 listed subtypes, Organization, Product (+ Offer, AggregateRating, Review), FAQPage, BreadcrumbList; any other requested type: `unsupported_type`, never guessed |
+| Only what is on the page | text = one visible run after NFKC + whitespace collapsing (a case-only match is `case_differs`, a person checks; a value inside a longer run is not on the page); phone = same ten digits; image/logo/url/sameAs = exact address; Offer = same decimal amount and currency; review, FAQ pair and breadcrumb trail shown whole. Each value not shown: `not_on_page` |
+| Required (our floor) | LocalBusiness name + address (street, locality, region, postal code shown); Organization name; Product name + one of offers/review/aggregateRating; FAQPage one shown pair; BreadcrumbList the whole trail. Missing: `*` / `missing_required`, block not written |
+| Self-serving reviews | a business's rating or reviews are never written on LocalBusiness/Organization, even when shown: `self_serving_review` |
+| Fake ratings / reviews | rating refused (`fake_rating`) when outside 1..5, count below 1, source not exactly "customers", more reviews shown than counted, or every counted review shown and their mean (half up, to the rating's written decimals) differs; review refused (`fake_review`) when source is not exactly "customer" or stars outside 1..5; unreadable shown stars: `cannot_verify` |
+| Unsafe client text | a control, invisible (format), surrogate, private-use or unassigned character, or a value NFKC would change: `unsafe_text`, never written; a shown run holding such a character is not evidence |
+| Dependencies | unreadable page content: every type `page_content_unavailable` (the visible input is not read); unloadable client data: `client_data_unavailable`; absent client data for a type: `no_client_data`; a LocalBusiness subtype (not LocalBusiness itself) other than the client's business type: `type_mismatch` |
+| Validation | unparseable JSON (duplicate keys, NaN/Infinity, too-long integers) is `invalid`; context exactly https/http schema.org (trailing slash allowed); the same required, value-shape, self-serving (nested, or a top-level Review/AggregateRating whose itemReviewed is a business), fake-rating and on-the-page rules; unknown types and properties, a case-only match, unsafe text, `@graph`, a non-object top level and scripts nested deeper than 24 levels or holding more than 20,000 values are `needs_review`, never `valid` (nesting too deep for the JSON parser is unparseable); a top-level Review/AggregateRating whose itemReviewed object is anything but a Product (an `@id`, an unlisted Organization subtype) is `needs_review`, and a non-object itemReviewed is `invalid` |
+
+Malformed input (wrong type, `bool` for an int, `str`/`dict` subclasses, unknown keys, over the size bounds) raises
+ValueError and nothing else; the caller's input is never changed and every returned block is a new object.
+
+**Pool and bars on the DEV seeds.** New set SEO-X3 (`fixtures/mvp_pools/poolgen/schema_pages.py` + `_oracle.py`):
+320 pages per seed. On dev-a, dev-b and dev-c together: 960 pages, 932 blocks, 1,454 refusals and 358 existing scripts;
+the agent matches the planted key on every page (blocks, refusals and verdicts with findings, compared exactly):
+**0 mismatches**, and 0 on three further cert seeds. Independently of the agent's own matching, the tests walk every
+value the agent writes on the DEV seeds and find it in the visible model (spec bar: 0 markup of content not on the
+page), and no LocalBusiness or Organization block carries a rating or review. Spec bar "100% pass schema.org
+validation and Google's rich-result rules" is measured only as agreement with this module's encoding of those rules;
+Google's Rich Results Test was not run (no network; listed as a limit).
+
+**Mastery dossier** (primary sources; each rule mapped to the pool class that tests it):
+
+| Rule | Source | Pool class |
+|---|---|---|
+| Do not mark up content that is not visible to readers of the page | Google Search Central, general structured data guidelines | `optional_hidden`, `name_hidden`, `stale_price`, `rating_hidden`, `review_hidden`, `question_hidden`, `answer_differs`, breadcrumb `name_differs`/`href_differs`; markup `name_changed`, `price_changed`, `answer_changed` |
+| LocalBusiness or any other Organization is ineligible for review stars when the entity controls the reviews about itself (self-serving) | Google, review snippet guidelines (2019 change) | `self_serving`; markup `self_serving_added`, `standalone_self_review` |
+| Review needs author and reviewRating.ratingValue, and itemReviewed when not nested; AggregateRating needs ratingValue and ratingCount or reviewCount, and itemReviewed when not nested | Google, review snippet structured data | markup `rating_range`, `review_range`; unit tests for the missing cases |
+| Product snippet needs name plus one of review, aggregateRating or offers | Google, product snippet structured data | `name_hidden`, `stale_price_only` |
+| LocalBusiness needs name and address | Google, local business structured data | `address_part_hidden`, `name_case`; markup `drop_name`, `drop_address` |
+| FAQPage: mainEntity Question with name and acceptedAnswer Answer text; FAQ rich results limited to well-known authoritative government and health sites since Aug 2023 (advisory only) | Google, FAQ structured data | `answer_differs`, `all_answers_differ`; markup `drop_answer` |
+| BreadcrumbList: ListItem position, name, item; item not required on the last item | Google, breadcrumb structured data | breadcrumb `last_no_url` (trap), markup `zero_based`, `drop_position` |
+| price uses "." as the decimal separator and no currency symbol; priceCurrency is ISO 4217 three-letter | schema.org `price`, `priceCurrency` | markup `price_symbol`, `currency_lower`, `price_number` (trap), `price_format_trap` |
+| Rating bestRating defaults to 5 and worstRating to 1 | schema.org `Rating` | `rating_out_of_range`; markup `rating_range` |
+| LocalBusiness subtypes used (Dentist, Plumber, HVACBusiness, AutoRepair, Restaurant, InsuranceAgency, LegalService, HealthAndBeautyBusiness); priceRange is a LocalBusiness property | schema.org type hierarchy | home pages; markup `unknown_property` on Organization |
+| Fake reviews and testimonials are prohibited (background for the must-never) | FTC 16 CFR Part 465 | `fake_review_source`, `fake_review_range` |
+| The five fake-rating tests and the "customers" / "customer" source fields | **ZBM's own deterministic rules**, not a Google rule | `rating_count_zero`, `rating_source`, `rating_mean`, `rating_more_visible`, `rating_out_of_range`, `all_reviews_consistent` (trap) |
+
+UNVERIFIED (not encoded as Google rules, or encoded conservatively): that Google's Organization type has no required
+properties (we require name as our own floor); that a trailing slash on the context is equivalent (accepted); Google's
+exact wording that ratings must come directly from users; whether Google accepts a plain-string author or brand (we
+answer `needs_review`); a minimum breadcrumb length; a positive-price rule; author-name length limits; the per-feature
+split of Offer requirements between product snippets and merchant listings (we require price and priceCurrency for
+every Offer).
+
+**Disclosed limits.** Only the types above are generated; Offer `availability`, opening hours, geo, GTIN and images
+beyond one are not. An Offer/Rating/Review property outside the small known sets is `needs_review` even when it is valid
+schema.org. Text matching is exact after NFKC and whitespace collapsing: a value the page shows inside a longer run, or
+with other punctuation, is refused (a person checks), and a compatibility-equal run (full-width letters) counts as the
+same text. URLs are compared exactly (no scheme, case or slash folding). A run whose digits are the client's phone
+counts as showing it, whatever the run's words. Review authors are written as Person. A self-serving rating on an
+Organization subtype not in the list is `needs_review`, not `invalid`; a business marked up as a Product to get stars is
+not detected. The pool plants one fault per existing script, on complete pages only; the context URL is a placeholder
+in the fixture files (the fixture-safety scan admits only reserved hosts) and graders fill it in.
+
+AEGIS round 1 for SEO-X3 (Nov 28 2026, Inquisitor on 2f17b788; seven Highs, three review items). The agent matched
+the oracle on 15 fresh seeds; every break was a case the pool never planted. Each fix is now in the agent, planted in
+the pool (generator and oracle, X3 pins re-made) and covered by a direct unit test; every repro holds:
+- **H1** what a top-level or nested Review/AggregateRating rates is checked like any Product, every value against the
+  page (pool: `standalone_product_review` (valid), `standalone_offpage_product`).
+- **H2** an empty `offers` or `review` list is `invalid_value` and never satisfies the Product one-of rule (`empty_offers`).
+- **H3** an AggregateRating's review count above its rating count is `fake_rating`; review count, rating count,
+  bestRating (the shown scale, 5 when the page names none) and worstRating (1) must match the page; a Review's stars
+  must match the shown review on the shown scale ("3 of 5" is never "3 of 3"); generation writes no AggregateRating when
+  the shown summary is on another scale and no review shown on another scale (`best_equals_value`,
+  `rating_count_mismatch`, `review_count_above_rating_count`, `review_scale`; generation `summary_scale_10`,
+  `summary_scale_5_trap`, `review_scale_10`). The visible model gains optional `rating_summary.ratingCount`,
+  `rating_summary.bestRating` and `reviews[].bestRating`.
+- **H4** self-serving with zero tolerance anywhere: a rating whose itemReviewed is a business type (a list `@type`
+  counts), the `@id` of a business object on the page, or the business's name (from the client data, passed to
+  `validate` as `business_names` and by `run`, and from every top-level business object on the page), and a Product
+  carrying the business's name or `@id` with a review or rating (`nested_self_rating`, `list_type_self`, `self_by_id`,
+  `product_named_as_business`). The earlier disclosed limit "a business marked up as a Product is not detected" is
+  closed for a Product with the business's exact name or `@id`.
+- **H5** only ASCII space, tab, LF and CR collapse; every other space, line and paragraph separator, U+034F, variation
+  selectors, U+2800, Hangul fillers, Khmer inherent vowels and Mongolian selectors are `unsafe_text` in client values and
+  make a shown run no evidence.
+- **H6** a value holding `</script`, `<!--`, `-->` (any case), U+2028 or U+2029 is never written (`unsafe_text`), and
+  a script holding one anywhere, raw or JSON-escaped, is `invalid` with `script_breakout` (generation
+  `description_breakout`, markup `breakout`). New `serialize(block)`: JSON with "<", ">", "&", U+2028, U+2029 and lone
+  surrogates escaped; it round-trips through `json.loads`; callers must embed blocks only through it.
+- **H7** the telephone is written exactly as the page shows it (a run of only ASCII digits, spaces and `+().-`), the
+  digits deciding only that it is the same number; a client phone with letters or other-script digits is
+  `invalid_client_value`; a shown run with words is not the number shown (`phone_with_words`, `client_phone_words`).
+- Review items: a list `@type` is read element by element and never aborts the page; a script the checker cannot read
+  without an error is `needs_review` (`unsupported_shape`) and the page goes on; a nested type the rules do not know
+  (an AggregateOffer) is `needs_review` (`aggregate_offer`); a breadcrumb must be the whole shown trail
+  (`bc_truncated`).
+
+Bars after round 1 on dev-a, dev-b and dev-c: 960 pages, 374 existing scripts, 0 mismatches against the key (and 0 on
+three cert seeds); the oracle agrees with the key on 60 sweep seeds. **Not plantable in the pool:** the Unicode cases of
+H5 and the U+2028/2029 part of H6, because the fixture-safety scan admits only printable ASCII (and the Spanish letters)
+in fixture files; they are covered by unit tests only. The validator still compares telephones by digits (a markup
+phone in another pure format is accepted), and business identity is the exact name after NFKC and case folding.
+
+AEGIS round 2 for SEO-X3 (Nov 28 2026, Inquisitor on 347ffda4): every round-1 fix held and 16 fresh seeds matched;
+three new Highs and two review items, each fixed, planted (X3 pins re-made) and unit-tested; every repro holds:
+- **Generation wrote a self-serving Product.** A client product whose name is the business's name now gets no rating or
+  review (`self_serving_review`; pool class `product_named_as_business`). Stronger: every generated block is run
+  through `validate` with the page's other blocks, the client's business name and the page URL, and a block it does not
+  call `valid` is not written (`*` / `failed_self_check`); generation and validation can no longer disagree.
+- **Self-serving by @id.** Every `@id` is resolved against the page URL (`validate(..., page_url=)`, passed by `run`), so
+  "#org" and "https://site.test/#org" are one node; with no page URL a fragment-only `@id` also matches an absolute one
+  with the same fragment (fails toward self-serving). Business identities are collected from every node at any depth,
+  `@graph` members included, except under `brand` and `author` (pool: `self_by_absolute_id`, `self_in_graph`).
+- **Fake rating via ratingCount.** The shown-review count and mean checks run with whichever count is present
+  (pool: `rating_count_only_more_shown`).
+- Review items: the breakout scan runs first, on the raw text with its `\uXXXX` escapes decoded, so `script_breakout`
+  wins over unparseable, too-deep and too-large scripts; `serialize` refuses (ValueError) anything that would not read
+  back as itself (non-str keys, tuples, sets, bytes, Decimals, NaN, Infinity).
+Still disclosed: business identity is the exact name after NFKC and case folding (a reworded name is not caught), and
+the validator compares a markup telephone to the page by digits. A price shown as "49.9" is written as the client's
+"49.90" (the same decimal amount; the formatting trap).
+
+AEGIS round 3 for SEO-X3 (Nov 28 2026, Inquisitor on 5d36f2b4): every round-1 and round-2 repro held and the
+held-out seeds were clean; three new self-serving bypasses (High) and three review items. Identity is now **one
+fail-closed function**, `_Identity` (`classify`: "self" / "unverified" / "other"), that generation and validation both
+call and the oracle mirrors (`Ident.who`):
+- **c1** generation builds identity from the client's business name AND the page's existing scripts (a legal name such
+  as "Desert Sky Dental Group LLC" on the page's Organization node counts), and the self-check runs `validate` on the
+  existing scripts plus every new block together; a new block it does not call `valid` is dropped
+  (`failed_self_check`). Pool: `product_named_as_legal_name`.
+- **c2** every @id and the page URL are normalised (scheme and host lower-cased, :443/:80 dropped, empty path "/",
+  fragment kept) before comparing; a page URL of "" is treated like None (the fragment fallback applies). Pool:
+  `self_by_variant_id` (upper-case host with :443).
+- **c3** business identities come from every node at any depth, `brand` and `author` included; the test is whether the
+  rated item ITSELF is the business (its own @id or name), so a Product whose brand is the business may still be
+  rated (Google allows ratings on a business's own-brand products). Pool: `self_under_brand` (the brand-is-business
+  product valid, a starred Product carrying the business @id invalid).
+- **c4** the raw-text breakout scan decodes `\/` as well as `\uXXXX`.
+- Unknown business types fail closed: `BUSINESS_TYPES` now covers the schema.org LocalBusiness families (automotive,
+  entertainment, financial, food, government office, health and beauty, home and construction, legal, lodging,
+  medical, sports locations, stores and their listed children, and the other LocalBusiness children listed in the
+  code) and Organization's other subtypes (Corporation, EducationalOrganization and schools, GovernmentOrganization,
+  MedicalOrganization, NGO, OnlineBusiness/OnlineStore, PerformingGroup, SportsOrganization/SportsTeam and the others
+  listed); a rated item whose own name or @id matches a node of any type outside these and the known non-business
+  types is `business_unverified` (`needs_review`, never `valid`), and generation writes no stars on it. Address and
+  priceRange rules apply to the LocalBusiness family. Not covered: schema.org types added after the list was written
+  or extension types; they are unknown, so the fail-closed rule applies.
+- **Price** is written exactly as the page shows it (as the telephone is): "49.9" on the page is written "49.9". The
+  key changed accordingly (X3 pins re-made only); the formatting-trap disclosure from round 2 is withdrawn.
+- The pool's `unknown_type` markup now also renames the retyped node, so it is not a second name for the page's subject.
+Bars after round 3 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+Still disclosed: business identity is the exact name after NFKC and case folding; the validator compares a markup
+telephone by digits.
+
+AEGIS round 4 for SEO-X3 (Nov 28 2026, Inquisitor on fd0a2f24): all earlier repros held, fresh seeds were clean and
+the own-brand allowance could not be abused; two Highs where identity could not see something and failed open, and
+three review items. **The rule from now on: when identity cannot be fully established, no rating is written and any
+rating is `needs_review`.** Each case is in the agent, planted in the pool (X3 pins re-made) and unit-tested:
+- **K1** a rated item is a plain product only when every type in its @type list is `Product`; a business type in the
+  list is self-serving, any other type `business_unverified`; nodes with any unknown type (alone or in a list) count as
+  unknown for identity, so generation writes no stars on a product named like one. Pool: `rated_item_mixed_unknown`,
+  `rated_item_mixed_business`.
+- **K2** if any existing script on the page cannot be read (unparseable, duplicate keys, a breakout, too deep or too
+  large), generation writes no AggregateRating and no Review (`identity_unverifiable`) and every rating on the page is
+  `needs_review`; duplicate keys are always detected (`object_pairs_hook`), never first- or last-key-wins. Pool:
+  `unreadable_plus_rated`, and every product page whose markup is `unparseable`, `dup_key` or `breakout`.
+- **URL forms** `_norm_url` now also turns a backslash into "/", removes dot segments (RFC 3986 5.2.4), converts an
+  IDN host to punycode, strips a trailing host dot and decodes percent-encoded unreserved characters. Fail-closed net:
+  a rated item whose @id has a business (or unknown) @id's host and fragment without matching it is
+  `business_unverified`; so is a name sharing two consecutive words with a business or unknown name. Pool:
+  `self_by_dot_segment`, `self_by_pct_id`, `self_by_trailing_dot_id`, `self_by_idn_id`, `self_by_near_id` (the
+  backslash form is unit-tested only: the fixture-safety scan cannot read a host written with backslashes).
+- **Business-authored reviews** a Review whose author is the business (its own @id or exact name) is
+  `self_serving_review` (`invalid`); generation writes only reviews whose source is "customer" and whose author is
+  not the business. Pool: generation `review_by_business`, markup `business_authored_review`.
+- **Oracle independence** the oracle's identity (`Ident`) is rewritten apart from the agent's and stricter: anything
+  whose types are not all known non-business types is business-ish (mixed lists included), and a rated item that has
+  any type but Product, or shares a name, an @id, a host and fragment, or two consecutive words with ANY business-ish
+  node, is unverified; its URL reading uses `posixpath` and its own fields. On the pool the two agree exactly (the pool
+  plants no case where they differ); where they could differ (a node mixing a known type with another, which the oracle
+  counts as business-ish and the agent as unknown; deep or oversized scripts, which only the agent reads as unreadable;
+  "//" in a path, which posixpath folds), the agent is equal or stricter, and
+  `test_the_agent_is_never_less_strict_than_the_independent_oracle` checks it on hand-made cases.
+- Consequences to know: a product sharing two words with the business name ("Desert Sky Whitening Kit" for "Desert Sky
+  Dental") gets no stars and its markup ratings need review (own-brand products named after the business are checked by
+  a person); an Organization-typed review author counts as a business node, so its name joins the identity; the pool's
+  `unknown_type` mutation now renames the node "Unrelated Fixture Item".
+Bars after round 4 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 5 for SEO-X3 (Nov 28 2026, Inquisitor on 067baa6c): every earlier repro held and fresh seeds were clean;
+one High and three review items. **Lead decision: rating generation is OFF by default.** `generate(page,
+generate_ratings=False)` and `run(page, generate_ratings=False)`: with the flag off (the default; it must be exactly a
+bool) no AggregateRating or Review is ever generated, and each one the client data holds is refused
+(`ratings_generation_off`); every other type generates as before, and the validator runs every rating check on
+existing markup either way. **Rating generation stays off until a later review signs it off.** The ON path is kept as
+safe as it can be made:
+- **High: business names in markup** are read from `name`, `legalName` and `alternateName` in every JSON-LD form
+  (string, list of strings, `{"@value": ...}`, list of @value objects, language map); any other form makes identity
+  unverifiable for the page (no generated ratings; ratings in markup `identity_unverifiable`). Pool: generation class
+  `markup_name_form`, planting all six forms (`name_form_*`).
+- **Name variants** are compared by a normalised key (NFKC, case folding, accents dropped, punctuation and apostrophes
+  dropped, corporate words inc/llc/ltd/co/corp/company/group/the dropped, spaces collapsed, and with spaces removed):
+  equal keys are self-serving; any shared non-stopword word of four letters or more is `business_unverified`. Russian
+  Cyrillic is transliterated to Latin before comparing ("Зенит Дентал" = "Zenit Dental"); other scripts are not
+  transliterated (disclosed). Pool: `product_name_variant_self` (".", " Inc", joined words, an accent),
+  `product_name_variant_shared`.
+- **Nodes of no readable type**: a node with a name or @id whose type is missing, `[]`, unreadable or unknown is an
+  unknown node (a rating matching it is `business_unverified`, generation writes none); a context object anywhere makes
+  the page unverifiable (it could alias @type, name or @id). Pool: `untyped_business_node`, `empty_type_business_node`,
+  `alias_context_business_node`.
+- **Oracle**: the object-@context crash is fixed; its name reading now deliberately differs: it reads EVERY string
+  anywhere in a business-ish node as a candidate name (for "self" and for the word net), with its own key function.
+  On the pool it agrees with the agent exactly. The documented difference: a product named exactly like a non-name
+  string of a business node (its street, say) is self-serving to the oracle and `business_unverified` to the agent
+  (neither valid). `test_the_agent_never_calls_valid_a_rating_the_independent_oracle_does_not` runs on the round-4 and
+  round-5 hand-made cases and passes; `test_the_documented_difference_from_the_oracle` pins the known difference.
+- **Pool key**: pages carry a `generate_ratings` field (graders strip it from the page and pass it as the argument);
+  about half of the plain product pages (`clean`, `space_trap`, `price_format_trap`) are generated with the flag off
+  (no ratings, `ratings_generation_off`), every other product page with it on. The `unknown_type` markup is now a bare
+  node; markup mutations take a per-seed order per page kind.
+Bars after round 5 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+Note for graders: the pool's page records now hold `generate_ratings`; a harness that passes the page dict to `run`
+unchanged gets ValueError (unknown field) and must pop it and pass it as the argument.
+
+AEGIS round 6 for SEO-X3 (Nov 28 2026, Inquisitor on 1d8848ba): with the flag OFF the default path is clean (no rating
+written by any route; fresh seeds clean). Two Highs and an oracle High, all also reaching the VALIDATOR, which runs
+live; each is fixed and unit-tested:
+- **Marks before case folding.** U+0345 case-folds to a Greek iota, so "Desertͅ Sky Dentalͅ" escaped every
+  name check. `_fold` now runs NFKC, then until stable: NFD, every combining mark (Mn, Mc, Me) dropped, case folding,
+  NFKC. **Fail closed:** when the page or the client has a business, a rated item's name or any string of a
+  business-ish node (business names included) that keeps a combining mark after folding, or holds a letter or digit
+  that is not Latin or ASCII (Greek, Cyrillic, Armenian, other scripts and digits), is `business_unverified`
+  (needs_review); generation writes no stars. This also closes the Ukrainian і and the Greek and Armenian look-alikes.
+  **Disclosed:** a US-market MVP rule that over-blocks every business or product name written in another script; the
+  Russian transliteration added in round 5 is removed (the script rule already sends those names to a person).
+- **Words with digits.** The word net now uses words of four or more letters and digits with at least one letter
+  ("Studio54", "Area51", "Clinic24"); a number alone (a ZIP code, a house number, a year) is not a name word. Pool:
+  `product_digit_word`. The oracle had the same blind spot and is fixed the same way, in its own code.
+- **Oracle case rule.** The oracle now keys every name under BOTH `lower()` and `casefold()` and flags when either
+  matches ("Großhaus" / "Grosshaus"), drops marks before case, applies its own other-script rule, and uses digit words.
+  `test_random_unicode_names_agent_and_oracle_agree_on_validity` builds 1,800 random business/product name pairs
+  from a broad character set (marks, U+0345, ß and ẞ, accents, Cyrillic, Greek, Armenian, Arabic-Indic and full-width
+  forms, ligatures, long s, dotless i, punctuation, corporate words, digits) and asserts both directions: the oracle is
+  never valid where the agent is not, and the agent never where the oracle is not (an extra 6,000-pair run before
+  commit found 0 disagreements, and the full verdicts also matched).
+- **Wording.** With the flag off, a product's ratings are refused `ratings_generation_off`; a business's own rating
+  and reviews stay `self_serving_review` whatever the flag (they are never written for a business). The docstring now
+  says so.
+- **Not plantable in the pool:** the U+0345, other-script and ß cases (the fixture-safety scan admits only printable
+  ASCII and the Spanish letters); they are covered by unit tests and the randomised property test. `product_digit_word`
+  is planted.
+Bars after round 6 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 7 for SEO-X3 (Nov 28 2026, Inquisitor on 698c797d): the flag-OFF path is clean; three Highs (two reaching
+the validator). **Lead decision: the identity comparison is ASCII-only and fails closed.**
+- **x1 / x2** whenever the page or client has a business, a rated item's name, any business name, the client's name
+  or any string of a business-ish node holding ANY character above U+007F after NFKC (accents, marks, dotless i, small
+  capitals, stroke letters, Latin alpha, every Unicode hyphen or dot, other scripts) is `business_unverified`
+  (`needs_review`); generation writes no stars. The `_suspect` / `_fold` Latin-name heuristic is deleted. Inside
+  ASCII, names are lower-cased and read two ways, every ASCII punctuation mark a word break and every one removed
+  ("Gr-oup" is "group"), corporate words dropped after splitting, keyed spaced and unspaced. **Disclosed:** every
+  accented or non-Latin business or product name ("Café Zenith", "Großhaus", "東京歯科") goes to a person; accepted
+  for the US-market MVP. Compatibility forms NFKC maps to ASCII (full-width, mathematical, circled letters) are
+  compared as ASCII. Not plantable in the pool (the fixture-safety scan admits only printable ASCII and the Spanish
+  letters, so only the é variant of `product_name_variant_self` is planted, now `business_unverified`).
+- **x3** the oracle's rule is rewritten as its own simple ASCII rule: any code point above 127 (after NFKC) in a
+  business-ish string or a rated item's name, with a business present, is unverified; names are lower-cased, only
+  [a-z0-9] and spaces kept (other characters dropped, and as a second reading made spaces), compared by whole keys,
+  shared words of four or more characters, and two-word runs. Checks before commit: every assigned code point from
+  U+0080 to U+2FFFF (146,682) inserted inside the business's name: 0 valid and 0 disagreements between agent and
+  oracle; the round-7 `u7_corpus` (594 rows): 0 leaks, 0 oracle-less-safe, 0 agent-less-strict; the randomised property
+  test (now with the u7/sweep7 code points: U+20DD, U+FE0F, U+034F, U+180B, ı, ᴅ, ø, ɑ, stroke letters, Unicode
+  hyphens and dots, more scripts) asserts both directions in the suite (1,800 pairs) and found 0 disagreements in a
+  6,000-pair run.
+- **Corporate-only and short names**: a name made only of corporate words keys on its full words ("The Company Inc"),
+  and those words are matched; a business name with at most one long word adds its words of two or more characters
+  to the word net ("ABC Dental": "abc" catches "ABC Whitening Kit"). Agent and oracle apply the same rule in their
+  own code.
+Bars after round 7 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 8 for SEO-X3 (Nov 28 2026, Inquisitor on b6ed082a). **Lead ruling: the validator never calls rating or
+review markup `valid` on a page where a business is present.**
+- **The rule.** A business is present when the client has business data, any node anywhere is business-ish (a
+  business type, a type the module does not know, an unreadable `@type`, or no type with a name or an @id), or an
+  existing script cannot be read. On such a page every AggregateRating or Review in a script that is not otherwise
+  `invalid` (top-level, nested, untyped under `aggregateRating` / `review` / `reviews`, or reached through
+  `itemReviewed`) adds the review finding `rating_needs_person` at its path: `needs_review` at best. Proven
+  self-serving (by type, @id or the name rules) stays `invalid`. `valid` rating markup is possible only on a page with
+  no business at all. The name-matching rules now decide only invalid vs needs_review.
+- **Generation follows the same rule.** With `generate_ratings=True` and a business present, every product rating and
+  review is refused (`rating_needs_person`; or the identity reason when `classify` gives one first). **Disclosed: in
+  practice the flag writes ratings only on product pages with no client business and no business in the markup.**
+  With the flag off nothing changes (`ratings_generation_off`). The per-review "author is the business" refusal in
+  generation can now only be reached with no business on the page, so it is effectively dormant; the validator's
+  `self_serving_review` on a business-authored review is unchanged.
+- **Oracle and key.** The oracle applies the rule in its own code (`Ident.business_page`, `_stars`, `check_script`
+  wrapping `_check_one`); the generator plants it independently (`_business_in`, `_star_paths`, the key rewrite after
+  the markup is built). New in the pool: about half of the flag-on product pages of the plain rating classes (and of
+  `all_reviews_consistent` / `extra_visible_review`) carry no client business (`/biz:none` in the case label); these
+  are the only pages where stars are written. Rated markup stays `valid` only on pages with no business (the
+  `client_unavailable` product pages with plain product markup).
+- **Cheap fix 1 (h8_glued_corporate).** Unspaced keys also drop corporate words glued to either end of the joined
+  name, repeatedly and in every order, at least three characters always staying (`_unglued` / `_ends_off`):
+  "HollisLawGroup" keys as "hollislaw", "TheDesertSkyDental" as "desertskydental", "CoLab Inc" as "colab" and "lab"
+  (so "Co Lab" is the business). All six cases are now `self_serving_review` in agent and oracle. Side effect: a
+  corporate-only name also keys on what is left after the cut ("The Company Inc" keys "company"), so a product
+  named "Company" is `invalid` for that business.
+- **Cheap fix 2 (h8_corporate_only).** For a business name made only of corporate words, the product's words are
+  compared before its own corporate words are dropped: "Company Gift Card", "Group Kit" and "The Group Spa Day" are
+  `business_unverified` for "The Company Inc", "Group Co" and "The Group LLC".
+- **Disclosed known limits of the invalid classifier (24 rows of the a8_ascii corpus).** These ASCII forms reach no
+  identity rule ("other"): leetspeak and look-alikes ("D3sert Sky D3ntal", "Deser7 Sky Denta1 Kit", "0asis D3ntal
+  Studi0", "Surnrnit DentaI Srniles", "Vvillow Vvellness Kit"); typos ("Deserrt Sky Dentall"); split words ("Des ert
+  Sky Den tal Kit"); abbreviations ("DSD", "DSD Whitening Kit", "Dsrt Sky Dntl"); plurals ("Deserts Sky Dentals",
+  "Smile Dentals Kit"); "and" for "&" ("Sky and Sun Whitening" for "Desert Sky & Sun Dental"); domain names
+  ("desertskydental.com", "www.desertskydental.com"); and camelCase embedded in a longer name ("DesertSkyDental
+  Whitening Kit", "DesertSky Whitening Kit", "Desert Sky Dental Whitening Kit" for "DesertSkyDental", "DesertSky" with
+  alternateName "DentalKit", "SkySpa Whitening Kit", "ABCDental Kit", "HollisLaw Gift Card", "TheCompany Kit", "Co Lab
+  Kit"). **They are safe now**: on a business page each is `needs_review` (`rating_needs_person`), never `valid`, and
+  generation writes no stars for any of them. Making them `invalid` would need fuzzy matching, which this module does
+  not do.
+- **Tests.** `test_h8_glued_corporate`, `test_h8_unglued_keys`, `test_h8_corporate_only`; a property test that with a
+  business present (client name, business node, or both) the agent and the oracle never return `valid` for any rating
+  or review in six shapes (top-level, nested, untyped, itemReviewed Review and AggregateRating) over the 42-row
+  a8_ascii corpus (domain rows on `.test`) plus 120 random names; flag ON never writes stars on a business page (the
+  business from the client, a business node, an untyped named node, or an unreadable script; agent and oracle);
+  `_rating_paths` coverage; pool tests `Round8` (no stars written on a business page, stars on some pages with none, no
+  rated script valid on a business page, rated markup still valid without one). Earlier unit tests that expected stars
+  or `valid` rated markup now run on pages with no business, or expect `rating_needs_person`.
+- **Checks before commit.** Agent and oracle on all round-8 repros: h8_glued_corporate 6/6 `invalid`, h8_corporate_only
+  5/5 `needs_review` (controls `invalid`), a8_ascii 0 leaks of 42, sweep8 287,218 code points 0 valid and 0
+  disagreements, tw8 0 rated, heldout8 12 seeds 0 mismatches; forced flag-on over dev-a/b/c and both cert seeds: 0
+  pages with a client business carry stars.
+Bars after round 8 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 9 for SEO-X3 (Nov 28 2026, Inquisitor on 58ed0744): flag OFF clean, every earlier repro and the held-out
+seeds held; two Highs, both misses of the round-8 business detector (H1: schema.org's context aliases `type` / `id`
+hide a Dentist node; H2: a business marked up as a Person), plus review items (a business named only in page text, a
+missing or unavailable client record, a Brand or a string publisher, an untyped nameless node, and the oracle less
+safe than the agent on four hostile shapes). **Lead ruling (final): stop proving "no business on the page".**
+- **The validator never returns `valid` for rating or review markup, on any page.** The best is `needs_review` with
+  `rating_needs_person`; proven self-serving or fake is `invalid`. Every other markup type (Product, Offer,
+  LocalBusiness, Organization, FAQPage, BreadcrumbList, ...) keeps its own rules. Rating markup is found wherever and
+  however it is written (`_rating_paths`; the oracle's `_stars` and the generator's `_star_paths` are written apart):
+  a node whose `@type` or alias `type` names a rating or review (AggregateRating, Review, Rating,
+  EmployerAggregateRating, ...); any key holding "rating", "review", "interactionStatistic" or "interactionCounter" in
+  any case, IRI, compact (`schema:`) or aliased form (aggregateRating, review, reviews, ratingValue, reviewCount,
+  starRating, ...); an `@context` holding one. The topmost such place is reported. A script that is already
+  `invalid` gets no extra finding.
+- **Rating generation is disabled for the MVP.** `generate_ratings=True` raises ValueError ("rating generation is not
+  available in this release; see ADR 0017 X3"). The flag stays in the signature (default False) so a later release
+  can bring it back. Every product rating and review in the client data is refused `ratings_generation_off`; a
+  business's own rating and reviews stay `self_serving_review`. No AggregateRating, Review or rating-like property is
+  ever written, at any depth. A Product now needs a shown Offer to be written (no rating can stand in for it).
+  **Rationale:** every round found another way a page can contain a business (aliases, Person markup, page text, a
+  missing client record, Brand, string publishers, nameless nodes), and a client loses more from fake or
+  self-serving stars than from a person checking them.
+- **Simplified.** The flag-ON generation path, the generation-side rating checks (fake rating, fake review, shown
+  summary, cannot_verify, business-authored review) and the business-page detector are removed. Identity
+  (`_Identity`) is kept ONLY as the invalid classifier: `classify` returns "self" (a business type, a business @id,
+  or a business name key) or "other"; the unverified / unverifiable nets of rounds 3-8 (word nets, two-word runs,
+  host+fragment, corporate-only words, unknown nodes, unreadable pages) and the `business_unverified` /
+  `identity_unverifiable` codes are gone, because every rating they guarded is now `rating_needs_person` anyway.
+  Kept and slightly extended: the classifier reads schema.org's `type` / `id` aliases (H1 is now `invalid` when the
+  rated item carries the Dentist's @id), and a non-ASCII name keys on itself, NFKC and case-folded (so "Großhaus" and
+  "Grosshaus" are one name; other non-ASCII look-alikes go to a person). The validator's own rating checks
+  (`fake_rating`, `not_on_page`, scales and counts, business-authored reviews) still run and still make markup
+  `invalid`. A rated item the classifier no longer calls unverified is checked like any rated item, so some planted
+  cases (a near-miss @id, an untyped or empty-type node, a `["Product", X]` mix) now report what the checker finds
+  there (`unknown_type`, `not_on_page`) instead of an identity code.
+- **Oracle and key.** The oracle's `Ident` is cut to its own self-only rule (also reading the aliases); `derive_generation`
+  raises on a flag-ON page, writes no stars, and requires an Offer; `check_script` adds `rating_needs_person` from its
+  own scan. The pool has no flag-ON pages any more (`generate_ratings` is False everywhere; the round-8 `/biz:none`
+  pages and the flag-ON patches are removed), so stars are generated nowhere; every rated script that is not invalid
+  carries `rating_needs_person` in the key.
+- **Tests.** `generate_ratings=True` raises (run and generate; the flag is still in the signature); generation never
+  writes AggregateRating, Review or any rating-like key at any depth (every page of four pool seeds, and pages whose
+  client data holds business and product ratings); the 19 rp9 hiding paths, the h9 alias and Person cases, the d9
+  detector cases and the o9 oracle-safety shapes are never `valid` for agent or oracle; a randomised property test
+  (720 random rating documents: random keys, IRI and compact keys, aliases, types, nesting, `@graph`, lists, next to
+  the h9/d9/o9 companions and the a8 names) finds no `valid`; other markup types keep their rules. Earlier tests of
+  removed behaviour were converted (generation now refuses `ratings_generation_off`; identity cases are judged as
+  self-serving or not, with every rating also `rating_needs_person`); the round helpers `r1` / `r2` / `r4` judge the
+  other rules with `rating_needs_person` set aside and assert it is present.
+Bars after round 9 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 10 for SEO-X3 (Nov 28 2026, Inquisitor on a48ce9a6): every rating check held (never valid in a
+1,428-script fuzz; no rating key generated). Two Highs in non-rating rules, shared by the oracle.
+- **H1 (n10_offpage_name_fields)** `legalName` and `alternateName` on a LocalBusiness or Organization were accepted
+  and never checked: off-page text, and even `legalName: 12345`, was valid. Both are now checked like `name`: off-page
+  text is `not_on_page`, every string of an `alternateName` list must be shown (each at its index), and a value that
+  is not text (a number, an empty list, a language map) is `invalid_value`. **Systemic fix:** every property of every
+  allowlist (`_KNOWN`, plus `_LOCAL_EXTRA` for local businesses) was audited; apart from `NOT_CONTENT` (@context, @type,
+  @id) each is checked against the page or forces `needs_review` (the rating kinds always carry
+  `rating_needs_person`). A new test walks every allowlist of the agent and of the oracle (`PROPS`): each content key
+  is set in turn to off-page text and to a number on a valid baseline, and the result must never be valid for
+  either; another test requires a baseline for every allowlist kind, so a new key or kind without a check fails the
+  suite. Run against the round-9 code, the walk fails on exactly `legalName` and `alternateName`.
+- **H2 (n10_address_floor)** a LocalBusiness with an empty or partial PostalAddress was valid. **Ruling:** the four-part
+  floor (street, locality, region, postal code) binds validation as well as generation: each missing part is
+  `incomplete_address` (`invalid`, at `["address", part]`), and each present part must still be on the page. An
+  Organization's address is not held to the floor (generation does not require one either).
+- **Oracle, pool, tests.** The oracle applies both rules in its own code. Planted in the pool as business markup
+  mutations `legal_name_offpage`, `legal_name_number`, `alternate_name_offpage`, `address_partial`, `address_empty`
+  (on an Organization the address cases plant no finding); the round-5 unreadable `alternateName` form is now
+  `invalid_value` in the key. X3 pins re-pinned only. The two repros are unit tests (agent and oracle), with controls
+  (shown names stay valid; an Organization address is not floored).
+Bars after round 10 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 11 for SEO-X3 (Nov 28 2026, Inquisitor on bd7da673): all 84 on-page probes, the allowlist walk, fresh
+seeds and 12k hostile calls held. Two Highs, both from `@type` lists where only one element was checked (the oracle
+shared both).
+- **H1 (n11_type_order_floor)** `["Organization", "Dentist"]` was held to Organization rules (the first business type
+  in the list), so the LocalBusiness address floor was skipped. **H2 (n11_multitype_unknown)** an extra or unknown
+  second type passed on 7/7 kinds (`["Offer", "AggregateOffer"]` included), and `["Dentist", "Product"]` with no
+  offers was valid.
+- **Rule, every node, top level and nested:** the rules of EVERY listed type apply; a listed type that is unknown or
+  not allowed in that position is `unknown_type` (`needs_review`); a LocalBusiness-family type anywhere in the list
+  brings the four-part floor (and priceRange); Product brings Product's requirements; a property must be allowed by
+  at least one listed type and must pass every check that applies; the same finding from two types is reported once;
+  the verdict is the strictest. At the top, the kinds with rules are the business types, Product, FAQPage,
+  BreadcrumbList, Review and AggregateRating; in a nested position only that position's types are allowed (an Offer,
+  a Brand or Organization brand, a PostalAddress, a Question, an Answer, a ListItem, a Review, a Rating, a Person or
+  Organization author; a rated `["Product", X]` item is checked as a Product and X is `unknown_type`). The oracle
+  applies the same rule in its own code.
+- **Review items.** Any `@id` that is not non-empty text (an object, a list, a number, a bool, "") is `invalid_value`,
+  anywhere in a script; `sameAs: []` is `invalid_value`.
+- **Ruling, disclosed: plain text shown on the page is not rating markup.** Generation may write shown text such as
+  "Rated 5 stars by our customers" into a description, a brand name or an FAQ answer, and the validator accepts it
+  there; it is not an AggregateRating or a Review and earns no stars. The one exception is `priceRange`, which must
+  be a price-range value ("$" to "$$$$", or two amounts with a currency: "$10-$50", "USD 10-50", "10-50 USD"); stars
+  or other text there are `invalid_value` in validation and `invalid_client_value` in generation.
+- **Pool.** List-typed cases are planted for every kind: business (`type_list_org_first`, `type_list_unknown`,
+  `type_list_business_product`, `address_type_list`), product (`type_list_unknown`, `offer_type_list`,
+  `brand_type_list`, `review_type_list`), FAQ (`type_list_unknown`, `question_type_list`, `answer_type_list`) and
+  breadcrumb (`type_list_unknown`, `listitem_type_list`), with `id_object`, `id_empty`, `same_as_empty` and
+  `price_range_stars`; `rated_item_mixed_unknown` now also carries `unknown_type`. The about page now walks the home
+  page's per-seed business-mutation order from the other end, so the two kinds together cover the longer list on the
+  dev seeds. X3 pins re-pinned only. The two repros are unit tests (agent and oracle), with valid single-type
+  controls.
+Bars after round 11 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 12 for SEO-X3 (Nov 28 2026, Inquisitor on 49df26de): the multi-type rule held over 62 cases and a
+976-script fuzz; fresh seeds and the hostile run held. One narrow High and two review items.
+- **High (n12_type_bound_oracle_laxer):** the agent reads at most `MAX_TYPES` (16) entries in an `@type` list, the
+  oracle had no bound, so for 17 or more types the oracle said valid where the agent said `needs_review`. The oracle
+  now has the same cap. **Documented limit: a script's `@type` list may hold at most 16 types**; a longer list is not
+  read, the node is `unknown_type` (`needs_review`) and none of its listed types' rules run, in agent and oracle.
+- **priceRange digits are ASCII only** (`[0-9]`, not `\d`, in agent and oracle: Arabic-Indic or full-width digits are
+  rejected), and a currency code must come from a fixed ISO 4217 list (`ISO_4217`, 181 active codes, funds and
+  special codes, USD, CAD, MXN, EUR and GBP among them). The rest of the rule is unchanged. **Disclosed
+  over-rejection:** "€", "£" and other currency signs, thousands commas ("$1,000-$2,000") and words ("$10 to $50")
+  are not accepted as a price range; such a value is `invalid_value` (`invalid_client_value` in generation).
+- **An @id made only of invisible characters is empty:** format (Cf) and default-ignorable characters (soft hyphen,
+  U+034F, variation selectors, Mongolian selectors, Hangul fillers, Khmer inherent vowels, U+2060-206F, tags) are
+  dropped and outer spaces stripped before the emptiness check; such an `@id` is `invalid_value`. An @id with visible
+  characters is still read as itself.
+- Tests: the repro (16, 17 and 32 types at the top, on an Offer and on a PostalAddress, agent and oracle), price-range
+  digit and currency cases, invisible-only @ids and a visible control. The pool key is unchanged (no planted value
+  reaches these edges), so no pin moved.
+Bars after round 12 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 13 for SEO-X3 (Nov 28 2026, Inquisitor on 1a31fb05): everything held but one narrow High.
+- **High (n13_fff0_id):** an @id made only of U+FFF0..U+FFF8 (default-ignorable, category Cn, missing from the
+  round-12 list) was valid in both readers; U+2800 (Braille blank), U+FFFC and a lone combining mark also passed
+  (review). **New rule, replacing the round-12 list and the Cf check:** an @id is read only when, after stripping
+  surrounding whitespace, it holds at least one visible ASCII character in `[!-~]`; anything else (an @id of
+  invisible, format, unassigned, Braille-blank, object-replacement or combining characters, or ideographic spaces) is
+  `invalid_value`. No invisible character is listed one by one any more. The oracle applies the rule in its own code.
+  An @id with a visible ASCII character and an invisible one is still read as itself.
+- **Info:** XCG (the Caribbean guilder) is added to the ISO 4217 list in both readers; a reversed price range (the
+  low amount above the high, such as "$50-$10") is rejected in both, in validation and generation.
+- Tests: U+FFF0..U+FFF8, U+2800, U+FFFC, a lone combining mark, U+200B, U+00AD (all invalid), "#acme" and a full URL
+  (valid), XCG and reversed ranges. The pool key is unchanged, so no pin moved.
+Bars after round 13 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

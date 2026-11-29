@@ -21,6 +21,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
 | SEO technical: redirects | SEO-X4 | 50 fictional sites per seed, each a migration map of 10-16 old URLs (at least 500 URL rows): the old URL list with content keys, the new site's live pages with keys, and the crawl (status, Location as sent, absolute or root-relative, and the 200 body's key). Same-host clean-ups, restructures and host moves; folder and legacy query paths. 404/410, redirects to a 404, chains of 2-4 hops, loops, existing redirects to the home page or a parent, 200 "not found" pages, temporary redirects, case and trailing-slash variants, query URLs sharing one path. Traps: the same URL in another form (host case, :443, empty path) needs no redirect; a topic the new site lacks is never sent home or to its parent. Dependency failures: no crawl row, a failed fetch, 5xx/429/403, a lost hop, a redirect with no Location | Per old URL: state, hops, action (none / redirect / person), the one target and the reason |
+| SEO schema pages | SEO-X3 | 320 pages (128 product, 64 FAQ, 64 home, 64 about) with the client's structured data, the page's visible content model, the requested types and, on about 105 pages (about 125 scripts per seed), the JSON-LD already there. Planted: a value not shown, a stale price, a name shown in capitals, a missing address part, self-serving business reviews (shown on the page), five kinds of fake rating, fake reviews, unsupported types, unreadable page content, unloadable client data, and in existing markup bad or missing contexts, missing required properties, a "$" price, a lower-case currency, out-of-range ratings, self-serving review markup (nested or a standalone Review of the business), unknown types and properties, broken JSON and duplicate keys; since AEGIS round 1 also an off-page Product under a standalone Review, an empty offers list, a bestRating equal to the value, a rating count that is not shown or below the review count, a review on another scale, a rating of the business nested in a Product, by list `@type`, by `@id` or by a Product carrying the business's name, a nested AggregateOffer, a "</script" breakout, a truncated breadcrumb, a summary or review shown out of 10, a phone run with words and a client phone with words. Traps: a phone in another format, double spaces, "49.9" for "49.90", product reviews, a shown review the client does not hold, all reviews shown with their mean, the last breadcrumb without a link, the http context, a context with a trailing slash, a price as a JSON number | Per page: the exact JSON-LD blocks, every refusal (type, property, reason, list index), and per existing script the verdict (valid / invalid / needs_review) and the exact findings (code and path) |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
@@ -31,6 +32,7 @@ English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and 
 (SEO-X4: walks every old URL through the crawl with its own `urllib.parse` normalisation and re-derives the state, hops,
 action, target and reason from the three lists alone; the generator writes each answer from the class it planted, never
 by running rules). The oracles rebuild **every
+English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions) and `poolgen/schema_pages_oracle.py` (X3: rebuilds every block, refusal and script verdict from the page with its own matching, rating and validation rules). The oracles rebuild **every
 field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`; pool-B
 classes are re-derived too; F3's `need` is the caller's purpose, a label the oracle only bounds to the allowed
 vocabulary), and require the rows to match the subjects one to one.
@@ -149,6 +151,62 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   digits inside a correctly shaped generated id (hash output).
 - **`build verify`** now fails when no dev seed is pinned, or when a seed's pins do not name exactly the generated
   files. It still proves the output has not drifted from the pins, not that the pins are right; the oracles do that.
+
+## SEO-X3 schema pages: how the answers are proven (Nov 28 2026)
+- The generator builds each page's correct block from the client data, then plants one change (a value hidden, altered
+  or added; a rating made fake; a dependency failed) and records its exact effect; existing markup is the correct block
+  with one planted fault. `poolgen/schema_pages_oracle.py` re-derives every block, refusal and script verdict from the
+  page alone (its own text, phone, price, review, rating and JSON-LD rules) and must agree row for row; it shares only
+  `common` with the generator, and the agent imports neither.
+- `tests/test_schema_pages.py` changes every key field (and, row by row, every block property, refusal reason and ref,
+  verdict and finding), adds and drops rows, corrupts the page (negative controls), and checks a fresh seed shares no
+  ids or seed text. 60 sweep seeds agreed with zero disagreements on Nov 28 2026.
+- **The schema.org context is a placeholder** in these files (`{SCHEMA_ORG_HTTPS}`, `{SCHEMA_ORG_HTTP}`): the
+  fixture-safety scan admits only reserved hosts, so "schema.org" cannot appear. Graders replace the placeholder before
+  the agent reads a script (`schema_pages_oracle.expand`). Image addresses carry no file extension for the same reason.
+- **AEGIS round 1 (Nov 28 2026):** every round-1 case is planted (see ADR 0017); markup mutations now run in turn per
+  page kind, so each is planted at least once across the DEV seeds. The Unicode separator and invisible cases cannot be
+  planted (the fixture-safety scan admits only printable ASCII and the Spanish letters) and are unit-tested in seo-py.
+  The telephone in the key is the text the page shows.
+- **AEGIS round 2 (Nov 28 2026):** also planted: a client product carrying the business's name (no stars written), a
+  review of the business by an absolute `@id` and by an `@id` declared inside `@graph`, and a rating whose `ratingCount`
+  is below the shown reviews. The oracle resolves `@id` against the page URL and reads business nodes at any depth.
+- **AEGIS round 3 (Nov 28 2026):** also planted: a client product named with the legal name found only in the page's
+  existing Organization markup, a review of the business by an @id written with an upper-case host and :443, and a
+  business declared only as a product's brand (that product valid, a starred Product carrying the business @id
+  invalid). The key writes the price as the page shows it. The oracle's `Ident` mirrors the agent's one identity
+  function: URL normalisation, every node including brand and author, unknown-type nodes.
+- **AEGIS round 4 (Nov 28 2026):** the oracle's identity is now written apart from the agent's and stricter (see ADR
+  0017); also planted: a rated item typed ["Product", X], an unreadable business script next to a rated product (and no
+  stars generated on any product page whose markup cannot be read), dot-segment, percent-encoded, trailing-dot and IDN
+  forms of the business @id, a near-miss @id (same host and fragment), and a review by the business. The backslash @id
+  form is not plantable (the fixture-safety scan cannot read a host written with backslashes).
+- **AEGIS round 5 (Nov 28 2026):** rating generation is off by default in the agent. Each page now carries
+  `generate_ratings` (graders pop it and pass it to `run`); about half of the plain product pages are generated with it
+  off (no ratings, `ratings_generation_off`), the rest with it on. Also planted: business names in markup in six JSON-LD
+  forms (list, @value, language map, legalName, alternateName list, an unreadable form), spelling variants of the
+  business name, a product sharing one long word with it, and named business nodes with no type, an empty type or an
+  aliasing context object. The oracle reads every string of a business-ish node as a candidate name.
+- **AEGIS round 6 (Nov 28 2026):** planted: a business and product sharing a word with digits ("Area51"). The oracle
+  keys names under both lower() and casefold(), drops marks before case, and sends other-script names to a person; the
+  mark, ß and other-script cases are not plantable here (fixture-safety scan) and are unit- and property-tested in
+  seo-py.
+- **AEGIS round 7 (Nov 28 2026):** identity is compared in ASCII only in both the agent and the oracle (any character
+  above U+007F in a name, with a business present, goes to a person); the accented `product_name_variant_self` case is
+  now `business_unverified` in the key.
+- **AEGIS round 8 (Nov 28 2026):** with a business on the page (client business data, a business-ish node, or an
+  unreadable script) no rating or review is `valid` (`rating_needs_person`, unless proven self-serving) and none is
+  generated, flag on or off. About half of the flag-on plain rating pages carry no client business (`/biz:none` in the
+  case label); they are the only pages where stars are written.
+- **AEGIS round 9 (Nov 28 2026), final:** rating and review markup is never `valid` on any page (`rating_needs_person`
+  at best; self-serving or fake is `invalid`), and rating generation is not available: every page has
+  `generate_ratings` False, no star is generated anywhere, and every client rating is refused
+  `ratings_generation_off`. The round-8 `/biz:none` pages are gone; the identity codes `business_unverified` and
+  `identity_unverifiable` no longer appear in the key.
+- **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
+  exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
+  appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count
+  edges). Only one fault is planted per script, and existing markup is planted on complete pages only.
 
 ## Use
 
