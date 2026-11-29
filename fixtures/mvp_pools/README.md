@@ -20,14 +20,19 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
+| RR-P4 recurrence timelines | RR-P4 | 120 client timelines of 6-9 monthly runs: the fixes RR-P1 verified (RR-S3 tap-to-call, abandoned-cart coverage, and contact-type RR-S1/S2 fixes), consent records and the data each run read (RR-S3 page models with 1-3 render attempts, store orders). Planted: recurrences after a theme update, an app reinstall or a staff edit, re-fixed recurrences, a flaky first render with a clean retry (NOT a recurrence), pages never fully rendered, rate-limited and missing reads, a tel fix masked by a phone image, other faults on a fixed page, fixes verified mid-timeline, cart months with no evidence, stale pre-fix and repeated orders, revoked consent, a skipped month in about a third, unfixed businesses for the full scan | Per scheduled run: still fixed, recurred (with evidence), unchecked and why, not yet due, newly found, unscanned reads, detection time and the 24 h alert deadline |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
 `poolgen/oracle.py` (pool B, call bank), `poolgen/frontdesk_oracle.py` (F2, F3, F4, F5), `poolgen/seo_local_oracle.py`
 (L4, L5, using its own address, city/state/ZIP, website and phone normalisation), `poolgen/local_ops_oracle.py` (L1 by
 diffing each listing against the record and reading the edit log; L6 from the scenario, with its own message patterns,
-English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) and `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions). The oracles rebuild **every
-field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`; pool-B
+English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only), `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions) and `poolgen/recurrence_oracle.py`
+(RR-P4: plans the monthly slots from the schedule, reads each fault off the page model with its own copy of the
+tap-to-call rules and each abandoned cart off the orders in the run's window, and applies the consent, skip and
+evidence rules; `tests/test_recurrence.py` tampers every field of 40 timelines' reports and checks every planted
+recurrence is flagged at the next run that happened). The oracles rebuild **every
+field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`, RR-P4's `planted` scenario labels, whose fix ids it checks; pool-B
 classes are re-derived too; F3's `need` is the caller's purpose, a label the oracle only bounds to the allowed
 vocabulary), and require the rows to match the subjects one to one.
 - `tests/test_key_tamper.py` changes each field of the answers (once per field and type; the call bank's caller name
