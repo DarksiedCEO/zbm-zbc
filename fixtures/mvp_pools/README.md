@@ -20,6 +20,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
+| SEO commerce: shopping feed | SEO-C1 | 24 stores per seed (about 600 feed rows) with a Shopify-like catalog snapshot, the Merchant Center feed rows and, for most stores, diagnostics. Every row is a valid product given one planted class or left a control: GTIN check digit, length, characters and GS1 prefix; price and currency format; the availability enum; image and landing links; shipping; apparel attributes by category and country; variants without item_group_id; used goods without condition; prices or stock that contradict the catalog. Traps: GTIN-8/12/13/14 and ISBN, identifier_exists=no, an MPN only, sale windows in the past, future or exactly at `as_of` (time is an input), variants sharing an item_group_id, formatting-only price forms. Dependency failures: diagnostics unavailable or timed out, catalog unavailable | Per row: verdict (error / needs_review / pass) and every error, review and notice code; per store: status (complete / feed_only / degraded), reasons and unmatched diagnostics |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
@@ -48,6 +49,12 @@ vocabulary), and require the rows to match the subjects one to one.
   fixes, 120 seeds of pool B, L4, L5 and F4, 150 of the call bank and 200 of L1 and L6. Earlier sweeps caught and fixed:
   - four planting gaps (review trend, review reply rate, the DM 24-hour boundary, the form-reply 4-hour boundary);
   - a call-bank flag that marked a corrected callback on calls where no number is spoken.
+- **SEO-C1 (Nov 29 2026):** `poolgen/feed_products_oracle.py` rebuilds every field of every C1 answer row (each
+  row's verdict and its error, review and notice codes; each store's status, reasons and unmatched diagnostics) from
+  the feed rows, catalog and diagnostics with its own price, GTIN, date, URL, category and shipping rules; it never
+  reads the planted class. `tests/test_feed_products.py` tampers each answer field (store fields on every store, row fields on every 7th row), corrupts the feed (negative
+  controls), moves the clock (the sale-window answers change), and checks 5 more seeds. Not generated (the fixture
+  scan forbids them): dashed or spaced GTINs and any non-ASCII value; the agent's unit tests cover those.
 
 ## AEGIS review (Nov 25 2026, subject e41e57b5)
 Test-verification and Inquisitor found that:
