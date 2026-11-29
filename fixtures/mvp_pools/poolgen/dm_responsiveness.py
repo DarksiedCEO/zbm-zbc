@@ -17,8 +17,15 @@ Ground truth is planted:
   converts local time with a fixed 2026-2027 DST table;
 - per planned test it plants what the person did (a clean send at a planted delay and app-clock skew, or one fault)
   and what the business did (a planted reply delay and roles), and writes the status and score from those plants
-  with the documented precedence. Reply delays are bounded so every planted reply lands before the next ZBM message
-  on its channel, except the ``crosses_next`` trap, whose late reply is credited to the next test by design;
+  with the documented precedence. Reply delays are bounded so every planted reply lands at least a minute before
+  the next ZBM message on its channel and before consent ends (expiry or revocation), except the ``crosses_next``
+  trap, whose late reply lands after the next test went out. A post-pass over the planted messages then applies the
+  attribution rule: a reply after the next ZBM message to an unanswered test, and the next test's first reply while
+  the earlier one is still unanswered, are credited to neither (``reply_attribution_ambiguous``);
+- each business has a configured list of automated texts (``automated_texts``, sometimes empty). A human label on a
+  text that, compared after NFKC, casefolding and whitespace collapsing, equals a configured or exported automated
+  text is planted as ``label_conflict`` (exact copies, case and whitespace variants, and a configured text with no
+  automated copy in the thread);
 - ``dm_responsiveness_oracle`` re-derives every answer from the record alone.
 
 Time: instants are UTC ``YYYY-MM-DDTHH:MM:SSZ``. About 1 business in 15 is in a zone the agent does not support.
@@ -28,6 +35,7 @@ One window set reaches 00:30-03:30, so on the DST dates its slot is skipped or r
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from datetime import date, datetime, timedelta
 
 from . import common
@@ -35,7 +43,7 @@ from .common import Stream
 from .verticals import NAME_SUFFIX, NAME_WORDS, VERTICAL_IDS
 
 POOL_ID = "dm-responsiveness"
-ENGAGEMENTS = 300
+ENGAGEMENTS = 400
 
 CHANNELS = ("instagram_dm", "facebook_message")
 SENDERS = {"instagram_dm": "zbm_media_ig", "facebook_message": "zbm_media_fb"}
@@ -133,9 +141,20 @@ WINDOW_SETS = (
 ANCHORS = (date(2026, 10, 27), date(2026, 12, 1), date(2027, 1, 12), date(2027, 3, 9), date(2027, 3, 2))
 SEND_TOL_S = 900
 DAY_S = 86400
-GAP_S = DAY_S + SEND_TOL_S
+GAP_S = 2 * DAY_S + SEND_TOL_S                 # 48 h 15 min between planned tests on a channel
 SKEW_S = 300
 _EPOCH = datetime(2000, 1, 1)
+
+
+def _fold(text: str) -> str:
+    """Comparison form for automated texts (NFKC, invisibles dropped, casefold, NFKC, whitespace collapsed)."""
+    kept = [ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf"]
+    return " ".join(unicodedata.normalize("NFKC", "".join(kept).casefold()).split())
+
+
+def _variant(s: Stream, text: str) -> str:
+    """The same text as a person might relabel it: exact, or with case or whitespace changed."""
+    return s.pick([text, text + " ", " " + text, text.upper(), text.replace(" ", "  ", 1), text.lower()])
 
 
 # ---------------------------------------------------------------- time (fixed table, written apart from the agent)
@@ -272,10 +291,11 @@ SEND_PLANTS = ("clean",) * 20 + ("record_missing", "duplicate_record", "record_c
                                  "thread_text", "outbound_missing", "duplicate_send", "edited", "wrong_sender",
                                  "skew_big", "late", "early", "edge_send", "edge_skew")
 VERIFIED_SENDS = ("clean", "edge_send", "edge_skew")
-REPLY_PLANTS = ("human_fast",) * 4 + ("human_medium",) * 2 + (
+REPLY_PLANTS = ("human_fast",) * 7 + ("human_medium",) * 3 + (
     "edge_24h", "edge_24h_plus", "human_slow", "auto_then_human", "away_only", "instant_faq_only", "nothing",
-    "unlabeled", "label_conflict", "unknown_sender", "crosses_next")
-LAST_ONLY = ("short_nothing", "short_human", "export_on_reply", "export_exact_24h", "export_24h_minus")
+    "unlabeled", "label_conflict", "configured_mislabel", "unknown_sender", "unknown_sender_auto", "crosses_next")
+LAST_ONLY = ("short_nothing", "short_human", "export_on_reply", "export_exact_24h", "export_24h_minus",
+             "export_on_24h_reply")
 # the send plants, in the order the key reports their reason (record first, then the thread, then the outbound)
 SEND_REASON = (("duplicate_record", "duplicate_record", "void"), ("record_missing", "record_missing", "incomplete"),
                ("record_channel", "channel_mismatch", "void"), ("record_text", "text_mismatch", "void"))
@@ -358,6 +378,9 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         horizon = s.between(7, 21)
         plant, consent, ig, fb, requested, cs = _consent(s, seed, i, bid, now, ig, fb, windows, slug)
         handles = {"instagram_dm": ig, "facebook_message": fb}
+        cfg = s.child("config")        # the business's configured automated texts (away message, instant reply)
+        automated_texts = ([] if cfg.chance(1, 3) else
+                           [REPLIES[k][language][0] for k in ("business_away_message", "meta_instant_reply")])
 
         # --- the consent gates, from the plants
         tz_ok = tz in ZONES
@@ -388,6 +411,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             capped = requested - n
             picked = _select(cands, n, usable)
             unplaced = n - len(picked)
+            lines = [_t(consent[f]) for f in ("expires_at", "revoked_at") if consent.get(f)]
+            cend = min(lines) if lines else None
             for (u, local, kind), ch, k in picked:
                 ref = f"T-{used + k + 1:04d}"
                 tests.append({"ref": ref, "channel": ch, "sender": SENDERS[ch], "to": handles[ch], "at": _iso(u),
@@ -395,6 +420,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                               "local_time": local.strftime("%Y-%m-%dT%H:%M"), "kind": kind,
                               "text": ENQUIRIES[vertical][language][k % 2] + " " + TAG[language].format(ref=ref)})
 
+        if gates:
+            cend = None
         rec_list, msgs, results, violations = [], {c: [] for c in CHANNELS}, {}, []
         seq = [0]
 
@@ -432,7 +459,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             skew = {"skew_big": hs.pick([-1, 1]) * hs.pick([SKEW_S + 1, hs.between(SKEW_S + 2, 1800)]),
                     "edge_skew": hs.pick([-SKEW_S, SKEW_S])}.get(sp, hs.between(-240, 240))
             sends[t["ref"]] = (sp, planned + timedelta(seconds=delay), skew)
-        zbm_times = {c: [] for c in CHANNELS}
+        zbm_times, out_seq = {c: [] for c in CHANNELS}, {}
         for t in tests:
             sp, sent, skew = sends[t["ref"]]
             ch = t["channel"]
@@ -449,6 +476,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             if sp == "thread_text" and out == t["text"]:
                 out = t["text"] + "."
             say(ch, sent, "zbm", OTHER_SENDER if sp == "wrong_sender" else SENDERS[ch], out, sp == "edited")
+            out_seq[t["ref"]] = seq[0]
             zbm_times[ch].append(sent)
             if sp == "duplicate_send":
                 second = sent + timedelta(seconds=60)
@@ -465,7 +493,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
 
         # crosses_next can only be planted on a verified test whose next test on the channel is verified too
         tests_on = {c: [t for t in tests if t["channel"] == c] for c in CHANNELS}
-        carried, export_at, last_only = {}, {}, {}
+        carried, last_only, ends = {}, {}, {}
         for t in tests:
             ch, ref = t["channel"], t["ref"]
             sp, sent, skew = sends[ref]
@@ -479,11 +507,12 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             if reason is None:
                 reason = next((r for p, r, _st in OUTBOUND_REASON if p == sp), None)
             end_by = next_zbm(ch, sent)
-            limit = end_by - timedelta(seconds=60) if end_by else None
+            bound = min([x for x in (end_by, cend) if x is not None], default=None)   # next ZBM message or consent end
+            limit = bound - timedelta(seconds=60) if bound else None
             if reason is not None:
                 status = {r: st for _p, r, st in SEND_REASON + OUTBOUND_REASON}.get(reason, "incomplete")
                 results[ref] = _result(ref, ch, status, reason)
-                if sp != "outbound_missing" and rp.chance(1, 3):
+                if sp != "outbound_missing" and rp.chance(2, 3):
                     # the business answers a test that is not scored: it is never credited
                     top = 7200 if limit is None else min(7200, int((limit - sent).total_seconds()))
                     if top > 120:
@@ -499,6 +528,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 r = rp.pick(REPLY_PLANTS)
                 if r == "crosses_next" and (sends[nxt["ref"]][0] not in VERIFIED_SENDS or nxt["ref"] in carried):
                     r = "nothing"
+            if r == "configured_mislabel" and not automated_texts:
+                r = "nothing"
             room = None if limit is None else int((limit - sent).total_seconds())
             delays = {"human_fast": rp.between(0, 3600), "human_medium": rp.between(3601, DAY_S),
                       "edge_24h": DAY_S, "edge_24h_plus": DAY_S + 1, "human_slow": rp.between(DAY_S + 1, DAY_S + 700),
@@ -515,12 +546,20 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     at = at + timedelta(seconds=rp.between(1, 20))
                     say(ch, at, kd, handles[ch], REPLIES[kd][language][0])
                     auto = True
-                if r == "label_conflict":
+                if r == "label_conflict":       # a copy of the automated text, as is or in another case or spacing
                     say(ch, at + timedelta(seconds=rp.between(60, 600)), "business_human", handles[ch],
-                        REPLIES["business_auto_reply"][language][0])
+                        _variant(rp, REPLIES["business_auto_reply"][language][0]))
                     review = "label_conflict"
                 if r == "auto_then_human":
                     human_at = at + timedelta(seconds=rp.between(300, min(30000, (room or 30000) - 30)))
+            if r == "configured_mislabel":      # the business's configured text, labelled human, no automated copy
+                say(ch, sent + timedelta(seconds=rp.between(1, 20)), "business_human", handles[ch],
+                    _variant(rp, rp.pick(automated_texts)))
+                review = "label_conflict"
+            if r == "unknown_sender_auto":      # an automated message from an account that is not the business's
+                kd = rp.pick(AUTOMATED)
+                say(ch, sent + timedelta(seconds=rp.between(1, 20)), kd, "someone_else_page", REPLIES[kd][language][0])
+                review = "unknown_sender"
             if r in ("unlabeled", "unknown_sender"):
                 say(ch, sent + timedelta(seconds=rp.between(30, 3000)), "unlabeled" if r == "unlabeled"
                     else "business_human", handles[ch] if r == "unlabeled" else "someone_else_page",
@@ -544,12 +583,14 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                          "export_on_reply": sent + timedelta(seconds=rp.between(60, 7200)),
                          "export_exact_24h": sent + timedelta(seconds=DAY_S),
                          "export_24h_minus": sent + timedelta(seconds=DAY_S - 1),
+                         "export_on_24h_reply": sent + timedelta(seconds=DAY_S),
                          "short_human": min(human_at + timedelta(seconds=rp.between(1, 600)),
                                             sent + timedelta(seconds=DAY_S - 1)) if human_at else None}[r]
-                if r == "export_on_reply":
+                if r in ("export_on_reply", "export_on_24h_reply"):
                     say(ch, floor, "business_human", handles[ch], rp.pick(REPLIES["human"][language]))
                 last_only[ch] = floor
-            observed_to = min(x for x in (end_by, floor) if x is not None) if (end_by or floor) else None
+            observed_to = min(x for x in (bound, floor) if x is not None) if (bound or floor) else None
+            ends[ref] = (sent, out_seq[ref], observed_to)
             kw = {"sent_at": _iso(sent), "sent_in_business_hours": _open_at(hours, _to_local(tz, sent)),
                   "clock_skew_seconds": skew, "auto_reply_seen": auto}
             if review:
@@ -561,7 +602,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                                        within_24h=secs <= DAY_S,
                                        reply_in_business_hours=_open_at(hours, _to_local(tz, human_at)),
                                        finding=None if secs <= DAY_S else "dm_slow", **kw)
-            elif observed_to is not None and (observed_to - sent).total_seconds() < DAY_S:
+            elif observed_to is not None and (observed_to - sent).total_seconds() <= DAY_S:   # +24 h unobserved
                 results[ref] = _result(ref, ch, "unmeasured", "observation_too_short")
             else:
                 results[ref] = _result(ref, ch, "scored", None, outcome="no_human_reply", within_24h=False,
@@ -578,7 +619,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 violations.append({"item": f"record:{ref}", "reason": "unplanned_record"})
 
         # --- the threads and their export instants
-        threads = []
+        threads, exported_of = [], {}
         for ch in CHANNELS:
             if not handles[ch] or (not msgs[ch] and not tests_on[ch] and extra is None) or fault[ch] == "missing":
                 continue
@@ -604,6 +645,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             elif fault[ch] == "unordered":
                 exported = rows[-1][0] - timedelta(seconds=1) if rows else exported
             threads.append({"channel": ch, "exported_at": _iso(exported), "messages": items})
+            exported_of[ch] = exported
             for n, m in enumerate(items):
                 if m["role"] != "zbm":
                     continue
@@ -614,10 +656,33 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         if gates:
             violations += [{"item": f"record:{r['ref']}", "reason": "unconsented_record"} for r in rec_list]
 
+        # --- attribution: a reply may answer an earlier unanswered test, so it is credited to neither
+        known = {_fold(x) for x in automated_texts} | {_fold(m[2]["text"]) for c in CHANNELS for m in msgs[c]
+                                                         if m[2]["role"] in AUTOMATED}
+        for ch in CHANNELS:
+            rows = sorted(msgs[ch], key=lambda m: (m[0], m[1]))
+            replies = [(m[0], m[1]) for m in rows if m[2]["role"] == "business_human"
+                       and m[2]["sender"] == handles[ch] and _fold(m[2]["text"]) not in known]
+            zbms = [(m[0], m[1]) for m in rows if m[2]["role"] == "zbm"]
+            stop = min([x for x in (exported_of.get(ch), cend) if x is not None], default=None)
+            for t in tests_on[ch]:
+                ref, res = t["ref"], results[t["ref"]]
+                if ref not in ends or res["status"] == "needs_review":
+                    continue
+                sent, sq, observed_to = ends[ref]
+                ours = (sent, sq)
+                if res["outcome"] == "human_reply":
+                    prev = [z for z in zbms if z < ours][-1:]
+                    if prev and not any(prev[0] < x < ours and x[0] < sent for x in replies):
+                        results[ref] = _result(ref, ch, "unmeasured", "reply_attribution_ambiguous")
+                elif observed_to is not None and stop is not None and any(
+                        x > ours and observed_to <= x[0] < stop for x in replies):
+                    results[ref] = _result(ref, ch, "unmeasured", "reply_attribution_ambiguous")
+
         records.append({
             "fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "generator": common.GENERATOR_VERSION,
             "business_id": bid, "name": name, "vertical": vertical, "language": language, "time_zone": tz,
-            "business_hours": hours, "handles": handles, "consent": consent,
+            "business_hours": hours, "handles": handles, "automated_texts": automated_texts, "consent": consent,
             "request": {"tests": requested, "horizon_days": horizon}, "planned_at": _iso(now),
             "records": rp.shuffled(rec_list), "threads": threads,
         })

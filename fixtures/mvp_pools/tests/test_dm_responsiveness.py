@@ -57,7 +57,8 @@ class Shape(unittest.TestCase):
                          {"duplicate_record", "record_missing", "channel_mismatch", "text_mismatch", "thread_missing",
                           "thread_unreadable", "thread_text_mismatch", "outbound_missing", "duplicate_send",
                           "message_edited", "sender_not_zbm", "clock_skew_too_large", "sent_off_schedule",
-                          "unlabeled_message", "unknown_sender", "label_conflict", "observation_too_short"})
+                          "unlabeled_message", "unknown_sender", "label_conflict", "observation_too_short",
+                          "reply_attribution_ambiguous"})
         # an on-schedule send is inside a window by the planner's margin, so this reason is unit-tested only
         self.assertNotIn("sent_outside_consent", {x["reason"] for x in res})
         self.assertEqual({x["finding"] for x in res} - {None}, {"dm_slow", "dm_auto_reply_only", "dm_never"})
@@ -119,21 +120,79 @@ class Shape(unittest.TestCase):
         res = _results()
         self.assertTrue(any(x["reason"] == "observation_too_short" for x in res))
 
-    def test_a_late_reply_crossing_into_the_next_test_is_planted(self):
-        """The reply lands after the next test's outbound: the earlier test is not credited with it."""
+    def test_a_late_reply_crossing_into_the_next_test_is_credited_to_neither(self):
+        """The reply lands within 15 minutes after the next test's outbound, with no reply to the earlier test before
+        it: both tests are unmeasured (reply_attribution_ambiguous), never a fast reply to the later one."""
         hits = 0
         for r, k in _rows():
+            res = {x["ref"]: x for x in k["results"]}
+            texts = {t["text"]: t["ref"] for t in k["plan"]["tests"]}
             for th in r["threads"]:
-                ours = [m for m in th["messages"] if m["role"] == "zbm"]
+                msgs = th["messages"]
+                ours = [n for n, m in enumerate(msgs) if m["role"] == "zbm"]
                 for a, b in zip(ours, ours[1:]):
-                    later = [m for m in th["messages"] if m["role"] == "business_human"
-                             and oracle._t(b["at"]) <= oracle._t(m["at"]) <= oracle._t(b["at"]) + timedelta(minutes=15)]
-                    res = {x["ref"]: x for x in k["results"]}
-                    refs = [t["ref"] for t in k["plan"]["tests"] if t["text"] in (a["text"], b["text"])]
-                    if later and len(refs) == 2 and all(res[x]["status"] == "scored" for x in refs) \
-                            and res[refs[0]]["outcome"] == "no_human_reply":
+                    ra, rb = texts.get(msgs[a]["text"]), texts.get(msgs[b]["text"])
+                    if not ra or not rb:
+                        continue
+                    answered = any(m["role"] == "business_human" for m in msgs[a + 1:b])
+                    tb = oracle._t(msgs[b]["at"])
+                    late = [m for m in msgs[b + 1:] if m["role"] == "business_human"
+                            and tb <= oracle._t(m["at"]) <= tb + timedelta(minutes=15)]
+                    if late and not answered and res[ra]["reason"] == res[rb]["reason"] == \
+                            "reply_attribution_ambiguous":
                         hits += 1
+                    if late and not answered and res[rb]["status"] == "scored":
+                        self.fail(f"{rb} credited with a reply that may answer {ra}")
         self.assertGreater(hits, 0)
+
+    def test_the_key_never_credits_a_reply_after_consent_ends(self):
+        """AEGIS round 1, ruling 1 (keyrevoke.py on inq-s6-zz9): every credited reply is strictly before expiry and
+        revocation, on the DEV seeds, that seed and a fresh one."""
+        seeds = dict(SETS)
+        for extra in ("inq-s6-zz9", FRESH):
+            seeds[extra] = dm_responsiveness.generate(extra)
+        credited = 0
+        for seed, (recs, key) in seeds.items():
+            by = {k["business_id"]: k for k in key}
+            for rec in recs:
+                c = rec["consent"]
+                lines = [oracle._t(c[f]) for f in ("expires_at", "revoked_at") if c and c.get(f)]
+                for x in by[rec["business_id"]]["results"]:
+                    if x["outcome"] != "human_reply" or not lines:
+                        continue
+                    credited += 1
+                    reply = oracle._t(x["sent_at"]) + timedelta(seconds=x["first_human_reply_seconds"])
+                    self.assertLess(reply, min(lines), (seed, rec["business_id"], x["ref"]))
+            self.assertEqual(oracle.check(recs, key), [], seed)
+        self.assertGreater(credited, 20)
+
+    def test_tests_on_one_channel_are_planned_48_hours_apart(self):
+        for _r, k in _rows():
+            last = {}
+            for t in k["plan"]["tests"]:
+                if t["channel"] in last:
+                    self.assertGreaterEqual(oracle._t(t["at"]) - last[t["channel"]], timedelta(hours=48, minutes=15))
+                last[t["channel"]] = oracle._t(t["at"])
+
+    def test_label_conflicts_are_planted_with_variants_and_from_the_configured_list(self):
+        """A human label on an automated text: exact copies, case and spacing variants, and a configured text with
+        no automated copy anywhere in the record."""
+        exact = variant = configured_only = 0
+        for r, k in _rows():
+            auto = {m["text"] for t in r["threads"] for m in t["messages"] if m["role"] in oracle.MACHINE}
+            folded = {oracle._same(x) for x in auto}
+            for t in r["threads"]:
+                for m in t["messages"]:
+                    if m["role"] != "business_human":
+                        continue
+                    if m["text"] in auto:
+                        exact += 1
+                    elif oracle._same(m["text"]) in folded:
+                        variant += 1
+                    elif oracle._same(m["text"]) in {oracle._same(x) for x in r["automated_texts"]}:
+                        configured_only += 1
+        self.assertTrue(exact and variant and configured_only, (exact, variant, configured_only))
+        self.assertTrue(any(not r["automated_texts"] for r, _k in _rows()))
 
     def test_dst_dates_drop_the_night_slot(self):
         """On the fall-back and spring-forward dates the 00:30-03:30 window's slot (01:52) is repeated or its send
@@ -241,6 +300,9 @@ class Proof(unittest.TestCase):
 
     def test_an_oracle_that_counts_automated_replies_as_human_disagrees_with_the_key(self):
         self.assertTrue(self._mutant_disagrees("MACHINE", set()))
+
+    def test_an_oracle_that_compares_texts_exactly_disagrees_with_the_key(self):
+        self.assertTrue(self._mutant_disagrees("_same", lambda text: text))
 
     def test_an_oracle_without_the_skew_limit_disagrees_with_the_key(self):
         self.assertTrue(self._mutant_disagrees("SKEW_LIMIT", 10 ** 6))

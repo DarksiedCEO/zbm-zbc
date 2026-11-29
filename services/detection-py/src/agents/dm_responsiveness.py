@@ -35,7 +35,7 @@ limit cut). Candidate slots, in the business's local wall clock:
 Selection, test k = 0, 1, ...: the channel is ``usable[k % len(usable)]`` (``usable`` = CHANNELS order, consented
 and with a handle); it wants a business-hours slot when k is even and an after-hours slot when k is odd (spread
 across both); it takes the earliest slot of the wanted kind that is later than test k-1, on a local date no earlier
-test uses, and at least MIN_SAME_CHANNEL_GAP (24 h 15 min) after the previous test on the same channel; failing
+test uses, and at least MIN_SAME_CHANNEL_GAP (48 h 15 min) after the previous test on the same channel; failing
 that, the earliest such slot of the other kind; failing both, planning stops and ``unplaced_no_slot`` says how many
 were not placed. So the plan never exceeds the consented count, never leaves the windows, and never uses a channel
 outside the consent.
@@ -69,17 +69,29 @@ list of messages (instant, role, sender, text, edited) and the export instant (t
   app's ``sent_at``, which is only checked for skew). Observation ends at the earliest of ``exported_at``, the next
   ``zbm`` message after the outbound in the thread, ``expires_at`` and ``revoked_at`` (expiry or revocation ends all
   measurement); a message counts only when it is listed after the outbound and is strictly before that end.
+  Known automated texts are the engagement's ``automated_texts`` (the business's configured away, instant-reply or
+  FAQ texts) and the text of every automated-role message in any supplied thread, compared in a normal form
+  (``_norm``: NFKC, format characters dropped, casefolded, NFKC again, whitespace runs collapsed, stripped).
   Walking the messages after the outbound and before the end, in order:
-  ``unlabeled`` role, or a business message whose sender is not the business's handle -> needs_review
-  (``unlabeled_message`` / ``unknown_sender``); a ``business_human`` message whose text equals the text of any
-  automated message in the thread -> needs_review ``label_conflict`` (fail closed, never reclassified); the first
-  other ``business_human`` message is the first human reply. Auto-replies, away messages, Meta instant replies and
-  Meta FAQ answers NEVER count as human; they set ``auto_reply_seen``.
+  ``unlabeled`` role, or a business message of any role whose sender is not the business's handle -> needs_review
+  (``unlabeled_message`` / ``unknown_sender``); a ``business_human`` message whose normal form is a known automated
+  text -> needs_review ``label_conflict`` (fail closed, never reclassified); the first other ``business_human``
+  message is the first human reply. Messages labelled as auto-replies, away messages, Meta instant replies or Meta
+  FAQ answers NEVER count as human; they set ``auto_reply_seen``. A message labelled human is automated only when
+  its normal form is a known automated text.
+  Attribution (a "reply" here is a ``business_human`` message from the business's handle whose normal form is not a
+  known automated text): when the first human reply is found but the previous ``zbm`` message in the thread had no
+  reply listed between it and our outbound and earlier than our outbound, the reply may answer that earlier
+  message, so the test is unmeasured ``reply_attribution_ambiguous``. When no human reply is found and a reply is
+  listed after the outbound at or after the end of observation and before the earliest of ``exported_at``,
+  ``expires_at`` and ``revoked_at`` (so the end was the next ``zbm`` message), it is credited to this test neither:
+  unmeasured ``reply_attribution_ambiguous``.
   With a human reply: status scored, outcome ``human_reply``, seconds and whole minutes (rounded down: the error is
-  under one minute), ``within_24h`` (seconds <= 86400), ``reply_in_business_hours`` (the reply's local time is in
-  business hours). Without one: scored ``no_human_reply`` when observation lasted at least 24 h, otherwise status
-  ``unmeasured`` (``observation_too_short``), never "no reply". ``finding`` is the RR pool B class: ``dm_slow``
-  (human reply after 24 h), ``dm_auto_reply_only`` (no human reply, an automated one seen), ``dm_never`` (neither).
+  under one minute), ``within_24h`` (seconds <= 86400, inclusive), ``reply_in_business_hours`` (the reply's local
+  time is in business hours). Without one: scored ``no_human_reply`` only when the observed span [outbound, end)
+  holds the instant outbound + 24 h (end strictly after it), otherwise status ``unmeasured``
+  (``observation_too_short``), never "no reply". ``finding`` is the RR pool B class: ``dm_slow`` (human reply after
+  24 h), ``dm_auto_reply_only`` (no human reply, an automated one seen), ``dm_never`` (neither).
 - Violations not tied to a planned test, sorted by their item text: ``unplanned_record`` (a record whose ref is not
   planned) and ``unplanned_message`` (a ``zbm`` message on a readable thread that is neither exact nor near for any
   planned test of its channel). ``zbm`` messages on an unreadable thread are not judged at all. A text that holds a
@@ -93,23 +105,27 @@ America/Phoenix never observes DST.
 Validation (inverted default): every object holds exactly its listed keys (``expires_at`` and ``revoked_at`` may be
 absent or null); exact types (bool is not int, str subclasses are refused); ids, refs and handles from fixed ASCII
 patterns; a window may not be empty (start equal to end) and windows may not overlap (an empty LIST of windows is
-the gate ``consent_windows_empty``, not malformed); every list and text is bounded. Malformed input raises ValueError and
-nothing else; the caller's input is only read, never changed. Texts are compared exactly, with no normalisation, so
-a look-alike, invisible or NFKC-equivalent character makes a text "not the planned text".
+the gate ``consent_windows_empty``, not malformed); ``automated_texts`` is a list of at most MAX_AUTOMATED_TEXTS
+texts, none empty in normal form; every list and text is bounded. Malformed input raises ValueError and nothing
+else; the caller's input is only read, never changed. Sent texts are compared with the plan exactly, with no
+normalisation, so a look-alike, invisible or NFKC-equivalent character makes a text "not the planned text"; the
+normal form is used only to recognise automated texts.
 
 Disclosed limits: role labels come from the export and are trusted (an unlabeled message or a label conflict goes to
-a person, but a human reply mislabelled as automated is not caught); a late reply to an earlier test that arrives
-after the next test was sent on the same channel ends the earlier test's observation and is credited to the later
-one; the evaluator re-plans from the consent record it is given, so an expiry or revocation recorded after
-planning removes the affected tests from the re-plan and their records become ``unplanned_record``; the sender
-handles in SENDERS are placeholders until ZBM's real accounts are set at go-live; Meta's platform
-terms for manual test DMs are UNVERIFIED and need counsel's review; holidays are not modelled; business hours may
-not cross midnight.
+a person, but a human reply mislabelled as automated is not caught, and an automated text labelled human that is
+neither configured nor exported as automated anywhere in the record is a human reply); a reply after the next test
+on a channel, to a test still unanswered, is credited to neither test, so a business that ignores one test and
+answers the next leaves both unmeasured; the evaluator re-plans from the consent record it is given, so an expiry or
+revocation recorded after planning removes the affected tests from the re-plan and their records become
+``unplanned_record``; the sender handles in SENDERS are placeholders until ZBM's real accounts are set at go-live;
+Meta's platform terms for manual test DMs are UNVERIFIED and need counsel's review; holidays are not modelled;
+business hours may not cross midnight.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -189,22 +205,24 @@ STATUS_OF = {"duplicate_record": "void", "record_missing": "incomplete", "channe
              "message_edited": "void", "sender_not_zbm": "void", "clock_skew_too_large": "void",
              "sent_off_schedule": "void", "sent_outside_consent": "void", "unlabeled_message": "needs_review",
              "unknown_sender": "needs_review", "label_conflict": "needs_review",
-             "observation_too_short": "unmeasured"}
+             "observation_too_short": "unmeasured", "reply_attribution_ambiguous": "unmeasured"}
 VIOLATIONS = ("unconsented_record", "unconsented_message", "unplanned_record", "unplanned_message")
 
 SEND_TOLERANCE_MINUTES = 15                 # the person sends within [planned, planned + 15 min]
 SEND_TOLERANCE = timedelta(minutes=SEND_TOLERANCE_MINUTES)
 SCORE_WINDOW_SECONDS = 86400                # "replied within 24 h"
 SCORE_WINDOW = timedelta(seconds=SCORE_WINDOW_SECONDS)
-MIN_SAME_CHANNEL_GAP = SCORE_WINDOW + SEND_TOLERANCE
+# planned instants on one channel at least 48 h 15 min apart, so two sends on a channel are at least 48 h apart and a
+# late reply crossing into the next test (reply_attribution_ambiguous) is rare
+MIN_SAME_CHANNEL_GAP = 2 * SCORE_WINDOW + SEND_TOLERANCE
 MAX_SKEW_SECONDS = 300                      # sender's app clock vs the export's clock
 
 MIN_YEAR, MAX_YEAR = 2007, 2037
 MAX_TESTS, MAX_USED, MAX_HORIZON_DAYS, MAX_WINDOWS = 20, 1000, 31, 4
-MAX_RECORDS, MAX_MESSAGES, MAX_TEXT = 100, 500, 2000
+MAX_RECORDS, MAX_MESSAGES, MAX_TEXT, MAX_AUTOMATED_TEXTS = 100, 500, 2000, 20
 
 ENGAGEMENT_FIELDS = frozenset({"business_id", "vertical", "language", "time_zone", "business_hours", "handles",
-                               "consent", "request"})
+                               "automated_texts", "consent", "request"})
 CONSENT_FIELDS = frozenset({"consent_id", "business_id", "recorded_at", "channels", "windows_local", "max_tests",
                             "used_tests"})
 CONSENT_OPTIONAL = frozenset({"expires_at", "revoked_at"})
@@ -357,6 +375,15 @@ def _list(value: object, limit: int, what: str) -> list:
     return value
 
 
+def _norm(text: str) -> str:
+    """The comparison form of a business message, used only to recognise an automated text: NFKC, format
+    (category Cf, invisible) characters dropped, casefolded, NFKC again, whitespace runs collapsed to one space and
+    stripped at both ends."""
+    t = unicodedata.normalize("NFKC", text)
+    t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+    return " ".join(unicodedata.normalize("NFKC", t.casefold()).split())
+
+
 def _iso(t: datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -410,6 +437,7 @@ class _Engagement:
     zone: str
     hours: dict                         # weekday -> (open, close) minutes or None
     handles: dict                       # channel -> handle or None
+    automated: frozenset                # _norm of each configured automated text
     consent: Optional[_Consent]
     tests: int
     horizon: int
@@ -474,8 +502,15 @@ def _read_engagement(engagement: object) -> _Engagement:
     handles_in = _exact_keys(e["handles"], frozenset(CHANNELS), "handles")
     handles = {ch: None if handles_in[ch] is None else _pattern(handles_in[ch], _HANDLE_RE, f"handles.{ch}")
                for ch in CHANNELS}
+    automated = set()
+    for x in _list(e["automated_texts"], MAX_AUTOMATED_TEXTS, "automated_texts"):
+        n = _norm(_text(x, "automated_texts"))
+        if not n:
+            raise ValueError("a configured automated text may not be empty")
+        automated.add(n)
     req = _exact_keys(e["request"], REQUEST_FIELDS, "request")
-    return _Engagement(bid, vertical, language, zone, hours, handles, _read_consent(e["consent"]),
+    return _Engagement(bid, vertical, language, zone, hours, handles, frozenset(automated),
+                       _read_consent(e["consent"]),
                        _int(req["tests"], 1, MAX_TESTS, "request.tests"),
                        _int(req["horizon_days"], 1, MAX_HORIZON_DAYS, "request.horizon_days"))
 
@@ -642,7 +677,7 @@ def _result(ref: str, ch: str, reason: str) -> TestResult:
 
 
 def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optional[tuple], readable: bool,
-                     out_of: dict) -> TestResult:
+                     out_of: dict, known: frozenset) -> TestResult:
     c = e.consent
     if len(recs) > 1:
         return _result(t.ref, t.channel, "duplicate_record")
@@ -679,12 +714,14 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
             or any(x is not None and ours.at >= x for x in (c.expires_at, c.revoked_at))):
         return _result(t.ref, t.channel, "sent_outside_consent")
     # observation: from our exported instant to the earliest of export end, next zbm message, expiry, revocation
-    ends = [exported_at] + [x for x in (c.expires_at, c.revoked_at) if x is not None]
-    ends += [m.at for m in msgs if m.index > ours.index and m.role == "zbm"][:1]
-    end = min(ends)
-    auto = False
+    stop = min([exported_at] + [x for x in (c.expires_at, c.revoked_at) if x is not None])
+    end = min([stop] + [m.at for m in msgs if m.index > ours.index and m.role == "zbm"][:1])
     handle = e.handles[t.channel]
-    automated_texts = {m.text for m in msgs if m.role in AUTOMATED}
+
+    def _is_reply(m: _Message) -> bool:          # a business human message that is not a known automated text
+        return m.role == "business_human" and m.sender == handle and _norm(m.text) not in known
+
+    auto = False
     human = None
     for m in msgs:
         if m.index <= ours.index or not m.at < end:
@@ -698,18 +735,25 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
         if m.role in AUTOMATED:
             auto = True
             continue
-        if m.text in automated_texts:
+        if _norm(m.text) in known:
             return _result(t.ref, t.channel, "label_conflict")
         human = m
         break
     sent_text, open_sent = _iso(ours.at), _open_at(e, local_sent)
     if human is not None:
+        # the previous zbm message on this thread still had no reply when ours went out: this reply may answer it
+        prev = [m for m in msgs if m.index < ours.index and m.role == "zbm"][-1:]
+        if prev and not any(prev[0].index < m.index < ours.index and m.at < ours.at and _is_reply(m) for m in msgs):
+            return _result(t.ref, t.channel, "reply_attribution_ambiguous")
         seconds = int((human.at - ours.at).total_seconds())
         within = seconds <= SCORE_WINDOW_SECONDS
         return TestResult(t.ref, t.channel, "scored", None, "human_reply", seconds, seconds // 60, within,
                           _open_at(e, _local(human.at, e.zone)), auto, sent_text, open_sent, skew,
                           None if within else "dm_slow")
-    if end - ours.at < SCORE_WINDOW:
+    # no reply before the next zbm message, and one after it (before the export end, expiry and revocation)
+    if any(m.index > ours.index and end <= m.at < stop and _is_reply(m) for m in msgs):
+        return _result(t.ref, t.channel, "reply_attribution_ambiguous")
+    if end - ours.at <= SCORE_WINDOW:     # +24 h itself must be observed: [sent, end) holds it only when end > +24 h
         return _result(t.ref, t.channel, "observation_too_short")
     return TestResult(t.ref, t.channel, "scored", None, "no_human_reply", None, None, False, None, auto, sent_text,
                       open_sent, skew, "dm_auto_reply_only" if auto else "dm_never")
@@ -727,6 +771,9 @@ def _evaluate(engagement: object, now: object, records: object, threads: object)
                        for ch, (_end, msgs) in ths.items() for m in msgs if m.role == "zbm"]
         return DmReport(e.business_id, AGENT_ID, plan, (), tuple(sorted(violations, key=lambda v: (v.item, v.reason))))
     planned = {t.ref: t for t in plan.tests}
+    # a known automated text: configured for the business, or the text of an automated message in any thread
+    known = frozenset(e.automated | {_norm(m.text) for _end, msgs in ths.values() for m in msgs
+                                     if m.role in AUTOMATED})
     readable = {ch: all(a.at <= b.at for a, b in zip(msgs, msgs[1:])) and all(m.at <= end for m in msgs)
                 for ch, (end, msgs) in ths.items()}
     # each zbm message: exact for a planned test of its channel, near (holds its ref, not exact), or unplanned
@@ -753,7 +800,8 @@ def _evaluate(engagement: object, now: object, records: object, threads: object)
     results = []
     for t in plan.tests:
         mine = [r for r in recs if r[0] == t.ref]
-        results.append(_check_and_score(e, t, mine, ths.get(t.channel), readable.get(t.channel, False), out_of))
+        results.append(_check_and_score(e, t, mine, ths.get(t.channel), readable.get(t.channel, False), out_of,
+                                       known))
     return DmReport(e.business_id, AGENT_ID, plan, tuple(results),
                     tuple(sorted(violations, key=lambda v: (v.item, v.reason))))
 

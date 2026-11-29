@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import re
+import unicodedata
 from datetime import date, datetime, timedelta
 
 from . import common
@@ -64,6 +65,16 @@ SKEW_LIMIT = 300
 ZERO = datetime(2000, 1, 1)
 
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", re.ASCII)
+
+
+_SPACE = re.compile(r"\s+")
+
+
+def _same(text: str) -> str:
+    """How two business texts are compared to recognise an automated one: NFKC, no invisible (Cf) characters,
+    casefolded, NFKC again, every run of whitespace one space, no space at either end."""
+    t = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    return _SPACE.sub(" ", unicodedata.normalize("NFKC", t.casefold())).strip()
 
 
 def _t(text: str) -> datetime:
@@ -200,7 +211,7 @@ def plan(rec: dict) -> dict:
         ch = chans[k % len(chans)]
         order = ("business_hours", "after_hours") if k % 2 == 0 else ("after_hours", "business_hours")
         allowed = [p for p in pool if (prev is None or p[0] > prev) and p[1].date() not in taken_days
-                   and (ch not in on_channel or p[0] - on_channel[ch] >= WINDOW_24H + TOLERANCE)]
+                   and (ch not in on_channel or p[0] - on_channel[ch] >= 2 * WINDOW_24H + TOLERANCE)]
         ranked = [p for kind in order for p in allowed if p[2] == kind]
         if not ranked:
             break
@@ -233,7 +244,7 @@ def _inside_consent(rec: dict, at: datetime) -> bool:
     return windowed and _t(c["recorded_at"]) < at and not ended
 
 
-def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, owned: dict) -> dict:
+def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, owned: dict, canned: set) -> dict:
     ch = test["channel"]
     if len(logs) >= 2:
         return _blank(test, "void", "duplicate_record")
@@ -269,11 +280,17 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
     if not _inside_consent(rec, at):
         return _blank(test, "void", "sent_outside_consent")
     c = rec["consent"]
-    later = thread["messages"][n + 1:]
-    stops = [_t(thread["exported_at"])] + [_t(c[f]) for f in ("expires_at", "revoked_at") if c.get(f)]
-    stops += [_t(m["at"]) for m in later if m["role"] == "zbm"][:1]
-    stop = min(stops)
-    canned = {m["text"] for m in thread["messages"] if m["role"] in MACHINE}
+    msgs = thread["messages"]
+    later = msgs[n + 1:]
+    hard = [_t(thread["exported_at"])] + [_t(c[f]) for f in ("expires_at", "revoked_at") if c.get(f)]
+    nxt = [_t(m["at"]) for m in later if m["role"] == "zbm"][:1]
+    stop = min(hard + nxt)
+    edge = min(hard)
+    me = rec["handles"][ch]
+
+    def answer(m: dict) -> bool:
+        return m["role"] == "business_human" and m["sender"] == me and _same(m["text"]) not in canned
+
     saw_machine = False
     reply = None
     for m in later:
@@ -281,11 +298,11 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
             continue
         if m["role"] == "unlabeled":
             return _blank(test, "needs_review", "unlabeled_message")
-        if m["sender"] != rec["handles"][ch]:
+        if m["sender"] != me:
             return _blank(test, "needs_review", "unknown_sender")
         if m["role"] in MACHINE:
             saw_machine = True
-        elif m["text"] in canned:
+        elif _same(m["text"]) in canned:
             return _blank(test, "needs_review", "label_conflict")
         else:
             reply = m
@@ -294,13 +311,18 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
                 sent_in_business_hours=_open(rec, _local(at, rec["time_zone"])), clock_skew_seconds=skew,
                 auto_reply_seen=saw_machine)
     if reply is not None:
+        before = [k for k in range(n) if msgs[k]["role"] == "zbm"]
+        if before and not any(answer(msgs[k]) and _t(msgs[k]["at"]) < at for k in range(before[-1] + 1, n)):
+            return _blank(test, "unmeasured", "reply_attribution_ambiguous")
         secs = int((_t(reply["at"]) - at).total_seconds())
         late = secs > 86400
         return dict(base, outcome="human_reply", first_human_reply_seconds=secs, first_human_reply_minutes=secs // 60,
                     within_24h=not late, reply_in_business_hours=_open(rec, _local(_t(reply["at"]),
                                                                                   rec["time_zone"])),
                     finding="dm_slow" if late else None)
-    if stop - at < WINDOW_24H:
+    if any(answer(m) and stop <= _t(m["at"]) < edge for m in later):
+        return _blank(test, "unmeasured", "reply_attribution_ambiguous")
+    if not stop - at > WINDOW_24H:
         return _blank(test, "unmeasured", "observation_too_short")
     return dict(base, outcome="no_human_reply", within_24h=False,
                 finding="dm_auto_reply_only" if saw_machine else "dm_never")
@@ -335,10 +357,12 @@ def derive(rec: dict) -> dict:
             if not claims:
                 flags.append({"item": f"message:{ch}:{n}", "reason": "unplanned_message"})
     refs = {x["ref"] for x in p["tests"]}
+    canned = {_same(x) for x in rec["automated_texts"]} | {_same(m["text"]) for t in threads.values()
+                                                           for m in t["messages"] if m["role"] in MACHINE}
     flags += [{"item": "record:" + r["ref"], "reason": "unplanned_record"} for r in rec["records"]
               if r["ref"] not in refs]
     results = [_score(rec, x, [r for r in rec["records"] if r["ref"] == x["ref"]], threads.get(x["channel"]),
-                      sane.get(x["channel"], False), owned) for x in p["tests"]]
+                      sane.get(x["channel"], False), owned, canned) for x in p["tests"]]
     return {"business_id": rec["business_id"], "plan": p, "results": results,
             "violations": sorted(flags, key=lambda v: (v["item"], v["reason"]))}
 
