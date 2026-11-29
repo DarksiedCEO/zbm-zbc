@@ -20,19 +20,26 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
+| SEO rank tracking | SEO-X2 | 1,340 tracking tasks per seed (each a distinct keyword/location pair; national, state and city location codes; desktop and mobile; English and Spanish), each with two DataForSEO-shaped SERP pulls. Null cases (same position, one apart, not ranked), volatility, traps that must still be measured (a lookalike domain ranking above the client, the client in ads and organic, in the map pack only, twice with a query string, www / case / trailing dot, a subdomain under "domain" vs "host", IDN in Unicode vs punycode, "did you mean", the client inside an AI Overview / snippet / PAA / video / shopping block), failures (failed task, truncated items or depth, rank gap, malformed payload, one good pull and one bad), adversarial pulls (wrong location, device, language or keyword, autocorrected, personalised, a domain field that names the client over another link, a link that is not a web address), and a missing or ambiguous match rule | Per task: status (measured / unconfirmed / volatile / not_ranked / unmeasured), the organic position or null, every reason, per-pull reasons and positions, ranking URL, all organic positions, the seven features (present, client), lookalike hosts, SERPs used |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
 `poolgen/oracle.py` (pool B, call bank), `poolgen/frontdesk_oracle.py` (F2, F3, F4, F5), `poolgen/seo_local_oracle.py`
 (L4, L5, using its own address, city/state/ZIP, website and phone normalisation), `poolgen/local_ops_oracle.py` (L1 by
 diffing each listing against the record and reading the edit log; L6 from the scenario, with its own message patterns,
-English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only) and `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions). The oracles rebuild **every
+English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and detail-term rules, English only), `poolgen/ci_watch_oracle.py` (parses the page content and diffs versions) and `poolgen/rank_serps_oracle.py` (X2: reads each SERP payload with its own shape, echo, truncation, rank and host rules, its own IDNA and www/trailing-dot handling and its own lookalike skeleton, never the planted facts). The oracles rebuild **every
 field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`; pool-B
 classes are re-derived too; F3's `need` is the caller's purpose, a label the oracle only bounds to the allowed
 vocabulary), and require the rows to match the subjects one to one.
 - `tests/test_key_tamper.py` changes each field of the answers (once per field and type; the call bank's caller name
   and health terms on every row), and adds and drops rows, and requires the oracle to notice every time.
 - Negative controls corrupt the subject data and require the same.
+- SEO-X2 (`tests/test_rank_serps.py`, its own file so the shared tamper sweep is unchanged): every answer field is
+  tampered once per field, type and planted class, a yes/no flag stored as a number, a row added and a row dropped, and
+  four subject corruptions (wrong device echo, a lost item, a dropped match rule, the client's organic result relabelled
+  as an ad); the oracle must notice each. Ids are letters only, so the number scan cannot read them as phone numbers.
+  Not generated (unit-tested in seo-py only): a genuine SERP with more organic results than the depth, a target on a
+  registry second level (`co.uk`) or shared-hosting suffix, and hosts holding deviation characters (`ß`, `ς`).
 - These thresholds are generated exactly on their line and one past it, and `tests/test_exam_integrity.py` checks each
   is present: F2 quiet hours (20:59 texts, 21:00 waits; 08:00 / 07:59) and the 300 s repeat window (300 / 299); pool B
   form reply 240 / 241 min, callback 120 / 121 min, DM 1440 / 1441 min, tap target 24 / 23 px, review recency 90 / 91
