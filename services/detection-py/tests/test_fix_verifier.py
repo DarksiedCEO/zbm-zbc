@@ -292,8 +292,16 @@ def _spy(mobile, *, business_id):
     raise AssertionError("a changed detector must never be replayed")
 
 
+def _rename_in_place(mp):
+    """Same object, same sort position, new name: only the names comparison in the fingerprint can see it."""
+    value = s3.TAP_TARGET_MIN_PX
+    mp.delattr(s3, "TAP_TARGET_MIN_PX")
+    mp.setattr(s3, "TAP_TARGET_MIN_PY", value, raising=False)
+
+
 @pytest.mark.parametrize("patch", [
     lambda mp: mp.setattr(s3, "detect", _spy),
+    _rename_in_place,                                                            # AEGIS round 3: names mutant
     lambda mp: mp.setattr(s3, "TAP_TARGET_MIN_PX", 23),
     lambda mp: mp.setattr(s3, "AGENT_ID", "".join(["tap-to-call-v", "1"])),  # same value, new object
     lambda mp: mp.setattr(s3, "FAULTS", s3.FAULTS[:-1]),
