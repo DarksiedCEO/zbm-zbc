@@ -2374,3 +2374,296 @@ AEGIS round 13 for SEO-X3 (Nov 28 2026, Inquisitor on 1a31fb05): everything held
 - Tests: U+FFF0..U+FFF8, U+2800, U+FFFC, a lone combining mark, U+200B, U+00AD (all invalid), "#acme" and a full URL
   (valid), XCG and reversed ranges. The pool key is unchanged, so no pin moved.
 Bars after round 13 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+## Amendment — SEO-C3 AI crawler access gate (Nov 28 2026; MVP spec v0.1, technical SEO)
+
+`services/seo-py/src/ai_crawler_gate.py`, one job: for each AI search crawler the client cares about (OAI-SearchBot,
+PerplexityBot, the Google-Extended policy token, ClaudeBot, Bingbot) say whether it can reach the site's pages
+(`reachable` / `blocked` / `review`), why (fixed reason codes, with evidence text), which paths robots.txt blocks,
+and how that compares with the client's wish (`ok` / `blocked_but_wanted` / `reachable_but_unwanted` /
+`person_checks`). **A pure evaluator:** its input is what a fetch layer already collected (robots.txt status,
+redirects and text; a baseline page response with a browser user agent; per crawler a page response marked verified
+or spoofed, and each CDN / WAF / bot-fight layer's final action). It fetches nothing, reads no clock, and never changes
+robots.txt or a CDN rule: a fix is a `Handoff` to SEO-X1 whose `requires_approval` (True) and `applied` (False) are not
+constructor arguments. Not wired to any fetcher or CDN API; standard library plus `lookalikes` and Wave 1's parser.
+
+| Layer | Case | Result |
+|---|---|---|
+| robots.txt | not fetched / final 3xx or more than 5 redirects / 429 | review |
+| robots.txt | other 4xx / 5xx | every path allowed / every path blocked |
+| robots.txt 2xx | over 512,000 bytes, 20,000 lines or 4,096 rules | review |
+| robots.txt 2xx | a suspect rule in a group that applies (control, invisible, surrogate or separator character, other whitespace, over 2,000 characters, more than two `*`, a reserved percent escape), or a key that hides a directive | review |
+| robots.txt 2xx | a near-miss token ("Claude-Bot") or a malformed value folding to the crawler's letters; a malformed value holding `*`, a look-alike of it or "%2A" ("* all", "*/1.0", NBSP then `*`) for every crawler | review |
+| robots.txt 2xx | otherwise | Wave 1 picks the groups (named merged, else `*`); the gate's octet matcher decides per path (encoded length ranks, allow on a tie; review `specificity_ambiguous` when the decoded or as-written count disagrees); a path with a reserved escape is review |
+| HTTP | no baseline, or a baseline that is not 2xx | review (nothing else judged) |
+| HTTP | no probe / no edge results | review |
+| HTTP | edge block or challenge + denied probe (401, 403 or `cf-mitigated: challenge`) | blocked (`<layer>_blocks`) |
+| HTTP | edge block + 2xx probe / any other probe status or `cf-mitigated` value | review (conflict / inconclusive) |
+| HTTP | no edge block + denied probe | blocked when verified, review when spoofed |
+
+Any block reason makes the verdict `blocked`; otherwise any reason makes it `review`. Google-Extended is judged on
+robots.txt only (it sends no requests; a probe or edge entry for it is refused with ValueError).
+
+**Wave 1's parser (`primitives/robots.py`) is reused unchanged.** It differs from RFC 9309 in ways the gate closes
+by rewriting the text before the parser reads it, or by routing to review (each has a test that shows Wave 1 alone
+answering differently where that is observable): a leading BOM hides the first line; `splitlines` also splits at
+U+2028, U+2029, NEL, VT, FF and FS-RS; any other record (Crawl-delay, Sitemap, Host) ends a run of user-agent lines,
+against 2.2.4; "%2F" is decoded to "/" and "%2A" becomes a wildcard, against 2.2.2; a user-agent value starting with
+"/" is read as `*`; lines past 20,000 and rule values past 2,000 characters are cut silently; there is no 500 KiB
+bound; its percent handling (unquote then quote) turns a partial or invalid UTF-8 escape into U+FFFD; and its per-rule
+regex backtracks (three `*` on a 2,048-character path took about 9 s, measured here). Since AEGIS round 1 the gate
+uses Wave 1's parser for grouping only and matches with its own octet matcher (see below); the earlier claim that
+the caps contained the backtracking was wrong and is withdrawn. **Wave 1's fetcher uses the same parser; these gaps apply there too and are reported, not fixed,
+by this lane.**
+
+**Mastery dossier** (primary source: RFC 9309, Robots Exclusion Protocol, Sept 2022), rule -> pool class:
+2.2.1 groups and case-insensitive product tokens, `*` fallback -> `named_disallow`, `star_disallow_named_allow`,
+`case_and_version`, `multi_agent_group`, `googlebot_is_not_extended`; 2.2.1 merged groups -> `merged_groups`;
+2.2.2 longest match, allow on a tie, empty disallow, percent-encoding -> `longest_match`, `equal_length_tie`,
+`empty_disallow`, `unreserved_escape_rule`, `reserved_escape_rule`, `path_reserved_escape`; 2.2.3 `*` and `$` ->
+`wildcard_dollar`, `wildcard_mid`; 2.2.4 other records -> `record_between_agents`; 2.3.1.2 five redirects ->
+`robots_redirect`; 2.3.1.3 4xx -> `no_robots_404`; 2.3.1.4 5xx -> `robots_5xx`; 2.5 parse limit -> `over_line_limit`,
+`over_rule_limit` (500 KiB at the line in the unit tests); grammar (EOL is CR, LF or CRLF; rules before a group are
+not in any group) -> `format_noise`, `separator_in_rule`, `rules_before_agent`. HTTP: RFC 9110 401 / 403 semantics ->
+`origin_denied`, `waf_block`, `cdn_block`. Cloudflare's documented `cf-mitigated: challenge` response header ->
+`bot_fight_challenge`, `challenge_header_only` (Cloudflare only). **UNVERIFIED** and so not encoded as rules:
+whether Google-Extended falls back to a Googlebot group (the gate applies plain RFC matching, so it does not);
+whether Bingbot follows an msnbot group; exactly which misspelt or prefixed directives Google accepts (since round
+4 every key that looks like a directive is review, a superset); how Google treats a BOM and 429 (the gate drops the BOM and sends 429 to review, stricter than 2.3.1.3).
+
+**Bars measured on the DEV seeds** (pool `poolgen/ai_crawlers.py`, 220 configs and 1,100 crawler verdicts per seed;
+spec bar >= 99% on >= 200 configs): dev-a, dev-b, dev-c and three more seeds, 0 mismatches on verdict, finding, reason
+codes and blocked paths (6,600 of 6,600); a grader self-test proves one flipped verdict is noticed. The pool's oracle
+(`ai_crawlers_oracle.py`, its own RFC reader with a dynamic-programming matcher) agrees with the planted key on the
+DEV seeds and a fresh random seed. 27 hand mutations of the gate's guards (each limit, each suspect check, the BOM and
+line-end rewrite, the record rewrite, the placeholder, each HTTP rule, the exact-type checks, the error wrapper,
+`requires_approval` / `applied`) each fail at least one test. Cost per run: no network and no LLM calls (the report
+says so); a whole DEV seed takes well under a second.
+
+**Must-nevers and their tests:** changing robots or CDN rules itself ->
+`test_must_never_change_rules_itself_every_fix_is_an_approval_gated_proposal` (every handoff on the three DEV seeds
+goes to SEO-X1, needs approval, is not applied; neither can be set by a caller) and
+`test_must_never_fetch_or_write_the_module_has_no_io` (an import allowlist and no `open` / `exec` / `urlopen`-style
+calls in the module); fetching -> the same plus `test_no_socket_is_touched`; mutating the caller's input ->
+`test_the_input_is_never_changed_and_the_answer_is_deterministic`.
+
+**Disclosed limits:** the edge results are taken as reported (the gate does not re-run CDN precedence, so a wrong CDN
+trace gives a wrong answer); a spoofed probe that is refused is always review, because a request that only carries a
+crawler's name cannot show what the real crawler gets; one robots.txt fetch is used for every crawler (a site that
+serves robots.txt differently per user agent is not seen); X-Robots-Tag, meta robots and `noai`-style page directives
+are out of scope (they govern use, not access); a look-alike letter in a rule path (a Cyrillic "a" in "/admin") is
+matched as the RFC says (no match) and not flagged; the look-alike fold is `lookalikes` (UTS #39 data plus hand
+tables), so a confusable outside it is missed; specificity ranks on the encoded length, a reading of RFC 9309 2.2.2 taken
+from its text and from memory of Google's robots.cc (UNVERIFIED against that source here); a disagreement with the
+decoded or as-written count is review, so some correctly allowed or blocked paths go to a person; the fetch layer must decode robots.txt as UTF-8 with invalid bytes
+kept as lone surrogates (as the certification adapter does), or invalid bytes never reach the gate.
+
+AEGIS round 1 for SEO-C3 (Nov 28 2026, on ee373930), two Highs fixed. **High 1, wrong verdicts from Wave 1's
+matcher:** a rule ending inside a multi-byte escape (`Disallow: /%E2%82`, `/caf%C3`) was read as reachable for all five
+crawlers, because Wave 1's `_norm` decodes to Unicode and turns invalid UTF-8 into U+FFFD; the same cause made `/%FF`
+block `/%FE` and `/%C0%AF` block `/%C0%AE`. The gate no longer calls Wave 1's `decide`: rule and path become octets
+(an escape of an RFC 3986 unreserved character decoded; every other escape kept as an escaped octet regardless of hex
+case; raw non-ASCII as its UTF-8 octets; nothing decoded to Unicode), and the longest-match rules are applied by the
+gate. **High 2, super-linear time inside the caps** (4,096 two-star rules took 35.8 s in the review): the new matcher
+has no regex: the first `*`-piece must be a prefix, each later piece is found leftmost after the previous one, and with
+`$` the last piece must be a suffix at or after that point, about O(rule + path) per rule. Measured here on the
+review's worst case (4,096 two-star rules, 241,678 bytes, 8 paths of 256 characters): 0.10 s wall and CPU at
+round 1 (corrected in round 8: the reviewer measured 0.11-0.18 s on 9b404a46, and 0.25-0.32 s here with round 8's
+second, robots.cc-style reading); 1,024
+rules take 0.008 s at 64-character paths and 0.009 s at 255. The two-`*` cap and the reserved-escape review stay as
+fail-closed policies, no longer as time guards. Tests: 10 false allows now blocked, 3 false blocks now allowed, a
+differential test of the gate's matcher against the oracle's dynamic-programming matcher on 9,000 escape-heavy
+rule/path pairs over 6 seeds (0 differences), a CPU-time bound (`time.process_time`, generous 10 s) on the worst
+case, and an AST check that the matcher uses no regex. The oracle's matcher was also moved to octets (it compared
+`%XX` as text, so `*2F` could match inside `%2F`), and its `cf-mitigated` reading now strips only space and tab, as
+the gate does (RFC 9110 OWS). The planted key did not change: the C3 pins were regenerated and are identical, and
+the DEV seeds give 0 mismatches. Wave 1's `robots.py` is unchanged; its own fix is a separate lane.
+
+AEGIS round 2 for SEO-C3 (Nov 28 2026, on 1b77f058): passed with no High (the matcher agreed with an independent RFC
+reader on 24.6M pairs). Two review-level silent false allows fixed. **Specificity counted characters, not octets:**
+`Allow: /%C3` (4 characters) beat `Disallow: /\u00e9\u00e9` (3 characters, 5 octets) on `/%C3%A9%C3%A9`, reachable for
+all five crawlers; the gate and the oracle now count each rule's UTF-8 octets as written (allow still wins a tie), and
+the reviewer's repro is a test (its case 1 now blocks). *Corrected in round 3:* this note said cases 2 and 3 were
+correctly reachable and the limits said the RFC is silent on counting before or after decoding; both were wrong.
+2.2.2 normalises before comparison, and on normalised octets the disallow is longer in both cases, so they block. **A malformed `*` user-agent was dropped silently:** `User-agent: * all`, or `*` then a tab, VT or
+other characters, gave reachable with no review, though a reader may take it as the global group; any malformed value
+starting with `*` is now `robots_ambiguous_user_agent` for every crawler, planted in the pool as
+`malformed_star_agent` (4 configs per seed), with tests; `*` stays the global group (round 3: `*/1.0` no
+longer does). **Info:** the
+oracle's invisible set now equals the gate's (format characters, the Default_Ignorable_Code_Point table, and U+2800
+BRAILLE PATTERN BLANK, which the gate now also flags since it renders blank), and the oracle's letter fold drops
+accents as the gate's fold does ("\u00e9Disallow" is not a hidden "Disallow"). Re-fuzzed: a test compares the gate's
+verdicts with the oracle's on 2,400 random escape-, invisible- and star-heavy robots files, and a one-off run of
+50,000 more found 0 differences. Three hand mutations (octet count, the `*` rule, U+2800) each fail a test. The C3
+pins were regenerated (both C3 files change with the new scenario; no other set changed); DEV seeds: 0 mismatches.
+
+AEGIS round 3 for SEO-C3 (Nov 28 2026, on 3131789e), one High fixed. **Specificity and matching used different
+octets:** round 2 counted the rule's UTF-8 octets as written while matching on normalised octets, so a raw rule lost
+to a shorter escaped one: `Disallow: /\u5546\u54c1/\u975e\u516c\u958b` beside `Allow: /%E5%95%86%E5%93%81/`,
+`/gr\u00f6\u00dfe/privat` beside `/gr%C3%B6%C3%9Fe/`, and plain `/abc/x` beside `/%61%62%63/` were reachable (25 of
+25 false allows in the review's repro). Specificity is now the length of the same normalised octet sequence `octets`
+builds for matching (each octet counts 1, whether raw, a decoded unreserved escape or a kept escape; `*` and `$`
+count 1 as before), in the gate and the oracle. Equivalent spellings (`/%41` and `/A`, `/%E3%83%84` and the raw
+character) now tie and go to allow, which also fixes the round-3 false-block item. The repro shows 0 false allows;
+its five cases and 7 equivalent-spelling ties are tests, and the pool plants `mixed_spelling_specificity` (8 configs
+per seed: three raw-beats-escaped blocks, three equivalent-spelling ties, in Spanish letters because the shared
+fixture scan allows no others in paths; the repro's CJK and German cases are unit tests). Review items: a user-agent value is
+stripped of space, tab, VT and FF before it is read, so `\x0b*` and `\x0c*` are the global group (planted as
+`ascii_ws_star`); a malformed value holding `*`, a look-alike of it (full-width, asterisk operator, Arabic five-pointed
+star, heavy asterisk and others in `STAR_LIKE`) or "%2A" anywhere once invisible characters and whitespace are set
+aside, including NBSP, U+3000 or ZWSP before `*` and `*/1.0`, is review for every crawler (`malformed_star_agent` now
+draws from 11 such forms); the oracle now uses exactly the gate's look-alike fold and invisible test through a
+byte-identical vendored copy of `lookalikes.py` in `poolgen/` (a pool test pins its bytes to seo-py's), which is the
+one shared piece besides `common.py`; the reviewer's 8 hand cases are tests. A fresh end-to-end differential over
+random raw / escaped rule pairs (rules cut partway through an escape, with `*` and `$`) is a test (4,000 cases) and
+ran 100,000 more one-off: 0 differences between gate and oracle. Five hand mutations of the new guards each fail a
+test. The C3 pins were regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 4 for SEO-C3 (Nov 28 2026, on a614538d), one High: a regression from round 3. **History:** round 1
+ranked by Wave 1's characters as written; round 2 by UTF-8 octets as written; round 3 by decoded octets (the sequence
+used for matching). Each reading gave false allows on the others' cases: round 3 let `Disallow: /\u5546\u54c1/` lose
+to `Allow: /*/index.html` (8 decoded octets against 13), though its encoded form is 20. **Now:** the gate ranks on the
+canonical ENCODED length, which is what 2.2.2's "percent-encoded prior to comparison" describes and, from memory, how
+Google's robots.cc ranks (UNVERIFIED here): an unreserved escape counts 1, every other octet (a kept escape, raw
+non-ASCII as UTF-8, a "%" that starts no escape) 3, `*` and `$` 1, allow on a tie. **Ambiguity guard:** the winner is
+also computed with the decoded count and the as-written count; when any of the three gives another allow / block
+answer for a path, that crawler gets `specificity_ambiguous` (review) for it, never reachable / ok and not a blocked
+path. The oracle applies the same three counts and the same guard (its own code: an encoded size from its octet
+list, plain loops), so its key expects review there. Round-2 and round-3 notes above are superseded where they
+describe the counting. Results: the six cases of inq4 `specificity4.py` are all review (none reachable; that script
+counts every non-blocked verdict as a false allow, so it still prints 30 against the guard's review answers); inq3
+`specificity3.py` gives review on all five (0 false allows) and inq2 `specificity.py` gives blocked or review on all.
+The pool's `mixed_spelling_specificity` (10 per seed) now has blocked, reachable and review rows. Tests: the 15
+specificity rows, the six inq4 cases, and a differential test that over random raw / escaped rule pairs the gate is
+never reachable when any reading blocks (more than 300 qualifying pairs); gate against oracle, 100,000 mixed-spelling
+pairs and 50,000 robots files one-off, 0 differences. **Review item, lenient directives:** a key that is not exact
+but whose folded letters equal, start with or are within two edits (Levenshtein) of user-agent, allow or disallow, or
+a known key followed by whitespace and no colon (`Disallow /`, `Disallowed:`, `User-agents:`, `Disalow:`,
+`Diasllow:`), is `robots_suspect_rule` for every crawler; the reviewer's 36-form grid (26 had been reachable) is a
+test, ordinary records (Crawl-delay, Host, Sitemap, Request-rate, Noindex, Clean-param) stay ignored, and the pool
+plants `lenient_key` (5 per seed). **Info:** `STAR_LIKE` gains U+2051, U+229B, U+A673, U+273B, U+273D, U+274B,
+U+2736, U+20F0 and U+1031F, and "%252A" is star-like. Six hand mutations of the new guards each fail a test. C3 pins
+regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 5 for SEO-C3 (Nov 28 2026, on af05f89d): the specificity ruling held (0 false allows over 61,785 fuzzed
+verdicts). One High fixed: **a misspelt key with whitespace for a colon** (`Disalow /private`, `Diasllow\t/private`,
+`Disallowed /private`) was reachable for all five crawlers, because the no-colon branch compared the first word's
+letters for equality only. The directive-like test (equal, starts with, or within the edit limit) now runs on the
+first word of every line that has no colon, cut at whitespace, `=` or a look-alike colon (U+FF1A, U+FE55, U+2236,
+U+0589, U+A789); the 14 typo forms, 8 colon stand-ins and the reviewer's lenient-key list are tests (0 silent).
+Review items fixed: **line separators** (VT, FF, FS, GS, RS, NEL, U+2028, U+2029) anywhere in the file now send every
+crawler to review (`line_separator`), since a `splitlines` reader, Wave 1 among them, sees a directive after one
+inside a comment or a Sitemap value; this supersedes round 3's reading of `\x0b*` as `*` (that file is now review).
+A test pins the set to exactly the characters `str.splitlines` breaks at besides CR and LF, and 32 separator / host
+combinations, including the reviewer's 12 (60 verdicts), are tests; planted as `separator_hides_directive`, and the
+scenarios that already carried such a character now expect `line_separator` too. **Ambiguity with want=block:** the
+round-4 note promised "never reachable / ok", but a crawler the client wanted blocked, with one path blocked and
+another ambiguous, came back blocked / ok; now any `specificity_ambiguous` or `path_ambiguous_encoding` path with
+want=block makes the verdict review, unless a whole-site block (robots 5xx, a CDN / WAF / bot-fight block or a
+refused verified probe) already covers every path; with want=allow the blocked path still makes it blocked /
+blocked_but_wanted. The gate, oracle and generator apply the same rule, with tests. **Over-blocking:** "allow" now
+takes one edit, not two (two caught "All", "Low", "Flow", "Slow", "Below", "Hallo", "Ally"); "user-agent" and
+"disallow" keep two. Re-measured on the reviewer's 33 ordinary records: 7 still go to review, down from 14:
+`Alloy` and `Aallow` (one edit from "allow") and the prefix forms `Allowed-Origins`, `Allow-AI`, `Disallows-list`,
+`Disallow-AI-training`, `Useragent-note` (accepted: a key that starts with a directive word costs a person's look,
+and is never silently dropped). Gate against oracle over 85,000 fuzzed files and rule pairs (with want=allow and
+want=block): 0 differences; five hand mutations of the new guards each fail a test. C3 pins regenerated (C3 files
+only); DEV seeds: 0 mismatches.
+
+AEGIS round 6 for SEO-C3 (Nov 28 2026, on cc41ed2a), two Highs in the key detector, fixed. **Typo stems with a
+suffix:** Google's parser (robots.cc, as the reviewer recalls it: UNVERIFIED here) reads any key that STARTS WITH
+disallow, dissallow, dissalow, disalow, diasllow or disallaw as Disallow, so `Disalowed: /x`, `Dissallowing /x` and
+`Disallaw-all: /x` were silently reachable (100 of 106 forms). A key is now directive-like when its folded letters
+start with user-agent, allow, disallow or one of the five typo stems; share 4 or more leading letters with one; are
+within two edits of user-agent or disallow, or one of allow, as a whole word; or have a first 5-10 letters within
+those edits of the directive's first 5-10 letters, whatever follows. "allow" keeps one edit in that last rule too
+(two would bring back "Below" and "Hallo"). All 106 forms are tests. **`User_agent:` was a user-agent line** (as Wave 1
+reads it); Google's parser, urllib.robotparser and RFC 9309 do not accept it, so there the crawler falls to the `*`
+group (20 of 20 false allows). Only the exact key `user-agent`, `allow` or `disallow` (any case) is a directive now;
+`user_agent`, `useragent`, `Dis_allow` and other near forms are `robots_suspect_rule` for every crawler. **Review:** a
+colon-less line is cut at any Unicode whitespace (`\s`, so NBSP, U+3000, en space and ogham space), "=" or a
+look-alike colon (now also U+FE13, U+02D0, U+A4FD, U+0703, U+05C3, U+2982, U+FE30), and its first word is tested
+whatever follows, so `Disallow\u00a0/private` and a bare CR between key and value are review. **Oracle
+independence:** the oracle's key rule is rewritten separately (this note first called it broader; round 7 measured
+it as a strict subset of the gate's, so it is narrower): any key that is not
+exactly user-agent / allow / disallow or a known record (sitemap, crawl-delay, host, clean-param, request-rate,
+visit-time, noindex) and shares 4 or more leading letters with user-agent, allow, disallow or a Google typo stem
+(the stems had to be added: "Dissallow" shares only "dis" with disallow) is review; the gate includes that rule, so
+it is at least as broad. Gate and oracle therefore no longer agree exactly on fuzzed files; the exact round-2 fuzz
+is replaced by a property test that the gate is never reachable where the oracle reviews or blocks (16,000 verdicts,
+0 breaches), and the pool, which plants both Highs (`lenient_key` gains the typo-suffix forms, new
+`underscore_agent`, 5 per seed), still matches row for row. The reviewer's repros: `googlekeys6.py` 0 silent of
+106, `underscore6.py` 0 false allows, `keyattack6.py` 0 silent of 36, and the multi-reader `diff6.py` 0 false allows
+and 0 false oks over 19,418 verdicts (78 and 77 before). Ordinary records re-measured: 8 of 33 go to review (round
+5's 7 plus `Disclaimer`, whose first five letters are one edit from disallow's). Five hand mutations of the new
+guards each fail a test. C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 7 for SEO-C3 (Nov 28 2026, on 64233083): the key detector held (0 misses over 185,625 forms), 18
+modelled readings found 0 false allows, fresh seeds and must-nevers held. **Lead ruling on the reader set:**
+Python's `urllib.robotparser` is OUT. It is a known non-conforming library (substring group matching, first-match
+rule order, record-end quirks) and nothing shows any of the five target crawlers uses it; the reader set is RFC 9309
+plus Google's robots.cc. The gate does not model urllib's matched-length ranking, its dropping of a mid-pattern `$`,
+or its ending of a user-agent run at Crawl-delay / Request-rate; those three cases still differ from urllib, by
+ruling. Two of its cases are real RFC / Google ambiguities and now fail closed: **a versioned token**
+(`User-agent: ClaudeBot/1.0`: the RFC product-token grammar says it is not ClaudeBot's group, Google strips the
+version) is `robots_ambiguous_user_agent` for that crawler; **a partial token** (`Claude`, `SearchBot`, `bot`: an
+operator often means their crawler) is review for every crawler whose token's letters contain it as a proper part,
+when that crawler has no exact group of its own (`Googlebot` is not a part of Google-Extended). Both are planted (the
+old `case_and_version` scenario, which expected a block, now expects review; new `partial_agent`, 6 per seed) and
+the reviewer's 2 + 3 cases and 9 more from `urllib_agent7.py` are tests (that script: 0 false allows of 110).
+**High, a false claim:** the round-6 note and the oracle's comments called the oracle's key rule broader than the
+gate's; measured, it is a strict subset (gate only 21,330 forms, oracle only 0). The wording now says narrower and
+written separately, the gate at least as broad; a property test asserts that every key the oracle sends to review
+the gate sends too (and keeps the "never reachable where the oracle reviews or blocks" check). **Disclosed:** for key
+forms the oracle can only catch gate misses inside its own narrower rule; outside it, key detection rests on the
+gate's unit tests and the reviewer's form lists. **Over-blocking, accepted:** the reviewer measured 15 of 20 further
+common keys going to review (Disclosure, Discount, Dismiss, Display, Disabled, User, Users, Userinfo, Allocation,
+Alloc, Disaster, Discuss, Distro, Discord, Disqus), on top of 8 of the 33 ordinary records; not narrowed (a review
+costs a person's look; a missed directive is a false allow). Three hand mutations of the new rules each fail a test.
+C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 8 for SEO-C3 (Nov 28 2026, on 9b404a46): the two token rules, the must-nevers and 30 fresh seeds held.
+One High: against the reviewer's emulation of Google's robots.cc (from memory; it passes 17 of 17 remembered unit
+tests), the gate gave 6 false allows and 5 false oks out of 11, because robots.cc compares unreserved escapes
+literally (`/%61` does not match `/a`), upper-cases the rule's hex but not the path's, lets `Allow: /x/index.html`
+also allow `/x/`, cuts lines at 16,663 bytes and ranks by escaped length. **Lead ruling, the same fail-closed
+pattern:** the gate does not switch to robots.cc semantics; robots.cc is one more reading. `rcc_blocked` is the
+gate's own robots.cc-style reading, written from that description, not from the emulation's code (UNVERIFIED against
+robots.cc itself): rule hex upper-cased, raw non-ASCII written %XX, nothing decoded, the path as given, `*` and `$`,
+an allow ending in `/index.htm(l)` also allowing its directory exactly, escaped length ranking, allow on a tie. A
+path where it decides otherwise than the gate's RFC verdict is `reader_disagreement`, a per-path review like
+`specificity_ambiguous` (so want=block with such a path is review, never blocked / ok); `/robots.txt` stays allowed in
+both. **Long lines:** any line over 16,663 UTF-8 bytes is `long_line` for every crawler; that review comes before any
+path is judged, so the robots.cc-style reading never needs to model the cut itself. **Review item:** a malformed
+user-agent value's leading `[A-Za-z_-]` run (Google's token: `Claude3`, `Claude 3`, `Claude.ai`, `bot2`) falls under
+the partial-token rule; this also reaches the earlier invisible / look-alike / invalid-UTF-8 agent cases, whose
+leading run (`C`, `Cla`, `G`) is part of other crawlers' tokens, and the pool now plants that. **Product note:** a
+reachable Google-Extended result carries a `notes` entry when a Googlebot group of its own blocks paths (Google-
+Extended content is gathered by Googlebot's crawl); notes never change a verdict. **Claims fixed:** the code comment
+that the encoded reading is "as Google's parser is understood to" rank now says it is what 2.2.2 describes, with
+robots.cc checked separately; the round-1 timing figure is corrected above. The oracle applies the same three rules
+with its own code (a character-level dynamic-programming matcher for the literal reading, its own escaping, its own
+long-line and leading-run checks). Pool: the existing `/%7euser/` against `/~user/home` row is now
+`reader_disagreement`; new `robots_cc_differs` (6 per seed: unreserved escape both ways, lower-case hex, the
+index.html directory, escaped-length priority) and `long_line` (3 per seed); `partial_agent` gains `Claude3`,
+`Claude.ai`, `Claude 3` and `bot2`. Tests: all 11 robotscc8 cases (review, never reachable / ok), the robots.cc
+reading on its own, the 16,663-byte boundary, the 53 token values of tokens8 under both `*` fallbacks (covering its 72 ruling misses), the
+Googlebot note. The reviewer's scripts now show 0 false allows and 0 false oks in robotscc8 and 0 ruling misses in
+tokens8 (72 before). Seven hand mutations of the new rules each fail a test. C3 pins regenerated (C3 files only);
+DEV seeds: 0 mismatches.
+
+AEGIS round 9 for SEO-C3 (Nov 28 2026, on f5c482a1): fresh seeds, the must-nevers, the 78-reading grid and the long
+exhaustive reruns held. Two Highs, both in the robots.cc-style reading. **Index rule:** robots.cc derives `<dir>/$`
+for an allow whose text from its last `/` STARTS WITH `/index.htm` (`index.html$`, `index.html?x`, `index.htm*`,
+`index.htmlx`, `index.html.gz`), not only one that ends with `index.htm(l)`; the gate and the oracle used the
+narrower rule, giving 45 false oks out of 55 in rcc9_index under want=block. Both now use the starts-with rule (the
+derived pattern ranks by its own escaped length, so `/*/index.html$` gives `/*/$` and still loses to `/shop/`).
+**/robots.txt exemption:** it matched on decoded octets, so `/%72obots.txt` and the like were exempt from both
+readings (20 false allows in rcc9_robotstxt). Only the literal path `/robots.txt` is exempt now; every other
+spelling goes through both readings, so `Disallow: /` blocks it and `Disallow: /robots.txt` sends it to
+`reader_disagreement` review. **Timing (review, accepted, not optimised):** the reviewer measured 0.70 s CPU
+(timing9 worst, 0.696 s, long escaped rules, 499,014 bytes) and 1.61 s CPU on the round-5 timing5 cases with the two
+readings of round 8. Tests: all 55 rcc9_index cases (50 review, 5 blocked / ok where robots.cc blocks too), index-rule
+edges, all 20 rcc9_robotstxt cases and the disagreement guard on a decoded spelling. Pool: `robots_cc_differs` gains
+three index-rule allows and a `/%72obots.txt` case. The reviewer's scripts now show 0 false oks and 0 false allows.
+C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+

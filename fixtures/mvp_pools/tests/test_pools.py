@@ -119,7 +119,8 @@ class FixtureSafety(unittest.TestCase):
     HEX16 = r"[0-9a-f]{16}"
     ID_SHAPES = {
         "business_id": rf"(?:svc|loc|sync)-{HEX16}", "call_id": rf"call-{HEX16}", "case_id": rf"xfer-{HEX16}",
-        "citation_id": rf"cit-{HEX16}", "client_id": rf"client-{HEX16}", "missed_call_id": rf"mc-{HEX16}",
+        "citation_id": rf"cit-{HEX16}", "client_id": rf"client-{HEX16}", "config_id": rf"aic-{HEX16}",
+        "missed_call_id": rf"mc-{HEX16}",
         "page_id": rf"page-{HEX16}", "pair_id": rf"pair-{HEX16}", "request_id": rf"revreq-{HEX16}",
         "site_id": rf"site-{HEX16}",
         "review_id": rf"rev-[0-9a-f]{{10}}|rev7-{HEX16}", "send_id": rf"send-client-{HEX16}",

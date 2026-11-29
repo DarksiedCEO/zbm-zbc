@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 from . import (
+    ai_crawlers,
     call_bank,
     ci_watch,
     common,
@@ -54,6 +55,7 @@ SETS = (
     ("seo_l7_reviews.jsonl", "seo_l7_answers.jsonl", review_replies.generate),
     ("seo_x4_sites.jsonl", "seo_x4_answers.jsonl", redirects.generate),
     ("seo_x3_schema_pages.jsonl", "seo_x3_answers.jsonl", schema_pages.generate),
+    ("seo_c3_crawler_configs.jsonl", "seo_c3_answers.jsonl", ai_crawlers.generate),
 )
 
 
