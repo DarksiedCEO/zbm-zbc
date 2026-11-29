@@ -193,6 +193,11 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   unreadable script) no rating or review is `valid` (`rating_needs_person`, unless proven self-serving) and none is
   generated, flag on or off. About half of the flag-on plain rating pages carry no client business (`/biz:none` in the
   case label); they are the only pages where stars are written.
+- **AEGIS round 9 (Nov 28 2026), final:** rating and review markup is never `valid` on any page (`rating_needs_person`
+  at best; self-serving or fake is `invalid`), and rating generation is not available: every page has
+  `generate_ratings` False, no star is generated anywhere, and every client rating is refused
+  `ratings_generation_off`. The round-8 `/biz:none` pages are gone; the identity codes `business_unverified` and
+  `identity_unverifiable` no longer appear in the key.
 - **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
   exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
   appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count

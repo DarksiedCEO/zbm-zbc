@@ -229,15 +229,8 @@ def _business(t, biz, vis):
     return out, refs
 
 
-def _product(p, vis, ident=None, ratings=False):
+def _product(p, vis):
     T, out, refs = "Product", {"@type": "Product"}, []
-    who = ident.who({"@type": "Product", "name": p["name"]}) if ident is not None else "other"
-    own = who != "other"
-    why = WHO.get(who)
-    if not ratings:                      # rating generation is off unless the page's flag turns it on
-        own, why = True, "ratings_generation_off"
-    elif not own and (ident is None or ident.business_page):
-        own, why = True, "rating_needs_person"     # round 8: never stars where a business is on the page
     seen = _client_seen(p["name"], vis)
     if seen == "ok":
         out["name"] = p["name"]
@@ -267,36 +260,12 @@ def _product(p, vis, ident=None, ratings=False):
         out["offers"] = {"@type": "Offer", "price": shown[0], "priceCurrency": p["currency"]}   # as shown
     else:
         refs.append(_ref(T, "offers", "not_on_page"))
-    r = p["rating"]
-    if r is not None and own:
-        refs.append(_ref(T, "aggregateRating", why))
-    elif r is not None:
-        sm = vis["rating_summary"]
-        if _rating_fake(r["ratingValue"], r["reviewCount"], r["source"], vis, True):
-            refs.append(_ref(T, "aggregateRating", "fake_rating"))
-        elif sm is not None and Decimal(sm["ratingValue"]) == Decimal(r["ratingValue"]) \
-                and sm["reviewCount"] == r["reviewCount"] and _five(sm.get("bestRating")):
-            out["aggregateRating"] = {"@type": "AggregateRating", "ratingValue": r["ratingValue"],
-                                      "reviewCount": r["reviewCount"]}
-        else:
-            refs.append(_ref(T, "aggregateRating", "not_on_page"))
-    revs = []
-    if own and p["reviews"]:
-        refs.append(_ref(T, "review", why))
-    for k, rv in enumerate([] if own else p["reviews"] or []):
-        if rv["source"] != "customer" or not (Decimal(1) <= Decimal(rv["ratingValue"]) <= Decimal(5)):
-            refs.append(_ref(T, "review", "fake_review", k))
-        elif ident is not None and ident.wrote({"name": rv["author"]}):
-            refs.append(_ref(T, "review", "self_serving_review", k))
-        elif _review_seen(rv["author"], rv["ratingValue"], rv["body"], rv["datePublished"], vis):
-            revs.append({"@type": "Review", "author": {"@type": "Person", "name": rv["author"]},
-                         "reviewRating": {"@type": "Rating", "ratingValue": rv["ratingValue"]},
-                         "reviewBody": rv["body"], "datePublished": rv["datePublished"]})
-        else:
-            refs.append(_ref(T, "review", "not_on_page", k))
-    if revs:
-        out["review"] = revs
-    if "name" not in out or not ({"offers", "aggregateRating", "review"} & set(out)):
+    # round 9: rating generation is not available; every client rating and review is refused, none is written
+    if p["rating"] is not None:
+        refs.append(_ref(T, "aggregateRating", "ratings_generation_off"))
+    if p["reviews"]:
+        refs.append(_ref(T, "review", "ratings_generation_off"))
+    if "name" not in out or "offers" not in out:
         return None, refs + [_ref(T, "*", "missing_required")]
     return out, refs
 
@@ -330,8 +299,9 @@ def _crumbs(trail, vis):
 
 
 def derive_generation(page: dict) -> tuple[list, list]:
+    if page.get("generate_ratings") is True:     # round 9: not available in this release
+        raise ValueError("rating generation is not available in this release; see ADR 0017 X3")
     blocks, refs = [], []
-    ident = _ident(page, page["existing_jsonld"])
     for t in page["requested_types"]:
         if t not in TYPES:
             refs.append(_ref(t, "*", "unsupported_type"))
@@ -348,7 +318,7 @@ def derive_generation(page: dict) -> tuple[list, list]:
             refs.append(_ref(t, "*", "no_client_data"))
             continue
         if t == "Product":
-            b, r = _product(src, vis, ident, page.get("generate_ratings") is True)
+            b, r = _product(src, vis)
         elif t == "FAQPage":
             b, r = _faq(src, vis)
         elif t == "BreadcrumbList":
@@ -414,24 +384,7 @@ def _oid(base, i):
     return f"{s.scheme.lower()}|{host}|{port}|{path}|{unesc(s.query)}|{unesc(s.fragment)}"
 
 
-def _hostfrag(key):
-    parts = key.split("|")
-    return (parts[1], parts[5]) if len(parts) == 6 and parts[1] and parts[5] else None
-
-
-def _words(name):
-    k = _ikey(name)
-    return re.findall(r"\w+", k) if k else []
-
-
-def _two_word_overlap(a, b):
-    ja = [" ".join(a[i:i + 2]) for i in range(len(a) - 1)]
-    jb = " | ".join(" ".join(b[i:i + 2]) for i in range(len(b) - 1))
-    return any(x in jb.split(" | ") for x in ja)
-
-
 CORP_WORDS = {"inc", "llc", "ltd", "co", "corp", "company", "group", "the"}
-SKIP_WORDS = CORP_WORDS | {"and", "for", "with", "from", "your", "our", "this", "that", "https", "http", "www", "test"}
 def _odd(s):
     """AEGIS X3 round 7: this oracle compares ASCII only. Any code point above 127 (after NFKC) is a name it will not
     compare."""
@@ -485,15 +438,12 @@ def _okey(s):
 
 def _okeys(s):
     """Whole keys, spaced and joined, of both readings; joined ones also with corporate words cut off the ends."""
+    if _odd(s):                       # round 9: a non-ASCII name keys only on itself (NFKC, casefold, spaces)
+        return {" ".join(unicodedata.normalize("NFKC", s).casefold().split())} - {""}
     out = {" ".join(w) for w in _oforms(s)}
     for w in _oforms(s) + _oraw(s):
         out |= _ends_off("".join(w))
     return out - {""}
-
-
-def _owords(s, least=4):
-    """Words of `least` or more characters with a letter in them ("Studio54"), stopwords aside."""
-    return {w for f in _oforms(s) for w in f if len(w) >= least and re.search(r"[a-z]", w) and w not in SKIP_WORDS}
 
 
 def _all_text(node):
@@ -524,27 +474,29 @@ def _name_list(v):
     return None
 
 
+def _otypes(x):
+    """A node's types: @type, or schema.org's alias "type" when there is no @type."""
+    return set(_tlist(x["@type"] if "@type" in x else x.get("type")))
+
+
+def _oident(x):
+    v = x["@id"] if "@id" in x else x.get("id")
+    return v if type(v) is str and v else None
+
+
 class Ident:
-    """This oracle's identity rule, written apart from the agent's and stricter (AEGIS X3 rounds 4-5).
+    """This oracle's invalid classifier, written apart from the agent's (AEGIS X3 round 9: identity is only the rule
+    that says why rating markup is self-serving; no rating is ever valid and none is generated). Business: the
+    client's business name, and every node anywhere with a BUSINESS type (from @type or its alias "type"); every
+    string in a business-typed node counts as a name it goes by. A rated item is "self" when it has a business type,
+    or its name or @id (or "id") equals (by this module's key) a business string or @id or the client's name;
+    otherwise "other"."""
 
-    Business-ish: the client's business name, and every node anywhere whose types are not all in OTHER_KNOWN, or that
-    has no readable type but carries a name or an @id. Every string anywhere in a business-ish node counts as a name
-    it may go by. A rated item is "self" when it has a business type, or its name or @id equals (by this module's key)
-    a string or @id of a business-typed node or the client's name; "unverifiable" when any script cannot be read, holds
-    a context object, or a name-ish field in another form; "unverified" when it has any type but Product, or touches ANY
-    business-ish node: a string or @id equal, the same host and fragment, a shared word of four letters or more, or two
-    consecutive words in common; otherwise "other"."""
-
-    def __init__(self, client_names, docs, base, unreadable, client_business=False):
-        self.base, self.unreadable = base, unreadable
-        ish_node = False
+    def __init__(self, client_names, docs, base, unreadable=False):
+        self.base = base
         self.biz_keys, self.biz_ids = set(), set()
-        self.ish_keys, self.ish_ids, self.ish_text = set(), set(), list(client_names)
-        self.short_names = list(client_names)
-        self.corp_words = set()
         for n in client_names:
             self.biz_keys |= _okeys(n)
-            self.ish_keys |= _okeys(n)
         todo = [d for d in docs if d is not None]
         while todo:
             x = todo.pop()
@@ -553,45 +505,13 @@ class Ident:
                 continue
             if type(x) is not dict:
                 continue
-            if "@context" in x and type(x["@context"]) is not str:
-                self.unreadable = True
-            for f in ("name", "legalName", "alternateName"):
-                if f in x and _name_list(x[f]) is None:
-                    self.unreadable = True
-            ts = set(_tlist(x.get("@type")))
-            if (ts and not ts <= OTHER_KNOWN) or (x.get("@type") is not None and not ts) or not ts and (
-                    any(_name_list(x.get(f)) for f in ("name", "legalName", "alternateName"))
-                    or (type(x.get("@id")) is str and x["@id"])):
-                ish_node = True
-            if (ts and not ts <= OTHER_KNOWN) or (not ts and ("name" in x or "@id" in x)):
-                for f in ("name", "legalName", "alternateName"):   # short business names add short words
-                    for n in _name_list(x.get(f)) or []:
-                        self.short_names.append(n)
-                texts = _all_text(x)
-                i = _oid(base, x["@id"]) if type(x.get("@id")) is str and x["@id"] else None
-                self.ish_text += texts
-                for t in texts:
-                    self.ish_keys |= _okeys(t)
+            if _otypes(x) & BUSINESS:
+                for t in _all_text(x):
+                    self.biz_keys |= _okeys(t)
+                i = _oident(x)
                 if i:
-                    self.ish_ids.add(i)
-                if ts & BUSINESS:
-                    for t in texts:
-                        self.biz_keys |= _okeys(t)
-                    if i:
-                        self.biz_ids.add(i)
+                    self.biz_ids.add(_oid(base, i))
             todo += list(x.values())
-        self.ish_words = set().union(*map(_owords, self.ish_text)) if self.ish_text else set()
-        for n in self.short_names:                    # a name with at most one long word: its 2+ words count too
-            if len(_owords(n)) <= 1:
-                self.ish_words |= _owords(n, 2)
-                forms = _oforms(n)
-                if forms and set(forms[0]) <= CORP_WORDS:   # only corporate words: all of them count
-                    self.corp_words |= {w for f in forms for w in f if len(w) >= 2}
-        self.any_business = bool(self.ish_text or self.ish_ids)
-        self.odd = any(_odd(t) for t in self.ish_text)
-        # AEGIS X3 round 8: is a business on this page at all? The client has one, a business-ish node is anywhere
-        # (an unreadable @type too), or a script cannot be read
-        self.business_page = bool(client_names) or client_business or ish_node or self.unreadable
 
     def _frag_only_match(self, i):
         """No page URL: "#org" and an absolute ".../#org" are one node."""
@@ -602,32 +522,14 @@ class Ident:
             i.startswith("#") or any(k.split("|")[1] == "" for k in self.biz_ids))
 
     def who(self, obj):
-        ts = set(_tlist(obj.get("@type")))
         names = []
         for f in ("name", "legalName", "alternateName"):
-            got = _name_list(obj.get(f))
-            if got is None:
-                return "self" if ts & BUSINESS else ("unverifiable" if self.unreadable else "unverified")
-            names += got
+            names += _name_list(obj.get(f)) or []
         keys = set().union(*map(_okeys, names)) if names else set()
-        i = obj.get("@id") if type(obj.get("@id")) is str and obj["@id"] else None
+        i = _oident(obj)
         key = _oid(self.base, i) if i else None
-        if ts & BUSINESS or keys & self.biz_keys or (key and (key in self.biz_ids or self._frag_only_match(i))):
+        if _otypes(obj) & BUSINESS or keys & self.biz_keys or (key and (key in self.biz_ids or self._frag_only_match(i))):
             return "self"
-        if self.unreadable:
-            return "unverifiable"
-        if ts and ts != {"Product"}:
-            return "unverified"
-        if self.any_business and (self.odd or any(_odd(n) for n in names)):
-            return "unverified"
-        if keys & self.ish_keys:
-            return "unverified"
-        if any(_owords(n, 2) & self.ish_words or {w for f in _oraw(n) for w in f} & self.corp_words for n in names):
-            return "unverified"
-        if any(_two_word_overlap(a, b) for n in names for t in self.ish_text for a in _words2(n) for b in _words2(t)):
-            return "unverified"
-        if key and (key in self.ish_ids or (_hostfrag(key) and _hostfrag(key) in {_hostfrag(k) for k in self.ish_ids})):
-            return "unverified"
         return "other"
 
     def wrote(self, author):
@@ -637,13 +539,9 @@ class Ident:
         got = _name_list(author.get("name"))
         if got is None:
             return True
-        i = author.get("@id") if type(author.get("@id")) is str and author["@id"] else None
+        i = _oident(author)
         return any(_okeys(n) & self.biz_keys for n in got) or bool(i and (_oid(self.base, i) in self.biz_ids or
                                                                           self._frag_only_match(i)))
-
-
-def _words2(s):
-    return [w for f in _oforms(s) for w in [f]]
 
 
 def _ident(page, texts):
@@ -660,11 +558,10 @@ def _ident(page, texts):
             unreadable = True
         else:
             docs.append(d)
-    has = page["client_status"] == "ok" and bool(client) and client.get("business") is not None
-    return Ident(names, docs, page["url"] or None, unreadable, has)
+    return Ident(names, docs, page["url"] or None, unreadable)
 
 
-WHO = {"self": "self_serving_review", "unverified": "business_unverified", "unverifiable": "identity_unverifiable"}
+WHO = {"self": "self_serving_review"}
 
 
 class _Checker:
@@ -1076,40 +973,42 @@ def _all_strings(x):
     return [x] if type(x) is str else []
 
 
+STAR_WORDS = ("rating", "review", "interactionstatistic", "interactioncounter")
+
+
+def _starry(t):
+    return type(t) is str and any(w in t.lower() for w in STAR_WORDS)
+
+
 def _stars(x, path):
-    """AEGIS X3 round 8: where ratings and reviews sit: AggregateRating or Review nodes, and every non-empty value
-    under aggregateRating, review or reviews (each list item on its own)."""
-    found = []
+    """AEGIS X3 round 9: the topmost places rating or review markup sits: a node typed (by @type, or "type") with a
+    rating or review word; a key holding one; an @context holding one anywhere."""
     if type(x) is list:
-        for i, v in enumerate(x):
-            found += _stars(v, path + [i])
-        return found
+        return [q for i, v in enumerate(x) for q in _stars(v, path + [i])]
     if type(x) is not dict:
-        return found
-    if {"AggregateRating", "Review"} & set(_tlist(x.get("@type"))):
-        found.append(path)
-    for k in ("aggregateRating", "review", "reviews"):
-        v = x.get(k)
-        items = list(enumerate(v)) if type(v) is list else [(None, v)]
-        for i, e in items:
-            if e is not None and e != "" and e != [] and e != {}:
-                found.append(path + [k] if i is None else path + [k, i])
+        return []
+    t = x["@type"] if "@type" in x else x.get("type")
+    if any(_starry(y) for y in ([t] if type(t) is str else t if type(t) is list else [])):
+        return [path]
+    found = []
     for k, v in x.items():
-        found += _stars(v, path + [k])
+        if k == "@context":
+            if any(_starry(y) for y in _all_strings(v)):
+                found.append(path + [k])
+        elif _starry(k):
+            found.append(path + [k])
+        else:
+            found += _stars(v, path + [k])
     return found
 
 
 def check_script(text: str, vis, ident=None) -> list[tuple]:
     ident = ident if ident is not None else Ident(set(), [], None, False)
     out = _check_one(text, vis, ident)
-    if ident.business_page and not {c for c, _ in out} - SOFT:
+    if not {c for c, _ in out} - SOFT:            # round 9: never valid, on any page
         doc = _load(text)
         if doc is not None:
-            seen = []
-            for p in _stars(doc, []):
-                if p not in seen:
-                    seen.append(p)
-            out = out + [("rating_needs_person", p) for p in seen]
+            out = out + [("rating_needs_person", p) for p in _stars(doc, [])]
     return out
 
 

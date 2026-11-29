@@ -3,20 +3,17 @@ SEO-X3 — schema generator and validator (MVP spec v0.1). One job: write the JS
 own structured data, and check JSON-LD a page already carries. Deterministic, standard library only, no network, no
 clock; nothing is published from here (the blocks are a proposal that goes through SEO-X1's approval path).
 
-Generation (``generate``). **Rating generation is OFF by default** (AEGIS X3 round 5): unless the caller passes
-``generate_ratings=True``, no AggregateRating or Review is ever written: each one the client data holds for a
-product is refused (``ratings_generation_off``), and a business's own rating and reviews are refused as
-``self_serving_review`` whatever the flag (they are never written for a business); it stays off until a later review
-signs it off. **With the flag on, stars are written only on a page with no business at all** (AEGIS X3 round 8,
-lead ruling): when the client has business data, any existing node is business-ish (a business type, a type this
-module does not know, or no readable type with a name or an @id), or an existing script cannot be read, every product
-rating and review is refused (``rating_needs_person``; or the identity reason when ``_Identity.classify`` gives one):
-in practice the flag writes ratings only on product pages with no client business and no business in the markup.
-Every other type generates as described
+Generation (``generate``). **Rating generation is not available in this release** (AEGIS X3 round 9, lead ruling,
+final): no AggregateRating, Review or other rating-like property (ratingValue, reviewCount, starRating, review,
+aggregateRating) is ever written, anywhere. ``generate_ratings=True`` raises ValueError (``RATINGS_UNAVAILABLE``); the
+flag stays in the signature so a later release can bring rating generation back. Every rating and review the client
+data holds for a product is refused (``ratings_generation_off``), and a business's own rating and reviews are refused
+as ``self_serving_review``. Every round of review found another way a page can carry a business, and a client loses
+more from fake or self-serving stars than from a person checking them. Every other type generates as described
 below, and validation runs every rating check on existing markup either way. For each type the page template asks
 for, in the order asked:
 - Types with rules here: LocalBusiness and the subtypes in ``LOCAL_BUSINESS_TYPES``, Organization, Product (with its
-  Offer, AggregateRating and Review), FAQPage and BreadcrumbList. Any other requested type is refused whole
+  Offer), FAQPage and BreadcrumbList. Any other requested type is refused whole
   (``unsupported_type``); a type is never guessed.
 - **A property is written only when its value is visibly on the page** (Google: do not mark up content that is not
   visible to readers). The visible content model is the only evidence. A text value is on the page when it equals one
@@ -28,35 +25,18 @@ for, in the order asked:
   text exactly as shown, never the client's form; a client telephone with letters or other-script digits is
   ``invalid_client_value``. An image, logo, url or sameAs address must equal a visible image or link address exactly.
   An Offer needs a shown price with the same decimal amount and the same currency, and the price is written exactly
-  as the page shows it ("49.9" stays "49.9"). A review (its stars on the scale
-  the page shows: 5 unless the shown review names another ``bestRating``), an FAQ question with its answer, and the
-  breadcrumb trail must each be shown whole; an AggregateRating is written only when the shown summary's scale is 5. Each value that is not shown is a refusal (``not_on_page``) naming the property
-  (and ``ref``, its index in the client list, for sameAs, reviews and FAQ pairs).
+  as the page shows it ("49.9" stays "49.9"). An FAQ question with its answer, and the breadcrumb trail must each be
+  shown whole. Each value that is not shown is a refusal (``not_on_page``) naming the property (and ``ref``, its index
+  in the client list, for sameAs and FAQ pairs).
 - Required properties (our floor; see ADR 0017's dossier for which are Google's): LocalBusiness ``name`` and
   ``address`` (street, locality, region and postal code all shown; the country is added when shown); Organization
-  ``name``; Product ``name`` plus at least one of ``offers``, ``review``, ``aggregateRating``; FAQPage at least one
+  ``name``; Product ``name`` and ``offers`` (no rating can stand in for it); FAQPage at least one
   shown pair; BreadcrumbList the whole trail. A type missing one is not written: ``*`` / ``missing_required``.
 - **Never review or rating markup on a LocalBusiness or Organization** (Google's self-serving review rule): when the
-  client data holds a rating or reviews for the business they are refused (``self_serving_review``) even when shown,
-  and a product that ``_Identity.classify`` calls the business (by the client's business name or any business name
-  in the page's existing markup) gets no rating or review either (``self_serving_review``; ``business_unverified``
-  when it matches a node of an unknown type).
-- **When identity cannot be fully established, no rating is written** (AEGIS X3 rounds 4-5; with the flag on): if any
-  existing script on the page cannot be read (unparseable, duplicate keys, a breakout, too deep or too large, a context
-  object, a name in a form this module cannot read), a Product gets no AggregateRating and no Review
-  (``identity_unverifiable``); a product that ``_Identity.classify`` calls unverified (a shared long word or two words
-  in a row with the business, a match with an unknown node) gets none either (``business_unverified``). A client
-  review whose author is the business (``_Identity.authored_by_business``) is refused (``self_serving_review``).
+  client data holds a rating or reviews for the business they are refused (``self_serving_review``) even when shown.
 - **Every block is checked by ``validate`` before it is returned**, together with the page's existing scripts and the
   other new blocks, with the client's business name and the page URL; a block it does not call ``valid`` is not
   written (``*`` / ``failed_self_check``).
-- **Never a fake rating or review.** A product rating is refused (``fake_rating``) when its value is outside 1..5, its
-  count is below 1, its ``source`` is not exactly ``"customers"``, the page shows more reviews than it counts, or the
-  page shows exactly its count of reviews and their mean, rounded half up to the rating's written decimals, is another
-  value. A client review is refused (``fake_review``) when its ``source`` is not exactly ``"customer"`` or its stars
-  are outside 1..5. A rating that passes the value, count and source tests but whose shown reviews' stars cannot all
-  be read as numbers is refused (``cannot_verify``).
-  Reviews shown on the page that are not in the client data are never written.
 - A client value in the wrong format (a price that is not a plain decimal, a currency that is not three capital
   letters, a rating that is not a plain decimal, a review date that is not YYYY-MM-DD, a breadcrumb item other than the
   last without a link) is refused (``invalid_client_value``). A client text value that is empty, holds a control,
@@ -83,23 +63,20 @@ deep. Self-serving (``invalid``, zero
 tolerance): review or rating markup on a LocalBusiness or Organization; and any Review or AggregateRating, top-level
 or nested, whose itemReviewed is the business: a listed business type (a list ``@type`` counts when any element is
 one), the ``@id`` of a business object on the page, or the business's name. Identity is one function,
-``_Identity`` (see its docstring), that generation and validation both call: business names and @ids come from the
+``_Identity`` (see its docstring), now ONLY the invalid classifier: business names and @ids come from the
 client's business name and from every node of a ``BUSINESS_TYPES`` type at any depth (``@graph``, nested, ``brand``
 and ``author`` included); @ids are resolved against the page URL and normalised (scheme and host lower-cased, default
 port dropped, empty path "/"); a page URL of None or "" means a fragment-only @id also matches an absolute one with
 the same fragment. The rated item ITSELF must not be the business: a Product carrying the business's name or @id
-with a review or rating is self-serving, while a Product whose ``brand`` is the business may be rated. A rated item
-whose own name or @id matches a node of a type in neither ``BUSINESS_TYPES`` nor ``KNOWN_OTHER_TYPES`` is
-``business_unverified`` (``needs_review``, never ``valid``). ``BUSINESS_TYPES`` covers the schema.org LocalBusiness
-families and Organization's other subtypes listed in the code; a business type outside that list is not recognised as
-a business (its node is unknown, so a rated match is ``business_unverified``).
-Since round 4, ``_Identity.classify`` (see its docstring for the order) also returns "unverifiable" when any script
-on the page cannot be read, and "unverified" when the rated item has any type but ``Product`` (``["Product", X]`` is
-not a plain product), when its @id has a business @id's host and fragment without matching it, or when its name shares
-two consecutive words with a business or unknown name; every rating on such an item is ``needs_review``
-(``identity_unverifiable`` / ``business_unverified``). @ids are compared after ``_norm_url`` (backslashes, dot
-segments, IDN hosts to punycode, a trailing host dot, percent-encoded unreserved characters, case, default ports). A
-Review written by the business (its author's own @id or exact name) is ``self_serving_review`` (``invalid``).
+with a review or rating is self-serving, while a Product whose ``brand`` is the business is not (its rating
+still goes to a person). A rated item
+that is not proven the business by these rules is checked like any other (round 9: the unverified and
+unverifiable nets of rounds 3-8 are gone; every such rating is ``rating_needs_person`` like any other). Types and
+@ids are read from ``@type`` / ``@id`` or, when absent, from schema.org's own aliases ``type`` / ``id``; a name that is
+not ASCII after NFKC is compared only as itself, NFKC, case-folded, spaces collapsed. @ids are compared after
+``_norm_url`` (backslashes, dot segments, IDN hosts to punycode, a trailing host dot, percent-encoded unreserved
+characters, case, default ports). A Review written by the business (its author's own @id or exact name) is
+``self_serving_review`` (``invalid``).
 What a Review or AggregateRating rates must be a Product or the business: any other itemReviewed object is
 ``needs_review`` and a non-object one is ``invalid``. A Product needs at least one non-empty offers, review or
 aggregateRating; an empty list there is ``invalid_value``. Rating consistency (AggregateRating): a review count above the rating
@@ -110,12 +87,13 @@ worstRating 1. Breadcrumbs must be the whole shown trail. Unknown types and prop
 AggregateOffer, say), are ``needs_review``, never ``invalid``: schema.org has far more than the rules here. A script
 the checker cannot read without an error is ``needs_review`` (``unsupported_shape``); it never stops the page. A script nested deeper than ``MAX_DEPTH`` or holding more than ``MAX_NODES`` values is
 ``needs_review`` (``unsupported_shape``); nesting too deep for the JSON parser is ``unparseable_json``.
-**No rating or review is ever ``valid`` on a page with a business** (AEGIS X3 round 8, lead ruling): with
-``_Identity.business_page`` (the client's business, a business-ish node anywhere, or an unreadable script), every
-AggregateRating or Review in a script that is not ``invalid`` (top-level, nested, untyped under aggregateRating,
-review or reviews, or reached through itemReviewed; ``_rating_paths``) adds ``rating_needs_person``: proven
-self-serving stays ``invalid``, anything else is ``needs_review`` at best; the name rules decide only which. ``valid``
-rating markup is possible only on a page with no business at all.
+**No rating or review markup is ever ``valid``, on any page** (AEGIS X3 round 9, lead ruling, final): every script
+that is not ``invalid`` and holds rating or review markup (``_rating_paths``: a node whose ``@type`` or ``type`` names
+a rating or review, such as AggregateRating, Review, Rating or EmployerAggregateRating; any key holding "rating",
+"review", "interactionStatistic" or "interactionCounter", any case, IRI, compact or aliased, such as aggregateRating,
+review, reviews, ratingValue, reviewCount or starRating; an ``@context`` holding one) adds ``rating_needs_person`` at
+the topmost such place: ``needs_review`` at best. Proven self-serving or fake stays ``invalid``. Every other markup
+type keeps its own valid / needs_review / invalid rules.
 Verdict: ``invalid`` when any hard finding, else ``needs_review`` when any review finding, else ``valid``.
 
 Malformed input (a wrong type, an unknown key, a size over the bounds) raises ValueError and nothing else. The caller's
@@ -145,7 +123,7 @@ SUPPORTED_TYPES = ORGANIZATION_TYPES | {"Product", "FAQPage", "BreadcrumbList"}
 # Every schema.org LocalBusiness and Organization subtype the validator and the identity rule recognise as a business
 # (AEGIS X3 round 3): LocalBusiness and its subtype families (automotive, food, health and beauty, home and
 # construction, legal, lodging, medical, sports, stores, ...), and Organization's other subtypes. A node of any type
-# outside these and ``KNOWN_OTHER_TYPES`` is unknown: a rated item that matches one is ``business_unverified``.
+# outside these is not a business to the invalid classifier (round 9: its rating, like every rating, goes to a person).
 LOCAL_BUSINESS_FAMILY = frozenset({
     "LocalBusiness", "AnimalShelter", "ArchiveOrganization", "AutomotiveBusiness", "AutoBodyShop", "AutoDealer",
     "AutoPartsStore", "AutoRental", "AutoRepair", "AutoWash", "GasStation", "MotorcycleDealer", "MotorcycleRepair",
@@ -180,13 +158,12 @@ KNOWN_OTHER_TYPES = frozenset({"Product", "Offer", "AggregateOffer", "Review", "
 REFUSAL_REASONS = frozenset({"not_on_page", "case_differs", "missing_required", "self_serving_review", "fake_rating",
                              "fake_review", "cannot_verify", "invalid_client_value", "unsafe_text", "unsupported_type",
                              "page_content_unavailable", "client_data_unavailable", "no_client_data",
-                             "type_mismatch", "failed_self_check", "business_unverified", "identity_unverifiable",
-                             "ratings_generation_off", "rating_needs_person"})
+                             "type_mismatch", "failed_self_check", "ratings_generation_off"})
 HARD_FINDINGS = frozenset({"unparseable_json", "bad_context", "missing_required", "invalid_value",
                            "self_serving_review", "not_on_page", "fake_rating", "script_breakout"})
 REVIEW_FINDINGS = frozenset({"unknown_type", "unknown_property", "page_content_unavailable", "case_differs",
                              "value_needs_review", "unsupported_shape", "unsafe_text", "cannot_verify",
-                             "business_unverified", "identity_unverifiable", "rating_needs_person"})
+                             "rating_needs_person"})
 FAQ_ADVISORY = "faq_rich_results_limited_to_authoritative_government_and_health_sites"
 
 # bounds: anything larger is malformed input (ValueError)
@@ -620,8 +597,7 @@ def _business_block(t: str, biz: Optional[dict], page: _Page):
     return block, out.refusals
 
 
-def _product_block(p: Optional[dict], page: _Page, identity: Optional["_Identity"] = None,
-                   generate_ratings: bool = False):
+def _product_block(p: Optional[dict], page: _Page):
     out = _Out("Product")
     if p is None:
         out.refuse("*", "no_client_data")
@@ -649,62 +625,13 @@ def _product_block(p: Optional[dict], page: _Page, identity: Optional["_Identity
                                "priceCurrency": p["currency"]}
         else:
             out.refuse("offers", "not_on_page")
-    # the same identity rule as validation: a product that is the business gets no stars (AEGIS X3 rounds 2-3)
-    who = "other" if identity is None else identity.classify({"@type": "Product", "name": p["name"]})
-    own = who != "other"
-    own_reason = WHO_FINDING.get(who)
-    r = p["rating"]
-    if not generate_ratings:              # AEGIS X3 round 5: rating generation is off until it is signed off
-        own, own_reason = True, "ratings_generation_off"
-    elif not own and (identity is None or identity.business_page):
-        # AEGIS X3 round 8 (lead ruling): with a business on the page, no rating is ever written; a person decides
-        own, own_reason = True, "rating_needs_person"
-    if r is not None and own:
-        out.refuse("aggregateRating", own_reason)
-    elif r is not None:
-        value = _decimal(r["ratingValue"])
-        if value is None:
-            out.refuse("aggregateRating", "invalid_client_value")
-        else:
-            problem = _rating_problem(value, r["ratingValue"], r["reviewCount"], page, True)
-            if r["source"] != "customers":
-                problem = "fake_rating"
-            s = page.summary
-            if problem is not None:
-                out.refuse("aggregateRating", problem)
-            elif s is not None and _decimal(s["ratingValue"]) == value and s["reviewCount"] == r["reviewCount"] \
-                    and _scale(s["bestRating"]) == Decimal(5):      # written without a scale, so it must be 1..5
-                block["aggregateRating"] = {"@type": "AggregateRating", "ratingValue": r["ratingValue"],
-                                            "reviewCount": r["reviewCount"]}
-            else:
-                out.refuse("aggregateRating", "not_on_page")
-    reviews = []
-    if own and p["reviews"]:
-        out.refuse("review", own_reason)
-    for k, rv in enumerate([] if own else p["reviews"]):
-        stars = _decimal(rv["ratingValue"])
-        texts = [rv["author"]] + [x for x in (rv["body"], rv["datePublished"]) if x is not None]
-        if any(_unsafe(x) for x in texts) or not _norm(rv["author"]):
-            out.refuse("review", "unsafe_text", k)
-        elif stars is None or (rv["datePublished"] is not None and not _DATE.fullmatch(rv["datePublished"])):
-            out.refuse("review", "invalid_client_value", k)
-        elif rv["source"] != "customer" or not Decimal(1) <= stars <= Decimal(5):
-            out.refuse("review", "fake_review", k)
-        elif identity is not None and identity.authored_by_business({"name": rv["author"]}):
-            out.refuse("review", "self_serving_review", k)          # the business reviewing its own product
-        elif page.review(rv["author"], stars, rv["body"], rv["datePublished"]):
-            item = {"@type": "Review", "author": {"@type": "Person", "name": rv["author"]},
-                    "reviewRating": {"@type": "Rating", "ratingValue": rv["ratingValue"]}}
-            if rv["body"] is not None:
-                item["reviewBody"] = rv["body"]
-            if rv["datePublished"] is not None:
-                item["datePublished"] = rv["datePublished"]
-            reviews.append(item)
-        else:
-            out.refuse("review", "not_on_page", k)
-    if reviews:
-        block["review"] = reviews
-    if not named or not {"offers", "aggregateRating", "review"} & set(block):
+    # AEGIS X3 round 9 (lead ruling, final): rating generation is not available in this release; every rating and
+    # review the client data holds is refused, and no rating-like property is ever written
+    if p["rating"] is not None:
+        out.refuse("aggregateRating", "ratings_generation_off")
+    if p["reviews"]:
+        out.refuse("review", "ratings_generation_off")
+    if not named or "offers" not in block:
         out.refuse("*", "missing_required")
         return None, out.refusals
     return block, out.refusals
@@ -780,18 +707,22 @@ def _client_names(p: dict) -> list:
     return [biz["name"]] if biz is not None and biz["name"] is not None else []
 
 
-def _client_business(p: dict) -> bool:
-    return (p["client"] or {}).get("business") is not None
+_RATING_TERMS = ("rating", "review", "interactionstatistic", "interactioncounter")
 
 
-_RATING_TYPES = frozenset({"AggregateRating", "Review"})
-_RATING_KEYS = ("aggregateRating", "review", "reviews")
+def _rating_term(text) -> bool:
+    return type(text) is str and any(t in text.lower() for t in _RATING_TERMS)
 
 
 def _rating_paths(doc) -> list:
-    """AEGIS X3 round 8: every rating or review in a document, at any depth: a node typed AggregateRating or Review,
-    and every non-empty value (each item of a list) under aggregateRating, review or reviews, typed or not."""
-    out, stack = set(), [(doc, ())]
+    """AEGIS X3 round 9: where rating or review markup sits in a document, at any depth, however it is written. A node
+    whose type (``@type``, or its alias ``type``; a string or any string in a list) names a rating or review (holds
+    "rating", "review", "interactionstatistic" or "interactioncounter", any case: AggregateRating, Review,
+    EmployerAggregateRating, Rating, ...) is reported at its own path; any key holding one of those words
+    (aggregateRating, review, reviews, ratingValue, reviewCount, starRating, "schema:aggregateRating", an IRI key, an
+    aliased key) at the key's path; an ``@context`` holding one anywhere (an alias to a rating property) at its path.
+    The topmost point on each branch is reported; nothing under it is."""
+    out, stack = [], [(doc, ())]
     while stack:
         x, path = stack.pop()
         if type(x) is list:
@@ -799,25 +730,39 @@ def _rating_paths(doc) -> list:
             continue
         if type(x) is not dict:
             continue
-        if set(_types(x.get("@type")) or ()) & _RATING_TYPES:
-            out.add(path)
-        for key in _RATING_KEYS:
-            v = x.get(key)
-            if type(v) is list:
-                out |= {path + (key, k) for k, e in enumerate(v) if e not in (None, "", [], {})}
-            elif v not in (None, "", [], {}):
-                out.add(path + (key,))
-        stack += [(v, path + (k,)) for k, v in x.items()]
-    return sorted(out, key=lambda p: json.dumps(list(p)))
+        raw = x.get("@type") if "@type" in x else x.get("type")
+        if any(_rating_term(t) for t in ([raw] if type(raw) is str else raw if type(raw) is list else [])):
+            out.append(path)
+            continue
+        for key, v in x.items():
+            if key == "@context":
+                if any(_rating_term(t) for t in _all_texts(v)):
+                    out.append(path + (key,))
+            elif _rating_term(key):
+                out.append(path + (key,))
+            else:
+                stack.append((v, path + (key,)))
+    return sorted(out, key=lambda q: json.dumps(list(q)))
 
 
-def _generate(p: dict, generate_ratings: bool = False) -> tuple:
+def _all_texts(x) -> list:
+    """Every key and string anywhere in a value."""
+    out, stack = [], [x]
+    while stack:
+        y = stack.pop()
+        if type(y) is dict:
+            out += list(y)
+            stack += list(y.values())
+        elif type(y) is list:
+            stack += y
+        elif type(y) is str:
+            out.append(y)
+    return out
+
+
+def _generate(p: dict) -> tuple:
     blocks, refusals = [], []
     page = _Page(p["visible"]) if p["visible"] is not None else None
-    try:
-        identity = _Identity(_client_names(p), _existing_docs(p["scripts"]), p["url"] or None, _client_business(p))
-    except Exception:
-        identity = _Identity(_client_names(p), [], p["url"] or None, True)
     for t in p["requested_types"]:
         if t not in SUPPORTED_TYPES:
             refusals.append(Refusal(t, "*", "unsupported_type", None))
@@ -828,7 +773,7 @@ def _generate(p: dict, generate_ratings: bool = False) -> tuple:
         else:
             c = p["client"]
             if t == "Product":
-                block, refs = _product_block(c["product"], page, identity, generate_ratings)
+                block, refs = _product_block(c["product"], page)
             elif t == "FAQPage":
                 block, refs = _faq_block(c["faq"], page)
             elif t == "BreadcrumbList":
@@ -842,8 +787,7 @@ def _generate(p: dict, generate_ratings: bool = False) -> tuple:
         # every block is checked by this module's own validator together with the page's existing scripts, as the
         # page will carry them, with the same names and page URL; a block it does not call valid is never written
         # (AEGIS X3 rounds 2-3)
-        verdicts = _verdicts(list(p["scripts"]) + [json.dumps(b) for b in blocks], page, _client_names(p), p["url"],
-                             _client_business(p))
+        verdicts = _verdicts(list(p["scripts"]) + [json.dumps(b) for b in blocks], page, _client_names(p), p["url"])
         for b, v in zip(list(blocks), verdicts[len(p["scripts"]):]):
             if v.verdict != "valid":
                 blocks.remove(b)
@@ -998,18 +942,9 @@ def _norm_url(url: str) -> str:
                        _pct(parts.fragment)))
 
 
-def _host_fragment(url: str) -> Optional[tuple]:
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return None
-    return (parts.netloc, parts.fragment) if parts.netloc and parts.fragment else None
-
 
 NAME_FIELDS = ("name", "legalName", "alternateName")
 _CORPORATE = frozenset({"inc", "llc", "ltd", "co", "corp", "company", "group", "the"})
-STOPWORDS = _CORPORATE | frozenset({"and", "for", "with", "from", "your", "our", "this", "that", "https", "http",
-                                    "www", "test"})
 
 
 class _Unreadable(Exception):
@@ -1051,9 +986,10 @@ _ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 
 def _nonascii(text) -> bool:
-    """AEGIS X3 round 7 (lead decision): identity is compared in ASCII only. A name holding ANY character above
-    U+007F after NFKC (an accent, a mark, a dotless i, a small capital, a stroke letter, a Unicode hyphen or dot,
-    another script) is not compared: with a business on the page it is ``business_unverified`` (a person checks)."""
+    """A name holding ANY character above U+007F after NFKC (an accent, a mark, a dotless i, a small capital, another
+    script). Since round 9 such a name keys only on itself (``_keys``): it is the business only when it is the same
+    name, case-folded."""
+    return type(text) is str and any(ord(c) > 127 for c in unicodedata.normalize("NFKC", text))
     return type(text) is str and any(ord(c) > 127 for c in unicodedata.normalize("NFKC", text))
 
 
@@ -1094,14 +1030,13 @@ def _unglued(text: str) -> set:
     return out
 
 
-def _biz_key(name) -> Optional[str]:
-    forms = _word_forms(name)
-    return " ".join(forms[0]) if forms else None
-
-
 def _keys(name) -> set:
     """A name's keys, in both word forms: spaced, and with the spaces removed ("DesertSky" = "Desert Sky"); the
-    unspaced key also with corporate words stripped from the ends of the glued form (round 8, ``_unglued``)."""
+    unspaced key also with corporate words stripped from the ends of the glued form (round 8, ``_unglued``). A name
+    that is not ASCII after NFKC keys only on itself, NFKC, case-folded, spaces collapsed (round 9: an exact match is
+    still the business)."""
+    if _nonascii(name):
+        return {" ".join(unicodedata.normalize("NFKC", name).casefold().split())} - {""}
     out = set()
     for words in _word_forms(name):
         out |= {" ".join(words)} | _unglued("".join(words))
@@ -1110,117 +1045,25 @@ def _keys(name) -> set:
     return out - {""}
 
 
-def _tokens(name) -> list:
-    return [tuple(w) for w in _word_forms(name)]
-
-
-def _words_of(text, least: int) -> set:
-    return {w for words in _word_forms(text) for w in words
-            if len(w) >= least and w.isalnum() and any(c.isalpha() for c in w) and w not in STOPWORDS}
-
-
-def _long_words(text) -> set:
-    """Every word of four characters or more (letters and digits, at least one letter: "Studio54", not a ZIP code) in
-    a string, stopwords aside."""
-    return _words_of(text, 4)
-
-
-def _name_words(name) -> set:
-    """The words a business NAME adds to the word net: its long words; and, when it has at most one long word that is
-    not a corporate word ("ABC Dental", "ABC Co"), also its words of two characters or more; for a name made only of
-    corporate words ("The Company Inc"), all of its words."""
-    long = _long_words(name)
-    if len(long) > 1:
-        return long
-    return long | _words_of(name, 2)
-
-
-def _corporate_only_words(name) -> set:
-    """The words of a business name made only of corporate words ("The Company Inc"), else nothing."""
-    forms = _word_forms(name)
-    if forms and all(w in _CORPORATE for w in forms[0]):
-        return {w for words in forms for w in words if len(w) >= 2}
-    return set()
-
-
-def _shares_run(a: tuple, b: tuple) -> bool:
-    """Two names share a run of two or more consecutive words."""
-    pairs = {a[k:k + 2] for k in range(len(a) - 1)}
-    return any(b[k:k + 2] in pairs for k in range(len(b) - 1))
-
-
-def _node_strings(node) -> list:
-    """Every string value anywhere in a node (keys starting with "@" aside, "@id" kept)."""
-    out, stack = [], [node]
-    while stack:
-        x = stack.pop()
-        if type(x) is dict:
-            for k, v in x.items():
-                if not (type(k) is str and k.startswith("@") and k != "@id"):
-                    stack.append(v)
-        elif type(x) is list:
-            stack += x
-        elif type(x) is str:
-            out.append(x)
-    return out
-
-
 _UNREADABLE = object()                  # an existing script whose content the identity rule cannot read
-PRODUCT_TYPES = frozenset({"Product"})  # a rated item is a plain product only when every one of its types is here
 
 
 class _Identity:
-    """THE identity rule, the one function generation and validation both call (AEGIS X3 rounds 3-4). The rule since
-    round 4: **when identity cannot be fully established, no rating is written and any rating needs review.**
+    """AEGIS X3 round 9: identity is ONLY the invalid classifier, the one rule that says why rating markup is
+    self-serving. ``classify`` returns "self" when a rated item has a business type (``BUSINESS_TYPES``; read from
+    ``@type``, or from ``type``, which schema.org's context aliases to it), its own @id (``@id`` or the alias ``id``,
+    resolved and normalised) is the @id of a business-typed node anywhere on the page, or one of its names
+    (``NAME_FIELDS``, every JSON-LD form ``_read_names`` reads) has the key of the client's business name or of a
+    business-typed node's name; otherwise "other". Nothing here is a safety gate any more: no rating or review is ever
+    ``valid`` (``rating_needs_person``) and none is generated, so a business this rule misses (another spelling, a
+    Person, a name only in the page text) costs a person's check, never stars.
 
-    Business-ish nodes: every node at any depth of any readable script on the page (``@graph``, nested, ``brand`` and
-    ``author`` included) whose type is a business type (``BUSINESS_TYPES``), plus the client's business name; nodes of a
-    type in neither ``BUSINESS_TYPES`` nor ``KNOWN_OTHER_TYPES`` are kept apart as unknown. @ids are resolved against
-    the page URL and normalised (``_norm_url``); with no page URL (None or ""), a fragment-only @id also matches an
-    absolute one with the same fragment.
+    ``authored_by_business`` says whether a review's author is the business (by its own @id or a name key)."""
 
-    Names (AEGIS X3 round 5) are read from ``name``, ``legalName`` and ``alternateName`` in every JSON-LD form: a
-    string, a list of strings, {"@value": ...}, a list of @value objects, or a language map; any other form makes the
-    page unverifiable. Names are compared in ASCII only (AEGIS X3 round 7): ``_keys`` lower-cases an ASCII name, reads it
-    two ways (every ASCII punctuation mark a word break, and every one removed), drops corporate words after splitting
-    (keeping the full name when nothing else is left), and keys it spaced and unspaced. A node with a name or @id whose type is missing,
-    empty, unreadable or not a known type is unknown; a context object anywhere makes the page unverifiable (it could
-    alias @type, name or @id). Every string of a business or unknown node feeds the word net.
-
-    ``classify`` judges a rated item by ITSELF, in this order:
-    - "self": it has a business type, or its own @id is a business @id, or one of its names has a business name's key;
-    - "unverifiable": an existing script on the page could not be read (unparseable, duplicate keys, a breakout, too
-      deep or too large, a context object, a name-ish field in another form), so names or @ids may be hidden;
-    - "unverified": its own name is in a form that cannot be read; any of its types is not ``Product``; or its own @id
-      or name matches an unknown node; or its @id has the host and fragment of a business or unknown @id without
-      matching it; or, when the page or client has a business, any of its names, any string of a business-ish node or
-      the client's name holds a character above U+007F after NFKC (``_nonascii``); or one of its names has the key of
-      any string of a business-ish node, or shares a word of the word net (words of four or more letters and digits
-      with a letter, ``STOPWORDS`` aside, from every such string; and every word of two or more characters of a
-      business name that has no longer word) or a run of two words with any such string or the client's name;
-    - "other": none of these. A Product whose brand is the business is not the business (own-brand products may be
-      rated), as long as its own name shares no long word or two-word run with the business's strings.
-
-    ``authored_by_business`` says whether a review's author is the business (by its own @id or exact name).
-
-    ``business_page`` (round 8): the client has business data, any node is business-ish, or the page cannot be fully
-    read. With it, no rating is valid or written; ``classify`` then only decides invalid (self) vs needs_review.
-    Known limits of ``classify`` (round 8, disclosed): ASCII look-alikes and leetspeak ("D3sert", "Surnrnit"),
-    abbreviations ("DSD", "Dntl"), plurals, typos, split words, domain names, camelCase inside a longer name and "and"
-    for "&" reach "other"; they are safe because every such rating is ``rating_needs_person`` on a business page."""
-
-    def __init__(self, names, docs, base_url: Optional[str] = None, client_business: bool = False):
+    def __init__(self, names, docs, base_url: Optional[str] = None):
         self.base = _norm_url(base_url) if base_url else None
-        self.names = set().union(*(_keys(n) for n in names)) if names else set()
-        self.ids, self.fragments, self.unknown_names, self.unknown_ids = set(), set(), set(), set()
-        self.unreadable = any(d is _UNREADABLE for d in docs)
-        self.raw_names = [n for n in names if type(n) is str]
-        self.strings = list(self.raw_names)    # every string of every business-ish node, and the client's names
-        self.has_business = bool(self.raw_names)
-        # AEGIS X3 round 8 (lead ruling): a business is on the page when the client has business data, any node is
-        # business-ish (a business type, any type this module does not know, or no readable type with a name or an
-        # @id), or a script cannot be read (a business may be hidden in it)
-        self.business_page = self.has_business or client_business
+        self.names = set().union(*(_keys(n) for n in names if type(n) is str)) if names else set()
+        self.ids, self.fragments = set(), set()
         stack = [d for d in docs if d is not None and d is not _UNREADABLE]
         while stack:
             x = stack.pop()
@@ -1229,45 +1072,18 @@ class _Identity:
                 continue
             if type(x) is not dict:
                 continue
-            if "@context" in x and type(x["@context"]) is not str:
-                self.unreadable = True           # a context object can alias @type, name or @id: not read here
-            raw_type = x.get("@type")
-            ts = set(_types(raw_type) or ())
-            ident = x.get("@id") if type(x.get("@id")) is str and x["@id"] else None
-            try:
-                found = [n for f in NAME_FIELDS for n in _read_names(x.get(f))]
-            except _Unreadable:
-                self.unreadable = True           # a name in a form this module cannot read: identity not established
-                found = []
-            business = bool(ts & BUSINESS_TYPES)
-            # a node whose type is missing, empty, unreadable or not a known non-business type is unknown
-            unknown = not business and (ts - KNOWN_OTHER_TYPES or (not ts and (found or ident is not None)))
-            if raw_type is not None and _types(raw_type) is None:
-                unknown = not business
-            if business or unknown:
-                self.business_page = True
-                names_to, ids_to = (self.names, self.ids) if business else (self.unknown_names, self.unknown_ids)
-                for n in found:
-                    names_to |= _keys(n)
-                    self.raw_names.append(n)
+            if _node_types(x) & BUSINESS_TYPES:
+                try:
+                    for n in (n for f in NAME_FIELDS for n in _read_names(x.get(f))):
+                        self.names |= _keys(n)
+                except _Unreadable:
+                    pass
+                ident = _node_id(x)
                 if ident is not None:
-                    ids_to.add(self.resolve(ident))
-                    if business:
-                        self.fragments.add(self.fragment(ident))
-                self.has_business = self.has_business or business or bool(found) or ident is not None
-                self.strings += _node_strings(x)   # every string of a business-ish node feeds the nets
+                    self.ids.add(self.resolve(ident))
+                    self.fragments.add(self.fragment(ident))
             stack += list(x.values())
         self.fragments.discard(None)
-        self.host_fragments = {hf for hf in map(_host_fragment, self.ids | self.unknown_ids) if hf}
-        self.words = set().union(*map(_long_words, self.strings)) if self.strings else set()
-        self.corporate_words = set()
-        for n in self.raw_names:                   # short business names: their short words count too
-            self.words |= _name_words(n)
-            self.corporate_words |= _corporate_only_words(n)
-        self.string_keys = set().union(*map(_keys, self.strings)) if self.strings else set()
-        self.name_tokens = [t for n in self.strings for t in _tokens(n)]
-        self.nonascii = any(_nonascii(s) for s in self.strings)
-        self.business_page = self.business_page or self.unreadable
 
     def resolve(self, ident: str) -> str:
         if self.base is None:
@@ -1281,41 +1097,23 @@ class _Identity:
     def fragment(ident: str) -> Optional[str]:
         return _pct(ident.partition("#")[2]) or None if "#" in ident else None
 
-    def _same(self, ident, ids: set) -> bool:
+    def _same(self, ident) -> bool:
         if type(ident) is not str or not ident:
             return False
-        if self.resolve(ident) in ids:
+        if self.resolve(ident) in self.ids:
             return True
         # no page URL to resolve against: "#org" and ".../#org" are taken as one node (fails toward self-serving)
-        return ids is self.ids and self.base is None and self.fragment(ident) in self.fragments and (
+        return self.base is None and self.fragment(ident) in self.fragments and (
             ident.startswith("#") or any(i.startswith("#") for i in self.ids))
 
     def classify(self, obj: dict) -> str:
-        ts = set(_types(obj.get("@type")) or ())
-        ident = obj.get("@id")
         try:
             names = [n for f in NAME_FIELDS for n in _read_names(obj.get(f))]
         except _Unreadable:
-            names, unread = [], True
-        else:
-            unread = False
+            names = []
         keys = set().union(*(_keys(n) for n in names)) if names else set()
-        if ts & BUSINESS_TYPES or self._same(ident, self.ids) or keys & self.names:
+        if _node_types(obj) & BUSINESS_TYPES or self._same(_node_id(obj)) or keys & self.names:
             return "self"
-        if self.unreadable:
-            return "unverifiable"
-        if unread or ts - PRODUCT_TYPES or self._same(ident, self.unknown_ids) or keys & self.unknown_names:
-            return "unverified"
-        if self.has_business and (self.nonascii or any(_nonascii(n) for n in names)):
-            return "unverified"           # identity is compared in ASCII only: anything else goes to a person
-        if type(ident) is str and ident and _host_fragment(self.resolve(ident)) in self.host_fragments:
-            return "unverified"           # the business's host and fragment, another path: a person checks
-        if keys & self.string_keys:       # the same as any string of a business-ish node
-            return "unverified"
-        for n in names:                   # any shared word of the net, or two shared words in a row
-            if _words_of(n, 2) & self.words or any(_shares_run(t, b) for t in _tokens(n) for b in self.name_tokens) \
-                    or {w for f in _raw_word_forms(n) for w in f} & self.corporate_words:
-                return "unverified"
         return "other"
 
     def authored_by_business(self, author) -> bool:
@@ -1325,11 +1123,21 @@ class _Identity:
             names = _read_names(author.get("name"))
         except _Unreadable:
             return True                   # cannot tell who wrote it: fails toward self-serving
-        return self._same(author.get("@id"), self.ids) or any(_keys(n) & self.names for n in names)
+        return self._same(_node_id(author)) or any(_keys(n) & self.names for n in names)
 
 
-WHO_FINDING = {"self": "self_serving_review", "unverified": "business_unverified",
-               "unverifiable": "identity_unverifiable"}
+def _node_types(node: dict) -> set:
+    """A node's types from ``@type``, or from ``type`` (schema.org's context aliases it) when there is no ``@type``."""
+    raw = node.get("@type") if "@type" in node else node.get("type")
+    return set(_types(raw) or ())
+
+
+def _node_id(node: dict) -> Optional[str]:
+    raw = node.get("@id") if "@id" in node else node.get("id")
+    return raw if type(raw) is str and raw else None
+
+
+WHO_FINDING = {"self": "self_serving_review"}
 
 
 class _Validator:
@@ -1407,7 +1215,7 @@ class _Validator:
             self.note("invalid_value", path)              # a bare reference: what is rated is unknown
             return "other"
         who = self.identity.classify(item)
-        if who != "other":                   # self-serving, or identity not established: never valid
+        if who == "self":                    # self-serving: invalid, nothing else is checked
             self.note(WHO_FINDING[who], path)
             return "self"
         if "Product" in (_types(item.get("@type")) or ()):
@@ -1623,7 +1431,7 @@ class _Validator:
             if key not in obj:
                 continue
             v = obj[key]
-            if key != "offers" and who != "other":
+            if key != "offers" and who == "self":
                 self.note(WHO_FINDING[who], path + (key,))
                 counted = True
                 continue
@@ -1783,23 +1591,22 @@ def _check_script(text: str, page: Optional[_Page], identity: _Identity) -> tupl
     return tuple(v.found)
 
 
-def _verdicts(scripts: list, page: Optional[_Page], business_names=(), page_url: Optional[str] = None,
-              client_business: bool = False) -> tuple:
+def _verdicts(scripts: list, page: Optional[_Page], business_names=(), page_url: Optional[str] = None) -> tuple:
     docs = _existing_docs(scripts)
     page_url = page_url or None          # "" is no page URL
     try:
-        identity = _Identity(business_names, docs, page_url, client_business)
-    except Exception:                    # a hostile document cannot stop the page: names only, and a business assumed
-        identity = _Identity(business_names, [], page_url, True)
+        identity = _Identity(business_names, docs, page_url)
+    except Exception:                    # a hostile document cannot stop the page: names only
+        identity = _Identity(business_names, [], page_url)
     out = []
     for k, text in enumerate(scripts):
         try:
             found = _check_script(text, page, identity)
         except Exception:                # one script the checker cannot read: a person checks; the page goes on
             found = (Finding("unsupported_shape", ()),)
-        if identity.business_page and not {f.code for f in found} & HARD_FINDINGS and docs[k] is not _UNREADABLE:
-            # AEGIS X3 round 8 (lead ruling): with a business on the page, no rating or review is ever called valid;
-            # one that is not proven self-serving or otherwise invalid goes to a person
+        if not {f.code for f in found} & HARD_FINDINGS and docs[k] is not _UNREADABLE:
+            # AEGIS X3 round 9 (lead ruling, final): no rating or review is ever called valid, on any page; one that
+            # is not proven self-serving, fake or otherwise invalid goes to a person
             try:
                 found = tuple(found) + tuple(Finding("rating_needs_person", q) for q in _rating_paths(docs[k]))
             except Exception:
@@ -1822,16 +1629,24 @@ def _guard(fn, *args):
         raise ValueError("the input cannot be read") from exc
 
 
-def _flag(generate_ratings) -> bool:
+RATINGS_UNAVAILABLE = "rating generation is not available in this release; see ADR 0017 X3"
+
+
+def _flag(generate_ratings) -> None:
+    """AEGIS X3 round 9: the flag stays in the signature so a later release can bring rating generation back; in this
+    release only False is accepted."""
     if type(generate_ratings) is not bool:
         _fail("generate_ratings must be True or False")
-    return generate_ratings
+    if generate_ratings:
+        _fail(RATINGS_UNAVAILABLE)
 
 
 def generate(page: dict, generate_ratings: bool = False) -> tuple:
-    """(blocks, refusals) for one page. See the module docstring for the rules. AggregateRating and Review are written
-    only with ``generate_ratings=True``: rating generation is OFF by default until a later review signs it off."""
-    return _guard(lambda: _generate(_read_page(page), _flag(generate_ratings)))
+    """(blocks, refusals) for one page. See the module docstring for the rules. No AggregateRating, Review or other
+    rating-like property is ever written: ``generate_ratings=True`` raises ValueError (``RATINGS_UNAVAILABLE``) in this
+    release; the flag is kept so a later release can bring rating generation back."""
+    _flag(generate_ratings)
+    return _guard(lambda: _generate(_read_page(page)))
 
 
 def validate(scripts: list, visible: Optional[dict], business_names: Optional[list] = None,
@@ -1900,13 +1715,15 @@ def serialize(block: dict) -> str:
 
 
 def run(page: dict, generate_ratings: bool = False) -> PageResult:
-    """Generation and validation for one page (``generate_ratings`` as for ``generate``; validation always runs every
-    rating check on the existing markup)."""
+    """Generation and validation for one page (``generate_ratings`` as for ``generate``: only False is accepted;
+    validation always runs every rating check on the existing markup)."""
+    _flag(generate_ratings)
+
     def go():
         p = _read_page(page)
-        blocks, refusals = _generate(p, _flag(generate_ratings))
+        blocks, refusals = _generate(p)
         validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]), _client_names(p),
-                               p["url"], _client_business(p))
+                               p["url"])
         advisories = (FAQ_ADVISORY,) if any(b["@type"] == "FAQPage" for b in blocks) else ()
         return PageResult(p["page_id"], blocks, refusals, validation, advisories)
     return _guard(go)

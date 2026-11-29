@@ -1945,3 +1945,54 @@ review markup `valid` on a page where a business is present.**
   disagreements, tw8 0 rated, heldout8 12 seeds 0 mismatches; forced flag-on over dev-a/b/c and both cert seeds: 0
   pages with a client business carry stars.
 Bars after round 8 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 9 for SEO-X3 (Nov 28 2026, Inquisitor on 58ed0744): flag OFF clean, every earlier repro and the held-out
+seeds held; two Highs, both misses of the round-8 business detector (H1: schema.org's context aliases `type` / `id`
+hide a Dentist node; H2: a business marked up as a Person), plus review items (a business named only in page text, a
+missing or unavailable client record, a Brand or a string publisher, an untyped nameless node, and the oracle less
+safe than the agent on four hostile shapes). **Lead ruling (final): stop proving "no business on the page".**
+- **The validator never returns `valid` for rating or review markup, on any page.** The best is `needs_review` with
+  `rating_needs_person`; proven self-serving or fake is `invalid`. Every other markup type (Product, Offer,
+  LocalBusiness, Organization, FAQPage, BreadcrumbList, ...) keeps its own rules. Rating markup is found wherever and
+  however it is written (`_rating_paths`; the oracle's `_stars` and the generator's `_star_paths` are written apart):
+  a node whose `@type` or alias `type` names a rating or review (AggregateRating, Review, Rating,
+  EmployerAggregateRating, ...); any key holding "rating", "review", "interactionStatistic" or "interactionCounter" in
+  any case, IRI, compact (`schema:`) or aliased form (aggregateRating, review, reviews, ratingValue, reviewCount,
+  starRating, ...); an `@context` holding one. The topmost such place is reported. A script that is already
+  `invalid` gets no extra finding.
+- **Rating generation is disabled for the MVP.** `generate_ratings=True` raises ValueError ("rating generation is not
+  available in this release; see ADR 0017 X3"). The flag stays in the signature (default False) so a later release
+  can bring it back. Every product rating and review in the client data is refused `ratings_generation_off`; a
+  business's own rating and reviews stay `self_serving_review`. No AggregateRating, Review or rating-like property is
+  ever written, at any depth. A Product now needs a shown Offer to be written (no rating can stand in for it).
+  **Rationale:** every round found another way a page can contain a business (aliases, Person markup, page text, a
+  missing client record, Brand, string publishers, nameless nodes), and a client loses more from fake or
+  self-serving stars than from a person checking them.
+- **Simplified.** The flag-ON generation path, the generation-side rating checks (fake rating, fake review, shown
+  summary, cannot_verify, business-authored review) and the business-page detector are removed. Identity
+  (`_Identity`) is kept ONLY as the invalid classifier: `classify` returns "self" (a business type, a business @id,
+  or a business name key) or "other"; the unverified / unverifiable nets of rounds 3-8 (word nets, two-word runs,
+  host+fragment, corporate-only words, unknown nodes, unreadable pages) and the `business_unverified` /
+  `identity_unverifiable` codes are gone, because every rating they guarded is now `rating_needs_person` anyway.
+  Kept and slightly extended: the classifier reads schema.org's `type` / `id` aliases (H1 is now `invalid` when the
+  rated item carries the Dentist's @id), and a non-ASCII name keys on itself, NFKC and case-folded (so "Großhaus" and
+  "Grosshaus" are one name; other non-ASCII look-alikes go to a person). The validator's own rating checks
+  (`fake_rating`, `not_on_page`, scales and counts, business-authored reviews) still run and still make markup
+  `invalid`. A rated item the classifier no longer calls unverified is checked like any rated item, so some planted
+  cases (a near-miss @id, an untyped or empty-type node, a `["Product", X]` mix) now report what the checker finds
+  there (`unknown_type`, `not_on_page`) instead of an identity code.
+- **Oracle and key.** The oracle's `Ident` is cut to its own self-only rule (also reading the aliases); `derive_generation`
+  raises on a flag-ON page, writes no stars, and requires an Offer; `check_script` adds `rating_needs_person` from its
+  own scan. The pool has no flag-ON pages any more (`generate_ratings` is False everywhere; the round-8 `/biz:none`
+  pages and the flag-ON patches are removed), so stars are generated nowhere; every rated script that is not invalid
+  carries `rating_needs_person` in the key.
+- **Tests.** `generate_ratings=True` raises (run and generate; the flag is still in the signature); generation never
+  writes AggregateRating, Review or any rating-like key at any depth (every page of four pool seeds, and pages whose
+  client data holds business and product ratings); the 19 rp9 hiding paths, the h9 alias and Person cases, the d9
+  detector cases and the o9 oracle-safety shapes are never `valid` for agent or oracle; a randomised property test
+  (720 random rating documents: random keys, IRI and compact keys, aliases, types, nesting, `@graph`, lists, next to
+  the h9/d9/o9 companions and the a8 names) finds no `valid`; other markup types keep their rules. Earlier tests of
+  removed behaviour were converted (generation now refuses `ratings_generation_off`; identity cases are judged as
+  self-serving or not, with every rating also `rating_needs_person`); the round helpers `r1` / `r2` / `r4` judge the
+  other rules with `rating_needs_person` set aside and assert it is present.
+Bars after round 9 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
