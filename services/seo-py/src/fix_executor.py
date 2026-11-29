@@ -54,7 +54,12 @@ A fix is written only when every rule below holds; otherwise it is refused with 
   ``redirect_loop`` (the target leads back to the from-path) and ``redirect_chain`` (the target is itself redirected,
   or another redirect already points at this from-path) are found on one graph of all the store's redirects plus every
   redirect proposed in the batch, refused ones included, after canonicalising: own and ambiguous targets are followed,
-  other sites are not. Paths compare case-insensitively and without a trailing slash, which may call two distinct
+  other sites are not. A STORED target is read more leniently than a proposed one (``stored_target_key``): its
+  fragment, query and userinfo are stripped first, then it is canonicalised. If any stored target still cannot be
+  reduced to a definite path (own or ambiguous host) or a definite other site (``https:/path``, a relative path, a
+  non-LDH host, an unreadable path ...), every redirect write in that store is refused
+  (``store_redirects_unreadable``) and ``Plan`` / ``ApplyResult`` name the offending stored redirects
+  (``unreadable_redirects``). A PROPOSED target with a fragment, query or userinfo is still refused. Paths compare case-insensitively and without a trailing slash, which may call two distinct
   paths one (fails toward refusing).
 - JSON-LD (``jsonld_invalid`` unless all hold): exactly ``<script type="application/ld+json">`` + JSON + ``</script>``
   with at most one trailing newline; literal JSON only: none of ``{{``, ``}}``, ``{%``, ``%}``, ``<``, ``>`` or ``&``
@@ -66,7 +71,9 @@ A fix is written only when every rule below holds; otherwise it is refused with 
   ``itemListElement`` and FAQPage ``mainEntity`` (non-empty lists). This is a structural check only; the schema
   agent (SEO-X3) owns full schema.org and rich-result validation.
 - robots.txt.liquid. The C3 AI-crawler gate was not on main when this was built, so this reads the file itself and
-  fails closed. ``robots_unverifiable``: Liquid other than Shopify's default ``robots.default_groups`` block (exactly
+  fails closed. ``robots_rule_after_default_block``: any non-comment line after Shopify's default block (a rule there
+  may join the last default group, so its group cannot be told); literal rules go before the block.
+  ``robots_unverifiable``: Liquid other than Shopify's default ``robots.default_groups`` block (exactly
   its nine lines in order with only blank lines between), a literal line inside that block, a line that is not
   ``User-agent`` / ``Allow`` / ``Disallow`` / ``Sitemap`` (case aside) or a comment, a rule before any group, a
   user-agent that is not ``*`` or a plain token of ASCII letters, digits, ``_`` and ``-``, a line over 2,000
@@ -93,8 +100,10 @@ bundle is what a person restores from. An evidence entry is made for every write
 ``restore_failed`` entry (resource and reason) for every restore that fails.
 
 ``rollback(store, bundle, now)`` restores only a bundle this store saved: looked up by its id, the saved text still
-hashing to what was recorded, and the bundle passed identical byte for byte to it; anything else is
-``bundle_unknown``. Every entry must also pass the forbidden-resource and scope checks, belong to this store and still
+hashing to what was recorded, its content still fitting its id, and the bundle passed identical byte for byte to it;
+anything else is ``bundle_unknown``. Rollback is newest-only (``rollback_not_latest``): the bundle's batch must have
+been applied (a failed batch's bundle never was), not rolled back already, and no bundle saved later whose batch was
+applied and not rolled back may touch any of its targets; roll back newest first. Every entry must also pass the forbidden-resource and scope checks, belong to this store and still
 hold the applied value (``rollback_stale``); any failure refuses the whole rollback and writes nothing.
 
 Idempotency: a fix whose approval id, fix id and exact diff (SHA-256 of store, fix type, target, base and new) were
@@ -128,11 +137,12 @@ REASONS = ("approval_missing", "not_approved", "approval_tier_unknown", "approve
            "approval_mismatch", "approval_expired", "approval_reused", "diff_not_approved", "forbidden_resource",
            "out_of_scope", "resource_not_found", "stale_base", "no_change", "conflicting_fixes", "value_unsafe_chars",
            "value_too_long", "redirect_invalid", "redirect_off_domain", "redirect_target_ambiguous", "redirect_loop",
-           "redirect_chain", "redirect_duplicate", "jsonld_invalid", "robots_unverifiable", "robots_blocks_site",
+           "redirect_chain", "redirect_duplicate", "store_redirects_unreadable", "jsonld_invalid", "robots_unverifiable",
+           "robots_rule_after_default_block", "robots_blocks_site",
            "robots_blocks_content", "robots_blocks_wanted_crawler", "batch_write_failed", "rollback_not_saved",
            "rollback_failed")
-ROLLBACK_REASONS = ("bundle_unknown", "forbidden_resource", "out_of_scope", "rollback_wrong_store", "rollback_stale",
-                    "rollback_failed")
+ROLLBACK_REASONS = ("bundle_unknown", "rollback_not_latest", "forbidden_resource", "out_of_scope",
+                    "rollback_wrong_store", "rollback_stale", "rollback_failed")
 APPROVED_TIER = 1
 
 MAX_FIXES = 200
@@ -200,6 +210,7 @@ class Plan:
     outcome: str         # would_apply / refused / no_op
     decisions: tuple
     bundle: Optional[dict]   # the rollback bundle apply would save ({bundle_id, store_id, entries}); None if no write
+    unreadable_redirects: tuple = ()   # stored redirects (from-paths) whose targets block every redirect write
 
 
 @dataclass(frozen=True)
@@ -208,6 +219,7 @@ class ApplyResult:
     decisions: tuple
     bundle: Optional[dict]   # the saved rollback bundle; None when nothing was saved
     evidence: tuple      # one entry per write and per restore
+    unreadable_redirects: tuple = ()   # stored redirects (from-paths) whose targets block every redirect write
 
 
 @dataclass(frozen=True)
@@ -345,6 +357,7 @@ class FixtureStore:
         self._fail_restore = _read_targets(restore_fails_on, "restore_fails_on")
         self._bundle_fails = bundle_save_fails
         self._bundles: dict = {}          # bundle_id -> (SHA-256 recorded at save, the bundle's canonical JSON text)
+        self._bundle_state: dict = {}     # bundle_id -> [save order, "saved" / "applied" / "rolled_back"]
 
     store_id = property(lambda self: self._store_id)
     domain = property(lambda self: self._domain)
@@ -397,6 +410,27 @@ class FixtureStore:
             raise BundleSaveFailed("injected: the rollback bundle could not be saved")
         text = _canonical(bundle)
         self._bundles[bundle["bundle_id"]] = (hashlib.sha256(text.encode("utf-8")).hexdigest(), text)
+        self._bundle_state[bundle["bundle_id"]] = [len(self._bundle_state), "saved"]
+
+    def bundle_state(self, bundle_id: str) -> Optional[str]:
+        state = self._bundle_state.get(bundle_id)
+        return None if state is None else state[1]
+
+    def mark_bundle(self, bundle_id: str, state: str) -> None:
+        """Record that a saved bundle's batch was applied, or that the bundle was rolled back."""
+        if bundle_id not in self._bundle_state or state not in ("applied", "rolled_back"):
+            raise ValueError("unknown bundle or state")
+        self._bundle_state[bundle_id][1] = state
+
+    def newer_applied_bundles(self, bundle_id: str) -> list:
+        """Bundles saved after ``bundle_id`` that were applied and not rolled back, as verified bundles."""
+        seq = self._bundle_state[bundle_id][0]
+        out = []
+        for other, (s, state) in self._bundle_state.items():
+            if s > seq and state == "applied":
+                b = self.saved_bundle(other)
+                out.append(b if b is not None else {"entries": None})
+        return out
 
     def snapshot(self) -> dict:
         return {"store_id": self._store_id, "domain": self._domain, "wanted_crawlers": list(self._wanted),
@@ -538,8 +572,10 @@ def canonical_target(target: str, domain: str) -> tuple:
     cuts = [i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i >= 0]
     cut = min(cuts) if cuts else len(rest)
     authority, path = rest[:cut], rest[cut:] or "/"
-    if "@" in authority or "\\" in rest or authority.startswith("["):
+    if "\\" in rest:                       # browsers read a backslash as "/": the host is not what it seems
         return ("ambiguous", None)
+    # userinfo ("@") and IP-literal brackets ("[") need no rule of their own: neither character is allowed by the
+    # host grammar below, so such an authority is ("ambiguous", None) there
     host, colon, port = authority.partition(":")
     host = host.lower()
     if host.endswith("."):
@@ -559,6 +595,36 @@ def canonical_target(target: str, domain: str) -> tuple:
     if host.endswith("." + domain) or domain.endswith("." + host):
         return ("ambiguous", readable)
     return ("off", None)
+
+
+def stored_target_key(target: str, domain: str) -> tuple:
+    """Where a STORED redirect leads, for the graph: the fragment, the query and any userinfo are stripped, then the
+    target is canonicalised. ('follow', path key) for this store or an ambiguous host with a readable path;
+    ('off', None) for a definite other site or a non-web scheme; ('unreadable', None) for anything else, including
+    ``https:/path`` (a web scheme without "//")."""
+    t = target.split("#", 1)[0].split("?", 1)[0]
+    m = _SCHEME.fullmatch(t)
+    if m is not None and m.group(1).lower() in _DEFAULT_PORTS and not m.group(2).startswith("//"):
+        return ("unreadable", None)
+    if t.startswith("//") or (m is not None and m.group(2).startswith("//")):
+        start = t.index("//") + 2
+        rest = t[start:]
+        cut = rest.find("/")
+        authority, tail = (rest, "") if cut < 0 else (rest[:cut], rest[cut:])
+        t = t[:start] + authority.rsplit("@", 1)[-1] + tail
+    kind, path = canonical_target(t, domain)
+    if kind in ("path", "ambiguous") and path is not None:
+        return ("follow", _path_key(path))
+    if kind == "off":
+        return ("off", None)
+    return ("unreadable", None)
+
+
+def unreadable_redirects(store: "FixtureStore") -> tuple:
+    """The store's redirects (from-paths) whose targets cannot be reduced to a definite path or a definite other
+    site. While there is one, every redirect write in the store is refused (``store_redirects_unreadable``)."""
+    return tuple(sorted(src for src, tgt in store.redirects().items()
+                        if stored_target_key(tgt, store.domain)[0] == "unreadable"))
 
 
 def _path_key(p: str) -> str:
@@ -649,37 +715,47 @@ def _jsonld_valid(text: str) -> bool:
 
 def _robots_literal(text: str) -> Optional[str]:
     """The literal (non-Liquid) lines of a robots.txt.liquid file, or None when the file cannot be read for sure."""
+    literal, reason = _robots_read(text)
+    return literal if reason is None else None
+
+
+def _robots_read(text: str) -> tuple:
+    """(literal lines, None), or (None, the refusal reason)."""
+    unreadable = (None, "robots_unverifiable")
     lines = text.split("\n")
     if len(lines) > MAX_ROBOTS_LINES:
-        return None
+        return unreadable
     liquid = [i for i, line in enumerate(lines) if any(t in line for t in ("{%", "%}", "{{", "}}"))]
     if liquid:
         first, last = liquid[0], liquid[-1]
         if tuple(lines[i].strip() for i in liquid) != SHOPIFY_DEFAULT_ROBOTS:
-            return None
+            return unreadable
         if any(lines[i].strip() for i in range(first, last + 1) if i not in liquid):
-            return None
-        lines = lines[:first] + lines[last + 1:]
+            return unreadable
+        if any(line.split("#", 1)[0].strip() for line in lines[last + 1:]):
+            # Shopify renders the default groups first; a rule after them may join the last default group
+            return (None, "robots_rule_after_default_block")
+        lines = lines[:first]
     group_open = False
     for raw in lines:
         if len(raw) > MAX_ROBOTS_LINE:
-            return None
+            return unreadable
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
         key, colon, value = line.partition(":")
         key = key.strip().casefold()
         if not colon or key not in ("user-agent", "allow", "disallow", "sitemap"):
-            return None
+            return unreadable
         if key == "user-agent":
             token = value.split("/", 1)[0].strip()
             if token != "*" and _CRAWLER.fullmatch(token) is None:
-                return None
+                return unreadable
             group_open = True
         elif key in ("allow", "disallow") and not group_open:
-            return None
+            return unreadable
     literal = "\n".join(lines)
-    return literal if robots_mod.parse(literal).lines_ignored == 0 else None
+    return (literal, None) if robots_mod.parse(literal).lines_ignored == 0 else unreadable
 
 
 def _agent_rules(literal: str) -> dict:
@@ -722,9 +798,9 @@ def _related(agent: str, wanted: tuple) -> bool:
 
 
 def _robots_reasons(text: str, wanted: tuple, base: Optional[str]) -> list:
-    literal = _robots_literal(text)
-    if literal is None:
-        return ["robots_unverifiable"]
+    literal, reason = _robots_read(text)
+    if reason is not None:
+        return [reason]
     if _pure_removal(base, literal):
         return []
     out = set()
@@ -827,7 +903,11 @@ def _decide(store: "FixtureStore", fixes: list, now: datetime, evidence: list) -
     batch_ids = [f["approval"]["approval_id"] for f in fixes if f["approval"] is not None]
     keys = [(f["resource_type"], _path_key(f["resource_id"]) if f["resource_type"] == "redirect" else f["resource_id"],
              f["field"]) for f in fixes]
-    graph = {_path_key(src): _graph_key(tgt, store.domain) for src, tgt in store.redirects().items()}
+    graph = {}
+    for src, tgt in store.redirects().items():
+        kind, key = stored_target_key(tgt, store.domain)
+        graph[_path_key(src)] = key if kind == "follow" else None
+    blocked = bool(unreadable_redirects(store))
     for f in fixes:
         if f["fix_type"] == "redirect" and f["resource_type"] == "redirect" and f["field"] == "target":
             graph[_path_key(f["resource_id"])] = _graph_key(f["new_value"], store.domain)
@@ -878,6 +958,8 @@ def _decide(store: "FixtureStore", fixes: list, now: datetime, evidence: list) -
             reasons.update(_value_reasons(f, graph, store))
         if keys.count(keys[i]) > 1:
             reasons.add("conflicting_fixes")
+        if blocked and (f["fix_type"] == "redirect" or f["resource_type"] == "redirect"):
+            reasons.add("store_redirects_unreadable")
         out.append(("refused", tuple(sorted(reasons))) if reasons else ("would_apply", ()))
     return out
 
@@ -1007,7 +1089,8 @@ def plan(store: "FixtureStore", fixes: list, now: str, evidence=()) -> Plan:
     go = [f for f, (st, _) in zip(parsed, decisions) if st == "would_apply"]
     bundle = _make_bundle(store, go) if go else None
     outcome = "would_apply" if go else _outcome_without_writes(decisions)
-    return Plan(outcome, tuple(FixDecision(f["fix_id"], st, rs) for f, (st, rs) in zip(parsed, decisions)), bundle)
+    return Plan(outcome, tuple(FixDecision(f["fix_id"], st, rs) for f, (st, rs) in zip(parsed, decisions)), bundle,
+                unreadable_redirects(store))
 
 
 def apply(store: "FixtureStore", fixes: list, now: str, evidence=()) -> ApplyResult:
@@ -1016,12 +1099,13 @@ def apply(store: "FixtureStore", fixes: list, now: str, evidence=()) -> ApplyRes
     parsed, when, prior = _read_fixes(fixes), _time(now, "now"), _read_evidence(evidence)
     decisions = _decide(store, parsed, when, prior)
     go = [i for i, (st, _) in enumerate(decisions) if st == "would_apply"]
+    unreadable = unreadable_redirects(store)
 
     def result(outcome: str, go_status: str, go_reasons: tuple, bundle: Optional[dict], ev: list) -> ApplyResult:
         rows = []
         for i, (f, (st, rs)) in enumerate(zip(parsed, decisions)):
             rows.append(FixDecision(f["fix_id"], go_status, go_reasons) if i in go else FixDecision(f["fix_id"], st, rs))
-        return ApplyResult(outcome, tuple(rows), bundle, tuple(ev))
+        return ApplyResult(outcome, tuple(rows), bundle, tuple(ev), unreadable)
 
     if not go:
         return result(_outcome_without_writes(decisions), "", (), None, [])
@@ -1051,6 +1135,7 @@ def apply(store: "FixtureStore", fixes: list, now: str, evidence=()) -> ApplyRes
             return result("not_applied", "not_applied", ("batch_write_failed",), bundle, ev)
         written.append(entry)
         ev.append(_evidence("apply", now, entry, before, fix["new_value"], len(ev) + 1, fix["approval"]["approver"]))
+    store.mark_bundle(bundle["bundle_id"], "applied")
     return result("applied", "applied", (), bundle, ev)
 
 
@@ -1073,6 +1158,15 @@ def rollback(store: "FixtureStore", bundle, now: str) -> RollbackResult:
         return RollbackResult("refused", ("bundle_unknown",), ())
     entries = _read_bundle(saved)
     reasons = set()
+    # newest only: this bundle's batch was applied, not yet rolled back, and no later applied bundle touches any of
+    # its targets (rolling back an older one would restore a value a later batch already replaced)
+    mine = {(e["resource_type"], e["resource_id"], e["field"]) for e in entries}
+    if store.bundle_state(saved["bundle_id"]) != "applied":
+        reasons.add("rollback_not_latest")
+    for later in store.newer_applied_bundles(saved["bundle_id"]):
+        if later["entries"] is None or any((e.get("resource_type"), e.get("resource_id"), e.get("field")) in mine
+                                           for e in later["entries"]):
+            reasons.add("rollback_not_latest")
     if saved["store_id"] != store.store_id:
         reasons.add("rollback_wrong_store")
     for e in entries:
@@ -1092,4 +1186,6 @@ def rollback(store: "FixtureStore", bundle, now: str) -> RollbackResult:
         return RollbackResult("refused", tuple(sorted(reasons)), ())
     ev: list = []
     ok = _restore(store, entries, now, ev)
+    if ok:
+        store.mark_bundle(saved["bundle_id"], "rolled_back")
     return RollbackResult("restored" if ok else "rollback_failed", () if ok else ("rollback_failed",), tuple(ev))

@@ -576,6 +576,11 @@ def robots_fix(content, wanted=None):
     return [fix("robots", "theme_asset", "templates/robots.txt.liquid", "content", content)], snap
 
 
+def before_block(addition):
+    """Literal rules go before Shopify's default block (AEGIS round 2: a rule after it may join the last default group)."""
+    return addition.lstrip("\n") + "\n" + DEFAULT_ROBOTS
+
+
 @pytest.mark.parametrize("addition", [
     "", "\nUser-agent: ScraperBot\nDisallow: /\n", "\nUser-agent: *\nDisallow: /search\n",
     "\nUser-agent: GPTBot\nDisallow: /search\n", "\nUser-agent: *\nDisallow: /cart.js\nDisallow: /checkouts/*\n",
@@ -583,7 +588,7 @@ def robots_fix(content, wanted=None):
     "\nUser-agent: *\nDisallow:\n", "\nUser-agent: *\nDisallow: /policies/\nDisallow: /admin\nAllow: /\n",
 ])
 def test_robots_changes_that_disallow_only_non_content_paths_apply(addition):
-    fixes, snap = robots_fix(DEFAULT_ROBOTS + addition)
+    fixes, snap = robots_fix(before_block(addition))
     if addition == "":
         fixes[0]["new_value"] = fixes[0]["approval"]["approved_diff"]["new"] = DEFAULT_ROBOTS + "\n"
     store, r = run(fixes, snap=snap)
@@ -617,7 +622,7 @@ def test_robots_changes_that_disallow_only_non_content_paths_apply(addition):
     ("\nUser-agent: *\nDisallow: /" + "a" * 2001 + "\n", ("robots_unverifiable",)),
 ])
 def test_robots_changes_that_can_block_content_or_cannot_be_read_are_refused(addition, why):
-    fixes, snap = robots_fix(DEFAULT_ROBOTS + addition)
+    fixes, snap = robots_fix(before_block(addition))
     assert reasons(fixes, snap=snap) == [why]
 
 
@@ -628,8 +633,8 @@ def _robots_change(base, new):
 
 
 def test_a_pure_removal_of_disallow_rules_applies_even_with_others_left():
-    base = DEFAULT_ROBOTS + "\nUser-agent: *\nDisallow: /tmp-a\nDisallow: /tmp-b\n"
-    fixes, snap = _robots_change(base, DEFAULT_ROBOTS + "\nUser-agent: *\nDisallow: /tmp-a\n")
+    base = before_block("User-agent: *\nDisallow: /tmp-a\nDisallow: /tmp-b\n")
+    fixes, snap = _robots_change(base, before_block("User-agent: *\nDisallow: /tmp-a\n"))
     assert run(fixes, snap=snap)[1].outcome == "applied"
 
 
@@ -892,3 +897,108 @@ def test_a_bundle_save_that_silently_keeps_nothing_stops_the_batch(monkeypatch):
 
 def test_a_backslash_after_the_host_is_ambiguous_not_just_invalid():
     assert reasons([redirect("/products/x", f"https://{DOMAIN}/products\\x")]) == [("redirect_target_ambiguous",)]
+
+
+
+# ---------------------------------------------------------------- AEGIS round 2
+@pytest.mark.parametrize("after", ["User-agent: *\nDisallow: /search\n", "Sitemap: https://shop-fixture.test/s.xml\n",
+                                   "  Disallow: /admin\n", "User-agent: ScraperBot\nDisallow: /\n"])
+def test_a_rule_after_the_default_block_is_refused(after):
+    fixes, snap = robots_fix(DEFAULT_ROBOTS + "\n" + after)
+    assert reasons(fixes, snap=snap) == [("robots_rule_after_default_block",)]
+
+
+def test_comments_and_blank_lines_after_the_default_block_are_fine():
+    fixes, snap = robots_fix(before_block("User-agent: *\nDisallow: /search\n") + "\n# end of file\n\n")
+    assert run(fixes, snap=snap)[1].outcome == "applied"
+
+
+def test_a_pure_removal_is_not_strict_when_nothing_was_removed():
+    """Kills the mutant that drops pure-removal strictness: an edit that removes no rule (a comment added) gets the
+    full check, so a base that already disallows an unlisted path is refused, not waved through."""
+    base = before_block("User-agent: *\nDisallow: /tmp\n")
+    fixes, snap = _robots_change(base, before_block("# reviewed\nUser-agent: *\nDisallow: /tmp\n"))
+    assert reasons(fixes, snap=snap) == [("robots_blocks_content",)]
+
+
+@pytest.mark.parametrize("stored, new_src, new_target, why", [
+    (f"https://{DOMAIN}/products/x#top", "/products/x", "/products/tray", "redirect_chain"),
+    ("/products/x?ref=nav", "/products/x", "/products/tray", "redirect_chain"),
+    (f"https://:secret@{DOMAIN}/products/x", "/products/x", "/products/tray", "redirect_chain"),
+    (f"https://u@{DOMAIN.upper()}:443/products/x?a=1#b", "/products/x", "/products/tray", "redirect_chain"),
+    (f"//{DOMAIN}/products/x", "/products/x", "/products/tray", "redirect_chain"),
+    ("https://elsewhere.test/products/x?a=1", "/products/x", "/products/tray", None),
+    ("mailto:someone", "/products/x", "/products/tray", None),
+])
+def test_stored_targets_are_followed_after_stripping_fragment_query_and_userinfo(stored, new_src, new_target, why):
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/older"] = {"target": stored}
+    got = reasons([redirect(new_src, new_target)], snap=snap)
+    assert got == [(why,) if why else ()]
+
+
+@pytest.mark.parametrize("stored", ["https:/products/x", "http:products/x", "products/x", "", "#top",
+                                    f"https://{DOMAIN}\\products\\x", "https://[::1]/x", "https://shop_x.test/x",
+                                    f"https://{DOMAIN}/products/a b", f"https://{DOMAIN}:99999x/x"])
+def test_an_unreadable_stored_target_blocks_every_redirect_write_and_is_named(stored):
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/broken"] = {"target": stored}
+    store = fx.FixtureStore(snap)
+    unrelated = redirect("/products/new-one", "/products/tray", fid="fix-9", aid="appr-9")
+    p = fx.plan(store, [unrelated, fix()], NOW)
+    assert p.unreadable_redirects == ("/products/broken",)
+    assert "store_redirects_unreadable" in p.decisions[0].reasons
+    assert p.decisions[1].status == "would_apply"                 # a non-redirect fix is not blocked
+    r = fx.apply(store, [unrelated], NOW)
+    assert r.unreadable_redirects == ("/products/broken",) and store.snapshot() == snap
+
+
+def test_proposed_targets_with_a_fragment_query_or_userinfo_are_still_refused():
+    for target in ("/products/tray#top", "/products/tray?x=1", f"https://u@{DOMAIN}/products/tray"):
+        assert reasons([redirect("/products/new-one", target)])[0] != ()
+
+
+def test_rollback_is_newest_only_per_target():
+    store = fx.FixtureStore(snapshot())
+    bundles, base = [], "Blue Mug | Harbor"
+    for n, value in enumerate(("B title", "C title", "B title"), 1):
+        f = fix(new=value, base=base, fid=f"fix-{n}", aid=f"appr-{n}")
+        r = fx.apply(store, [f], NOW)
+        assert r.outcome == "applied", r.decisions
+        bundles.append(r.bundle)
+        base = value
+    rb = fx.rollback(store, bundles[0], NOW)                        # A->B, but B came back from C->B later
+    assert (rb.outcome, rb.reasons) == ("refused", ("rollback_not_latest",))
+    assert "rollback_not_latest" in fx.rollback(store, bundles[1], NOW).reasons
+    for b, expect in zip(reversed(bundles), ("C title", "B title", "Blue Mug | Harbor")):
+        assert fx.rollback(store, b, NOW).outcome == "restored"
+        assert store.read("product", "prod-a", "seo_title") == expect
+    assert store.snapshot() == snapshot()
+    assert "rollback_not_latest" in fx.rollback(store, bundles[0], NOW).reasons     # already rolled back
+
+
+def test_a_bundle_whose_batch_failed_cannot_be_rolled_back():
+    store, r = run(three_fixes(), write_fails_on=[["theme_asset", "snippets/zbm-jsonld-mug.liquid", "content"]])
+    assert r.outcome == "not_applied"
+    assert "rollback_not_latest" in fx.rollback(store, r.bundle, NOW).reasons
+
+
+def test_rollback_of_a_newer_bundle_on_another_target_does_not_block_an_older_one():
+    store, r1 = run([fix()])
+    r2 = fx.apply(store, [fix(fid="fix-2", aid="appr-2", rid="prod-b", field="seo_description", new="Key tray.")], NOW)
+    assert fx.rollback(store, r1.bundle, NOW).outcome == "restored"
+    assert fx.rollback(store, r2.bundle, NOW).outcome == "restored" and store.snapshot() == snapshot()
+
+
+def test_a_saved_bundle_whose_content_no_longer_fits_its_id_is_unknown():
+    """Kills the mutant that drops the id-fits-content check: the forged entry is self-consistent (its original
+    matches its hash), the saved text's recorded hash is updated, and the bundle passed is the forged one."""
+    store, r = run([fix()])
+    forged = copy.deepcopy(r.bundle)
+    forged["entries"][0]["original"] = "Planted by someone"
+    forged["entries"][0]["original_sha256"] = fx.sha256_text("Planted by someone")
+    text = fx._canonical(forged)
+    store._bundles[forged["bundle_id"]] = (fx.sha256_text(text), text)
+    after = store.snapshot()
+    assert fx.rollback(store, forged, NOW).reasons == ("bundle_unknown",)
+    assert store.snapshot() == after

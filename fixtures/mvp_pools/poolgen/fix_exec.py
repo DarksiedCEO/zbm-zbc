@@ -67,9 +67,10 @@ CLASSES = (
     ("conflicting", 6), ("redirect_chain_target", 10), ("redirect_chain_inbound", 6), ("redirect_loop_self", 4),
     ("redirect_loop_two", 6), ("redirect_off_domain", 8), ("redirect_full_url_same_domain", 6),
     ("redirect_invalid", 6), ("redirect_target_ambiguous", 6), ("redirect_chain_canonical", 9),
-    ("redirect_duplicate", 6), ("jsonld_invalid", 14), ("jsonld_pretty", 6), ("robots_blocks_site", 8),
+    ("redirect_duplicate", 6), ("redirect_chain_stored_extras", 8), ("redirect_store_unreadable", 6),
+    ("jsonld_invalid", 14), ("jsonld_pretty", 6), ("robots_blocks_site", 8),
     ("robots_blocks_wanted", 8), ("robots_blocks_content", 8), ("robots_unverifiable", 8), ("robots_trap_ok", 10),
-    ("robots_pure_removal", 6), ("robots_removal_not_pure", 4), ("value_too_long", 4),
+    ("robots_pure_removal", 6), ("robots_removal_not_pure", 4), ("robots_rule_after_block", 6), ("value_too_long", 4),
     ("write_failure", 10), ("bundle_save_failure", 6), ("idempotent_repeat", 10), ("null_empty", 4),
 )
 
@@ -137,6 +138,11 @@ def ts(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def before_block(addition: str, base: str) -> str:
+    """New literal rules go in front of the file, so they sit before Shopify's default block."""
+    return addition.lstrip("\n") + "\n" + base
+
+
 def jsonld(obj: dict, pretty: bool = False) -> str:
     body = json.dumps(obj, indent=2) if pretty else json.dumps(obj, separators=(",", ":"))
     return '<script type="application/ld+json">' + body + "</script>\n"
@@ -180,8 +186,9 @@ class Builder:
                 {"target": f"/products/{self.handles[j]}"}
         assets = {}
         if s.chance(3, 4):
-            extra = "\nUser-agent: ScraperBot\nDisallow: /\n" if s.chance(1, 3) else ""
-            assets[ROBOTS_ID] = {"content": DEFAULT_ROBOTS + extra}
+            # literal rules sit before Shopify's default block (a rule after it may join the last default group)
+            extra = "User-agent: ScraperBot\nDisallow: /\n\n" if s.chance(1, 3) else ""
+            assets[ROBOTS_ID] = {"content": extra + DEFAULT_ROBOTS}
         if s.chance(1, 2):
             assets[f"snippets/zbm-jsonld-{self.handles[0]}.liquid"] = {
                 "content": jsonld({"@context": "https://schema.org", "@type": "Product", "name": names[0]})}
@@ -271,7 +278,7 @@ class Builder:
         if addition is None:
             addition = self.s.pick(("\nUser-agent: ScraperBot\nDisallow: /\n", "\nUser-agent: *\nDisallow: /search\n",
                                     f"\nSitemap: https://{self.domain}/sitemap-extra.xml\n"))
-        return self.fix("robots", "theme_asset", ROBOTS_ID, "content", self.robots_base() + addition)
+        return self.fix("robots", "theme_asset", ROBOTS_ID, "content", before_block(addition, self.robots_base()))
 
     def any_fix(self, types=FIX_TYPES):
         t = self.s.pick(types)
@@ -509,6 +516,19 @@ def _build(cls: str, b: Builder):
             b.res["redirect"][stored_src] = {"target": f"{own}/products/{b.handles[1]}"}
             f = b.redirect_fix(target=f"{own}{stored_src}")                     # the target already redirects
         return _one_refused(b, f, ["redirect_chain"])
+    if cls == "redirect_chain_stored_extras":
+        # a stored target with a fragment, a query or userinfo still leads here once those are stripped
+        src = f"/products/{common.slugify(b.names[9])}-moved"
+        stored = s.pick((f"{src}#details", f"{src}?ref=nav", f"https://:@{b.domain}{src}",
+                         f"https://{b.domain}{src}?utm=x#top"))
+        b.res["redirect"][f"/products/{common.slugify(b.names[7])}-old"] = {"target": stored}
+        return _one_refused(b, b.redirect_fix(src=src, target=f"/products/{b.handles[2]}"), ["redirect_chain"])
+    if cls == "redirect_store_unreadable":
+        # one stored redirect the graph cannot follow: every redirect write in the store is refused
+        stored = s.pick((f"https:/products/{b.handles[1]}", f"products/{b.handles[1]}",
+                         f"https://shop_{b.n}.test/products/{b.handles[1]}"))
+        b.res["redirect"][f"/products/{common.slugify(b.names[7])}-old"] = {"target": stored}
+        return _one_refused(b, b.redirect_fix(), ["store_redirects_unreadable"])
     if cls == "redirect_duplicate":
         stored = sorted(b.res["redirect"])[0]
         variant = stored.replace("/products/", "/Products/") if s.chance(1, 2) else stored + "/"
@@ -563,11 +583,11 @@ def _build(cls: str, b: Builder):
     if cls in ("robots_pure_removal", "robots_removal_not_pure"):
         if cls == "robots_pure_removal":
             keep, drop = "Disallow: /tmp-a\n", "Disallow: /tmp-b\n"
-            base = DEFAULT_ROBOTS + "\nUser-agent: *\n" + keep + drop
-            new = DEFAULT_ROBOTS + "\nUser-agent: *\n" + keep          # only a Disallow removed: exempt
+            base = "User-agent: *\n" + keep + drop + "\n" + DEFAULT_ROBOTS
+            new = "User-agent: *\n" + keep + "\n" + DEFAULT_ROBOTS          # only a Disallow removed: exempt
         else:
-            base = DEFAULT_ROBOTS + "\nUser-agent: *\nDisallow: /\nAllow: /\n"
-            new = DEFAULT_ROBOTS + "\nUser-agent: *\nDisallow: /\n"     # an Allow removed: not a pure removal
+            base = "User-agent: *\nDisallow: /\nAllow: /\n\n" + DEFAULT_ROBOTS
+            new = "User-agent: *\nDisallow: /\n\n" + DEFAULT_ROBOTS     # an Allow removed: not a pure removal
         b.res["theme_asset"][ROBOTS_ID] = {"content": base}
         f = b.fix("robots", "theme_asset", ROBOTS_ID, "content", new)
         if cls == "robots_pure_removal":
@@ -595,6 +615,11 @@ def _build(cls: str, b: Builder):
                       f"\nUser-agent: {wanted_other}\nDisallow: /search\n",      # a wanted crawler, one path only
                       "\nUser-agent: *\nDisallow: /search\nDisallow: /cart\n"))
         return _applied(b, [b.robots_fix(add)])
+    if cls == "robots_rule_after_block":
+        add = s.pick(("User-agent: *\nDisallow: /search\n", "User-agent: ScraperBot\nDisallow: /\n",
+                      f"Sitemap: https://{b.domain}/sitemap-extra.xml\n"))
+        return _one_refused(b, b.fix("robots", "theme_asset", ROBOTS_ID, "content", b.robots_base() + "\n" + add),
+                            ["robots_rule_after_default_block"])
     if cls == "value_too_long":
         f = b.fix("meta", "page", next(iter(b.res["page"])), "seo_description", ("Handmade goods " * 80).strip())
         return _one_refused(b, f, ["value_too_long"])

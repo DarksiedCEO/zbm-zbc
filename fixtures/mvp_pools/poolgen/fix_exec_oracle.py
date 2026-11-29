@@ -129,7 +129,9 @@ def _robots_groups(text: str):
             return None
         if any(lines[i].strip() for i in range(lo, hi + 1) if i not in liquid_at):
             return None
-        lines = lines[:lo] + lines[hi + 1:]
+        if any(ln.split("#", 1)[0].strip() for ln in lines[hi + 1:]):
+            return "after"
+        lines = lines[:lo]
     groups, cur, in_agents = [], None, False
     for raw in lines:
         ln = raw.split("#", 1)[0].strip()
@@ -182,9 +184,11 @@ def _robots(text: str, wanted: list, base) -> list:
     groups = _robots_groups(text)
     if groups is None:
         return ["robots_unverifiable"]
+    if groups == "after":
+        return ["robots_rule_after_default_block"]
     if base is not None:
         old = _robots_groups(base)
-        if old is not None and _only_disallows_removed(old, groups):
+        if old not in (None, "after") and _only_disallows_removed(old, groups):
             return []
     out = set()
     ok_rx = re.compile(r"/(?:" + "|".join(SHOPIFY_NON_CONTENT) + r")(?:[/.?*$]\S*)?", re.IGNORECASE)
@@ -306,7 +310,7 @@ def _value_reasons(fix, state, batch_redirects, domain, wanted) -> list:
 
     stored = {frm: fields["target"] for frm, fields in state.get("redirect", {}).items()
               if isinstance(fields.get("target"), str)}
-    graph = {_k(frm): lead(tgt) for frm, tgt in stored.items()}
+    graph = {_k(frm): _stored_lead(tgt, domain)[1] for frm, tgt in stored.items()}
     for frm, tgt in batch_redirects:
         graph[_k(frm)] = lead(tgt)
     me = _k(src)
@@ -325,6 +329,25 @@ def _value_reasons(fix, state, batch_redirects, domain, wanted) -> list:
     if any(frm != me and to == me for frm, to in graph.items()):
         chain = True
     return sorted(found + (["redirect_chain"] if chain else []))
+
+
+def _stored_lead(tgt: str, domain: str):
+    """A stored target: drop '#...' and '?...', drop userinfo, then classify. ('follow', key) / ('off', None) /
+    ('unreadable', None)."""
+    t = re.split(r"[#?]", tgt, maxsplit=1)[0]
+    scheme_m = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):", t)
+    if scheme_m and scheme_m.group(1).lower() in ("http", "https") and not t[scheme_m.end():].startswith("//"):
+        return ("unreadable", None)
+    if "//" in t and (t.startswith("//") or scheme_m):
+        head, rest = t.split("//", 1)
+        auth, slash, tail = rest.partition("/")
+        if "@" in auth:
+            auth = auth[auth.rindex("@") + 1:]
+        t = head + "//" + auth + slash + tail
+    kind, p = _where(t, domain)
+    if p is not None and kind in ("path", "unsure"):
+        return ("follow", _k(p))
+    return ("off", None) if kind == "off" else ("unreadable", None)
 
 
 def _named(who) -> bool:
@@ -392,6 +415,10 @@ def _decide(store_id, domain, wanted, state, fixes, now, applied_log):
             reasons.update(_value_reasons(f, state, [r for j, r in enumerate(batch_redirects)], domain, wanted))
         if targets.count(targets[i]) > 1:
             reasons.add("conflicting_fixes")
+        if (f["fix_type"] == "redirect" or rt == "redirect") and any(
+                _stored_lead(fields["target"], domain)[0] == "unreadable"
+                for fields in state.get("redirect", {}).values() if isinstance(fields.get("target"), str)):
+            reasons.add("store_redirects_unreadable")
         out.append(("refused", sorted(reasons)) if reasons else ("apply", []))
     return out
 
