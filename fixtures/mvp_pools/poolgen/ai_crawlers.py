@@ -65,6 +65,12 @@ LENIENT_KEYS = ("Disallow /", "Disallowed: /", "Disalow: /", "Dissallow: /", "Di
                 "Disallaw: /", "User-agents: *", "Disalow /", "Diasllow\t/", "Disallowed /", "Disallow=/",
                 "Disallow\uff1a/", "Disalowed: /", "Dissallowing /", "Disallaw-all: /", "Diasllowing: /",
                 "DISALLAW_ALL: /", "Disallow\u00a0/")
+# (group token, crawlers it is a proper part of): none of them has an exact group in this scenario
+PARTIAL_AGENTS = (("Claude", ("ClaudeBot",)), ("SearchBot", ("OAI-SearchBot",)), ("OAI", ("OAI-SearchBot",)),
+                  ("Perplexity", ("PerplexityBot",)), ("Bing", ("Bingbot",)), ("Google", ("Google-Extended",)),
+                  ("Extended", ("Google-Extended",)),
+                  ("bot", ("OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Bingbot")),
+                  ("Bot", ("OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Bingbot")))
 # characters other readers end a line at (Python's splitlines); any of them anywhere is review for every crawler
 LINE_SEPARATORS = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 # malformed user-agent values a reader may take as the global group
@@ -89,6 +95,7 @@ ROBOTS_SCENARIOS = (
     ("rules_before_agent", 4), ("empty_disallow", 5), ("googlebot_is_not_extended", 5),
     ("path_reserved_escape", 4), ("suspect_key", 3), ("invalid_agent_unrelated", 4), ("malformed_star_agent", 6),
     ("mixed_spelling_specificity", 10), ("lenient_key", 6), ("separator_hides_directive", 5), ("underscore_agent", 5),
+    ("partial_agent", 6),
     ("ascii_ws_star", 3),
 )
 HTTP_SCENARIOS = (
@@ -180,7 +187,12 @@ def _robots(s: Stream, scenario: str, paths: list[str]) -> tuple[dict | None, di
     elif scenario == "case_and_version":
         need("/blog/post-1")
         lines += ["", f"User-agent: {t.lower()}/{s.between(1, 3)}.{s.below(10)}", "Disallow: /blog/"]
-        block(t, "/blog/post-1")
+        out[t]["reasons"].add("robots_ambiguous_user_agent")   # round 7: readers disagree on a versioned token
+    elif scenario == "partial_agent":
+        part, who = s.pick(PARTIAL_AGENTS)
+        lines += ["", f"User-agent: {part}", "Disallow: /"]
+        for c in who:
+            out[c]["reasons"].add("robots_ambiguous_user_agent")  # an operator may mean that crawler
     elif scenario == "near_miss_agent":
         lines += ["", f"User-agent: {s.pick(NEAR_MISS[t])}", "Disallow: /"]
         out[t]["reasons"].add("robots_ambiguous_user_agent")

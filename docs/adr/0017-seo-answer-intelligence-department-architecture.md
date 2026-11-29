@@ -1813,7 +1813,8 @@ group (20 of 20 false allows). Only the exact key `user-agent`, `allow` or `disa
 colon-less line is cut at any Unicode whitespace (`\s`, so NBSP, U+3000, en space and ogham space), "=" or a
 look-alike colon (now also U+FE13, U+02D0, U+A4FD, U+0703, U+05C3, U+2982, U+FE30), and its first word is tested
 whatever follows, so `Disallow\u00a0/private` and a bare CR between key and value are review. **Oracle
-independence:** the oracle's key rule is rewritten to be broader and written separately: any key that is not
+independence:** the oracle's key rule is rewritten separately (this note first called it broader; round 7 measured
+it as a strict subset of the gate's, so it is narrower): any key that is not
 exactly user-agent / allow / disallow or a known record (sitemap, crawl-delay, host, clean-param, request-rate,
 visit-time, noindex) and shares 4 or more leading letters with user-agent, allow, disallow or a Google typo stem
 (the stems had to be added: "Dissallow" shares only "dis" with disallow) is review; the gate includes that rule, so
@@ -1825,4 +1826,28 @@ is replaced by a property test that the gate is never reachable where the oracle
 and 0 false oks over 19,418 verdicts (78 and 77 before). Ordinary records re-measured: 8 of 33 go to review (round
 5's 7 plus `Disclaimer`, whose first five letters are one edit from disallow's). Five hand mutations of the new
 guards each fail a test. C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
+
+AEGIS round 7 for SEO-C3 (Nov 28 2026, on 64233083): the key detector held (0 misses over 185,625 forms), 18
+modelled readings found 0 false allows, fresh seeds and must-nevers held. **Lead ruling on the reader set:**
+Python's `urllib.robotparser` is OUT. It is a known non-conforming library (substring group matching, first-match
+rule order, record-end quirks) and nothing shows any of the five target crawlers uses it; the reader set is RFC 9309
+plus Google's robots.cc. The gate does not model urllib's matched-length ranking, its dropping of a mid-pattern `$`,
+or its ending of a user-agent run at Crawl-delay / Request-rate; those three cases still differ from urllib, by
+ruling. Two of its cases are real RFC / Google ambiguities and now fail closed: **a versioned token**
+(`User-agent: ClaudeBot/1.0`: the RFC product-token grammar says it is not ClaudeBot's group, Google strips the
+version) is `robots_ambiguous_user_agent` for that crawler; **a partial token** (`Claude`, `SearchBot`, `bot`: an
+operator often means their crawler) is review for every crawler whose token's letters contain it as a proper part,
+when that crawler has no exact group of its own (`Googlebot` is not a part of Google-Extended). Both are planted (the
+old `case_and_version` scenario, which expected a block, now expects review; new `partial_agent`, 6 per seed) and
+the reviewer's 2 + 3 cases and 9 more from `urllib_agent7.py` are tests (that script: 0 false allows of 110).
+**High, a false claim:** the round-6 note and the oracle's comments called the oracle's key rule broader than the
+gate's; measured, it is a strict subset (gate only 21,330 forms, oracle only 0). The wording now says narrower and
+written separately, the gate at least as broad; a property test asserts that every key the oracle sends to review
+the gate sends too (and keeps the "never reachable where the oracle reviews or blocks" check). **Disclosed:** for key
+forms the oracle can only catch gate misses inside its own narrower rule; outside it, key detection rests on the
+gate's unit tests and the reviewer's form lists. **Over-blocking, accepted:** the reviewer measured 15 of 20 further
+common keys going to review (Disclosure, Discount, Dismiss, Display, Disabled, User, Users, Userinfo, Allocation,
+Alloc, Disaster, Discuss, Distro, Discord, Disqus), on top of 8 of the 33 ordinary records; not narrowed (a review
+costs a person's look; a missed directive is a false allow). Three hand mutations of the new rules each fail a test.
+C3 pins regenerated (C3 files only); DEV seeds: 0 mismatches.
 

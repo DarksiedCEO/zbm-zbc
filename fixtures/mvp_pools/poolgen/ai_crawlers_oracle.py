@@ -15,7 +15,8 @@ robots.txt
   only. ``#`` starts a comment. Keys: exactly user-agent, allow, disallow (any case); any other
   record is ignored and does not end a run of user-agent lines (2.2.4). A key that is none of these nor a known record
   (``KNOWN_RECORDS``) but whose folded letters share 4 or more leading letters with user-agent, allow, disallow or a
-  Google typo stem (``near_directive``: broader than the gate's rule and written separately), also as the first word
+  Google typo stem (``near_directive``: narrower than the gate's rule and written separately; the gate is at least
+  as broad), also as the first word
   of a line with no colon (cut at any whitespace, "=" or a look-alike colon): review for every crawler
   (``robots_suspect_rule``). VT, FF, FS, GS, RS, NEL, U+2028 or U+2029 anywhere: review for every crawler
   (``line_separator``);
@@ -74,7 +75,9 @@ def odd_char(ch: str) -> bool:
         lookalikes.is_invisible(ch)
 
 
-# The oracle's key rule (AEGIS C3 round 6) is written to be BROADER than the gate's and differently: any key that is
+# The oracle's key rule (AEGIS C3 round 6) is NARROWER than the gate's and written separately (round 7: a measured
+# strict subset; the gate is at least as broad, so for key forms the oracle can only catch gate misses inside this
+# narrower rule): any key that is
 # not exactly user-agent / allow / disallow or a known other record, and shares 4 or more leading letters with a
 # directive or one of Google's typo stems once non-letters are removed, is review for every crawler.
 STEMS = ("useragent", "allow", "disallow", "dissallow", "dissalow", "disalow", "diasllow", "disallaw")
@@ -158,6 +161,7 @@ def read_robots(text: str):
     if len(lines) > 20_000:
         return True, False, [], {}
     groups, ambiguous, suspect_all, rule_lines, in_agents = [], {n: False for n in NAMES}, False, 0, False
+    partial = set()
     for raw in lines:
         body = raw.split("#", 1)[0].strip(" \t")
         if not body:
@@ -177,6 +181,11 @@ def read_robots(text: str):
             for n in NAMES:
                 if m and agent != "*" and agent.lower() != n.lower() and letters(agent) == letters(n):
                     ambiguous[n] = True
+                if m and agent != "*" and agent.lower() == n.lower() and m.group(3):
+                    ambiguous[n] = True                     # a versioned token: readers disagree
+                if m and agent != "*" and letters(agent) and len(letters(agent)) < len(letters(n)) \
+                        and letters(agent) in letters(n):
+                    partial.add(n)                          # a part of the crawler's token
                 if not m and (letters(n) in letters(value) or starry(value)):
                     ambiguous[n] = True
             if not in_agents:
@@ -194,6 +203,9 @@ def read_robots(text: str):
             suspect_all = True
     if rule_lines > 4096:
         return True, False, [], {}
+    for n in partial:
+        if not any(a is not None and a.lower() == n.lower() for g in groups for a in g[0]):
+            ambiguous[n] = True                             # only when the crawler has no exact group
     return False, suspect_all, groups, ambiguous
 
 

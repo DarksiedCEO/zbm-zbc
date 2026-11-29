@@ -87,8 +87,9 @@ def test_rules_before_any_user_agent_are_ignored():
     assert one("Disallow: /\nUser-agent: *\nDisallow: /admin/\n").verdict == "reachable"
 
 
-def test_case_and_version_in_a_user_agent_still_apply():
-    assert one("User-agent: claudebot/1.2\nDisallow: /blog/\n").blocked_paths == ("/blog/post-1",)
+def test_case_in_a_user_agent_still_applies_and_a_version_is_review():
+    assert one("User-agent: claudebot\nDisallow: /blog/\n").blocked_paths == ("/blog/post-1",)
+    assert one("User-agent: claudebot/1.2\nDisallow: /blog/\n").reasons == ("robots_ambiguous_user_agent",)
 
 
 def test_googlebot_rules_do_not_bind_google_extended():
@@ -473,7 +474,8 @@ def _gate_and_oracle(text, paths, want):
 
 
 def test_the_gate_is_never_reachable_where_the_oracle_is_not():
-    """Round 6 property: the oracle's key rule is broader and written separately, so the two need not agree; but on
+    """Round 6-7 property: the oracle's key rule is narrower and written separately (the gate is at least as broad),
+    so the two need not agree; but on
     fuzzed robots files heavy in key, typo, invisible, separator and escape forms, the gate never says reachable /
     ok for a crawler the oracle reviews or blocks."""
     breaches, n, oracle_review = [], 0, 0
@@ -673,6 +675,68 @@ def test_keyattack6_silent_forms_are_review(line):
 @pytest.mark.parametrize("key", ["Disa", "Allox", "Usera", "Dixalow-all", "Disallowx", "Dsallow"])
 def test_prefix_and_first_letters_rules(key):
     assert one(f"User-agent: *\nAllow: /\n{key}: /x\n").verdict == "review"
+
+
+# AEGIS round 7 (urllib.robotparser is out of the reader set; these two are real ambiguities between RFC and Google)
+@pytest.mark.parametrize("text, name", [
+    ("User-agent: *\nDisallow: /\n\nUser-agent: ClaudeBot/1.0\nAllow: /\n", "ClaudeBot"),
+    ("User-agent: *\nDisallow: /\n\nUser-agent: PerplexityBot/2\nAllow: /\n", "PerplexityBot")])
+def test_a_versioned_token_is_review_for_its_crawler(text, name):
+    out = run(cfg(text, paths=("/page",)))
+    assert (out[name].verdict, out[name].reasons) == ("review", ("robots_ambiguous_user_agent",))
+    assert all(v.verdict == "blocked" for n, v in out.items() if n != name)
+
+
+@pytest.mark.parametrize("text, who", [
+    ("User-agent: *\nAllow: /\n\nUser-agent: Claude\nDisallow: /\n", {"ClaudeBot"}),
+    ("User-agent: SearchBot\nDisallow: /\n", {"OAI-SearchBot"}),
+    ("User-agent: bot\nDisallow: /\n", {"OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Bingbot"}),
+    ("User-agent: Bot\nDisallow: /\n", {"OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Bingbot"}),
+    ("User-agent: Perplexity\nDisallow: /\n", {"PerplexityBot"}),
+    ("User-agent: Bing\nDisallow: /\n", {"Bingbot"}),
+    ("User-agent: OAI\nDisallow: /\n", {"OAI-SearchBot"}),
+    ("User-agent: Search\nDisallow: /\n", {"OAI-SearchBot"}),
+    ("User-agent: Google\nDisallow: /\n", {"Google-Extended"}),
+    ("User-agent: Extended\nDisallow: /\n", {"Google-Extended"}),
+    ("User-agent: e\nDisallow: /\n", {"OAI-SearchBot", "PerplexityBot", "Google-Extended", "ClaudeBot"}),
+    ("User-agent: Claude/1.0\nDisallow: /\n", {"ClaudeBot"})])
+def test_a_partial_token_is_review_for_the_crawler_it_is_part_of(text, who):
+    out = run(cfg(text, paths=("/page",)))
+    assert {n for n, v in out.items() if v.reasons == ("robots_ambiguous_user_agent",)} == who
+    assert all(v.verdict == "reachable" for n, v in out.items() if n not in who)
+
+
+def test_a_partial_token_is_not_review_when_the_crawler_has_its_own_group():
+    out = run(cfg("User-agent: Claude\nDisallow: /\n\nUser-agent: ClaudeBot\nAllow: /\n", paths=("/page",)))
+    assert out["ClaudeBot"].verdict == "reachable"
+
+
+def test_googlebot_is_not_a_part_of_google_extended():
+    assert run(cfg("User-agent: Googlebot\nDisallow: /\n"))["Google-Extended"].verdict == "reachable"
+
+
+def test_every_key_the_oracle_reviews_the_gate_reviews():
+    """Round 7 (oracle_broader7): the oracle's key rule is a strict subset of the gate's, measured. Every key the
+    oracle sends to review must also be review in the gate; for key forms the oracle can only catch gate misses
+    inside its own narrower rule (disclosed in ADR 0017)."""
+    _pool()
+    from poolgen import ai_crawlers_oracle as oracle
+    rnd = random.Random(70707)
+    pieces = ["dis", "allow", "user", "agent", "a", "l", "o", "w", "s", "-", "_", " ", "d", "i", "u", "e", "r",
+              "g", "n", "t", "x", "\u00e9", "\u0430", "\u00ad", "Disa", "Allo", "Usera", "ed", "ing"]
+    oracle_review, gate_only = 0, 0
+    for _ in range(6000):
+        key = "".join(rnd.choice(pieces) for _ in range(rnd.randint(1, 5))).strip() or "x"
+        if ":" in key or "#" in key:
+            continue
+        text = f"User-agent: *\nAllow: /\n{key}: /x\n"
+        got, want = _gate_and_oracle(text, ("/x",), "allow")
+        o = "robots_suspect_rule" in want["ClaudeBot"]["reasons"]
+        g = "robots_suspect_rule" in got["ClaudeBot"].reasons
+        oracle_review += o
+        gate_only += g and not o
+        assert g or not o, key
+    assert oracle_review > 500 and gate_only > 0
 
 
 # ---------------------------------------------------------------- HTTP and edge

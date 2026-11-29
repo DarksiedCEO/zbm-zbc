@@ -56,10 +56,13 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
 - a user-agent value is stripped of space, tab, VT and FF (as Google's parser strips ASCII whitespace), then is valid
   when it is exactly ``*`` or a token of letters, "_" and "-" with an optional "/version";
 - review ``robots_ambiguous_user_agent`` when a valid token has the crawler's letters but is not its token
-  ("Claude-Bot"), or a malformed value ("ClaudeBot PerplexityBot", a look-alike or invisible letter) folds to letters
-  that contain the crawler's; and for every crawler when a malformed value holds ``*`` or a look-alike of it
-  (``STAR_LIKE``) once invisible characters and whitespace are set aside, or "%2A" ("* all", "*/1.0", NBSP or ZWSP
-  then "*", a full-width star), which a reader may take as the global group;
+  ("Claude-Bot"); when the crawler's own token carries a "/version" ("ClaudeBot/1.0": the RFC product-token
+  grammar says it is not that group, Google strips the version); when a token's letters are a proper part of the
+  crawler's ("Claude", "SearchBot", "bot") and the crawler has no exact group of its own; or when a malformed value
+  ("ClaudeBot PerplexityBot", a look-alike or invisible letter) folds to letters that contain the crawler's; and for
+  every crawler when a malformed value holds ``*`` or a look-alike of it (``STAR_LIKE``) once invisible characters
+  and whitespace are set aside, or "%2A" ("* all", "*/1.0", NBSP or ZWSP then "*", a full-width star), which a
+  reader may take as the global group;
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else Wave 1's parser picks the
   groups (named groups merged, else ``*``) and the gate matches rules itself, never with Wave 1's regex matcher:
   rule and path become octets (``octets``: an escape of an unreserved character decoded, every other escape and raw
@@ -429,6 +432,7 @@ class _View:
     parsed: Optional[robots_parser.Robots] = None
     suspect_groups: set = field(default_factory=set)
     ambiguous: set = field(default_factory=set)
+    partial: set = field(default_factory=set)
     cache: dict = field(default_factory=dict)
     compiled: dict = field(default_factory=dict)
 
@@ -466,9 +470,15 @@ def _read(text: str) -> _View:
             if m:
                 token = m.group(1) or "*"
                 for name in CRAWLERS:
-                    if token != "*" and token.lower() != name.lower() and \
-                            _letters(token) == _TOKEN_LETTERS[name]:
+                    if token == "*":
+                        continue
+                    if token.lower() != name.lower() and _letters(token) == _TOKEN_LETTERS[name]:
                         view.ambiguous.add(name)
+                    elif token.lower() == name.lower() and token != value:
+                        view.ambiguous.add(name)    # "ClaudeBot/1.0": RFC grammar says not this group, Google strips
+                    elif _letters(token) and _letters(token) != _TOKEN_LETTERS[name] \
+                            and _letters(token) in _TOKEN_LETTERS[name]:
+                        view.partial.add(name)      # "Claude", "SearchBot", "bot": an operator may mean this crawler
                 out.append("user-agent: " + value)
             else:
                 folded = _letters(value)
@@ -583,7 +593,7 @@ def _robots_layer(robots: Optional[dict], view: Optional[_View], name: str, path
     if view.suspect_all or any(i in view.suspect_groups for i in mine):
         reasons.add("robots_suspect_rule")
         evidence.append("a rule or key in the group that applies cannot be read the same way by every crawler")
-    if name in view.ambiguous:
+    if name in view.ambiguous or (name in view.partial and kind != "named"):
         reasons.add("robots_ambiguous_user_agent")
         evidence.append(f"a user-agent line may be meant for {name} but does not name it exactly")
     if reasons:
