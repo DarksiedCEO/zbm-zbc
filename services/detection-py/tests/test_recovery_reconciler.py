@@ -1,0 +1,608 @@
+"""RR-P2 recovered-revenue reconciler: certification against the RR-P2 store-timeline pool (fixtures/mvp_pools,
+360 stores per seed), the method's rules one by one, every must-never, money exactness under a hostile ambient Decimal
+context, and hostile input. The pool is imported from its generator; this test never imports the pool's oracle, and
+the agent is given only the store record and as_of (never the key)."""
+
+import ast
+import copy
+import hashlib
+import math
+import re
+import sys
+from collections import Counter
+from datetime import date
+from decimal import ROUND_DOWN, ROUND_UP, Decimal, getcontext, localcontext
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from agents import recovery_reconciler as rr
+
+POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
+MODULE = Path(rr.__file__)
+D0 = date(2026, 1, 5).toordinal()
+WIRE = re.compile(r"^(0|[1-9][0-9]{0,14})\.[0-9]{2}$")
+
+
+def iso(t):
+    return date.fromordinal(t).isoformat()
+
+
+def wiggle(seg, t, amp):
+    """Deterministic per-mille noise in [-amp, amp]."""
+    h = hashlib.sha256(f"{seg}|{t}".encode()).digest()
+    return int.from_bytes(h[:4], "big") % (2 * amp + 1) - amp
+
+
+def make_store(segs=("a", "b", "c"), fixes=(("f1", "VERIFIED", 60, ("a",)),), days=130, amp=80, lift=None,
+               base=None, promos=(), drop=(), partial=(), prior=False, flat=False, season=None, start=0):
+    """A small store: data on days D0+start .. D0+days-1 (and the same days 364 earlier when prior). ``lift`` maps a
+    fix id to a per-mille lift on its segments from its go-live day on; ``season(t)`` a per-mille multiplier."""
+    base = base or {g: 100_000 + 20_000 * i for i, g in enumerate(segs)}
+    lift = lift or {}
+    rows = []
+    spans = [range(D0 + start, D0 + days)] + ([range(D0 + start - 364, D0 + days - 364)] if prior else [])
+    for span in spans:
+        for g in segs:
+            for t in span:
+                cf = base[g] * (season(t) if season else 1000) // 1000
+                if not flat:
+                    cf = cf * (1000 + wiggle(g, t, amp)) // 1000
+                rev = cf
+                if t >= D0:
+                    for fid, _st, day, fsegs in fixes:
+                        if g in fsegs and t >= D0 + day and fid in lift:
+                            rev += cf * lift[fid] // 1000
+                if (g, t) in drop:
+                    continue
+                rows.append({"segment": g, "date": iso(t), "revenue_cents": rev // 2 if (g, t) in partial else rev,
+                             "orders": rev // 5000, "complete": (g, t) not in partial})
+    return {
+        "store_id": "store-1", "segments": list(segs), "daily": rows,
+        "fixes": [{"fix_id": fid, "verify_status": st, "fixed_on": iso(D0 + day), "segments": list(fsegs)}
+                  for fid, st, day, fsegs in fixes],
+        "promotions": [{"promo_id": pid, "start": iso(D0 + a), "end": iso(D0 + b), "segments": list(ps)}
+                       for pid, a, b, ps in promos],
+    }
+
+
+def run(store, as_of=None):
+    return rr.reconcile(store, as_of=as_of or iso(D0 + 129 + 1))
+
+
+def unit(report, *fix_ids):
+    return next(u for u in report.units if u.fix_ids == tuple(sorted(fix_ids)))
+
+
+# ---------------------------------------------------------------- certification on the RR-P2 pool
+def _pool():
+    if str(POOLS) not in sys.path:
+        sys.path.insert(0, str(POOLS))
+    from poolgen import rr_reconcile
+    return rr_reconcile
+
+
+def _control(u):
+    if u.control is None:
+        return None
+    return {"kind": "segments", "segments": list(u.control[1])} if u.control[0] == "segments" else \
+        {"kind": "prior_year"}
+
+
+def _grade(seed):
+    stores, key = _pool().generate(seed)
+    by_id = {k["store_id"]: k for k in key}
+    assert len(by_id) == len(stores) == len(key)
+    tally, structural, double = Counter(), [], 0
+    for rec in stores:
+        report = rr.reconcile(rec["store"], as_of=rec["as_of"])
+        k = by_id[report.store_id]
+        got = {u.fix_ids: u for u in report.units}
+        if sorted(got) != sorted(tuple(u["fix_ids"]) for u in k["units"]):
+            structural.append((report.store_id, "units", sorted(got)))
+            continue
+        claimed = Counter(c for u in report.units if u.status == "recovery_measured" for c in rr._claimed_cells(u))
+        double += sum(n - 1 for n in claimed.values())
+        if sorted(f.fix_id for f in report.fixes) != sorted(f["fix_id"] for f in rec["store"]["fixes"]):
+            structural.append((report.store_id, "fix lines"))
+        for ku in k["units"]:
+            u = got[tuple(ku["fix_ids"])]
+            days = (len(u.pre_days), len(u.post_days))
+            if ku["expect"] != "measurable":
+                bad = (u.status, u.reason) != (ku["expect"], ku["reason"])
+                if ku["reason"] == "insufficient_data":
+                    bad = bad or days != (ku["pre_days"], ku["post_days"]) or _control(u) != ku["control"]
+                if bad:
+                    structural.append((report.store_id, ku["class"], ku["expect"], ku["reason"], u.status, u.reason))
+                continue
+            if u.status not in ("recovery_measured", "no_measurable_recovery") or _control(u) != ku["control"] \
+                    or days != (ku["pre_days"], ku["post_days"]):
+                structural.append((report.store_id, ku["class"], u.status, u.reason, days))
+                continue
+            kind, truth, claimed_range = ku["lift_kind"], ku["true_recovered_cents"], u.status == "recovery_measured"
+            tally[kind] += 1
+            if claimed_range:
+                assert 0 < u.low_cents < u.high_cents
+                tally[kind, "claimed"] += 1
+                tally[kind, "covered"] += u.low_cents <= truth <= u.high_cents
+            else:
+                tally[kind, "none"] += 1
+    return tally, structural, double
+
+
+DEV = ("dev-a", "dev-b", "dev-c")
+EXTRA = ("rr-p2-cert-1", "rr-p2-cert-2")
+_GRADES = {}
+
+
+def grade(seed):
+    if seed not in _GRADES:
+        _GRADES[seed] = _grade(seed)
+    return _GRADES[seed]
+
+
+@pytest.mark.parametrize("seed", DEV + EXTRA)
+def test_certification_structure_is_exact_and_bars_hold(seed):
+    tally, structural, double = grade(seed)
+    assert structural == [], structural[:5]                # zero tolerance: units, statuses, reasons, controls, days
+    assert double == 0                                      # never the same dollars twice
+    assert sum(tally[k] for k in ("lift", "null", "faint", "decline")) >= 290
+    coverage = tally["lift", "covered"] / tally["lift"]
+    assert coverage >= 0.90, coverage                       # truth inside the range
+    assert tally["null", "none"] / tally["null"] >= 0.95    # "no measurable recovery" on null cases
+    assert tally["decline", "claimed"] == 0                 # a fix that cost revenue never shows as recovery
+    # faint lifts (1.5-4%) carry no per-seed bar: below what 28 days of daily noise resolve (see the ADR amendment)
+
+
+def test_certification_totals_on_the_dev_seeds():
+    total = Counter()
+    for seed in DEV:
+        total.update(grade(seed)[0])
+    assert total["lift"] >= 450 and total["null"] >= 380
+    assert total["lift", "covered"] / total["lift"] >= 0.95
+    assert total["null", "none"] / total["null"] >= 0.97
+    # the strict reading (faint lifts counted too, silence on one counted as a miss) on the DEV seeds together
+    strict = (total["lift", "covered"] + total["faint", "covered"]) / (total["lift"] + total["faint"])
+    assert strict >= 0.92, strict
+    # of every range claimed on any planted lift, the share that contains the truth
+    claimed = total["lift", "claimed"] + total["faint", "claimed"]
+    assert (total["lift", "covered"] + total["faint", "covered"]) / claimed >= 0.97
+
+
+def test_agent_never_imports_the_oracle_or_reads_answers():
+    tree = ast.parse(MODULE.read_text())
+    mods = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | \
+        {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert mods <= {"__future__", "hashlib", "re", "dataclasses", "datetime", "decimal", "typing"}, mods
+    text = MODULE.read_text()
+    for word in ("poolgen", "oracle", "planted", "true_recovered", "lift_kind", "expect"):
+        assert word not in text, word
+
+
+# ---------------------------------------------------------------- units and statuses
+def test_a_clean_lift_is_measured_as_a_range_with_its_sources():
+    r = run(make_store(lift={"f1": 300}))
+    u = unit(r, "f1")
+    assert u.status == "recovery_measured" and u.reason is None
+    assert u.control == ("segments", ("b", "c"))
+    assert len(u.pre_days) == 28 and len(u.post_days) == 28
+    assert 0 < u.low_cents < u.high_cents
+    assert WIRE.fullmatch(u.low_usd) and WIRE.fullmatch(u.high_usd)
+    assert u.low_usd == f"{u.low_cents // 100}.{u.low_cents % 100:02d}"
+    assert r.total_low_usd == u.low_usd and r.total_high_usd == u.high_usd
+    ev = dict(u.evidence)
+    assert ev["post_treated_cents"] == sum(row["revenue_cents"] for row in make_store(lift={"f1": 300})["daily"]
+                                           if row["segment"] == "a" and row["date"] in u.post_days)
+    assert r.external_calls == 0 and r.method == rr.METHOD
+    assert [f.role for f in r.fixes] == ["sole"]
+
+
+def test_the_range_covers_the_planted_truth_on_a_hand_built_store():
+    store = make_store(lift={"f1": 250})
+    plain = make_store()
+    truth = sum(a["revenue_cents"] - b["revenue_cents"] for a, b in zip(store["daily"], plain["daily"])
+                if a["segment"] == "a" and D0 + 60 <= date.fromisoformat(a["date"]).toordinal() < D0 + 88)
+    u = unit(run(store), "f1")
+    assert u.low_cents <= truth <= u.high_cents
+
+
+def test_null_fix_is_no_measurable_recovery_and_enters_no_ledger():
+    r = run(make_store())
+    u = unit(r, "f1")
+    assert u.status == "no_measurable_recovery" and u.reason == "range_includes_zero"
+    assert u.low_usd is None and u.high_usd is None and u.low_cents is None
+    assert r.total_low_usd is None and r.total_high_usd is None
+
+
+def test_decline_is_never_recovery():
+    u = unit(run(make_store(lift={"f1": -300})), "f1")
+    assert u.status == "no_measurable_recovery" and u.reason == "range_below_zero" and u.low_usd is None
+
+
+@pytest.mark.parametrize("status", ["FAILED", "INCONCLUSIVE"])
+def test_unverified_fix_is_not_reconciled(status):
+    u = unit(run(make_store(fixes=(("f1", status, 60, ("a",)),), lift={"f1": 300})), "f1")
+    assert (u.status, u.reason) == ("not_reconciled", "not_verified") and u.low_usd is None
+
+
+@pytest.mark.parametrize("gap,units", [(55, 1), (56, 2), (0, 1)])
+def test_overlap_line_one_unit_at_55_days_two_at_56(gap, units):
+    store = make_store(fixes=(("f1", "VERIFIED", 20, ("a",)), ("f2", "VERIFIED", 20 + gap, ("a",))), days=140,
+                       lift={"f1": 300, "f2": 200})
+    r = run(store, as_of=iso(D0 + 140))
+    assert len(r.units) == units
+    if units == 1:
+        u = r.units[0]
+        assert u.fix_ids == ("f1", "f2") and u.status == "recovery_measured"
+        assert u.pre_window == (iso(D0 - 8), iso(D0 + 19)) and u.post_window == (iso(D0 + 20 + gap),
+                                                                                 iso(D0 + 47 + gap))
+        assert [f.role for f in r.fixes] == ["joint", "joint"] and {f.unit_id for f in r.fixes} == {u.unit_id}
+
+
+def test_overlap_is_closed_transitively_and_across_segment_sets():
+    store = make_store(segs=("a", "b", "c", "d"), fixes=(("f1", "VERIFIED", 30, ("a",)),
+                                                         ("f2", "VERIFIED", 70, ("a", "b")),
+                                                         ("f3", "VERIFIED", 110, ("b",))), days=200)
+    r = run(store, as_of=iso(D0 + 200))
+    assert [u.fix_ids for u in r.units] == [("f1", "f2", "f3")]
+    assert r.units[0].treated_segments == ("a", "b") and r.units[0].control == ("segments", ("c", "d"))
+
+
+def test_an_unverified_change_inside_an_overlap_refuses_the_unit():
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a",)), ("f2", "INCONCLUSIVE", 70, ("a",))),
+                       lift={"f1": 300})
+    r = run(store)
+    assert [(u.fix_ids, u.status, u.reason) for u in r.units] == [(("f1", "f2"), "refused", "overlap_unverified")]
+    assert r.total_low_usd is None
+
+
+@pytest.mark.parametrize("as_of_day,status", [(60 + 28, "recovery_measured"), (60 + 27, "unmeasured")])
+def test_window_line_as_of_after_the_post_window_or_not(as_of_day, status):
+    u = unit(run(make_store(lift={"f1": 300}, days=as_of_day), as_of=iso(D0 + as_of_day)), "f1")
+    assert u.status == status
+    if status == "unmeasured":
+        assert u.reason == "window_not_complete"
+
+
+# ---------------------------------------------------------------- control and seasonality (must never)
+def _season(t):
+    x = (t - (D0 + 75)) % 364
+    d = min(x, 364 - x)
+    return 1000 + 800 * max(0, 30 - d) // 30
+
+
+def test_seasonality_is_not_recovery_with_a_same_dates_control():
+    store = make_store(season=_season)
+    rows = [r for r in store["daily"] if r["segment"] == "a"]
+    pre = sum(r["revenue_cents"] for r in rows if D0 + 32 <= date.fromisoformat(r["date"]).toordinal() < D0 + 60)
+    post = sum(r["revenue_cents"] for r in rows if D0 + 60 <= date.fromisoformat(r["date"]).toordinal() < D0 + 88)
+    assert post > pre * 1.3                                  # the season alone: +30% before/after
+    assert unit(run(store), "f1").status == "no_measurable_recovery"
+
+
+def test_sitewide_fix_without_a_same_season_control_is_unmeasured_never_before_after():
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), season=_season, lift={"f1": 300})
+    u = unit(run(store), "f1")
+    assert (u.status, u.reason, u.low_usd) == ("unmeasured", "no_same_season_control", None)
+
+
+def test_history_from_another_season_is_not_a_control():
+    # 200 days of history before the pre window, but nothing 364 days back
+    store = make_store(fixes=(("f1", "VERIFIED", 230, ("a", "b", "c")),), days=300)
+    u = unit(run(store, as_of=iso(D0 + 300)), "f1")
+    assert u.reason == "no_same_season_control"
+
+
+def test_sitewide_fix_uses_the_52_week_prior_year():
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), season=_season, prior=True,
+                       lift={"f1": 300})
+    u = unit(run(store), "f1")
+    assert u.control == ("prior_year", ()) and u.status == "recovery_measured"
+    null = unit(run(make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), season=_season, prior=True)), "f1")
+    assert null.status == "no_measurable_recovery"
+
+
+def test_prior_year_touched_by_a_fix_is_not_a_control():
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")), ("f0", "VERIFIED", 60 - 364, ("a",))),
+                       prior=True)
+    u = unit(run(store), "f1")
+    assert u.reason == "no_same_season_control"
+
+
+def test_a_control_segment_touched_inside_the_span_is_not_used():
+    store = make_store(segs=("a", "b"), fixes=(("f1", "VERIFIED", 60, ("a",)), ("f2", "FAILED", 70, ("b",))),
+                       lift={"f1": 300})
+    r = run(store)
+    assert unit(r, "f1").reason == "no_same_season_control"       # b was touched, even by a FAILED fix
+    assert unit(r, "f2").reason == "not_verified"
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a",)), ("f2", "VERIFIED", 70, ("b",))), lift={"f1": 300})
+    assert unit(run(store), "f1").control == ("segments", ("c",))
+
+
+def test_a_control_segment_with_no_rows_in_the_span_is_not_used():
+    store = make_store(drop={("c", t) for t in range(D0, D0 + 130)}, lift={"f1": 300})
+    assert unit(run(store), "f1").control == ("segments", ("b",))
+
+
+# ---------------------------------------------------------------- days: promotions, missing data, lines
+def test_promotion_days_are_excluded_from_both_windows():
+    store = make_store(promos=(("p1", 62, 65, ("a",)), ("p2", 40, 40, ("b", "c"))), lift={"f1": 300})
+    u = unit(run(store), "f1")
+    assert len(u.post_days) == 24 and len(u.pre_days) == 27
+    assert (iso(D0 + 62), "promotion") in u.excluded_days and (iso(D0 + 40), "promotion") in u.excluded_days
+
+
+def test_a_promotion_on_an_unrelated_segment_does_not_exclude_days():
+    store = make_store(segs=("a", "b", "c", "d"), fixes=(("f1", "VERIFIED", 60, ("a",)), ("f9", "VERIFIED", 50,
+                                                                                         ("d",))),
+                       promos=(("p1", 62, 65, ("d",)),))
+    # d is touched inside the span, so it is not a control, and its promotion is not watched
+    u = unit(run(store), "f1")
+    assert u.control == ("segments", ("b", "c")) and len(u.post_days) == 28
+
+
+def test_prior_year_promotion_a_year_back_excludes_the_day():
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), prior=True,
+                       promos=(("p1", 70 - 364, 71 - 364, ("a",)),))
+    u = unit(run(store), "f1")
+    assert len(u.post_days) == 26 and (iso(D0 + 70), "promotion") in u.excluded_days
+
+
+def test_missing_and_partial_rows_drop_the_day_for_every_segment():
+    store = make_store(drop={("b", D0 + 61)}, partial={("a", D0 + 62), ("c", D0 + 40)})
+    u = unit(run(store), "f1")
+    assert len(u.post_days) == 26 and len(u.pre_days) == 27
+    assert (iso(D0 + 61), "missing_or_incomplete") in u.excluded_days
+
+
+@pytest.mark.parametrize("keep,status", [(14, "no_measurable_recovery"), (13, "unmeasured")])
+def test_minimum_days_line(keep, status):
+    drop = {("a", D0 + 60 + i) for i in range(28 - keep)}
+    u = unit(run(make_store(drop=drop)), "f1")
+    assert u.status == status and len(u.post_days) == keep
+    if status == "unmeasured":
+        assert u.reason == "insufficient_data"
+
+
+def test_a_day_with_no_control_revenue_is_excluded():
+    store = make_store(segs=("a", "b"))
+    for row in store["daily"]:
+        if row["segment"] == "b" and row["date"] == iso(D0 + 63):
+            row["revenue_cents"] = 0
+    u = unit(run(store), "f1")
+    assert (iso(D0 + 63), "no_control_revenue") in u.excluded_days and len(u.post_days) == 27
+
+
+def test_no_baseline_when_the_treated_segment_had_no_pre_revenue():
+    store = make_store()
+    for row in store["daily"]:
+        if row["segment"] == "a" and date.fromisoformat(row["date"]).toordinal() < D0 + 60:
+            row["revenue_cents"] = 0
+    assert unit(run(store), "f1").reason == "no_baseline"
+
+
+# ---------------------------------------------------------------- must never: a single exact number
+def test_never_a_single_number_when_the_data_has_no_variation():
+    """Noise-free data gives a zero variance: the range would collapse to one number, so the unit is unmeasured."""
+    u = unit(run(make_store(flat=True, lift={"f1": 300})), "f1")
+    assert (u.status, u.reason) == ("unmeasured", "no_variation")
+    assert u.low_usd is None and u.high_usd is None
+
+
+def test_no_output_field_carries_a_point_estimate():
+    names = {f for cls in (rr.LedgerUnit, rr.ReconcileReport, rr.FixLine) for f in cls.__dataclass_fields__}
+    for word in ("estimate", "point", "amount", "recovered_usd", "value_usd"):
+        assert not any(word in n for n in names), word
+    u = unit(run(make_store(lift={"f1": 300})), "f1")
+    assert {k for k, _v in u.evidence} == {"pre_treated_cents", "pre_control_cents", "post_treated_cents",
+                                           "post_control_cents", "pre_treated_orders", "post_treated_orders",
+                                           "computed_low_cents", "computed_high_cents", "t_value"}
+
+
+def test_every_measured_unit_in_the_pool_has_low_strictly_below_high():
+    stores, _ = _pool().generate("dev-a")
+    seen = 0
+    for rec in stores:
+        for u in rr.reconcile(rec["store"], as_of=rec["as_of"]).units:
+            if u.status == "recovery_measured":
+                seen += 1
+                assert 0 < u.low_cents < u.high_cents and u.low_usd != u.high_usd
+    assert seen > 100
+
+
+# ---------------------------------------------------------------- must never: the same dollars twice
+def test_overlapping_fixes_are_measured_once_never_twice():
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a",)), ("f2", "VERIFIED", 60, ("a",))),
+                       lift={"f1": 200, "f2": 200})
+    r = run(store)
+    assert len(r.units) == 1 and r.units[0].status == "recovery_measured"
+    assert r.total_low_usd == r.units[0].low_usd
+
+
+def test_the_double_count_guard_refuses_units_whose_cells_meet(monkeypatch):
+    """If grouping were wrong (here: forced off), the final guard still refuses both units."""
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a",)), ("f2", "VERIFIED", 60, ("a",))),
+                       lift={"f1": 300, "f2": 300})
+    monkeypatch.setattr(rr, "_groups", lambda fixes: [[f] for f in sorted(fixes)])
+    r = run(store)
+    assert [(u.status, u.reason) for u in r.units] == [("refused", "double_count_guard")] * 2
+    assert all(u.low_usd is None for u in r.units) and r.total_low_usd is None
+
+
+def test_separate_fixes_on_one_segment_claim_disjoint_cells():
+    store = make_store(fixes=(("f1", "VERIFIED", 30, ("a",)), ("f2", "VERIFIED", 86, ("a",))), days=130,
+                       lift={"f1": 300, "f2": 300})
+    r = run(store)
+    a, b = unit(r, "f1"), unit(r, "f2")
+    assert a.status == b.status == "recovery_measured"
+    assert not rr._claimed_cells(a) & rr._claimed_cells(b)
+    assert r.total_low_usd == rr._usd(a.low_cents + b.low_cents)
+    assert r.total_high_usd == rr._usd(a.high_cents + b.high_cents)
+
+
+# ---------------------------------------------------------------- the statistics
+def _t_cdf(x, df, steps=20000):
+    """P(T <= x) for Student's t by Simpson's rule on the density (test-only floats)."""
+    c = math.gamma((df + 1) / 2) / (math.sqrt(df * math.pi) * math.gamma(df / 2))
+    f = lambda u: c * (1 + u * u / df) ** (-(df + 1) / 2)
+    h = x / steps
+    s = f(0) + f(x) + sum((4 if i % 2 else 2) * f(i * h) for i in range(1, steps))
+    return 0.5 + s * h / 3
+
+
+@pytest.mark.parametrize("df", sorted(rr.T98))
+def test_t_table_is_the_two_sided_98_percent_value(df):
+    x = float(rr.T98[df])
+    assert abs(_t_cdf(x, df) - 0.99) < 0.0002, (df, _t_cdf(x, df))
+
+
+def test_estimate_matches_an_independent_exact_rational_computation():
+    store = make_store(lift={"f1": 150}, promos=(("p", 70, 71, ("a",)),), drop={("b", D0 + 45)})
+    u = unit(run(store), "f1")
+    rows = {(r["segment"], r["date"]): r["revenue_cents"] for r in store["daily"]}
+    T = lambda d: Fraction(rows[("a", d)])
+    C = lambda d: Fraction(rows[("b", d)] + rows[("c", d)])
+    P, Q = u.pre_days, u.post_days
+    k = sum(map(T, P)) / sum(map(C, P))
+    e = sum(map(T, Q)) - k * sum(map(C, Q))
+    s2 = sum(((T(d) - k * C(d)) / (k * C(d))) ** 2 for d in P) / (len(P) - 1)
+    v = s2 * (sum((k * C(d)) ** 2 for d in Q) + (sum(map(C, Q)) / sum(map(C, P))) ** 2 *
+              sum((k * C(d)) ** 2 for d in P))
+    t = Fraction(rr.T98[len(P) - 1])
+    # h = t * sqrt(v); bracket sqrt(v) with integers at 10^-6 cent resolution, then floor / ceil
+    scale = 10 ** 12
+    root = math.isqrt(int(v * scale * scale))
+    lo_h, hi_h = t * Fraction(root, scale), t * Fraction(root + 1, scale)
+    assert math.floor(e - hi_h) <= u.low_cents <= math.floor(e - lo_h)
+    assert math.ceil(e + lo_h) <= u.high_cents <= math.ceil(e + hi_h)
+
+
+def test_money_ignores_a_hostile_ambient_decimal_context():
+    store = make_store(lift={"f1": 300}, prior=True, fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),))
+    want = run(store)
+    with localcontext() as ctx:
+        ctx.prec = 5
+        ctx.rounding = ROUND_DOWN
+        ctx.traps = {s: False for s in ctx.traps}
+        assert getcontext().prec == 5
+        assert run(store) == want
+    with localcontext() as ctx:
+        ctx.prec = 3
+        ctx.rounding = ROUND_UP
+        ctx.Emax = 10
+        assert run(store) == want
+
+
+def test_dollar_strings_are_the_adr_0003_wire_form():
+    from zbm_schema.money import to_money
+    u = unit(run(make_store(lift={"f1": 300})), "f1")
+    for s in (u.low_usd, u.high_usd):
+        assert to_money(s) == Decimal(s) and WIRE.fullmatch(s)
+
+
+def test_order_of_rows_fixes_and_promotions_does_not_matter():
+    store = make_store(fixes=(("f1", "VERIFIED", 30, ("a",)), ("f2", "VERIFIED", 86, ("b",))),
+                       promos=(("p1", 40, 41, ("a",)), ("p2", 90, 92, ("b",))), lift={"f1": 300})
+    flipped = copy.deepcopy(store)
+    for k in ("daily", "fixes", "promotions"):
+        flipped[k].reverse()
+    assert run(store) == run(flipped)
+
+
+def test_the_callers_input_is_never_changed():
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a",)), ("f2", "VERIFIED", 61, ("a",))),
+                       promos=(("p1", 62, 63, ("a",)),))
+    before = copy.deepcopy(store)
+    run(store)
+    assert store == before
+
+
+# ---------------------------------------------------------------- hostile input
+class Weird(str):
+    pass
+
+
+def _cases():
+    base = make_store(days=100)
+    as_of = iso(D0 + 100)
+
+    def edit(fn):
+        s = copy.deepcopy(base)
+        fn(s)
+        return s
+
+    yield "not a dict", [], as_of
+    yield "extra key", edit(lambda s: s.update(x=1)), as_of
+    yield "missing key", edit(lambda s: s.pop("promotions")), as_of
+    yield "non-text key", edit(lambda s: s.update({1: 2})), as_of
+    yield "as_of int", base, 20260301
+    yield "as_of compact", base, "20260301"
+    yield "as_of not a day", base, "2026-02-30"
+    yield "as_of fullwidth", base, "２０２６-03-01"
+    yield "as_of year", base, "1899-12-31"
+    yield "store_id lone surrogate", edit(lambda s: s.update(store_id="st\ud800")), as_of
+    yield "store_id invisible", edit(lambda s: s.update(store_id="st​x")), as_of
+    yield "store_id look-alike", edit(lambda s: s.update(store_id="stоre")), as_of
+    yield "store_id subclass", edit(lambda s: s.update(store_id=Weird("store"))), as_of
+    yield "store_id too long", edit(lambda s: s.update(store_id="s" * 65)), as_of
+    yield "segments empty", edit(lambda s: s.update(segments=[])), as_of
+    yield "segments duplicate", edit(lambda s: s.update(segments=["a", "a"])), as_of
+    yield "segments too many", edit(lambda s: s.update(segments=[f"s{i}" for i in range(17)])), as_of
+    yield "segments tuple", edit(lambda s: s.update(segments=("a", "b", "c"))), as_of
+    yield "row unknown segment", edit(lambda s: s["daily"][0].update(segment="zz")), as_of
+    yield "row duplicate", edit(lambda s: s["daily"].append(dict(s["daily"][0]))), as_of
+    yield "row bool revenue", edit(lambda s: s["daily"][0].update(revenue_cents=True)), as_of
+    yield "row float revenue", edit(lambda s: s["daily"][0].update(revenue_cents=10.0)), as_of
+    yield "row negative", edit(lambda s: s["daily"][0].update(revenue_cents=-1)), as_of
+    yield "row too big", edit(lambda s: s["daily"][0].update(revenue_cents=10 ** 12 + 1)), as_of
+    yield "row huge int", edit(lambda s: s["daily"][0].update(revenue_cents=10 ** 5000)), as_of
+    yield "row orders str", edit(lambda s: s["daily"][0].update(orders="3")), as_of
+    yield "row complete int", edit(lambda s: s["daily"][0].update(complete=1)), as_of
+    yield "row date slash", edit(lambda s: s["daily"][0].update(date="2026/01/05")), as_of
+    yield "row extra field", edit(lambda s: s["daily"][0].update(note="x")), as_of
+    yield "row not dict", edit(lambda s: s["daily"].append(["a"])), as_of
+    yield "too many rows", edit(lambda s: s.update(daily=[s["daily"][0]] * 40001)), as_of
+    yield "fix status lower", edit(lambda s: s["fixes"][0].update(verify_status="verified")), as_of
+    yield "fix status padded", edit(lambda s: s["fixes"][0].update(verify_status="VERIFIED ")), as_of
+    yield "fix duplicate id", edit(lambda s: s["fixes"].append(dict(s["fixes"][0]))), as_of
+    yield "fix no segments", edit(lambda s: s["fixes"][0].update(segments=[])), as_of
+    yield "fix unknown segment", edit(lambda s: s["fixes"][0].update(segments=["zz"])), as_of
+    yield "fix repeated segment", edit(lambda s: s["fixes"][0].update(segments=["a", "a"])), as_of
+    yield "fix date", edit(lambda s: s["fixes"][0].update(fixed_on="2026-13-01")), as_of
+    yield "too many fixes", edit(lambda s: s.update(fixes=[dict(s["fixes"][0], fix_id=f"f{i}")
+                                                           for i in range(65)])), as_of
+    yield "promo backwards", edit(lambda s: s["promotions"].append(
+        {"promo_id": "p", "start": iso(D0 + 5), "end": iso(D0 + 4), "segments": ["a"]})), as_of
+    yield "promo too long", edit(lambda s: s["promotions"].append(
+        {"promo_id": "p", "start": iso(D0), "end": iso(D0 + 366), "segments": ["a"]})), as_of
+    yield "promo duplicate", edit(lambda s: s["promotions"].extend(
+        [{"promo_id": "p", "start": iso(D0), "end": iso(D0), "segments": ["a"]}] * 2)), as_of
+    yield "promo segments str", edit(lambda s: s["promotions"].append(
+        {"promo_id": "p", "start": iso(D0), "end": iso(D0), "segments": "a"})), as_of
+
+
+@pytest.mark.parametrize("name,store,as_of", list(_cases()), ids=[c[0] for c in _cases()])
+def test_hostile_input_raises_value_error_only(name, store, as_of):
+    with pytest.raises(ValueError):
+        rr.reconcile(store, as_of=as_of)
+
+
+def test_deeply_nested_or_cyclic_input_is_a_value_error():
+    store = make_store(days=90)
+    store["daily"][0]["segment"] = store            # cyclic
+    with pytest.raises(ValueError):
+        rr.reconcile(store, as_of=iso(D0 + 90))
+    nested = []
+    for _ in range(100000):
+        nested = [nested]
+    store = make_store(days=90)
+    store["fixes"][0]["segments"] = nested
+    with pytest.raises(ValueError):
+        rr.reconcile(store, as_of=iso(D0 + 90))
+
+
+def test_any_unexpected_internal_error_surfaces_as_value_error(monkeypatch):
+    monkeypatch.setattr(rr, "_estimate", lambda pre, post: 1 / 0)
+    with pytest.raises(ValueError):
+        run(make_store(lift={"f1": 300}))
