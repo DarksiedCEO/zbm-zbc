@@ -55,14 +55,28 @@ def _label_ascii(label: str) -> str | None:
         return None
 
 
+def _fold(label: str) -> str | None:
+    """ASCII first: an ASCII label lower-cases A-Z only; a non-ASCII label must be NFKC-stable and hold no character
+    whose lower case is ASCII (the Kelvin sign is never "k") before it is lower-cased."""
+    if label.isascii():
+        return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in label)
+    if unicodedata.normalize("NFKC", label) != label:
+        return None
+    for c in label:
+        if not c.isascii() and any(x.isascii() for x in c.lower()):
+            return None
+    low = label.lower()
+    return low if unicodedata.normalize("NFKC", low) == low else None
+
+
 def _host(raw) -> str | None:
     """A host in ASCII form, lower case, one trailing dot dropped; None when it cannot be read."""
-    if type(raw) is not str or not raw:
+    if type(raw) is not str or not raw or any(unicodedata.category(c)[0] == "C" for c in raw):
         return None
-    h = raw.lower()
-    if h.endswith("."):
-        h = h[:-1]
-    labels = h.split(".")
+    h = raw[:-1] if raw.endswith(".") else raw
+    labels = [_fold(x) for x in h.split(".")]
+    if any(x is None for x in labels):
+        return None
     out = [_label_ascii(x) for x in labels]
     if any(x is None for x in out):
         return None
@@ -70,7 +84,7 @@ def _host(raw) -> str | None:
 
 
 def _url_host(url) -> str | None:
-    if type(url) is not str:
+    if type(url) is not str or not url.isascii():
         return None
     low = url[:8].lower()
     if not (low.startswith("https://") or low.startswith("http://")):
@@ -159,6 +173,13 @@ def _pull(request: dict, p) -> tuple[list[str], list[dict] | None]:
         if type(data) is not dict or type(res) is not list or len(res) != 1 or type(res[0]) is not dict:
             raise _Bad
         r = res[0]
+        for obj, field, kind in ((r, "keyword", str), (r, "location_code", int), (r, "language_code", str),
+                                 (data, "keyword", str), (data, "location_code", int),
+                                 (data, "language_code", str), (data, "device", str)):
+            if type(obj.get(field)) is not kind:
+                raise _Bad
+        if r.get("spell") is not None and (type(r["spell"]) is not dict or type(r["spell"].get("type")) is not str):
+            raise _Bad
         items = r.get("items")
         if type(items) is not list or type(r.get("items_count")) is not int:
             raise _Bad

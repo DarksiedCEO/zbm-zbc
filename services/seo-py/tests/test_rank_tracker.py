@@ -3,6 +3,7 @@
 imports the pool's oracle, and the module never reads an answer field."""
 
 import copy
+import encodings.idna
 import json
 import sys
 from pathlib import Path
@@ -21,9 +22,14 @@ def _strict(x):
 
 
 # ---------------------------------------------------------------- a small SERP builder for the unit tests
+def ace(host):
+    """A host's link form: SERP links are ASCII, an IDN host in punycode (the domain field may stay Unicode)."""
+    return ".".join(lab if lab.isascii() else encodings.idna.ToASCII(lab).decode("ascii") for lab in host.split("."))
+
+
 def organic(host, path="services", n=None, domain=None):
     return {"type": "organic", "domain": domain if domain is not None else host,
-            "url": f"https://{host}/{path}", "title": "t"}
+            "url": f"https://{ace(host)}/{path}", "title": "t"}
 
 
 def serp(org_hosts, features=(), keyword="best dentist phoenix", loc=2840, lang="en", device="desktop",
@@ -175,6 +181,20 @@ def test_personalized_false_and_keyword_case_are_fine():
     assert (r.status, r.position) == ("measured", 3)
 
 
+def test_only_the_data_echo_keyword_differs():
+    p = serp(ranked(3))
+    p["tasks"][0]["data"]["keyword"] = "best plumber phoenix"
+    assert run(p).reasons == ("keyword_mismatch",)
+
+
+def test_a_result_past_the_depth_is_not_ranked():
+    """AEGIS round 1 review: position 11 at depth 10 is not a position."""
+    hosts = comps(11)
+    hosts[10] = CLIENT
+    r = run(serp(hosts), serp(hosts))
+    assert (r.status, r.position, r.pull_positions, r.reasons) == ("not_ranked", None, (None, None), ())
+
+
 def test_the_mobile_serp_for_a_mobile_request_is_read():
     r = run(serp(ranked(3), device="mobile"), serp(ranked(3), device="mobile"), device="mobile")
     assert (r.status, r.position) == ("measured", 3)
@@ -255,17 +275,69 @@ def test_match_rules(host, scope, counts):
                                  "https://ｓｕｎｎｙ-dental.test/", "https://sunny-dental.test /",
                                  "ftp://sunny-dental.test/", "//sunny-dental.test/", "https://[::1]/",
                                  "https://sunny­-dental.test/", "https://sunny-dental.test​/",
-                                 "https://sunny-dental.test\ud800/", "https://" + "a" * 64 + ".test/", 7, None])
+                                 "https://sunny-dental.test\ud800/", "https://" + "a" * 64 + ".test/", 7, None,
+                                 "https://rivala.test/a\\b"])          # a backslash anywhere, the path included
 def test_unreadable_urls_never_match(url):
     assert rt.url_host(url) is None
 
 
 def test_idn_hosts_match_in_either_form():
-    for dom, url in (("piñata-pets.test", "https://xn--piata-pets-u9a.test/"),
-                     ("xn--piata-pets-u9a.test", "https://piñata-pets.test/"),
-                     ("PIÑATA-PETS.TEST", "https://www.piñata-pets.test/")):
+    for dom in ("piñata-pets.test", "xn--piata-pets-u9a.test", "PIÑATA-PETS.TEST", "XN--PIATA-PETS-U9A.TEST"):
         rule, why = rt._read_rule({"domain": dom, "scope": "host"})
-        assert why is None and rule.matches(rt.url_host(url)), dom
+        assert why is None and rule.matches(rt.url_host("https://www.xn--piata-pets-u9a.test/")), dom
+    # a Unicode domain field over its punycode link is the same host (not a mismatch)
+    item = {"type": "organic", "domain": "piñata-pets.test", "url": "https://xn--piata-pets-u9a.test/a"}
+    hosts = comps()
+    hosts[2] = item
+    r = rt.track_one(task([serp(hosts)], target={"domain": "piñata-pets.test", "scope": "host"}))
+    assert (r.status, r.position) == ("unconfirmed", 3)
+
+
+# AEGIS round 1 (bd98b72b) High: ASCII first, then fold. No Unicode case mapping decides a match.
+@pytest.mark.parametrize("url", ["httpſ://sunny-dental.test/", "https://piñata-pets.test/",
+                                 "https://\u212aey.test/", "https://sunny-dental.tesſ/", "HTTPſ://x.test/"])
+def test_a_link_must_be_ascii_before_it_is_parsed(url):
+    assert rt.url_host(url) is None
+
+
+def test_the_long_s_scheme_never_gives_the_client_a_position():
+    hosts = comps()
+    hosts[0] = {"type": "organic", "domain": CLIENT, "url": "httpſ://sunny-dental.test/"}
+    r = run(serp(hosts), serp(hosts))
+    assert (r.status, r.position, r.reasons) == ("unmeasured", None, ("bad_url",))
+
+
+def test_ascii_case_is_still_ignored_in_scheme_and_host():
+    assert rt.url_host("HTTPS://WWW.Sunny-Dental.TEST/x") == "www.sunny-dental.test"
+
+
+@pytest.mark.parametrize("host", ["\u212aey.test", "\u017funny-dental.test", "sunny-dental.\u212aest",
+                                  "\u0130nfo.test"])
+def test_kelvin_sign_long_s_and_dotted_capital_i_are_unreadable_hosts(host):
+    assert rt.read_host(host) is None
+
+
+def test_the_dotless_i_is_its_own_idn_label_never_i():
+    h = rt.read_host("\u0131nfo.test")
+    assert h is not None and h.startswith("xn--") and h != "info.test"
+    rule, _ = rt._read_rule({"domain": "info.test", "scope": "host"})
+    assert not rule.matches(h)
+
+
+def test_a_kelvin_sign_in_the_rule_or_the_domain_field_is_refused():
+    assert rt._read_rule({"domain": "\u212aey.test", "scope": "host"})[1] == "match_rule_ambiguous"
+    hosts = comps()
+    hosts[0] = {"type": "organic", "domain": "\u212aey.test", "url": "https://key.test/"}
+    assert run(serp(hosts)).reasons == ("item_domain_mismatch",)
+
+
+def test_a_kelvin_sign_in_the_keyword_is_a_mismatch():
+    p = serp(ranked(3))
+    p["tasks"][0]["result"][0]["keyword"] = "bes\u212a dentist phoenix"          # Kelvin sign, not "k"
+    assert run(p).reasons == ("keyword_mismatch",)
+    p = serp(ranked(3))
+    p["tasks"][0]["result"][0]["keyword"] = "best\u3000dentist phoenix"       # ideographic space is not ASCII
+    assert run(p).reasons == ("keyword_mismatch",)
 
 
 def test_deviation_characters_and_non_canonical_punycode_are_unreadable():

@@ -18,8 +18,9 @@ check is not read for a position, its features or its lookalikes, and its reason
 - ``task_failed``: the payload's or the task's ``status_code`` is not 20000 (checked before the result is read);
 - ``location_mismatch`` / ``language_mismatch``: ``location_code`` or ``language_code`` in the result OR in the
   task's ``data`` echo differs from the request (exact equality); ``device_mismatch``: ``data.device`` differs;
-- ``keyword_mismatch``: the result's or the echo's keyword differs from the request after NFKC, casefolding and
-  collapsing runs of whitespace (a keyword longer than ``MAX_KEYWORD`` never matches);
+- ``keyword_mismatch``: the result's or the echo's keyword differs from the request after lower-casing A-Z (ASCII
+  only: no Unicode case mapping or normalisation, so a Kelvin sign is not "k") and collapsing runs of ASCII
+  whitespace to one space (a keyword longer than ``MAX_KEYWORD`` never matches);
 - ``autocorrected``: ``spell`` is set with any ``type`` other than exactly ``did_you_mean`` (a suggestion; the
   results are still for the query typed). An unknown type fails closed;
 - ``personalised``: the result carries a ``personalized`` field that is not exactly ``false``. DataForSEO results
@@ -43,16 +44,21 @@ registrable domain (``blog.client.test``). One leading ``www.`` is dropped from 
 the task is ``unmeasured`` and no client flag is given (``client`` is null).
 
 Domain matching (exact; these are the rules, all of them):
-- **host reading**: lower case; ONE trailing dot dropped (``client.test.`` is ``client.test``; two are unreadable);
-  no ``C*`` character; every label non-empty and 1-63 characters in its ASCII form; an ASCII label is letters, digits and hyphens, not starting or ending with a hyphen;
+- **host reading** (ASCII first, then fold): ONE trailing dot dropped (``client.test.`` is ``client.test``; two
+  are unreadable); no ``C*`` character; an ASCII label is lower-cased A-Z only; a non-ASCII label must be unchanged
+  by NFKC and hold no character whose lower case is ASCII BEFORE it is lower-cased (so the Kelvin sign U+212A,
+  the long s U+017F and full-width letters are unreadable, never "k" or "s"; the dotless i U+0131 stays a non-ASCII
+  letter and is its own IDN label, never "i"); every label non-empty and 1-63 characters in its ASCII form; an
+  ASCII label is letters, digits and hyphens, not starting or ending with a hyphen;
   an ``xn--`` label must decode (IDNA 2003, the standard library's codec) to a non-ASCII label that passes the
   Unicode rule and encodes back to exactly the same label; a Unicode label must be unchanged by NFKC (no full-width
   or compatibility letters), hold only letters, marks, decimal digits and hyphens, hold none of the IDNA 2003/2008
   deviation characters (``ß``, ``ς``; ZWJ and ZWNJ are format characters and already refused), and survive
   encode-decode unchanged. Hosts are then compared in their ASCII (punycode) form, so ``piñata.test`` and
   ``xn--piata-rta.test`` are the same host. At most 253 characters;
-- **url reading**: text of at most ``MAX_URL`` characters with no whitespace, control, format, surrogate or other
-  ``C*`` characters and no backslash; ``http://`` or ``https://`` (any case); the authority holds no ``@`` and no
+- **url reading**: ASCII text only, checked before anything is parsed (a link to an IDN host must already be in
+  punycode; ``httpſ://`` with the long s is not ``https://``), at most ``MAX_URL`` characters, no whitespace,
+  control characters or backslash; a scheme that is ``http`` or ``https`` after lower-casing A-Z; the authority holds no ``@`` and no
   ``%``; an optional port of 1-5 digits; then a readable host. Anything else is unreadable;
 - **www.**: under ``host``, one leading ``www.`` is ignored on both sides (``www.client.test`` is ``client.test``);
   any other subdomain is a different host. Under ``domain`` every host on the registrable domain counts
@@ -64,7 +70,8 @@ Domain matching (exact; these are the rules, all of them):
   listed in ``lookalike_hosts`` and NEVER counted as the client. Skeleton, per label: punycode decoded,
   ``lookalikes.Table().fold_cased`` (the repo's shared confusables fold: invisible characters out, NFKC,
   casefold, Cyrillic/Greek/... lookalike letters to Latin), combining marks removed, then ``rn``->``m``,
-  ``vv``->``w``, ``0``->``o``, ``1``->``l``, and hyphens removed.
+  ``vv``->``w``, ``0``->``o``, ``1``->``l``, and hyphens removed. This is the one Unicode case fold in the module,
+  on purpose: it can only ADD a host to ``lookalike_hosts``, never make a host match the client.
 
 What is read for a position. Organic items only (``type`` exactly ``organic``), the first ``depth`` of them; the
 client's position is the ``rank_group`` of the first one whose url matches. Positions are never deduplicated: the
@@ -154,7 +161,9 @@ TARGET_FORBIDDEN = frozenset(":/@?#\\")
 SINGLE_ITEM_URL = frozenset({"paid", "local_pack", "featured_snippet"})
 
 _LDH = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-_URL = re.compile(r"(https?)://([^/?#]*)(.*)", re.IGNORECASE | re.DOTALL)
+_URL = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)", re.DOTALL)        # ASCII only; no IGNORECASE
+_ASCII_WS = re.compile(r"[ \t\n\r\f\v]+")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _PORT = re.compile(r"[0-9]{1,5}")
 _LANG = re.compile(r"[a-z]{2,3}(?:-[a-z]{2,4})?")
 _TABLE = Table()
@@ -209,6 +218,25 @@ def _unicode_label_ok(label: str) -> bool:
     return all(c == "-" or unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd" for c in label)
 
 
+def _ascii_lower(text: str) -> str:
+    """A-Z to a-z and nothing else (no Unicode case mapping: the Kelvin sign is not "k", the long s is not "s")."""
+    return text.translate(_ASCII_LOWER)
+
+
+def _fold_label(label: str) -> Optional[str]:
+    """ASCII first, then fold. An ASCII label is lower-cased A-Z only. A non-ASCII label must already be unchanged
+    by NFKC (this refuses the Kelvin sign, the long s, full-width letters) and hold no non-ASCII character whose
+    lower case contains an ASCII character (U+212A KELVIN SIGN -> "k", U+0130 -> "i" + mark); only then is it
+    lower-cased, and it must still be unchanged by NFKC."""
+    if label.isascii():
+        return _ascii_lower(label)
+    if unicodedata.normalize("NFKC", label) != label or \
+            any(not c.isascii() and any(x.isascii() for x in c.lower()) for c in label):
+        return None
+    low = label.lower()
+    return low if unicodedata.normalize("NFKC", low) == low else None
+
+
 def _label_ascii(label: str) -> Optional[str]:
     if not label:
         return None
@@ -219,12 +247,12 @@ def _label_ascii(label: str) -> Optional[str]:
             if label.startswith("xn--"):
                 uni = encodings.idna.ToUnicode(label)
                 if uni.isascii() or not _unicode_label_ok(uni) or \
-                        encodings.idna.ToASCII(uni).decode("ascii").lower() != label:
+                        _ascii_lower(encodings.idna.ToASCII(uni).decode("ascii")) != label:
                     return None
             return label
         if not _unicode_label_ok(label):
             return None
-        out = encodings.idna.ToASCII(label).decode("ascii").lower()
+        out = _ascii_lower(encodings.idna.ToASCII(label).decode("ascii"))
         if encodings.idna.ToUnicode(out) != label or not 1 <= len(out) <= 63:
             return None
         return out
@@ -236,13 +264,11 @@ def read_host(raw: object) -> Optional[str]:
     """A host in ASCII (punycode) form by the rules in the module docstring, or None when it cannot be read."""
     if type(raw) is not str or not raw or len(raw) > MAX_HOST + 1 or _bad_text(raw):
         return None
-    h = raw.lower()
-    if h.endswith("."):
-        h = h[:-1]
-    labels = h.split(".")
+    h = raw[:-1] if raw.endswith(".") else raw
     out = []
-    for lab in labels:
-        a = _label_ascii(lab)
+    for lab in h.split("."):
+        lab = _fold_label(lab)
+        a = None if lab is None else _label_ascii(lab)
         if a is None:
             return None
         out.append(a)
@@ -252,11 +278,11 @@ def read_host(raw: object) -> Optional[str]:
 
 def url_host(url: object) -> Optional[str]:
     """The readable host of an http(s) url, or None (see "url reading")."""
-    if type(url) is not str or len(url) > MAX_URL or "\\" in url or _bad_text(url) or \
+    if type(url) is not str or not url.isascii() or len(url) > MAX_URL or "\\" in url or _bad_text(url) or \
             any(c.isspace() for c in url):
         return None
     m = _URL.fullmatch(url)
-    if not m:
+    if not m or _ascii_lower(m.group(1)) not in ("http", "https"):
         return None
     netloc = m.group(2)
     if not netloc or "@" in netloc or "%" in netloc or "[" in netloc:
@@ -421,7 +447,7 @@ def _list(x: object, limit: int) -> list:
 def _fold_keyword(text: str) -> Optional[str]:
     if len(text) > MAX_KEYWORD:
         return None
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    return _ASCII_WS.sub(" ", _ascii_lower(text)).strip(" ")
 
 
 def _feature_urls(item: dict) -> list:

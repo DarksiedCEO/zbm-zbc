@@ -11,8 +11,9 @@ What is planted (counts per seed in ``CLASSES``):
 - "not a fault" traps, which must still be measured: a lookalike domain ranking above the client (or alone); the
   client's page in the ads AND in organic; the client in the map pack (with or without an organic result); the
   client's page twice in organic, once with a query string, and a competitor's duplicate above it; www, upper case
-  and a trailing dot; a subdomain (counts under the "domain" scope, not under "host"); an IDN client written in
-  Unicode against punycode and the reverse; a "did you mean" spelling suggestion (the results are still for the
+  and a trailing dot; a subdomain (counts under the "domain" scope, not under "host"); an IDN client whose rule is
+  written in Unicode against a SERP in punycode, and a rule in punycode against a SERP whose domain fields are in
+  Unicode (links are always ASCII: an IDN link is in punycode); a "did you mean" spelling suggestion (the results are still for the
   query); the client inside an AI Overview, featured snippet, People Also Ask, video or shopping block;
 - dependency failures, where the tracker must fail closed: a failed task, a truncated item list, fewer organic
   results than the depth asked for, a gap in the organic ranks, a malformed payload, and one good pull with one bad;
@@ -185,7 +186,9 @@ def _client_host(client: dict, form: str) -> str:
 
 
 def _url(host: str, path: str, query: str = "") -> str:
-    return f"https://{host}/{path}{query}"
+    """A link as a SERP writes it: always ASCII (an IDN host in punycode); the item's ``domain`` field may still
+    hold the Unicode form."""
+    return f"https://{_ace_host(host)}/{path}{query}"
 
 
 def _target(client: dict, cls: str, s: Stream) -> tuple[dict | None, str | None, str]:
@@ -543,4 +546,4 @@ def _answer(task_id: str, target_reason: str | None, plan: list[dict]) -> dict:
 
 
 def _ace_host(host: str) -> str:
-    return ".".join(_ace(lab) for lab in host.split("."))
+    return ".".join(_ace(lab) if lab else lab for lab in host.split("."))
