@@ -81,7 +81,9 @@ GEN = {
                 "summary_scale_5_trap", "review_scale_10", "description_breakout", "product_named_as_business",
                 "product_named_as_legal_name", "review_by_business",
                 # AEGIS X3 round 5 (generated with the ratings flag on)
-                "markup_name_form", "product_name_variant_self", "product_name_variant_shared"),
+                "markup_name_form", "product_name_variant_self", "product_name_variant_shared",
+                # AEGIS X3 round 6: a shared word holding digits ("Area51")
+                "product_digit_word"),
     "faq": ("clean", "clean", "space_trap", "answer_differs", "all_answers_differ", "question_hidden", "no_client_faq"),
 }
 KIND_COUNTS = (("product", 128), ("faq", 64), ("home", 64), ("about", 64))
@@ -422,11 +424,12 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict, biz_name: str = "") 
         scale_k = s.below(len(p["reviews"]))
         refusals.append(_refusal(T, "review", "not_on_page", scale_k))
     elif cond in ("product_named_as_business", "product_named_as_legal_name", "markup_name_form",
-                  "product_name_variant_self", "product_name_variant_shared"):
+                  "product_name_variant_self", "product_name_variant_shared", "product_digit_word"):
         # the client's product carries the business's own name (or one the page's markup gives it, in any JSON-LD
         # form, or a spelling variant of it); a product sharing a long word with it is a person's call
         hidden.add("aggregateRating")
-        why = {"product_name_variant_shared": "business_unverified"}.get(cond, "self_serving_review")
+        why = {"product_name_variant_shared": "business_unverified",
+               "product_digit_word": "business_unverified"}.get(cond, "self_serving_review")
         if cond == "markup_name_form" and vis.get("_unreadable_form"):
             why = "identity_unverifiable"
         refusals += [_refusal(T, "aggregateRating", why), _refusal(T, "review", why)]
@@ -454,7 +457,8 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict, biz_name: str = "") 
             vis["rating_summary"].update(bestRating="5", ratingCount=p["rating"]["reviewCount"] + 7)
     fake = {r["ref"] for r in refusals if r["reason"] in ("fake_review", "not_on_page", "self_serving_review")
             and r["property"] == "review"}
-    emit_reviews = [] if cond.startswith(("product_named_as_", "markup_name_form", "product_name_variant_")) \
+    emit_reviews = [] if cond.startswith(("product_named_as_", "markup_name_form", "product_name_variant_",
+                                          "product_digit_word")) \
         else [k for k in shown if k not in fake]
     block = _product_block(p, hidden, emit_reviews, shown_price)
     if "*" in {r["property"] for r in refusals}:
@@ -796,6 +800,10 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 p["name"] = s.child("variant").pick((biz["name"] + ".", biz["name"] + " Inc",
                                                      w[0] + w[1] + " " + " ".join(w[2:]),
                                                      biz["name"].replace("e", "\u00e9", 1)))
+            elif cond == "product_digit_word":           # the business "Area51 Dental", the product "Area51 Kit"
+                n = s.child("digit").between(10, 99)
+                biz["name"] = f"Area{n} {TRADE[biz['type']]}"
+                p["name"] = f"Area{n} {s.child('digit').pick(('Shampoo', 'Hoodie', 'Skillet'))}"
             elif cond == "product_name_variant_shared":  # a long word of the business's name, nothing more
                 p["name"] = biz["name"].split()[0] + " " + s.child("variant").pick(("Shampoo", "Hoodie", "Skillet"))
             client["product"] = p

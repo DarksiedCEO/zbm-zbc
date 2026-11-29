@@ -4,8 +4,10 @@ own structured data, and check JSON-LD a page already carries. Deterministic, st
 clock; nothing is published from here (the blocks are a proposal that goes through SEO-X1's approval path).
 
 Generation (``generate``). **Rating generation is OFF by default** (AEGIS X3 round 5): unless the caller passes
-``generate_ratings=True``, no AggregateRating or Review is ever written and each one the client data holds is refused
-(``ratings_generation_off``); it stays off until a later review signs it off. Every other type generates as described
+``generate_ratings=True``, no AggregateRating or Review is ever written: each one the client data holds for a
+product is refused (``ratings_generation_off``), and a business's own rating and reviews are refused as
+``self_serving_review`` whatever the flag (they are never written for a business); it stays off until a later review
+signs it off. Every other type generates as described
 below, and validation runs every rating check on existing markup either way. For each type the page template asks
 for, in the order asked:
 - Types with rules here: LocalBusiness and the subtypes in ``LOCAL_BUSINESS_TYPES``, Organization, Product (with its
@@ -999,20 +1001,41 @@ def _bad_name():
     raise _Unreadable()
 
 
-_CYRILLIC = str.maketrans({"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
-                           "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p",
-                           "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch",
-                           "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"})
+_MARKS = frozenset({"Mn", "Mc", "Me"})
+
+
+def _fold(text: str) -> str:
+    """NFKC, then until stable: NFD, every combining mark (Mn, Mc, Me) dropped, case folded, NFKC (AEGIS X3 round 6:
+    U+0345 folds to a Greek iota, so marks go before case folding, and the round repeats until nothing changes)."""
+    t = unicodedata.normalize("NFKC", text)
+    for _ in range(8):
+        u = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) not in _MARKS)
+        u = unicodedata.normalize("NFKC", u.casefold())
+        if u == t:
+            break
+        t = u
+    return t
+
+
+def _suspect(text) -> bool:
+    """A name the key cannot be trusted on: after folding, a combining mark is left, or a letter or digit is not a
+    Latin letter or an ASCII digit (Greek, Cyrillic, Armenian look-alikes, other scripts, other digits). US-market MVP:
+    over-blocking such names is accepted."""
+    if type(text) is not str:
+        return False
+    t = _fold(text)
+    if any(unicodedata.category(c) in _MARKS for c in unicodedata.normalize("NFD", t)):
+        return True
+    return any(c.isalnum() and not (c in "0123456789" or unicodedata.name(c, "").startswith("LATIN")) for c in t)
 
 
 def _biz_key(name) -> Optional[str]:
-    """A business name with its spelling set aside: NFKC, case folded, Russian Cyrillic transliterated to Latin,
-    accents dropped (NFD, then every Mn mark), punctuation and apostrophes dropped, corporate words (inc, llc, ltd, co,
-    corp, company, group, the) dropped, spaces collapsed. Other scripts are kept as they are (not transliterated)."""
+    """A business name with its spelling set aside: ``_fold`` (marks dropped, case folded, repeated until stable),
+    punctuation and apostrophes dropped, corporate words (inc, llc, ltd, co, corp, company, group, the) dropped, spaces
+    collapsed. Names in other scripts are not transliterated: ``_suspect`` sends them to a person instead."""
     if type(name) is not str:
         return None
-    text = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", name).casefold().translate(_CYRILLIC))
-    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
+    text = _fold(name)
     text = "".join(c if c.isalnum() or c.isspace() else ("" if c in "'\u2019" else " ") for c in text)
     words = [w for w in text.split() if w not in _CORPORATE]
     return " ".join(words) or None
@@ -1030,9 +1053,11 @@ def _tokens(name) -> tuple:
 
 
 def _long_words(text) -> set:
-    """Every word of four letters or more in a string, stopwords aside."""
+    """Every word of four characters or more (letters and digits, at least one letter: "Studio54", not a ZIP code) in
+    a string, stopwords aside."""
     k = _biz_key(text)
-    return {w for w in (k or "").split() if len(w) >= 4 and w.isalpha() and w not in STOPWORDS}
+    return {w for w in (k or "").split() if len(w) >= 4 and w.isalnum() and any(c.isalpha() for c in w)
+            and w not in STOPWORDS}
 
 
 def _shares_run(a: tuple, b: tuple) -> bool:
@@ -1073,8 +1098,8 @@ class _Identity:
 
     Names (AEGIS X3 round 5) are read from ``name``, ``legalName`` and ``alternateName`` in every JSON-LD form: a
     string, a list of strings, {"@value": ...}, a list of @value objects, or a language map; any other form makes the
-    page unverifiable. Names are compared by ``_keys`` (NFKC, case folded, Russian Cyrillic transliterated, accents and
-    punctuation dropped, corporate words dropped, spaced and unspaced). A node with a name or @id whose type is missing,
+    page unverifiable. Names are compared by ``_keys`` (``_fold``: combining marks dropped before case folding, repeated
+    until stable; punctuation dropped, corporate words dropped, spaced and unspaced; no transliteration). A node with a name or @id whose type is missing,
     empty, unreadable or not a known type is unknown; a context object anywhere makes the page unverifiable (it could
     alias @type, name or @id). Every string of a business or unknown node feeds the word net.
 
@@ -1084,10 +1109,12 @@ class _Identity:
       deep or too large, a context object, a name-ish field in another form), so names or @ids may be hidden;
     - "unverified": its own name is in a form that cannot be read; any of its types is not ``Product``; or its own @id
       or name matches an unknown node; or its @id has the host and fragment of a business or unknown @id without
-      matching it; or one of its names shares a word of four letters or more (``STOPWORDS`` aside) with any string of
-      a business or unknown node or the client's name, or a run of two words with a business or unknown name;
+      matching it; or, when the page or client has a business, any of its names or any string of a business-ish node is
+      ``_suspect`` (a combining mark left after folding, or a letter or digit that is not Latin or ASCII); or one of
+      its names has the key of any string of a business-ish node, or shares a word of four or more letters and digits
+      (at least one letter; ``STOPWORDS`` aside) or a run of two words with any such string or the client's name;
     - "other": none of these. A Product whose brand is the business is not the business (own-brand products may be
-      rated), as long as its own name does not share two words with the business's name.
+      rated), as long as its own name shares no long word or two-word run with the business's strings.
 
     ``authored_by_business`` says whether a review's author is the business (by its own @id or exact name)."""
 
@@ -1097,7 +1124,8 @@ class _Identity:
         self.ids, self.fragments, self.unknown_names, self.unknown_ids = set(), set(), set(), set()
         self.unreadable = any(d is _UNREADABLE for d in docs)
         self.raw_names = [n for n in names if type(n) is str]
-        self.words = set().union(*(_long_words(n) for n in self.raw_names)) if self.raw_names else set()
+        self.strings = list(self.raw_names)    # every string of every business-ish node, and the client's names
+        self.has_business = bool(self.raw_names)
         stack = [d for d in docs if d is not None and d is not _UNREADABLE]
         while stack:
             x = stack.pop()
@@ -1130,12 +1158,15 @@ class _Identity:
                     ids_to.add(self.resolve(ident))
                     if business:
                         self.fragments.add(self.fragment(ident))
-                for s in _node_strings(x):        # every string of a business-ish node feeds the word net
-                    self.words |= _long_words(s)
+                self.has_business = self.has_business or business or bool(found) or ident is not None
+                self.strings += _node_strings(x)   # every string of a business-ish node feeds the nets
             stack += list(x.values())
         self.fragments.discard(None)
         self.host_fragments = {hf for hf in map(_host_fragment, self.ids | self.unknown_ids) if hf}
-        self.name_tokens = [_tokens(n) for n in self.raw_names]
+        self.words = set().union(*map(_long_words, self.strings)) if self.strings else set()
+        self.string_keys = set().union(*map(_keys, self.strings)) if self.strings else set()
+        self.name_tokens = [_tokens(n) for n in self.strings]
+        self.suspect = any(_suspect(s) for s in self.strings)
 
     def resolve(self, ident: str) -> str:
         if self.base is None:
@@ -1174,9 +1205,13 @@ class _Identity:
             return "unverifiable"
         if unread or ts - PRODUCT_TYPES or self._same(ident, self.unknown_ids) or keys & self.unknown_names:
             return "unverified"
+        if self.has_business and (self.suspect or any(_suspect(n) for n in names)):
+            return "unverified"           # a name in another script or with marks left: the key cannot be trusted
         if type(ident) is str and ident and _host_fragment(self.resolve(ident)) in self.host_fragments:
             return "unverified"           # the business's host and fragment, another path: a person checks
-        for n in names:                   # any shared word of 4+ letters, or two shared words in a row
+        if keys & self.string_keys:       # the same as any string of a business-ish node
+            return "unverified"
+        for n in names:                   # any shared word of 4+ characters, or two shared words in a row
             if _long_words(n) & self.words or any(_shares_run(_tokens(n), b) for b in self.name_tokens):
                 return "unverified"
         return "other"

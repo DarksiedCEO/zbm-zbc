@@ -138,7 +138,8 @@ class Traps(unittest.TestCase):
         self.assertEqual(forms, {"name_form_" + f for f in schema_pages.NAME_FORMS})
         for cond, reasons in (("markup_name_form", {"self_serving_review", "identity_unverifiable"}),
                               ("product_name_variant_self", {"self_serving_review"}),
-                              ("product_name_variant_shared", {"business_unverified"})):
+                              ("product_name_variant_shared", {"business_unverified"}),
+                              ("product_digit_word", {"business_unverified"})):          # round 6
             got = [k for p, k in rows if k["case"].split("/")[1] == cond]
             self.assertTrue(got, cond)
             for k in got:

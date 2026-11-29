@@ -429,28 +429,56 @@ def _two_word_overlap(a, b):
 
 CORP_WORDS = {"inc", "llc", "ltd", "co", "corp", "company", "group", "the"}
 SKIP_WORDS = CORP_WORDS | {"and", "for", "with", "from", "your", "our", "this", "that", "https", "http", "www", "test"}
-RU = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
-              ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t",
-               "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"]))
+def _strip_marks(s):
+    """Drop combining marks (NFKD, unicodedata.combining), repeated until nothing changes."""
+    for _ in range(8):
+        t = unicodedata.normalize("NFKC", "".join(c for c in unicodedata.normalize("NFKD", s)
+                                               if not unicodedata.combining(c)))
+        if t == s:
+            break
+        s = t
+    return s
 
 
-def _okey(s):
-    """This oracle's own name key: lower case, Russian letters spelled in Latin, marks dropped (NFKD), apostrophes
+def _okey_with(s, lower):
+    """This oracle's own name key with one case rule (lower() or casefold()): marks dropped first, apostrophes
     removed, any other non-alphanumeric a space, corporate words dropped."""
-    s = "".join(RU.get(c, c) for c in unicodedata.normalize("NFKC", s).lower())
-    s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+    s = _strip_marks(lower(_strip_marks(unicodedata.normalize("NFKC", s))))
     s = re.sub(r"['\u2019]", "", s)
     words = [w for w in re.sub(r"[^\w\s]|_", " ", s).split() if w not in CORP_WORDS]
     return " ".join(words)
 
 
+def _okey(s):
+    return _okey_with(s, str.casefold)
+
+
 def _okeys(s):
-    k = _okey(s)
-    return {k, k.replace(" ", "")} - {""}
+    """Keys under BOTH case rules (lower() and casefold()), spaced and joined: any one matching flags it, so the
+    oracle stays at least as strict as a reader using either rule (AEGIS X3 round 6: "Großhaus" / "Grosshaus")."""
+    out = set()
+    for low in (str.lower, str.casefold):
+        k = _okey_with(s, low)
+        out |= {k, k.replace(" ", "")}
+    return out - {""}
 
 
 def _owords(s):
-    return {w for w in _okey(s).split() if len(w) >= 4 and w.isalpha() and w not in SKIP_WORDS}
+    """Words of four or more letters and digits with a letter in them ("Studio54"), under both case rules."""
+    out = set()
+    for low in (str.lower, str.casefold):
+        out |= {w for w in _okey_with(s, low).split()
+                if len(w) >= 4 and w.isalnum() and re.search(r"[^\W\d_]", w) and w not in SKIP_WORDS}
+    return out
+
+
+def _odd(s):
+    """Characters this oracle will not compare: marks left after stripping, or letters and digits outside Latin and
+    ASCII."""
+    t = _strip_marks(_strip_marks(unicodedata.normalize("NFKC", s)).casefold())
+    if any(unicodedata.combining(c) for c in unicodedata.normalize("NFKD", t)):
+        return True
+    return any(c.isalnum() and not (("0" <= c <= "9") or "LATIN" in unicodedata.name(c, "")) for c in t)
 
 
 def _all_text(node):
@@ -528,6 +556,8 @@ class Ident:
                         self.biz_ids.add(i)
             todo += list(x.values())
         self.ish_words = set().union(*map(_owords, self.ish_text)) if self.ish_text else set()
+        self.any_business = bool(self.ish_text or self.ish_ids)
+        self.odd = any(_odd(t) for t in self.ish_text)
 
     def _frag_only_match(self, i):
         """No page URL: "#org" and an absolute ".../#org" are one node."""
@@ -553,6 +583,8 @@ class Ident:
         if self.unreadable:
             return "unverifiable"
         if ts and ts != {"Product"}:
+            return "unverified"
+        if self.any_business and (self.odd or any(_odd(n) for n in names)):
             return "unverified"
         if keys & self.ish_keys:
             return "unverified"

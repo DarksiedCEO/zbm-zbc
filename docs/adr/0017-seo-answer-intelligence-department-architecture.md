@@ -1834,3 +1834,32 @@ safe as it can be made:
 Bars after round 5 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
 Note for graders: the pool's page records now hold `generate_ratings`; a harness that passes the page dict to `run`
 unchanged gets ValueError (unknown field) and must pop it and pass it as the argument.
+
+AEGIS round 6 for SEO-X3 (Nov 28 2026, Inquisitor on 1d8848ba): with the flag OFF the default path is clean (no rating
+written by any route; fresh seeds clean). Two Highs and an oracle High, all also reaching the VALIDATOR, which runs
+live; each is fixed and unit-tested:
+- **Marks before case folding.** U+0345 case-folds to a Greek iota, so "Desertͅ Sky Dentalͅ" escaped every
+  name check. `_fold` now runs NFKC, then until stable: NFD, every combining mark (Mn, Mc, Me) dropped, case folding,
+  NFKC. **Fail closed:** when the page or the client has a business, a rated item's name or any string of a
+  business-ish node (business names included) that keeps a combining mark after folding, or holds a letter or digit
+  that is not Latin or ASCII (Greek, Cyrillic, Armenian, other scripts and digits), is `business_unverified`
+  (needs_review); generation writes no stars. This also closes the Ukrainian і and the Greek and Armenian look-alikes.
+  **Disclosed:** a US-market MVP rule that over-blocks every business or product name written in another script; the
+  Russian transliteration added in round 5 is removed (the script rule already sends those names to a person).
+- **Words with digits.** The word net now uses words of four or more letters and digits with at least one letter
+  ("Studio54", "Area51", "Clinic24"); a number alone (a ZIP code, a house number, a year) is not a name word. Pool:
+  `product_digit_word`. The oracle had the same blind spot and is fixed the same way, in its own code.
+- **Oracle case rule.** The oracle now keys every name under BOTH `lower()` and `casefold()` and flags when either
+  matches ("Großhaus" / "Grosshaus"), drops marks before case, applies its own other-script rule, and uses digit words.
+  `test_random_unicode_names_agent_and_oracle_agree_on_validity` builds 1,800 random business/product name pairs
+  from a broad character set (marks, U+0345, ß and ẞ, accents, Cyrillic, Greek, Armenian, Arabic-Indic and full-width
+  forms, ligatures, long s, dotless i, punctuation, corporate words, digits) and asserts both directions: the oracle is
+  never valid where the agent is not, and the agent never where the oracle is not (an extra 6,000-pair run before
+  commit found 0 disagreements, and the full verdicts also matched).
+- **Wording.** With the flag off, a product's ratings are refused `ratings_generation_off`; a business's own rating
+  and reviews stay `self_serving_review` whatever the flag (they are never written for a business). The docstring now
+  says so.
+- **Not plantable in the pool:** the U+0345, other-script and ß cases (the fixture-safety scan admits only printable
+  ASCII and the Spanish letters); they are covered by unit tests and the randomised property test. `product_digit_word`
+  is planted.
+Bars after round 6 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

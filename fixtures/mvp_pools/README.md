@@ -182,6 +182,10 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   forms (list, @value, language map, legalName, alternateName list, an unreadable form), spelling variants of the
   business name, a product sharing one long word with it, and named business nodes with no type, an empty type or an
   aliasing context object. The oracle reads every string of a business-ish node as a candidate name.
+- **AEGIS round 6 (Nov 28 2026):** planted: a business and product sharing a word with digits ("Area51"). The oracle
+  keys names under both lower() and casefold(), drops marks before case, and sends other-script names to a person; the
+  mark, ß and other-script cases are not plantable here (fixture-safety scan) and are unit- and property-tested in
+  seo-py.
 - **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
   exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
   appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count

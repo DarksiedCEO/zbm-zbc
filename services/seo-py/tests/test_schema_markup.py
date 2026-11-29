@@ -1318,7 +1318,8 @@ def test_l1_a_name_in_a_form_that_cannot_be_read_means_identity_is_unverifiable(
 @pytest.mark.parametrize("business, product_name, verdict", [
     ("Zenith", "Zenith.", "invalid"), ("Zenith", "Zenith Inc", "invalid"), ("Zenith Dental", "Zenith", "needs_review"),
     ("Desert Sky Dental", "DesertSky Dental", "invalid"), ("Café Zenith", "Cafe Zenith", "invalid"),
-    ("O'Brien Dental", "OBrien Dental", "invalid"), ("Зенит Дентал", "Zenit Dental", "invalid"),
+    ("O'Brien Dental", "OBrien Dental", "invalid"),
+    ("Зенит Дентал", "Zenit Dental", "needs_review"),       # round 6: another script goes to a person, no transliteration
     ("The Zenith Company", "zenith", "invalid"), ("Zenith Dental", "Zenith Floss", "needs_review")])
 def test_l2_name_variants(business, product_name, verdict):
     vis = copy.deepcopy(VIS_R1)
@@ -1398,3 +1399,138 @@ def test_the_documented_difference_from_the_oracle():
           "visible": vis, "content_status": "ok"}
     codes = {c for c, _ in oracle.check_script(texts[1], vis, oracle._ident(pg, texts))}
     assert agent.verdict == "needs_review" and "self_serving_review" in codes
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 6
+def _oracle_verdicts(texts, vis, names):
+    oracle = _pool_oracle()
+    pg = {"client_status": "ok", "client": {"business": {"name": names[0]} if names else None}, "url": R4_URL,
+          "existing_jsonld": texts, "visible": vis, "content_status": "ok"}
+    ident = oracle._ident(pg, texts)
+    out = []
+    for t in texts:
+        codes = {c for c, _ in oracle.check_script(t, vis, ident)}
+        out.append("invalid" if codes - oracle.SOFT else "needs_review" if codes else "valid")
+    return out
+
+
+def _rated_pair(business, product_name):
+    texts = [json.dumps(dict(R2_BIZ, name=business)), json.dumps(dict(R2_STARRED, name=product_name))]
+    vis = copy.deepcopy(VIS_R1)
+    vis["text"] += [business, product_name]
+    return texts, vis
+
+
+@pytest.mark.parametrize("product_name", ["Desertͅ Sky Dentalͅ", "DesertͅSkyͅDental",
+                                          "Desert Sky Dentaĺ", "Desert Sky Dental⃝"])
+def test_m1_marks_are_dropped_before_case_folding(product_name):
+    texts, vis = _rated_pair("Desert Sky Dental", product_name)
+    v = sm.validate(texts, vis, ["Desert Sky Dental"], R4_URL)[1]
+    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+    assert _oracle_verdicts(texts, vis, ["Desert Sky Dental"])[1] != "valid"
+    p = page(types=("Product",), client={"business": biz(name="Desert Sky Dental", type=None),
+                                         "product": product(name=product_name)},
+             vis=visible(text=visible()["text"] + [product_name]))
+    # (a name NFKC would change is unsafe and not written at all; either way no stars)
+    assert not any("aggregateRating" in b for b in sm.run(p, generate_ratings=True).blocks)
+
+
+@pytest.mark.parametrize("business, product_name", [("Desert Sky Dental", "Dеsert Shampoo"),      # Cyrillic е
+                                                    ("Desert Sky Dental", "Desert Shampoo і"),  # Ukrainian і
+                                                    ("Desert Sky Dental", "Αrea Kit"),         # Greek Α
+                                                    ("Desert Sky Dental", "Pet Kit օ"),        # Armenian օ
+                                                    ("Dеsert Sky Dental", "Whitening Kit")])       # the business's
+def test_m1_another_script_anywhere_is_business_unverified(business, product_name):
+    texts, vis = _rated_pair(business, product_name)
+    v = sm.validate(texts, vis, [business], R4_URL)[1]
+    assert v.verdict == "needs_review" and sm.Finding("business_unverified", ("aggregateRating",)) in v.findings
+    assert _oracle_verdicts(texts, vis, [business])[1] != "valid"
+
+
+def test_m1_another_script_is_fine_when_the_page_has_no_business():
+    texts = [json.dumps(dict(R2_STARRED, name="Gentle Pet Shampoo Α"))]
+    vis = copy.deepcopy(VIS_R1)
+    vis["text"] += ["Gentle Pet Shampoo Α"]
+    assert sm.validate(texts, vis, [], R4_URL)[0].verdict == "valid"
+
+
+@pytest.mark.parametrize("business, product_name", [("Studio54", "Studio54 Club"), ("Area51 Dental", "Area51 Clinic"),
+                                                    ("Clinic24 Dental", "Clinic24 Whitening Kit")])
+def test_m2_a_shared_word_with_digits_is_business_unverified(business, product_name):
+    texts, vis = _rated_pair(business, product_name)
+    v = sm.validate(texts, vis, [business], R4_URL)[1]
+    assert (v.verdict, v.findings) == ("needs_review", (sm.Finding("business_unverified", ("aggregateRating",)),))
+    assert _oracle_verdicts(texts, vis, [business])[1] == "needs_review"
+    p = page(types=("Product",), client={"business": biz(name=business, type=None),
+                                         "product": product(name=product_name)},
+             vis=visible(text=visible()["text"] + [product_name]))
+    assert ("Product", "aggregateRating", "business_unverified", None) in refusals(sm.run(p, generate_ratings=True))
+
+
+def test_m2_a_number_alone_is_not_a_name_word():
+    assert sm._long_words("4533 Testwell 89101") == {"testwell"}
+    assert sm._long_words("Studio54 Area51") == {"studio54", "area51"}
+
+
+@pytest.mark.parametrize("business, product_name", [("Großhaus", "Grosshaus"), ("Weißstein", "WEISSSTEIN"),
+                                                    ("Strauß", "Strauss")])
+def test_m3_eszett_both_readers_agree_it_is_the_business(business, product_name):
+    texts, vis = _rated_pair(business, product_name)
+    assert sm.validate(texts, vis, [business], R4_URL)[1].verdict == "invalid"
+    assert _oracle_verdicts(texts, vis, [business])[1] == "invalid"
+    oracle = _pool_oracle()
+    assert oracle._okeys(business) & oracle._okeys(product_name)
+
+
+def test_r6_business_ratings_are_self_serving_whatever_the_flag():
+    own = {"ratingValue": "4.9", "reviewCount": 30, "source": "customers"}
+    for flag in (False, True):
+        r = sm.run(page(client={"business": biz(rating=own)}), generate_ratings=flag)
+        assert ("Dentist", "aggregateRating", "self_serving_review", None) in refusals(r)
+
+
+# ---- randomised Unicode property: the agent and the independent oracle agree on what is valid, both ways
+_CHARS = (list("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .-'&,") +
+          ["́", "̈", "ͅ", "⃝", "̧", "ß", "ẞ", "é", "ü", "ñ",
+           "а", "е", "о", "і", "Α", "ο", "օ", "٠", "Ａ", "Ⅰ",
+           "ﬁ", "ſ", "ı", "ª", "’"])
+
+
+def _random_name(rng, base):
+    words = base.split()
+    out = []
+    for w in words:
+        roll = rng.random()
+        if roll < 0.3:
+            w = "".join(c + (rng.choice(_CHARS) if rng.random() < 0.3 else "") for c in w)
+        elif roll < 0.45:
+            w = rng.choice(["Inc", "LLC", "Group", "The", "Co"]) + " " + w
+        elif roll < 0.6:
+            w = "".join(rng.choice(_CHARS) for _ in range(rng.randint(2, 8)))
+        elif roll < 0.7:
+            w = w.upper()
+        out.append(w)
+    if rng.random() < 0.3:
+        out.append("".join(rng.choice(_CHARS) for _ in range(rng.randint(1, 6))))
+    return " ".join(out).strip() or "x"
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_random_unicode_names_agent_and_oracle_agree_on_validity(seed):
+    import random
+    rng = random.Random(seed)
+    bases = ["Desert Sky Dental", "Großhaus Plumbing", "Café Zenith", "Studio54 Club", "O'Brien Law Group",
+             "Blue Harbor Auto Service", "Pet Kit", "Whitening Toothpaste"]
+    disagreements = []
+    for _ in range(150):
+        business = _random_name(rng, rng.choice(bases))
+        product_name = _random_name(rng, rng.choice(bases + [business]))
+        texts, vis = _rated_pair(business, product_name)
+        try:
+            agent = sm.validate(texts, vis, [business], R4_URL)[1].verdict
+        except ValueError:
+            continue                                     # malformed for the agent (e.g. over the bounds): skipped
+        oracle = _oracle_verdicts(texts, vis, [business])[1]
+        if (agent == "valid") != (oracle == "valid"):
+            disagreements.append((business, product_name, agent, oracle))
+    assert disagreements == [], disagreements[:5]
