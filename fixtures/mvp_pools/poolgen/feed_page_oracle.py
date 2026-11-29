@@ -13,7 +13,9 @@ The rules (spec draft v0.1 plus the fixed forms the pool uses), applied in this 
    Product with ``@type`` exactly "Product" and allow-listed keys, Offers with ``@type`` exactly "Offer" and
    allow-listed keys, other top-level nodes only of ignored types with no offer, price or product inside, the
    schema.org ``@context`` string only at the top, no ``@id``, ``@graph``, ``schema:`` prefixes or other ``@`` keys),
-   a JSON-LD offer disagreeing with the visible price, a bare ``$`` whose locale currency is not the feed's. ``mismatch`` for an explicit other currency or another amount.
+   zero or several candidate offers (an offer is a candidate when its ``sku`` is the item's or it has none), an
+   offer price or currency it cannot read, a JSON-LD offer disagreeing with the visible price, a bare ``$`` whose
+   locale currency is not the feed's. ``mismatch`` for an explicit other currency or another amount.
 3. Availability: the feed's value and the page text mapped onto Merchant Center's four values; ``needs_review`` for
    no text, a microdata block, a text outside the fixed list, non-canonical JSON-LD, a JSON-LD offer disagreeing; ``mismatch`` if they differ.
 4. Title: NFKC, case and whitespace aside equal (or the page title plus the matched variant's label) is a ``match``;
@@ -58,7 +60,8 @@ CASE_LABELS = frozenset((
     "dollar_ambiguous", "currency_inferred", "price_unreadable", "microdata", "og_image_fallback",
     "page_value_missing", "page_missing", "page_truncated", "ld_broken", "ld_price_spec", "ld_iri_type",
     "ld_nested_product", "image_size_word", "ld_id_ref", "ld_prefixed_key", "ld_graph_wrap", "ld_untyped_offer",
-    "ld_extra_nodes", "ld_side_node", "image_query_repeated"))
+    "ld_extra_nodes", "ld_side_node", "image_query_repeated", "ld_skuless_single", "ld_skuless_plus_match",
+    "ld_two_skuless"))
 TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(Z|[+-]\d\d:\d\d)")
 
 
@@ -120,6 +123,28 @@ def _split_url(url: str):
                                 if not (p[0] in SIZE_KEYS and len(p) == 2 and re.fullmatch(r"\d+(?:x\d+)?", p[1]))]
 
 
+class Number(str):
+    """A JSON number as its source text, so the oracle never turns 12e3 into a float."""
+
+
+def _unique(pairs):
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def _refuse(name):
+    raise ValueError(name)
+
+
+def _load(text: str):
+    return json.loads(text, parse_float=Number, parse_int=Number, parse_constant=_refuse, object_pairs_hook=_unique)
+
+
+def _is_text(v) -> bool:
+    return type(v) is str
+
+
 # The canonical JSON-LD shape (AEGIS round 2 ruling), written out here independently of the checker.
 CONTEXTS = ("https://schema.org", "http://schema.org")
 IGNORED = ("BreadcrumbList", "Organization", "WebSite", "WebPage")
@@ -149,7 +174,7 @@ def _side_node_ok(node, top=True) -> bool:
 
 def _small_object(x, types) -> bool:
     return (isinstance(x, dict) and set(x) <= {"@type", "name"} and x.get("@type", types[0]) in types
-            and all(isinstance(v, str) for v in x.values()))
+            and all(_is_text(v) for v in x.values()))
 
 
 def _canonical(lds: list):
@@ -168,11 +193,11 @@ def _canonical(lds: list):
                                                                       and p["@context"] in CONTEXTS)):
         return None
     for k, v in p.items():
-        if k == "image" and isinstance(v, list) and all(isinstance(i, str) for i in v):
+        if k == "image" and isinstance(v, list) and all(_is_text(i) for i in v):
             continue
         if k == "brand" and _small_object(v, ("Brand", "Organization")):
             continue
-        if k not in ("@type", "@context", "offers") and not isinstance(v, str):
+        if k not in ("@type", "@context", "offers") and not _is_text(v):
             return None
     offers = p.get("offers", [])
     for o in offers if isinstance(offers, list) else [offers]:
@@ -182,8 +207,7 @@ def _canonical(lds: list):
             if k == "seller":
                 if not _small_object(v, ("Organization", "Person")):
                     return None
-            elif not isinstance(v, str) and not (k == "price" and isinstance(v, (int, float)) and
-                                                 not isinstance(v, bool)):
+            elif not _is_text(v) and not (k == "price" and isinstance(v, Number)):
                 return None
     if not all(n is p or (isinstance(n.get("@type"), str) and n["@type"] in IGNORED and _side_node_ok(n))
                for n in nodes):
@@ -200,10 +224,10 @@ def _offer(lds: list, sku: str):
         return "ambiguous"
     offers = p.get("offers", [])
     offers = offers if isinstance(offers, list) else [offers]
-    mine = [o for o in offers if o.get("sku") == sku]
-    if len(mine) == 1:
-        return mine[0]
-    return "ambiguous" if offers else None
+    if not offers:
+        return None
+    candidates = [o for o in offers if "sku" not in o or o["sku"] == sku]    # a sku-less offer may be this item's
+    return candidates[0] if len(candidates) == 1 else "ambiguous"
 
 
 def derive(row: dict) -> dict:
@@ -218,7 +242,7 @@ def derive(row: dict) -> dict:
         for block in page["structured_data"]:
             if block["format"] == "json-ld":
                 try:
-                    lds.append(json.loads(block["text"]))
+                    lds.append(_load(block["text"]))
                 except ValueError:
                     every = "structured_data_unreadable"
     variant = None
@@ -270,8 +294,14 @@ def _price(row, feed, page, src, offer, microdata):
     if offer == "ambiguous":
         return "needs_review", "structured_data_ambiguous"
     if offer is not None:
-        ow, of = offer["price"].split(".")
-        if int(ow) * 100 + int(of) != cents or offer["priceCurrency"] != pcur:
+        oprice, ocur = offer.get("price"), offer.get("priceCurrency")
+        m = re.fullmatch(r"([0-9]+)(?:\.([0-9]+))?", oprice) if oprice is not None else None
+        frac = ((m.group(2) or "") if m else "").rstrip("0")
+        if (oprice is not None and (not m or len(m.group(1)) > 15 or len(frac) > 2)) or \
+                (ocur is not None and ocur not in CODES | {"NZD", "CHF", "MXN"}):
+            return "needs_review", "structured_data_ambiguous"
+        ocents = int(m.group(1)) * 100 + int(frac.ljust(2, "0")) if m else None
+        if (ocents is not None and ocents != cents) or (ocur is not None and ocur != pcur):
             return "needs_review", "structured_data_conflict"
     if pcur != cur:
         return ("mismatch", "currency_differs") if explicit else ("needs_review", "currency_inferred")
@@ -291,8 +321,16 @@ def _availability(feed, src, offer, microdata):
         return "needs_review", "page_availability_unknown"
     if offer == "ambiguous":
         return "needs_review", "structured_data_ambiguous"
-    if offer is not None and LD_AVAIL[offer["availability"]] != pv:
-        return "needs_review", "structured_data_conflict"
+    if offer is not None and offer.get("availability") is not None:
+        name = offer["availability"]
+        for prefix in ("https://schema.org/", "http://schema.org/"):     # one prefix at most
+            if name.startswith(prefix):
+                name = name[len(prefix):]
+                break
+        if name not in LD_AVAIL:
+            return "needs_review", "structured_data_ambiguous"
+        if LD_AVAIL[name] != pv:
+            return "needs_review", "structured_data_conflict"
     return ("match", "equal") if pv == fv else ("mismatch", "availability_differs")
 
 

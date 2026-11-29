@@ -207,6 +207,21 @@ class Traps(unittest.TestCase):
                      "ld_extra_nodes", "image_query_repeated"):
             self.assertIn(case, CASE.values())
 
+    def test_sku_less_offers_are_planted_in_each_shape(self):
+        """AEGIS round 3: one sku-less offer (read), sku-less beside a matching sku (ambiguous), two sku-less."""
+        seen = Counter()
+        for s in SUBJ:
+            case = CASE[s["pair_id"]]
+            if case in ("ld_skuless_single", "ld_skuless_plus_match", "ld_two_skuless"):
+                offers = json.loads(s["page"]["structured_data"][0]["text"])["offers"]
+                offers = offers if isinstance(offers, list) else [offers]
+                skus = sorted(o.get("sku", "") for o in offers)
+                want = {"ld_skuless_single": ["", ], "ld_skuless_plus_match": ["", s["feed_item"]["id"]],
+                        "ld_two_skuless": ["", ""]}[case]
+                self.assertEqual(skus, want)
+                seen[case] += 1
+        self.assertEqual(set(seen), {"ld_skuless_single", "ld_skuless_plus_match", "ld_two_skuless"})
+
     def test_held_out_ids_share_nothing_with_dev(self):
         dev = {k["pair_id"] for k in KEY}
         fresh = {k["pair_id"] for k in feed_page.generate(FRESH)[1]}

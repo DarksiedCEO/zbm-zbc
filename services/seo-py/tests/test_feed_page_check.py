@@ -824,3 +824,80 @@ def test_aegis_r2_the_canonical_shape_is_read():
     assert _ld_reasons(*canonical)[0] == ALL_MATCH
     canonical[0]["offers"]["price"] = "13.00"
     assert _ld_reasons(*canonical)[1]["price"] == "structured_data_conflict"
+
+
+# ---------------------------------------------------------------- AEGIS round 3 (d04dc2c1)
+def _offer(sku=None, price="12.00", **kw):
+    o = {"@type": "Offer", "price": price, "priceCurrency": "USD", "availability": "InStock", **kw}
+    if sku is not None:
+        o["sku"] = sku
+    return o
+
+
+def _with_offers(offers, f=None, p=None):
+    f = f or feed(price="12.00 USD")
+    p = p or page(price_texts=["$12.00"])
+    p = dict(p, structured_data=[ld({"@type": "Product", "offers": offers})])
+    return one(f, p)
+
+
+def test_aegis_r3_a_single_sku_less_offer_is_the_items_offer():
+    assert _with_offers(_offer())[0] == ALL_MATCH
+    assert _with_offers([_offer(price="99.00")])[1]["price"] == "structured_data_conflict"
+    assert _with_offers([_offer(availability="OutOfStock")])[1]["availability"] == "structured_data_conflict"
+
+
+@pytest.mark.parametrize("offers", [
+    [_offer(sku="SKU-HFCB-10"), _offer(price="99.00")],                 # the hidden sku-less offer of round 3
+    [_offer(price="99.00"), _offer(sku="SKU-HFCB-10")],
+    [_offer(), _offer(price="99.00")],                                   # two sku-less offers
+    [_offer(sku="SKU-HFCB-10"), _offer(sku="SKU-HFCB-10", price="99.00")],
+    [_offer(sku="OTHER")], [_offer(sku="OTHER"), _offer(sku="OTHER-2")]])   # no candidate at all
+def test_aegis_r3_zero_or_several_candidate_offers_are_ambiguous(offers):
+    r = _with_offers(offers)
+    assert r[0]["price"] == r[0]["availability"] == "needs_review"
+    assert r[1]["price"] == r[1]["availability"] == "structured_data_ambiguous"
+
+
+def test_aegis_r3_an_offer_with_another_sku_is_not_a_candidate():
+    assert _with_offers([_offer(sku="SKU-HFCB-10"), _offer(sku="OTHER", price="99.00")])[0] == ALL_MATCH
+
+
+def test_aegis_r3_the_candidate_rule_holds_on_variant_pages_too():
+    lg, sg = "SKU-HFCB-LG", "SKU-HFCB-SG"
+    vp = vpage()
+    vp["variants"][1]["price_texts"] = ["$12.00"]
+    f = vfeed(price="12.00 USD")
+    assert _with_offers([_offer(sku=sg, price="9.00"), _offer(sku=lg)], f, vp)[0] == ALL_MATCH
+    assert _with_offers([_offer()], f, vp)[0] == ALL_MATCH                       # one sku-less candidate is read
+    assert _with_offers([_offer(price="99.00")], f, vp)[1]["price"] == "structured_data_conflict"
+    for offers in ([_offer(sku=sg), _offer(sku=lg), _offer(price="99.00")], [_offer(sku=sg)], [_offer(), _offer()]):
+        r = _with_offers(offers, f, vp)
+        assert r[1]["price"] == r[1]["availability"] == "structured_data_ambiguous", offers
+
+
+def test_aegis_r3_an_aggregate_offer_with_otherwise_allowed_keys_is_ambiguous():
+    for kind in ("AggregateOffer", "Demand", "offer", "Offer "):
+        r = _with_offers({"@type": kind, "price": "12.00", "priceCurrency": "USD", "availability": "InStock"})
+        assert r[1]["price"] == r[1]["availability"] == "structured_data_ambiguous", kind
+
+
+@pytest.mark.parametrize("image", [5, {"url": "x"}, [1], [{"@type": "ImageObject", "url": "x"}], None, True,
+                                   ["a", None]])
+def test_aegis_r3_a_product_image_must_be_text_or_a_list_of_text(image):
+    obj = {"@type": "Product", "image": image, "offers": _offer()}
+    r = one(feed(price="12.00 USD"), page(price_texts=["$12.00"], structured_data=[ld(obj)]))
+    assert r[1]["price"] == r[1]["availability"] == "structured_data_ambiguous"
+    obj["image"] = ["a", "b"]
+    assert one(feed(price="12.00 USD"), page(price_texts=["$12.00"], structured_data=[ld(obj)]))[0] == ALL_MATCH
+
+
+@pytest.mark.parametrize("value", ["schema:InStock", "InStock ", "https://schema.org/https://schema.org/InStock",
+                                   "https://schema.org:443/InStock", "HTTPS://schema.org/InStock", "instock",
+                                   "https://example.test/InStock"])
+def test_aegis_r3_only_the_bare_name_and_the_http_s_url_forms_of_availability_are_read(value):
+    v, r = _with_offers(_offer(availability=value))
+    assert (v["availability"], r["availability"]) == ("needs_review", "structured_data_ambiguous")
+    assert v["price"] == "match"
+    for ok in ("InStock", "https://schema.org/InStock", "http://schema.org/InStock"):
+        assert _with_offers(_offer(availability=ok))[0] == ALL_MATCH
