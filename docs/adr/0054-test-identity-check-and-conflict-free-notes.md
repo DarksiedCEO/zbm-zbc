@@ -3,7 +3,8 @@
 Status: implementation candidate on branch `claude/ci-counts-no-conflict-20261128` (founder-authorized change to
 `.github/workflows/ci.yml` and `devtools/` for this task). Not yet run in GitHub Actions; see "Not verified". Revised after AEGIS rt-counterfeit on 6025616d (three Highs and
 one review item), round 2 on 0c82e888 (one High, three review items) and round 3 on 2353aaf8 (four Highs, one
-review item), closed below.
+review item), closed below; round 4 on a57cd5e4 (three findings the lead ruled equal-visibility review items, with
+the cheap hardening below and the limits disclosed).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -52,13 +53,19 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
   site-packages paths (asked with `-I -S`, so none runs while it is asked) must be named in the allowlist's
   `pth_files` with a reason, and one holding an `import` line — code Python runs at start-up — must also match a
   listed sha256; anything else fails closed (round 3: a package installed from a requirements.txt shipped a `.pth`
-  that set `PYTEST_PLUGINS`).
+  that set `PYTEST_PLUGINS`). Round 4 hardening: every non-stdlib module an allowlisted `.pth` imports
+  (`_virtualenv`, `_distutils_hack`) is pinned too — each copy of it on the path, file or package, by sha256 in the
+  entry's `modules`; and no `sitecustomize` / `usercustomize` module or package may exist in any site directory,
+  any directory of the interpreter's `-I -S` sys.path, or the listing's own directory, except the interpreter's own
+  stdlib one, matched by path under its stdlib directory and by sha256 (`stdlib_customize`).
 - Order (round 3 High: a HEAD conftest, run by HEAD's listing, wrote `sitecustomize.py` / `conftest.py` into the
   directory the base was then extracted into, and the base listing imported them): the base is extracted with `git
   archive` into a FRESH directory (the run refuses one that already exists), every file's sha256 is recorded right
   after extraction and checked again just before the base listing, and the base is listed completely — and its
   tree removed — before any HEAD code runs: HEAD's listing, any build (cargo's `build.rs`, go's `TestMain` run only
-  inside HEAD's listing or the run) and the run itself all come after. The run
+  inside HEAD's listing or the run) and the run itself all come after. The tree's hashes are checked again AFTER
+  the base listing too (round 4: a process left running by an earlier step — an sdist's `setup.py` during `pip
+  install` — could write into the tree while it was listed); any change fails closed. The run
   keeps its environment: a plugin that deselects there leaves a listed test without an outcome, which coverage
   fails. Every listing has a timeout (`--list-timeout`, default 1800 s) and fails closed when it is hit. Go
   `Example` functions count as tests (`go test -list` prints those with an `// Output:` comment, and they run). A
@@ -149,9 +156,31 @@ per-OS count arithmetic and is now found by name.
   the old check, which counted `=== RUN` lines, was fooled the same way.)
 - Correction (round 3): an earlier revision listed "a `.pth` file of an installed package" here as the same limit as
   the old count check. It was not — the old check counted the run, which such a `.pth` changed too — and it is now
-  closed by the `pth_files` allowlist above. What remains: an allowlisted `.pth` imports a module by name
-  (`_virtualenv.pth` imports `_virtualenv`); a package that replaced that module's file would run code in the
-  listings. Site-packages content other than `.pth` files is not hashed.
+  closed by the `pth_files` allowlist above, with the modules those `.pth` files import pinned as well (round 4).
+- A cargo run narrowed to one target (`cargo test --lib`) whose test prints a forged `test ... ok` line and a forged
+  `test result:` summary that reports nothing filtered out (round 4, review): the integration-test binary never
+  builds, so no real summary reports it. The old count check summed the same summaries and was fooled the same way.
+
+## Same visibility as the old check: dependency changes are a trust boundary
+
+Round 4 found three ways a branch can still shape the listings, all of which need the branch to ADD OR CHANGE a
+package in a service's `requirements.txt` (or `pyproject.toml` / `uv.lock`): a package that replaces a module an
+allowlisted `.pth` imports with a matching name; site-packages content other than `.pth` files and
+`sitecustomize` / `usercustomize` (which are checked) — for example a module that shadows one pytest imports from
+site-packages; and a process an sdist's `setup.py` leaves running from the `pip install` step, which can race the
+checks (the base tree is verified before and after its listing, but not continuously). The lead's ruling: that diff
+is at least as visible as the old check's need to edit the `docs/test-counts.md` row, so these are equal-visibility
+limits, rated review, not High. Dependency changes are therefore a trust boundary of this check. Recommendations,
+each Andre's decision (nothing here is created by this change):
+
+- `pip install --require-hashes` with hash-pinned requirements files for every service (the Railway images already
+  install `deploy/python/requirements.lock.txt` that way), so an install cannot pull an unreviewed sdist.
+- CODEOWNERS on `services/*/requirements*.txt` (and `pyproject.toml` / `uv.lock`), `devtools/` and `.github/`, with
+  branch protection that requires a code-owner review.
+- The structural fix, as the next step: a separate CI job that lists the BASE before any HEAD dependency is
+  installed — a fresh runner, the base's own pinned requirements, the base tree only — and hands its full listing to
+  the test jobs as an immutable artifact (by digest), so nothing HEAD installs can reach the base listing at all.
+  Not built in this change.
 - The branch controls its own validator: `devtools/`, `.github/workflows/ci.yml` and the allowlist are files of the
   pull request, so a branch can weaken the check in the same change. This was equally true of the count check.
   Recommendation for Andre (his decision; no file is created here): a CODEOWNERS entry for `devtools/` and

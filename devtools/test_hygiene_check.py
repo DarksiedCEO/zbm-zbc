@@ -1032,12 +1032,13 @@ class Identity(unittest.TestCase):
         try:
             subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(v / "venv")], check=True)
             py = str(v / "venv" / "bin" / "python")
-            sp = Path(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
-                                     check=True).stdout.strip()[2:-2].split('", "')[0])
+            sp = Path(json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
+                                                check=True).stdout)["site"][0])
             import hashlib
             code = b"import os; os.environ['PYTEST_PLUGINS'] = 'zbm_ci_select'\n"
             allow = {"pth_files": [{"name": "paths.pth", "why": "path lines only"},
-                                   {"name": "shim.pth", "sha256": [hashlib.sha256(code).hexdigest()], "why": "known"}]}
+                                   {"name": "shim.pth", "sha256": [hashlib.sha256(code).hexdigest()], "why": "known"}],
+                     "stdlib_customize": self.STDLIB_OK}
             self.assertIsNone(h.check_pth_files(py, allow))
             (sp / "paths.pth").write_text("/opt/somewhere\n")
             self.assertIsNone(h.check_pth_files(py, allow))
@@ -1053,6 +1054,75 @@ class Identity(unittest.TestCase):
             self.assertIn("shim.pth (runs code at start-up", h.check_pth_files(py, allow))
         finally:
             shutil.rmtree(v)
+
+    STDLIB_OK = json.loads((HERE / "hygiene_allowlist.json").read_text()).get("stdlib_customize", [])
+
+    def _venv(self, h):
+        v = Path(tempfile.mkdtemp(prefix="hyg-site-"))
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(v / "venv")], check=True)
+        py = str(v / "venv" / "bin" / "python")
+        q = json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
+                                      check=True).stdout)
+        return v, py, Path(q["site"][0])
+
+    def test_sitecustomize_or_usercustomize_on_the_path_fails_closed(self):
+        """Round 4: a sitecustomize.py a requirements.txt package drops into site-packages runs at start-up."""
+        h = _module()
+        real = json.loads((HERE / "hygiene_allowlist.json").read_text())
+        allow = {"pth_files": [], "stdlib_customize": real.get("stdlib_customize", [])}
+        v, py, sp = self._venv(h)
+        try:
+            self.assertIsNone(h.check_pth_files(py, allow))     # the interpreter's own stdlib one, if any, passes
+            for name, make in (("sitecustomize.py", lambda p: p.write_text("x = 1\n")),
+                               ("usercustomize.py", lambda p: p.write_text("x = 1\n")),
+                               ("sitecustomize", lambda p: (p.mkdir(), (p / "__init__.py").write_text(""))),
+                               ("sitecustomize.pyc", lambda p: p.write_bytes(b"\0"))):
+                with self.subTest(name):
+                    make(sp / name)
+                    err = h.check_pth_files(py, allow)
+                    self.assertIn(f"{sp / name} (a {name.split('.')[0]} module runs at start-up)", err or "")
+                    (shutil.rmtree if (sp / name).is_dir() else os.unlink)(sp / name)
+            d = Path(tempfile.mkdtemp(prefix="hyg-cwd-"))
+            (d / "sitecustomize.py").write_text("x = 1\n")             # in the listing's own directory
+            self.assertIn("a sitecustomize module runs at start-up", h.check_pth_files(py, allow, (d,)) or "")
+            shutil.rmtree(d)
+        finally:
+            shutil.rmtree(v)
+
+    def test_a_module_an_allowlisted_pth_imports_is_pinned(self):
+        """Round 4: `_virtualenv.pth` is allowlisted byte for byte; the `_virtualenv.py` it imports is the branch's
+        to replace unless it is pinned too."""
+        import hashlib
+        h = _module()
+        v, py, sp = self._venv(h)
+        try:
+            pth = b"import _virtualenv"
+            good = "def x():\n    pass\n"
+            allow = {"pth_files": [{"name": "_virtualenv.pth", "sha256": [hashlib.sha256(pth).hexdigest()],
+                                    "modules": {"_virtualenv": [hashlib.sha256(good.encode()).hexdigest()]},
+                                    "why": "uv"}], "stdlib_customize": self.STDLIB_OK}
+            (sp / "_virtualenv.pth").write_bytes(pth)
+            (sp / "_virtualenv.py").write_text(good)
+            self.assertIsNone(h.check_pth_files(py, allow))
+            (sp / "_virtualenv.py").write_text("import os\nos.environ['PYTEST_PLUGINS'] = 'zbm_ci_select'\n")
+            self.assertIn("_virtualenv.py (imported by the allowlisted _virtualenv.pth", h.check_pth_files(py, allow))
+            (sp / "_virtualenv.py").unlink()
+            (sp / "_virtualenv").mkdir()                             # a package of that name instead
+            (sp / "_virtualenv" / "__init__.py").write_text(good)
+            self.assertIn("imported by the allowlisted _virtualenv.pth", h.check_pth_files(py, allow))
+            del allow["pth_files"][0]["modules"]
+            self.assertIn("imports _virtualenv, which the allowlist does not pin by sha256",
+                          h.check_pth_files(py, allow))
+        finally:
+            shutil.rmtree(v)
+
+    def test_the_base_tree_is_checked_again_after_its_listing(self):
+        """Round 4 (TOCTOU): a write into the base tree while it is listed fails closed."""
+        base = self.listing(["TestA"])
+        rc, out = self.r.suite(r"printf '=== RUN   TestA\n--- PASS: TestA (0s)\n'", "go", "--base", base,
+                               "--list-cmd", 'cat listing.txt; case "$PWD" in *base-src*) touch planted;; esac')
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the extracted base tree changed while it was listed", out)
 
     def test_a_pth_file_fails_the_run_closed(self):
         """End to end: the run's own interpreter is asked first; the self-test's interpreter must be clean (the

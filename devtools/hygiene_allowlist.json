@@ -99,12 +99,50 @@
   },
   "_listing_plugins_doc": "ADR 0054 (AEGIS rt-counterfeit round 2): the full listings run with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, PYTEST_PLUGINS and PYTEST_ADDOPTS cleared and PYTHONPATH set to the listing's own directory, so a plugin a branch installs (a pytest11 entry point from a requirements.txt) or injects through the job environment cannot shape them. 'listing_plugins' names the only third-party plugins they load, each with -p and a reason. Empty on purpose: every Python suite pins pytest alone; anyio (a dependency of httpx/starlette) installs a pytest11 entry point, but no suite uses the anyio marker or the anyio_backend fixture, so it changes no collection (checked Nov 28 2026: every suite collects the same test functions with the same case counts with autoload on and off; sales-py, service-py and seo-py have a few parameter ids that differ between ANY two collections, random or time-based bytes).",
   "listing_plugins": [],
-  "_pth_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 3): before any full listing, every .pth file on the listing interpreter's site-packages paths must be named here with a reason; one holding an `import` line (code Python runs at start-up) must also match a listed sha256. Anything else fails the listing closed. Set computed Nov 28 2026 from what is known: the services' requirements install no .pth; setup-python's interpreters ship pip only; uv's venv (delivery-py) adds _virtualenv.pth; setuptools, where present, adds distutils-precedence.pth; uno.pth is this development machine's system Python only.",
+  "_pth_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 3): before any full listing, every .pth file on the listing interpreter's site-packages paths must be named here with a reason; one holding an `import` line (code Python runs at start-up) must also match a listed sha256. Anything else fails the listing closed. Set computed Nov 28 2026 from what is known: the services' requirements install no .pth; setup-python's interpreters ship pip only; uv's venv (delivery-py) adds _virtualenv.pth; setuptools, where present, adds distutils-precedence.pth; uno.pth is this development machine's system Python only. Round 4: an allowlisted .pth that imports a non-stdlib module also pins that module (each copy on the path) by sha256 in 'modules'; and no sitecustomize/usercustomize may exist on the listing interpreter's path except the stdlib one in 'stdlib_customize'.",
   "pth_files": [
-    {"name": "_virtualenv.pth", "sha256": ["69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d"], "why": "uv venv (delivery-py's .venv, uv sync): one line `import _virtualenv`, uv's own venv shim"},
-    {"name": "distutils-precedence.pth", "sha256": ["2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"], "why": "setuptools' distutils shim (imports os, reads SETUPTOOLS_USE_DISTUTILS); present wherever setuptools is installed"},
-    {"name": "zz-distutils-precedence.pth", "sha256": ["2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"], "why": "the same setuptools shim under the name newer setuptools / Debian's python3-setuptools give it"},
-    {"name": "uno.pth", "why": "path line only (/usr/lib/python3/dist-packages, LibreOffice python3-uno) on the development machine's system Python; no import line"}
+    {
+      "name": "_virtualenv.pth",
+      "sha256": [
+        "69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d"
+      ],
+      "why": "uv venv (delivery-py's .venv, uv sync): one line `import _virtualenv`, uv's own venv shim; _virtualenv.py pinned by sha256 (uv 0.11.32's; CI's uv 0.8.17 writes its own: a mismatch fails closed and is re-pinned here)",
+      "modules": {
+        "_virtualenv": [
+          "cfb3db86aaa53bb62b5ff764970bec2d71c9228590a0ebec57f6ec926cc0bf1a"
+        ]
+      }
+    },
+    {
+      "name": "distutils-precedence.pth",
+      "sha256": [
+        "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
+      ],
+      "why": "setuptools' distutils shim (imports os, reads SETUPTOOLS_USE_DISTUTILS); present wherever setuptools is installed; the _distutils_hack package it imports pinned by sha256 (setuptools on this machine's /usr/local and /usr Pythons)",
+      "modules": {
+        "_distutils_hack": [
+          "2aa5c04bbb6c7f76155558e9e2b0b376334e9740d6dba578d0eeb8f3af922eae",
+          "6a3fa687035dd86c616ec1682db586ffc82bc2f857bec26769e6e63267d4c81d"
+        ]
+      }
+    },
+    {
+      "name": "zz-distutils-precedence.pth",
+      "sha256": [
+        "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
+      ],
+      "why": "the same setuptools shim under the name newer setuptools / Debian's python3-setuptools give it; the _distutils_hack package it imports pinned by sha256 (setuptools on this machine's /usr/local and /usr Pythons)",
+      "modules": {
+        "_distutils_hack": [
+          "2aa5c04bbb6c7f76155558e9e2b0b376334e9740d6dba578d0eeb8f3af922eae",
+          "6a3fa687035dd86c616ec1682db586ffc82bc2f857bec26769e6e63267d4c81d"
+        ]
+      }
+    },
+    {
+      "name": "uno.pth",
+      "why": "path line only (/usr/lib/python3/dist-packages, LibreOffice python3-uno) on the development machine's system Python; no import line"
+    }
   ],
   "platform_only_tests": {
     "rust:ledger-rust": [
@@ -116,5 +154,13 @@
         "why": "tests/server_hardening.rs f5_real_sigxfsz_kill_mid_write_leaves_a_torn_tail_that_recovers is #[cfg(target_os = \"linux\")] (XNU rejects the whole over-limit write, so the torn tail cannot be produced; the deterministic test beside it covers macOS)"
       }
     ]
-  }
+  },
+  "stdlib_customize": [
+    {
+      "sha256": [
+        "9e54c351f6265137c46dd1dfe0a4fab3f17c3175199f123d70f4b22959d83e7a"
+      ],
+      "why": "the development sandbox image's /usr/local/lib/python3.13/sitecustomize.py (makes zlib load from lib-dynload); setup-python's interpreters ship none. Matched only by path under the interpreter's own stdlib directory AND this sha256."
+    }
+  ]
 }

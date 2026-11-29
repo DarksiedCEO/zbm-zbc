@@ -513,7 +513,7 @@ def tree_manifest(root: Path) -> dict[str, str]:
 
 
 PTH_QUERY = r"""
-import json, os, site, sys
+import json, os, site, sys, sysconfig
 d = os.path.dirname(sys.executable)
 cfg = next((c for c in (os.path.join(d, "pyvenv.cfg"), os.path.join(os.path.dirname(d), "pyvenv.cfg"))
             if os.path.isfile(c)), None)
@@ -525,24 +525,73 @@ if cfg:
         if k.strip().lower() == "include-system-site-packages":
             system = v.strip().lower()
     prefixes = [os.path.dirname(cfg)] + (prefixes if system == "true" else [])
-print(json.dumps(site.getsitepackages(prefixes)))
+paths = sysconfig.get_paths()
+print(json.dumps({"site": site.getsitepackages(prefixes), "path": sys.path,
+                  "stdlib": [paths["stdlib"], paths["platstdlib"]]}))
 """
+CUSTOMIZE = ("sitecustomize", "usercustomize")
 
 
-def check_pth_files(python: str, allow: dict | None = None) -> str | None:
-    """Every .pth file on the listing interpreter's site-packages paths must be allowlisted by name ("pth_files");
-    one holding an `import` line (code that runs at interpreter start-up) also by sha256. Asked with ``-I -S`` so no
-    .pth runs while it is asked. Returns an error (the identity check fails closed), or None (AEGIS rt-counterfeit
-    round 3: a package installed from a requirements.txt shipped a .pth that set PYTEST_PLUGINS)."""
+def _tree_digest(p: Path) -> str:
+    """sha256 of a module file, or of a package directory (every file but __pycache__, by relative path)."""
+    import hashlib
+    if p.is_file():
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    for f in sorted(x for x in p.rglob("*") if x.is_file() and "__pycache__" not in x.parts):
+        h.update(str(f.relative_to(p)).encode() + b"\0" + hashlib.sha256(f.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def _module_copies(name: str, dirs: list[str]) -> list[Path]:
+    """Every file or package that ``import name`` could load from ``dirs`` (top-level name only)."""
+    out = []
+    top = name.split(".")[0]
+    for d in dirs:
+        try:
+            entries = os.listdir(d)
+        except OSError:
+            continue
+        for e in entries:
+            if e == top or (e.startswith(top + ".") and not e.endswith((".pth", ".dist-info", ".egg-info"))):
+                out.append(Path(d) / e)
+    return out
+
+
+def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = ()) -> str | None:
+    """Start-up code on the listing interpreter fails closed unless it is pinned (AEGIS rt-counterfeit rounds 3-4):
+    - every .pth file on its site-packages paths must be allowlisted by name ("pth_files"); one holding an `import`
+      line also by sha256, and every non-stdlib module that line imports (``_virtualenv``, ``_distutils_hack``)
+      by the sha256 of each copy of it on the path ("modules" in the entry);
+    - no ``sitecustomize`` / ``usercustomize`` module or package may exist in any site directory, any directory of
+      its ``-I -S`` sys.path or ``extra_dirs`` (the listing's own directory), except the interpreter's own stdlib
+      one, matched by path under its stdlib directory and by sha256 ("stdlib_customize").
+    Asked with ``-I -S`` so nothing runs while it is asked. Returns an error, or None."""
     import hashlib
     allow = load_allowlist() if allow is None else allow
     known = {e["name"]: e for e in allow.get("pth_files", []) if e.get("name") and e.get("why")}
+    stdlib_ok = {h for e in allow.get("stdlib_customize", []) if e.get("why") for h in e.get("sha256", [])}
     try:
         r = subprocess.run([python, "-I", "-S", "-c", PTH_QUERY], capture_output=True, text=True, timeout=60)
-        dirs = json.loads(r.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        q = json.loads(r.stdout)
+        dirs, path, stdlib = list(q["site"]), list(q["path"]), [str(Path(x).resolve()) for x in q["stdlib"]]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
         return f"could not ask {python} for its site-packages paths: {e}"
+    every = list(dict.fromkeys(dirs + [x for x in path if x] + [str(x) for x in extra_dirs]))
     bad = []
+    for d in every:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            stem = n.split(".")[0]
+            if stem in CUSTOMIZE and not n.endswith((".dist-info", ".egg-info")):
+                f = Path(d) / n
+                in_stdlib = any(str(f.resolve().parent) == s for s in stdlib)
+                if not (in_stdlib and f.is_file() and n.endswith(".py")
+                        and hashlib.sha256(f.read_bytes()).hexdigest() in stdlib_ok):
+                    bad.append(f"{f} (a {stem} module runs at start-up)")
     for d in dirs:
         try:
             names = sorted(os.listdir(d))
@@ -558,14 +607,34 @@ def check_pth_files(python: str, allow: dict | None = None) -> str | None:
                 bad.append(f"{f} (unreadable)")
                 continue
             e = known.get(n)
-            runs_code = any(ln.lstrip().startswith((b"import ", b"import\t")) for ln in data.splitlines())
+            code = [ln for ln in data.splitlines() if ln.lstrip().startswith((b"import ", b"import\t"))]
             if e is None:
                 bad.append(f"{f} (not in the allowlist's pth_files)")
-            elif runs_code and hashlib.sha256(data).hexdigest() not in e.get("sha256", []):
+                continue
+            if not code:
+                continue
+            if hashlib.sha256(data).hexdigest() not in e.get("sha256", []):
                 bad.append(f"{f} (runs code at start-up; sha256 {hashlib.sha256(data).hexdigest()} is not allowlisted)")
+                continue
+            text = b"\n".join(code).decode(errors="replace")
+            mods = set(re.findall(r"\bimport\s+([A-Za-z_][\w.]*)", text))
+            mods |= set(re.findall(r"__import__\(\s*['\"]([A-Za-z_][\w.]*)['\"]", text))
+            pinned = e.get("modules", {})
+            for m in sorted(mods):
+                top = m.split(".")[0]
+                if top in getattr(sys, "stdlib_module_names", ()) and top not in pinned:
+                    continue
+                want = set(pinned.get(top, []))
+                if not want:
+                    bad.append(f"{f} imports {top}, which the allowlist does not pin by sha256")
+                    continue
+                for c in _module_copies(top, every):
+                    got = _tree_digest(c)
+                    if got not in want:
+                        bad.append(f"{c} (imported by the allowlisted {n}; sha256 {got} is not allowlisted)")
     if bad:
-        return ("the listing interpreter's site-packages hold .pth files that are not allowlisted, so the listings "
-                "fail closed: " + "; ".join(bad))
+        return ("the listing interpreter has start-up code that is not allowlisted, so the listings fail closed: "
+                + "; ".join(bad))
     return None
 
 
@@ -1027,7 +1096,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                 # ORDER (AEGIS rt-counterfeit round 3): no HEAD code — no HEAD listing, no build, no run — runs until
                 # the base has been extracted into a fresh directory and listed completely; a HEAD conftest, build.rs
                 # or TestMain that writes into the base tree finds it already listed and gone
-                pth_err = check_pth_files(run_cmd_orig[0]) if kind == "pytest" and not a.list_cmd else None
+                pth_err = (check_pth_files(run_cmd_orig[0], extra_dirs=(cwd,))
+                           if kind == "pytest" and not a.list_cmd else None)
                 root = work / "base-src"
                 err = pth_err or extract_tree(base_sha, root, fresh=True)
                 manifest = tree_manifest(root) if not err else {}
@@ -1065,6 +1135,10 @@ def cmd_run(a: argparse.Namespace) -> int:
                             base_ids, bnote = None, "the extracted base tree changed before its listing"
                         else:
                             base_ids, bnote = list_suite(kind, lcmd_b, bcwd, benv, work, "base", a.list_timeout)
+                            # and after it (round 4: a process left running by an earlier step can write into the
+                            # tree while the base is being listed)
+                            if base_ids is not None and tree_manifest(root) != manifest:
+                                base_ids, bnote = None, "the extracted base tree changed while it was listed"
                         if used_moved and base_ids is not None and not base_ids:
                             base_ids, bnote = None, (f"the `moved:` entry names {moved}, where the suite has no "
                                                      "test on the base")
