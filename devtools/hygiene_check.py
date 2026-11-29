@@ -525,9 +525,13 @@ exes = [x for x in given + [sys.executable] if x]
 exes += [os.path.realpath(x) for x in list(exes)]
 prefixes = [sys.prefix, sys.exec_prefix, getattr(sys, "base_prefix", sys.prefix),
             getattr(sys, "base_exec_prefix", sys.exec_prefix)]
+base_exe = getattr(sys, "_base_executable", "") or ""
+exes += [x for x in (base_exe, os.path.realpath(base_exe) if base_exe else "") if x]
 cfgs = []
+exe_dirs = []
 for exe in dict.fromkeys(os.path.abspath(x) for x in exes):
     exe_dir = os.path.dirname(exe)
+    exe_dirs.append(exe_dir)
     prefixes.append(os.path.dirname(exe_dir))
     for cfg in (os.path.join(exe_dir, "pyvenv.cfg"), os.path.join(os.path.dirname(exe_dir), "pyvenv.cfg")):
         if os.path.isfile(cfg):
@@ -538,6 +542,7 @@ for cfg in dict.fromkeys(cfgs):
         k, _, v = line.partition("=")
         if k.strip().lower() == "home" and v.strip():
             home = v.strip()
+            exe_dirs += [home, os.path.realpath(home)]
             prefixes.append(os.path.dirname(home))
             prefixes.append(os.path.dirname(os.path.dirname(os.path.realpath(os.path.join(home, "python3")))))
 prefixes = list(dict.fromkeys(os.path.normpath(p) for p in prefixes if p))
@@ -554,6 +559,7 @@ for p in prefixes:
             pass
 paths = sysconfig.get_paths()
 print(json.dumps({"site": list(dict.fromkeys(dirs)), "path": sys.path, "prefixes": prefixes, "cfgs": cfgs,
+                  "exe_dirs": list(dict.fromkeys(os.path.normpath(x) for x in exe_dirs)),
                   "stdlib": [paths["stdlib"], paths["platstdlib"]]}))
 """
 CUSTOMIZE = ("sitecustomize", "usercustomize")
@@ -609,83 +615,136 @@ def pth_code_lines(data: bytes) -> list[str]:
 
 
 def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = ()) -> str | None:
-    """Start-up code on the listing interpreter fails closed unless it is pinned (AEGIS rt-counterfeit rounds 3-4):
+    """Start-up code on the listing interpreter fails closed unless it is pinned (AEGIS rt-counterfeit rounds 3-8):
+    - no ``*._pth`` file may sit next to any executable the scan computes (the listing interpreter as given and
+      resolved, the scan's own, the base executable, pyvenv.cfg's ``home``): one replaces sys.path entirely;
     - every .pth file on its site-packages paths must be allowlisted by name AND sha256 ("pth_files"), code or
-      not; every non-stdlib module a line site.py would exec imports (``_virtualenv``, ``_distutils_hack``) is
-      pinned by the sha256 of each copy of it on the path ("modules" in the entry);
-    - no ``sitecustomize`` / ``usercustomize`` module or package may exist in any site directory, any directory of
-      its ``-I -S`` sys.path or ``extra_dirs`` (the listing's own directory), except the interpreter's own stdlib
-      one, matched by path under its stdlib directory and by sha256 ("stdlib_customize").
+      not; its path lines add directories (scanned below) and may not name a non-directory unless pinned;
+    - every sys.path entry the scan sees that exists but is not a directory (a zip, an egg) must be pinned by
+      sha256 ("path_files"): its contents are not scanned;
+    - PASS 2, against the COMPLETE set of directories gathered in pass 1 (site dirs, the -I -S sys.path,
+      ``extra_dirs`` and every path-line directory, to a fixed point): every non-stdlib module an allowlisted .pth's
+      code line imports is pinned by the sha256 of each copy ("modules"), and no ``sitecustomize`` /
+      ``usercustomize`` module or package exists except the interpreter's own stdlib one ("stdlib_customize").
     Asked with ``-I -S`` so nothing runs while it is asked. Returns an error, or None."""
     import hashlib
     allow = load_allowlist() if allow is None else allow
     known = {e["name"]: e for e in allow.get("pth_files", []) if e.get("name") and e.get("why") and e.get("sha256")}
     stdlib_ok = {h for e in allow.get("stdlib_customize", []) if e.get("why") for h in e.get("sha256", [])}
+    files_ok = {h for e in allow.get("path_files", []) if e.get("why") for h in e.get("sha256", [])}
     try:
         given = python if os.sep in python else shutil.which(python)
         if not given:
             return f"could not find the listing interpreter {python!r} on PATH; the listings fail closed"
         # the listing's own interpreter path, unresolved (a venv's bin/python symlink), as site.py sees it
         given = os.path.abspath(given)
+        # a ._pth beside the interpreter is checked BEFORE it is run (it may not even start with one)
+        pre_dirs = [os.path.dirname(given), os.path.dirname(os.path.realpath(given))]
+        bad = [f"{Path(d) / n} (a ._pth file replaces sys.path)" for d in dict.fromkeys(pre_dirs)
+               for n in (sorted(os.listdir(d)) if os.path.isdir(d) else []) if n.endswith("._pth")]
         r = subprocess.run([given, "-I", "-S", "-c", PTH_QUERY, given], capture_output=True, text=True, timeout=60)
+        if bad and r.returncode != 0:
+            return ("the listing interpreter has start-up code that is not allowlisted, so the listings fail closed: "
+                    + "; ".join(bad))
         q = json.loads(r.stdout)
-        dirs, path, stdlib = list(q["site"]), list(q["path"]), [str(Path(x).resolve()) for x in q["stdlib"]]
+        sitedirs, path, stdlib = list(q["site"]), list(q["path"]), [str(Path(x).resolve()) for x in q["stdlib"]]
+        exe_dirs = list(q["exe_dirs"])
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
         return f"could not ask {python} for its site-packages paths: {e}"
-    every = list(dict.fromkeys(dirs + [x for x in path if x] + [str(x) for x in extra_dirs]))
-    bad = []
-    for d in dirs:
+    sha = lambda b: hashlib.sha256(b).hexdigest()
+    # ._pth next to any executable: it replaces sys.path wholesale (round 8)
+    for d in dict.fromkeys(exe_dirs + pre_dirs):
         try:
             names = sorted(os.listdir(d))
         except OSError:
             continue
-        for n in names:
-            if not n.endswith(".pth"):
-                continue
-            f = Path(d) / n
-            try:
-                data = f.read_bytes()
-            except OSError:
-                bad.append(f"{f} (unreadable)")
-                continue
-            e = known.get(n)
-            digest = hashlib.sha256(data).hexdigest()
-            # EVERY allowlisted .pth is pinned by sha256, code or not (round 5: a BOM before an import line hid it
-            # from a byte-level test, while site.py on 3.13+ decodes utf-8-sig and runs the line)
-            if e is None:
-                bad.append(f"{f} (not in the allowlist's pth_files)")
-                continue
-            if digest not in e.get("sha256", []):
-                bad.append(f"{f} (sha256 {digest} is not allowlisted for {n})")
-                continue
-            # its path lines add directories to sys.path at start-up (site.addpackage: relative to the site dir,
-            # `#` and blank lines skipped): those are scanned for sitecustomize / usercustomize too (round 7)
-            for t in {x for enc in ("utf-8-sig", "latin-1") for x in [data.decode(enc, errors="replace")]}:
-                for ln in t.splitlines():
-                    if not ln.strip() or ln.startswith("#") or ln.lstrip(" \t\ufeff").startswith("import"):
-                        continue
-                    pd = os.path.abspath(os.path.join(d, ln.rstrip()))
-                    if os.path.isdir(pd) and pd not in every:
-                        every.append(pd)
-            code = pth_code_lines(data)
-            if not code:
-                continue
-            text = "\n".join(code)
-            mods = set(re.findall(r"\bimport\s+([A-Za-z_][\w.]*)", text))
-            mods |= set(re.findall(r"__import__\(\s*['\"]([A-Za-z_][\w.]*)['\"]", text))
-            pinned = e.get("modules", {})
-            for m in sorted(mods):
-                top = m.split(".")[0]
-                if top in getattr(sys, "stdlib_module_names", ()) and top not in pinned:
+        bad += [f"{Path(d) / n} (a ._pth file replaces sys.path)" for n in names
+                if n.endswith("._pth") and f"{Path(d) / n} (a ._pth file replaces sys.path)" not in bad]
+
+    def non_dir(entry: str, why: str) -> None:
+        """An existing path entry that is not a directory (zip, egg, file): its contents are not scanned."""
+        f = Path(entry)
+        try:
+            ok = f.is_file() and sha(f.read_bytes()) in files_ok
+        except OSError:
+            ok = False
+        if not ok:
+            bad.append(f"{f} ({why} that is not a directory; pin its sha256 in path_files)")
+
+    # PASS 1: every directory start-up can put on sys.path, to a fixed point
+    every: list[str] = []
+
+    def add(dirpath: str, why: str) -> bool:
+        if not dirpath or not os.path.lexists(dirpath):
+            return False
+        if not os.path.isdir(dirpath):
+            non_dir(dirpath, why)
+            return False
+        dirpath = os.path.abspath(dirpath)
+        if dirpath in every:
+            return False
+        every.append(dirpath)
+        return True
+
+    for x in sitedirs:
+        add(x, "a site directory")
+    for x in path:
+        add(x, "a sys.path entry")
+    for x in extra_dirs:
+        add(str(x), "the listing's directory")
+    pinned_pth: list[tuple[Path, bytes, dict]] = []
+    seen_pth: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for d in [x for x in sitedirs if os.path.isdir(x)]:
+            for n in sorted(os.listdir(d)):
+                if not n.endswith(".pth") or str(Path(d) / n) in seen_pth:
                     continue
-                want = set(pinned.get(top, []))
-                if not want:
-                    bad.append(f"{f} imports {top}, which the allowlist does not pin by sha256")
+                f = Path(d) / n
+                seen_pth.add(str(f))
+                try:
+                    data = f.read_bytes()
+                except OSError:
+                    bad.append(f"{f} (unreadable)")
                     continue
-                for c in _module_copies(top, every):
-                    got = _tree_digest(c)
-                    if got not in want:
-                        bad.append(f"{c} (imported by the allowlisted {n}; sha256 {got} is not allowlisted)")
+                e = known.get(n)
+                # EVERY allowlisted .pth is pinned by sha256, code or not (round 5)
+                if e is None:
+                    bad.append(f"{f} (not in the allowlist's pth_files)")
+                    continue
+                if sha(data) not in e.get("sha256", []):
+                    bad.append(f"{f} (sha256 {sha(data)} is not allowlisted for {n})")
+                    continue
+                pinned_pth.append((f, data, e))
+                # path lines, read as site.addpackage reads them (relative to the site dir; `#` / blank skipped)
+                for t in {data.decode(enc, errors="replace") for enc in ("utf-8-sig", "latin-1")}:
+                    for ln in t.splitlines():
+                        if not ln.strip() or ln.startswith("#") or ln.lstrip(" \t\ufeff").startswith("import"):
+                            continue
+                        changed |= add(os.path.join(d, ln.rstrip()), f"a path line of {n}")
+
+    # PASS 2: module pins and sitecustomize / usercustomize against the complete set
+    for f, data, e in pinned_pth:
+        code = pth_code_lines(data)
+        if not code:
+            continue
+        text = "\n".join(code)
+        mods = set(re.findall(r"\bimport\s+([A-Za-z_][\w.]*)", text))
+        mods |= set(re.findall(r"__import__\(\s*['\"]([A-Za-z_][\w.]*)['\"]", text))
+        pinned = e.get("modules", {})
+        for m in sorted(mods):
+            top = m.split(".")[0]
+            if top in getattr(sys, "stdlib_module_names", ()) and top not in pinned:
+                continue
+            want = set(pinned.get(top, []))
+            if not want:
+                bad.append(f"{f} imports {top}, which the allowlist does not pin by sha256")
+                continue
+            for c in _module_copies(top, every):
+                got = _tree_digest(c)
+                if got not in want:
+                    bad.append(f"{c} (imported by the allowlisted {f.name}; sha256 {got} is not allowlisted)")
     for d in every:
         try:
             names = sorted(os.listdir(d))
@@ -697,11 +756,11 @@ def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = 
                 f = Path(d) / n
                 in_stdlib = any(str(f.resolve().parent) == s for s in stdlib)
                 if not (in_stdlib and f.is_file() and n.endswith(".py")
-                        and hashlib.sha256(f.read_bytes()).hexdigest() in stdlib_ok):
+                        and sha(f.read_bytes()) in stdlib_ok):
                     bad.append(f"{f} (a {stem} module runs at start-up)")
     if bad:
         return ("the listing interpreter has start-up code that is not allowlisted, so the listings fail closed: "
-                + "; ".join(bad))
+                + "; ".join(dict.fromkeys(bad)))
     return None
 
 

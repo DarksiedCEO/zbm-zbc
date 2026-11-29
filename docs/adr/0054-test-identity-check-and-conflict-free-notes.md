@@ -6,7 +6,8 @@ one review item), round 2 on 0c82e888 (one High, three review items) and round 3
 review item), closed below; round 4 on a57cd5e4 (three findings the lead ruled equal-visibility review items, with
 the cheap hardening below and the limits disclosed); round 5 on 3109cfb4 (one High: a BOM-prefixed `.pth` import line); round 6 on fd7e4f75 (a
 borderline High and a review item: the `.pth` scan could miss the base interpreter's site-packages); round 7
-on da1bbb66 (a High and a review item: a `pyvenv.cfg` in `bin/`, and directories added by `.pth` path lines).
+on da1bbb66 (a High and a review item: a `pyvenv.cfg` in `bin/`, and directories added by `.pth` path lines); round 8 on
+b44eec3b (three review items, closed by structural fail-closed rules below).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -174,6 +175,23 @@ per-OS count arithmetic and is now found by name.
 - A cargo run narrowed to one target (`cargo test --lib`) whose test prints a forged `test ... ok` line and a forged
   `test result:` summary that reports nothing filtered out (round 4, review): the integration-test binary never
   builds, so no real summary reports it. The old count check summed the same summaries and was fooled the same way.
+
+## Round 8: structural rules for the start-up scan
+
+Three review items, each closed by a rule rather than one more pattern:
+
+- `._pth`: CPython 3.11+ honours a `<exe-stem>._pth` / `python._pth` / `pythonXY._pth` next to the executable, and
+  it replaces `sys.path` entirely. ANY `*._pth` in any executable directory the scan computes — the listing
+  interpreter as given and resolved, the scan's own, the base executable, `pyvenv.cfg`'s `home` — fails closed,
+  named; the interpreter's own directories are checked before it is even run.
+- Non-directory path entries: the `sitecustomize` scan lists directories, so a zip or egg on `sys.path` went
+  unscanned, and a `.pth` path line naming a file was skipped. Any `sys.path` entry the scan sees, or path-line
+  target, that exists but is not a directory fails closed unless its sha256 is pinned in the allowlist's
+  `path_files` (empty: no interpreter CI uses has one; the stdlib `pythonXY.zip` entry is normally absent).
+- Order: module pins were checked before later `.pth` files had added their directories. The scan now runs two
+  passes: pass 1 gathers every directory (site directories, the `-I -S` `sys.path`, the listing's directory and
+  every path-line directory, to a fixed point); pass 2 checks every module copy and every `sitecustomize` /
+  `usercustomize` against that complete set.
 
 ## Same visibility as the old check: dependency changes are a trust boundary
 

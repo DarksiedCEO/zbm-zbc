@@ -168,5 +168,7 @@
       ],
       "why": "the development sandbox image's /usr/local/lib/python3.13/sitecustomize.py (makes zlib load from lib-dynload); setup-python's interpreters ship none. Matched only by path under the interpreter's own stdlib directory AND this sha256."
     }
-  ]
+  ],
+  "_path_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 8): a sys.path entry or a .pth path-line target that exists but is not a directory (a zip, an egg) is not scanned for start-up code, so it fails the listings closed unless its sha256 is pinned here with a reason. Empty on purpose: no interpreter CI uses has one (the stdlib pythonXY.zip entry is normally absent).",
+  "path_files": []
 }

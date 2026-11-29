@@ -1266,6 +1266,70 @@ class Identity(unittest.TestCase):
         finally:
             shutil.rmtree(v)
 
+    def test_a_dot_underscore_pth_beside_the_interpreter_fails_closed(self):
+        """Round 8: CPython 3.11+ honours a ._pth next to the executable; it replaces sys.path entirely."""
+        h = _module()
+        for base_py in [x for x in self.BASE_PYS if "3.12" not in x]:
+            with self.subTest(base_py):
+                v = Path(tempfile.mkdtemp(prefix="hyg-dpth-"))
+                try:
+                    py, sp = self._plain_venv(base_py, v / "venv")
+                    (v / "venv" / "bin" / "python._pth").write_text(".\n")
+                    self.assertIn(f"{v / 'venv' / 'bin' / 'python._pth'} (a ._pth file replaces sys.path)",
+                                  h.check_pth_files(py) or "")
+                finally:
+                    shutil.rmtree(v)
+
+    def test_a_non_directory_path_entry_fails_closed_unless_pinned(self):
+        """Round 8: a zip (or egg) on sys.path is not listed by os.listdir, so its sitecustomize went unscanned; a
+        .pth path line naming a file was skipped silently."""
+        import hashlib, zipfile
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-zip-"))
+        try:
+            py, sp = self._plain_venv(sys.executable, v / "venv")
+            body = b"extra.zip\n"
+            entry = {"name": "zips.pth", "sha256": [hashlib.sha256(body).hexdigest()], "why": "path line"}
+            allow = {"pth_files": self.REAL_PTH + [entry], "stdlib_customize": self.STDLIB_OK, "path_files": []}
+            (sp / "zips.pth").write_bytes(body)
+            with zipfile.ZipFile(sp / "extra.zip", "w") as z:
+                z.writestr("sitecustomize.py", "import os\nos.environ['PYTEST_PLUGINS'] = 'zbm_ci_select'\n")
+            self.assertIn(f"{sp / 'extra.zip'} (a path line of zips.pth that is not a directory; pin its sha256",
+                          h.check_pth_files(py, allow) or "")
+            allow["path_files"] = [{"sha256": [hashlib.sha256((sp / "extra.zip").read_bytes()).hexdigest()],
+                                    "why": "reviewed"}]
+            self.assertIsNone(h.check_pth_files(py, allow))      # exempt only by its pinned sha256
+        finally:
+            shutil.rmtree(v)
+
+    def test_module_pins_see_directories_a_later_pth_adds(self):
+        """Round 8: the module a .pth imports was checked before the directories later .pth files add were gathered;
+        now every copy is checked against the complete set (two passes)."""
+        import hashlib
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-order-"))
+        try:
+            py, sp = self._plain_venv(sys.executable, v / "venv")
+            if (v / "venv" / "lib64").is_symlink():
+                (v / "venv" / "lib64").unlink()          # one site directory: each .pth is read exactly once
+            good = "def x():\n    pass\n"
+            a, z = b"import zbm_shim\n", b"later\n"
+            allow = {"pth_files": self.REAL_PTH + [
+                         {"name": "a-shim.pth", "sha256": [hashlib.sha256(a).hexdigest()],
+                          "modules": {"zbm_shim": [hashlib.sha256(good.encode()).hexdigest()]}, "why": "shim"},
+                         {"name": "z-later.pth", "sha256": [hashlib.sha256(z).hexdigest()], "why": "path line"}],
+                     "stdlib_customize": self.STDLIB_OK}
+            (sp / "a-shim.pth").write_bytes(a)
+            (sp / "zbm_shim.py").write_text(good)
+            (sp / "z-later.pth").write_bytes(z)
+            (sp / "later").mkdir()
+            self.assertIsNone(h.check_pth_files(py, allow))
+            (sp / "later" / "zbm_shim.py").write_text("import os\nos.environ['PYTEST_PLUGINS'] = 'x'\n")
+            self.assertIn(f"{sp / 'later' / 'zbm_shim.py'} (imported by the allowlisted a-shim.pth",
+                          h.check_pth_files(py, allow) or "")
+        finally:
+            shutil.rmtree(v)
+
     def test_a_pth_file_fails_the_run_closed(self):
         """End to end: the run's own interpreter is asked first; the self-test's interpreter must be clean (the
         allowlist's entries) for every other pytest case here to pass, and a .pth it does not know fails."""
