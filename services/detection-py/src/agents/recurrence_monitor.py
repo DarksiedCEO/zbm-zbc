@@ -1,5 +1,5 @@
 """
-Agent: RR-P4 recurrence monitor (MVP spec v0.1, wave 2).
+Agent: RR-P4 recurrence monitor (MVP spec v0.1, wave 2; AEGIS round 1 rulings applied).
 Single job: watch every verified fix once a month and alert when the leak comes back; at each monthly run, also scan
 for leaks no verified fix covers.
 
@@ -24,42 +24,58 @@ Input (``monitor(request)``): a dict with exactly ``client_id``, ``schedule``, `
   ``{"orders": [order, ...]}`` (``zbm_schema.Order`` fields), or ``{"error": "rate_limited" | "fetch_failed"}``.
 Sizes are bounded: at most 60 slots and 60 runs, 500 fixes, 1000 consents, 1000 entries per run, 3 attempts, 5000
 orders per payload and 500 line items per order (zbm_schema bounds them further). T is exactly
-``YYYY-MM-DDTHH:MM:SSZ`` (UTC). Client, fix and business ids are 1-128 ASCII characters ``[A-Za-z0-9][A-Za-z0-9._:-]*`` (order fields
-follow ``zbm_schema``). Strings
-are compared exactly (``type(x) is str``); no Unicode normalisation is applied, so a look-alike, an NFKC variant or an
-invisible character is refused. Order fields are then validated by ``zbm_schema.Order`` (which normalises the case
-and separators of ``status``, as the real connector path does). Any malformed input raises ValueError and nothing
-else; the caller's input is only read, never changed.
+``YYYY-MM-DDTHH:MM:SSZ`` (UTC). Client, fix and business ids are 1-128 ASCII characters
+``[A-Za-z0-9][A-Za-z0-9._:-]*`` (order fields follow ``zbm_schema``). Strings are compared exactly (``type(x) is
+str``); no Unicode normalisation is applied, so a look-alike, an NFKC variant or an invisible character is refused.
+Order fields are then validated by ``zbm_schema.Order``; the monitor itself matches the order status exactly as sent
+(see carts below). Any malformed input raises ValueError and nothing else; the caller's input is only read, never
+changed.
 
-Rules for each due fix at each slot, in this order (the first that applies decides):
+Refixes: of the due fixes for one leak (same business, detector and key) the newest by ``verified_at`` (then fix id)
+is live and every older one is ``superseded`` (kept in each report's history, not checked, no alert). An older fix
+may be superseded only if it recurred at a run no later than the newer fix's ``verified_at``; two due fixes for one
+leak where the older never recurred by then are both live and unrecurred, and raise ValueError.
+
+Rules for each live fix at each slot, in this order (the first that applies decides):
 1. the slot's run was skipped -> unchecked ``run_skipped``;
 2. a contact-type check with no consent valid at the run (granted at or before ``run_at`` and not revoked at or
    before it) -> unchecked ``no_consent``; the consent gate comes before anything else is looked at;
 3. a detector that is not on main (every contact-type detector today) -> unchecked ``detector_unavailable``;
 4. no payload for the business and detector -> unchecked ``missing_data``; an error payload -> unchecked with it;
-5. RR-S3: the fixed fault class seen at any viewport of any attempt -> recurred (evidence: those viewports); else
-   still fixed only when one attempt rendered all three required viewports (360x800, 390x844, 768x1024) and, for a
-   tel fix, showed no phone as an image (behind an image RR-S3 does not judge the tel link); else unchecked
-   ``masked_by_image_phone`` (a full render exists but every one is masked) or ``not_fully_rendered``. Attempts are
-   never pieced together: a viewport missing from one attempt is not filled in from another;
-6. abandoned carts: the orders placed in the run's window (after the previous run that happened, or one month before
-   the first slot, up to ``run_at``) and after the fix was verified. A finding by the detector on one of them ->
-   recurred (evidence: those order ids); else still fixed only when at least one such abandoned cart with a value
-   above zero had a recovery attempt; else unchecked ``no_evidence``.
+5. RR-S3, by fault family (``FAMILIES``, read off the detector: one viewport shows at most one of
+   ``image_only_phone``, ``tel_missing``, ``tel_broken``; ``popup_covers_call`` and ``tap_target_small`` stand
+   alone): any class of the fix's family seen at any viewport of any attempt -> recurred (evidence: those
+   viewports). Otherwise still fixed only when one attempt rendered every viewport it lists, including the three
+   required ones (360x800, 390x844, 768x1024), so the detector's verdict on it is not ``needs_review``; otherwise
+   unchecked ``not_fully_rendered``. Attempts are never pieced together;
+6. abandoned carts are judged by order id, once per fix. The candidates are the orders in the payload placed after
+   the fix's ``verified_at`` that were not judged for this fix at an earlier run, whatever their ``placed_at``: so a
+   cart from a month whose read failed or was skipped, a cart that synced late, and a post-fix cart older than a
+   month are all judged at the next successful read. An unrecovered cart with status exactly ``abandoned_cart``
+   placed less than ``RECOVERY_GRACE`` before ``run_at`` is pending: not judged now, judged at the next read that
+   hands it over. Of the rest, a detector finding -> recurred (evidence: those order ids); else a status that is not
+   exactly one of ``KNOWN_STATUSES`` -> unchecked ``unknown_order_status`` (case and separator variants included:
+   the detector would read ``Abandoned_Cart`` as an abandoned cart, the monitor refuses to guess); else any pending
+   cart -> ``pending`` (no alert); else still fixed only when a judged cart is an abandoned cart worth more than zero
+   with a recovery attempt; else unchecked ``no_evidence``.
 A fault seen always wins over an incomplete render, so a flaky render never hides a recurrence and never becomes one.
 
-The full scan at each run calls each replayed detector once per payload (RR-S3 once per attempt). Every finding that
-is not a due fix's own class is ``newly_found``, with ``known_fix_id`` set when a fix for it exists but was not yet
-due; a business with a due abandoned-cart fix has no newly found carts (carts placed before the fix are the leak that
-was fixed). An error payload is ``unscanned``. A newly found leak is listed again at every run while it lasts.
+The full scan at each run calls each replayed detector once per payload (RR-S3 once per attempt; carts with a known
+status). An RR-S3 finding whose family no live fix of that business covers is ``newly_found``. A cart finding is
+``newly_found`` when the store has no live cart fix; carts are judged by the scan once per order id, from one month
+before the first slot on, with the same pending rule, and an unknown status makes the store ``unscanned``
+(``unknown_order_status``). ``known_fix_id`` names a fix for exactly that class that was not yet due. An error payload
+is ``unscanned``. An RR-S3 leak is listed again at every run while it lasts.
 
 Alerts (never silent): every recurred, unchecked and unscanned entry raises an alert whose deadline is detection time
-+ 24 h. Detection time is the run's ``run_at``; for a skipped slot it is the next run that happened, or ``as_of``.
++ 24 h; pending and superseded entries raise none. Detection time is the run's ``run_at``; for a skipped slot it is
+the next run that happened, or ``as_of``. ``recurrence_alerts`` and ``unchecked_alerts`` are counted separately.
 
-Disclosed limits: RR-S3's page model is the harness's reading of the page (no harness is wired yet); the positive
-"still fixed" test for abandoned carts (a recovered cart with a value above zero) is this module's rule, not the
+Disclosed limits: RR-S3's page model is the harness's reading of the page (no harness is wired yet);
+``RECOVERY_GRACE`` is a guess (UNVERIFIED) until real recovery-flow timing is known; a pending cart the store never
+hands over again is never judged; the positive "still fixed" test for carts is this module's rule, not the
 detector's; contact-type fixes can never be re-checked until their detectors are on main, so they are always
-unchecked; ``newly_found`` is not de-duplicated across runs.
+unchecked; the cart scan ignores carts older than a month before the first slot.
 """
 
 from __future__ import annotations
@@ -71,7 +87,7 @@ from typing import Optional
 
 from agents import abandoned_cart_coverage as cart_detector
 from agents import tap_to_call as tap_detector
-from zbm_schema import ORDER_STATUS_ABANDONED_CART, Order
+from zbm_schema import Order
 
 AGENT = "RR-P4"
 AGENT_ID = "recurrence-monitor-v1"
@@ -82,6 +98,14 @@ CONTACT_DETECTORS = ("RR-S1", "RR-S2", "RR-S6")  # contact the business: need a 
 REPLAYED = (TAP, CART)                          # the detectors on main this monitor replays
 DETECTORS = REPLAYED + CONTACT_DETECTORS
 ERRORS = ("rate_limited", "fetch_failed")
+# RR-S3 fault families, read off tap_to_call._judge: the phone shown as an image, else a missing tel: link, else a
+# malformed one (one viewport shows at most one of the three); the pop-up and the tap target are independent checks.
+FAMILIES = (("image_only_phone", "tel_broken", "tel_missing"), ("popup_covers_call",), ("tap_target_small",))
+FAMILY = {cls: fam for fam in FAMILIES for cls in fam}
+KNOWN_STATUSES = ("abandoned_cart", "cancelled", "completed")
+# UNVERIFIED: how long a store's recovery flow may take to send its first email or text. 24 h is a guess until real
+# recovery-flow timing is measured; an unrecovered cart younger than this is pending, not a leak.
+RECOVERY_GRACE = timedelta(hours=24)
 ALERT_WITHIN = timedelta(hours=24)
 MAX_SLOTS, MAX_FIXES, MAX_CONSENTS, MAX_ENTRIES, MAX_ATTEMPTS, MAX_ORDERS = 60, 500, 1000, 1000, 3, 5000
 MAX_LINE_ITEMS = 500
@@ -102,6 +126,12 @@ class Recurrence:
 
 
 @dataclass(frozen=True)
+class Pending:
+    fix_id: str
+    evidence: tuple                     # the carts still inside RECOVERY_GRACE, sorted
+
+
+@dataclass(frozen=True)
 class Unchecked:
     fix_id: str
     reason: str
@@ -113,7 +143,7 @@ class NewFinding:
     detector: str
     key: str
     evidence: tuple
-    known_fix_id: Optional[str]         # a fix for this leak exists but was not yet due at this slot
+    known_fix_id: Optional[str]         # a fix for exactly this class exists but was not yet due at this slot
 
 
 @dataclass(frozen=True)
@@ -140,8 +170,10 @@ class RunReport:
     alert_deadline: str
     still_fixed: tuple
     recurred: tuple
+    pending: tuple
     unchecked: tuple
     not_yet_due: tuple
+    superseded: tuple
     newly_found: tuple
     unscanned: tuple
     alerts: tuple
@@ -151,8 +183,9 @@ class RunReport:
         return {"slot": self.slot, "ran": self.ran, "detected_at": self.detected_at,
                 "alert_deadline": self.alert_deadline, "still_fixed": list(self.still_fixed),
                 "recurred": [{"fix_id": r.fix_id, "evidence": list(r.evidence)} for r in self.recurred],
+                "pending": [{"fix_id": p.fix_id, "evidence": list(p.evidence)} for p in self.pending],
                 "unchecked": [{"fix_id": u.fix_id, "reason": u.reason} for u in self.unchecked],
-                "not_yet_due": list(self.not_yet_due),
+                "not_yet_due": list(self.not_yet_due), "superseded": list(self.superseded),
                 "newly_found": [{"business_id": f.business_id, "detector": f.detector, "key": f.key,
                                  "evidence": list(f.evidence), "known_fix_id": f.known_fix_id}
                                 for f in self.newly_found],
@@ -163,7 +196,7 @@ class RunReport:
 @dataclass(frozen=True)
 class PlannedSlot:
     slot: str
-    due: tuple                          # fix ids due at this slot
+    due: tuple                          # fix ids due at this slot (superseding is decided while running)
     not_yet_due: tuple
 
 
@@ -172,8 +205,10 @@ class MonitorResult:
     client_id: str
     agent_id: str
     reports: tuple                      # RunReport, one per planned slot, in slot order
-    checks: int                         # due-fix checks made (one per due fix per slot)
+    checks: int                         # live-fix checks made (one per live fix per slot)
     detector_calls: int                 # calls into the replayed detectors
+    recurrence_alerts: int              # the <= 2% false-alert bar is measured on these
+    unchecked_alerts: int               # unchecked fixes and unscanned payloads
     external_calls: int = 0             # cost per run: no network, no LLM
 
 
@@ -250,7 +285,7 @@ def _slots(schedule: object) -> tuple[list[datetime], datetime]:
 
 
 def _fixes(value: object) -> list[_Fix]:
-    out, ids, leaks = [], set(), set()
+    out, ids = [], set()
     for n, f in enumerate(_list(value, MAX_FIXES, "fixes")):
         f = _obj(f, frozenset({"fix_id", "business_id", "detector", "key", "verified_at"}), f"fixes[{n}]")
         det = f["detector"]
@@ -265,10 +300,7 @@ def _fixes(value: object) -> list[_Fix]:
                    det, key, _time(f["verified_at"], f"fixes[{n}].verified_at"))
         if fix.fix_id in ids:
             raise ValueError(f"fix id {fix.fix_id} appears twice")
-        if (fix.business_id, det, key) in leaks:
-            raise ValueError(f"two fixes for the same leak ({fix.business_id}, {det}, {key})")
         ids.add(fix.fix_id)
-        leaks.add((fix.business_id, det, key))
         out.append(fix)
     return out
 
@@ -288,7 +320,8 @@ def _consents(value: object) -> list[tuple]:
     return out
 
 
-def _orders(value: object, run_at: datetime, where: str) -> list[Order]:
+def _orders(value: object, run_at: datetime, where: str) -> list[tuple]:
+    """[(Order, the status exactly as the store sent it)]."""
     out, seen = [], set()
     for n, o in enumerate(_list(value, MAX_ORDERS, f"{where}.orders")):
         here = f"{where}.orders[{n}]"
@@ -312,7 +345,7 @@ def _orders(value: object, run_at: datetime, where: str) -> list[Order]:
         if order.order_id in seen:
             raise ValueError(f"{here}: order id {order.order_id} appears twice")
         seen.add(order.order_id)
-        out.append(order)
+        out.append((order, o["status"]))
     return out
 
 
@@ -337,7 +370,8 @@ def _payload(value: object, det: str, run_at: datetime, where: str):
 
 # ------------------------------------------------------------------ the plan
 def plan(fixes: list, schedule: dict) -> tuple:
-    """The monthly re-check plan: one PlannedSlot per slot at or before ``as_of``. ValueError on malformed input."""
+    """The monthly re-check plan: one PlannedSlot per slot at or before ``as_of``. ValueError on malformed input.
+    Which of two due fixes for one leak is live depends on recurrences, so it is decided by ``monitor``."""
     try:
         slots, _as_of = _slots(schedule)
         return _plan(_fixes(fixes), slots)
@@ -368,22 +402,41 @@ class _Calls:
         self.n = 0
 
 
-def _scan_tap(attempts: list, bid: str, calls: _Calls) -> tuple[dict, bool, bool]:
-    """Run RR-S3 on every attempt: (class -> viewports seen, a full render exists, a full render without an image
-    phone exists)."""
+def _scan_tap(attempts: list, bid: str, calls: _Calls) -> tuple[dict, bool]:
+    """Run RR-S3 on every attempt: (class -> viewports seen, one attempt rendered fully)."""
     seen: dict = {}
-    full = clear = False
+    full = False
     for att in attempts:
         calls.n += 1
         report = tap_detector.detect(att, business_id=bid)
         for f in report.findings:
             seen.setdefault(f.cls, set()).update(f.viewports)
-        rendered = {c.viewport for c in report.viewports if c.rendered}
-        if set(tap_detector.REQUIRED_VIEWPORTS) <= rendered:
+        listed = {c.viewport for c in report.viewports}
+        if report.one_tap_call != "needs_review" and set(tap_detector.REQUIRED_VIEWPORTS) <= listed and \
+                all(c.rendered for c in report.viewports):
             full = True
-            if not any("image_only_phone" in c.faults for c in report.viewports):
-                clear = True
-    return seen, full, clear
+    return seen, full
+
+
+def _waiting(order: Order, raw: str, run_at: datetime) -> bool:
+    return raw == "abandoned_cart" and order.recovery_attempted is False and run_at - order.placed_at < RECOVERY_GRACE
+
+
+def _live(due: list[_Fix], first_back: dict) -> tuple[list[_Fix], list[str]]:
+    """The newest due fix per leak is live; older ones are superseded, and must have recurred in time."""
+    newest: dict = {}
+    superseded = []
+    for f in sorted(due, key=lambda f: (f.verified_at, f.fix_id)):
+        leak = (f.business_id, f.detector, f.key)
+        old = newest.get(leak)
+        if old is not None:
+            back = first_back.get(old.fix_id)
+            if back is None or back > f.verified_at:
+                raise ValueError(f"fixes {old.fix_id} and {f.fix_id} are both live for one leak and the older "
+                                 "has not recurred by the newer one's verification")
+            superseded.append(old.fix_id)
+        newest[leak] = f
+    return list(newest.values()), superseded
 
 
 def _monitor(request: object) -> MonitorResult:
@@ -420,8 +473,11 @@ def _monitor(request: object) -> MonitorResult:
         runs[slot] = (run_at, parsed)
 
     by_id = {f.fix_id: f for f in fixes}
-    calls, checks, reports = _Calls(), 0, []
-    window_start = _add_months(slots[0], -1)
+    judged = {f.fix_id: set() for f in fixes}   # order ids judged for each cart fix
+    scanned: dict = {}                          # order ids judged by the cart scan, per store
+    first_back: dict = {}                       # fix id -> run_at of its first recurrence
+    scan_floor = _add_months(slots[0], -1)
+    calls, checks, n_rec, n_unc, reports = _Calls(), 0, 0, 0, []
     for k, slot in enumerate(slots):
         held = slot in runs
         if held:
@@ -429,9 +485,11 @@ def _monitor(request: object) -> MonitorResult:
         else:
             detected = next((runs[s][0] for s in slots[k + 1:] if s in runs), as_of)
         deadline = detected + ALERT_WITHIN
-        due = [by_id[i] for i in planned[k].due]
-        due_leaks = {(f.business_id, f.detector, f.key) for f in due}
-        still, recurred, unchecked, newly, unscanned = [], [], [], [], []
+        live, superseded = _live([by_id[i] for i in planned[k].due], first_back)
+        families: dict = {}
+        for f in live:
+            families.setdefault((f.business_id, f.detector), set()).add(FAMILY.get(f.key, (f.key,)))
+        still, recurred, pending, unchecked, newly, unscanned = [], [], [], [], [], []
 
         scans: dict = {}
         if held:
@@ -443,12 +501,12 @@ def _monitor(request: object) -> MonitorResult:
                     elif kind == "attempts":
                         scans[(bid, det)] = _scan_tap(body, bid, calls)
                     else:
-                        window = [o for o in body if window_start < o.placed_at <= run_at]
                         calls.n += 1
-                        found = cart_detector.detect(window, client_id=client_id)
-                        scans[(bid, det)] = (window, {f.entity_id for f in found})
+                        found = cart_detector.detect([o for o, raw in body if raw in KNOWN_STATUSES],
+                                                     client_id=client_id)
+                        scans[(bid, det)] = (body, {f.entity_id for f in found})
 
-        for fix in due:
+        for fix in live:
             checks += 1
             if not held:
                 unchecked.append(Unchecked(fix.fix_id, "run_skipped"))
@@ -470,47 +528,67 @@ def _monitor(request: object) -> MonitorResult:
                 continue
             scan = scans[(fix.business_id, fix.detector)]
             if fix.detector == TAP:
-                seen, full, clear = scan
-                if fix.key in seen:
-                    recurred.append(Recurrence(fix.fix_id, tuple(sorted(seen[fix.key]))))
-                elif clear or (full and not fix.key.startswith("tel_")):
-                    still.append(fix.fix_id)
-                else:
-                    unchecked.append(Unchecked(fix.fix_id, "masked_by_image_phone" if full else "not_fully_rendered"))
-            else:
-                window, leaking = scan
-                after = [o for o in window if o.placed_at > fix.verified_at]
-                back = sorted(o.order_id for o in after if o.order_id in leaking)
+                seen, full = scan
+                back = {vp for cls in FAMILY[fix.key] for vp in seen.get(cls, ())}
                 if back:
-                    recurred.append(Recurrence(fix.fix_id, tuple(back)))
-                elif any(o.status == ORDER_STATUS_ABANDONED_CART and o.recovery_attempted and o.subtotal_usd > 0
-                         for o in after):
+                    recurred.append(Recurrence(fix.fix_id, tuple(sorted(back))))
+                elif full:
                     still.append(fix.fix_id)
                 else:
-                    unchecked.append(Unchecked(fix.fix_id, "no_evidence"))
+                    unchecked.append(Unchecked(fix.fix_id, "not_fully_rendered"))
+                continue
+            orders, leaking = scan
+            fresh = [(o, raw) for o, raw in orders if o.order_id not in judged[fix.fix_id]
+                     and o.placed_at > fix.verified_at]
+            wait = [o.order_id for o, raw in fresh if _waiting(o, raw, run_at)]
+            ripe = [(o, raw) for o, raw in fresh if o.order_id not in wait]
+            judged[fix.fix_id].update(o.order_id for o, _raw in ripe)
+            lost = sorted(o.order_id for o, _raw in ripe if o.order_id in leaking)
+            if lost:
+                recurred.append(Recurrence(fix.fix_id, tuple(lost)))
+            elif any(raw not in KNOWN_STATUSES for _o, raw in ripe):
+                unchecked.append(Unchecked(fix.fix_id, "unknown_order_status"))
+            elif wait:
+                pending.append(Pending(fix.fix_id, tuple(sorted(wait))))
+            elif any(raw == "abandoned_cart" and o.recovery_attempted and o.subtotal_usd > 0 for o, raw in ripe):
+                still.append(fix.fix_id)
+            else:
+                unchecked.append(Unchecked(fix.fix_id, "no_evidence"))
+
+        for r in recurred:
+            first_back.setdefault(r.fix_id, detected)
 
         for (bid, det), scan in scans.items():
+            covered = families.get((bid, det), set())
             if det == TAP:
-                found = {cls: tuple(sorted(vps)) for cls, vps in scan[0].items()}
+                found = {cls: tuple(sorted(vps)) for cls, vps in scan[0].items() if FAMILY[cls] not in covered}
             else:
-                found = {CART_KEY: tuple(sorted(scan[1]))} if scan[1] else {}
+                orders, leaking = scan
+                prior = scanned.setdefault(bid, set())
+                fresh = [(o, raw) for o, raw in orders if o.order_id not in prior and o.placed_at > scan_floor
+                         and not _waiting(o, raw, run_at)]
+                prior.update(o.order_id for o, _raw in fresh)
+                if any(raw not in KNOWN_STATUSES for _o, raw in fresh):
+                    unscanned.append(Unscanned(bid, det, "unknown_order_status"))
+                lost = tuple(sorted(o.order_id for o, _raw in fresh if o.order_id in leaking))
+                found = {CART_KEY: lost} if lost and (CART_KEY,) not in covered else {}
             for cls, evidence in found.items():
-                if (bid, det, cls) in due_leaks:
-                    continue
-                known = next((f.fix_id for f in fixes if (f.business_id, f.detector, f.key) == (bid, det, cls)), None)
+                known = next((f.fix_id for f in fixes if f.fix_id in planned[k].not_yet_due
+                              and (f.business_id, f.detector, f.key) == (bid, det, cls)), None)
                 newly.append(NewFinding(bid, det, cls, evidence, known))
 
-        if held:
-            window_start = runs[slot][0]
         at, until = _iso(detected), _iso(deadline)
         recurred.sort(key=lambda r: r.fix_id)
+        pending.sort(key=lambda p: p.fix_id)
         unchecked.sort(key=lambda u: u.fix_id)
         newly.sort(key=lambda f: (f.business_id, f.detector, f.key))
-        unscanned.sort(key=lambda u: (u.business_id, u.detector))
+        unscanned.sort(key=lambda u: (u.business_id, u.detector, u.reason))
         alerts = ([Alert("recurrence", r.fix_id, "leak is back", at, until) for r in recurred]
                   + [Alert("unchecked", u.fix_id, u.reason, at, until) for u in unchecked]
                   + [Alert("unscanned", f"{u.business_id} {u.detector}", u.reason, at, until) for u in unscanned])
-        reports.append(RunReport(_iso(slot), held, at, until, tuple(sorted(still)), tuple(recurred),
-                                 tuple(unchecked), planned[k].not_yet_due, tuple(newly), tuple(unscanned),
-                                 tuple(alerts)))
-    return MonitorResult(client_id, AGENT_ID, tuple(reports), checks, calls.n)
+        n_rec += len(recurred)
+        n_unc += len(unchecked) + len(unscanned)
+        reports.append(RunReport(_iso(slot), held, at, until, tuple(sorted(still)), tuple(recurred), tuple(pending),
+                                 tuple(unchecked), planned[k].not_yet_due, tuple(sorted(superseded)),
+                                 tuple(newly), tuple(unscanned), tuple(alerts)))
+    return MonitorResult(client_id, AGENT_ID, tuple(reports), checks, calls.n, n_rec, n_unc)

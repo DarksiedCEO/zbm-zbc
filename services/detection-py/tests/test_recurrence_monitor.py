@@ -72,9 +72,13 @@ def status_of(rep, fid):
         return "still_fixed"
     if any(x.fix_id == fid for x in rep.recurred):
         return "recurred"
+    if any(x.fix_id == fid for x in rep.pending):
+        return "pending"
     u = [x.reason for x in rep.unchecked if x.fix_id == fid]
     if u:
         return "unchecked:" + u[0]
+    if fid in rep.superseded:
+        return "superseded"
     return "not_yet_due" if fid in rep.not_yet_due else None
 
 
@@ -103,11 +107,18 @@ def _grade(seed):
         stats["checks"] += result.checks
         assert result.external_calls == 0
         for g, w in zip(result.reports, want["runs"]):
-            want_alerts = {(x["fix_id"], "recurrence") for x in w["recurred"]} | \
-                          {(x["fix_id"], "unchecked") for x in w["unchecked"]}
-            got_alerts = {(a.subject, a.kind) for a in g.alerts if a.kind != "unscanned"}
-            stats["false_alerts"] += len(got_alerts - want_alerts)
-            stats["missed_alerts"] += len(want_alerts - got_alerts)
+            want_rec = {x["fix_id"] for x in w["recurred"]}
+            want_unc = {x["fix_id"] for x in w["unchecked"]}
+            got_rec = {a.subject for a in g.alerts if a.kind == "recurrence"}
+            got_unc = {a.subject for a in g.alerts if a.kind == "unchecked"}
+            stats["recurrence_checks"] += len(g.still_fixed) + len(g.recurred) + len(g.pending)
+            stats["false_recurrence_alerts"] += len(got_rec - want_rec)
+            stats["missed_recurrence_alerts"] += len(want_rec - got_rec)
+            stats["false_unchecked_alerts"] += len(got_unc - want_unc)
+            stats["missed_unchecked_alerts"] += len(want_unc - got_unc)
+            assert not ({p.fix_id for p in g.pending} & (got_rec | got_unc))      # pending never alerts
+        stats["recurrence_alerts"] += result.recurrence_alerts
+        stats["unchecked_alerts"] += result.unchecked_alerts
         runs = want["runs"]
         for fid, lab in want["planted"].items():
             if "onset_slot" not in lab:
@@ -126,8 +137,11 @@ def test_dev_seed_matches_the_key_exactly(seed):
     assert s["timelines"] >= 100
     assert s["mismatch"] == 0, s
     assert s["recurrences"] > 80 and s["flagged_next_run"] == s["recurrences"], s     # bar: 100%
-    assert s["missed_alerts"] == 0 and s["false_alerts"] <= 0.02 * s["checks"], s       # bar: <= 2%
-    assert s["false_alerts"] == 0, s
+    # bar: false RECURRENCE alerts <= 2% of the recurrence checks (unchecked alerts are counted on their own)
+    assert s["missed_recurrence_alerts"] == 0 and s["false_recurrence_alerts"] <= 0.02 * s["recurrence_checks"], s
+    assert s["false_recurrence_alerts"] == 0, s
+    assert s["false_unchecked_alerts"] == 0 and s["missed_unchecked_alerts"] == 0, s
+    assert s["recurrence_alerts"] > 80 and s["unchecked_alerts"] > 80, s
 
 
 def test_request_carries_only_what_a_run_sees():
@@ -208,13 +222,36 @@ def test_a_partial_render_still_reports_a_fault_it_saw():
     assert status_of(report(req(runs=[tap_run(S1, partial)])), "fix-tap") == "recurred"
 
 
-def test_phone_as_image_masks_a_tel_fix():
-    masked = pages(**{"390x844": page(phone_display="image", tel_link="missing")})
-    rep = report(req(runs=[tap_run(S1, masked)]))
-    assert status_of(rep, "fix-tap") == "unchecked:masked_by_image_phone"
-    assert [(f.key, f.known_fix_id) for f in rep.newly_found] == [("image_only_phone", None)]
-    popup = report(req(fixes=[fix(key="popup_covers_call")], runs=[tap_run(S1, masked)]))
-    assert status_of(popup, "fix-tap") == "still_fixed"           # only tel fixes are hidden behind an image
+def test_phone_family_recurs_together():
+    """image_only_phone, tel_missing and tel_broken are one family: any of them back is a recurrence of any."""
+    image = pages(**{"390x844": page(phone_display="image", tel_link="ok")})
+    rep_ = report(req(runs=[tap_run(S1, image)]))
+    assert rep_.recurred == (p4.Recurrence("fix-tap", ("390x844",)),) and rep_.newly_found == ()
+    broken = pages(**{"360x800": page(tel_link="malformed")})
+    assert status_of(report(req(fixes=[fix(key="image_only_phone")], runs=[tap_run(S1, broken)])), "fix-tap") == \
+        "recurred"
+    popup = report(req(fixes=[fix(key="popup_covers_call")], runs=[tap_run(S1, image)]))
+    assert status_of(popup, "fix-tap") == "still_fixed"              # other families are not this fix's leak
+    assert [(f.key, f.known_fix_id) for f in popup.newly_found] == [("image_only_phone", None)]
+
+
+def test_families_are_read_off_the_detector():
+    assert {c for fam in p4.FAMILIES for c in fam} == set(tap_to_call.FAULTS)
+    assert p4.FAMILY["tel_missing"] == p4.FAMILY["image_only_phone"] == p4.FAMILY["tel_broken"]
+    assert p4.FAMILY["popup_covers_call"] != p4.FAMILY["tap_target_small"] != p4.FAMILY["tel_missing"]
+
+
+def test_extra_viewport_needs_review_is_unchecked():
+    extra_down = pages(**{"412x915": None})
+    assert tap_to_call.detect(extra_down, business_id=BIZ).one_tap_call == "needs_review"
+    assert status_of(report(req(runs=[tap_run(S1, extra_down)])), "fix-tap") == "unchecked:not_fully_rendered"
+    extra_ok = pages(**{"412x915": page()})
+    assert status_of(report(req(runs=[tap_run(S1, extra_ok)])), "fix-tap") == "still_fixed"
+
+
+def test_image_phone_on_an_extra_viewport_is_a_recurrence_of_a_tel_fix():
+    extra_image = pages(**{"412x915": page(phone_display="image")})
+    assert report(req(runs=[tap_run(S1, extra_image)])).recurred == (p4.Recurrence("fix-tap", ("412x915",)),)
 
 
 def test_tap_target_line():
@@ -246,13 +283,117 @@ def test_pre_fix_and_pre_window_carts_are_not_a_recurrence():
     assert status_of(p4.monitor(r2).reports[1], "fix-cart") == "still_fixed"
 
 
-def test_window_boundaries():
+def test_each_cart_is_judged_once_per_fix():
     cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
-    at_prev = order("ordprev", S1, recovered=False)                 # exactly at the previous run: its window
-    at_now = order("ordnow", S2, recovered=False)                   # exactly at this run: this window
+    leak = order("ordleak", "2026-01-20T00:00:00Z", recovered=False)
+    good = order("orda", "2026-01-21T00:00:00Z")
+    r = req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [leak, good]})]),
+                                run(S2, [entry(SHOP, p4.CART, {"orders": [leak, good, order("ordb", "2026-02-20T00:00:00Z")]})])])
+    reps = p4.monitor(r).reports
+    assert reps[0].recurred == (p4.Recurrence("fix-cart", ("ordleak",)),)
+    assert status_of(reps[1], "fix-cart") == "still_fixed"           # the same cart is not alerted twice
+
+
+# ---------------------------------------------------------------- AEGIS round 1 High: carts keyed by order
+def test_rate_limited_month_then_carried_leak_is_flagged():
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
+    leak = order("ordleak", "2026-02-10T00:00:00Z", recovered=False)    # placed while the read was failing
     r = req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [order("orda", "2026-01-20T00:00:00Z")]})]),
-                                run(S2, [entry(SHOP, p4.CART, {"orders": [at_prev, at_now]})])])
-    assert p4.monitor(r).reports[1].recurred == (p4.Recurrence("fix-cart", ("ordnow",)),)
+                                run(S2, [entry(SHOP, p4.CART, {"error": "rate_limited"})]),
+                                run(S3_, [entry(SHOP, p4.CART, {"orders": [leak, order("ordb", "2026-03-20T00:00:00Z")]})])])
+    reps = p4.monitor(r).reports
+    assert status_of(reps[1], "fix-cart") == "unchecked:rate_limited"
+    assert reps[2].recurred == (p4.Recurrence("fix-cart", ("ordleak",)),)
+
+
+def test_late_synced_cart_is_flagged():
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
+    late = order("ordlate", "2026-01-25T00:00:00Z", recovered=False)    # before the first read, handed over later
+    r = req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [order("orda", "2026-01-20T00:00:00Z")]})]),
+                                run(S2, [entry(SHOP, p4.CART, {"orders": [late]})])])
+    assert p4.monitor(r).reports[1].recurred == (p4.Recurrence("fix-cart", ("ordlate",)),)
+
+
+def test_fix_verified_long_before_the_first_run():
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY, verified="2025-09-01T00:00:00Z")
+    old_leak = order("ordold", "2025-10-15T00:00:00Z", recovered=False)  # post-fix, months before the first run
+    rep_ = report(req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [old_leak]})])]))
+    assert rep_.recurred == (p4.Recurrence("fix-cart", ("ordold",)),)
+
+
+# ---------------------------------------------------------------- recovery grace (UNVERIFIED value)
+def test_recovery_grace_is_a_named_24h_constant():
+    assert p4.RECOVERY_GRACE == timedelta(hours=24)
+    assert "UNVERIFIED" in MODULE.read_text().split("RECOVERY_GRACE = ")[0].rsplit("\n\n", 1)[-1]
+
+
+def _grace_case(placed, later_recovered):
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
+    young = order("ordyoung", placed, recovered=False)
+    runs = [run(S1, [entry(SHOP, p4.CART, {"orders": [young]})])]
+    if later_recovered is not None:
+        runs.append(run(S2, [entry(SHOP, p4.CART, {"orders": [dict(young, recovery_attempted=later_recovered)]})]))
+    return p4.monitor(req(fixes=[cart], runs=runs)).reports
+
+
+def test_cart_inside_the_grace_is_pending_without_an_alert():
+    reps = _grace_case("2026-01-31T09:00:01Z", None)                 # 1 s inside the grace before S1
+    assert reps[0].pending == (p4.Pending("fix-cart", ("ordyoung",)),)
+    assert not [a for a in reps[0].alerts if a.subject == "fix-cart"]
+    assert status_of(_grace_case("2026-01-31T09:00:01Z", True)[1], "fix-cart") == "still_fixed"
+    assert status_of(_grace_case("2026-01-31T09:00:01Z", False)[1], "fix-cart") == "recurred"
+
+
+def test_cart_exactly_on_the_grace_line_is_judged():
+    assert status_of(_grace_case("2026-01-31T09:00:00Z", None)[0], "fix-cart") == "recurred"
+
+
+def test_zero_value_recovered_cart_is_not_evidence():
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
+    zero = order("ordzero", "2026-01-20T00:00:00Z", recovered=True, items=0)
+    rep_ = report(req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [zero]})])]))
+    assert status_of(rep_, "fix-cart") == "unchecked:no_evidence"
+
+
+@pytest.mark.parametrize("status", ["Abandoned_Cart", "abandoned-cart", "ABANDONED_CART", "checkout_open"])
+def test_status_is_matched_exactly(status):
+    cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
+    odd = dict(order("ordodd", "2026-01-20T00:00:00Z", recovered=False), status=status)
+    good = order("orda", "2026-01-21T00:00:00Z")
+    rep_ = report(req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [odd, good]})])]))
+    assert status_of(rep_, "fix-cart") == "unchecked:unknown_order_status"
+    assert rep_.unscanned == (p4.Unscanned(SHOP, p4.CART, "unknown_order_status"),)
+    unfixed = report(req(fixes=[], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [odd]})])]))
+    assert unfixed.newly_found == () and unfixed.unscanned == (p4.Unscanned(SHOP, p4.CART, "unknown_order_status"),)
+
+
+# ---------------------------------------------------------------- refix: the newer fix supersedes a recurred one
+def _refix(second_verified, back_in_first=True):
+    a = fix("fix-a", key="tel_missing")
+    b = fix("fix-b", key="tel_missing", verified=second_verified)
+    first = pages(**{"360x800": page(tel_link="missing")}) if back_in_first else pages()
+    return req(fixes=[a, b], runs=[tap_run(S1, first), tap_run(S2), tap_run(S3_)])
+
+
+def test_newer_fix_supersedes_one_that_recurred():
+    reps = p4.monitor(_refix("2026-02-10T00:00:00Z")).reports
+    assert status_of(reps[0], "fix-a") == "recurred" and "fix-b" in reps[0].not_yet_due
+    assert reps[1].superseded == ("fix-a",) and status_of(reps[1], "fix-b") == "still_fixed"
+    assert not [a for a in reps[1].alerts if a.subject == "fix-a"]
+
+
+@pytest.mark.parametrize("verified,back", [("2026-01-20T00:00:00Z", True),     # newer fix before the recurrence
+                                           ("2026-02-10T00:00:00Z", False)])  # the older never recurred
+def test_two_live_unrecurred_fixes_for_one_leak_are_refused(verified, back):
+    with pytest.raises(ValueError):
+        p4.monitor(_refix(verified, back))
+
+
+def test_alert_counts_are_separate():
+    r = req(fixes=[fix(), fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)],
+            runs=[tap_run(S1, pages(**{"360x800": page(tel_link="missing")}))], as_of="2026-02-15T00:00:00Z")
+    res = p4.monitor(r)
+    assert (res.recurrence_alerts, res.unchecked_alerts) == (1, 1)
 
 
 # ---------------------------------------------------------------- must-never: no contact-type check without consent
@@ -293,7 +434,7 @@ def test_a_revoked_contact_consent_does_not_touch_tap_to_call():
 def test_consent_gate_comes_first():
     """If the gate were dropped or moved after the availability check, the reason would change."""
     src = MODULE.read_text()
-    assert src.index('"no_consent"') < src.index('"detector_unavailable"', src.index("for fix in due:"))
+    assert src.index('"no_consent"') < src.index('"detector_unavailable"', src.index("for fix in live:"))
 
 
 # ---------------------------------------------------------------- plan, scan and the not-yet-due rule
@@ -380,7 +521,6 @@ BAD = {
     "key nfkc variant": _set(["fixes", 0, "key"], "tel_ｍissing"),
     "fix id bool": _set(["fixes", 0, "fix_id"], True),
     "duplicate fix id": _set(["fixes", 1, "fix_id"], "fix-tap"),
-    "duplicate leak": lambda r: r["fixes"].append(fix("fix-two")),
     "fix extra field": _set(["fixes", 0, "note"], "x"),
     "fixes not list": _set(["fixes"], {"a": 1}),
     "consent bad detector": lambda r: r["consents"].append(

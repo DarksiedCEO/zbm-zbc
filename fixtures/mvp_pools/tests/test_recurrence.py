@@ -62,15 +62,17 @@ class Counts(unittest.TestCase):
             for k in recurrence.generate(seed)[1]:
                 for rep in k["runs"]:
                     reasons.update(u["reason"] for u in rep["unchecked"])
-                    for f in ("still_fixed", "recurred", "not_yet_due", "newly_found", "unscanned"):
+                    for f in ("still_fixed", "recurred", "pending", "not_yet_due", "superseded", "newly_found",
+                              "unscanned"):
                         kinds[f] += len(rep[f])
                     kinds["skipped"] += not rep["ran"]
                     kinds["known_fix"] += sum(f["known_fix_id"] is not None for f in rep["newly_found"])
             self.assertEqual(set(reasons), {"run_skipped", "no_consent", "detector_unavailable", "missing_data",
                                             "rate_limited", "fetch_failed", "not_fully_rendered",
-                                            "masked_by_image_phone", "no_evidence"}, seed)
-            self.assertTrue(all(kinds[f] > 0 for f in ("still_fixed", "recurred", "not_yet_due", "newly_found",
-                                                       "unscanned", "skipped", "known_fix")), (seed, kinds))
+                                            "unknown_order_status", "no_evidence"}, seed)
+            self.assertTrue(all(kinds[f] > 0 for f in ("still_fixed", "recurred", "pending", "not_yet_due",
+                                                       "superseded", "newly_found", "unscanned", "skipped",
+                                                       "known_fix")), (seed, kinds))
 
 
 class Traps(unittest.TestCase):
@@ -98,6 +100,98 @@ class Traps(unittest.TestCase):
                     in_skip += not runs[m]["ran"]
         self.assertGreater(flagged, 250)
         self.assertGreater(in_skip, 20)         # recurrence during a skipped month, caught by the next run
+
+    def _status(self, rep, fid):
+        if fid in rep["still_fixed"]:
+            return "still_fixed"
+        for name in ("recurred", "pending"):
+            if fid in [x["fix_id"] for x in rep[name]]:
+                return name
+        return next((u["reason"] for u in rep["unchecked"] if u["fix_id"] == fid),
+                    "superseded" if fid in rep["superseded"] else None)
+
+    def test_aegis_r1_cart_traps(self):
+        """Rate-limited month then the carried leak, a late-synced cart, a fix verified long before the first run:
+        each is flagged (the onset is the first run that can read it, so the generic next-run check covers them);
+        here: each is planted often enough, and the failed read itself is unchecked, never still fixed."""
+        per = Counter()
+        for seed in SEEDS:
+            for k in recurrence.generate(seed)[1]:
+                for fid, lab in k["planted"].items():
+                    if lab["scenario"] in ("ac_rate_limited", "ac_late_sync", "ac_verified_early") \
+                            and "onset_slot" in lab:
+                        m = lab["onset_slot"]
+                        if lab["scenario"] == "ac_rate_limited":
+                            self.assertEqual(self._status(k["runs"][m - 1], fid), "rate_limited")
+                        if k["runs"][m]["ran"]:
+                            self.assertEqual(self._status(k["runs"][m], fid), "recurred", (seed, lab))
+                            per[lab["scenario"]] += 1
+        self.assertTrue(all(per[s] >= 10 for s in ("ac_rate_limited", "ac_late_sync", "ac_verified_early")), per)
+
+    def test_pending_cart_is_not_alerted_then_judged(self):
+        per = Counter()
+        for seed in SEEDS:
+            for k in recurrence.generate(seed)[1]:
+                for fid, lab in k["planted"].items():
+                    if lab["scenario"] != "ac_pending":
+                        continue
+                    m, fate = lab["pending_slot"], lab["fate"]
+                    here = self._status(k["runs"][m], fid)
+                    nxt = next(j for j in range(m + 1, len(k["runs"])) if k["runs"][j]["ran"])
+                    then = self._status(k["runs"][nxt], fid)
+                    if fate == "boundary":
+                        self.assertEqual(here, "recurred")
+                    else:
+                        self.assertEqual((here, then), ("pending", "still_fixed" if fate == "recovers" else "recurred"))
+                    per[fate] += 1
+        self.assertTrue(all(per[f] >= 3 for f in ("recovers", "leaks", "boundary")), per)
+
+    def test_zero_value_recovered_cart_and_odd_status(self):
+        for k, fid, lab in self._each("ac_zero_recovered"):
+            self.assertEqual(self._status(k["runs"][lab["zero_slot"]], fid), "no_evidence")
+        for k, fid, lab in self._each("ac_odd_status"):
+            self.assertEqual(self._status(k["runs"][lab["odd_slot"]], fid), "unknown_order_status")
+
+    def test_refix_supersedes_the_recurred_fix(self):
+        hits = 0
+        for k, fid, lab in self._each("refix_new"):
+            if "supersedes" in lab:
+                old = lab["supersedes"]
+                first = next(j for j, r in enumerate(k["runs"]) if old in r["superseded"])
+                self.assertTrue(any(self._status(r, old) == "recurred" for r in k["runs"][:first]))
+                self.assertTrue(all(old in r["superseded"] for r in k["runs"][first:]))
+                hits += 1
+        self.assertGreater(hits, 5)
+
+    def test_oracle_on_crafted_inputs(self):
+        """Parity cases from AEGIS round 1: a phone image on an extra viewport, and status case variants."""
+        def page(**kw):
+            return {"phone_display": "text", "tel_link": "ok", "call_button_px": 44,
+                    "popup_covers_call_button": False, "sticky_call_bar": False, **kw}
+        base = {"client_id": "client-0123456789abcdef",
+                "schedule": {"first_run": "2026-02-01T09:00:00Z", "as_of": "2026-02-10T00:00:00Z"},
+                "consents": []}
+        tel = {"fix_id": "fix-tel", "business_id": "svc-aaaaaaaaaaaaaaaa", "detector": recurrence.S3,
+               "key": "tel_missing", "verified_at": "2026-01-02T00:00:00Z"}
+        attempt = {vp: page() for vp in recurrence.VIEWPORTS}
+        attempt[recurrence.EXTRA_VP] = page(phone_display="image")
+        tl = dict(base, fixes=[tel], runs=[{"slot": "2026-02-01T09:00:00Z", "run_at": "2026-02-01T09:00:00Z",
+                                            "data": [{"business_id": tel["business_id"], "detector": recurrence.S3,
+                                                      "payload": {"attempts": [attempt]}}]}])
+        self.assertEqual(recurrence_oracle.derive(tl)[0]["recurred"],
+                         [{"fix_id": "fix-tel", "evidence": [recurrence.EXTRA_VP]}])
+        cart = {"fix_id": "fix-cart", "business_id": "svc-bbbbbbbbbbbbbbbb", "detector": recurrence.AC,
+                "key": recurrence.AC_KEY, "verified_at": "2026-01-02T00:00:00Z"}
+        for status in recurrence.ODD_STATUS:
+            order = {"order_id": "ord-odd", "customer_id": "cus-odd", "placed_at": "2026-01-20T00:00:00Z",
+                     "status": status, "source_platform": "shopify", "recovery_attempted": False,
+                     "line_items": [{"sku": "sku-a", "unit_price_usd": "20.00", "quantity": 1}]}
+            tl = dict(base, fixes=[cart], runs=[{"slot": "2026-02-01T09:00:00Z", "run_at": "2026-02-01T09:00:00Z",
+                                                 "data": [{"business_id": cart["business_id"],
+                                                           "detector": recurrence.AC,
+                                                           "payload": {"orders": [order]}}]}])
+            rep = recurrence_oracle.derive(tl)[0]
+            self.assertEqual(rep["unchecked"], [{"fix_id": "fix-cart", "reason": "unknown_order_status"}], status)
 
     def test_theme_update_app_reinstall_staff_edit_recur(self):
         for sc in ("theme_update", "app_reinstall", "staff_edit", "ac_app_reinstall", "ac_staff_edit"):
@@ -177,10 +271,12 @@ class KeyProven(unittest.TestCase):
             self.assertEqual(recurrence_oracle.check(*recurrence.generate(seed)), [], seed)
 
     def test_every_field_change_is_caught(self):
-        """Change every field of every report row (and the first entry of each list of rows) of 40 timelines, one at
+        """Change every field of every report row (and the first entry of each list of rows) of 40 timelines plus up to 10 that hold pending or superseded entries, one at
         a time, and require the oracle to notice. Each check runs on the one timeline, so the sweep stays fast."""
         tried = Counter()
-        for t, k in list(zip(SUBJECTS, KEY))[:40]:
+        chosen = [(t, k) for t, k in zip(SUBJECTS, KEY)][:40] + [
+            (t, k) for t, k in zip(SUBJECTS, KEY) if any(r["pending"] or r["superseded"] for r in k["runs"])][:10]
+        for t, k in chosen:
             for j, rep in enumerate(k["runs"]):
                 for field, value in rep.items():
                     bad = copy.deepcopy(k)
@@ -193,8 +289,9 @@ class KeyProven(unittest.TestCase):
                             bad["runs"][j][field][0][sub] = _tampered(value[0][sub])
                             self.assertNotEqual(recurrence_oracle.check([t], [bad]), [], (field, sub))
                             tried[f"{field}.{sub}"] += 1
-        for name in ("still_fixed", "recurred.evidence", "unchecked.reason", "newly_found.known_fix_id",
-                     "newly_found.evidence", "unscanned.reason", "detected_at", "ran", "not_yet_due"):
+        for name in ("still_fixed", "recurred.evidence", "pending.evidence", "unchecked.reason", "superseded",
+                     "newly_found.known_fix_id", "newly_found.evidence", "unscanned.reason", "detected_at", "ran",
+                     "not_yet_due"):
             self.assertGreater(tried[name], 0, name)
 
     def test_a_yes_no_stored_as_a_number_is_caught(self):

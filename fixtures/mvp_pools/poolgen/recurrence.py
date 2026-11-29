@@ -3,8 +3,8 @@
 Each timeline is one client: the fixes RR-P1 verified (which detector, which business, which leak class, when),
 the consent records on file, a monthly schedule (first run and "now"), and the data each monthly run read (one entry
 per business and detector). A run that was skipped has no record at all. The monitor must say, per scheduled run and
-per fix, whether the fix still holds, whether the leak came back, or that it could not tell (and alert); and it must
-list the leaks the run's full scan found that no verified fix covers.
+per fix, whether the fix still holds, whether the leak came back, whether a cart is still pending its recovery flow,
+or that it could not tell (and alert); and it must list the leaks the run's full scan found that no fix covers.
 
 Detectors in the data are the two that are on main in detection-py and fit a monthly re-check:
 - ``tap-to-call-v1`` (RR-S3): the harness's mobile page model per viewport, one or more render attempts per run;
@@ -12,18 +12,24 @@ Detectors in the data are the two that are on main in detection-py and fit a mon
 Fixes for the contact-type detectors RR-S1 (form test) and RR-S2 (after-hours call test) also appear: neither is on
 main, and each needs a valid consent record at re-check time.
 
-Planted, per fix (``SCENARIOS``): a fix that holds; a recurrence after a theme update, an app reinstall or a staff
-edit; a recurrence that is fixed again; a flaky page that is NOT a recurrence (a render that failed on the first
-attempt and succeeded on the retry); a page that never fully rendered; a rate-limited read; a business missing from
-the run's data; a tel fix masked by a phone shown as an image; a different fault on a fixed page (newly found, not a
-recurrence); a fix verified mid-timeline; abandoned-cart months with no evidence either way; stale pre-fix orders;
-consent revoked for a contact-type fix; about half the stores' payloads repeat the previous run's orders (outside the
-window). Per timeline: about a third skip one scheduled month, and unfixed businesses (clean or leaking) give the full
-scan something to find.
+Planted, per fix (``SCENARIOS``). RR-S3: a fix that holds; a recurrence after a theme update, an app reinstall or a
+staff edit; a recurrence that goes away again; a recurrence followed by a NEW verified fix for the same leak (the old
+fix is superseded); a flaky first render with a clean retry (NOT a recurrence); a page never fully rendered; an extra
+viewport not rendered, or a phone image on an extra viewport; a rate-limited read; a business missing from a run; a
+different class of the same family (phone shown as an image after a tel fix: a recurrence); a fault of another family
+(newly found, not a recurrence); a fix verified mid-timeline. Carts: a fix that holds; a recurrence after an app
+reinstall or a staff edit; a month with no evidence; stale pre-fix orders; a rate-limited read followed by the
+carried leak; a late-synced cart (placed before the store's last read, first seen now); a fix verified long before
+the first run, with a post-fix leak older than a month; a cart still inside the recovery grace (pending, then
+recovered or not; one exactly on the grace line); an order status that is not exactly a known one; a zero-value
+recovered cart; a fix verified mid-timeline. Consent: revoked or valid for a contact-type fix. About half the stores'
+payloads repeat earlier orders. Per timeline: about a third skip one scheduled month, and unfixed businesses (clean or
+leaking) give the full scan something to find.
 
-Ground truth is planted: the answer row is computed here from the planted state, not by judging the data;
-``recurrence_oracle.py`` re-derives it from the data alone. Ids are letters only (no digit runs for the fixture
-number scan) except ``business_id`` and ``client_id``, which use the pool's generated id shapes.
+Ground truth: each order and page fault is planted with its fate; the answer row is computed here by bookkeeping over
+the planted rows (``_answer``), and ``recurrence_oracle.py`` re-derives it from the rendered data alone with its own
+code. Ids are letters only (no digit runs for the fixture number scan) except ``business_id`` and ``client_id``,
+which use the pool's generated id shapes.
 """
 
 from __future__ import annotations
@@ -41,12 +47,21 @@ CONTACT = ("RR-S1", "RR-S2")
 CONTACT_CLASSES = {"RR-S1": ("form_dead_endpoint", "form_mail_to_spam", "form_slow_reply"),
                    "RR-S2": ("ah_voicemail_full", "ah_no_answer", "ah_slow_callback")}
 VIEWPORTS = ("360x800", "390x844", "768x1024")
+EXTRA_VP = "412x915"
 S3_FAULTS = ("image_only_phone", "popup_covers_call", "tap_target_small", "tel_broken", "tel_missing")
+FAMILY = {"image_only_phone": "phone", "tel_missing": "phone", "tel_broken": "phone",
+          "popup_covers_call": "popup", "tap_target_small": "target"}
 AC_KEY = "abandoned_cart_coverage"
-RECURRING = ("theme_update", "app_reinstall", "staff_edit", "refixed", "ac_app_reinstall", "ac_staff_edit")
-SCENARIOS = ("holds", "theme_update", "app_reinstall", "staff_edit", "refixed", "flaky_ok", "flaky_unrendered",
-             "rate_limited", "missing_data", "masked", "other_fault", "verified_mid",
+KNOWN_STATUS = ("abandoned_cart", "completed", "cancelled")
+ODD_STATUS = ("Abandoned_Cart", "abandoned-cart", "ABANDONED_CART", "checkout_open")
+GRACE = timedelta(hours=24)          # the monitor's RECOVERY_GRACE; planted on both sides of the line
+RECURRING = ("theme_update", "app_reinstall", "staff_edit", "refixed", "refix_new", "phone_family",
+             "extra_viewport", "ac_app_reinstall", "ac_staff_edit")
+SCENARIOS = ("holds", "theme_update", "app_reinstall", "staff_edit", "refixed", "refix_new", "flaky_ok",
+             "flaky_unrendered", "extra_viewport", "rate_limited", "missing_data", "phone_family", "other_fault",
+             "verified_mid",
              "ac_holds", "ac_app_reinstall", "ac_staff_edit", "ac_no_evidence", "ac_stale", "ac_rate_limited",
+             "ac_late_sync", "ac_verified_early", "ac_pending", "ac_odd_status", "ac_zero_recovered",
              "ac_verified_mid", "consent_revoked", "consent_valid")
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 _LETTERS = "abcdefghijklmnopqrstuvwxyz"
@@ -67,14 +82,23 @@ def add_months(t: datetime, k: int) -> datetime:
     return t.replace(year=t.year + m // 12, month=m % 12 + 1)
 
 
-# ------------------------------------------------------------------ planted state per business
+def _within(s: Stream, lo: datetime, hi: datetime) -> datetime:
+    """A minute in (lo, hi]."""
+    span = int((hi - lo).total_seconds() // 60)
+    if span < 1:
+        raise AssertionError("empty planting window")       # a generator bug, never data
+    return lo + timedelta(minutes=s.between(1, span))
+
+
+# ------------------------------------------------------------------ RR-S3 pages
 class S3Plan:
-    """Per slot: faults {class: set(viewports)}, render mode, read error, absent from the data."""
+    """Per slot: faults {class: set(viewports)}, render mode, extra viewport, read error, absent from the data."""
 
     def __init__(self, n: int):
         self.faults = [dict() for _ in range(n)]
         self.render = ["ok"] * n            # ok | flaky_ok | unrendered
-        self.flaky_vp = [None] * n          # the viewport the first attempt failed to render (flaky_ok)
+        self.flaky_vp = [None] * n
+        self.extra = [None] * n             # None | "rendered" | "unrendered"
         self.error = [None] * n
         self.absent = [False] * n
 
@@ -82,23 +106,8 @@ class S3Plan:
         self.faults[k].setdefault(cls, set()).update(vps)
 
 
-class ACPlan:
-    """Per slot: how many unrecovered (leaking) and recovered abandoned carts, plus traps."""
-
-    def __init__(self, n: int):
-        self.leak = [0] * n
-        self.recovered = [1] * n
-        self.zero_subtotal = [False] * n
-        self.error = [None] * n
-        self.stale = False                  # pre-fix unrecovered orders carried in every payload
-        self.residue = None                 # slot whose window holds pre-fix orders (verified mid-window)
-
-    def counts(self, cover: list[int]) -> tuple[int, int]:
-        """Carts are orders: a run after a skipped month reads the skipped month's carts too."""
-        return sum(self.leak[m] for m in cover), sum(self.recovered[m] for m in cover)
-
-
-def _s3_scenario(s: Stream, plan: S3Plan, sc: str, key: str, n: int, onset: int, skip) -> None:
+def _s3_scenario(s: Stream, plan: S3Plan, sc: str, key: str, n: int, onset: int, skip, held) -> None:
+    free = [k for k in range(n) if k != skip]
     if sc == "theme_update":
         for k in range(onset, n):
             plan.add(k, key, VIEWPORTS)
@@ -114,9 +123,10 @@ def _s3_scenario(s: Stream, plan: S3Plan, sc: str, key: str, n: int, onset: int,
         vps = s.shuffled(VIEWPORTS)[: s.between(1, 3)]
         for k in range(onset, min(n, onset + 2)):
             plan.add(k, key, vps)
+    elif sc == "refix_new":
+        plan.add(onset, key, s.shuffled(VIEWPORTS)[: s.between(1, 3)])      # back for one month, then fixed anew
     elif sc == "flaky_ok":
-        months = [k for k in range(n) if k != skip]
-        for k in s.shuffled(months)[: s.between(1, 3)]:
+        for k in s.shuffled(free)[: s.between(1, 3)]:
             plan.render[k] = "flaky_ok"
             plan.flaky_vp[k] = s.pick(VIEWPORTS)
         if s.chance(1, 3):                  # the retry shows the fault the failed first attempt could not
@@ -125,20 +135,29 @@ def _s3_scenario(s: Stream, plan: S3Plan, sc: str, key: str, n: int, onset: int,
                 for j in range(k, n):
                     plan.add(j, key, [plan.flaky_vp[k]])
     elif sc == "flaky_unrendered":
-        k = s.pick([k for k in range(n) if k != skip])
-        plan.render[k] = "unrendered"
+        plan.render[s.pick(free)] = "unrendered"
+    elif sc == "extra_viewport":
+        for k in range(n):
+            plan.extra[k] = "rendered" if s.chance(1, 2) else None
+        if s.chance(1, 2):                  # the fix's family shows up on the extra viewport only
+            cls = "image_only_phone" if FAMILY[key] == "phone" else key
+            for k in range(onset, n):
+                plan.extra[k] = "rendered"
+                plan.add(k, cls, [EXTRA_VP])
+        else:                               # the extra viewport fails to render: the detector says needs_review
+            for k in s.shuffled(free)[: s.between(1, 2)]:
+                plan.extra[k] = "unrendered"
     elif sc == "rate_limited":
-        k = s.pick([k for k in range(n) if k != skip])
-        plan.error[k] = "rate_limited" if s.chance(2, 3) else "fetch_failed"
+        plan.error[s.pick(free)] = "rate_limited" if s.chance(2, 3) else "fetch_failed"
     elif sc == "missing_data":
-        plan.absent[s.pick([k for k in range(n) if k != skip])] = True
-    elif sc == "masked":
+        plan.absent[s.pick(free)] = True
+    elif sc == "phone_family":
+        cls = s.pick([c for c in ("image_only_phone", "tel_missing", "tel_broken") if c != key])
         vp = s.pick(VIEWPORTS)
         for k in range(onset, n):
-            plan.add(k, "image_only_phone", [vp])
+            plan.add(k, cls, [vp])
     elif sc == "other_fault":
-        other = s.pick([c for c in S3_FAULTS if c != key and not (key.startswith("tel_") and c == "image_only_phone")
-                        and not (key.startswith("tel_") and c.startswith("tel_"))])
+        other = s.pick([c for c in S3_FAULTS if FAMILY[c] != FAMILY[key]])
         vps = s.shuffled(VIEWPORTS)[: s.between(1, 2)]
         for k in range(onset, n):
             plan.add(k, other, vps)
@@ -146,10 +165,15 @@ def _s3_scenario(s: Stream, plan: S3Plan, sc: str, key: str, n: int, onset: int,
 
 def _s3_attempts(s: Stream, plan: S3Plan, k: int) -> list[dict]:
     """Render the planted state into the harness's page model, one dict per render attempt."""
+    vps = VIEWPORTS + ((EXTRA_VP,) if plan.extra[k] else ())
+
     def full():
         out = {}
-        for vp in VIEWPORTS:
-            here = {c for c, vps in plan.faults[k].items() if vp in vps}
+        for vp in vps:
+            if vp == EXTRA_VP and plan.extra[k] == "unrendered":
+                out[vp] = None
+                continue
+            here = {c for c, v in plan.faults[k].items() if vp in v}
             tel = ("missing" if "tel_missing" in here else "malformed" if "tel_broken" in here else "ok")
             if "image_only_phone" in here and s.chance(1, 3):
                 tel = s.pick(["ok", "missing"])  # behind an image the tel link is not judged
@@ -176,44 +200,111 @@ def _s3_attempts(s: Stream, plan: S3Plan, k: int) -> list[dict]:
     return [a, b]
 
 
-def _orders(s: Stream, seed: str, bid: str, k: int, lo: datetime, hi: datetime, plan: ACPlan,
-            verified_at: datetime | None, cover: list[int]) -> list[dict]:
-    """Orders placed in the window (lo, hi]; leak-relevant ones after verified_at unless planted as residue."""
-    after = verified_at if verified_at is not None and lo < verified_at < hi else lo
-    span = int((hi - after).total_seconds() // 60)
+# ------------------------------------------------------------------ carts
+class Store:
+    """A store's planted carts per month and every order it has ever handed over (``rows``, current state)."""
 
-    def when(start: datetime, minutes: int) -> datetime:
-        return start + timedelta(minutes=s.between(1, max(1, minutes)))
+    def __init__(self, n: int):
+        self.leak = [0] * n
+        self.recovered = [1] * n
+        self.zero_sub = [False] * n         # an unrecovered cart with no line items: never a finding
+        self.zero_rec = [False] * n         # a recovered cart with no line items: never evidence
+        self.error = [None] * n
+        self.late = [False] * n             # plant a late-synced unrecovered cart at the next read that can hold one
+        self.pending = [None] * n           # None | "recovers" | "leaks" | "boundary"
+        self.odd = [False] * n
+        self.stale = False
+        self.early = 0                      # post-fix leaks older than the month before the first run
+        self.residue = None
+        self.carry = False
+        self.rows: dict = {}                # order id -> row (planted state as last handed over)
+        self.fates: dict = {}               # pending order id -> "recovers" | "leaks"
+        self.last_ok = None                 # (index, run_at) of the last successful read
+        self.late_due = False
+        self.stale_ids: list = []
+        self.counter = 0
 
-    rows, n = [], 0
 
-    def order(status: str, recovered: bool, placed: datetime, items: int = 1) -> None:
-        nonlocal n
-        n += 1
-        rows.append({"order_id": letters_id("ord", seed, bid, k, n), "customer_id": letters_id("cus", seed, bid, k, n),
-                     "placed_at": iso(placed), "status": status, "source_platform": "shopify",
-                     "recovery_attempted": recovered,
-                     "line_items": [{"sku": letters_id("sku", seed, bid, k, n, j),
-                                     "unit_price_usd": f"{s.between(5, 240)}.{s.between(0, 99):02d}",
-                                     "quantity": s.between(1, 3)} for j in range(items)]})
+def _row(s: Stream, seed: str, bid: str, store: Store, placed: datetime, status: str, recovered: bool,
+         items: int = 1) -> dict:
+    store.counter += 1
+    n = store.counter
+    row = {"order_id": letters_id("ord", seed, bid, n), "customer_id": letters_id("cus", seed, bid, n),
+           "placed_at": iso(placed), "status": status, "source_platform": "shopify", "recovery_attempted": recovered,
+           "line_items": [{"sku": letters_id("sku", seed, bid, n, j),
+                           "unit_price_usd": f"{s.between(5, 240)}.{s.between(0, 99):02d}",
+                           "quantity": s.between(1, 3)} for j in range(items)]}
+    store.rows[row["order_id"]] = row
+    return row
 
-    leak, recovered = plan.counts(cover)
-    for _ in range(leak):
-        order("abandoned_cart", False, when(after, span))
-    for _ in range(recovered):
-        order("abandoned_cart", True, when(after, span))
-    for _ in range(s.between(0, 3)):
-        order("completed", False, when(lo, int((hi - lo).total_seconds() // 60)), s.between(1, 2))
-    if plan.zero_subtotal[k]:
-        order("abandoned_cart", False, when(after, span), 0)       # nothing to recover: not a finding
-    if plan.stale and verified_at is not None:
-        order("abandoned_cart", False, verified_at - timedelta(days=s.between(2, 20)))   # before the window
-    if plan.residue == k and verified_at is not None:
-        order("abandoned_cart", False, lo + timedelta(minutes=max(1, int((verified_at - lo).total_seconds() // 60) - 5)))
-    return s.shuffled(rows)
+
+def _read(s: Stream, seed: str, bid: str, store: Store, k: int, hi: datetime, window0: datetime,
+          verified: datetime | None) -> list[dict]:
+    """One successful read at run k: new orders for every month since the store's last successful read (so a failed
+    or skipped read loses nothing), the pending carts again with their outcome, the stale ones, and, for carrying
+    stores, everything handed over before. Returns a snapshot of the rows as handed over now."""
+    last_idx, lo = store.last_ok if store.last_ok else (-1, window0)
+    leak_hi = hi - GRACE
+    # carts go after the fix; a fix verified less than the grace before this read is not due here yet
+    after = verified if verified is not None and lo < verified < leak_hi - timedelta(minutes=1) else lo
+    new = []
+    for m in range(last_idx + 1, k + 1):
+        for _ in range(store.leak[m]):
+            new.append(_row(s, seed, bid, store, _within(s, after, leak_hi), "abandoned_cart", False))
+        for _ in range(store.recovered[m]):
+            new.append(_row(s, seed, bid, store, _within(s, after, hi), "abandoned_cart", True))
+        for _ in range(s.between(0, 2)):
+            new.append(_row(s, seed, bid, store, _within(s, lo, hi), s.pick(("completed", "cancelled")), False))
+        if store.zero_sub[m]:
+            new.append(_row(s, seed, bid, store, _within(s, after, leak_hi), "abandoned_cart", False, 0))
+        if store.zero_rec[m]:
+            new.append(_row(s, seed, bid, store, _within(s, after, hi), "abandoned_cart", True, 0))
+        if store.odd[m]:
+            new.append(_row(s, seed, bid, store, _within(s, after, leak_hi), s.pick(ODD_STATUS), s.chance(1, 2)))
+        store.late_due = store.late_due or store.late[m]
+        fate = store.pending[m]
+        if fate == "boundary":                          # exactly on the grace line: judged now, a leak
+            new.append(_row(s, seed, bid, store, leak_hi, "abandoned_cart", False))
+        elif fate is not None and m == k:               # inside the grace: pending, re-judged at the next read
+            row = _row(s, seed, bid, store, leak_hi + timedelta(minutes=s.between(1, 1440)), "abandoned_cart", False)
+            store.fates[row["order_id"]] = fate
+            new.append(row)
+    if store.late_due and store.last_ok is not None and verified is not None and \
+            store.last_ok[1] - timedelta(days=2) > verified:
+        # placed before the store's last successful read, handed over only now
+        new.append(_row(s, seed, bid, store, _within(s, max(verified, store.last_ok[1] - timedelta(days=20)),
+                                                     store.last_ok[1] - timedelta(hours=1)), "abandoned_cart", False))
+        store.late_due = False
+    if store.last_ok is None and verified is not None:
+        if store.stale:
+            for _ in range(s.between(1, 2)):
+                row = _row(s, seed, bid, store, verified - timedelta(days=s.between(2, 20)), "abandoned_cart", False)
+                store.stale_ids.append(row["order_id"])
+        for _ in range(store.early):
+            new.append(_row(s, seed, bid, store, _within(s, verified, add_months(window0, -1)), "abandoned_cart",
+                            False))
+    if store.residue == k and verified is not None:
+        new.append(_row(s, seed, bid, store, verified - timedelta(minutes=5), "abandoned_cart", False))
+    ids = [r["order_id"] for r in new]
+    for oid, fate in list(store.fates.items()):
+        if oid not in ids:                              # a cart pending at the last read, now with its outcome
+            store.rows[oid]["recovery_attempted"] = fate == "recovers"
+            del store.fates[oid]
+            ids.append(oid)
+    for oid in store.rows:
+        if oid not in ids and (store.carry or oid in store.stale_ids):
+            ids.append(oid)
+    store.last_ok = (k, hi)
+    return [dict(store.rows[i], line_items=[dict(li) for li in store.rows[i]["line_items"]]) for i in s.shuffled(ids)]
 
 
 # ------------------------------------------------------------------ one timeline
+def _pick_free(s: Stream, n: int, skip, lo: int = 0, hi: int | None = None, need_next: bool = False) -> int:
+    hi = n - 1 if hi is None else hi
+    opts = [k for k in range(lo, hi + 1) if k != skip and (not need_next or (k + 1 < n and k + 1 != skip))]
+    return s.pick(opts)
+
+
 def _timeline(seed: str, i: int, deck: list[str]):
     s = Stream(f"{POOL_ID}|{seed}|timeline|{i}")
     n = s.between(6, 9)
@@ -227,60 +318,96 @@ def _timeline(seed: str, i: int, deck: list[str]):
     client = common.opaque_id("client", seed, POOL_ID, i)
 
     fixes, consents, labels = [], [], {}
-    s3_plans, ac_plans, fix_rows = {}, {}, []
+    s3_plans, stores = {}, {}
     for j, sc in enumerate(deck):
         fs = s.child(f"fix{j}")
         bid = common.opaque_id("svc", seed, POOL_ID, i, j)
         fid = letters_id("fix", seed, i, j)
-        onset = (skip if skip is not None and sc in RECURRING and fs.chance(1, 2) else fs.between(1, n - 1))
+        onset = (skip if skip is not None and sc in RECURRING and sc != "refix_new" and fs.chance(1, 2)
+                 else fs.between(1, n - 1))
         verified = window0 + timedelta(days=fs.between(1, 25), minutes=fs.between(0, 1439))
+        labels[fid] = {"scenario": sc}
         if sc in ("verified_mid", "ac_verified_mid"):
             mid = fs.pick([m for m in range(1, n) if skip not in (m, m - 1)])
             # verified after run mid-1 and before slot mid (or exactly at slot mid: not yet due there)
             verified = (slots[mid] if fs.chance(1, 4) else
                         run_at[mid - 1] + timedelta(minutes=fs.between(60, 60 * 24 * 20)))
-            labels[fid] = {"scenario": sc, "verified_slot": mid}
-        else:
-            labels[fid] = {"scenario": sc}
+            labels[fid]["verified_slot"] = mid
+        if sc == "ac_verified_early":
+            verified = add_months(first, -fs.between(3, 6)) + timedelta(minutes=fs.between(0, 9000))
+        if sc == "refix_new":
+            onset = _pick_free(fs, n, skip, 0, n - 2, need_next=True)
         if sc.startswith("consent"):
             det = CONTACT[fs.below(2)]
             key = fs.pick(CONTACT_CLASSES[det])
             granted = verified - timedelta(days=fs.between(1, 30))
             revoked = None
             if sc == "consent_revoked":
-                m = fs.between(1, n - 1)
-                m = m if m != skip else (m + 1 if m + 1 < n else m - 1)
-                anchor = run_at[m] if run_at[m] is not None else slots[m]
-                revoked = anchor if fs.chance(1, 3) else anchor - timedelta(hours=fs.between(1, 400))
+                m = _pick_free(fs, n, skip, 1)
+                revoked = run_at[m] if fs.chance(1, 3) else run_at[m] - timedelta(hours=fs.between(1, 400))
                 revoked = max(revoked, verified + timedelta(minutes=1))
             consents.append({"business_id": bid, "detector": det, "granted_at": iso(granted),
                              "revoked_at": None if revoked is None else iso(revoked)})
         elif sc.startswith("ac_"):
             det, key = AC, AC_KEY
-            plan = ACPlan(n)
+            st = Store(n)
+            st.carry = fs.chance(1, 2)
             for k in range(n):
-                plan.recovered[k] = fs.between(1, 3)
-                plan.zero_subtotal[k] = fs.chance(1, 6)
+                st.recovered[k] = fs.between(1, 3)
+                st.zero_sub[k] = fs.chance(1, 6)
             if sc == "ac_app_reinstall":
                 for k in range(onset, n):
-                    plan.leak[k] = fs.between(1, 3)
+                    st.leak[k] = fs.between(1, 3)
             elif sc == "ac_staff_edit":
                 for k in range(onset, min(n, onset + fs.between(1, 2))):
-                    plan.leak[k] = fs.between(1, 2)
+                    st.leak[k] = fs.between(1, 2)
             elif sc == "ac_no_evidence":
-                k = fs.pick([k for k in range(n) if k != skip])
-                plan.recovered[k] = 0
+                k = _pick_free(fs, n, skip)
+                st.recovered[k] = 0
+                if k > 0:
+                    st.recovered[k - 1] = 0 if k - 1 == skip else st.recovered[k - 1]
+            elif sc == "ac_zero_recovered":
+                k = _pick_free(fs, n, skip)
+                st.recovered[k] = 0
+                if k - 1 == skip:
+                    st.recovered[k - 1] = 0
+                st.zero_rec[k] = True
+                labels[fid]["zero_slot"] = k
             elif sc == "ac_stale":
-                plan.stale = True
+                st.stale = True
             elif sc == "ac_rate_limited":
-                plan.error[fs.pick([k for k in range(n) if k != skip])] = "rate_limited"
+                m = _pick_free(fs, n, skip, 0, n - 2, need_next=True)
+                st.error[m] = "rate_limited"
+                if fs.chance(2, 3):                     # the leak placed while the read failed, read next month
+                    st.leak[m] = fs.between(1, 2)
+                    labels[fid]["onset_slot"] = m + 1      # readable from the next read (m is unchecked)
+            elif sc == "ac_late_sync":
+                m = _pick_free(fs, n, skip, 1)
+                st.late[m] = True
+                labels[fid]["onset_slot"] = m
+            elif sc == "ac_verified_early":
+                st.early = fs.between(1, 2)
+                labels[fid]["onset_slot"] = 0
+            elif sc == "ac_pending":
+                m = _pick_free(fs, n, skip, 0, n - 2, need_next=True)
+                fate = fs.pick(("recovers", "leaks", "boundary"))
+                st.pending[m] = fate
+                labels[fid].update(pending_slot=m, fate=fate)
+                if fate != "recovers":
+                    labels[fid]["onset_slot"] = m if fate == "boundary" else m + 1
+            elif sc == "ac_odd_status":
+                k = _pick_free(fs, n, skip)
+                st.odd[k] = True
+                labels[fid]["odd_slot"] = k
             elif sc == "ac_verified_mid":
                 mid = labels[fid]["verified_slot"]
                 for k in range(mid):
-                    plan.leak[k] = fs.between(1, 2)          # the open leak before the fix
-                if verified > run_at[mid - 1] and verified < slots[mid]:
-                    plan.residue = mid                       # pre-fix orders inside the first due window
-            ac_plans[bid] = (plan, verified)
+                    st.leak[k] = fs.between(1, 2)          # the open leak before the fix
+                if run_at[mid - 1] < verified < slots[mid]:
+                    st.residue = mid                       # pre-fix orders inside the first due window
+            if sc in ("ac_app_reinstall", "ac_staff_edit"):
+                labels[fid]["onset_slot"] = onset
+            stores[bid] = (st, verified)
         else:
             det, key = S3, fs.pick(S3_FAULTS)
             if sc == "theme_update":
@@ -289,10 +416,10 @@ def _timeline(seed: str, i: int, deck: list[str]):
                 key = "popup_covers_call"
             elif sc == "staff_edit":
                 key = fs.pick(("image_only_phone", "tel_broken"))
-            elif sc == "masked":
-                key = fs.pick(("tel_missing", "tel_broken"))
+            elif sc == "phone_family":
+                key = fs.pick(("tel_missing", "tel_broken", "image_only_phone"))
             plan = S3Plan(n)
-            _s3_scenario(fs, plan, sc, key, n, onset, skip)
+            _s3_scenario(fs, plan, sc, key, n, onset, skip, run_at)
             if sc == "verified_mid":
                 for k in range(labels[fid]["verified_slot"]):
                     plan.add(k, key, VIEWPORTS)              # the open leak before the fix
@@ -300,12 +427,16 @@ def _timeline(seed: str, i: int, deck: list[str]):
                 consents.append({"business_id": bid, "detector": "RR-S1", "granted_at": iso(verified),
                                  "revoked_at": iso(slots[0])})
             s3_plans[bid] = plan
-        if sc in RECURRING:
-            labels[fid]["onset_slot"] = onset
+            if sc in RECURRING and not (sc == "extra_viewport" and not any(
+                    EXTRA_VP in v for v in plan.faults[onset].values())):
+                labels[fid]["onset_slot"] = onset
         fixes.append({"fix_id": fid, "business_id": bid, "detector": det, "key": key, "verified_at": iso(verified)})
-        fix_rows.append((fid, bid, det, key, verified))
+        if sc == "refix_new":                            # the leak came back, was fixed again and re-verified
+            fid2 = letters_id("fix", seed, i, j, "refix")
+            v2 = run_at[onset] + timedelta(minutes=fs.between(60, 60 * 24 * 10))
+            fixes.append({"fix_id": fid2, "business_id": bid, "detector": det, "key": key, "verified_at": iso(v2)})
+            labels[fid2] = {"scenario": "refix_new", "supersedes": fid}
 
-    # unfixed businesses: clean or leaking, so the full scan has something to find (and to stay silent on)
     for u in range(s.between(0, 2)):
         us = s.child(f"unfixed{u}")
         bid = common.opaque_id("svc", seed, POOL_ID, i, "u", u)
@@ -317,149 +448,166 @@ def _timeline(seed: str, i: int, deck: list[str]):
                 for k in range(start, n):
                     plan.add(k, cls, vps)
             if us.chance(1, 6):
-                plan.error[us.pick([k for k in range(n) if k != skip])] = "rate_limited"
+                plan.error[_pick_free(us, n, skip)] = "rate_limited"
             s3_plans[bid] = plan
         else:
-            plan = ACPlan(n)
+            st = Store(n)
+            st.carry = us.chance(1, 2)
             for k in range(n):
-                plan.recovered[k] = us.between(0, 2)
-                plan.leak[k] = us.between(1, 2) if start is not None and k >= start else 0
-            ac_plans[bid] = (plan, None)
+                st.recovered[k] = us.between(0, 2)
+                st.leak[k] = us.between(1, 2) if start is not None and k >= start else 0
+            if us.chance(1, 6):
+                st.error[_pick_free(us, n, skip)] = "rate_limited"
+            stores[bid] = (st, None)
 
     # ------------------------------------------------------------ the data each held run read
-    runs = []
-    prev_held, prev_idx = window0, -1
-    windows, covers, carried = {}, {}, {}
-    carry = {bid for bid in sorted(ac_plans) if s.child("carry/" + bid).chance(1, 2)}
+    runs, payloads = [], {}
     for k in range(n):
         if run_at[k] is None:
             continue
-        covers[k] = list(range(prev_idx + 1, k + 1))
-        prev_idx = k
-        entries = {}
         ds = s.child(f"run{k}")
+        entries = {}
         for bid, plan in s3_plans.items():
             if plan.absent[k]:
                 continue
             entries[(bid, S3)] = ({"error": plan.error[k]} if plan.error[k] else
                                   {"attempts": _s3_attempts(ds, plan, k)})
-        for bid, (plan, verified) in ac_plans.items():
-            if plan.error[k]:
-                entries[(bid, AC)] = {"error": plan.error[k]}
-                continue
-            fresh = _orders(ds, seed, bid, k, prev_held, run_at[k], plan, verified, covers[k])
-            # about half the stores' connectors read a longer history: last run's orders come again, outside
-            # this run's window, and must not be counted twice
-            entries[(bid, AC)] = {"orders": ds.shuffled(fresh + carried.get(bid, [])) if bid in carry else fresh}
-            carried[bid] = fresh
+        for bid, (st, verified) in stores.items():
+            entries[(bid, AC)] = ({"error": st.error[k]} if st.error[k] else
+                                  {"orders": _read(ds, seed, bid, st, k, run_at[k], window0, verified)})
+        payloads[k] = entries
         data = [{"business_id": b, "detector": d, "payload": p} for (b, d), p in s.shuffled(sorted(entries.items()))]
-        windows[k] = (prev_held, run_at[k])
         runs.append({"slot": iso(slots[k]), "run_at": iso(run_at[k]), "data": data})
-        prev_held = run_at[k]
     runs = s.shuffled(runs)                     # the monitor orders runs by slot itself
 
     subject = {"fixture": common.FIXTURE_LABEL, "timeline_id": letters_id("tl", seed, i), "client_id": client,
                "schedule": {"first_run": iso(first), "as_of": iso(as_of)},
                "fixes": s.shuffled(fixes), "consents": s.shuffled(consents), "runs": runs}
+    answer = {"timeline_id": subject["timeline_id"],
+              "runs": _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads),
+              "planted": {fid: labels[fid] for fid in sorted(labels)}}
+    return subject, answer
 
-    # ------------------------------------------------------------ the planted answer
+
+def _t(text: str) -> datetime:
+    return datetime.strptime(text, ISO).replace(tzinfo=timezone.utc)
+
+
+def _answer(fixes, consents, slots, run_at, as_of, window0, s3_plans, payloads) -> list[dict]:
+    """The key, by bookkeeping over the planted state: RR-S3 from the planted faults and render modes, carts from the
+    planted rows each read handed over."""
+    n = len(slots)
+    fix_judged = {f["fix_id"]: set() for f in fixes}
+    scan_judged: dict = {}
+    first_back: dict = {}                       # fix id -> run_at of its first recurrence
     reports = []
     for k in range(n):
         held = run_at[k] is not None
         detected = run_at[k] if held else next((run_at[j] for j in range(k + 1, n) if run_at[j] is not None), as_of)
         rep = {"slot": iso(slots[k]), "ran": held, "detected_at": iso(detected),
                "alert_deadline": iso(detected + timedelta(hours=24)), "still_fixed": [], "recurred": [],
-               "unchecked": [], "not_yet_due": [], "newly_found": [], "unscanned": []}
-        covered = {}                                         # (bid, det, key) -> fix id, for the scan
-        for fid, bid, det, key, verified in fix_rows:
-            covered[(bid, det, key)] = fid
-            if not verified < slots[k]:
-                rep["not_yet_due"].append(fid)
-                continue
+               "pending": [], "unchecked": [], "not_yet_due": [], "superseded": [], "newly_found": [],
+               "unscanned": []}
+        due = [f for f in fixes if _t(f["verified_at"]) < slots[k]]
+        rep["not_yet_due"] = sorted(f["fix_id"] for f in fixes if f not in due)
+        newest: dict = {}
+        for f in sorted(due, key=lambda f: (f["verified_at"], f["fix_id"])):
+            leak = (f["business_id"], f["detector"], f["key"])
+            if leak in newest:
+                old = newest[leak]
+                assert old["fix_id"] in first_back and first_back[old["fix_id"]] <= _t(f["verified_at"])
+                rep["superseded"].append(old["fix_id"])
+            newest[leak] = f
+        active = list(newest.values())
+        entries = payloads.get(k, {})
+        hi = run_at[k]
+        for f in active:
+            fid, bid, det, key = f["fix_id"], f["business_id"], f["detector"], f["key"]
             if not held:
                 rep["unchecked"].append({"fix_id": fid, "reason": "run_skipped"})
                 continue
             if det in CONTACT:
                 c = next(c for c in consents if c["business_id"] == bid and c["detector"] == det)
-                ok = c["revoked_at"] is None or run_at[k] < datetime.strptime(c["revoked_at"], ISO).replace(
-                    tzinfo=timezone.utc)
+                ok = _t(c["granted_at"]) <= hi and (c["revoked_at"] is None or hi < _t(c["revoked_at"]))
                 rep["unchecked"].append({"fix_id": fid, "reason": "detector_unavailable" if ok else "no_consent"})
+                continue
+            payload = entries.get((bid, det))
+            if payload is None:
+                rep["unchecked"].append({"fix_id": fid, "reason": "missing_data"})
+                continue
+            if "error" in payload:
+                rep["unchecked"].append({"fix_id": fid, "reason": payload["error"]})
                 continue
             if det == S3:
                 plan = s3_plans[bid]
-                if plan.absent[k]:
-                    rep["unchecked"].append({"fix_id": fid, "reason": "missing_data"})
-                elif plan.error[k]:
-                    rep["unchecked"].append({"fix_id": fid, "reason": plan.error[k]})
-                elif key in plan.faults[k]:
-                    rep["recurred"].append({"fix_id": fid, "evidence": sorted(plan.faults[k][key])})
-                elif plan.render[k] == "unrendered":
+                fam = {vp for c, vps in plan.faults[k].items() if FAMILY[c] == FAMILY[key] for vp in vps}
+                if fam:
+                    rep["recurred"].append({"fix_id": fid, "evidence": sorted(fam)})
+                    first_back.setdefault(fid, hi)
+                elif plan.render[k] == "unrendered" or plan.extra[k] == "unrendered":
                     rep["unchecked"].append({"fix_id": fid, "reason": "not_fully_rendered"})
-                elif key.startswith("tel_") and "image_only_phone" in plan.faults[k]:
-                    rep["unchecked"].append({"fix_id": fid, "reason": "masked_by_image_phone"})
                 else:
                     rep["still_fixed"].append(fid)
+                continue
+            v = _t(f["verified_at"])
+            cand = [r for r in payload["orders"] if r["order_id"] not in fix_judged[fid] and _t(r["placed_at"]) > v]
+            pend = [r for r in cand if r["status"] == "abandoned_cart" and r["recovery_attempted"] is False
+                    and _t(r["placed_at"]) > hi - GRACE]
+            now = [r for r in cand if r not in pend]
+            fix_judged[fid] |= {r["order_id"] for r in now}
+            leaks = sorted(r["order_id"] for r in now if r["status"] == "abandoned_cart"
+                           and r["recovery_attempted"] is False and r["line_items"])
+            if leaks:
+                rep["recurred"].append({"fix_id": fid, "evidence": leaks})
+                first_back.setdefault(fid, hi)
+            elif any(r["status"] not in KNOWN_STATUS for r in now):
+                rep["unchecked"].append({"fix_id": fid, "reason": "unknown_order_status"})
+            elif pend:
+                rep["pending"].append({"fix_id": fid, "evidence": sorted(r["order_id"] for r in pend)})
+            elif any(r["status"] == "abandoned_cart" and r["recovery_attempted"] and r["line_items"] for r in now):
+                rep["still_fixed"].append(fid)
             else:
-                plan, _v = ac_plans[bid]
-                if plan.error[k]:
-                    rep["unchecked"].append({"fix_id": fid, "reason": plan.error[k]})
-                elif plan.counts(covers[k])[0]:
-                    rep["recurred"].append({"fix_id": fid, "evidence": "ORDERS"})   # filled from the data below
-                elif plan.counts(covers[k])[1] == 0:
-                    rep["unchecked"].append({"fix_id": fid, "reason": "no_evidence"})
-                else:
-                    rep["still_fixed"].append(fid)
-        if held:
-            run = next(r for r in runs if r["slot"] == iso(slots[k]))
-            for bid, plan in s3_plans.items():
-                if plan.absent[k]:
-                    continue
-                if plan.error[k]:
-                    rep["unscanned"].append({"business_id": bid, "detector": S3, "reason": plan.error[k]})
-                    continue
-                for cls, vps in plan.faults[k].items():
-                    fid = covered.get((bid, S3, cls))
-                    if fid is not None and fid not in rep["not_yet_due"]:
-                        continue
-                    rep["newly_found"].append({"business_id": bid, "detector": S3, "key": cls,
-                                               "evidence": sorted(vps), "known_fix_id": fid})
-            for bid, (plan, verified) in ac_plans.items():
-                if plan.error[k]:
-                    rep["unscanned"].append({"business_id": bid, "detector": AC, "reason": plan.error[k]})
-                    continue
-                orders = next(e["payload"]["orders"] for e in run["data"]
-                              if e["business_id"] == bid and e["detector"] == AC)
-                lo, hi = windows[k]
-                leak_ids = sorted(o["order_id"] for o in orders if o["status"] == "abandoned_cart"
-                                  and not o["recovery_attempted"] and o["line_items"]
-                                  and lo < datetime.strptime(o["placed_at"], ISO).replace(tzinfo=timezone.utc) <= hi)
-                fid = covered.get((bid, AC, AC_KEY))
-                due = fid is not None and fid not in rep["not_yet_due"]
-                if due:
-                    after = sorted(o["order_id"] for o in orders if o["order_id"] in leak_ids
-                                   and datetime.strptime(o["placed_at"], ISO).replace(tzinfo=timezone.utc) > verified)
-                    for r in rep["recurred"]:
-                        if r["fix_id"] == fid:
-                            r["evidence"] = after
-                elif leak_ids:
-                    rep["newly_found"].append({"business_id": bid, "detector": AC, "key": AC_KEY,
-                                               "evidence": leak_ids, "known_fix_id": fid})
-        rep["still_fixed"].sort()
-        rep["not_yet_due"].sort()
-        rep["recurred"].sort(key=lambda r: r["fix_id"])
-        rep["unchecked"].sort(key=lambda r: r["fix_id"])
+                rep["unchecked"].append({"fix_id": fid, "reason": "no_evidence"})
+        covered = {(f["business_id"], f["detector"]) : set() for f in active}
+        for f in active:
+            covered[(f["business_id"], f["detector"])].add(FAMILY.get(f["key"], f["key"]))
+        for (bid, det), payload in sorted(entries.items()):
+            if "error" in payload:
+                rep["unscanned"].append({"business_id": bid, "detector": det, "reason": payload["error"]})
+                continue
+            fams = covered.get((bid, det), set())
+            if det == S3:
+                found = {c: sorted(v) for c, v in s3_plans[bid].faults[k].items() if FAMILY[c] not in fams}
+            else:
+                seen = scan_judged.setdefault(bid, set())
+                new = [r for r in payload["orders"] if r["order_id"] not in seen and _t(r["placed_at"]) > window0
+                       and not (r["status"] == "abandoned_cart" and r["recovery_attempted"] is False
+                                and _t(r["placed_at"]) > hi - GRACE)]
+                seen |= {r["order_id"] for r in new}
+                if any(r["status"] not in KNOWN_STATUS for r in new):
+                    rep["unscanned"].append({"business_id": bid, "detector": det, "reason": "unknown_order_status"})
+                leaks = sorted(r["order_id"] for r in new if r["status"] == "abandoned_cart"
+                               and r["recovery_attempted"] is False and r["line_items"])
+                found = {AC_KEY: leaks} if leaks and AC_KEY not in fams else {}
+            for cls, ev in found.items():
+                known = next((f["fix_id"] for f in fixes if (f["business_id"], f["detector"], f["key"]) ==
+                              (bid, det, cls) and f["fix_id"] in rep["not_yet_due"]), None)
+                rep["newly_found"].append({"business_id": bid, "detector": det, "key": cls, "evidence": ev,
+                                           "known_fix_id": known})
+        for name in ("still_fixed", "not_yet_due", "superseded"):
+            rep[name].sort()
+        for name in ("recurred", "pending", "unchecked"):
+            rep[name].sort(key=lambda r: r["fix_id"])
         rep["newly_found"].sort(key=lambda r: (r["business_id"], r["detector"], r["key"]))
-        rep["unscanned"].sort(key=lambda r: (r["business_id"], r["detector"]))
+        rep["unscanned"].sort(key=lambda r: (r["business_id"], r["detector"], r["reason"]))
         reports.append(rep)
-    answer = {"timeline_id": subject["timeline_id"], "runs": reports,
-              "planted": {fid: labels[fid] for fid in sorted(labels)}}
-    return subject, answer
+    return reports
 
 
 def generate(seed: str) -> tuple[list[dict], list[dict]]:
     """(timelines, answer key). Every scenario is dealt from shuffled decks, so each appears about evenly."""
     s = Stream(f"{POOL_ID}|{seed}|deck")
-    sizes = [s.between(2, 4) for _ in range(TIMELINES)]
+    sizes = [s.between(2, 5) for _ in range(TIMELINES)]
     deck: list[str] = []
     while len(deck) < sum(sizes):
         deck += s.shuffled(SCENARIOS)
