@@ -27,6 +27,7 @@ from . import (
     ci_watch,
     common,
     f3_transcripts,
+    feed_products,
     frontdesk_sets,
     local_ops,
     pool_b,
@@ -56,6 +57,7 @@ SETS = (
     ("seo_x4_sites.jsonl", "seo_x4_answers.jsonl", redirects.generate),
     ("seo_x3_schema_pages.jsonl", "seo_x3_answers.jsonl", schema_pages.generate),
     ("seo_c3_crawler_configs.jsonl", "seo_c3_answers.jsonl", ai_crawlers.generate),
+    ("seo_c1_feed_stores.jsonl", "seo_c1_answers.jsonl", feed_products.generate),
 )
 
 
