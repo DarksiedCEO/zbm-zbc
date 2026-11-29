@@ -9,15 +9,17 @@ The rules (spec draft v0.1 plus the fixed forms the pool uses), applied in this 
 2. Price: expected = the sale price when one is given and its window holds ``checked_at`` (start inclusive, end
    exclusive; no window = always on), else the regular price. ``needs_review`` for: no price text, more than one,
    tax-inclusive display, a microdata block (not read), a text outside the fixed money forms of the page's locale,
-   a bare ``$`` outside en-US/en-CA/en-AU, a JSON-LD offer disagreeing with the visible price, a bare ``$`` whose
-   locale currency is not the feed's. ``mismatch`` for an explicit other currency or another amount.
+   a bare ``$`` outside en-US/en-CA/en-AU, structured data it cannot read as one offer (a Product or Offer nested
+   below the top level, or an offer with a price-like key other than price / priceCurrency / priceValidUntil), a
+   JSON-LD offer disagreeing with the visible price (``schema:`` type prefixes read as the bare name), a bare ``$``
+   whose locale currency is not the feed's. ``mismatch`` for an explicit other currency or another amount.
 3. Availability: the feed's value and the page text mapped onto Merchant Center's four values; ``needs_review`` for
-   no text, a microdata block, a text outside the fixed list, a JSON-LD offer disagreeing; ``mismatch`` if they differ.
+   no text, a microdata block, a text outside the fixed list, a nested Product or Offer, a JSON-LD offer disagreeing; ``mismatch`` if they differ.
 4. Title: NFKC, case and whitespace aside equal (or the page title plus the matched variant's label) is a ``match``;
    the same letters and digits with other punctuation, or one title a word-prefix of the other, ``needs_review``;
    otherwise ``mismatch``.
 5. Image: the matched variant's image, else the main image, else og:image. Size query parameters (width, height,
-   w, h, size) are ignored; another host or scheme, a size token in the path, or other query parameters differing,
+   w, h, size) whose value is digits, or digits "x" digits, are ignored (any other value is part of the address); another host or scheme, a size token in the path, or other query parameters differing,
    ``needs_review``; another path, ``mismatch``.
 """
 
@@ -53,7 +55,8 @@ CASE_LABELS = frozenset((
     "variant_not_found", "variant_ambiguous", "ld_conflict_price", "ld_conflict_availability", "title_partial",
     "title_punctuation", "availability_unknown", "image_query_differs", "image_host_differs", "image_path_size",
     "dollar_ambiguous", "currency_inferred", "price_unreadable", "microdata", "og_image_fallback",
-    "page_value_missing", "page_missing", "page_truncated", "ld_broken"))
+    "page_value_missing", "page_missing", "page_truncated", "ld_broken", "ld_price_spec", "ld_iri_type",
+    "ld_nested_product", "image_size_word"))
 TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(Z|[+-]\d\d:\d\d)")
 
 
@@ -108,12 +111,34 @@ def _split_url(url: str):
         return None
     scheme, host, path, query = m.groups()
     params = sorted(tuple(p.split("=", 1)) for p in (query or "").split("&") if p)
-    return scheme, host, path, [p for p in params if p[0] not in SIZE_KEYS]
+    # a size parameter is ignored only when its value is digits, or digits "x" digits; a word is part of the identity
+    return scheme, host, path, [p for p in params
+                                if not (p[0] in SIZE_KEYS and len(p) == 2 and re.fullmatch(r"\d+(?:x\d+)?", p[1]))]
+
+
+def _kind(obj) -> str:
+    k = obj.get("@type") if isinstance(obj, dict) else None
+    return k[len("schema:"):] if isinstance(k, str) and k.startswith("schema:") else k
+
+
+def _nested_typed(obj, top: bool = True) -> bool:
+    """A Product or Offer below the top level, outside the root Product's own offers."""
+    if isinstance(obj, dict):
+        if not top and _kind(obj) in ("Product", "Offer"):
+            return True
+        return any(_nested_typed(v, False) for k, v in obj.items() if not (top and k == "offers"))
+    if isinstance(obj, list):
+        return any(_nested_typed(v, False) for v in obj)
+    return False
 
 
 def _offer(lds: list, sku: str):
+    """The item's offer, "ambiguous", or None."""
     for obj in lds:
-        if isinstance(obj, dict) and obj.get("@type") == "Product":
+        if _nested_typed(obj):
+            return "ambiguous"
+    for obj in lds:
+        if isinstance(obj, dict) and _kind(obj) == "Product":
             offers = obj.get("offers")
             for o in offers if isinstance(offers, list) else [offers]:
                 if isinstance(o, dict) and o.get("sku") == sku:
@@ -182,6 +207,9 @@ def _price(row, feed, page, src, offer, microdata):
     if isinstance(got, str):
         return "needs_review", got
     cents, pcur, explicit = got
+    if offer == "ambiguous" or (offer is not None and any(
+            "price" in k.lower() and k.lower() not in ("price", "pricecurrency", "pricevaliduntil") for k in offer)):
+        return "needs_review", "structured_data_ambiguous"
     if offer is not None:
         ow, of = offer["price"].split(".")
         if int(ow) * 100 + int(of) != cents or offer["priceCurrency"] != pcur:
@@ -202,6 +230,8 @@ def _availability(feed, src, offer, microdata):
     pv = PAGE_AVAIL.get(t) or ("in_stock" if re.fullmatch(r"only [1-9]\d{0,2} left", t) else None)
     if pv is None:
         return "needs_review", "page_availability_unknown"
+    if offer == "ambiguous":
+        return "needs_review", "structured_data_ambiguous"
     if offer is not None and LD_AVAIL[offer["availability"]] != pv:
         return "needs_review", "structured_data_conflict"
     return ("match", "equal") if pv == fv else ("mismatch", "availability_differs")

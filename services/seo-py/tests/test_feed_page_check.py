@@ -346,7 +346,13 @@ def test_another_variants_label_is_not_a_match():
 # ---------------------------------------------------------------- image
 @pytest.mark.parametrize("page_img, feed_img, verdict, reason", [
     (IMG + "?w=640&h=480", IMG + "?width=800", "match", "equal"),
-    (IMG, IMG + "?size=large", "match", "equal"),
+    (IMG, IMG + "?size=600x600", "match", "equal"),
+    (IMG, IMG + "?size=large", "needs_review", "image_query_differs"),
+    (IMG + "?width=auto", IMG + "?width=800", "needs_review", "image_query_differs"),
+    (IMG + "?width=600px", IMG + "?width=800", "needs_review", "image_query_differs"),
+    (IMG + "?w=\u0666\u0660\u0660", IMG + "?width=800", "needs_review", "image_url_unreadable"),
+    (IMG + "?size=600xauto", IMG, "needs_review", "image_query_differs"),
+    (IMG + "?width=", IMG, "needs_review", "image_query_differs"),
     (IMG + "?v=1&width=600", IMG + "?width=800&v=1", "match", "equal"),
     (IMG + "?v=2&width=600", IMG + "?width=800&v=1", "needs_review", "image_query_differs"),
     (IMG.replace("//cdn.", "//img.") + "?width=600", IMG, "needs_review", "image_host_differs"),
@@ -547,3 +553,145 @@ def test_the_module_never_reads_answer_fields_or_the_oracle():
     for word in ("oracle", "poolgen", '"case"', '"verdicts"', '"reasons"', "matched_variant\"]", "answers"):
         assert word not in SRC, word
     assert not re.search(r"\bfeed_page\b(?!_)", SRC.replace("feed_page_check", ""))
+
+
+# ---------------------------------------------------------------- AEGIS round 1 (a6835d78)
+def test_aegis_r1_money_is_exact_integer_cents_not_decimal_arithmetic():
+    """High: amounts were Decimal sums under the ambient context, so 27-digit prices a cent apart matched."""
+    assert not re.search(r"^\s*(?:import|from)\s+decimal\b|\bDecimal\(|\bfloat\(|\blocalcontext\b", SRC, re.M)
+    v, r = one(feed(price="123456789012345678901234567.00 USD"),
+               page(price_texts=["$123,456,789,012,345,678,901,234,567.01"]))
+    assert (v["price"], r["price"]) == ("needs_review", "feed_price_unreadable")       # past the 15-digit bound
+    v, r = one(feed(price="1299.00 USD"), page(price_texts=["$123,456,789,012,345,678,901,234,567.01"]))
+    assert (v["price"], r["price"]) == ("needs_review", "page_price_unreadable")
+
+
+def test_aegis_r1_the_fifteen_digit_bound_is_exact():
+    big = "999999999999999"                                     # 15 integer digits: read exactly
+    grouped = "999,999,999,999,999"
+    assert one(feed(price=big + ".99 USD"), page(price_texts=["$" + grouped + ".99"]))[0]["price"] == "match"
+    assert one(feed(price=big + ".99 USD"), page(price_texts=["$" + grouped + ".98"]))[0]["price"] == "mismatch"
+    v, r = one(feed(price="1" + big + ".00 USD"))                # 16 digits: not read
+    assert (v["price"], r["price"]) == ("needs_review", "feed_price_unreadable")
+    v, r = one(feed(), page(price_texts=["$1," + grouped + ".00"]))
+    assert (v["price"], r["price"]) == ("needs_review", "page_price_unreadable")
+    obj = {"@type": "Product", "sku": "SKU-HFCB-10", "offers": {"sku": "SKU-HFCB-10", "price": "1" + big + ".00"}}
+    assert one(feed(), page(structured_data=[ld(obj)]))[1]["price"] == "structured_data_ambiguous"
+
+
+@pytest.mark.parametrize("prec", [1, 6])
+def test_aegis_r1_a_hostile_ambient_decimal_context_changes_nothing(prec):
+    import decimal
+    with decimal.localcontext() as ctx:
+        ctx.prec = prec
+        ctx.traps[decimal.Inexact] = ctx.traps[decimal.Rounded] = True
+        ctx.traps[decimal.InvalidOperation] = False
+        v, r = one(feed(price="12999.99 USD"), page(price_texts=["$12,999.98"]))
+        assert (v["price"], r["price"]) == ("mismatch", "price_differs")
+        assert one(feed(price="12999.99 USD"), page(price_texts=["$12,999.99"]))[0]["price"] == "match"
+        obj = {"@type": "Product", "offers": {"price": 12999.99, "priceCurrency": "USD"}}
+        assert one(feed(price="12999.99 USD"), page(price_texts=["$12,999.99"], structured_data=[ld(obj)]))[0] \
+            == ALL_MATCH
+        obj["offers"]["price"] = 12999.98
+        assert one(feed(price="12999.99 USD"), page(price_texts=["$12,999.99"], structured_data=[ld(obj)]))[1][
+            "price"] == "structured_data_conflict"
+
+
+@pytest.mark.parametrize("price, verdict", [("1299.0000", "match"), ("1299", "match"), ("1299.001", "review"),
+                                            ("1.299e3", "review"), ("0x51", "review")])
+def test_aegis_r1_jsonld_prices_are_read_as_exact_digit_text(price, verdict):
+    for value in (price, _raw(price)):
+        r = one(feed(), page(structured_data=[{"format": "json-ld", "text":
+                                               '{"@type":"Product","offers":{"price":%s}}' % value}]))
+        if verdict == "match":
+            assert r[0]["price"] == "match"
+        else:
+            ok = {"structured_data_ambiguous"} if value == _raw(price) else {"structured_data_ambiguous",
+                                                                            "structured_data_unreadable"}
+            assert r[0]["price"] == "needs_review" and r[1]["price"] in ok     # a bare 0x51 is not JSON at all
+
+
+def test_aegis_r1_a_sub_cent_fraction_is_never_rounded_into_cents():
+    for feed_price, text in (("1299.001 USD", "$1,299.00"), ("1299.00 USD", "$1,299.001")):
+        assert one(feed(price=feed_price), page(price_texts=[text]))[0]["price"] == "needs_review"
+
+
+def _raw(text):
+    return json.dumps(text)
+
+
+@pytest.mark.parametrize("offer_extra", [{"priceSpecification": {"@type": "UnitPriceSpecification", "price": "1"}},
+                                         {"lowPrice": "1299.00", "highPrice": "1399.00"}, {"minPrice": "1"},
+                                         {"maxPrice": "1"}, {"Price": "1"}, {"PRICE": "1299.00"},
+                                         {"priceRange": "$$"}])
+def test_aegis_r1_price_like_keys_the_checker_does_not_read_force_review(offer_extra):
+    offer = {"sku": "SKU-HFCB-10", "price": "1299.00", "priceCurrency": "USD", **offer_extra}
+    v, r = one(feed(), page(structured_data=[ld({"@type": "Product", "offers": offer})]))
+    assert (v["price"], r["price"]) == ("needs_review", "structured_data_ambiguous")
+    untyped = {k: v for k, v in offer.items() if k not in ("price",)}
+    assert one(feed(), page(structured_data=[ld({"@type": "Product", "offers": untyped})]))[0]["price"] \
+        == "needs_review"
+
+
+def test_aegis_r1_a_price_on_the_product_itself_forces_review():
+    obj = {"@type": "Product", "price": "5.00", "offers": {"price": "1299.00"}}
+    assert one(feed(), page(structured_data=[ld(obj)]))[1]["price"] == "structured_data_ambiguous"
+
+
+def test_aegis_r1_price_valid_until_is_read_and_ignored():
+    obj = {"@type": "Product", "offers": {"price": "1299.00", "priceValidUntil": "2026-12-31"}}
+    assert one(feed(), page(structured_data=[ld(obj)]))[0] == ALL_MATCH
+
+
+@pytest.mark.parametrize("ptype, otype", [("https://schema.org/Product", "https://schema.org/Offer"),
+                                          ("http://schema.org/Product", "http://schema.org/Offer"),
+                                          ("schema:Product", "schema:Offer"), (["Product"], ["Offer"])])
+def test_aegis_r1_iri_type_forms_are_normalised_and_checked(ptype, otype):
+    obj = {"@type": ptype, "offers": {"@type": otype, "sku": "SKU-HFCB-10", "price": "1199.00"}}
+    v, r = one(feed(), page(structured_data=[ld(obj)]))
+    assert (v["price"], r["price"]) == ("needs_review", "structured_data_conflict")
+    obj["offers"]["price"] = "1299.00"
+    assert one(feed(), page(structured_data=[ld(obj)]))[0] == ALL_MATCH
+
+
+@pytest.mark.parametrize("obj", [
+    {"@type": "WebPage", "mainEntity": {"@type": "Product", "offers": {"price": "1199.00"}}},
+    {"@graph": [{"@type": "WebPage", "hasPart": {"@graph": [{"@type": "Product", "offers": {"price": "5"}}]}}]},
+    {"@type": "ItemPage", "mainEntity": {"@type": "https://schema.org/Product"}},
+    {"@type": "Product", "offers": {"price": "1299.00"}, "isRelatedTo": {"@type": "Product", "offers": {"price": "1"}}},
+    {"@type": "Product", "offers": {"price": "1299.00", "addOn": {"@type": "Offer", "price": "5"}}},
+    {"@type": "Review", "itemReviewed": {"@type": "Offer", "price": "5"}},
+    [{"@type": "Product", "offers": {"price": "1299.00"}}, {"@type": "WebSite", "x": {"@type": "AggregateOffer"}}]])
+def test_aegis_r1_a_product_or_offer_nested_where_it_is_not_read_forces_review(obj):
+    v, r = one(feed(), page(structured_data=[ld(obj)]))
+    assert (v["price"], r["price"], v["availability"], r["availability"]) == (
+        "needs_review", "structured_data_ambiguous", "needs_review", "structured_data_ambiguous")
+
+
+@pytest.mark.parametrize("ch", ["\t", "\n", "\r", "\x00", "\x1f", "\x7f", "\x85"])
+def test_aegis_r1_control_characters_are_never_whitespace(ch):
+    v, r = one(feed(title="Heated" + ch + "Fleece Cat Bed"))
+    assert (v["title"], r["title"]) == ("needs_review", "title_control_characters")
+    assert one(feed(), page(title="Heated Fleece Cat Bed" + ch))[1]["title"] == "title_control_characters"
+    assert one(feed(), page(price_texts=[ch + "$1,299.00"]))[1]["price"] == "page_price_unreadable"
+    assert one(feed(), page(availability_text="In" + ch + "stock"))[1]["availability"] == "page_availability_unknown"
+    assert one(feed(availability="in" + ch + "stock"))[1]["availability"] == "feed_availability_unknown"
+    p = vpage()
+    p["variants"][1]["label"] = "Large" + ch + "/ Grey"
+    assert one(vfeed(title="Heated Fleece Cat Bed Large / Grey"), p)[0]["title"] == "needs_review"
+    for mutate in (lambda q: q["feed_item"].update(id="SKU" + ch + "HFCB-10"),
+                   lambda q: q["feed_item"].update(id=""),
+                   lambda q: q.update(page=vpage()) or q["page"]["variants"][0].update(sku="SKU" + ch),
+                   lambda q: q.update(page=vpage()) or q["page"]["variants"][0].update(variant_id="var" + ch)):
+        _bad(mutate)
+
+
+def test_aegis_r1_the_catch_all_turns_an_unforeseen_error_into_value_error(monkeypatch):
+    """The net is kept: no known input reaches it (the fuzz find, a list @context, was fixed at its source), so this
+    test reaches it by making the judge raise."""
+    def boom(_p):
+        raise RuntimeError("unforeseen")
+    monkeypatch.setattr(fpc, "_judge", boom)
+    with pytest.raises(ValueError) as e:
+        fpc.check_pair(pair())
+    assert isinstance(e.value.__cause__, RuntimeError)

@@ -11,12 +11,22 @@ The inverted default: whenever the checker cannot be sure, the answer is ``needs
 Input, one pair (exact types; anything else is malformed and raises ValueError):
 - ``pair_id`` (text), ``checked_at`` (ISO 8601 ``YYYY-MM-DDTHH:MM:SS`` with ``Z`` or ``+HH:MM``/``+HHMM``),
   optional ``fixture`` and ``pool`` (text, ignored);
-- ``feed_item``: ``id``, ``title``, ``price``, ``availability``, ``image_link``, ``link`` (text), and optional
-  ``sale_price`` and ``sale_price_effective_date`` (text or None);
+- ``feed_item``: ``id`` (non-empty text without control characters), ``title``, ``price``, ``availability``,
+  ``image_link``, ``link`` (text), and optional ``sale_price`` and ``sale_price_effective_date`` (text or None);
 - ``page``: None (no snapshot), or ``url``, ``locale``, ``tax_display`` (text); ``truncated`` (bool); ``title``,
   ``image_url``, ``og_image``, ``was_price_text``, ``availability_text`` (text or None); ``price_texts`` (list of
   text); ``structured_data`` (list of ``{"format", "text"}``); ``variants`` (list of ``{"variant_id", "sku",
-  "label", "price_texts", "availability_text", "image_url"}``).
+  "label", "price_texts", "availability_text", "image_url"}``; ``variant_id`` and ``sku`` without control
+  characters).
+
+Money is exact integer minor units (cents) built from the ASCII digit strings; no Decimal, float or arithmetic
+context is used anywhere, so a caller's decimal context cannot change an answer. An amount is read only with at most
+``MAX_WHOLE_DIGITS`` (15) integer digits and at most two fraction digits once trailing zeros are dropped; anything
+longer is unreadable (feed: ``feed_price_unreadable``; page text: ``page_price_unreadable``; JSON-LD:
+``structured_data_ambiguous``), never rounded. Control characters (Unicode category Cc: U+0000-U+001F, U+007F,
+U+0080-U+009F) are never read as whitespace: in a title they give ``title_control_characters``, in a price text
+``page_price_unreadable``, in an availability text ``page_availability_unknown`` or ``feed_availability_unknown``,
+in a variant label no label match, and in an id a ValueError.
 
 Rules, in this order (the first that applies decides the field):
 1. Every field ``needs_review``, for the whole pair: no page (``page_missing``); the capture marked truncated
@@ -51,8 +61,9 @@ Rules, in this order (the first that applies decides the field):
    disagrees with the text (``structured_data_conflict``). ``mismatch`` when they differ (``availability_differs``):
    out of stock on the page while in stock in the feed is one.
 4. Title, NFKC'd, casefolded, whitespace runs collapsed. ``needs_review`` for no or blank page title
-   (``page_value_missing``) or a blank feed title (``feed_value_missing``). Equal is a ``match`` (``equal``); so is the page title plus the
-   matched variant's label after " ", " - " or ", " (``variant_label``). Otherwise ``needs_review`` when either title
+   (``page_value_missing``) or a blank feed title (``feed_value_missing``), then for a control character in either
+   (``title_control_characters``). Equal is a ``match`` (``equal``); so is the page title plus the matched variant's
+   label after " ", " - " or ", " (``variant_label``). Otherwise ``needs_review`` when either title
    holds a character outside printable ASCII (``title_unsure_characters``), when only punctuation differs
    (``title_punctuation``), or when one title's words are a prefix of the other's (``title_partial``); else
    ``mismatch`` (``title_differs``).
@@ -60,23 +71,33 @@ Rules, in this order (the first that applies decides the field):
    addresses must be strictly plain (``http``/``https`` lowercase, a lowercase letters-digits-hyphens host, no port,
    user, fragment, whitespace, backslash or non-ASCII, a path) or ``needs_review`` (``image_url_unreadable``).
    ``needs_review`` when the scheme or host differs (``image_host_differs``), when the paths differ only by a size
-   token ``_<W>x<H>`` at the end (``image_size_path``), or when query parameters other than ``SIZE_PARAMS`` differ
+   token ``_<W>x<H>`` at the end (``image_size_path``), or when the other query parameters differ
    (``image_query_differs``); ``mismatch`` when the paths differ otherwise (``image_differs``); else ``match``.
-   Size query parameters are ignored, so addresses that differ only in ``?width=`` agree.
+   A ``SIZE_PARAMS`` parameter is ignored only when its value is ASCII digits, optionally ``x`` and more digits
+   (``width=800``, ``size=600x600``); any other value (``size=large``, ``width=auto``) is part of the address.
 
-JSON-LD read: top-level nodes only (the root object, a root list, or a root ``@graph`` list). ``@context`` absent or
-exactly the schema.org string (http or https, with or without the trailing slash); any other context (a list or
-object context included), a ``ProductGroup``, more
-than one ``Product``, a ``@graph`` that is not a list, or an offer that is not an ``Offer`` object is
-``structured_data_ambiguous`` for price and availability. An offer price that is not a plain decimal (text or a
-non-negative JSON number) or an unlisted ``priceCurrency`` is ambiguous for price only; an offer availability that is
-not a listed schema.org name (bare or as a schema.org URL) is ambiguous for availability only.
+JSON-LD read: the Product is read only among top-level nodes (the root object, the items of a root list, and the
+items of a root-level ``@graph`` list). ``@type`` values in the schema.org IRI forms (``https://schema.org/X``,
+``http://schema.org/X``, ``schema:X``) are read as ``X``. ``@context`` absent or exactly the schema.org string (http
+or https, with or without the trailing slash). ``structured_data_ambiguous`` for price and availability: any other
+context (a list or object context included), a ``ProductGroup``, more than one top-level ``Product``, a ``@graph``
+that is not a list, an offer that is not an ``Offer`` object, and any Product, ProductGroup, Offer or AggregateOffer
+anywhere in the documents other than the one top-level Product and its own offers (``mainEntity``, a nested
+``@graph``, ``isRelatedTo``, an ``addOn`` ...), also when there is no top-level Product. Ambiguous for price only: an
+offer or product key containing "price" (case aside) other than exactly ``price``, ``priceCurrency`` or
+``priceValidUntil`` (``priceSpecification``, ``lowPrice``, ``highPrice``, ``minPrice``, ``maxPrice``, ``Price``
+...), a ``price`` or ``priceCurrency`` on the product itself, an offer price that is not plain digits with an
+optional "." fraction (text or a JSON number, read from its source text), and an unlisted ``priceCurrency``;
+``priceValidUntil`` is not judged. Ambiguous for availability only: an offer availability that is not a listed
+schema.org name (bare or as a schema.org URL).
 The offer for the item is the one whose ``sku`` equals the matched variant's SKU (or, with no variants, the feed id);
 on a page without variants a single offer with no ``sku`` is used; offers that exist but none for this item, or two
 for it, are ambiguous. A page with no JSON-LD product, or a product without offers, has nothing to cross-check.
 
 Malformed input (not the documented shape and exact types, strings with lone surrogates, sizes past the bounds,
-duplicate pair ids in ``check``) raises ValueError and nothing else. The caller's input is never changed.
+duplicate pair ids in ``check``) raises ValueError and nothing else. Any other exception raised while judging a pair
+is turned into ValueError (the pair is refused); no known input reaches that net, and a test reaches it by making the
+judge raise. The caller's input is never changed.
 """
 
 from __future__ import annotations
@@ -86,7 +107,6 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 VERSION = "feed-page-check-1"
@@ -139,7 +159,12 @@ BLOCK_KEYS = frozenset({"format", "text"})
 
 _TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z|[+-][0-9]{2}:?[0-9]{2})")
 _FEED_MONEY = re.compile(r"([0-9]+)(?:\.([0-9]{1,2}))? ([A-Z]{3})")
-_LD_PRICE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_LD_PRICE = re.compile(r"([0-9]+)(?:\.([0-9]+))?")
+MAX_WHOLE_DIGITS = 15            # an amount with more integer digits is not read (needs review)
+_SIZE_VALUE = re.compile(r"[0-9]+(?:x[0-9]+)?")
+PRICE_KEYS_READ = frozenset({"price", "priceCurrency", "priceValidUntil"})   # exact; the only price-like keys read
+SCHEMA_TYPE_PREFIXES = ("https://schema.org/", "http://schema.org/", "schema:")
+LD_TYPES_READ = frozenset({"Product", "ProductGroup", "Offer", "AggregateOffer"})
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 _URL = re.compile(r"(https?)://([^/?#]+)(/[^?#]*)(?:\?([^#]*))?")
 _SIZE_TOKEN = re.compile(r"_[0-9]{1,4}x[0-9]{0,4}$")
@@ -213,6 +238,8 @@ def _read_pair(pair: object) -> dict:
     f = {k: _text(feed[k], f"feed_item.{k}", MAX_URL if k in ("image_link", "link") else MAX_TEXT) for k in FEED_KEYS}
     for k in FEED_OPTIONAL:
         f[k] = _text(feed.get(k), f"feed_item.{k}", optional=True)
+    if not f["id"] or _has_control(f["id"]):
+        raise ValueError("feed_item.id must be non-empty text without control characters")
     return {"pair_id": pair_id, "checked_at": checked_at, "feed": f, "page": _read_page(pair["page"])}
 
 
@@ -237,6 +264,10 @@ def _read_page(page: object) -> Optional[dict]:
     variants = page["variants"]
     if type(variants) is not list or len(variants) > MAX_VARIANTS:
         raise ValueError(f"page.variants must be a list of at most {MAX_VARIANTS} variants")
+    for v in variants:
+        for k in ("variant_id", "sku"):
+            if type(v) is dict and type(v.get(k)) is str and _has_control(v[k]):
+                raise ValueError(f"variant {k} must not hold control characters")
     p["variants"] = tuple({
         "variant_id": _text(_keys(v, "a variant", VARIANT_KEYS)["variant_id"], "variant_id"),
         "sku": _text(v["sku"], "sku"), "label": _text(v["label"], "label"),
@@ -263,12 +294,31 @@ def _instant(text: str) -> Optional[datetime]:
         return None
 
 
+def _cents(whole: str, frac: Optional[str]) -> Optional[int]:
+    """Exact minor units (cents) from ASCII digit strings: no Decimal, no float, no context. None past the bounds:
+    more than MAX_WHOLE_DIGITS integer digits, or more than two fraction digits once trailing zeros are dropped."""
+    frac = (frac or "").rstrip("0")
+    if not whole or len(whole) > MAX_WHOLE_DIGITS or len(frac) > 2:
+        return None
+    return int(whole) * 100 + int(frac.ljust(2, "0"))
+
+
+def _money(cents: int) -> str:
+    return f"{cents // 100}.{cents % 100:02d}"
+
+
+def _has_control(text: str) -> bool:
+    """C0 and C1 control characters and DEL (Unicode category Cc): never read as whitespace."""
+    return any(unicodedata.category(c) == "Cc" for c in text)
+
+
 def _feed_money(text: Optional[str]) -> Optional[tuple]:
     m = _FEED_MONEY.fullmatch(text) if text is not None else None
     if not m or m.group(3) not in CURRENCIES:
         return None
     whole, frac, cur = m.groups()
-    return Decimal(whole) + (Decimal(frac.ljust(2, "0")) / 100 if frac else Decimal(0)), cur
+    cents = _cents(whole, frac)
+    return None if cents is None else (cents, cur)
 
 
 def _clean(text: str) -> str:
@@ -278,6 +328,8 @@ def _clean(text: str) -> str:
 def _page_money(text: str, locale: str):
     """(amount, currency, explicit) or a reason code."""
     group, dec, dollar = LOCALES[locale]
+    if _has_control(text):
+        return "page_price_unreadable"
     t = _clean(text)
     if any(not (" " <= c < "\x7f") and c not in PREFIX_SYMBOLS and c not in SUFFIX_SYMBOLS for c in t):
         return "page_price_unreadable"
@@ -290,7 +342,9 @@ def _page_money(text: str, locale: str):
     marks = [x for x in (sym, before, after) if x]
     if len(marks) != 1:
         return "page_price_unreadable"
-    amount = Decimal(whole.replace(group, "")) + (Decimal(frac) / 100 if frac else Decimal(0))
+    amount = _cents(whole.replace(group, ""), frac)
+    if amount is None:
+        return "page_price_unreadable"
     if sym == "$":
         return (amount, dollar, False) if dollar else "currency_ambiguous"
     if sym:
@@ -328,9 +382,13 @@ def _no_constant(name):
     raise ValueError(f"{name} is not a JSON number")
 
 
+class _Num(str):
+    """A JSON number kept as its exact source text (never converted to float or Decimal)."""
+
+
 def _parse_ld(text: str):
     try:
-        return True, json.loads(text, parse_float=Decimal, parse_constant=_no_constant,
+        return True, json.loads(text, parse_float=_Num, parse_int=_Num, parse_constant=_no_constant,
                                 object_pairs_hook=_no_duplicates)
     except (ValueError, RecursionError):
         return False, None
@@ -341,65 +399,100 @@ def _context_ok(value) -> bool:
     return type(value) is str and value in LD_CONTEXTS
 
 
+def _types(node: dict) -> list:
+    """The node's @type values with the schema.org IRI forms (https, http, ``schema:``) reduced to the bare name."""
+    kind = node.get("@type")
+    out = []
+    for k in kind if type(kind) is list else [kind]:
+        if type(k) is str:
+            for prefix in SCHEMA_TYPE_PREFIXES:
+                if k.startswith(prefix):
+                    k = k[len(prefix):]
+                    break
+        out.append(k)
+    return out
+
+
+def _typed_nodes(doc) -> list:
+    """Every object anywhere in a document whose @type (normalised) is Product, ProductGroup, Offer or
+    AggregateOffer. Iterative; the document is already bounded by MAX_LD_TEXT."""
+    found, stack = [], [doc]
+    while stack:
+        x = stack.pop()
+        if type(x) is dict:
+            if "@type" in x and LD_TYPES_READ & {k for k in _types(x) if type(k) is str}:
+                found.append(x)
+            stack.extend(x.values())
+        elif type(x) is list:
+            stack.extend(x)
+    return found
+
+
 def _ld_offer(docs: list, sku: str, has_variants: bool):
-    """('none', None) / ('ambiguous', None) / ('offer', offer) for the item's offer in the JSON-LD documents."""
+    """('none', None, None) / ('ambiguous', None, None) / ('offer', offer, product) for the item's offer."""
     nodes = []
     for doc in docs:
-        if type(doc) is dict and "@graph" in doc:
-            if "@context" in doc and not _context_ok(doc["@context"]):
-                return "ambiguous", None
-            graph = doc["@graph"]
-            if type(graph) is not list:
-                return "ambiguous", None
-            nodes += graph
-        elif type(doc) is list:
-            nodes += doc
-        else:
-            nodes.append(doc)
+        for top in doc if type(doc) is list else [doc]:
+            if type(top) is dict and "@graph" in top:
+                if "@context" in top and not _context_ok(top["@context"]):
+                    return "ambiguous", None, None
+                graph = top["@graph"]
+                if type(graph) is not list:
+                    return "ambiguous", None, None
+                nodes += graph
+            else:
+                nodes.append(top)
     products = []
     for node in nodes:
         if type(node) is not dict:
             continue
         if "@context" in node and not _context_ok(node["@context"]):
-            return "ambiguous", None
-        kind = node.get("@type")
-        kinds = kind if type(kind) is list else [kind]
+            return "ambiguous", None, None
+        kinds = _types(node)
         if "ProductGroup" in kinds:
-            return "ambiguous", None
+            return "ambiguous", None, None
         if "Product" in kinds:
             products.append(node)
+    typed = [n for doc in docs for n in _typed_nodes(doc)]
     if not products:
-        return "none", None
+        # a Product or Offer nested where it is not read (mainEntity, a nested @graph, ...) is not "nothing"
+        return ("ambiguous", None, None) if typed else ("none", None, None)
     if len(products) > 1:
-        return "ambiguous", None
-    offers = products[0].get("offers")
-    if offers is None:
-        return "none", None
-    offers = offers if type(offers) is list else [offers]
+        return "ambiguous", None, None
+    product = products[0]
+    offers = product.get("offers")
+    offers = [] if offers is None else (offers if type(offers) is list else [offers])
+    if any(type(o) is not dict or ("@type" in o and _types(o) != ["Offer"]) for o in offers):
+        return "ambiguous", None, None
+    read = {id(product)} | {id(o) for o in offers}
+    if any(id(n) not in read for n in typed):
+        return "ambiguous", None, None           # another Product or Offer somewhere the checker does not read
     if not offers:
-        return "none", None
-    if any(type(o) is not dict or o.get("@type", "Offer") != "Offer" for o in offers):
-        return "ambiguous", None
-    mine = [o for o in offers if o.get("sku") == sku]
+        return "none", None, None
+    mine = [o for o in offers if type(o.get("sku")) is str and o["sku"] == sku]
     if len(mine) == 1:
-        return "offer", mine[0]
+        return "offer", mine[0], product
     if not mine and not has_variants and len(offers) == 1 and "sku" not in offers[0]:
-        return "offer", offers[0]
-    return "ambiguous", None
+        return "offer", offers[0], product
+    return "ambiguous", None, None
 
 
-def _ld_price(offer: dict):
-    """(amount or None, currency or None) or 'ambiguous'."""
+def _ld_price(offer: dict, product: dict):
+    """(cents or None, currency or None) or 'ambiguous'. Any price-like key other than exactly price /
+    priceCurrency / priceValidUntil on the offer or the product (priceSpecification, lowPrice, highPrice, minPrice,
+    maxPrice, ...: every key whose name contains "price", case aside) is not understood, so the price is ambiguous;
+    so is a price or priceCurrency on the product itself. priceValidUntil is not judged."""
+    for node in (offer, product):
+        if any(type(k) is str and "price" in k.casefold() and k not in PRICE_KEYS_READ for k in node):
+            return "ambiguous"         # "Price" or "PRICE" is not "price": it is not read, so it is not ignored
+    if any(k in product for k in ("price", "priceCurrency")):
+        return "ambiguous"
     price, cur = offer.get("price"), offer.get("priceCurrency")
     amount = None
     if price is not None:
-        if type(price) is str and _LD_PRICE.fullmatch(price):
-            amount = Decimal(price)
-        elif type(price) in (int, Decimal):
-            amount = Decimal(price)
-            if not amount.is_finite() or amount < 0:
-                return "ambiguous"
-        else:
+        m = _LD_PRICE.fullmatch(price) if type(price) in (str, _Num) else None
+        amount = _cents(*m.groups()) if m else None
+        if amount is None:
             return "ambiguous"
     if cur is not None and (type(cur) is not str or cur not in CURRENCIES):
         return "ambiguous"
@@ -431,7 +524,7 @@ def _url(text: str):
     for part in (query or "").split("&"):
         if part:
             k, _, v = part.partition("=")
-            if k not in SIZE_PARAMS:
+            if not (k in SIZE_PARAMS and _SIZE_VALUE.fullmatch(v)):    # a size word is part of the identity
                 params.append((k, v))
     return scheme, host, path, sorted(params)
 
@@ -479,9 +572,9 @@ def _judge(p: dict) -> PairReport:
             _v(f, "needs_review", every, None, None, ("why", every)) for f in FIELDS))
     unread = any(fmt != "json-ld" for fmt, _ in page["structured_data"])
     src = variant if variant is not None else page
-    state, offer = _ld_offer(docs, variant["sku"] if variant else feed["id"], bool(page["variants"]))
+    state, offer, product = _ld_offer(docs, variant["sku"] if variant else feed["id"], bool(page["variants"]))
     where = ("source", f"variant {variant['variant_id']}" if variant else "page")
-    out = {"price": _price(p, feed, page, src, state, offer, unread, where),
+    out = {"price": _price(p, feed, page, src, state, (offer, product), unread, where),
            "availability": _availability(feed, src, state, offer, unread, where),
            "title": _title(feed, page, variant),
            "image": _image(feed, page, variant)}
@@ -498,7 +591,7 @@ def _price(p, feed, page, src, state, offer, unread, where) -> FieldVerdict:
     if regular is None or on is None or (feed["sale_price"] is not None and (sale is None or sale[1] != regular[1])):
         return v("needs_review", "feed_price_unreadable")
     want, cur = (sale if on else regular)
-    expected = ("expected", f"{want} {cur} ({'sale price, window holds checked_at' if on else 'regular price'})")
+    expected = ("expected", f"{_money(want)} {cur} ({'sale price, window holds checked_at' if on else 'regular price'})")
     texts = src["price_texts"]
     if not texts:
         return v("needs_review", "page_value_missing", None, expected)
@@ -517,17 +610,17 @@ def _price(p, feed, page, src, state, offer, unread, where) -> FieldVerdict:
     if type(got) is str:
         return v("needs_review", got, text, expected, ("locale", page["locale"]))
     amount, pcur, explicit = got
-    read = ("page_price", f"{amount} {pcur} ({'explicit' if explicit else 'bare $ read by locale ' + page['locale']})")
+    read = ("page_price", f"{_money(amount)} {pcur} ({'explicit' if explicit else 'bare $ read by locale ' + page['locale']})")
     if state == "ambiguous":
         return v("needs_review", "structured_data_ambiguous", text, expected, read)
     if state == "offer":
-        ld = _ld_price(offer)
+        ld = _ld_price(*offer)
         if ld == "ambiguous":
             return v("needs_review", "structured_data_ambiguous", text, expected, read)
         lamount, lcur = ld
         if (lamount is not None and lamount != amount) or (lcur is not None and lcur != pcur):
             return v("needs_review", "structured_data_conflict", text, expected, read,
-                     ("structured_price", f"{lamount} {lcur}"))
+                     ("structured_price", f"{'-' if lamount is None else _money(lamount)} {lcur or '-'}"))
     if pcur != cur:
         if explicit:
             return v("mismatch", "currency_differs", text, expected, read)
@@ -544,14 +637,15 @@ def _availability(feed, src, state, offer, unread, where) -> FieldVerdict:
     def v(verdict, reason, *ev):
         return _v("availability", verdict, reason, feed["availability"], text, where, *ev)
 
-    if fv not in AVAILABILITY:
+    if fv not in AVAILABILITY or _has_control(feed["availability"]):
         return v("needs_review", "feed_availability_unknown")
     if text is None:
         return v("needs_review", "page_value_missing")
     if unread:
         return v("needs_review", "structured_data_unread")
     t = _ws(text)
-    pv = PAGE_AVAILABILITY.get(t) or ("in_stock" if LOW_STOCK.fullmatch(t) else None)
+    pv = None if _has_control(text) else (
+        PAGE_AVAILABILITY.get(t) or ("in_stock" if LOW_STOCK.fullmatch(t) else None))
     if pv is None:
         return v("needs_review", "page_availability_unknown")
     read = ("page_availability", pv)
@@ -578,12 +672,14 @@ def _title(feed, page, variant) -> FieldVerdict:
         return v("needs_review", "page_value_missing")
     if not _ws(ft):
         return v("needs_review", "feed_value_missing")
+    if _has_control(ft) or _has_control(pt):
+        return v("needs_review", "title_control_characters")
     f, p = _ws(ft), _ws(pt)
     if f == p:
         return v("match", "equal")
     if variant is not None:
         label = _ws(variant["label"])
-        if label and f in tuple(p + sep + label for sep in TITLE_SEPARATORS):
+        if label and not _has_control(variant["label"]) and f in tuple(p + sep + label for sep in TITLE_SEPARATORS):
             return v("match", "variant_label", ("variant_label", variant["label"]))
     if not _ascii(f) or not _ascii(p):
         return v("needs_review", "title_unsure_characters")

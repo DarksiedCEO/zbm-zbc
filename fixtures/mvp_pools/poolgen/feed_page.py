@@ -12,7 +12,7 @@ records the planted verdicts; ``feed_page_oracle`` re-derives every one of them 
 
 Classes (per seed, shuffled):
 - clean controls and "not a fault" traps: currency formatting (``$1,299.00`` vs ``1299.00 USD``, ``US$``/``CA$``/``A$``,
-  ISO code before or after, comma decimals in de-DE and fr-FR), title case and whitespace, image size query
+  ISO code before or after, comma decimals in de-DE and fr-FR), title case and whitespace, numeric image size query
   parameters, "Only N left", an og:image that differs from the main image, a struck-through "was" price, sale windows
   (active, starting exactly now, ended exactly now, not started, no dates), variants matched by SKU and by variant
   id where the default (first) variant differs, a feed title carrying the variant label, preorder and backorder,
@@ -22,7 +22,9 @@ Classes (per seed, shuffled):
   matched variant differing while the first variant agrees with the feed, and two faults at once;
 - needs-review cases: tax-inclusive display, several prices on the page (single and bundle), a feed id no variant
   carries, a feed id that is one variant's SKU and another's id, structured data that disagrees with the visible
-  price or availability, a partial title, a punctuation-only title difference, an availability text outside the
+  price or availability (also with ``schema:Product``/``schema:Offer`` types), structured data with a price key the
+  checker does not read (``priceSpecification``, ``lowPrice``/``highPrice``, ``minPrice``, ``maxPrice``), a product
+  nested under a page's ``mainEntity``, an image size parameter holding a word (``size=large``, ``width=auto``), a partial title, a punctuation-only title difference, an availability text outside the
   fixed set, an image whose other query parameters, host or size-in-path differ, a bare ``$`` outside a dollar locale,
   a bare ``$`` whose locale currency is not the feed's, a price text that cannot be read, microdata the checker
   does not read, a page with no price text, availability text, title or image;
@@ -88,7 +90,8 @@ CASES = (
     ("stock_oos", 20), ("stock_other", 10), ("title_differs", 20), ("image_differs", 20),
     ("variant_differs", 10), ("two_faults", 10),
     ("tax_inclusive", 10), ("multiple_prices", 10), ("variant_not_found", 5), ("variant_ambiguous", 5),
-    ("ld_conflict_price", 5), ("ld_conflict_availability", 5), ("title_partial", 10), ("title_punctuation", 5),
+    ("ld_conflict_price", 5), ("ld_conflict_availability", 5), ("ld_price_spec", 5), ("ld_iri_type", 5),
+    ("ld_nested_product", 5), ("image_size_word", 5), ("title_partial", 10), ("title_punctuation", 5),
     ("availability_unknown", 5), ("image_query_differs", 5), ("image_host_differs", 5), ("image_path_size", 5),
     ("dollar_ambiguous", 3), ("currency_inferred", 3), ("price_unreadable", 5), ("microdata", 5),
     ("og_image_fallback", 5), ("page_value_missing", 8),
@@ -242,6 +245,12 @@ def _jsonld(pm: dict, s: Stream) -> str:
            "offers": offers[0] if pm["product"] is not None else offers}
     if pm["product"] is not None:
         obj["sku"] = pm["product"]["sku"]
+    if pm.get("ld_iri"):            # the schema: compact IRI form of the types (an https IRI would fail the host scan)
+        obj["@type"] = "schema:Product"
+        for o in offers:
+            o["@type"] = "schema:Offer"
+    if pm.get("ld_nested"):         # the product sits under a page's mainEntity, where it is not read
+        obj = {"@type": "WebPage", "name": pm["title"], "mainEntity": obj}
     return json.dumps(obj, separators=(",", ":"))
 
 
@@ -320,7 +329,7 @@ def _plant(case: str, s: Stream, checked_at: datetime) -> tuple[dict, dict | Non
         pm["title"] = title
     elif case == "image_size_param":
         base = _get_target_image(pm).split("?")[0]
-        _set_target_image(pm, base + "?" + s.pick(("w=640", "h=480", "width=320&height=320", "size=large",
+        _set_target_image(pm, base + "?" + s.pick(("w=640", "h=480", "width=320&height=320", "size=600x600",
                                                     "height=900")))
     elif case == "low_stock_text":
         t["avail_text"] = f"Only {s.between(1, 9)} left"
@@ -435,6 +444,25 @@ def _plant(case: str, s: Stream, checked_at: datetime) -> tuple[dict, dict | Non
         pm["structured"] = "json-ld"
         pm["ld_override"] = {"availability": s.pick(("OutOfStock", "SoldOut", "PreOrder", "BackOrder"))}
         ok["availability"] = ("needs_review", "structured_data_conflict")
+    elif case == "ld_price_spec":
+        pm["structured"] = "json-ld"
+        lo = _ld_money(t["cents"])
+        pm["ld_override"] = s.pick(({"priceSpecification": {"@type": "UnitPriceSpecification", "price": lo}},
+                                    {"lowPrice": lo, "highPrice": _ld_money(t["cents"] * 2)},
+                                    {"minPrice": lo}, {"maxPrice": lo}))
+        ok["price"] = ("needs_review", "structured_data_ambiguous")
+    elif case == "ld_iri_type":
+        pm["structured"], pm["ld_iri"] = "json-ld", True
+        pm["ld_override"] = {"price": _ld_money(_other_cents(s, t["cents"]))}
+        ok["price"] = ("needs_review", "structured_data_conflict")
+    elif case == "ld_nested_product":
+        pm["structured"], pm["ld_nested"] = "json-ld", True
+        ok["price"] = ("needs_review", "structured_data_ambiguous")
+        ok["availability"] = ("needs_review", "structured_data_ambiguous")
+    elif case == "image_size_word":
+        base = _get_target_image(pm).split("?")[0]
+        _set_target_image(pm, base + "?" + s.pick(("size=large", "width=auto", "w=full", "size=600xauto")))
+        ok["image"] = ("needs_review", "image_query_differs")
     elif case == "title_partial":
         feed["title"] = pm["title"] + " " + s.pick(EXTRA_TITLE_WORDS)
         if s.chance(1, 2):
