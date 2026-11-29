@@ -534,7 +534,8 @@ R3_LIST_NOTICES = ["Closed Dec 24 and Dec 25, 2025", "Closed Christmas Eve and C
 
 
 def test_inquisitor_repro_r3_a_year_written_once_applies_to_every_date_in_the_list():
-    """holiday_list_year.py (round 3), copied: answered 0 of 5, and no update_sources from a 2025 fact."""
+    """holiday_list_year.py (round 3), copied: answered 0 of 5, and no update_sources from a 2025 fact. Since round 4
+    a list with the year written once is needs_review for each date it names (a person checks it)."""
     from datetime import date as _d, timedelta
     as_of, age = "2026-11-20", 327
     assert _d.fromisoformat(as_of) - timedelta(days=age) == _d(2025, 12, 28)
@@ -542,27 +543,73 @@ def test_inquisitor_repro_r3_a_year_written_once_applies_to_every_date_in_the_li
     for t in R3_LIST_NOTICES:
         v = one(biz(as_of=as_of, questions=_hq(), web=[("holiday_hours", t, age)]))
         answered += v.verdict == "answered"
-        assert (v.verdict, v.reason, v.cited) == ("missing", "no_source", ()), t
+        assert (v.verdict, v.reason, v.cited) == ("needs_review", "unreadable", ("web:p1:s1",)), t
     assert answered == 0
     ctrl = one(biz(as_of=as_of, questions=_hq(), web=[("holiday_hours", "Closed Dec 24, 2025", age)]))
     assert ctrl.verdict != "answered"
     f = one(biz(as_of=as_of, questions=_hq(), gbp=[_special()],
                 faq=[("holiday_hours", "Closed Dec 24 and Dec 25, 2025", age)]))
-    assert (f.verdict, f.cited, f.fix) == ("answered", ("gbp:special_hours:2026-12-24",), None)
-    # with a disagreeing fresh web page, the 2025 entry is still never the fact
+    assert (f.verdict, f.fix.action, f.fix.targets, f.fix.fact) == ("needs_review", "person_checks", ("faq:1",), None)
+    # with a disagreeing fresh web page the conflict stands, and the 2025 entry is still never the fact
     f = one(biz(as_of=as_of, questions=_hq(), gbp=[_special()], web=[("holiday_hours", "Dec 24: closed", 3)],
                 faq=[("holiday_hours", "Closed Dec 24 and Dec 25, 2025", age)]))
-    assert (f.verdict, f.fix.action, f.fix.fact) == ("conflicting", "ask_owner", None) and "faq:1" not in f.cited
+    assert (f.verdict, f.fix.action, f.fix.fact) == ("conflicting", "ask_owner", None) and "faq:1" in f.cited
 
 
-@pytest.mark.parametrize("text", [t.replace("2025", "2026") for t in R3_LIST_NOTICES])
-def test_a_year_written_once_for_this_year_answers_every_date_in_the_list(text):
-    want = "closed" if "closed" in text.lower() or "cerrado" in text.lower() else ((540, 840),)
-    gbp = _special(closed=want == "closed", periods=[] if want == "closed" else None)
+R4_NOV_JAN = ["Closed Thanksgiving and New Year's Day 2026", "Closed Thanksgiving & New Year's Day 2026",
+              "Thanksgiving and New Year's Day 2026: closed", "Closed Thanksgiving Day and Jan 1, 2026",
+              "Cerrado Día de Acción de Gracias y Año Nuevo 2026"]
+
+
+def test_inquisitor_repro_r4_a_thanksgiving_to_january_list_with_one_year_answers_nothing():
+    """nov_jan_year.py (round 4), copied: answered 0 of 5, and no fix fact from last year's FAQ entry."""
+    tg = _hq("2026-11-26")
+    answered = 0
+    for t in R4_NOV_JAN:
+        v = one(biz(questions=tg, web=[("holiday_hours", t, 361)]))           # posted 2025-11-24
+        answered += v.verdict == "answered"
+        assert (v.verdict, v.reason, v.cited) == ("needs_review", "unreadable", ("web:p1:s1",)), t
+    assert answered == 0
+    assert verdict(biz(questions=tg, web=[("holiday_hours", "Closed Thanksgiving 2025 and New Year's Day 2026", 361)])) \
+        == ("needs_review", "unreadable")
+    sp = _special("2026-11-26")
+    f = one(biz(questions=tg, gbp=[sp], faq=[("holiday_hours", "Closed Thanksgiving and New Year's Day 2026", 361)]))
+    assert (f.verdict, f.fix.action, f.fix.targets, f.fix.fact) == ("needs_review", "person_checks", ("faq:1",), None)
+
+
+@pytest.mark.parametrize("text, named", [
+    ("Closed Dec 24 and Dec 25, 2026", ("2026-12-24", "2026-12-25")),
+    ("Closed Christmas Eve and Christmas Day 2026", ("2026-12-24", "2026-12-25")),
+    ("Closed Thanksgiving and Christmas Eve 2026", ("2026-11-26", "2026-12-24")),
+    ("Closed Nov 27 and Dec 24, 2026", ("2026-11-27", "2026-12-24")),
+    ("Closed Dec 31 and Jan 1, 2026", ("2026-12-31", "2026-01-01")),
+    ("Closed Dec 24, Dec 25 and Dec 31, 2026", ("2026-12-24", "2026-12-25", "2026-12-31")),
+    ("Dec 24, 2026 and Dec 25: 9am-1pm", ("2026-12-24", "2026-12-25")),
+    ("Dec 24: closed; Dec 25, 2026: 9am-1pm", ("2026-12-24", "2026-12-25")),
+    ("Cerrado el 27 de noviembre y el 24 de diciembre de 2026", ("2026-11-27", "2026-12-24")),
+    ("Cerrado Nochebuena, Navidad y Nochevieja 2026", ("2026-12-24", "2026-12-25", "2026-12-31")),
+    ("Closed Dec 24 and Dec 25", ("2026-12-24", "2026-12-25")),
+    ("Cerrado Nochevieja y Año Nuevo", ("2026-12-31", "2027-01-01"))])
+def test_a_list_with_the_year_written_fewer_times_than_its_dates_is_checked_for_each_date(text, named):
+    """Round 4: whatever the months, a list with a year missing on any date is needs_review for every date it names
+    (this year's or last year's, and with no year at all), and says nothing about any other date. Mutants killed:
+    the rule dropped, applied only to lists with a year, or made to say nothing."""
+    for asked in named:
+        b = biz(questions=_hq(asked), as_of="2026-11-20", web=[("holiday_hours", text, 3)])
+        v = one(b)
+        assert (v.verdict, v.reason, v.cited, v.fix.action) == \
+            ("needs_review", "unreadable", ("web:p1:s1",), "person_checks"), (text, asked)
+    for other in ("2026-07-04", "2026-12-30"):
+        b = biz(questions=_hq(other), web=[("holiday_hours", text, 3)])
+        assert (verdict(b), one(b).cited) == (("missing", "no_source"), ()), (text, other)
+
+
+@pytest.mark.parametrize("text", ["Closed Dec 24, 2026 and Dec 25, 2026", "Closed Christmas Eve 2026 and Christmas Day 2026",
+                                  "Cerrado el 24 de diciembre de 2026 y el 25 de diciembre de 2026"])
+def test_a_list_with_the_year_on_every_date_follows_the_one_year_rules(text):
     for asked in ("2026-12-24", "2026-12-25"):
-        b = biz(questions=_hq(asked), gbp=[dict(gbp, id=f"gbp:special_hours:{asked}", date=asked)],
-                web=[("holiday_hours", text, 300)])
-        assert verdict(b) == ("answered", "consistent"), (text, asked)
+        assert verdict(biz(questions=_hq(asked), web=[("holiday_hours", text, 300)])) == ("answered", "consistent"), text
+    assert verdict(biz(questions=_hq("2027-12-24"), web=[("holiday_hours", text, 3)])) == ("missing", "no_source")
 
 
 @pytest.mark.parametrize("text", ["Dec 24, 2025: closed; Dec 24, 2026: 9am-1pm", "Closed Dec 24, 2026 and Dec 25, 2025",
@@ -575,25 +622,17 @@ def test_two_different_years_in_one_claim_are_unreadable(text):
     assert (v.fix.action, v.fix.targets) == ("person_checks", ("web:p1:s1",))
 
 
-@pytest.mark.parametrize("text", ["Closed New Year's Eve and New Year's Day 2026", "Closed Dec 31 and Jan 1, 2026",
-                                  "Closed Dec 31, 2026 and Jan 1", "Cerrado Nochevieja y Año Nuevo 2026"])
-def test_a_year_on_part_of_a_list_across_the_years_end_is_unreadable(text):
-    """Beyond the ruling's letter: a December-to-January list with the year written once (a notice from Dec 2025
-    meaning Dec 31 2025 and Jan 1 2026) must not answer Dec 31 2026 or Jan 1 2026. Mutant killed: dropping the
-    year's-end check."""
-    for asked, as_of in (("2026-12-31", "2026-11-30"), ("2026-01-01", "2025-12-20")):
-        v = one(biz(questions=_hq(asked), as_of=as_of, web=[("holiday_hours", text, 345 if as_of > "2026" else 1)]))
-        assert (v.verdict, v.reason) == ("needs_review", "unreadable"), (text, asked)
-    # with the year on each date, or with no year at all inside the window, it is read
-    assert verdict(biz(questions=_hq("2026-12-31"), as_of="2026-12-20",
-                       web=[("holiday_hours", "Closed Dec 31, 2026 and Jan 1, 2027", 3)])) == ("needs_review", "unreadable")
-    assert verdict(biz(questions=_hq("2027-01-01"), as_of="2026-12-20",
-                       web=[("holiday_hours", "Closed Dec 31 and Jan 1", 3)])) == ("answered", "consistent")
+def test_two_years_make_a_claim_unreadable_for_every_holiday_even_with_a_year_less_date():
+    """Two years come before the round-4 list rule: such a claim bears on every holiday question, named or not."""
+    for text in ("Closed Dec 24, 2025, Dec 25 and Dec 31, 2026", "Dec 24, 2025: closed; Dec 25: 9am-1pm; Dec 31, 2026: closed"):
+        for asked in ("2026-12-24", "2026-07-04"):
+            assert verdict(biz(questions=_hq(asked), web=[("holiday_hours", text, 3)])) == \
+                ("needs_review", "unreadable"), (text, asked)
 
 
-def test_a_date_stated_twice_is_unreadable_with_or_without_a_year():
-    for text in ("Dec 24: closed; Dec 24: 9am-1pm", "Dec 24: closed; Dec 24, 2026: 9am-1pm",
-                 "Closed Dec 24 and Christmas Eve"):
+def test_a_date_stated_twice_is_unreadable():
+    for text in ("Dec 24: closed; Dec 24: 9am-1pm", "Dec 24, 2026: closed; Dec 24, 2026: 9am-1pm",
+                 "Closed Dec 24, 2026 and Christmas Eve 2026"):
         assert verdict(biz(questions=_hq(), web=[("holiday_hours", text, 3)])) == ("needs_review", "unreadable"), text
 
 
@@ -855,7 +894,7 @@ def test_holiday_hours():
     closed = [{"id": "gbp:special_hours:2026-12-24", "kind": "special_hours", "date": "2026-12-24", "closed": True,
                "periods": [], "updated_days_ago": 3}]
     for text in ("Closed on Christmas Eve", "Dec 24: closed", "December 24, 2026: closed", "Cerrado el 24 de diciembre",
-                 "Nochebuena: cerrado", "Closed Dec 24 and Dec 25", "24 dic: cerrado"):
+                 "Nochebuena: cerrado", "24 dic: cerrado"):
         assert verdict(biz(questions=q, gbp=closed, web=[("holiday_hours", text, 3)])) == ("answered", "consistent"), text
     assert verdict(biz(questions=q, gbp=closed, web=[("holiday_hours", "Dec 24: 9am-1pm", 3)])) == \
         ("conflicting", "sources_disagree")

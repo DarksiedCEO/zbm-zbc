@@ -111,8 +111,8 @@ DAY_PLURAL = {"en": ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays"
               "es": ("lunes", "martes", "miércoles", "jueves", "viernes", "sábados", "domingos")}
 HOLIDAYS = {(12, 24): ("Christmas Eve", "Nochebuena"), (12, 25): ("Christmas Day", "Navidad"),
             (12, 31): ("New Year's Eve", "Nochevieja"), (1, 1): ("New Year's Day", "Año Nuevo")}
-MONTH_SHORT = {12: "Dec", 1: "Jan"}
-MONTH_LONG = {12: ("December", "diciembre"), 1: ("January", "enero")}
+MONTH_SHORT = {11: "Nov", 12: "Dec", 1: "Jan"}
+MONTH_LONG = {11: ("November", "noviembre"), 12: ("December", "diciembre"), 1: ("January", "enero")}
 HOLIDAY_VALUES = ("closed", (540, 780), (600, 900), (480, 720))
 
 NON_ANSWERS = {"en": ("Call for details", "Contact us for details", "Please call us to ask", "Call for pricing"),
@@ -179,7 +179,9 @@ NEGATED_AREAS_R3 = {"en": ("We serve {a} and {b}, {c} Excluded", "We serve {a} a
                            "Servimos {a}, {c} próximamente")}
 HOLIDAY_WINDOW = 45      # a year-less notice answers a date only when written at most this many days before it
 HOLIDAY_PAIR = {(12, 24): ((12, 24), (12, 25)), (12, 25): ((12, 24), (12, 25)), (12, 31): ((12, 24), (12, 31)),
-                (1, 1): ((12, 31), (1, 1))}      # a list naming the asked holiday; the last spans the year's end
+                (1, 1): ((12, 31), (1, 1))}      # two dates naming the asked holiday (``holiday_two_years``)
+THANKSGIVING = ("Thanksgiving", "Día de Acción de Gracias")
+LIST_KINDS = ("thanksgiving", "november", "dec_jan", "three")    # round 4: lists with the year written once
 UNREADABLE = {
     "hours": {"en": ("Mon-Fri 9-5", "Mon-Fri 9:00-5:00", "Mon-Fri 9am-5pm PST", "Usually open mornings"),
               "es": ("Lun-Vie 9-5", "Lun-Vie 9:00-5:00", "Normalmente abierto por las mañanas")},
@@ -375,22 +377,49 @@ def render_holiday_review(value, when: tuple[int, int], lang: str, year: int | N
     return f"Abierto el {day} de {_h24(value[0], False)} a {_h24(value[1], False)}."
 
 
-def render_holiday_list(value, mds: tuple, year: int, lang: str, style: int) -> str:
-    """Two dates with the year written once, at the end ("Closed Dec 24 and Dec 25, 2025")."""
-    (m1, d1), (m2, d2) = mds
-    if lang == "en":
-        if value == "closed" and style == 0:
-            return f"Closed {HOLIDAYS[mds[0]][0]} and {HOLIDAYS[mds[1]][0]} {year}"
-        if value == "closed" and style == 1:
-            return f"Closed {MONTH_SHORT[m1]} {d1} and {MONTH_SHORT[m2]} {d2}, {year}"
+def _list_dates(kind: str, when: tuple[int, int], s: Stream) -> list:
+    """The dates of a list naming the asked holiday ``when``, in calendar order (November, December, January)."""
+    if kind == "thanksgiving":
+        items = ["thanksgiving", when]
+    elif kind == "november":
+        items = [(11, s.pick((27, 28, 29))), when]
+    elif kind == "dec_jan":
+        items = [(12, 31), (1, 1)] if when == (1, 1) else [when, (1, 1)]
+    else:
+        items = [when] + s.shuffled([h for h in HOLIDAYS if h != when])[:2]
+    order = lambda x: (0, 0) if x == "thanksgiving" else ({11: 0, 12: 1, 1: 2}[x[0]], x[1])  # noqa: E731
+    return sorted(items, key=order)
+
+
+def render_holiday_list(value, items: list, year: int, lang: str, style: int) -> str:
+    """Two or three dates with the year written once, at the end ("Closed Dec 24 and Dec 25, 2025", "Closed
+    Thanksgiving and New Year's Day 2026", "Cerrado el 27 de noviembre y el 24 de diciembre de 2026")."""
+    es = lang == "es"
+    named = style % 2 == 0
+
+    def one(x, closed_form: bool) -> tuple[str, bool]:
+        if x == "thanksgiving":
+            return THANKSGIVING[es], True
+        if named and x in HOLIDAYS:
+            return HOLIDAYS[x][es], True
+        m, d = x
+        if es:
+            return (f"el {d} de {MONTH_LONG[m][1]}" if closed_form else f"{d} de {MONTH_LONG[m][1]}"), False
+        return f"{MONTH_SHORT[m]} {d}", False
+
+    closed_form = value == "closed" and style < 2
+    parts = [one(x, closed_form) for x in items]
+    texts = [t for t, _n in parts]
+    join = " y " if es else (" & " if style == 3 and len(texts) == 2 else " and ")
+    joined = ", ".join(texts[:-1]) + join + texts[-1]
+    yr = f" {year}" if parts[-1][1] else (f" de {year}" if es else f", {year}")
+    if closed_form:
+        return f"{'Cerrado' if es else 'Closed'} {joined}{yr}"
+    if es:
+        val = "cerrado" if value == "closed" else f"de {_h24(value[0], False)} a {_h24(value[1], False)}"
+    else:
         val = "closed" if value == "closed" else f"{_ampm(value[0], 'compact')}-{_ampm(value[1], 'compact')}"
-        return f"{MONTH_SHORT[m1]} {d1} and {MONTH_SHORT[m2]} {d2}, {year}: {val}"
-    if value == "closed" and style == 0:
-        return f"Cerrado {HOLIDAYS[mds[0]][1]} y {HOLIDAYS[mds[1]][1]} {year}"
-    if value == "closed" and style == 1:
-        return f"Cerrado el {d1} de {MONTH_LONG[m1][1]} y el {d2} de {MONTH_LONG[m2][1]} de {year}"
-    val = "cerrado" if value == "closed" else f"de {_h24(value[0], False)} a {_h24(value[1], False)}"
-    return f"{d1} de {MONTH_LONG[m1][1]} y {d2} de {MONTH_LONG[m2][1]} de {year}: {val}"
+    return f"{joined}{yr}: {val}"
 
 
 def _money(cents: int, thousands: bool) -> str:
@@ -856,23 +885,19 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
               text=render_holiday(b, ctx.holiday[0], ctx.holiday[1], lang, s.pick(HOLIDAY_STYLES), False))
         return done("needs_review", "unreadable")
     if case in ("holiday_list_last_year", "holiday_list_this_year"):
-        # two dates with the year written once: the year applies to both. A list spanning the year's end (Dec 31 and
-        # Jan 1) with one year is unreadable, as the year may belong to either date.
+        # round 4: a list naming the asked holiday and one or two other dates (Thanksgiving, a November date, a
+        # December-to-January pair, three holidays) with the year written once, last year's or this year's: nothing
+        # says which date the year belongs to, so a person checks it, whether or not this year's profile answers
+        # (two lists per question, so every kind is planted in both languages on every seed)
         (m, d), y = ctx.holiday
-        mds = HOLIDAY_PAIR[(m, d)]
-        spans = {md[0] for md in mds} == {12, 1}
-        last = case == "holiday_list_last_year"
-        with_gbp = s.chance(1, 2)
-        if with_gbp:
+        if s.chance(1, 2):
             profile(a, "A", kinds=["gbp"])
-        tag = "X" if spans else "Y" if last else "A"
-        q.add(s.pick(("web", "faq")), tag, ctx.fresh(s),
-              text=render_holiday_list(a, mds, y - 1 if last else y, lang, s.below(4)))
-        if spans:
-            return done("needs_review", "unreadable")
-        if last and not with_gbp:
-            return done("missing", "no_source")
-        return done("answered", "consistent")
+        kinds = LIST_KINDS[:2] if case == "holiday_list_last_year" else LIST_KINDS[2:]
+        for kind in kinds:
+            q.add(s.pick(("web", "faq")), "X", ctx.fresh(s),
+                  text=render_holiday_list(a, _list_dates(kind, (m, d), s),
+                                           y - 1 if case == "holiday_list_last_year" else y, lang, s.below(4)))
+        return done("needs_review", "unreadable")
     if case == "holiday_two_years":
         # last year's date and this year's in one claim: two years, so a person checks it
         (m, d), y = ctx.holiday

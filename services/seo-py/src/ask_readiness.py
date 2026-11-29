@@ -564,7 +564,7 @@ def _md_ok(md) -> bool:
 
 def _date(p: _P) -> Optional[tuple]:
     """(month and day or "thanksgiving", the year written on this date or None). Never resolved here: the year a
-    claim writes applies to every date in it (``read_holiday``)."""
+    claim's dates and years are judged together (``read_holiday``)."""
     for words, md in _NAMED:
         if p.phrase(words):
             return md, _year(p)
@@ -696,24 +696,27 @@ def read_holiday(text: str, home: str, posted: Optional[date], asked: date):
     about that date; or the unreadable / declines markers. ``posted`` is the date of the source that states the text
     (its page, FAQ entry, review or owner reply).
 
-    - A year written anywhere in the claim applies to every date in it ("Dec 24 and Dec 25, 2025" is two 2025
-      dates). If that year is not ``asked``'s year, the claim says nothing about ``asked``.
-    - Two different years in one claim: unreadable. A year written on some dates but not others, in a claim naming
-      both a December and a January date ("Dec 31 and Jan 1, 2026"): unreadable, as the year may belong to either.
-    - A claim with no year answers ``asked`` only if it names that month and day and ``posted`` is on or before
-      ``asked`` and at most ``HOLIDAY_WINDOW_DAYS`` days before it. Otherwise, when it names that month and day, it is
-      unreadable (a person checks whether the notice is current); with ``posted`` None it is unreadable too.
-    - A date stated twice: unreadable."""
+    - Two different years in one claim: unreadable.
+    - A claim naming more than one date (or holiday) with the year written fewer times than it names dates ("Closed
+      Dec 24 and Dec 25, 2025", "Thanksgiving and New Year's Day 2026", "Dec 24 and Dec 25"): unreadable for every
+      date it names, whatever the months, since nothing says which date a year belongs to; it says nothing about any
+      other date (round 4).
+    - Otherwise every date carries the claim's one year, or the claim names one date. With a year, a claim whose year
+      is not ``asked``'s year says nothing about ``asked``; a date stated twice is unreadable.
+    - A one-date claim with no year answers ``asked`` only if it names that month and day and ``posted`` is on or
+      before ``asked`` and at most ``HOLIDAY_WINDOW_DAYS`` days before it. Otherwise, when it names that month and
+      day, it is unreadable (a person checks whether the notice is current); with ``posted`` None it is unreadable."""
     entries = _holiday_entries(text, home)
     if entries in (_UNREAD, _DECLINE):
         return entries
     years = {y for _md, y, _v in entries if y is not None}
     if len(years) > 1:
         return _UNREAD
+    written = sum(y is not None for _md, y, _v in entries)
+    if len(entries) > 1 and written < len(entries):
+        # a list with the year written once (or not at all): never guess which date a year belongs to
+        return _UNREAD if any(_is_day(md, asked) for md, _y, _v in entries) else None
     if years:
-        if any(y is None for _md, y, _v in entries) and \
-                {12, 1} <= {md[0] for md, _y, _v in entries if md != "thanksgiving"}:
-            return _UNREAD
         (year,) = years
         try:
             days = [_thanksgiving(year) if md == "thanksgiving" else date(year, *md) for md, _y, _v in entries]
@@ -724,10 +727,7 @@ def read_holiday(text: str, home: str, posted: Optional[date], asked: date):
         # every date is built in the claim's year, so a claim in another year never matches ``asked``
         hit = [v for d, (_md, _y, v) in zip(days, entries) if d == asked]
         return hit[0] if hit else None
-    mds = [md for md, _y, _v in entries]
-    if len(set(mds)) != len(mds):
-        return _UNREAD
-    hit = [v for md, _y, v in entries if _is_day(md, asked)]
+    hit = [v for md, _y, v in entries if _is_day(md, asked)]      # one date, no year
     if not hit:
         return None
     if posted is None or not 0 <= (asked - posted).days <= HOLIDAY_WINDOW_DAYS:

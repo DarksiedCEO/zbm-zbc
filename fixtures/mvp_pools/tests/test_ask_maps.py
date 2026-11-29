@@ -459,8 +459,8 @@ class RoundThree(unittest.TestCase):
     and this year's), two years in one claim, a year-less notice just inside and just outside the 45-day window, and
     service-area items that are closed, paused or not yet served are planted; an oracle without each rule disagrees."""
 
-    WANT = {"holiday_list_last_year": {"missing", "answered", "needs_review"},
-            "holiday_list_this_year": {"answered", "needs_review"}, "holiday_two_years": {"needs_review"},
+    WANT = {"holiday_list_last_year": {"needs_review"},
+            "holiday_list_this_year": {"needs_review"}, "holiday_two_years": {"needs_review"},
             "holiday_yearless_inside": {"answered"}, "holiday_yearless_outside": {"needs_review"},
             "area_negated_r3": {"needs_review"}}
 
@@ -483,20 +483,19 @@ class RoundThree(unittest.TestCase):
                         seen.add((q["case"], lang[k["business_id"]]))
             self.assertEqual(seen, {(c, lg) for c in self.WANT for lg in ("en", "es")}, seed)
 
-    def test_a_list_spanning_the_years_end_is_checked_and_a_last_year_list_is_never_cited(self):
+    def test_every_list_with_one_year_is_checked_and_never_a_fact(self):
+        """Round 4: every planted list writes its year once, so each is needs_review, cited and never the fact."""
         for seed in ("dev-a", "dev-b", "dev-c"):
             subjects, key = ask_maps.generate(seed)
             by = _by_id(subjects)
             for k in key:
-                b = by[k["business_id"]]
-                asked = next(x["date"] for x in b["questions"] if x["topic"] == "holiday_hours")
+                texts = _claim_texts(by[k["business_id"]])
                 for q in k["questions"]:
                     if q["case"] in ("holiday_list_last_year", "holiday_list_this_year"):
-                        self.assertEqual(q["verdict"] == "needs_review", asked.endswith("-01-01"), (seed, q))
-                        texts = [cid for cid in _claim_texts(b) if cid in q["cited"]]
-                        if q["case"] == "holiday_list_last_year" and q["verdict"] != "needs_review":
-                            self.assertEqual(texts, [], (seed, q))
-                        self.assertFalse(q["fix"] and q["fix"]["fact"], (seed, q))
+                        lists = [cid for cid in q["cited"] if cid in texts]
+                        self.assertEqual(len(lists), 2, (seed, q))
+                        self.assertEqual(sorted(q["fix"]["targets"]), sorted(lists), (seed, q))
+                        self.assertIsNone(q["fix"]["fact"], (seed, q))
 
     def test_the_inside_and_outside_notices_sit_at_the_window_edge(self):
         for seed in ("dev-a", "dev-b", "dev-c"):
@@ -548,17 +547,56 @@ class RoundThree(unittest.TestCase):
                 errors += ask_maps_oracle.check(*ask_maps.generate(seed))
         self.assertTrue(errors and real)
 
-    def test_an_oracle_without_the_years_end_rule_disagrees(self):
+    def test_an_oracle_without_the_round_three_area_words_disagrees(self):
+        self.assertTrue(self._errors_with("_PAUSED", __import__("re").compile(r"$^")))
+
+
+class RoundFour(unittest.TestCase):
+    """AEGIS SEO-L3 round 4: lists with the year written once (Thanksgiving and the asked holiday, a November date
+    and the asked holiday, December-to-January, three holidays), EN and ES, are planted on every seed; an oracle that
+    binds the one year to every date of such a list disagrees."""
+
+    @staticmethod
+    def _kind(text: str, n: int) -> str:
+        if "Thanksgiving" in text or "Gracias" in text:
+            return "thanksgiving"
+        if "Nov " in text or "noviembre" in text:
+            return "november"
+        return "three" if n == 3 else "dec_jan"
+
+    def test_every_list_kind_is_planted_in_both_languages_on_every_seed_and_read_by_the_oracle(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            by = _by_id(subjects)
+            seen = set()
+            for k in key:
+                b = by[k["business_id"]]
+                texts = _claim_texts(b)
+                for q in k["questions"]:
+                    if q["case"] not in ("holiday_list_last_year", "holiday_list_this_year"):
+                        continue
+                    for cid in q["cited"]:
+                        if cid in texts:
+                            parsed = ask_maps_oracle.read_holiday(texts[cid])
+                            self.assertIsInstance(parsed, tuple, texts[cid])
+                            dates = parsed[0]
+                            self.assertGreater(len(dates), 1, texts[cid])
+                            self.assertEqual(sum(y is not None for _md, y in dates), 1, texts[cid])
+                            seen.add((self._kind(texts[cid], len(dates)), b["language"]))
+            self.assertEqual(seen, {(kd, lg) for kd in ask_maps.LIST_KINDS for lg in ("en", "es")}, seed)
+
+    def test_an_oracle_that_binds_one_year_to_a_list_disagrees(self):
         real = ask_maps_oracle.holiday_answer
 
-        def no_end(parsed, asked, posted):
+        def bind(parsed, asked, posted):
             dates, value = parsed
             y = next((y for _md, y in dates if y), None)
             return real(([(md, y) for md, _y in dates], value), asked, posted)
-        self.assertTrue(self._errors_with("holiday_answer", no_end))
-
-    def test_an_oracle_without_the_round_three_area_words_disagrees(self):
-        self.assertTrue(self._errors_with("_PAUSED", __import__("re").compile(r"$^")))
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "holiday_answer", bind):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
 
 
 def common_date(iso: str):

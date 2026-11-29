@@ -7,9 +7,10 @@ and anything else is unreadable. It does hold its own copies of the same fixed v
 hold (the service names a price label may carry, the yes / no sentences, the non-answers, the zone labels), and some
 patterns are written in the same shape as the agent's (the dollar amount), so a form missing from all three copies
 would be missed by all three; the price-label rule and the qualifier rule are written differently from the agent's
-(a split on the colon and a word scan here, a partition and one regular expression there). Round 3: a year written
-anywhere in a holiday claim belongs to every date in it, two different years make it unreadable, and a year-less
-claim answers only when its source (``as_of`` minus the claim's age) is dated 0 to 45 days before the asked date
+(a split on the colon and a word scan here, a partition and one regular expression there). Rounds 3-4: two different
+years make a holiday claim unreadable, a list with a year missing on any of its dates is unreadable for each date it
+names, a claim with its one year on every date says nothing about another year, and a one-date year-less claim answers
+only when its source (``as_of`` minus the claim's age) is dated 0 to 45 days before the asked date
 (``holiday_answer``). Round 2: a regular-hours field with no periods is unreadable, and a service-area item is a city only when each word starts with
 a capital letter (``str.isupper`` here, a fixed letter set there) or is a lowercase joiner between two words before a
 capitalised one. The rule order it applies:
@@ -269,8 +270,15 @@ def _special_value(periods: list):
 
 # ---------------------------------------------------------------- holidays
 _NAMED = {"christmas eve": (12, 24), "christmas day": (12, 25), "new year's eve": (12, 31), "new year's day": (1, 1),
-          "nochebuena": (12, 24), "navidad": (12, 25), "nochevieja": (12, 31), "año nuevo": (1, 1)}
-_MON = {"dec": 12, "december": 12, "jan": 1, "january": 1, "diciembre": 12, "enero": 1}
+          "nochebuena": (12, 24), "navidad": (12, 25), "nochevieja": (12, 31), "año nuevo": (1, 1),
+          "thanksgiving": "tg", "día de acción de gracias": "tg"}
+_MON = {"dec": 12, "december": 12, "jan": 1, "january": 1, "diciembre": 12, "enero": 1, "nov": 11, "november": 11,
+        "noviembre": 11}
+
+
+def _fourth_thursday(year: int) -> date:
+    first = date(year, 11, 1)
+    return first + timedelta(days=21 + (3 - first.weekday() + 7) % 7)
 
 
 _FOUR_DIGITS = re.compile(r"(?<![0-9])[0-9]{4}(?![0-9])")
@@ -279,7 +287,10 @@ WINDOW = 45     # days: the longest a year-less notice may be written before the
 
 def _when(expr: str):
     """((month, day), "YYYY" or None) for one date expression, or None."""
-    m = re.fullmatch(r"(.+?)(?:,? ([0-9]{4})| de ([0-9]{4}))?", expr.strip())
+    expr = expr.strip()
+    if expr.startswith("el "):
+        expr = expr[3:]
+    m = re.fullmatch(r"(.+?)(?:,? ([0-9]{4})| de ([0-9]{4}))?", expr)
     base, year = m.group(1), m.group(2) or m.group(3)
     md = _NAMED.get(base)
     m = re.fullmatch(r"([a-z]+) (\d{1,2})", base)
@@ -290,6 +301,8 @@ def _when(expr: str):
         md = (_MON[m.group(2)], int(m.group(1)))
     if md is None:
         return None
+    if md == "tg":
+        return md, year
     try:
         date(2000, *md)
     except ValueError:
@@ -299,7 +312,7 @@ def _when(expr: str):
 
 def _when_list(expr: str):
     out = []
-    for part in re.split(r" and | y el | y ", expr):
+    for part in re.split(r" and | & | y |, (?![0-9]{4})", expr):
         w = _when(part)
         if w is None:
             return None
@@ -340,22 +353,22 @@ def read_holiday(text: str):
 
 def holiday_answer(parsed, asked: date, posted: date):
     """What a read holiday claim says about ``asked``: its value, None (nothing), or UNREAD.
-    A written year belongs to every date of the claim; if it is not the asked year the claim says nothing, and a year
-    written on part of a list that runs from December into January is UNREAD. A claim with no year answers only when
-    its source is dated 0 to ``WINDOW`` days before ``asked``; otherwise it is UNREAD if it names that day."""
+    A list of two or more dates with a year missing on any of them is UNREAD for each date it names (round 4: no
+    guess at which date a year belongs to). Otherwise a written year belongs to every date of the claim, and if it is
+    not the asked year the claim says nothing. A one-date claim with no year answers only when its source is dated 0
+    to ``WINDOW`` days before ``asked``; otherwise it is UNREAD if it names that day."""
     dates, value = parsed
     years = [y for _md, y in dates if y is not None]
     days = [md for md, _y in dates]
+    names = (asked.month, asked.day) in days or ("tg" in days and asked == _fourth_thursday(asked.year))
+    if len(dates) > 1 and len(years) < len(dates):
+        return UNREAD if names else None
     if len(days) != len(set(days)):
         return UNREAD
-    if (asked.month, asked.day) not in days and not years:
-        return None
     if years:
-        if len(years) < len(dates) and 12 in [d[0] for d in days] and 1 in [d[0] for d in days]:
-            return UNREAD
-        if int(years[0]) != asked.year:
-            return None
-        return value if (asked.month, asked.day) in days else None
+        return value if int(years[0]) == asked.year and names else None
+    if not names:
+        return None
     return value if timedelta(0) <= asked - posted <= timedelta(days=WINDOW) else UNREAD
 
 
