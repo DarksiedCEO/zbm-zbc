@@ -313,6 +313,24 @@ def test_unreadable_windows_are_errors(window):
     assert "sale_price_effective_date_invalid" in codes(sale_case(window))[0]
 
 
+@pytest.mark.parametrize("edge", ["9999-12-31T23:59:59-23:59", "0001-01-01T00:00:00+23:59", "9999-12-31T23:59-0100",
+                                  "0001-01-01T00:30+01"])
+def test_a_date_that_overflows_in_utc_is_a_review_for_that_row_only(edge):
+    """AEGIS C1 round 3: normalizing to UTC overflowed and refused the whole store."""
+    rows = [row(id="R1", sale_price="14.99 USD", sale_price_effective_date=f"{edge}/2026-12-05T00:00:00Z"),
+            row(id="R2", sale_price="14.99 USD", sale_price_effective_date=f"2026-11-01T00:00:00Z/{edge}"),
+            row(id="R3", availability="preorder", availability_date=edge),
+            row(id="R4", availability="backorder", availability_date=edge),
+            row(id="R5")]
+    products = [{"product_id": f"p{n}", "variants": [variant(f"R{n}")]} for n in range(1, 6)]
+    rep = fv.validate(store(rows, products))
+    assert [codes(p)[1] for p in rep.products] == [{"sale_window_unverified"}] * 2 + \
+        [{"availability_date_unverified"}] * 2 + [set()]
+    assert [p.verdict for p in rep.products] == ["needs_review"] * 4 + ["pass"]
+    assert all(not codes(p)[0] for p in rep.products)
+    assert fv._parse_datetime(edge) is None
+
+
 def test_sale_price_rules():
     assert codes(sale_case(None, sale="on sale"))[0] == {"sale_price_invalid"}
     p = sale_case("2026-10-01T00:00:00Z/2026-10-31T00:00:00Z", catalog="19.99", sale="24.99 USD")

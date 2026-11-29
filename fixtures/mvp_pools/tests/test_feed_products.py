@@ -169,6 +169,20 @@ class Proof(unittest.TestCase):
         self.assertTrue(feed_products_oracle.check(subjects, KEY))
 
 
+    def test_the_oracle_reads_an_overflowing_date_as_a_review(self):
+        """AEGIS C1 round 3: a date that overflows in UTC is a review for its row, never a crash."""
+        subjects = copy.deepcopy(SUBJECTS)
+        store = next(s for s in subjects if s["catalog"]["status"] == "ok")
+        rows = store["rows"]
+        rows[0]["availability"], rows[0]["availability_date"] = "preorder", "9999-12-31T23:59:59-23:59"
+        rows[1]["sale_price"], rows[1]["sale_price_effective_date"] = "1.00 USD", \
+            "0001-01-01T00:00:00+23:59/2026-12-05T00:00:00Z"
+        got = feed_products_oracle.derive(store)
+        self.assertIn("availability_date_unverified", got["products"][0]["reviews"])
+        self.assertIn("sale_window_unverified", got["products"][1]["reviews"])
+        self.assertEqual(len(got["products"]), len(rows))
+
+
 class Secrecy(unittest.TestCase):
     def test_a_fresh_seed_shares_no_ids_and_no_seed_text(self):
         subjects, key = feed_products.generate(FRESH)

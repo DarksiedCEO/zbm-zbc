@@ -385,7 +385,8 @@ def _read_diagnostics(diag):
 
 
 def _parse_datetime(v: str):
-    """An aware datetime for a full ISO 8601 date-time with an offset, else None."""
+    """An aware datetime for a full ISO 8601 date-time with an offset, else None (also when normalizing to UTC
+    overflows, e.g. 9999-12-31T23:59:59-23:59: the field becomes a review for that row, AEGIS C1 round 3)."""
     m = _DATETIME.fullmatch(v)
     if not m:
         return None
@@ -399,7 +400,10 @@ def _parse_datetime(v: str):
         if hh > 23 or mm > 59:
             return None
         delta = timedelta(hours=hh, minutes=mm)
-        when = when - delta if off[0] == "+" else when + delta
+        try:
+            when = when - delta if off[0] == "+" else when + delta
+        except OverflowError:     # past year 9999 or before year 1 in UTC: not readable here, so a review (round 3)
+            return None
     return when
 
 

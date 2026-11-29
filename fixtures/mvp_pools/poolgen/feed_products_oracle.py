@@ -118,7 +118,10 @@ def _dt(v: str):
         digits = off[1:].replace(":", "")
         if int(digits[:2]) > 23 or int(digits[2:]) > 59:
             return None
-        base -= sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+        try:
+            base -= sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+        except OverflowError:
+            return None                       # outside the datetime range in UTC: a review, never a crash
     return base
 
 
