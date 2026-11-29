@@ -210,7 +210,7 @@ merge-base(HEAD, origin/main); checkouts use `fetch-depth: 2`). The suite is lis
 command that takes none of the run's selection (ADR 0054 "Full listings"); pytest listings load no plugin from the
 job (autoload off, `PYTEST_PLUGINS` / `PYTEST_ADDOPTS` cleared, `PYTHONPATH` the listing's own directory; only the
 allowlist's `listing_plugins`; `-s`, no user site, no `PYTHONUSERBASE` / `PYTHONSTARTUP` / `PYTHONHOME`; every `.pth`
-on its site-packages paths allowlisted in `pth_files`, by sha256 when it runs code, with the modules it imports
+on its site-packages paths allowlisted in `pth_files` by name and sha256, with the modules it imports
 pinned; no `sitecustomize` / `usercustomize` on its path but the stdlib's own), every listing has a timeout, and
 the base is extracted into a fresh directory, verified by hash before and after its listing, and listed before any
 HEAD code runs. Dependency changes are a trust boundary of this check (ADR 0054). The run then extracts that commit with `git archive` into its work directory, lists the same suite

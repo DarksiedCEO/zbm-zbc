@@ -558,18 +558,41 @@ def _module_copies(name: str, dirs: list[str]) -> list[Path]:
     return out
 
 
+def pth_code_lines(data: bytes) -> list[str]:
+    """Every line of a .pth that site.py would exec on ANY supported Python, read conservatively: decoded as
+    utf-8-sig (3.13+), as utf-8 without stripping a BOM (3.12's locale TextIOWrapper on a UTF-8 locale) and as
+    latin-1 (any other locale; never fails); split by str.splitlines (3.13+, which also breaks on \\f, \\v, \\x1c-\\x1e,
+    \\x85, U+2028/9) and by universal newlines (3.12); a line counts when, after leading white space and BOMs,
+    it starts with `import` and a space or tab (site.py itself needs no leading space; this is stricter)."""
+    import locale
+    texts = []
+    for enc in ("utf-8-sig", "utf-8", "latin-1", locale.getpreferredencoding(False)):
+        try:
+            texts.append(data.decode(enc))
+        except (UnicodeDecodeError, LookupError):
+            continue
+    out: list[str] = []
+    for t in texts:
+        for lines in (t.splitlines(), re.split(r"\r\n|\r|\n", t)):
+            for ln in lines:
+                body = ln.lstrip(" \t\ufeff")
+                if re.match(r"import[ \t]", body) and ln not in out:
+                    out.append(ln)
+    return out
+
+
 def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = ()) -> str | None:
     """Start-up code on the listing interpreter fails closed unless it is pinned (AEGIS rt-counterfeit rounds 3-4):
-    - every .pth file on its site-packages paths must be allowlisted by name ("pth_files"); one holding an `import`
-      line also by sha256, and every non-stdlib module that line imports (``_virtualenv``, ``_distutils_hack``)
-      by the sha256 of each copy of it on the path ("modules" in the entry);
+    - every .pth file on its site-packages paths must be allowlisted by name AND sha256 ("pth_files"), code or
+      not; every non-stdlib module a line site.py would exec imports (``_virtualenv``, ``_distutils_hack``) is
+      pinned by the sha256 of each copy of it on the path ("modules" in the entry);
     - no ``sitecustomize`` / ``usercustomize`` module or package may exist in any site directory, any directory of
       its ``-I -S`` sys.path or ``extra_dirs`` (the listing's own directory), except the interpreter's own stdlib
       one, matched by path under its stdlib directory and by sha256 ("stdlib_customize").
     Asked with ``-I -S`` so nothing runs while it is asked. Returns an error, or None."""
     import hashlib
     allow = load_allowlist() if allow is None else allow
-    known = {e["name"]: e for e in allow.get("pth_files", []) if e.get("name") and e.get("why")}
+    known = {e["name"]: e for e in allow.get("pth_files", []) if e.get("name") and e.get("why") and e.get("sha256")}
     stdlib_ok = {h for e in allow.get("stdlib_customize", []) if e.get("why") for h in e.get("sha256", [])}
     try:
         r = subprocess.run([python, "-I", "-S", "-c", PTH_QUERY], capture_output=True, text=True, timeout=60)
@@ -607,16 +630,19 @@ def check_pth_files(python: str, allow: dict | None = None, extra_dirs: tuple = 
                 bad.append(f"{f} (unreadable)")
                 continue
             e = known.get(n)
-            code = [ln for ln in data.splitlines() if ln.lstrip().startswith((b"import ", b"import\t"))]
+            digest = hashlib.sha256(data).hexdigest()
+            # EVERY allowlisted .pth is pinned by sha256, code or not (round 5: a BOM before an import line hid it
+            # from a byte-level test, while site.py on 3.13+ decodes utf-8-sig and runs the line)
             if e is None:
                 bad.append(f"{f} (not in the allowlist's pth_files)")
                 continue
+            if digest not in e.get("sha256", []):
+                bad.append(f"{f} (sha256 {digest} is not allowlisted for {n})")
+                continue
+            code = pth_code_lines(data)
             if not code:
                 continue
-            if hashlib.sha256(data).hexdigest() not in e.get("sha256", []):
-                bad.append(f"{f} (runs code at start-up; sha256 {hashlib.sha256(data).hexdigest()} is not allowlisted)")
-                continue
-            text = b"\n".join(code).decode(errors="replace")
+            text = "\n".join(code)
             mods = set(re.findall(r"\bimport\s+([A-Za-z_][\w.]*)", text))
             mods |= set(re.findall(r"__import__\(\s*['\"]([A-Za-z_][\w.]*)['\"]", text))
             pinned = e.get("modules", {})

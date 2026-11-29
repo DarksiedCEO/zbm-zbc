@@ -1035,23 +1035,64 @@ class Identity(unittest.TestCase):
             sp = Path(json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
                                                 check=True).stdout)["site"][0])
             import hashlib
+            paths = b"/opt/somewhere\n"
             code = b"import os; os.environ['PYTEST_PLUGINS'] = 'zbm_ci_select'\n"
-            allow = {"pth_files": [{"name": "paths.pth", "why": "path lines only"},
-                                   {"name": "shim.pth", "sha256": [hashlib.sha256(code).hexdigest()], "why": "known"}],
+            sha = lambda b: hashlib.sha256(b).hexdigest()
+            allow = {"pth_files": [{"name": "paths.pth", "sha256": [sha(paths)], "why": "path lines only"},
+                                   {"name": "shim.pth", "sha256": [sha(code)], "why": "known"}],
                      "stdlib_customize": self.STDLIB_OK}
             self.assertIsNone(h.check_pth_files(py, allow))
-            (sp / "paths.pth").write_text("/opt/somewhere\n")
+            (sp / "paths.pth").write_bytes(paths)
             self.assertIsNone(h.check_pth_files(py, allow))
+            (sp / "paths.pth").write_bytes(b"/opt/elsewhere\n")    # every allowlisted .pth is pinned, code or not
+            self.assertIn(f"paths.pth (sha256 {sha(b'/opt/elsewhere' + chr(10).encode())} is not allowlisted",
+                          h.check_pth_files(py, allow))
+            (sp / "paths.pth").write_bytes(paths)
             (sp / "zbm_ci_select.pth").write_bytes(code)
             self.assertIn("zbm_ci_select.pth (not in the allowlist's pth_files)", h.check_pth_files(py, allow))
             (sp / "zbm_ci_select.pth").unlink()
             (sp / "paths.pth").write_bytes(code)              # an allowlisted NAME that now runs code
-            self.assertIn("paths.pth (runs code at start-up", h.check_pth_files(py, allow))
+            self.assertIn("paths.pth (sha256", h.check_pth_files(py, allow))
             (sp / "paths.pth").unlink()
             (sp / "shim.pth").write_bytes(code)               # name AND sha256 allowlisted
             self.assertIsNone(h.check_pth_files(py, allow))
             (sp / "shim.pth").write_bytes(code + b"import sys\n")
-            self.assertIn("shim.pth (runs code at start-up", h.check_pth_files(py, allow))
+            self.assertIn("shim.pth (sha256", h.check_pth_files(py, allow))
+            # name-only entries are not accepted any more
+            self.assertIn("shim.pth (not in the allowlist's pth_files)",
+                          h.check_pth_files(py, {"pth_files": [{"name": "shim.pth", "why": "x"}],
+                                                 "stdlib_customize": self.STDLIB_OK}))
+        finally:
+            shutil.rmtree(v)
+
+    def test_every_line_site_py_would_exec_counts_as_code(self):
+        """Round 5: site.py on 3.13+ decodes utf-8-sig and splits with str.splitlines; 3.12 reads with the locale
+        encoding. A BOM, CRLF, a tab after `import`, a leading space or a form feed must not hide an import line."""
+        h = _module()
+        for name, data in (("BOM", b"\xef\xbb\xbfimport zbm_ci_select\n"),
+                           ("CRLF", b"/opt/x\r\nimport zbm_ci_select\r\n"),
+                           ("tab", b"import\tzbm_ci_select\n"),
+                           ("leading space", b" import zbm_ci_select\n"),
+                           ("form feed", b"/opt/x\x0cimport zbm_ci_select\n"),
+                           ("bare CR", b"/opt/x\rimport zbm_ci_select"),
+                           ("latin-1", b"/opt/\xe9\nimport zbm_ci_select\n")):
+            with self.subTest(name):
+                code = h.pth_code_lines(data)
+                self.assertTrue(code, name)
+                self.assertTrue(any("zbm_ci_select" in c for c in code), (name, code))
+        self.assertEqual(h.pth_code_lines(b"/usr/lib/python3/dist-packages\n# import nothing\nimported\n"), [])
+
+    def test_a_bom_import_line_under_an_allowlisted_name_fails_closed(self):
+        h = _module()
+        v = Path(tempfile.mkdtemp(prefix="hyg-bom-"))
+        try:
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(v / "venv")], check=True)
+            py = str(v / "venv" / "bin" / "python")
+            sp = Path(json.loads(subprocess.run([py, "-I", "-S", "-c", h.PTH_QUERY], capture_output=True, text=True,
+                                                check=True).stdout)["site"][0])
+            real = json.loads((HERE / "hygiene_allowlist.json").read_text())
+            (sp / "uno.pth").write_bytes(b"\xef\xbb\xbfimport zbm_ci_select\n")
+            self.assertIn("uno.pth (sha256", h.check_pth_files(py, real) or "")
         finally:
             shutil.rmtree(v)
 

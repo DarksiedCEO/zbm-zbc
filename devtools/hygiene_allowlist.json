@@ -99,7 +99,7 @@
   },
   "_listing_plugins_doc": "ADR 0054 (AEGIS rt-counterfeit round 2): the full listings run with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, PYTEST_PLUGINS and PYTEST_ADDOPTS cleared and PYTHONPATH set to the listing's own directory, so a plugin a branch installs (a pytest11 entry point from a requirements.txt) or injects through the job environment cannot shape them. 'listing_plugins' names the only third-party plugins they load, each with -p and a reason. Empty on purpose: every Python suite pins pytest alone; anyio (a dependency of httpx/starlette) installs a pytest11 entry point, but no suite uses the anyio marker or the anyio_backend fixture, so it changes no collection (checked Nov 28 2026: every suite collects the same test functions with the same case counts with autoload on and off; sales-py, service-py and seo-py have a few parameter ids that differ between ANY two collections, random or time-based bytes).",
   "listing_plugins": [],
-  "_pth_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 3): before any full listing, every .pth file on the listing interpreter's site-packages paths must be named here with a reason; one holding an `import` line (code Python runs at start-up) must also match a listed sha256. Anything else fails the listing closed. Set computed Nov 28 2026 from what is known: the services' requirements install no .pth; setup-python's interpreters ship pip only; uv's venv (delivery-py) adds _virtualenv.pth; setuptools, where present, adds distutils-precedence.pth; uno.pth is this development machine's system Python only. Round 4: an allowlisted .pth that imports a non-stdlib module also pins that module (each copy on the path) by sha256 in 'modules'; and no sitecustomize/usercustomize may exist on the listing interpreter's path except the stdlib one in 'stdlib_customize'.",
+  "_pth_files_doc": "ADR 0054 (AEGIS rt-counterfeit round 3): before any full listing, every .pth file on the listing interpreter's site-packages paths must be named here with a reason AND match one of its listed sha256 values, whether it holds an `import` line or not (round 5: a BOM before an import line hid it from a byte-level test, and site.py on 3.13+ decodes .pth files as utf-8-sig). Anything else fails the listing closed. Set computed Nov 28 2026 from what is known: the services' requirements install no .pth; setup-python's interpreters ship pip only; uv's venv (delivery-py) adds _virtualenv.pth; setuptools, where present, adds distutils-precedence.pth; uno.pth is this development machine's system Python only. Round 4: an allowlisted .pth that imports a non-stdlib module also pins that module (each copy on the path) by sha256 in 'modules'; and no sitecustomize/usercustomize may exist on the listing interpreter's path except the stdlib one in 'stdlib_customize'.",
   "pth_files": [
     {
       "name": "_virtualenv.pth",
@@ -142,7 +142,10 @@
     },
     {
       "name": "uno.pth",
-      "why": "path line only (/usr/lib/python3/dist-packages, LibreOffice python3-uno) on the development machine's system Python; no import line"
+      "why": "path line only (/usr/lib/python3/dist-packages, LibreOffice python3-uno) on the development machine's system Python; no import line",
+      "sha256": [
+        "442291ba22e04b8bee0cf1a2a7105672d708479c7d8a48ac7e4895f0719b584e"
+      ]
     }
   ],
   "platform_only_tests": {

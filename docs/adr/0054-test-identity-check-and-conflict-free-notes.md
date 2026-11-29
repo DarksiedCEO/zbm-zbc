@@ -4,7 +4,7 @@ Status: implementation candidate on branch `claude/ci-counts-no-conflict-2026112
 `.github/workflows/ci.yml` and `devtools/` for this task). Not yet run in GitHub Actions; see "Not verified". Revised after AEGIS rt-counterfeit on 6025616d (three Highs and
 one review item), round 2 on 0c82e888 (one High, three review items) and round 3 on 2353aaf8 (four Highs, one
 review item), closed below; round 4 on a57cd5e4 (three findings the lead ruled equal-visibility review items, with
-the cheap hardening below and the limits disclosed).
+the cheap hardening below and the limits disclosed); round 5 on 3109cfb4 (one High: a BOM-prefixed `.pth` import line).
 
 Number: 0054, not the next number on `main`, because open branches already use 0046-0053.
 
@@ -51,9 +51,12 @@ hidden skips fail (rule R5); tests that exist on some operating systems only fol
   `PYTHONHOME`, `PYTHONSAFEPATH`, `PYTHONINSPECT`, `PYTHONPLATLIBDIR` or `PYTHONEXECUTABLE` (round 3: a user-site
   `.pth` set `PYTEST_PLUGINS` inside the process). Before any listing, every `.pth` file on the listing interpreter's
   site-packages paths (asked with `-I -S`, so none runs while it is asked) must be named in the allowlist's
-  `pth_files` with a reason, and one holding an `import` line — code Python runs at start-up — must also match a
-  listed sha256; anything else fails closed (round 3: a package installed from a requirements.txt shipped a `.pth`
-  that set `PYTEST_PLUGINS`). Round 4 hardening: every non-stdlib module an allowlisted `.pth` imports
+  `pth_files` with a reason AND match one of its listed sha256 values, whether it holds an `import` line or not;
+  anything else fails closed (round 3: a package installed from a requirements.txt shipped a `.pth` that set
+  `PYTEST_PLUGINS`; round 5: a name-only entry let a BOM-prefixed import line through — the check read raw bytes,
+  while site.py on 3.13+ decodes `.pth` files as utf-8-sig and splits with `str.splitlines`). The lines that count as
+  code, for the module pins, are read the way any supported site.py would read them: utf-8-sig, utf-8 and the
+  locale / latin-1 decodings, `str.splitlines` and universal newlines, leading white space and BOMs ignored. Round 4 hardening: every non-stdlib module an allowlisted `.pth` imports
   (`_virtualenv`, `_distutils_hack`) is pinned too — each copy of it on the path, file or package, by sha256 in the
   entry's `modules`; and no `sitecustomize` / `usercustomize` module or package may exist in any site directory,
   any directory of the interpreter's `-I -S` sys.path, or the listing's own directory, except the interpreter's own
