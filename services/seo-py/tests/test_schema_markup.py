@@ -834,7 +834,7 @@ def test_r1_a_list_type_never_aborts_the_page():
     s = json.dumps({"@context": CTX, "@type": "Review", "itemReviewed": {"@type": ["Product", "Thing"], "name": "x"}})
     good = json.dumps({"@context": CTX, **ORG_OK})
     out = sm.validate([s, good], copy.deepcopy(VIS_R1))
-    assert out[0].verdict == "invalid" and out[1].verdict == "valid"
+    assert out[0].verdict == "needs_review" and out[1].verdict == "valid"     # ["Product", "Thing"]: round 4
     lst = json.dumps({"@context": CTX, "@type": ["Dentist", "Thing"], **{k: v for k, v in ORG_OK.items() if k != "@type"},
                       "aggregateRating": {"ratingValue": "5", "reviewCount": 3}})
     assert ("self_serving_review", ("aggregateRating",)) in {(f.code, f.path) for f in
@@ -1006,8 +1006,10 @@ def test_c1_generation_reads_business_names_from_the_pages_existing_markup():
                                                                           for r in refs}
     after = sm.validate(existing + [sm.serialize(b) for b in blocks], p["visible"], ["Desert Sky Dental 12"], p["url"])
     assert after[-1].verdict == "valid"
-    clean = _legal_page([])                           # no business markup with that name: stars are honest
-    assert "aggregateRating" in sm.generate(clean)[0][0]
+    clean = _legal_page([])           # no markup names it, but it shares "Desert Sky" with the business: a person checks
+    blocks, refs = sm.generate(clean)
+    assert "aggregateRating" not in blocks[0]
+    assert ("aggregateRating", "business_unverified") in {(r.property, r.reason) for r in refs}
 
 
 def test_c1_the_self_check_judges_new_blocks_together_with_the_existing_scripts(monkeypatch):
@@ -1040,9 +1042,11 @@ def test_c2_id_forms_are_normalised_too(ident):
     assert sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
 
 
-def test_c2_another_port_or_scheme_is_another_address():
-    for ident in ("https://desert-sky.test:8443/#org", "http://desert-sky.test/#org"):
-        assert r2([R2_BIZ, dict(R2_STARRED, **{"@id": ident})])[1].verdict == "valid"
+def test_c2_another_port_is_another_address_and_another_scheme_needs_review():
+    assert r2([R2_BIZ, dict(R2_STARRED, **{"@id": "https://desert-sky.test:8443/#org"})])[1].verdict == "valid"
+    # the same host and fragment, not the same address: the round-4 net, a person checks
+    v = r2([R2_BIZ, dict(R2_STARRED, **{"@id": "http://desert-sky.test/#org"})])[1]
+    assert v.findings == (sm.Finding("business_unverified", ("aggregateRating",)),)
 
 
 def test_c2_url_normaliser():
@@ -1093,3 +1097,157 @@ def test_r6_the_price_is_written_exactly_as_shown():
     for shown in ("19.9", "19.90", "19.900"):
         r = one(types=("Product",), vis=visible(prices=[{"amount": shown, "currency": "USD"}]))
         assert r.blocks[0]["offers"]["price"] == shown
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 4
+R4_BIZ = "Desert Sky Dental"
+R4_URL = "https://desert-sky.test/"
+
+
+def r4(objs, vis=None, names=(R4_BIZ,), url=R4_URL):
+    vis = copy.deepcopy(VIS_R1) if vis is None else vis
+    return sm.validate([o if isinstance(o, str) else json.dumps(o) for o in objs], vis, list(names), url)
+
+
+def _biz(ident="#org", t="Dentist"):
+    return dict(R2_BIZ, **{"@id": ident, "@type": t, "name": R4_BIZ})
+
+
+@pytest.mark.parametrize("extra, code", [("TotallyUnknownType", "business_unverified"),
+                                         ("Physiotherapy", "business_unverified"),
+                                         ("Store", "self_serving_review"), ("Thing", "business_unverified")])
+def test_k1_a_rated_item_with_any_other_type_is_not_a_plain_product(extra, code):
+    item = {"@type": ["Product", extra], "name": "Gentle Pet Shampoo"}
+    for top in ({"@context": CTX, **R1_REVIEW, "itemReviewed": item},
+                {"@context": CTX, "@type": "AggregateRating", "itemReviewed": item, "ratingValue": "4.5",
+                 "reviewCount": 10}):
+        v = r4([top])[0]
+        assert v.verdict != "valid" and sm.Finding(code, ("itemReviewed",)) in v.findings
+    nested = dict(R2_STARRED, aggregateRating=dict(R2_STARRED["aggregateRating"], itemReviewed=item))
+    assert r4([nested])[0].verdict != "valid"
+
+
+def test_k1_generation_writes_no_stars_on_a_product_named_like_a_mixed_type_node():
+    p = page(types=("Product",), scripts=[json.dumps({"@context": CTX, "@type": ["Product", "Thing"],
+                                                      "name": PRODUCT["name"]})])
+    r = sm.run(p)
+    assert "aggregateRating" not in r.blocks[0]
+    assert ("Product", "aggregateRating", "business_unverified", None) in refusals(r)
+
+
+@pytest.mark.parametrize("bad", ['{"@type":"Dentist","name":"%s","name":"%s"}' % (R4_BIZ, R4_BIZ),
+                                 '{"@type": "Dentist", "name": "%s"' % R4_BIZ, '{"x": "<\\/script>"}',
+                                 json.dumps({"x": json.loads("[" * 30 + "1" + "]" * 30)})])
+def test_k2_an_unreadable_script_means_no_stars_and_every_rating_needs_review(bad):
+    p = page(types=("Product",), client={"product": product(name=R4_BIZ)}, scripts=[bad],
+             vis=visible(text=visible()["text"] + [R4_BIZ]))
+    r = sm.run(p)
+    assert r.blocks and not {"aggregateRating", "review"} & set(r.blocks[0])
+    assert {("Product", "aggregateRating", "identity_unverifiable", None),
+            ("Product", "review", "identity_unverifiable", None)} <= refusals(r)
+    v = r4([bad, R2_STARRED])[1]
+    assert v.verdict == "needs_review" and sm.Finding("identity_unverifiable", ("aggregateRating",)) in v.findings
+    # a plain page with no ratings is unaffected
+    assert r4([bad, {"@context": CTX, **ORG_OK}], names=())[1].verdict == "valid"
+
+
+def test_k2_duplicate_keys_are_never_read_first_or_last_wins():
+    for text in ('{"a": 1, "a": 2}', '{"x": {"name": "a", "name": "b"}}'):
+        assert sm.validate([text], visible())[0].findings == (sm.Finding("unparseable_json", ()),)
+
+
+@pytest.mark.parametrize("biz_id, item_id", [
+    ("https://desert-sky.test/#org", "https://desert-sky.test/x/../#org"),
+    ("https://desert-sky.test/#org", "https://desert-sky.test/./#org"),
+    ("https://bücher.test/#org", "https://xn--bcher-kva.test/#org"),
+    ("https://desert-sky.test/#org", "https://desert-sky.test/#%6Frg"),
+    ("https://desert-sky.test/#org", "https:\\\\desert-sky.test\\#org"),
+    ("https://desert-sky.test/#org", "https://desert-sky.test./#org"),
+    ("https://desert-sky.test/#org", "HTTPS://Desert-Sky.TEST:443/%2E/#org")])
+def test_u_url_forms_of_one_address_are_one_node(biz_id, item_id):
+    v = r4([_biz(biz_id), dict(R2_STARRED, **{"@id": item_id})])[1]
+    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+
+
+@pytest.mark.parametrize("item_id", ["https://desert-sky.test/other#org", "https://desert-sky.test/?q=1#org",
+                                     "http://desert-sky.test/#org"])
+def test_u_the_business_host_and_fragment_on_another_address_needs_review(item_id):
+    v = r4([_biz("https://desert-sky.test/#org"), dict(R2_STARRED, **{"@id": item_id})])[1]
+    assert (v.verdict, v.findings) == ("needs_review", (sm.Finding("business_unverified", ("aggregateRating",)),))
+
+
+def test_u_normaliser_pieces():
+    assert sm._remove_dot_segments("/a/b/c/./../../g") == "/a/g"
+    assert sm._remove_dot_segments("mid/content=5/../6") == "mid/6"
+    assert sm._pct("%7e%41%2f") == "~A%2F"
+    assert sm._norm_url("https://BÜCHER.test./a/../b") == "https://xn--bcher-kva.test/b"
+
+
+def test_u_a_name_sharing_two_words_with_the_business_needs_review():
+    vis = copy.deepcopy(VIS_R1)
+    vis["text"] += ["Desert Sky Whitening Kit"]
+    v = r4([dict(R2_STARRED, name="Desert Sky Whitening Kit")], vis=vis)[0]
+    assert sm.Finding("business_unverified", ("aggregateRating",)) in v.findings
+    vis["text"] += ["Desert Whitening Kit"]
+    assert r4([dict(R2_STARRED, name="Desert Whitening Kit")], vis=vis)[0].verdict == "valid"   # one word: fine
+
+
+@pytest.mark.parametrize("author", [{"@type": "Person", "name": R4_BIZ}, {"@type": "Organization", "@id": "#org"},
+                                    {"@type": "Person", "name": "desert  sky DENTAL"}])
+def test_b_a_review_written_by_the_business_is_self_serving(author):
+    review = dict(R1_REVIEW, author=author)
+    v = r4([_biz(), dict(R1_BASE, review=[review])])[1]
+    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("review", 0, "author")) in v.findings
+    top = dict(R1_REVIEW, **{"@context": CTX, "author": author,
+                             "itemReviewed": {"@type": "Product", "name": "Gentle Pet Shampoo"}})
+    assert sm.Finding("self_serving_review", ("author",)) in r4([_biz(), top])[1].findings
+
+
+def test_b_generation_writes_no_review_by_the_business():
+    revs = copy.deepcopy(PRODUCT["reviews"])
+    revs[0]["author"] = BIZ["name"]
+    vis = visible()
+    vis["reviews"][0]["author"] = BIZ["name"]
+    r = one(types=("Product",), client={"product": product(reviews=revs)}, vis=vis)
+    assert [x["author"]["name"] for x in r.blocks[0]["review"]] == ["Ray C"]
+    assert ("Product", "review", "self_serving_review", 0) in refusals(r)
+
+
+# ---- the oracle is written apart and stricter: the agent must never be LESS strict than it on a rating
+_RANK = {"valid": 0, "needs_review": 1, "invalid": 2}
+STRICTNESS_CASES = [
+    [_biz(), dict(R2_STARRED, **{"@id": "https://desert-sky.test/x/../#org"})],
+    [_biz("https://desert-sky.test/#org"), dict(R2_STARRED, **{"@id": "https://desert-sky.test/other#org"})],
+    [_biz(), dict(R2_STARRED, name="Desert Sky Whitening Kit")],
+    [{"@context": CTX, "@type": ["Product", "Thing"], "name": "Gentle Pet Shampoo"}, R2_STARRED],
+    [{"@context": CTX, **R1_REVIEW, "itemReviewed": {"@type": ["Product", "Physiotherapy"], "name": "x"}}],
+    ['{"a":1,"a":2}', R2_STARRED],
+    [_biz(), dict(R1_BASE, review=[dict(R1_REVIEW, author={"@type": "Person", "name": R4_BIZ})])],
+    [{"@context": CTX, "@type": "Product", "name": "Gentle Pet Shampoo",
+      "brand": {"@type": "Organization", "@id": "#org", "name": R4_BIZ}, "offers": R1_BASE["offers"]},
+     dict(R2_STARRED, **{"@id": "#org"})],
+    [_biz(), R2_STARRED],
+]
+
+
+@pytest.mark.parametrize("case", range(len(STRICTNESS_CASES)))
+def test_the_agent_is_never_less_strict_than_the_independent_oracle(case):
+    oracle = _pool_oracle()
+    texts = [o if isinstance(o, str) else json.dumps(o) for o in STRICTNESS_CASES[case]]
+    vis = copy.deepcopy(VIS_R1)
+    vis["text"] += ["Desert Sky Whitening Kit", R4_BIZ]
+    agent = [v.verdict for v in sm.validate(texts, copy.deepcopy(vis), [R4_BIZ], R4_URL)]
+    pg = {"client_status": "ok", "client": {"business": {"name": R4_BIZ}}, "url": R4_URL,
+          "existing_jsonld": texts, "visible": vis, "content_status": "ok"}
+    ident = oracle._ident(pg, texts)
+    for a, t in zip(agent, texts):
+        codes = {c for c, _ in oracle.check_script(t, vis, ident)}
+        o = "invalid" if codes - oracle.SOFT else "needs_review" if codes else "valid"
+        assert _RANK[a] >= _RANK[o], (case, a, o)
+
+
+def _pool_oracle():
+    if str(POOLS) not in sys.path:
+        sys.path.insert(0, str(POOLS))
+    from poolgen import schema_pages_oracle
+    return schema_pages_oracle

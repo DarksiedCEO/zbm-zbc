@@ -19,6 +19,10 @@ BY_ID = {p["page_id"]: p for p in PAGES}
 FRESH = secrets.token_hex(16)
 
 
+def _marks(k):
+    return k["case"].split("markup:")[1].split("+")
+
+
 def _cases(key):
     return Counter(k["case"].split("/")[1] for k in key)
 
@@ -51,11 +55,12 @@ class Shape(unittest.TestCase):
         self.assertEqual(reasons, {"not_on_page", "case_differs", "missing_required", "self_serving_review",
                                    "fake_rating", "fake_review", "unsupported_type", "page_content_unavailable",
                                    "client_data_unavailable", "no_client_data", "unsafe_text",
-                                   "invalid_client_value"})
+                                   "invalid_client_value", "identity_unverifiable"})
         codes = {f["code"] for k in rows for v in k["validation"] for f in v["findings"]}
         self.assertEqual(codes, {"unparseable_json", "bad_context", "missing_required", "invalid_value",
                                  "self_serving_review", "not_on_page", "fake_rating", "unknown_type",
-                                 "unknown_property", "page_content_unavailable", "script_breakout", "unsupported_shape"})
+                                 "unknown_property", "page_content_unavailable", "script_breakout", "unsupported_shape",
+                                 "business_unverified", "identity_unverifiable"})
         self.assertEqual({v["verdict"] for k in rows for v in k["validation"]}, {"valid", "invalid", "needs_review"})
         marks = {m for k in rows for m in k["case"].split("markup:")[1].split("+")} - {"-"}
         want = {m for ms in schema_pages.MARKUP.values() for m in ms} | \
@@ -78,8 +83,9 @@ class Traps(unittest.TestCase):
     """The "not a fault" cases are present and the key treats them as correct."""
 
     def _rows(self, cond):
+        # pages whose existing markup cannot be read get no stars at all (AEGIS X3 round 4); traps are read without them
         return [(p, k) for seed in ("dev-a", "dev-b", "dev-c") for p, k in zip(*schema_pages.generate(seed))
-                if k["case"].split("/")[1] == cond]
+                if k["case"].split("/")[1] == cond and not set(_marks(k)) & schema_pages.UNREADABLE_MARKUP]
 
     def test_phone_in_another_format_is_written_as_the_page_shows_it(self):
         """AEGIS X3 round 1: the digits say it is the same number; the text written is the shown text."""
@@ -112,6 +118,35 @@ class Traps(unittest.TestCase):
         cases = {k["case"] for k in rows}
         for mark in ("self_by_absolute_id", "self_in_graph", "rating_count_only_more_shown"):     # round 2
             self.assertTrue(any(mark in c for c in cases), mark)
+
+    def test_round_4_cases_are_planted(self):
+        """K1 (["Product", X]), K2 (an unreadable script), URL forms, the near-miss net, the business as author."""
+        rows = [(p, k) for seed in ("dev-a", "dev-b", "dev-c") for p, k in zip(*schema_pages.generate(seed))]
+        def finds(mark):
+            return [{(f["code"], tuple(f["path"])) for v in k["validation"] for f in v["findings"]}
+                    for p, k in rows if mark in k["case"]]
+        for mark, want in (("rated_item_mixed_unknown", ("business_unverified", ("itemReviewed",))),
+                           ("rated_item_mixed_business", ("self_serving_review", ("itemReviewed",))),
+                           ("unreadable_plus_rated", ("identity_unverifiable", ("aggregateRating",))),
+                           ("self_by_dot_segment", ("self_serving_review", ("itemReviewed",))),
+                           ("self_by_pct_id", ("self_serving_review", ("itemReviewed",))),
+                           ("self_by_trailing_dot_id", ("self_serving_review", ("itemReviewed",))),
+                           ("self_by_idn_id", ("self_serving_review", ("itemReviewed",))),
+                           ("self_by_near_id", ("business_unverified", ("itemReviewed",))),
+                           ("business_authored_review", ("self_serving_review", ("review", 0, "author")))):
+            got = finds(mark)
+            self.assertTrue(got, mark)
+            self.assertTrue(all(want in g for g in got), mark)
+        unreadable = [k for p, k in rows if k["case"].startswith("product/") and
+                      set(_marks(k)) & schema_pages.UNREADABLE_MARKUP and k["blocks"]]
+        self.assertTrue(unreadable)     # K2: generation writes no stars on these pages
+        for k in unreadable:
+            self.assertFalse({"aggregateRating", "review"} & set(k["blocks"][0]))
+            self.assertIn("identity_unverifiable", {r["reason"] for r in k["refusals"]})
+        own = [k for p, k in rows if k["case"].split("/")[1] == "review_by_business"]
+        self.assertTrue(own)
+        for k in own:
+            self.assertIn("self_serving_review", {r["reason"] for r in k["refusals"] if r["property"] == "review"})
 
     def test_a_product_named_as_the_business_is_written_without_stars(self):
         """AEGIS X3 round 2: generation runs the same identity rule as validation."""

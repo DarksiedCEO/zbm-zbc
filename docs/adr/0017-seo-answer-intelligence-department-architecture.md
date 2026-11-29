@@ -1764,3 +1764,38 @@ call and the oracle mirrors (`Ident.who`):
 Bars after round 3 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
 Still disclosed: business identity is the exact name after NFKC and case folding; the validator compares a markup
 telephone by digits.
+
+AEGIS round 4 for SEO-X3 (Nov 28 2026, Inquisitor on fd0a2f24): all earlier repros held, fresh seeds were clean and
+the own-brand allowance could not be abused; two Highs where identity could not see something and failed open, and
+three review items. **The rule from now on: when identity cannot be fully established, no rating is written and any
+rating is `needs_review`.** Each case is in the agent, planted in the pool (X3 pins re-made) and unit-tested:
+- **K1** a rated item is a plain product only when every type in its @type list is `Product`; a business type in the
+  list is self-serving, any other type `business_unverified`; nodes with any unknown type (alone or in a list) count as
+  unknown for identity, so generation writes no stars on a product named like one. Pool: `rated_item_mixed_unknown`,
+  `rated_item_mixed_business`.
+- **K2** if any existing script on the page cannot be read (unparseable, duplicate keys, a breakout, too deep or too
+  large), generation writes no AggregateRating and no Review (`identity_unverifiable`) and every rating on the page is
+  `needs_review`; duplicate keys are always detected (`object_pairs_hook`), never first- or last-key-wins. Pool:
+  `unreadable_plus_rated`, and every product page whose markup is `unparseable`, `dup_key` or `breakout`.
+- **URL forms** `_norm_url` now also turns a backslash into "/", removes dot segments (RFC 3986 5.2.4), converts an
+  IDN host to punycode, strips a trailing host dot and decodes percent-encoded unreserved characters. Fail-closed net:
+  a rated item whose @id has a business (or unknown) @id's host and fragment without matching it is
+  `business_unverified`; so is a name sharing two consecutive words with a business or unknown name. Pool:
+  `self_by_dot_segment`, `self_by_pct_id`, `self_by_trailing_dot_id`, `self_by_idn_id`, `self_by_near_id` (the
+  backslash form is unit-tested only: the fixture-safety scan cannot read a host written with backslashes).
+- **Business-authored reviews** a Review whose author is the business (its own @id or exact name) is
+  `self_serving_review` (`invalid`); generation writes only reviews whose source is "customer" and whose author is
+  not the business. Pool: generation `review_by_business`, markup `business_authored_review`.
+- **Oracle independence** the oracle's identity (`Ident`) is rewritten apart from the agent's and stricter: anything
+  whose types are not all known non-business types is business-ish (mixed lists included), and a rated item that has
+  any type but Product, or shares a name, an @id, a host and fragment, or two consecutive words with ANY business-ish
+  node, is unverified; its URL reading uses `posixpath` and its own fields. On the pool the two agree exactly (the pool
+  plants no case where they differ); where they could differ (a node mixing a known type with another, which the oracle
+  counts as business-ish and the agent as unknown; deep or oversized scripts, which only the agent reads as unreadable;
+  "//" in a path, which posixpath folds), the agent is equal or stricter, and
+  `test_the_agent_is_never_less_strict_than_the_independent_oracle` checks it on hand-made cases.
+- Consequences to know: a product sharing two words with the business name ("Desert Sky Whitening Kit" for "Desert Sky
+  Dental") gets no stars and its markup ratings need review (own-brand products named after the business are checked by
+  a person); an Organization-typed review author counts as a business node, so its name joins the identity; the pool's
+  `unknown_type` mutation now renames the node "Unrelated Fixture Item".
+Bars after round 4 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

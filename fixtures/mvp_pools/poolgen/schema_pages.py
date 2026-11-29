@@ -79,7 +79,7 @@ GEN = {
                 "rating_more_visible", "rating_hidden", "review_hidden", "fake_review_source", "fake_review_range",
                 "extra_visible_review", "all_reviews_consistent", "no_client_product", "summary_scale_10",
                 "summary_scale_5_trap", "review_scale_10", "description_breakout", "product_named_as_business",
-                "product_named_as_legal_name"),
+                "product_named_as_legal_name", "review_by_business"),
     "faq": ("clean", "clean", "space_trap", "answer_differs", "all_answers_differ", "question_hidden", "no_client_faq"),
 }
 KIND_COUNTS = (("product", 128), ("faq", 64), ("home", 64), ("about", 64))
@@ -90,7 +90,11 @@ CLEANISH = {"clean", "space_trap", "phone_format_trap", "price_format_trap", "al
 MARKUP_COMMON = ("valid", "valid", "ctx_http", "ctx_slash", "ctx_missing", "ctx_other", "unknown_property",
                  "unknown_type", "unparseable", "dup_key", "breakout")
 BUSINESS_MARKUP = ("name_changed", "drop_name", "self_serving_added", "standalone_self_review", "list_type_self",
-                   "self_by_id", "self_by_absolute_id", "self_in_graph", "self_by_variant_id")
+                   "self_by_id", "self_by_absolute_id", "self_in_graph", "self_by_variant_id",
+                   # AEGIS X3 round 4: more ways to write one address, and the near-miss net
+                   # (a backslash @id is unit-tested only: the fixture scan cannot read a host written with "\\")
+                   "self_by_dot_segment", "self_by_pct_id", "self_by_trailing_dot_id", "self_by_idn_id",
+                   "self_by_near_id")
 MARKUP = {
     "home": MARKUP_COMMON + BUSINESS_MARKUP + ("drop_address",),
     "about": MARKUP_COMMON + BUSINESS_MARKUP,
@@ -103,7 +107,10 @@ MARKUP = {
                                 # AEGIS X3 round 2
                                 "rating_count_only_more_shown",
                                 # AEGIS X3 round 3
-                                "self_under_brand"),
+                                "self_under_brand",
+                                # AEGIS X3 round 4
+                                "unreadable_plus_rated", "rated_item_mixed_unknown", "rated_item_mixed_business",
+                                "business_authored_review"),
     "faq": MARKUP_COMMON + ("drop_answer", "answer_changed"),
 }
 MARKUP_BREADCRUMB = ("valid", "zero_based", "drop_position", "name_changed", "truncated")
@@ -329,7 +336,7 @@ def _page_business(kind: str, cond: str, s: Stream, biz: dict, vis: dict) -> tup
     return (_org_block(t, biz, hidden, shown_phone) if emitted else None), refusals, t
 
 
-def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[dict]]:
+def _page_product(cond: str, s: Stream, p: dict, vis: dict, biz_name: str = "") -> tuple[dict, list[dict]]:
     hidden: set = set()
     refusals: list[dict] = []
     T = "Product"
@@ -414,6 +421,10 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[
         # the client's product carries the business's own name (or the legal name the page's markup gives it)
         hidden.add("aggregateRating")
         refusals += [_refusal(T, "aggregateRating", "self_serving_review"), _refusal(T, "review", "self_serving_review")]
+    elif cond == "review_by_business":          # the business reviewing its own product: shown, never written
+        own_k = s.below(len(p["reviews"]))
+        p["reviews"][own_k]["author"] = biz_name
+        refusals.append(_refusal(T, "review", "self_serving_review", own_k))
     elif cond == "description_breakout":
         p["description"] = p["description"] + " </script><!--"
         runs[1] = p["description"]
@@ -432,7 +443,8 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict) -> tuple[dict, list[
             vis["rating_summary"]["bestRating"] = "10"
         elif cond == "summary_scale_5_trap":     # an explicit 5-point scale and a ratings count: still written
             vis["rating_summary"].update(bestRating="5", ratingCount=p["rating"]["reviewCount"] + 7)
-    fake = {r["ref"] for r in refusals if r["reason"] in ("fake_review", "not_on_page") and r["property"] == "review"}
+    fake = {r["ref"] for r in refusals if r["reason"] in ("fake_review", "not_on_page", "self_serving_review")
+            and r["property"] == "review"}
     emit_reviews = [] if cond.startswith("product_named_as_") else [k for k in shown if k not in fake]
     block = _product_block(p, hidden, emit_reviews, shown_price)
     if "*" in {r["property"] for r in refusals}:
@@ -515,7 +527,7 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
     elif mut == "unknown_type":
         b["@type"] = s.pick(UNSUPPORTED)
         if "name" in b:                         # another thing, not a second name for this page's subject
-            b["name"] = b["name"] + " Kit"
+            b["name"] = "Unrelated Fixture Item"
         find = [("unknown_type", ["@type"])]
     elif mut == "unparseable":
         return [(_script(ctx, b)[:-1], [("unparseable_json", [])])]
@@ -581,23 +593,51 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
                   "author": {"@type": "Person", "name": s.pick(AUTHORS)},
                   "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
         return [(_script(ctx, b), []), (_script(ctx, review), [("self_serving_review", ["itemReviewed"])])]
-    elif mut in ("self_by_absolute_id", "self_in_graph", "self_by_variant_id"):   # AEGIS X3 rounds 2-3
+    elif mut in ("self_by_absolute_id", "self_in_graph", "self_by_variant_id", "self_by_dot_segment", "self_by_pct_id",
+                 "self_by_backslash_id", "self_by_trailing_dot_id", "self_by_idn_id", "self_by_near_id"):
+        # AEGIS X3 rounds 2-4: one node, its @id written another way (or, for the near miss, another path)
         b["@id"] = "#org"
         scheme, _, rest = page_url.partition("://")
         host, slash, path = rest.partition("/")
-        variant = f"{scheme.upper()}://{host.upper()}:443/{path}#org"        # the same address, written another way
-        target = {"self_by_absolute_id": page_url + "#org", "self_in_graph": "#org", "self_by_variant_id": variant}[mut]
+        idn = "b\u00fccher-" + host
+        if mut == "self_by_idn_id":             # the business's @id on an IDN host, the review's in punycode
+            b["@id"] = f"{scheme}://{idn}/#org"
+        target = {"self_by_absolute_id": page_url + "#org", "self_in_graph": "#org",
+                  "self_by_variant_id": f"{scheme.upper()}://{host.upper()}:443/{path}#org",
+                  "self_by_dot_segment": f"{scheme}://{host}/x/../{path}#org",
+                  "self_by_pct_id": "#%6Frg",
+                  "self_by_backslash_id": f"{scheme}:\\\\{host}\\{path}#org",
+                  "self_by_trailing_dot_id": f"{scheme}://{host}./{path}#org",
+                  "self_by_idn_id": f"{scheme}://{idn.encode('idna').decode('ascii')}/#org",
+                  "self_by_near_id": f"{scheme}://{host}/elsewhere#org"}[mut]
         review = {"@type": "Review",
                   "itemReviewed": {"@id": target},
                   "author": {"@type": "Person", "name": s.pick(AUTHORS)},
                   "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
-        first = (_script(ctx, b), []) if mut != "self_in_graph" else \
+        first = (json.dumps({"@context": ctx, **b}, ensure_ascii=False), []) if mut == "self_by_idn_id" else \
+            (_script(ctx, b), []) if mut != "self_in_graph" else \
             (json.dumps({"@context": ctx, "@graph": [b]}), [("unsupported_shape", [])])
-        return [first, (_script(ctx, review), [("self_serving_review", ["itemReviewed"])])]
+        code = "business_unverified" if mut == "self_by_near_id" else "self_serving_review"
+        return [first, (_script(ctx, review), [(code, ["itemReviewed"])])]
     elif mut == "self_under_brand":            # the business declared only as a brand: the brand may rate, the business may not
         b["brand"] = {"@type": "Organization", "@id": "#org", "name": block["brand"]["name"]}
         starred = {"@type": "Product", "@id": "#org", "name": block["name"], "aggregateRating": b["aggregateRating"]}
         return [(_script(ctx, b), []), (_script(ctx, starred), [("self_serving_review", ["aggregateRating"])])]
+    elif mut == "unreadable_plus_rated":       # a business script that cannot be read: identity is not established
+        broken = ('{"@context": "%s", "@type": "%s", "name": %s, "name": %s}'
+                  % (ctx, biz["type"], json.dumps(biz["name"]), json.dumps(biz["name"])))
+        find = [("identity_unverifiable", [k]) for k in ("aggregateRating", "review") if k in b]
+        return [(broken, [("unparseable_json", [])]), (_script(ctx, b), find)]
+    elif mut in ("rated_item_mixed_unknown", "rated_item_mixed_business"):    # ["Product", X] is not a plain product
+        r = block["review"][0]
+        extra = "TotallyUnknownThing" if mut == "rated_item_mixed_unknown" else "Store"
+        b = {"@type": "Review", "itemReviewed": {"@type": ["Product", extra], "name": "Fixture Bundle"},
+             **{k: r[k] for k in r if k != "@type"}}
+        find = [("business_unverified" if mut == "rated_item_mixed_unknown" else "self_serving_review",
+                 ["itemReviewed"])]
+    elif mut == "business_authored_review":    # the business reviewing its own product
+        b["review"][0]["author"]["name"] = biz["name"]
+        find = [("self_serving_review", ["review", 0, "author"])]
     elif mut == "rating_count_only_more_shown":     # the shown reviews must fit a ratingCount too
         del b["aggregateRating"]["reviewCount"]
         b["aggregateRating"]["ratingCount"] = shown_reviews - 1
@@ -659,11 +699,15 @@ def _breadcrumb_markup(mut: str, block: dict) -> tuple[str, list[tuple]]:
     return _script(CTX_HTTPS, b), find
 
 
-REVIEW_CODES = {"unknown_type", "unknown_property", "page_content_unavailable", "unsupported_shape"}
+REVIEW_CODES = {"unknown_type", "unknown_property", "page_content_unavailable", "unsupported_shape",
+                "business_unverified", "identity_unverifiable"}
 NEEDS = {"rating_range": "aggregateRating", "best_equals_value": "aggregateRating", "rating_count_mismatch":
          "aggregateRating", "review_count_above_rating_count": "aggregateRating", "nested_self_rating": "aggregateRating",
          "review_range": "review", "review_scale": "review", "standalone_product_review": "review",
-         "standalone_offpage_product": "review", "self_under_brand": "aggregateRating"}
+         "standalone_offpage_product": "review", "self_under_brand": "aggregateRating",
+         "rated_item_mixed_unknown": "review", "rated_item_mixed_business": "review",
+         "business_authored_review": "review"}
+UNREADABLE_MARKUP = {"unparseable", "dup_key", "breakout", "unreadable_plus_rated"}
 
 
 def _row(index: int, find: list[tuple]) -> dict:
@@ -717,7 +761,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             if cond == "no_client_product":
                 client["product"], block, refs = None, None, [_refusal("Product", "*", "no_client_data")]
             else:
-                block, refs = _page_product("clean" if cond in GEN_COMMON else cond, gs, p, vis)
+                block, refs = _page_product("clean" if cond in GEN_COMMON else cond, gs, p, vis, biz["name"])
             primary = block
         else:
             faq = [FAQS[k] for k in s.child("faq").shuffled(range(len(FAQS)))[:s.between(3, 5)]]
@@ -769,6 +813,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 turns[kind] += 1
             if mut in NEEDS and NEEDS[mut] not in primary:
                 mut = "valid"
+            if mut == "business_authored_review" and cond == "client_unavailable":
+                mut = "valid"                    # the business's name comes from its client data
             if mut == "product_named_as_business" and cond == "client_unavailable":
                 mut = "valid"                    # the business's name comes from its client data
             if mut == "rating_count_only_more_shown" and (len(vis["reviews"]) < 2 or "aggregateRating" not in primary):
@@ -779,6 +825,14 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 validation.append(_row(len(scripts), find))
                 scripts.append(text)
             marks.append(mut)
+            if mut in UNREADABLE_MARKUP and kind == "product" and blocks and blocks[0]["@type"] == "Product":
+                # an existing script that cannot be read hides who the business is: no stars are written
+                blocks[0] = {k: v for k, v in blocks[0].items() if k not in ("aggregateRating", "review")}
+                refusals = [r for r in refusals if not (r["type"] == "Product"
+                                                        and r["property"] in ("aggregateRating", "review"))]
+                pr = client["product"]
+                refusals += [_refusal("Product", prop, "identity_unverifiable") for prop, has in
+                             (("aggregateRating", pr["rating"] is not None), ("review", bool(pr["reviews"]))) if has]
             if bc_block is not None and cond != "page_unavailable" and ms.chance(1, 2):
                 bmut = MARKUP_BREADCRUMB[(offsets["bc"] + turns["bc"]) % len(MARKUP_BREADCRUMB)]
                 turns["bc"] += 1

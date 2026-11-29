@@ -30,6 +30,11 @@ Generation (``generate``). For each type the page template asks for, in the orde
   and a product that ``_Identity.classify`` calls the business (by the client's business name or any business name
   in the page's existing markup) gets no rating or review either (``self_serving_review``; ``business_unverified``
   when it matches a node of an unknown type).
+- **When identity cannot be fully established, no rating is written** (AEGIS X3 round 4): if any existing script on
+  the page cannot be read (unparseable, duplicate keys, a breakout, too deep or too large), a Product gets no
+  AggregateRating and no Review (``identity_unverifiable``); a product whose name shares two consecutive words with
+  a business or unknown name, or that matches an unknown node, gets none either (``business_unverified``). A client
+  review whose author is the business (``_Identity.authored_by_business``) is refused (``self_serving_review``).
 - **Every block is checked by ``validate`` before it is returned**, together with the page's existing scripts and the
   other new blocks, with the client's business name and the page URL; a block it does not call ``valid`` is not
   written (``*`` / ``failed_self_check``).
@@ -76,6 +81,13 @@ whose own name or @id matches a node of a type in neither ``BUSINESS_TYPES`` nor
 ``business_unverified`` (``needs_review``, never ``valid``). ``BUSINESS_TYPES`` covers the schema.org LocalBusiness
 families and Organization's other subtypes listed in the code; a business type outside that list is not recognised as
 a business (its node is unknown, so a rated match is ``business_unverified``).
+Since round 4, ``_Identity.classify`` (see its docstring for the order) also returns "unverifiable" when any script
+on the page cannot be read, and "unverified" when the rated item has any type but ``Product`` (``["Product", X]`` is
+not a plain product), when its @id has a business @id's host and fragment without matching it, or when its name shares
+two consecutive words with a business or unknown name; every rating on such an item is ``needs_review``
+(``identity_unverifiable`` / ``business_unverified``). @ids are compared after ``_norm_url`` (backslashes, dot
+segments, IDN hosts to punycode, a trailing host dot, percent-encoded unreserved characters, case, default ports). A
+Review written by the business (its author's own @id or exact name) is ``self_serving_review`` (``invalid``).
 What a Review or AggregateRating rates must be a Product or the business: any other itemReviewed object is
 ``needs_review`` and a non-object one is ``invalid``. A Product needs at least one non-empty offers, review or
 aggregateRating; an empty list there is ``invalid_value``. Rating consistency (AggregateRating): a review count above the rating
@@ -150,12 +162,12 @@ KNOWN_OTHER_TYPES = frozenset({"Product", "Offer", "AggregateOffer", "Review", "
 REFUSAL_REASONS = frozenset({"not_on_page", "case_differs", "missing_required", "self_serving_review", "fake_rating",
                              "fake_review", "cannot_verify", "invalid_client_value", "unsafe_text", "unsupported_type",
                              "page_content_unavailable", "client_data_unavailable", "no_client_data",
-                             "type_mismatch", "failed_self_check", "business_unverified"})
+                             "type_mismatch", "failed_self_check", "business_unverified", "identity_unverifiable"})
 HARD_FINDINGS = frozenset({"unparseable_json", "bad_context", "missing_required", "invalid_value",
                            "self_serving_review", "not_on_page", "fake_rating", "script_breakout"})
 REVIEW_FINDINGS = frozenset({"unknown_type", "unknown_property", "page_content_unavailable", "case_differs",
                              "value_needs_review", "unsupported_shape", "unsafe_text", "cannot_verify",
-                             "business_unverified"})
+                             "business_unverified", "identity_unverifiable"})
 FAQ_ADVISORY = "faq_rich_results_limited_to_authoritative_government_and_health_sites"
 
 # bounds: anything larger is malformed input (ValueError)
@@ -620,7 +632,7 @@ def _product_block(p: Optional[dict], page: _Page, identity: Optional["_Identity
     # the same identity rule as validation: a product that is the business gets no stars (AEGIS X3 rounds 2-3)
     who = "other" if identity is None else identity.classify({"@type": "Product", "name": p["name"]})
     own = who != "other"
-    own_reason = "self_serving_review" if who == "self" else "business_unverified"
+    own_reason = WHO_FINDING.get(who)
     r = p["rating"]
     if r is not None and own:
         out.refuse("aggregateRating", own_reason)
@@ -653,6 +665,8 @@ def _product_block(p: Optional[dict], page: _Page, identity: Optional["_Identity
             out.refuse("review", "invalid_client_value", k)
         elif rv["source"] != "customer" or not Decimal(1) <= stars <= Decimal(5):
             out.refuse("review", "fake_review", k)
+        elif identity is not None and identity.authored_by_business({"name": rv["author"]}):
+            out.refuse("review", "self_serving_review", k)          # the business reviewing its own product
         elif page.review(rv["author"], stars, rv["body"], rv["datePublished"]):
             item = {"@type": "Review", "author": {"@type": "Person", "name": rv["author"]},
                     "reviewRating": {"@type": "Rating", "ratingValue": rv["ratingValue"]}}
@@ -716,12 +730,23 @@ def _breadcrumb_block(trail: Optional[list], page: _Page):
 
 
 def _existing_docs(scripts: list) -> list:
+    """Each script parsed, or ``_UNREADABLE`` when it cannot be read (unparseable, duplicate keys, a breakout, too deep
+    or too large): its names and @ids are unknown, so identity on the page cannot be fully established."""
     docs = []
     for text in scripts:
         try:
-            docs.append(_try_parse(text))
+            decoded = _U_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text.replace("\\/", "/"))
+            if _breakout(text) or _breakout(decoded):
+                docs.append(_UNREADABLE)
+                continue
+            doc = _try_parse(text)
+            if doc is None:
+                docs.append(_UNREADABLE)
+                continue
+            _measure(doc)
+            docs.append(doc)
         except Exception:                # never abort the page for one hostile script
-            docs.append(None)
+            docs.append(_UNREADABLE)
     return docs
 
 
@@ -850,42 +875,123 @@ def _name_key(name) -> Optional[str]:
     return _norm(name).casefold()
 
 
+_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+_PCT = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def _pct(text: str) -> str:
+    """Percent-encoded unreserved characters decoded (RFC 3986 6.2.2.2); other escapes upper-cased."""
+    def one(m):
+        c = chr(int(m.group(1), 16))
+        return c if c in _UNRESERVED else "%" + m.group(1).upper()
+    return _PCT.sub(one, text)
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 section 5.2.4."""
+    out, rest = [], path
+    while rest:
+        if rest.startswith("../"):
+            rest = rest[3:]
+        elif rest.startswith("./"):
+            rest = rest[2:]
+        elif rest.startswith("/./"):
+            rest = rest[2:]
+        elif rest == "/.":
+            rest = "/"
+        elif rest.startswith("/../"):
+            rest = rest[3:]
+            if out:
+                out.pop()
+        elif rest == "/..":
+            rest = "/"
+            if out:
+                out.pop()
+        elif rest in (".", ".."):
+            rest = ""
+        else:
+            k = rest.find("/", 1)
+            seg, rest = (rest, "") if k < 0 else (rest[:k], rest[k:])
+            out.append(seg)
+    return "".join(out)
+
+
 def _norm_url(url: str) -> str:
-    """One form for one address: scheme and host lower-cased, the default port (:443 for https, :80 for http)
-    dropped, an empty path made "/"; path, query and fragment kept as written. Unreadable addresses stay as written."""
+    """One form for one address (AEGIS X3 rounds 3-4): a backslash read as "/", as browsers do; scheme lower-cased;
+    host lower-cased, without a trailing dot, and an IDN host in punycode; the default port (:443 for https, :80 for
+    http) dropped; dot segments removed; percent-encoded unreserved characters decoded in path, query and fragment;
+    an empty path made "/". An address without a scheme and host is only percent- and dot-normalised; an address
+    that cannot be read stays as written."""
+    url = url.replace("\\", "/")
     try:
         parts = urlsplit(url)
         if not parts.scheme or not parts.netloc:
-            return url
-        scheme, host = parts.scheme.lower(), (parts.hostname or "")
-        port = parts.port
+            return urlunsplit(("", "", _remove_dot_segments(_pct(parts.path)), _pct(parts.query), _pct(parts.fragment)))
+        scheme, host, port = parts.scheme.lower(), (parts.hostname or "").rstrip("."), parts.port
+        try:
+            host = host.encode("idna").decode("ascii")
+        except (UnicodeError, ValueError):
+            pass
     except ValueError:
         return url
-    netloc = host + ("" if port is None or (scheme, port) in (("https", 443), ("http", 80)) else f":{port}")
+    netloc = host.lower() + ("" if port is None or (scheme, port) in (("https", 443), ("http", 80)) else f":{port}")
     if "@" in parts.netloc:
         netloc = parts.netloc.rpartition("@")[0] + "@" + netloc
-    return urlunsplit((scheme, netloc, parts.path or "/", parts.query, parts.fragment))
+    return urlunsplit((scheme, netloc, _remove_dot_segments(_pct(parts.path)) or "/", _pct(parts.query),
+                       _pct(parts.fragment)))
+
+
+def _host_fragment(url: str) -> Optional[tuple]:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    return (parts.netloc, parts.fragment) if parts.netloc and parts.fragment else None
+
+
+def _tokens(name) -> tuple:
+    key = _name_key(name)
+    return tuple(re.findall(r"\w+", key)) if key else ()
+
+
+def _shares_run(a: tuple, b: tuple) -> bool:
+    """Two names share a run of two or more consecutive words."""
+    pairs = {a[k:k + 2] for k in range(len(a) - 1)}
+    return any(b[k:k + 2] in pairs for k in range(len(b) - 1))
+
+
+_UNREADABLE = object()                  # an existing script whose content the identity rule cannot read
+PRODUCT_TYPES = frozenset({"Product"})  # a rated item is a plain product only when every one of its types is here
 
 
 class _Identity:
-    """THE identity rule, the one function generation and validation both call (AEGIS X3 round 3).
+    """THE identity rule, the one function generation and validation both call (AEGIS X3 rounds 3-4). The rule since
+    round 4: **when identity cannot be fully established, no rating is written and any rating needs review.**
 
-    Who the business is on a page: the client's business name, and the name and @id of every node of a business type
-    (``BUSINESS_TYPES``) at any depth of any script on the page: top level, inside ``@graph``, nested, under
-    ``brand`` and ``author`` too. Every @id is resolved against the page URL and both are normalised (``_norm_url``);
-    with no page URL (None or ""), a fragment-only @id also matches an absolute one with the same fragment. Nodes of a
-    type that is neither a business type nor in ``KNOWN_OTHER_TYPES`` are remembered as unknown.
+    Business-ish nodes: every node at any depth of any readable script on the page (``@graph``, nested, ``brand`` and
+    ``author`` included) whose type is a business type (``BUSINESS_TYPES``), plus the client's business name; nodes of a
+    type in neither ``BUSINESS_TYPES`` nor ``KNOWN_OTHER_TYPES`` are kept apart as unknown. @ids are resolved against
+    the page URL and normalised (``_norm_url``); with no page URL (None or ""), a fragment-only @id also matches an
+    absolute one with the same fragment.
 
-    ``classify`` judges a rated item by ITSELF: "self" when it has a business type, or its own @id resolves to a
-    business @id, or its own name equals a business name (NFKC, case folded); "unverified" when its own @id or name
-    matches an unknown node (fail closed: a person checks); otherwise "other". A Product whose brand is the business
-    is not the business: own-brand products may carry ratings."""
+    ``classify`` judges a rated item by ITSELF, in this order:
+    - "self": it has a business type, or its own @id is a business @id, or its own name is a business name;
+    - "unverifiable": an existing script on the page could not be read (unparseable, duplicate keys, a breakout, too
+      deep or too large), so names or @ids may be hidden;
+    - "unverified": any of its types is not ``Product``; or its own @id or name matches an unknown node; or its @id has
+      the host and fragment of a business or unknown @id without matching it; or its name shares a run of two or more
+      words with a business or unknown name;
+    - "other": none of these. A Product whose brand is the business is not the business (own-brand products may be
+      rated), as long as its own name does not share two words with the business's name.
+
+    ``authored_by_business`` says whether a review's author is the business (by its own @id or exact name)."""
 
     def __init__(self, names, docs, base_url: Optional[str] = None):
         self.base = _norm_url(base_url) if base_url else None
         self.names = {k for k in (_name_key(n) for n in names) if k is not None}
         self.ids, self.fragments, self.unknown_names, self.unknown_ids = set(), set(), set(), set()
-        stack = [d for d in docs if d is not None]
+        self.unreadable = any(d is _UNREADABLE for d in docs)
+        stack = [d for d in docs if d is not None and d is not _UNREADABLE]
         while stack:
             x = stack.pop()
             if type(x) is list:
@@ -901,25 +1007,27 @@ class _Identity:
                 if ident is not None:
                     self.ids.add(self.resolve(ident))
                     self.fragments.add(self.fragment(ident))
-            elif ts and not ts & KNOWN_OTHER_TYPES:
+            elif ts - KNOWN_OTHER_TYPES:          # any type the rules do not know, alone or in a list
                 if _name_key(x.get("name")) is not None:
                     self.unknown_names.add(_name_key(x.get("name")))
                 if ident is not None:
                     self.unknown_ids.add(self.resolve(ident))
             stack += list(x.values())
         self.fragments.discard(None)
+        self.host_fragments = {hf for hf in map(_host_fragment, self.ids | self.unknown_ids) if hf}
+        self.name_tokens = [_tokens(n) for n in self.names | self.unknown_names]
 
     def resolve(self, ident: str) -> str:
         if self.base is None:
             return _norm_url(ident)
         try:
-            return _norm_url(urljoin(self.base, ident))
+            return _norm_url(urljoin(self.base, ident.replace("\\", "/")))
         except ValueError:
             return ident
 
     @staticmethod
     def fragment(ident: str) -> Optional[str]:
-        return ident.partition("#")[2] or None if "#" in ident else None
+        return _pct(ident.partition("#")[2]) or None if "#" in ident else None
 
     def _same(self, ident, ids: set) -> bool:
         if type(ident) is not str or not ident:
@@ -931,12 +1039,28 @@ class _Identity:
             ident.startswith("#") or any(i.startswith("#") for i in self.ids))
 
     def classify(self, obj: dict) -> str:
-        if set(_types(obj.get("@type")) or ()) & BUSINESS_TYPES or self._same(obj.get("@id"), self.ids) \
-                or _name_key(obj.get("name")) in self.names:
+        ts = set(_types(obj.get("@type")) or ())
+        ident, name = obj.get("@id"), obj.get("name")
+        if ts & BUSINESS_TYPES or self._same(ident, self.ids) or _name_key(name) in self.names:
             return "self"
-        if self._same(obj.get("@id"), self.unknown_ids) or _name_key(obj.get("name")) in self.unknown_names:
+        if self.unreadable:
+            return "unverifiable"
+        if ts - PRODUCT_TYPES or self._same(ident, self.unknown_ids) or _name_key(name) in self.unknown_names:
+            return "unverified"
+        if type(ident) is str and ident and _host_fragment(self.resolve(ident)) in self.host_fragments:
+            return "unverified"           # the business's host and fragment, another path: a person checks
+        toks = _tokens(name)
+        if any(_shares_run(toks, b) for b in self.name_tokens):
             return "unverified"
         return "other"
+
+    def authored_by_business(self, author) -> bool:
+        return type(author) is dict and (self._same(author.get("@id"), self.ids) or
+                                         _name_key(author.get("name")) in self.names)
+
+
+WHO_FINDING = {"self": "self_serving_review", "unverified": "business_unverified",
+               "unverifiable": "identity_unverifiable"}
 
 
 class _Validator:
@@ -1014,11 +1138,8 @@ class _Validator:
             self.note("invalid_value", path)              # a bare reference: what is rated is unknown
             return "other"
         who = self.identity.classify(item)
-        if who == "self":
-            self.note("self_serving_review", path)
-            return "self"
-        if who == "unverified":              # it matches a node of a type the rules do not know: a person checks
-            self.note("business_unverified", path)
+        if who != "other":                   # self-serving, or identity not established: never valid
+            self.note(WHO_FINDING[who], path)
             return "self"
         if "Product" in (_types(item.get("@type")) or ()):
             self.product(item, path, as_item=True)
@@ -1167,6 +1288,9 @@ class _Validator:
                 return
         elif top:
             self.note("missing_required", path + ("itemReviewed",))
+        if self.identity.authored_by_business(o.get("author")):
+            self.note("self_serving_review", path + ("author",))    # the business reviewing itself or its products
+            return
         self.known(o, "Review", path, frozenset({"@context"}) if top else frozenset())
         author = stars = None
         best = worst = None
@@ -1231,7 +1355,7 @@ class _Validator:
                 continue
             v = obj[key]
             if key != "offers" and who != "other":
-                self.note("self_serving_review" if who == "self" else "business_unverified", path + (key,))
+                self.note(WHO_FINDING[who], path + (key,))
                 counted = True
                 continue
             if type(v) is list and key != "aggregateRating":

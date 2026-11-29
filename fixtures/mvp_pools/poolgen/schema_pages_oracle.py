@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import posixpath
 from urllib.parse import urljoin, urlsplit, urlunsplit
 import re
 import unicodedata
@@ -45,7 +46,7 @@ OTHER_KNOWN = set("""Product Offer AggregateOffer Review AggregateRating Rating 
 Answer BreadcrumbList ListItem WebPage WebSite ImageObject""".split())
 CONTEXTS = {"https://schema.org", "https://schema.org/", "http://schema.org", "http://schema.org/"}
 SOFT = {"unknown_type", "unknown_property", "page_content_unavailable", "case_differs", "value_needs_review",
-        "unsupported_shape", "unsafe_text", "business_unverified"}
+        "unsupported_shape", "unsafe_text", "business_unverified", "identity_unverifiable", "cannot_verify"}
 NUM = re.compile(r"\d+(\.\d+)?")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 PROPS = {
@@ -231,7 +232,7 @@ def _product(p, vis, ident=None):
     T, out, refs = "Product", {"@type": "Product"}, []
     who = ident.who({"@type": "Product", "name": p["name"]}) if ident is not None else "other"
     own = who != "other"
-    why = "self_serving_review" if who == "self" else "business_unverified"
+    why = WHO.get(who)
     seen = _client_seen(p["name"], vis)
     if seen == "ok":
         out["name"] = p["name"]
@@ -280,6 +281,8 @@ def _product(p, vis, ident=None):
     for k, rv in enumerate([] if own else p["reviews"] or []):
         if rv["source"] != "customer" or not (Decimal(1) <= Decimal(rv["ratingValue"]) <= Decimal(5)):
             refs.append(_ref(T, "review", "fake_review", k))
+        elif ident is not None and ident.wrote({"name": rv["author"]}):
+            refs.append(_ref(T, "review", "self_serving_review", k))
         elif _review_seen(rv["author"], rv["ratingValue"], rv["body"], rv["datePublished"], vis):
             revs.append({"@type": "Review", "author": {"@type": "Person", "name": rv["author"]},
                          "reviewRating": {"@type": "Rating", "ratingValue": rv["ratingValue"]},
@@ -377,68 +380,123 @@ def _ikey(v):
     return _n(v).casefold() if type(v) is str and _n(v) else None
 
 
-def _url(u):
-    """Lower-case scheme and host, drop :443 / :80, empty path is "/"."""
+def _oid(base, i):
+    """This module's own reading of an @id: backslashes as slashes, joined to the page, then compared by host (lower
+    case, no trailing dot, IDNA), port (defaults dropped), a dot-free path (posixpath), and query and fragment with
+    unreserved escapes decoded."""
+    i = i.replace("\\", "/")
+    full = urljoin(base, i) if base else i
     try:
-        s = urlsplit(u)
-        if not s.scheme or not s.netloc:
-            return u
-        host, port = (s.hostname or ""), s.port
+        s = urlsplit(full)
+        host, port = (s.hostname or "").rstrip("."), s.port
     except ValueError:
-        return u
-    scheme = s.scheme.lower()
-    keep = port is not None and (scheme, port) not in (("https", 443), ("http", 80))
-    user = s.netloc.rpartition("@")[0] + "@" if "@" in s.netloc else ""
-    return urlunsplit((scheme, user + host + (f":{port}" if keep else ""), s.path or "/", s.query, s.fragment))
+        return full
+    try:
+        host = host.encode("idna").decode("ascii").lower()
+    except (UnicodeError, ValueError):
+        host = host.lower()
+    if port in (443, 80):
+        port = None
+    def unesc(t):
+        return re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16))
+                      if re.fullmatch(r"[A-Za-z0-9._~-]", chr(int(m.group(1), 16))) else "%" + m.group(1).upper(), t)
+    path = unesc(s.path)
+    if path:
+        p2 = posixpath.normpath(path)
+        path = p2 + ("/" if path.endswith("/") and p2 != "/" else "")
+    if s.netloc and not path:
+        path = "/"
+    return f"{s.scheme.lower()}|{host}|{port}|{path}|{unesc(s.query)}|{unesc(s.fragment)}"
+
+
+def _hostfrag(key):
+    parts = key.split("|")
+    return (parts[1], parts[5]) if len(parts) == 6 and parts[1] and parts[5] else None
+
+
+def _words(name):
+    k = _ikey(name)
+    return re.findall(r"\w+", k) if k else []
+
+
+def _two_word_overlap(a, b):
+    ja = [" ".join(a[i:i + 2]) for i in range(len(a) - 1)]
+    jb = " | ".join(" ".join(b[i:i + 2]) for i in range(len(b) - 1))
+    return any(x in jb.split(" | ") for x in ja)
 
 
 class Ident:
-    """Business names and @ids from every node of every script (brand and author included), plus unknown-typed ones."""
+    """This oracle's identity rule, written apart from the agent's and stricter (AEGIS X3 round 4).
 
-    def __init__(self, names, docs, base):
-        self.base = _url(base) if base else None
-        self.names, self.ids, self.frags, self.unames, self.uids = set(names), set(), set(), set(), set()
-        todo = list(docs)
+    Business-ish: the client's business name, and every node anywhere whose types are not all in OTHER_KNOWN (a
+    business type, an unknown type, or a mix). A rated item is "self" when it has a business type or its own name or
+    @id is exactly a business node's (or the client's name); "unverifiable" when any existing script cannot be read;
+    "unverified" when it has any type but Product, or touches ANY business-ish node: the same name or @id, the same
+    host and fragment, or two consecutive words in common; otherwise "other"."""
+
+    def __init__(self, client_names, docs, base, unreadable):
+        self.base = base
+        self.unreadable = unreadable
+        self.biz_names, self.biz_ids = set(client_names), set()
+        self.ish_names, self.ish_ids = set(client_names), set()
+        todo = [d for d in docs if d is not None]
         while todo:
             x = todo.pop()
             if type(x) is list:
                 todo += x
-            elif type(x) is dict:
-                ts = set(_tlist(x.get("@type")))
-                i = x["@id"] if type(x.get("@id")) is str and x["@id"] else None
+                continue
+            if type(x) is not dict:
+                continue
+            ts = set(_tlist(x.get("@type")))
+            if ts and not ts <= OTHER_KNOWN:
+                nm = _ikey(x.get("name"))
+                i = _oid(base, x["@id"]) if type(x.get("@id")) is str and x["@id"] else None
+                if nm:
+                    self.ish_names.add(nm)
+                if i:
+                    self.ish_ids.add(i)
                 if ts & BUSINESS:
-                    if _ikey(x.get("name")):
-                        self.names.add(_ikey(x["name"]))
+                    if nm:
+                        self.biz_names.add(nm)
                     if i:
-                        self.ids.add(self.res(i))
-                        if "#" in i and i.split("#", 1)[1]:
-                            self.frags.add(i.split("#", 1)[1])
-                elif ts and not ts & OTHER_KNOWN:
-                    if _ikey(x.get("name")):
-                        self.unames.add(_ikey(x["name"]))
-                    if i:
-                        self.uids.add(self.res(i))
-                todo += list(x.values())
+                        self.biz_ids.add(i)
+            todo += list(x.values())
 
-    def res(self, i):
-        return _url(urljoin(self.base, i)) if self.base else _url(i)
-
-    def hit(self, i, pool, frag_ok):
-        if type(i) is not str or not i:
+    def _frag_only_match(self, i):
+        """No page URL: "#org" and an absolute ".../#org" are one node."""
+        if self.base or "#" not in i:
             return False
-        if self.res(i) in pool:
-            return True
-        f = i.split("#", 1)[1] if "#" in i else ""
-        return frag_ok and self.base is None and bool(f) and f in self.frags and (
-            i.startswith("#") or any(x.startswith("#") for x in self.ids))
+        f = i.split("#", 1)[1]
+        return bool(f) and any(k.endswith("|" + f) for k in self.biz_ids) and (
+            i.startswith("#") or any(k.split("|")[1] == "" for k in self.biz_ids))
 
     def who(self, obj):
-        if set(_tlist(obj.get("@type"))) & BUSINESS or self.hit(obj.get("@id"), self.ids, True) or \
-                _ikey(obj.get("name")) in self.names:
+        ts = set(_tlist(obj.get("@type")))
+        nm = _ikey(obj.get("name"))
+        i = obj.get("@id") if type(obj.get("@id")) is str and obj["@id"] else None
+        key = _oid(self.base, i) if i else None
+        if ts & BUSINESS or (nm and nm in self.biz_names) or (key and (key in self.biz_ids or
+                                                                       self._frag_only_match(i))):
             return "self"
-        if self.hit(obj.get("@id"), self.uids, False) or _ikey(obj.get("name")) in self.unames:
+        if self.unreadable:
+            return "unverifiable"
+        if ts and ts != {"Product"}:
+            return "unverified"
+        if nm and (nm in self.ish_names or any(_two_word_overlap(_words(obj.get("name")), _words(n))
+                                               for n in self.ish_names)):
+            return "unverified"
+        if key and (key in self.ish_ids or (_hostfrag(key) and _hostfrag(key) in {_hostfrag(k) for k in self.ish_ids})):
             return "unverified"
         return "other"
+
+    def wrote(self, author):
+        """A review written by the business itself."""
+        if type(author) is not dict:
+            return False
+        nm = _ikey(author.get("name"))
+        i = author.get("@id") if type(author.get("@id")) is str and author["@id"] else None
+        return bool(nm and nm in self.biz_names) or bool(i and (_oid(self.base, i) in self.biz_ids or
+                                                                 self._frag_only_match(i)))
 
 
 def _ident(page, texts):
@@ -446,7 +504,19 @@ def _ident(page, texts):
     client = page["client"]
     if page["client_status"] == "ok" and client and client["business"] and _ikey(client["business"].get("name")):
         names.add(_ikey(client["business"]["name"]))
-    return Ident(names, [_load(t) for t in texts], page["url"] or None)
+    docs, unreadable = [], False
+    for t in texts:
+        raw = expand(t)
+        d = _load(t)
+        if d is None or _breaks(raw) or _breaks(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)),
+                                                        raw.replace("\\/", "/"))):
+            unreadable = True
+        else:
+            docs.append(d)
+    return Ident(names, docs, page["url"] or None, unreadable)
+
+
+WHO = {"self": "self_serving_review", "unverified": "business_unverified", "unverifiable": "identity_unverifiable"}
 
 
 class _Checker:
@@ -516,7 +586,7 @@ class _Checker:
             return "other"
         w = self.ident.who(item)
         if w != "other":
-            self.add("self_serving_review" if w == "self" else "business_unverified", path)
+            self.add(WHO[w], path)
             return "self"
         if "Product" in _tlist(item.get("@type")):
             self.product(item, path, as_item=True)
@@ -681,6 +751,9 @@ class _Checker:
                 return
         elif top:
             self.add("missing_required", path + ["itemReviewed"])
+        if self.ident.wrote(o.get("author")):
+            self.add("self_serving_review", path + ["author"])
+            return
         self.props(o, PROPS["Review"] | ({"@context"} if top else set()), path)
         author = stars = best = worst = None
         if "author" not in o:
@@ -737,7 +810,7 @@ class _Checker:
                 continue
             v = obj[key]
             if w != "other" and key != "offers":
-                self.add("self_serving_review" if w == "self" else "business_unverified", path + [key])
+                self.add(WHO[w], path + [key])
                 counted = True
                 continue
             if key == "aggregateRating":
@@ -865,7 +938,7 @@ def check_script(text: str, vis, ident=None) -> list[tuple]:
         return [("unparseable_json", [])]
     if any(_breaks(s) for s in _all_strings(doc)):
         return [("script_breakout", [])]
-    c = _Checker(vis, ident if ident is not None else Ident(set(), [], None))
+    c = _Checker(vis, ident if ident is not None else Ident(set(), [], None, False))
     if vis is None:
         c.add("page_content_unavailable", [])
     if type(doc) is not dict or "@graph" in doc:

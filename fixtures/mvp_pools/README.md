@@ -171,6 +171,11 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   business declared only as a product's brand (that product valid, a starred Product carrying the business @id
   invalid). The key writes the price as the page shows it. The oracle's `Ident` mirrors the agent's one identity
   function: URL normalisation, every node including brand and author, unknown-type nodes.
+- **AEGIS round 4 (Nov 28 2026):** the oracle's identity is now written apart from the agent's and stricter (see ADR
+  0017); also planted: a rated item typed ["Product", X], an unreadable business script next to a rated product (and no
+  stars generated on any product page whose markup cannot be read), dot-segment, percent-encoded, trailing-dot and IDN
+  forms of the business @id, a near-miss @id (same host and fragment), and a review by the business. The backslash @id
+  form is not plantable (the fixture-safety scan cannot read a host written with backslashes).
 - **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
   exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
   appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count
