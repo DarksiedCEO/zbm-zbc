@@ -407,6 +407,176 @@ def test_an_unreadable_claim_keeps_old_against_new_a_conflict():
     assert v.cited == ("faq:1", "web:p1:s1", "web:p2:s1")
 
 
+
+# ---------------------------------------------------------------- AEGIS round 2: holidays, capitals, periods
+def _hq(date="2026-12-24"):
+    return [{"question_id": "q1", "topic": "holiday_hours", "date": date}]
+
+
+def _special(date="2026-12-24", closed=False, periods=None, days=2):
+    return {"id": f"gbp:special_hours:{date}", "kind": "special_hours", "updated_days_ago": days, "date": date,
+            "closed": closed, "periods": [{"open": "09:00", "close": "14:00"}] if periods is None else periods}
+
+
+def test_inquisitor_repro_r2_last_years_year_less_notice_answers_nothing():
+    """holiday_stale.py (round 2), copied. A year-less date counts from the date of the page or entry that states it,
+    so a notice posted before last year's holiday names last year's date. The original crashes on its last line once
+    fixed (the fresh profile answers, so there is no fix to print); the assertions below are its checks."""
+    from datetime import date as _d, timedelta
+
+    cases = [("2026-11-20", "Dec 24: 9am-2pm", 345), ("2026-12-20", "Christmas Eve: closed", 362),
+             ("2026-11-20", "24 de diciembre: de 9:00 a 14:00", 345), ("2026-11-20", "Nochebuena: cerrado", 340)]
+    answered = 0
+    for as_of, text, days in cases:
+        assert _d.fromisoformat(as_of) - timedelta(days=days) < _d(2025, 12, 24)
+        v = one(biz(as_of=as_of, questions=_hq(), web=[("holiday_hours", text, days)]))
+        answered += v.verdict == "answered"
+        assert (v.verdict, v.reason, v.cited) == ("missing", "no_source", ()), text
+    assert answered == 0
+    ctrl = one(biz(as_of="2026-11-20", questions=_hq(), web=[("holiday_hours", "Dec 24, 2025: 9am-2pm", 345)]))
+    assert ctrl.verdict == "missing"
+    f = one(biz(as_of="2026-11-20", questions=_hq(), gbp=[_special()], faq=[("holiday_hours", "Dec 24: closed", 345)]))
+    assert (f.verdict, f.cited, f.fix) == ("answered", ("gbp:special_hours:2026-12-24",), None)
+
+
+@pytest.mark.parametrize("text", ["Dec 24: closed", "December 24: 9am-2pm", "Closed on Christmas Eve",
+                                  "Christmas Eve: closed", "24 de diciembre: cerrado", "Cerrado el 24 de diciembre", "Nochebuena: cerrado",
+                                  "24 dic: de 9:00 a 14:00"])
+def test_a_year_less_date_is_the_next_one_on_or_after_its_sources_date(text):
+    # as_of 2026-11-20: last year's Christmas Eve was 331 days earlier
+    for days, bears in ((0, True), (200, True), (330, True), (331, False), (500, False), (696, False), (697, True)):
+        b = biz(questions=_hq() if days < 697 else _hq("2024-12-24"), limit=3650,
+                web=[("holiday_hours", text, days)])
+        v = one(b)
+        if days == 697:          # posted 2024-12-24 itself: that day's own holiday
+            assert v.verdict == "answered", (text, days)
+        elif bears:
+            assert (v.verdict, v.cited) == ("answered", ("web:p1:s1",)), (text, days)
+        else:
+            assert (v.verdict, v.reason, v.cited) == ("missing", "no_source", ()), (text, days)
+
+
+def test_a_year_less_date_counts_from_the_review_and_the_owner_reply_too():
+    q = _hq()
+    b = biz(questions=q, reviews=[("holiday_hours", "Closed on Christmas Eve")])
+    b["sources"]["reviews"]["items"][0]["days_ago"] = 340                     # posted 2025-12-15
+    assert verdict(b) == ("missing", "no_source")
+    b["sources"]["reviews"]["items"][0]["days_ago"] = 30
+    assert verdict(b) == ("unsafe", "review_only")
+    r = biz(questions=q, reviews=[("holiday_hours", "Closed on Christmas Eve", "reply")])
+    r["sources"]["reviews"]["items"][0]["owner_reply"]["days_ago"] = 340
+    assert verdict(r) == ("missing", "no_source")
+
+
+def test_thanksgiving_counts_from_the_source_date_not_the_run_date():
+    tg = [{"question_id": "q1", "topic": "holiday_hours", "date": "2026-11-26"}]
+    # run on Nov 29, page from Nov 24: the page's next Thanksgiving is Nov 26 2026
+    assert verdict(biz(questions=tg, as_of="2026-11-29", web=[("holiday_hours", "Closed on Thanksgiving", 5)])) == \
+        ("answered", "consistent")
+    nxt = [{"question_id": "q1", "topic": "holiday_hours", "date": "2027-11-25"}]
+    assert verdict(biz(questions=nxt, as_of="2026-11-29", web=[("holiday_hours", "Closed on Thanksgiving", 5)])) == \
+        ("missing", "no_source")
+
+
+def test_a_year_less_date_on_a_source_with_no_date_is_unreadable():
+    """Every claim the input shape admits carries an age, so ``assess`` always passes a source date; the reader
+    itself refuses a year-less date without one."""
+    from datetime import date as _d
+    assert ar.read_holiday("Dec 24: closed", "America/Los_Angeles", None) is ar._UNREAD
+    assert ar.read_holiday("Nochebuena: cerrado", "America/Los_Angeles", None) is ar._UNREAD
+    assert ar.read_holiday("Dec 24, 2026: closed", "America/Los_Angeles", None) == {_d(2026, 12, 24): "closed"}
+    assert ar.read_holiday("Dec 24: closed", "America/Los_Angeles", _d(2025, 12, 25)) == {_d(2026, 12, 24): "closed"}
+    assert ar.read_holiday("Dec 24: closed", "America/Los_Angeles", _d(2025, 12, 24)) == {_d(2025, 12, 24): "closed"}
+
+
+def test_a_last_year_faq_entry_never_becomes_a_fix_fact():
+    q = _hq()
+    # this year's profile entry is old: stale, and the last-year FAQ entry is neither cited nor the fact
+    v = one(biz(questions=q, limit=180, gbp=[_special(days=400)], faq=[("holiday_hours", "Dec 24: closed", 345)]))
+    assert (v.verdict, v.reason, v.cited) == ("stale", "only_old_content", ("gbp:special_hours:2026-12-24",))
+    assert (v.fix.action, v.fix.fact, v.fix.fact_from) == ("ask_owner", None, None)
+    # a real conflict this year, and a last-year FAQ entry that agrees with one side: still no fact from it
+    v = one(biz(questions=q, gbp=[_special()], web=[("holiday_hours", "Dec 24: closed", 10)],
+                faq=[("holiday_hours", "Dec 24: closed", 345)]))
+    assert (v.verdict, v.fix.action, v.fix.fact) == ("conflicting", "ask_owner", None)
+    assert "faq:1" not in v.cited and "faq:1" not in v.fix.targets
+    # the same FAQ entry posted this year is a fact
+    v = one(biz(questions=q, gbp=[_special()], web=[("holiday_hours", "Dec 24: closed", 10)],
+                faq=[("holiday_hours", "Dec 24: closed", 20)]))
+    assert (v.verdict, v.fix.action, v.fix.fact, v.fix.fact_from) == \
+        ("conflicting", "update_sources", "Dec 24: closed", "faq:1")
+
+
+def test_inquisitor_repro_r2_negated_area_items_outside_the_old_list():
+    """area_negation.py (round 2), copied: 0 of 5 read as a city."""
+    texts = ["We serve Phoenix and Tempe, never Mesa", "We serve Phoenix and Tempe, outside Mesa",
+             "Servimos Phoenix y Tempe, sin Mesa", "Servimos Phoenix y Tempe, fuera de Mesa",
+             "We serve Phoenix and Tempe, Mesa by request"]
+    hits = 0
+    for t in texts:
+        read = ar.read_area(t)
+        b = biz(tz="America/Phoenix", questions=[{"question_id": "q1", "topic": "service_area"}],
+                web=[("service_area", t, 5)])
+        v = one(b)
+        bogus = sorted(k for k in (read if isinstance(read, frozenset) else ()) if " " in k)
+        hits += bool(bogus) and v.verdict == "answered"
+        assert read is ar._UNREAD and v.verdict == "needs_review", t
+    assert hits == 0
+    assert ar.read_area("We serve Phoenix and Tempe, not Mesa") is ar._UNREAD
+
+
+@pytest.mark.parametrize("text", [
+    "We serve Phoenix and Tempe, never Mesa", "We serve Phoenix and Tempe, outside Mesa",
+    "Servimos Phoenix y Tempe, sin Mesa",
+    "Servimos Phoenix y Tempe, fuera de Mesa", "We serve Phoenix and Tempe, Mesa by request",
+    "We serve Phoenix, Tempe and Mesa (extra fee)", "We serve Phoenix and Tempe, Mesa with travel fee",
+    "We serve Phoenix and Tempe residents", "We serve Phoenix and Tempe, just Phoenix on weekends",
+    "Atendemos Phoenix, Mesa bajo pedido", "We serve phoenix and Tempe", "We serve Phoenix and tempe",
+    "Servimos Phoenix y Tempe, nunca Mesa", "We serve Phoenix, NEVER Mesa", "We serve Phoenix, Outside Mesa",
+    "We serve de Mesa", "We serve Mesa de", "We serve Ciudad de mesa", "We serve Ciudad de", "We serve san",
+    "We serve Phoenix, la", "Servimos Phoenix y de Tempe",
+    "Atendemos Phoenix y Puerto de la Cruz"])          # a connector before another connector: disclosed limit
+def test_an_area_item_is_a_city_only_when_every_word_is_capitalised(text):
+    gbp = [{"id": "gbp:area", "kind": "service_area", "updated_days_ago": 10,
+            "places": [{"city": "Phoenix", "state": "AZ"}, {"city": "Tempe", "state": "AZ"}]}]
+    assert ar.read_area(text) is ar._UNREAD, text
+    b = biz(questions=[{"question_id": "q1", "topic": "service_area"}], gbp=gbp, web=[("service_area", text, 3)])
+    assert verdict(b) == ("needs_review", "unreadable")
+
+
+@pytest.mark.parametrize("text, want", [
+    ("We serve Phoenix, Tempe and Mesa", {"phoenix", "tempe", "mesa"}),
+    ("we serve Phoenix and Tempe.", {"phoenix", "tempe"}),
+    ("SERVING Phoenix & Tempe", {"phoenix", "tempe"}),
+    ("Servimos Ciudad de México y San Diego", {"ciudad de méxico", "san diego"}),
+    ("Servimos Rancho Santa Margarita", {"rancho santa margarita"}),
+    ("Servimos Rancho santa Margarita", {"rancho santa margarita"}),
+    ("We serve St. Helens, Ft. Mohave and North Las Vegas", {"saint helens", "fort mohave", "north las vegas"}),
+    ("We serve O'Fallon and Winston-Salem", {"ofallon", "winston salem"}),
+    ("Área de servicio: Ávila y Úbeda", {"ávila", "úbeda"})])
+def test_capitalised_cities_and_inner_connectors_are_read(text, want):
+    import nap
+    assert ar.read_area(text) == frozenset(nap.city_key(c, "", "")[0] for c in want), text
+
+
+@pytest.mark.parametrize("city", ["never Mesa", "mesa", "Mesa by request", "fuera de Mesa", "de Mesa", "Mesa de"])
+def test_a_lowercase_or_negated_profile_place_is_never_a_city(city):
+    gbp = [{"id": "gbp:area", "kind": "service_area", "updated_days_ago": 10,
+            "places": [{"city": "Phoenix", "state": "AZ"}, {"city": city, "state": "AZ"}]}]
+    v = one(biz(questions=[{"question_id": "q1", "topic": "service_area"}], gbp=gbp))
+    assert (v.verdict, v.reason, v.fix.targets) == ("needs_review", "unreadable", ("gbp:area",))
+
+
+def test_regular_hours_with_no_periods_are_unreadable_not_closed_all_week():
+    v = one(biz(gbp=[hours_field([])]))
+    assert (v.verdict, v.reason, v.cited) == ("needs_review", "unreadable", ("gbp:regular_hours",))
+    assert (v.fix.action, v.fix.targets) == ("person_checks", ("gbp:regular_hours",))
+    for text in ("Open 24/7", "Mon-Fri 9am-5pm; weekends closed", "Closed every day"):
+        assert verdict(biz(gbp=[hours_field([])], web=[("hours", text, 5)])) == ("needs_review", "unreadable"), text
+    # a week with some periods still reads the unlisted days as closed
+    assert verdict(biz(gbp=[hours_field()])) == ("answered", "consistent")
+
+
 # ---------------------------------------------------------------- formatting is never a disagreement
 SAME_WEEK = ["Mon-Fri 9am-5pm; Sat-Sun closed", "Mon–Fri 09:00–17:00; Sat–Sun closed",
              "Weekdays 9 AM - 5 PM; Closed weekends", "Monday through Friday: 9:00 a.m. to 5:00 p.m.; Saturday: closed; "
@@ -878,7 +1048,8 @@ def test_the_spec_bars_on_the_dev_seeds_in_english_and_in_spanish():
     traps = {"hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal", "hours_overnight", "hours_appt",
              "hours_appt_conflict", "hours_24h", "holiday_named", "holiday_last_year", "price_from", "price_range",
              "price_thousands", "price_free", "price_from_vs_exact", "price_label", "price_label_other",
-             "price_qualifier", "holiday_same_start_end", "area_negated"}
+             "price_qualifier", "holiday_same_start_end", "area_negated", "holiday_last_year_yearless",
+             "holiday_last_year_faq", "hours_empty_periods", "area_negated_word"}
     for seed in ("dev-a", "dev-b", "dev-c"):
         subjects, key = _pool().generate(seed)
         by_id = {k["business_id"]: k for k in key}

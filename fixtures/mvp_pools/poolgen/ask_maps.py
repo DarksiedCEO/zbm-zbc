@@ -61,11 +61,12 @@ GENERIC = ("answered_single", "answered_multi", "answered_format", "answered_old
            "stale_contradicted", "unsafe_review_only", "unsafe_owner_reply_only", "needs_review_unreadable")
 EXTRA = {
     "hours": ("hours_overnight", "hours_tz_shift", "hours_tz_conflict", "hours_tz_seasonal", "hours_appt",
-              "hours_appt_conflict", "hours_24h", "hours_incomplete"),
-    "holiday_hours": ("holiday_last_year", "holiday_named", "holiday_same_start_end"),
+              "hours_appt_conflict", "hours_24h", "hours_incomplete", "hours_empty_periods"),
+    "holiday_hours": ("holiday_last_year", "holiday_named", "holiday_same_start_end", "holiday_last_year_yearless",
+                      "holiday_last_year_faq"),
     "price": ("price_from", "price_range", "price_thousands", "price_free", "price_from_vs_exact", "price_label",
               "price_label_other", "price_qualifier"),
-    "service_area": ("area_abbrev", "area_subset", "area_negated"),
+    "service_area": ("area_abbrev", "area_subset", "area_negated", "area_negated_word"),
     "wait_time": ("wait_hour", "wait_range"),
 }
 DEP_CASES = ("dep_conflict", "dep_agree", "dep_none")
@@ -159,6 +160,12 @@ NEGATED_AREAS = {"en": ("We serve {a} only", "We serve {a} and {b}, but not {c}"
                         "Serving {a} and {b}, excluding {c}", "We serve {a} and the lake towns up north"),
                  "es": ("Servimos solo {a}", "Servimos {a} y {b}, pero no {c}", "Servimos {a}, excepto {c}",
                         "Atendemos {a} menos {c}", "Servimos {a} y los pueblos junto al lago")}
+# Round 2 traps (AEGIS SEO-L3 r2): a negating or qualifying word outside the round-1 list. An area item is a city only
+# when every word is capitalised (or a lowercase connector inside a name), so each of these is never a city.
+NEGATED_AREAS_R2 = {"en": ("We serve {a} and {b}, never {c}", "We serve {a} and {b}, outside {c}",
+                           "We serve {a} and {b}, {c} by request", "Serving {a}, {c} on request"),
+                    "es": ("Servimos {a} y {b}, sin {c}", "Servimos {a} y {b}, fuera de {c}",
+                           "Atendemos {a}, {c} bajo pedido", "Servimos {a} y {b}, nunca {c}")}
 UNREADABLE = {
     "hours": {"en": ("Mon-Fri 9-5", "Mon-Fri 9:00-5:00", "Mon-Fri 9am-5pm PST", "Usually open mornings"),
               "es": ("Lun-Vie 9-5", "Lun-Vie 9:00-5:00", "Normalmente abierto por las mañanas")},
@@ -457,6 +464,12 @@ class _Ctx:
         when = s.pick(tuple(HOLIDAYS))
         y = self.as_of.year if date(self.as_of.year, *when) >= self.as_of else self.as_of.year + 1
         self.holiday = (when, y)
+        # A date written without a year means the next one on or after the date of the source that states it. A
+        # year-less claim names this year's holiday only when its source is dated after last year's holiday, so its
+        # age is at most ``holiday_max_age``; an older year-less claim names last year's (or an earlier) holiday.
+        last, before = date(y - 1, *when), date(y - 2, *when)
+        self.holiday_max_age = (self.as_of - last).days - 1
+        self.last_year_ages = ((self.as_of - last).days, (self.as_of - before).days - 1)
         self.area_code = area
 
     def fresh(self, s: Stream) -> int:
@@ -570,7 +583,7 @@ def _gbp_field(ctx: _Ctx, topic: str, value) -> dict:
 
 
 def _text(ctx: _Ctx, s: Stream, topic: str, value, kind: str, style: int, *, partial=None, abbreviate=False,
-          tz_label=None) -> str:
+          tz_label=None, days=0) -> str:
     lang = ctx.lang
     thread = kind in ("review", "reply")
     if topic == "hours":
@@ -583,7 +596,9 @@ def _text(ctx: _Ctx, s: Stream, topic: str, value, kind: str, style: int, *, par
     if topic == "holiday_hours":
         if thread:
             return render_holiday_review(value, ctx.holiday[0], lang)
-        return render_holiday(value, ctx.holiday[0], ctx.holiday[1], lang, HOLIDAY_STYLES[style % 4], False)
+        # a claim older than the holiday window writes its year, so that it still names this year's holiday
+        return render_holiday(value, ctx.holiday[0], ctx.holiday[1], lang, HOLIDAY_STYLES[style % 4],
+                              days > ctx.holiday_max_age)
     if topic == "price":
         label = LABELS[ctx.price_service][lang == "es"] if style % 3 == 2 and not thread else None
         return render_price(value, lang, style, label, False)
@@ -614,12 +629,13 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         if kind == "gbp":
             q.add("gbp", tag, days, gbp=_gbp_field(ctx, topic, value))
         else:
-            q.add(kind, tag, days, text=_text(ctx, s, topic, value, kind, st, **kw))
+            q.add(kind, tag, days, text=_text(ctx, s, topic, value, kind, st, days=days, **kw))
         return kind
 
     def thread(value, tag, kind=None, partial=None, style=None):
         kind = kind or s.pick(("review", "reply"))
-        q.add(kind, tag, s.between(1, 1500),
+        # a review's holiday sentence has no year, so its review is dated inside this year's holiday window
+        q.add(kind, tag, s.between(1, ctx.holiday_max_age if topic == "holiday_hours" else 1500),
               text=_text(ctx, s, topic, value, kind, s.below(12) if style is None else style, partial=partial))
 
     def agreeing_partial():
@@ -764,6 +780,12 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         profile(a, "A", kinds=["gbp"])
         profile(a, "A", kinds=["web", "faq"])
         return done("answered", "consistent")
+    if case == "hours_empty_periods":
+        # a Business Profile regular-hours field with no periods: never read as closed every day
+        q.add("gbp", "X", ctx.fresh(s), gbp={"id": "gbp:regular_hours", "kind": "regular_hours", "periods": []})
+        if s.chance(1, 2):
+            profile(a, "A", kinds=[k for k in ctx.profile_kinds(topic, True) if k != "gbp"])
+        return done("needs_review", "unreadable")
     if case == "hours_incomplete":
         q.add("web", "A", ctx.fresh(s), text=render_partial(a, (0, 4), lang).replace("They are closed on ", "Closed "))
         return done("needs_review", "hours_incomplete")
@@ -771,10 +793,26 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         (m, d), y = ctx.holiday
         q.add("web", "Y", ctx.fresh(s), text=render_holiday(a, (m, d), y - 1, lang, "", True))
         return done("missing", "no_source")
+    if case == "holiday_last_year_yearless":
+        # last year's notice with no year written, dated before last year's holiday: it names last year's date
+        lo, hi = ctx.last_year_ages
+        q.add(s.pick(("web", "faq")), "Y", s.between(lo, hi),
+              text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang, s.pick(HOLIDAY_STYLES), False))
+        return done("missing", "no_source")
+    if case == "holiday_last_year_faq":
+        # this year's profile special hours, and a year-less FAQ entry from last year that disagrees: the entry names
+        # last year's date, so it neither conflicts nor becomes a fix fact
+        fresh = s.chance(1, 2)
+        profile(a, "A", "fresh" if fresh else "old", kinds=["gbp"])
+        lo, hi = ctx.last_year_ages
+        q.add("faq", "Y", s.between(lo, hi),
+              text=render_holiday(b, ctx.holiday[0], ctx.holiday[1], lang, s.pick(HOLIDAY_STYLES), False))
+        return done("answered", "consistent") if fresh else done("stale", "only_old_content")
     if case == "holiday_named":
         profile(a, "A", kinds=["gbp"])
-        q.add("web", "A", ctx.fresh(s), text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang,
-                                                             "h_closed_first" if a == "closed" else "h_named", False))
+        q.add("web", "A", s.between(0, min(ctx.limit - 1, ctx.holiday_max_age)),
+              text=render_holiday(a, ctx.holiday[0], ctx.holiday[1], lang,
+                                  "h_closed_first" if a == "closed" else "h_named", False))
         return done("answered", "consistent")
     if case == "holiday_same_start_end":
         (m, d), y = ctx.holiday
@@ -787,7 +825,7 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
         else:
             text = (f"{MONTH_SHORT[m]} {d}: {_ampm(x, 'compact')}-{_ampm(x, 'compact')}" if lang == "en" else
                     f"{d} de {MONTH_LONG[m][1]}: de {_h24(x, False)} a {_h24(x, False)}")
-            q.add(s.pick(("web", "faq")), "X", ctx.fresh(s), text=text)
+            q.add(s.pick(("web", "faq")), "X", s.between(0, min(ctx.limit - 1, ctx.holiday_max_age)), text=text)
         return done("needs_review", "unreadable")
     if case in ("price_from", "price_range", "price_thousands", "price_free"):
         kinds = ctx.profile_kinds(topic, _gbp_ok(topic, a))
@@ -820,6 +858,13 @@ def _plant(ctx: _Ctx, s: Stream, topic: str, case: str) -> _Q:
     if case == "area_negated":
         cities = s.shuffled(CITIES[ctx.state])
         text = s.pick(NEGATED_AREAS[lang]).format(a=cities[0], b=cities[1], c=cities[2])
+        q.add(s.pick(("web", "faq")), "X", ctx.fresh(s), text=text)
+        if s.chance(1, 2):
+            profile(a, "A", kinds=["gbp"])
+        return done("needs_review", "unreadable")
+    if case == "area_negated_word":
+        cities = s.shuffled(CITIES[ctx.state])
+        text = s.pick(NEGATED_AREAS_R2[lang]).format(a=cities[0], b=cities[1], c=cities[2])
         q.add(s.pick(("web", "faq")), "X", ctx.fresh(s), text=text)
         if s.chance(1, 2):
             profile(a, "A", kinds=["gbp"])

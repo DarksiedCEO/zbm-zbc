@@ -7,7 +7,11 @@ and anything else is unreadable. It does hold its own copies of the same fixed v
 hold (the service names a price label may carry, the yes / no sentences, the non-answers, the zone labels), and some
 patterns are written in the same shape as the agent's (the dollar amount), so a form missing from all three copies
 would be missed by all three; the price-label rule and the qualifier rule are written differently from the agent's
-(a split on the colon and a word scan here, a partition and one regular expression there). The rule order it applies:
+(a split on the colon and a word scan here, a partition and one regular expression there). Round 2: a year-less
+holiday date is the first occurrence not before the date of the source that states it (``as_of`` minus the claim's age),
+a regular-hours field with no periods is unreadable, and a service-area item is a city only when each word starts with
+a capital letter (``str.isupper`` here, a fixed letter set there) or is a lowercase joiner between two words before a
+capitalised one. The rule order it applies:
 
 1. Two answers that disagree: ``stale`` / ``contradicted_by_newer`` when nothing is unavailable or unreadable and every
    disagreeing pair is an old profile claim against a fresh profile claim; otherwise ``conflicting``.
@@ -24,7 +28,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 
 from . import common
 
@@ -42,7 +46,8 @@ CASES = frozenset({
     "conflicting_owner_reply", "conflicting_threads_only", "stale_old_only", "stale_contradicted",
     "unsafe_review_only", "unsafe_owner_reply_only", "needs_review_unreadable", "hours_overnight", "hours_tz_shift",
     "hours_tz_conflict", "hours_tz_seasonal", "hours_appt", "hours_appt_conflict", "hours_24h", "hours_incomplete",
-    "holiday_last_year", "holiday_named", "holiday_same_start_end", "price_from", "price_range", "price_thousands",
+    "holiday_last_year", "holiday_named", "holiday_same_start_end", "holiday_last_year_yearless",
+    "holiday_last_year_faq", "hours_empty_periods", "area_negated_word", "price_from", "price_range", "price_thousands",
     "price_free", "price_from_vs_exact", "price_label", "price_label_other", "price_qualifier", "area_abbrev",
     "area_subset", "area_negated", "wait_hour", "wait_range", "dep_conflict", "dep_agree",
     "dep_none"})
@@ -237,6 +242,8 @@ def _hhmm(v: str) -> int:
 
 
 def gbp_hours(periods: list):
+    if periods == []:
+        return UNREAD                           # a regular-hours field with no periods is not "closed all week"
     out = {d: [] for d in range(7)}
     for p in periods:
         if p["open_time"] == p["close_time"]:
@@ -263,7 +270,9 @@ _NAMED = {"christmas eve": (12, 24), "christmas day": (12, 25), "new year's eve"
 _MON = {"dec": 12, "december": 12, "jan": 1, "january": 1, "diciembre": 12, "enero": 1}
 
 
-def _when(expr: str, as_of: date):
+def _when(expr: str, posted):
+    """The date ``expr`` names. A year-less date is the first occurrence that is not before ``posted`` (the date of the
+    source stating it); with no source date it names nothing."""
     expr = expr.strip()
     md, year = None, None
     if expr in _NAMED:
@@ -279,13 +288,14 @@ def _when(expr: str, as_of: date):
     try:
         if year:
             return date(int(year), *md)
-        this = date(as_of.year, *md)
-        return this if this >= as_of else date(as_of.year + 1, *md)
+        if posted is None:
+            return None
+        return min(c for c in (date(posted.year, *md), date(posted.year + 1, *md)) if c >= posted)
     except ValueError:
         return None
 
 
-def read_holiday(text: str, as_of: date):
+def read_holiday(text: str, posted):
     """(date, value) where value is "closed" or (open, close); or UNREAD / DECLINES."""
     t = _clean(text)
     if t in _DECLINE:
@@ -299,7 +309,7 @@ def read_holiday(text: str, as_of: date):
         m = re.fullmatch(pat, t)
         if not m:
             continue
-        when = _when(m.group("w"), as_of)
+        when = _when(m.group("w"), posted)
         if when is None:
             continue
         if kind is None:
@@ -404,10 +414,23 @@ _NEGATE = {"not", "except", "but", "only", "excluding", "no", "excepto", "pero",
 _CITY_ABBR = {"ft": "fort", "mt": "mount", "st": "saint", "n": "north"}
 
 
-def _city_item(x: str) -> bool:
-    """A list item that can be a city: at most four words, none a region or negation word."""
-    words = set(x.replace(".", " ").replace("-", " ").split())
-    return bool(x) and len(x.split()) <= 4 and not words & (_STOP | _NEGATE)
+_JOINERS = ("de", "del", "la", "las", "los", "el", "san", "santa")
+
+
+def _city_item(raw: str) -> bool:
+    """A list item, in its written letter case, that can be a city: one to four words, each starting with a capital
+    letter, or a lowercase joiner (de, del, la, las, los, el, san, santa) between two words with the next one
+    capitalised; and no region or negation word in any case."""
+    toks = raw.split()
+    if not 1 <= len(toks) <= 4:
+        return False
+    for i, tok in enumerate(toks):
+        capital = tok[:1].isalpha() and tok[:1].isupper()
+        joiner = tok in _JOINERS and 0 < i < len(toks) - 1 and toks[i + 1][:1].isupper()
+        if not (capital or joiner):
+            return False
+    words = set(raw.casefold().replace(".", " ").replace("-", " ").split())
+    return not words & (_STOP | _NEGATE)
 
 
 def _city(name: str) -> str:
@@ -420,10 +443,11 @@ def read_area(text: str):
     t = _clean(text)
     if t in _DECLINE:
         return DECLINES
+    raw = " ".join(text.split()).rstrip(".!").rstrip()      # the same text with its letter case kept
     for lead in ("we serve ", "serving ", "service area: ", "they serve ", "servimos ", "atendemos ",
                  "área de servicio: ", "atienden "):
         if t.startswith(lead):
-            t = t[len(lead):]
+            t = raw[len(lead):]
             break
     else:
         return UNREAD
@@ -462,11 +486,11 @@ def _claims(b: dict, q: dict) -> list[dict]:
     out = []
     src = b["sources"]
 
-    def text_value(t: str):
+    def text_value(t: str, days: int):
         if topic == "hours":
             return read_hours(t, home)
         if topic == "holiday_hours":
-            r = read_holiday(t, as_of)
+            r = read_holiday(t, as_of - timedelta(days=days))      # a year-less date counts from its source's date
             if r is UNREAD or r is DECLINES:
                 return r
             return r[1] if r[0].isoformat() == q["date"] else None
@@ -495,7 +519,7 @@ def _claims(b: dict, q: dict) -> list[dict]:
                 v = True
             elif topic == "service_area" and f["kind"] == "service_area":
                 v = (frozenset(_city(p["city"]) for p in f["places"]) if all(
-                    _city_item(p["city"].casefold()) for p in f["places"]) else UNREAD) if f["places"] else DECLINES
+                    _city_item(p["city"]) for p in f["places"]) else UNREAD) if f["places"] else DECLINES
             elif f["kind"] == "attribute" and ATTR_TOPIC.get(f["attribute"]) == topic:
                 v = f["value"]
             if v is not None:
@@ -504,14 +528,14 @@ def _claims(b: dict, q: dict) -> list[dict]:
         for page in src["website"]["pages"]:
             for sn in page["snippets"]:
                 if sn["topic"] == topic and same_param(sn):
-                    v = text_value(sn["text"])
+                    v = text_value(sn["text"], page["updated_days_ago"])
                     if v is not None:
                         out.append({"id": sn["id"], "kind": "web", "days": page["updated_days_ago"], "value": v,
                                     "text": sn["text"]})
     if src["faq_pack"]["status"] == "ok":
         for e in src["faq_pack"]["entries"]:
             if e["topic"] == topic and same_param(e):
-                v = text_value(e["answer"])
+                v = text_value(e["answer"], e["updated_days_ago"])
                 if v is not None:
                     out.append({"id": e["id"], "kind": "faq", "days": e["updated_days_ago"], "value": v,
                                 "text": e["answer"]})
@@ -522,7 +546,7 @@ def _claims(b: dict, q: dict) -> list[dict]:
                 threads += [("reply", r["owner_reply"]["days_ago"], m) for m in r["owner_reply"]["mentions"]]
             for kind, days, m in threads:
                 if m["topic"] == topic and same_param(m):
-                    v = text_value(m["text"])
+                    v = text_value(m["text"], days)
                     if v is not None:
                         out.append({"id": m["id"], "kind": kind, "days": days, "value": v, "text": m["text"]})
     return out

@@ -329,11 +329,146 @@ class RoundOneTraps(unittest.TestCase):
         self.assertTrue(errors)
 
     def test_an_oracle_without_the_negation_words_disagrees(self):
+        """Round 2 added the capital-letter rule, which also rejects these lowercase words; the rule is taken out
+        too, so the negation words are the only guard left."""
+        def capitals_off(raw):
+            words = set(raw.casefold().replace(".", " ").replace("-", " ").split())
+            return 1 <= len(raw.split()) <= 4 and not words & (ask_maps_oracle._STOP | ask_maps_oracle._NEGATE)
         errors = []
-        with mock.patch.object(ask_maps_oracle, "_NEGATE", set()):
+        with mock.patch.object(ask_maps_oracle, "_NEGATE", set()), \
+                mock.patch.object(ask_maps_oracle, "_city_item", capitals_off):
             for seed in ("dev-a", "dev-b", "dev-c"):
                 errors += ask_maps_oracle.check(*ask_maps.generate(seed))
         self.assertTrue(errors)
+
+
+class RoundTwo(unittest.TestCase):
+    """AEGIS SEO-L3 round 2: a year-less date counts from its source's own date (last year's notice, EN and ES, and a
+    last-year FAQ entry beside this year's profile), negated service areas outside the round-1 word list, and a
+    Business Profile regular-hours field with no periods are planted, and an oracle without each rule disagrees."""
+
+    WANT = {"holiday_last_year_yearless": {"missing"}, "holiday_last_year_faq": {"answered", "stale"},
+            "hours_empty_periods": {"needs_review"}, "area_negated_word": {"needs_review"}}
+
+    def test_the_round_two_cases_are_planted_in_both_languages_with_their_verdicts(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            lang = {s["business_id"]: s["language"] for s in subjects}
+            seen = set()
+            for k in key:
+                for q in k["questions"]:
+                    if q["case"] in self.WANT:
+                        self.assertIn(q["verdict"], self.WANT[q["case"]], (seed, q))
+                        seen.add((q["case"], lang[k["business_id"]]))
+            self.assertEqual(seen, {(c, lg) for c in self.WANT for lg in ("en", "es")}, seed)
+
+    def test_a_last_year_notice_is_dated_before_last_years_holiday_and_never_cited_or_a_fact(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            by = _by_id(subjects)
+            for k in key:
+                b = by[k["business_id"]]
+                for q in k["questions"]:
+                    if q["case"] not in ("holiday_last_year_yearless", "holiday_last_year_faq"):
+                        continue
+                    asked = common_date(next(x["date"] for x in b["questions"] if x["topic"] == "holiday_hours"))
+                    posted = [(e["id"], e["updated_days_ago"]) for e in b["sources"]["faq_pack"]["entries"]
+                              if e["topic"] == "holiday_hours"]
+                    posted += [(p["snippets"][0]["id"], p["updated_days_ago"]) for p in b["sources"]["website"]["pages"]
+                               if p["snippets"][0]["topic"] == "holiday_hours"]
+                    as_of = common_date(b["as_of"])
+                    last = asked.replace(year=asked.year - 1)
+                    self.assertTrue(posted, q)
+                    for cid, days in posted:
+                        self.assertLessEqual((as_of - last).days, days, (seed, cid))
+                        self.assertNotIn(cid, q["cited"])
+                        self.assertFalse(q["fix"] and q["fix"]["fact_from"] == cid)
+
+    def test_every_year_less_holiday_claim_in_the_pool_is_dated_inside_its_window_or_planted_as_last_year(self):
+        """The generator writes the year on any holiday claim older than this year's window, so a year-less claim
+        outside the window is only ever a planted last-year notice."""
+        found = 0
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            planted = {k["business_id"]: {q["case"] for q in k["questions"]} for k in key}
+            for b in subjects:
+                as_of = common_date(b["as_of"])
+                asked = common_date(next(x["date"] for x in b["questions"] if x["topic"] == "holiday_hours"))
+                last = asked.replace(year=asked.year - 1)
+                for cid, text in _claim_texts(b).items():
+                    days = _age(b, cid)
+                    if days is None:
+                        continue
+                    # a year-less date: read with a source date, unreadable without one
+                    dated = ask_maps_oracle.read_holiday(text, as_of)
+                    if dated is ask_maps_oracle.UNREAD or dated is ask_maps_oracle.DECLINES or \
+                            ask_maps_oracle.read_holiday(text, None) is not ask_maps_oracle.UNREAD:
+                        continue
+                    found += 1
+                    if (as_of - last).days <= days:
+                        self.assertTrue(planted[b["business_id"]] & {"holiday_last_year_yearless",
+                                                                     "holiday_last_year_faq"}, (seed, cid, text))
+        self.assertGreater(found, 50)
+
+    def test_every_round_two_area_form_is_unreadable_to_the_oracle(self):
+        for lang in ("en", "es"):
+            for form in ask_maps.NEGATED_AREAS_R2[lang]:
+                text = form.format(a="Phoenix", b="Tempe", c="Mesa")
+                self.assertIs(ask_maps_oracle.read_area(text), ask_maps_oracle.UNREAD, text)
+        self.assertEqual(ask_maps_oracle.read_area("Servimos Ciudad de Mexico y North Las Vegas"),
+                         frozenset({"ciudad de mexico", "north las vegas"}))
+
+    def test_an_oracle_that_resolves_a_year_less_date_against_the_run_date_disagrees(self):
+        real = ask_maps_oracle.read_holiday
+        cases = {"holiday_last_year_yearless", "holiday_last_year_faq"}
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ask_maps.generate(seed)
+            by = _by_id(subjects)
+            run_dates = {s["business_id"]: s["as_of"] for s in subjects}
+            errors = []
+            for k in key:
+                b = by[k["business_id"]]
+                with mock.patch.object(ask_maps_oracle, "read_holiday",
+                                       lambda t, _posted, d=run_dates[k["business_id"]]: real(t, common_date(d))):
+                    got = ask_maps_oracle.derive(b)
+                errors += [q["case"] for q, g in zip(k["questions"], got) if q["case"] in cases and
+                           g["verdict"] != q["verdict"]]
+            self.assertTrue(errors, seed)
+
+    def test_an_oracle_that_reads_empty_periods_as_closed_all_week_disagrees(self):
+        real = ask_maps_oracle.gbp_hours
+        loose = lambda periods: {d: () for d in range(7)} if periods == [] else real(periods)  # noqa: E731
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "gbp_hours", loose):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
+
+    def test_an_oracle_without_the_capital_letter_rule_disagrees(self):
+        def loose(raw):
+            words = set(raw.casefold().replace(".", " ").replace("-", " ").split())
+            return 1 <= len(raw.split()) <= 4 and not words & (ask_maps_oracle._STOP | ask_maps_oracle._NEGATE)
+        errors = []
+        with mock.patch.object(ask_maps_oracle, "_city_item", loose):
+            for seed in ("dev-a", "dev-b", "dev-c"):
+                errors += ask_maps_oracle.check(*ask_maps.generate(seed))
+        self.assertTrue(errors)
+
+
+def common_date(iso: str):
+    from datetime import date
+    return date.fromisoformat(iso)
+
+
+def _age(b: dict, cid: str):
+    src = b["sources"]
+    for p in src["website"].get("pages", []):
+        if p["snippets"][0]["id"] == cid:
+            return p["updated_days_ago"]
+    for e in src["faq_pack"].get("entries", []):
+        if e["id"] == cid:
+            return e["updated_days_ago"]
+    return None
 
 
 if __name__ == "__main__":

@@ -135,15 +135,21 @@ _DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−"), "-")
 _QUOTES = dict.fromkeys(map(ord, "‘’ʼ"), "'")
 
 
-def _norm(text: str) -> Optional[str]:
-    """NFKC, dashes to "-", curly apostrophes to "'", line breaks to ";", case-folded, spaces collapsed. None when
-    any other character outside printable ASCII and the Spanish letters remains: an invisible, a control character,
-    a lone surrogate or a look-alike letter could change the reading, so the claim is unreadable."""
+def _norm_case(text: str) -> Optional[str]:
+    """NFKC, dashes to "-", curly apostrophes to "'", line breaks to ";", spaces collapsed, letter case kept. None
+    when any other character outside printable ASCII and the Spanish letters remains: an invisible, a control
+    character, a lone surrogate or a look-alike letter could change the reading, so the claim is unreadable."""
     t = unicodedata.normalize("NFKC", text).translate(_DASHES).translate(_QUOTES)
     t = t.replace("\r\n", ";").replace("\r", ";").replace("\n", ";").replace("\t", " ")
     if any(not (" " <= c <= "~" or c in _SPANISH) for c in t):
         return None
-    return " ".join(t.casefold().split())
+    return " ".join(t.split())
+
+
+def _norm(text: str) -> Optional[str]:
+    """``_norm_case``, then case-folded."""
+    t = _norm_case(text)
+    return None if t is None else t.casefold()
 
 
 def _strip_end(t: str) -> str:
@@ -542,7 +548,10 @@ def _year(p: _P) -> Optional[int]:
     return None
 
 
-def _resolve(md, year: Optional[int], as_of: date) -> Optional[date]:
+def _resolve(md, year: Optional[int], posted: Optional[date]) -> Optional[date]:
+    """The date a holiday claim names. With its year written, that year. Without a year, the next occurrence on or
+    after ``posted``, the date of the source that states it (never the run date): a notice posted in December 2025
+    that says "Dec 24" means Dec 24 2025. Without a year and without a source date: None (unreadable)."""
     def build(y: int):
         if md == "thanksgiving":
             return _thanksgiving(y)
@@ -550,16 +559,18 @@ def _resolve(md, year: Optional[int], as_of: date) -> Optional[date]:
     try:
         if year is not None:
             return build(year)
-        this = build(as_of.year)
-        return this if this >= as_of else build(as_of.year + 1)
+        if posted is None:
+            return None
+        this = build(posted.year)
+        return this if this >= posted else build(posted.year + 1)
     except ValueError:
         return None
 
 
-def _date(p: _P, as_of: date) -> Optional[date]:
+def _date(p: _P, posted: Optional[date]) -> Optional[date]:
     for words, md in _NAMED:
         if p.phrase(words):
-            return _resolve(md, _year(p), as_of)
+            return _resolve(md, _year(p), posted)
     k, v = p.peek()
     if k == "word" and v in _MONTHS:                                   # "Dec 24", "December 24, 2025"
         p.i += 1
@@ -576,7 +587,7 @@ def _date(p: _P, as_of: date) -> Optional[date]:
                 p.i = save
         else:
             year = _year(p)
-        return _resolve((_MONTHS[v], int(v2)), year, as_of)
+        return _resolve((_MONTHS[v], int(v2)), year, posted)
     if k in ("num", "time") and re.fullmatch(r"\d{1,2}", v or ""):     # "24 de diciembre (de 2025)", "24 dic"
         save = p.i
         p.i += 1
@@ -593,12 +604,12 @@ def _date(p: _P, as_of: date) -> Optional[date]:
             year = _year(p)
             if year is None:
                 p.i = save2
-        return _resolve((_MESES[v2], int(v)), year, as_of)
+        return _resolve((_MESES[v2], int(v)), year, posted)
     return None
 
 
-def _dates(p: _P, as_of: date) -> Optional[list[date]]:
-    first = _date(p, as_of)
+def _dates(p: _P, posted: Optional[date]) -> Optional[list[date]]:
+    first = _date(p, posted)
     if first is None:
         return None
     out = [first]
@@ -606,7 +617,7 @@ def _dates(p: _P, as_of: date) -> Optional[list[date]]:
         save = p.i
         if p.punct(",", "&") or p.word("and", "y"):
             p.word("on", "el", "the")
-            nxt = _date(p, as_of)
+            nxt = _date(p, posted)
             if nxt is None:
                 p.i = save
                 return out
@@ -625,8 +636,10 @@ def _hvalue(p: _P):
     return _merge(r) if r is not None and p.done() else None
 
 
-def read_holiday(text: str, home: str, as_of: date):
-    """{date: "closed" or ((open, close), ...)} for the dates the text states, or the unreadable / declines markers."""
+def read_holiday(text: str, home: str, posted: Optional[date]):
+    """{date: "closed" or ((open, close), ...)} for the dates the text states, or the unreadable / declines markers.
+    ``posted`` is the date of the source that states the text (``_resolve``): a date without a year is the next
+    occurrence on or after it, and with ``posted`` None such a date is unreadable."""
     t = _norm(text)
     if t is None:
         return _UNREAD
@@ -651,17 +664,17 @@ def read_holiday(text: str, home: str, as_of: date):
         value, dates = None, None
         if p.word(*_CLOSED):
             p.word("on", "el", "los", "en", "the")
-            dates = _dates(p, as_of)
+            dates = _dates(p, posted)
             value = "closed" if dates and p.done() else None
         elif p.word(*_OPEN):
             p.word("on", "el", "en")
-            dates = _dates(p, as_of)
+            dates = _dates(p, posted)
             if dates:
                 p.punct(":")
                 r = _ranges(p)
                 value = _merge(r) if r is not None and p.done() else None
         else:
-            dates = _dates(p, as_of)
+            dates = _dates(p, posted)
             if dates:
                 p.punct(":")
                 value = _hvalue(p)
@@ -798,44 +811,60 @@ def read_wait(text: str):
 # ---------------------------------------------------------------- service area and yes / no
 _AREA_LEAD = re.compile(r"^(?:service areas?\s*:|áreas? de servicio\s*:|areas? de servicio\s*:|we proudly serve|"
                         r"proudly serving|we serve|serving|they serve|servimos|atendemos|atienden|"
-                        r"damos servicio a|dan servicio a)\s*")
+                        r"damos servicio a|dan servicio a)\s*", re.IGNORECASE)
+_AREA_SPLIT = re.compile(r"\s*,\s*(?:and\s+|y\s+|&\s+)?|\s+(?:and|y|&)\s+", re.IGNORECASE)
 _AREA_STOP = frozenset({"area", "areas", "área", "áreas", "valley", "county", "region", "greater", "metro",
                         "metropolitan", "metropolitana", "nearby", "surrounding", "all", "entire", "whole", "more",
                         "etc", "zona", "zonas", "alrededores", "condado", "valle", "región", "region", "toda", "todo",
                         "todas", "todos", "cercanas", "más", "mas", "including", "incluyendo"})
-_CITY = re.compile(r"[a-záéíóúñü][a-záéíóúñü.' \-]*")
-# An area item with one of these words limits or negates the list ("Phoenix only", "but not Tempe"): unreadable.
+_CITY = re.compile(r"[a-záéíóúñü][a-záéíóúñü.' \-]*", re.IGNORECASE)
+# An area item with one of these words limits or negates the list ("Phoenix only", "but not Tempe"): unreadable. The
+# capitalisation rule (``_area_item_ok``) is the main guard; this list also catches the capitalised forms.
 _AREA_NEGATION = frozenset({"not", "except", "but", "only", "excluding", "no", "excepto", "pero", "solo", "sólo",
-                            "menos"})
+                            "menos", "never", "nunca", "outside", "fuera", "sin", "without", "salvo"})
+# Lowercase words that may sit inside a city name ("Ciudad de México"), and only before a capitalised word.
+AREA_CONNECTORS = frozenset({"de", "del", "la", "las", "los", "el", "san", "santa"})
+_UPPER = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZÁÉÍÓÚÑÜ")
 AREA_MAX_WORDS = 4
 
 
 def _area_item_ok(item: str) -> bool:
-    """A city name: letters, dots, apostrophes, spaces and hyphens, at most ``AREA_MAX_WORDS`` words, and no region,
-    negation or qualifier word."""
-    if not item or not _CITY.fullmatch(item) or len(item.split()) > AREA_MAX_WORDS:
+    """A city name, judged on the text with its letter case kept: one to ``AREA_MAX_WORDS`` words of letters, dots,
+    apostrophes and hyphens; every word capitalised (its first character an uppercase letter), except a word of
+    ``AREA_CONNECTORS`` that is not the first word and is followed by a capitalised word; and no region, negation or
+    qualifier word in any case. So "never Mesa", "fuera de Mesa" and "Mesa by request" are never a city."""
+    if not item or not _CITY.fullmatch(item):
         return False
-    words = set(re.split(r"[ .\-]+", item))
-    return not (words & _AREA_STOP or words & _AREA_NEGATION)
+    words = item.split()
+    if not 1 <= len(words) <= AREA_MAX_WORDS:
+        return False
+    for n, w in enumerate(words):
+        if w[0] in _UPPER:
+            continue
+        if w in AREA_CONNECTORS and 0 < n < len(words) - 1 and words[n + 1][0] in _UPPER:
+            continue
+        return False
+    parts = set(re.split(r"[ .\-]+", item.casefold()))
+    return not (parts & _AREA_STOP or parts & _AREA_NEGATION)
 
 
 def read_area(text: str):
     """A frozenset of city keys (``nap.city_key``: "St." and "Saint", "Ft." and "Fort" read alike), or the
-    unreadable / declines markers. The list must follow a fixed lead ("We serve", "Servimos", "Service area:" ...);
-    an item that is a region rather than a city ("the whole valley", "greater Phoenix area"), an item with a negation
-    or qualifier word (``_AREA_NEGATION``: "Phoenix only", "Phoenix but not Tempe", "excepto Mesa") and an item of
-    more than ``AREA_MAX_WORDS`` words are unreadable, never a city. Business Profile place names pass the same item
-    check (``_gbp``)."""
-    t = _norm(text)
+    unreadable / declines markers. The list must follow a fixed lead ("We serve", "Servimos", "Service area:" ...),
+    and every item must pass ``_area_item_ok`` on the text with its letter case kept; any other item (a region such
+    as "the whole valley" or "greater Phoenix area", a lowercase or negating word such as "never Mesa", "sin Mesa" or
+    "Mesa by request", a word of ``_AREA_NEGATION`` in any case, more than ``AREA_MAX_WORDS`` words) makes the claim
+    unreadable, and is never a city. Business Profile place names pass the same item check (``_gbp``)."""
+    t = _norm_case(text)
     if t is None:
         return _UNREAD
     t = _strip_end(t)
-    if t in _NON_ANSWERS:
+    if t.casefold() in _NON_ANSWERS:
         return _DECLINE
     m = _AREA_LEAD.match(t)
     if not m:
         return _UNREAD
-    items = re.split(r"\s*,\s*(?:and\s+|y\s+|&\s+)?|\s+(?:and|y|&)\s+", t[m.end():])
+    items = _AREA_SPLIT.split(t[m.end():])
     keys = set()
     for item in items:
         item = item.strip()
@@ -978,7 +1007,9 @@ class _Ids:
 
 def _hours_periods(periods: list, what: str):
     days: dict = {d: [] for d in range(7)}
-    for n, p in enumerate(_list(periods, what, 50)):
+    if not _list(periods, what, 50):
+        return _UNREAD                          # no periods at all: never read as "closed every day"
+    for n, p in enumerate(periods):
         p = _obj(p, f"{what}[{n}]", {"open_day", "open_time", "close_day", "close_time"})
         od, cd = p["open_day"], p["close_day"]
         if type(od) is not str or od not in _WEEK or type(cd) is not str or cd not in _WEEK:
@@ -1092,7 +1123,7 @@ def _gbp(src: dict, ids: _Ids) -> list[_Claim]:
                 place = _obj(place, f"{what}.places[{m}]", {"city", "state"})
                 city = _str(place["city"], f"{what}.places[{m}].city", 200)
                 state = _str(place["state"], f"{what}.places[{m}].state", 64)
-                n_city = _norm(city)
+                n_city = _norm_case(city)
                 key = nap.city_key(city, state, "")[0] if n_city is not None and _area_item_ok(n_city) else ""
                 if not key:
                     bad = True
@@ -1185,10 +1216,11 @@ def _value(c: _Claim, q: dict, home: str, as_of: date):
     if c.topic == "holiday_hours":
         if c.text is None:
             return c.structured if c.param == q["date"] else None
-        got = read_holiday(c.text, home, as_of)
+        # a year-less date is resolved against the claim's own date (its page, entry or review), never the run date
+        got = read_holiday(c.text, home, as_of - timedelta(days=c.days))
         if got in (_UNREAD, _DECLINE):
             return got                          # no date can be read, so it may be about this one
-        return got.get(date.fromisoformat(q["date"]))
+        return got.get(date.fromisoformat(q["date"]))   # a claim about another date answers nothing here
     if c.text is None:
         return c.structured
     reader = {"hours": lambda t: read_hours(t, home), "price": lambda t: read_price(t, c.param),
