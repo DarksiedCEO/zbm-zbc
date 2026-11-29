@@ -1,0 +1,237 @@
+"""RR-S2 after-hours set: deterministic, every class present, every boundary on its line, and the key proven."""
+
+from __future__ import annotations
+
+import copy
+import secrets
+import sys
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from poolgen import after_hours, after_hours_oracle, build, common
+
+DEV = ("dev-a", "dev-b", "dev-c")
+SETS = {seed: after_hours.generate(seed) for seed in DEV}
+FRESH = secrets.token_hex(16)
+
+
+def _all(field):
+    return [x for _r, key in SETS.values() for k in key for x in k[field]]
+
+
+def _local_minute(rec, at):
+    loc = after_hours_oracle._local(after_hours_oracle._t(at), rec["time_zone"])
+    return loc, loc.hour * 60 + loc.minute
+
+
+class Shape(unittest.TestCase):
+    def test_same_seed_same_bytes_and_seeds_differ(self):
+        a = common.canonical_json(after_hours.generate("dev-a"))
+        self.assertEqual(a, common.canonical_json(after_hours.generate("dev-a")))
+        self.assertNotEqual(a, common.canonical_json(after_hours.generate("dev-b")))
+
+    def test_size_and_at_least_200_recorded_calls_per_seed(self):
+        for seed, (recs, key) in SETS.items():
+            self.assertEqual(len(recs), after_hours.ENGAGEMENTS)
+            recorded = sum(c["review_reason"] != "recording_missing" for k in key for c in k["calls"])
+            self.assertGreaterEqual(recorded, 200, seed)
+
+    def test_every_outcome_reason_and_violation_is_present(self):
+        self.assertEqual({c["outcome"] for c in _all("calls")},
+                         {"answered", "voicemail", "mailbox_full", "no_answer", "needs_review"})
+        self.assertEqual({c["review_reason"] for c in _all("calls")} - {None},
+                         {"recording_missing", "recording_truncated", "call_failed", "unrecognised_after_connect",
+                          "mailbox_full_with_record_tone"})
+        self.assertEqual({r for p in _all("plan") for r in p["reasons"]},
+                         {"consent_missing", "time_zone_unsupported", "consent_after_test", "time_passed",
+                          "outside_window", "inside_business_hours", "recording_without_disclosure",
+                          "script_not_approved", "over_limit"})
+        self.assertEqual({v["reason"] for v in _all("harness_violations")},
+                         {"not_approved", "unknown_call_id", "script_mismatch"})
+        self.assertTrue(any(len(p["reasons"]) >= 2 for p in _all("plan")))      # several reasons at once
+        self.assertTrue(any(t for _r, key in SETS.values() for k in key for t in k["texts"]))
+
+    def test_traps_are_present(self):
+        calls = _all("calls")
+        self.assertTrue(any(c["outcome"] == "answered" and c["forwarded"] for c in calls))   # answering service
+        self.assertTrue(any(c["outcome"] == "no_answer" and c["ivr_menu"] for c in calls))   # IVR answers, drops
+        self.assertTrue(any(c["outcome"] == "answered" and c["ivr_menu"] for c in calls))    # menu, then a person
+        text = " ".join(common.canonical_json(r) for r, _k in SETS.values())
+        self.assertIn("fully booked", text)                                  # "full" in a normal greeting
+        self.assertIn("THE MAILBOX", text)                                   # a full-mailbox form in capitals
+        cbs = [c["callback"] for c in calls + _all("texts")]
+        self.assertTrue(any(cb["after_window"] for cb in cbs))
+        alt = sum(1 for recs, key in SETS.values() for r, k in zip(recs, key) for c in k["calls"] + k["texts"]
+                  if c["callback"]["from"] not in (None, r["business_numbers"][0]))
+        self.assertGreater(alt, 0)                                           # a second number of the business
+        strangers = sum(1 for recs, _k in SETS.values() for r in recs for m in r["inbound"]
+                        if m["from"] not in r["business_numbers"])
+        self.assertGreater(strangers, 0)
+        self.assertTrue(any(not r["proposed"] for recs, _k in SETS.values() for r in recs))  # null case
+        self.assertTrue(any(r["time_zone"] == "America/Phoenix" for recs, _k in SETS.values() for r in recs))
+
+    def test_records_carry_no_answer_fields(self):
+        for recs, _k in SETS.values():
+            text = common.canonical_json(recs).lower()
+            for word in ("decision", "reasons", "outcome", "review_reason", "harness_violations", "happened",
+                         "after_window", "ring_count", "over_limit", "outside_window"):
+                self.assertNotIn(word, text, word)
+
+
+class Lines(unittest.TestCase):
+    """Each threshold is generated exactly on its line and one past it."""
+
+    def _contacts(self):
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                decided = {p["call_id"]: p for p in k["plan"]}
+                for p in r["proposed"]:
+                    yield r, p, decided[p["call_id"]]
+
+    def test_window_and_closing_time_lines(self):
+        seen = Counter()
+        for r, p, d in self._contacts():
+            if r["time_zone"] not in after_hours_oracle.STANDARD or "consent_missing" in d["reasons"]:
+                continue
+            loc, m = _local_minute(r, p["at"])
+            start, end = (after_hours_oracle._minute(x) for x in r["consent"]["window_local"])
+            hours = r["business_hours"][after_hours_oracle.WEEKDAYS[loc.weekday()]]
+            if m == start:
+                seen["start"] += 1
+                self.assertNotIn("outside_window", d["reasons"])
+            if m == end:
+                seen["end"] += 1
+                self.assertIn("outside_window", d["reasons"])
+            if m == (start - 1) % 1440:
+                seen["start-1"] += 1
+                self.assertIn("outside_window", d["reasons"])
+            if hours and m == after_hours_oracle._minute(hours[1]):
+                seen["close"] += 1
+                self.assertNotIn("inside_business_hours", d["reasons"])
+            if hours and m == after_hours_oracle._minute(hours[1]) - 1:
+                seen["close-1"] += 1
+                self.assertIn("inside_business_hours", d["reasons"])
+        self.assertEqual(set(seen), {"start", "end", "start-1", "close", "close-1"}, seen)
+
+    def test_consent_and_now_lines(self):
+        equal_consent = equal_now = 0
+        for r, p, d in self._contacts():
+            if r["consent"]["recorded_at"] == p["at"] and "consent_missing" not in d["reasons"] and \
+                    "time_zone_unsupported" not in d["reasons"]:
+                equal_consent += 1
+                self.assertIn("consent_after_test", d["reasons"])
+            if r["now"] == p["at"] and not d["reasons"]:
+                equal_now += 1
+        self.assertGreater(equal_consent, 0)
+        self.assertGreater(equal_now, 0)
+
+    def test_callback_window_line(self):
+        on = past = 0
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                w = r["consent"]["callback_window_minutes"]
+                for c in k["calls"] + k["texts"]:
+                    cb = c["callback"]
+                    if cb["minutes"] == w:
+                        on += 1
+                        self.assertTrue(cb["happened"])
+                    if cb["minutes"] == w + 1:
+                        past += 1
+                        self.assertFalse(cb["happened"])
+                        self.assertTrue(cb["after_window"])
+        self.assertGreater(on, 0)
+        self.assertGreater(past, 0)
+
+
+class Proven(unittest.TestCase):
+    def test_dev_and_fresh_seeds_are_proven(self):
+        for seed, (recs, key) in SETS.items():
+            self.assertEqual(after_hours_oracle.check(recs, key), [], seed)
+        self.assertEqual(after_hours_oracle.check(*after_hours.generate(FRESH)), [])
+
+    def test_ignoring_dst_or_giving_phoenix_dst_disagrees_with_the_key(self):
+        recs, key = SETS["dev-a"]
+        with mock.patch.object(after_hours_oracle, "NO_DST", set(after_hours_oracle.STANDARD)):
+            self.assertGreater(len(after_hours_oracle.check(recs, key)), 0)
+        with mock.patch.object(after_hours_oracle, "NO_DST", set()):
+            self.assertGreater(len(after_hours_oracle.check(recs, key)), 0)
+
+    def test_every_key_field_change_is_caught(self):
+        recs, key = SETS["dev-a"]
+        paths = set()
+        for i, k in enumerate(key):
+            for part in ("plan", "calls", "texts", "harness_violations"):
+                for j, row in enumerate(k[part]):
+                    for f, v in row.items():
+                        if f == "callback":
+                            for g in v:
+                                paths.add((part, f, g))
+                                self._tamper_one(recs, key, (i, part, j, f, g))
+                        else:
+                            paths.add((part, f))
+                            self._tamper_one(recs, key, (i, part, j, f))
+        self.assertGreaterEqual(len(paths), 18)
+
+    _done: set = set()
+
+    def _tamper_one(self, recs, key, path):
+        sig = tuple(p for p in path if isinstance(p, str))
+        if (sig, str(self._value(key, path))) in self._done:
+            return
+        self._done.add((sig, str(self._value(key, path))))
+        k = copy.deepcopy(key[path[0]])
+        row = k[path[1]][path[2]]
+        if len(path) == 5:
+            row, field = row[path[3]], path[4]
+        else:
+            field = path[3]
+        row[field] = _flip(row[field])
+        self.assertTrue(after_hours_oracle.check([recs[path[0]]], [k]), path)
+
+    @staticmethod
+    def _value(key, path):
+        row = key[path[0]][path[1]][path[2]]
+        return row[path[3]][path[4]] if len(path) == 5 else row[path[3]]
+
+    def test_extra_and_missing_rows_are_caught(self):
+        recs, key = SETS["dev-a"]
+        self.assertTrue(after_hours_oracle.check(recs, key[:-1]))
+        self.assertTrue(after_hours_oracle.check(recs, key + [key[0]]))
+        bad = copy.deepcopy(key)
+        bad[0]["plan"].append(dict(bad[0]["plan"][0]) if bad[0]["plan"] else {"call_id": "x"})
+        self.assertTrue(after_hours_oracle.check(recs, bad))
+
+    def test_a_yes_no_answer_stored_as_a_number_is_caught(self):
+        recs, key = SETS["dev-a"]
+        bad = copy.deepcopy(key)
+        row = next(c for k in bad for c in k["calls"] if c["forwarded"] is not None)
+        row["forwarded"] = int(row["forwarded"])
+        self.assertTrue(after_hours_oracle.check(recs, bad))
+
+    def test_registered_and_pinned(self):
+        names = {s for s, _k, _g in build.SETS} | {k for _s, k, _g in build.SETS}
+        self.assertTrue({"after_hours_engagements.jsonl", "after_hours_answers.jsonl"} <= names)
+        for seed in DEV:
+            self.assertIn("after_hours_answers.jsonl", build.load_seeds()["dev_seeds"][seed])
+
+
+def _flip(v):
+    if isinstance(v, bool):
+        return not v
+    if v is None:
+        return 0
+    if isinstance(v, int):
+        return v + 1
+    if isinstance(v, str):
+        return v + "x"
+    if isinstance(v, list):
+        return v[:-1] if v else ["over_limit"]
+    raise AssertionError(type(v))
+
+
+if __name__ == "__main__":
+    unittest.main()

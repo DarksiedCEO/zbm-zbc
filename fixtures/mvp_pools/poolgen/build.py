@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 from . import (
+    after_hours,
     call_bank,
     ci_watch,
     common,
@@ -50,6 +51,7 @@ SETS = (
     ("seo_l1_listings.jsonl", "seo_l1_answers.jsonl", local_ops.generate_l1),
     ("seo_l6_review_requests.jsonl", "seo_l6_answers.jsonl", local_ops.generate_l6),
     ("seo_l7_reviews.jsonl", "seo_l7_answers.jsonl", review_replies.generate),
+    ("after_hours_engagements.jsonl", "after_hours_answers.jsonl", after_hours.generate),
 )
 
 
