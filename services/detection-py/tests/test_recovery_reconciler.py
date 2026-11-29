@@ -1,5 +1,5 @@
 """RR-P2 recovered-revenue reconciler: certification against the RR-P2 store-timeline pool (fixtures/mvp_pools,
-420 stores per seed), the method's rules one by one, every must-never, money exactness under a hostile ambient Decimal
+436 stores per seed), the method's rules one by one, every must-never, money exactness under a hostile ambient Decimal
 context, and hostile input. The pool is imported from its generator; this test never imports the pool's oracle, and
 the agent is given only the store record and as_of (never the key)."""
 
@@ -392,15 +392,18 @@ def test_a_day_with_no_control_revenue_is_excluded():
         if row["segment"] == "b" and row["date"] == iso(D0 + 63):
             row["revenue_cents"] = 0
     u = unit(run(store), "f1")
-    assert (iso(D0 + 63), "no_control_revenue") in u.excluded_days and len(u.post_days) == 27
+    assert (iso(D0 + 63), "zero_filled") in u.excluded_days and len(u.post_days) == 27
 
 
-def test_no_baseline_when_the_treated_segment_had_no_pre_revenue():
-    store = make_store()
+def test_no_treated_pre_revenue_fails_closed_never_a_claim():
+    """Round 5: every pre day with a zero treated row is zero-filled, so no pre day is measured (the no_baseline guard
+    is no longer reachable)."""
+    store = make_store(lift={"f1": 300})
     for row in store["daily"]:
         if row["segment"] == "a" and date.fromisoformat(row["date"]).toordinal() < D0 + 60:
             row["revenue_cents"] = 0
-    assert unit(run(store), "f1").reason == "no_baseline"
+    u = unit(run(store), "f1")
+    assert (u.status, u.reason, u.pre_days, u.low_usd) == ("unmeasured", "insufficient_data", (), None)
 
 
 # ---------------------------------------------------------------- must never: a single exact number
@@ -814,6 +817,12 @@ def test_reviewer_near_zero_control_is_collapsed():
     s = gauss_store(random.Random("det"),
                     tweak=lambda g, d, v: (1 if g == "ca" else 0) if g in ("ca", "cb") and 64 <= d <= 69 else v)
     u = grun(s).units[0]
+    # round 5: cb's zero rows are zero-filled syncs, 6 gap days -> sync_gaps (still no claim)
+    assert (u.status, u.reason) == ("unmeasured", "sync_gaps") and u.low_usd is None
+    # the same collapse with both controls at one cent is the control floor's
+    s = gauss_store(random.Random("det"),
+                    tweak=lambda g, d, v: 1 if g in ("ca", "cb") and 64 <= d <= 69 else v)
+    u = grun(s).units[0]
     assert (u.status, u.reason) == ("unmeasured", "control_collapsed") and u.low_usd is None
 
 
@@ -829,7 +838,8 @@ def test_control_floor_line(delta, collapsed):
     floor = total // (4 * 28)                              # exactly a quarter of the pre-window mean
     for r in store["daily"]:
         if r["date"] == iso(D0 + 66) and r["segment"] in ("b", "c"):
-            r["revenue_cents"] = floor + delta if r["segment"] == "b" else 0
+            # round 5: no control row at zero (that would be a zero-filled sync), so c keeps one cent
+            r["revenue_cents"] = floor + delta - 1 if r["segment"] == "b" else 1
     u = unit(run(store), "f1")
     assert (u.reason == "control_collapsed") is collapsed
     if collapsed:
@@ -1152,3 +1162,125 @@ def test_a_zero_filled_promotion_day_is_still_a_gap_day():
             r["revenue_cents"] = 0
     u = unit(run(store), "f1")
     assert dict(u.excluded_days)[iso(D0 + 33)] == "post_promotion" and u.reason == "sync_gaps"
+
+
+# ---------------------------------------------------------------- AEGIS round 5: a zero-filled sync is per series
+def _r5_zero(store, cells):
+    """Zero the revenue of complete rows at these (segment, ordinal) cells (a zero-filled sync)."""
+    want = {(g, iso(t)) for g, t in cells}
+    for r in store["daily"]:
+        if (r["segment"], r["date"]) in want:
+            r["revenue_cents"] = 0
+            r["orders"] = 0
+    return store
+
+
+def test_reviewer_one_control_series_zero_filled_is_sync_gaps():
+    """zero_series_gap.py: a 14-day outage on ONE of three controls from go-live, sent as zero rows and as partial
+    rows. Was 37 of 40 null claims as zero rows (40 of 40 sync_gaps as partial rows); bar <= 2."""
+    f1 = 120
+    out = set(range(f1, f1 + 14))
+    segs = ("tr", "c0", "c1", "c2")
+    claims = 0
+    for i in range(40):
+        for zero in (True, False):
+            tw = (lambda g, d, v, z=zero: v * 3 if g == "tr" else (0 if z and g == "c0" and d in out else v))
+            d0, s = r3_store(random.Random(f"r5-zsg-{i}"), segs=segs, tweak=tw, fixes=[("f1", "VERIFIED", f1, ["tr"])],
+                             incomplete=() if zero else {("c0", d) for d in out})
+            u = unit(rr.reconcile(s, as_of=iso(d0 + 200)), "f1")
+            assert u.reason == "sync_gaps"
+            claims += u.status == "recovery_measured"
+    assert claims <= 2
+
+
+@pytest.mark.parametrize("n_ctl", [2, 3, 4])
+@pytest.mark.parametrize("n_days", [1, 2, 3, 5, 7, 10, 14, 28])
+def test_reviewer_one_control_zero_fill_sweep(n_ctl, n_days):
+    """one_control_zero_fill.py: control c0 of n zero-filled on n_days post days from go-live, null fix. Was up to 40 of
+    40 null claims (28 days); bar <= 2 in every cell of 14+ days. 3+ days now sync_gaps, 28 days insufficient_data."""
+    f1 = 120
+    ctl = tuple(f"c{j}" for j in range(n_ctl))
+    days = set(range(f1, f1 + n_days))
+
+    def tw(g, d, v):
+        if g == "tr":
+            return v * n_ctl
+        return 0 if (g == "c0" and d in days) else v
+
+    claims = 0
+    for i in range(40):
+        d0, s = r3_store(random.Random(f"r5-ozf-{n_ctl}-{n_days}-0-{i}"), segs=("tr",) + ctl, tweak=tw,
+                         fixes=[("f1", "VERIFIED", f1, ["tr"])])
+        u = unit(rr.reconcile(s, as_of=iso(d0 + 200)), "f1")
+        if n_days >= 3:
+            assert u.reason == ("insufficient_data" if n_days > 14 else "sync_gaps")
+        else:
+            assert all((iso(d0 + d), "zero_filled") in u.excluded_days for d in days)
+        claims += u.status == "recovery_measured"
+    assert claims <= 2
+
+
+@pytest.mark.parametrize("mode", ["zero_rows", "partial_rows", "missing_rows"])
+def test_reviewer_zero_fill_contrast_zero_rows_behave_like_partial_rows(mode):
+    """zero_fill_contrast.py: the same 14-day outage on control c0 of 3, sent three ways: all sync_gaps. Zero rows
+    were 39 of 40 recovery_measured."""
+    f1 = 120
+    days = set(range(f1, f1 + 14))
+    for i in range(40):
+        tw = (lambda g, d, v: v * 3 if g == "tr" else (0 if mode == "zero_rows" and g == "c0" and d in days else v))
+        d0, s = r3_store(random.Random(f"r5-ozf-3-14-0-{i}"), segs=("tr", "c0", "c1", "c2"), tweak=tw,
+                         fixes=[("f1", "VERIFIED", f1, ["tr"])],
+                         incomplete={("c0", d) for d in days} if mode == "partial_rows" else ())
+        if mode == "missing_rows":
+            gone = {iso(d0 + d) for d in days}
+            s["daily"] = [r for r in s["daily"] if not (r["segment"] == "c0" and r["date"] in gone)]
+        assert unit(rr.reconcile(s, as_of=iso(d0 + 200)), "f1").reason == "sync_gaps"
+
+
+def test_reviewer_treated_segment_zero_filled_is_sync_gaps():
+    """zero_fill_contrast.py mirror: a unit treating t1 and t2, t2 zero-filled on 14 pre days. Was 40 of 40 claims."""
+    f1 = 120
+    pre = set(range(f1 - 28, f1 - 14))
+    for i in range(40):
+        d0, s = r3_store(random.Random(f"r5-tzf-{i}"), segs=("t1", "t2", "c0", "c1"),
+                         tweak=lambda g, d, v: 0 if (g == "t2" and d in pre) else v,
+                         fixes=[("f1", "VERIFIED", f1, ["t1", "t2"])])
+        u = unit(rr.reconcile(s, as_of=iso(d0 + 200)), "f1")
+        assert (u.status, u.reason, u.low_usd) == ("unmeasured", "sync_gaps", None)
+
+
+@pytest.mark.parametrize("series", ["one_control", "treated"])
+@pytest.mark.parametrize("gaps,blocked", [(2, False), (3, True)])
+def test_zero_filled_series_line(series, gaps, blocked):
+    """One control of two (b of b, c), or the treated segment a, zero-filled on 2 post days (allowed, both days not
+    measured) or 3 (sync_gaps)."""
+    g = "b" if series == "one_control" else "a"
+    store = _r5_zero(make_store(lift={"f1": 300}), [(g, D0 + 61 + i) for i in range(gaps)])
+    u = unit(run(store), "f1")
+    assert (u.reason == "sync_gaps") is blocked
+    if not blocked:
+        assert u.status == "recovery_measured" and len(u.post_days) == 26
+        assert {(iso(D0 + 61), "zero_filled"), (iso(D0 + 62), "zero_filled")} <= set(u.excluded_days)
+
+
+@pytest.mark.parametrize("gaps,blocked", [(2, False), (3, True)])
+def test_zero_filled_prior_year_row_is_a_gap_day(gaps, blocked):
+    """For a prior-year control, a zero row 364 days back on one treated segment is a gap day and not measured."""
+    store = make_store(fixes=(("f1", "VERIFIED", 60, ("a", "b", "c")),), prior=True, lift={"f1": 300})
+    _r5_zero(store, [("b", D0 + 61 + i - 364) for i in range(gaps)])
+    u = unit(run(store), "f1")
+    assert u.control == ("prior_year", ())
+    assert (u.reason == "sync_gaps") is blocked
+    if not blocked:
+        assert (iso(D0 + 61), "zero_filled") in u.excluded_days and iso(D0 + 61) not in u.post_days
+
+
+def test_a_low_control_above_zero_is_not_a_gap():
+    """ADR: a control that is low but above zero is not a gap (one cent on 3 post days of one control of two)."""
+    store = make_store(lift={"f1": 300})
+    want = {("b", iso(D0 + 61 + i)) for i in range(3)}
+    for r in store["daily"]:
+        if (r["segment"], r["date"]) in want:
+            r["revenue_cents"] = 1
+    u = unit(run(store), "f1")
+    assert u.reason != "sync_gaps" and iso(D0 + 61) in u.post_days

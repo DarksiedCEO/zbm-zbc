@@ -11,8 +11,11 @@ What is re-derived for every store, field by field, and compared type-strictly w
 - a fix on a TREATED segment, not in the unit, live in the 56 days before the pre window or inside the span
   (prior_fix_ramping);
 - promotion days, the 14 days after each promotion ends and the 14 days before each one starts are not measured;
+- zero-filled rows (round 5): a day on which any treated or control series (prior-year: also the treated segments a
+  year back) has a complete row at 0 cents is not measured;
 - sync gaps: more than 10% of a window's days are gap days, a gap day being one on which any treated or control series
-  (prior-year: also the treated segments a year back) is missing or partial, or the control revenue is zero;
+  (prior-year: also the treated segments a year back) is missing, partial or at 0 cents (round 5: one series is
+  enough);
 - weekday imbalance: the measured pre and post days' counts of any weekday differ by more than one;
 - a collapsed control: any measured post day whose control revenue is under a quarter of the control's mean over the
   measured pre days;
@@ -40,7 +43,8 @@ KNOWN_CLASSES = frozenset({
     "lift", "null", "seasonal_null", "seasonal_lift", "promo_null", "promo_lift", "prior_year_lift",
     "prior_year_null", "no_same_season", "overlap_group", "overlap_unverified", "contaminated_control",
     "missing_light", "missing_heavy", "not_verified", "window_not_complete", "decline", "faint", "separate_fixes",
-    "heavy_tail_null", "heavy_tail_lift", "big_order_null", "big_order_lift", "ramp_control", "near_zero_control"})
+    "heavy_tail_null", "heavy_tail_lift", "big_order_null", "big_order_lift", "ramp_control", "near_zero_control",
+    "zero_series"})
 
 
 def _o(text: str) -> int:
@@ -114,12 +118,12 @@ def derive(record: dict, planted: dict) -> list[dict]:
             stamps = [t, t - SHIFT] if prior else [t]
             for g in watch:
                 r = rows.get((g, t))
-                if r is None or r["complete"] is not True:
+                if r is None or r["complete"] is not True or r["revenue_cents"] == 0:
                     return False
             if prior:
                 for g in treated:
                     r = rows.get((g, t - SHIFT))
-                    if r is None or r["complete"] is not True:
+                    if r is None or r["complete"] is not True or r["revenue_cents"] == 0:
                         return False
             for p in store["promotions"]:
                 if set(p["segments"]) & watch and any(_o(p["start"]) - LEAD_IN <= d <= _o(p["end"]) + BUFFER
@@ -144,10 +148,12 @@ def derive(record: dict, planted: dict) -> list[dict]:
         windows = (range(lo, lo + PRE), range(hi - POST + 1, hi + 1))
 
         def gap(t: int) -> bool:
-            # round 4: a day counts once if ANY series is missing or partial, or the control was zero-filled
-            if any(rows.get((g, t - back)) is None or rows[(g, t - back)]["complete"] is not True for g, back in streams):
-                return True
-            return control_on(t) == 0
+            # rounds 4-5: a day counts once if ANY series is missing, partial, or zero-filled (0 cents)
+            for g, back in streams:
+                r = rows.get((g, t - back))
+                if r is None or r["complete"] is not True or r["revenue_cents"] == 0:
+                    return True
+            return False
 
         if any(GAP_SHARE * sum(gap(t) for t in w) > len(w) for w in windows):
             ans.update(expect="unmeasured", reason="sync_gaps")             # round 3: too many missing days

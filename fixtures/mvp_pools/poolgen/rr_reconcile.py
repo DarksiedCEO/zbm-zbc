@@ -21,8 +21,11 @@ How a timeline is made (integer arithmetic only, from the SHA-256 counter stream
 - AEGIS rounds 3-4: every promotion is preceded by an anticipation lull (deepening to 10% on its eve, over 14 days)
   and followed by a stock-up dip (15% the day after, fading over 14 days); missing, partial and zero-filled control
   days are counted once per day across all watched series (the union).
+- AEGIS round 5: a zero-filled sync is per series. ``zero_series`` stores zero-fill ONE series (a complete row at 0
+  cents) on 2 days of one window (allowed) or 3 (sync_gaps): one control segment of two or three, or the treated
+  segment.
 
-Classes (per seed, 420 stores): see CLASSES. The key gives, per store, every reconciliation unit (a fix, or a group
+Classes (per seed, 436 stores): see CLASSES. The key gives, per store, every reconciliation unit (a fix, or a group
 of overlapping fixes measured once), its expected structural answer, the control it must use, the number of pre and
 post days it can measure, and the planted truth on exactly those days. The oracle (``rr_reconcile_oracle.py``)
 re-derives all of that from the subject data and the stated rules, without this module.
@@ -56,6 +59,8 @@ CLASSES = (
     # AEGIS round 1: heavy tails, one big order, a ramping fix on a control, a control that collapses
     ("heavy_tail_null", 15), ("heavy_tail_lift", 10), ("big_order_null", 10), ("big_order_lift", 5),
     ("ramp_control", 12), ("near_zero_control", 8),
+    # AEGIS round 5: one series (one control of several, or the treated segment) zero-filled on 2 / 3 days
+    ("zero_series", 16),
 )
 CONTROL_LOOKBACK = 56  # a control must have had no fix go live in the 56 days before the span (nor inside it)
 POST_PROMO_BUFFER = 14  # round 3: the 14 days after a promotion are excluded (the stock-up dip)
@@ -254,6 +259,21 @@ def _plan_store(cls: str, s: Stream, seed: str, idx: int) -> dict:
                 for t in range(start, start + s.between(3, 6)):
                     p["collapse"][(g, t)] = s.between(500, 700) if p["variant"] == "dip" else -s.between(1, 30)
         return p
+    if cls == "zero_series":
+        # round 5: ONE series zero-filled (complete rows at 0 cents) on 2 consecutive days of one window (allowed) or
+        # 3 (sync_gaps). idx % 4 picks the series (one control of two or three; or the treated segment) and the count
+        variant = idx % 4
+        p = _base_plan(s, seed, idx, s.between(3, 4))
+        f = s.between(F_LO, F_HI)
+        x = p["segs"][0]
+        p["fixes"].append(_fix(seed, idx, 0, VERIFIED, f, [x], _pct(s, s.pick(("lift", "null")))))
+        p["as_of"] = _as_of_after(s, f)
+        target = x if variant >= 2 else s.pick(p["segs"][1:])
+        n = 2 + variant % 2
+        start = (f if s.chance(1, 2) else f - PRE_DAYS) + s.below(PRE_DAYS - n + 1)
+        p["zero"].update((target, t) for t in range(start, start + n))
+        p["variant"] = ("treated" if variant >= 2 else "control", n)
+        return p
     if cls == "ramp_control":
         variant = idx % 2                   # 0: two segments, 1: three
         p = _base_plan(s, seed, idx, 2 + variant)
@@ -428,12 +448,13 @@ def _expect(cls: str, p: dict) -> list[dict]:
                 plo, phi = _prior_span(p)
 
                 def gap_day(t: int) -> bool:
-                    # round 4: the union of series, and a zero-filled control counts as a gap
-                    if any(not lo_span <= t <= hi_span or (g, t) in p["drop"] or (g, t) in p["partial"] for g in segs):
+                    # rounds 4-5: the union of series; a zero-filled row on ANY one series counts as a gap
+                    if any(not lo_span <= t <= hi_span or (g, t) in p["drop"] or (g, t) in p["partial"]
+                           or (g, t) in p["zero"] for g in segs):
                         return True
                     if prior:
                         return not (p["prior"] and plo <= t - YEAR <= phi)
-                    return all((g, t) in p["zero"] for g in controls)
+                    return False
 
                 if len(pre_d) < MIN_DAYS or len(post_d) < MIN_DAYS:
                     unit.update(expect="unmeasured", reason="insufficient_data")

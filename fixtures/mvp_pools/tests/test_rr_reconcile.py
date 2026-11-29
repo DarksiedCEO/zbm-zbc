@@ -306,6 +306,32 @@ class RoundOneLines(unittest.TestCase):
         self.assertEqual(seen, {"lead-in 14: last post day excluded", "lead-in 15: clear",
                                 "zero-filled control in a sync_gaps unit", "zero-filled control in an allowed unit"})
 
+    def test_round_five_lines_on_both_sides(self):
+        """Round 5: ONE series zero-filled (complete rows at 0 cents) on 2 days of one window (allowed) or 3
+        (sync_gaps), the series being one control segment of two or more, or the treated segment. Read from the rows."""
+        seen = set()
+        for stores, key in POOLS.values():
+            for s, k in zip(stores, key):
+                u = min(k["units"], key=lambda x: x["fix_ids"])
+                if u["class"] != "zero_series":
+                    continue
+                fix = next(f for f in s["store"]["fixes"] if f["fix_id"] == u["fix_ids"][0])
+                f = _o(fix["fixed_on"])
+                zero = [r for r in s["store"]["daily"] if r["complete"] is True and r["revenue_cents"] == 0]
+                self.assertEqual(len({r["segment"] for r in zero}), 1)          # exactly one series
+                seg = zero[0]["segment"]
+                controls = [g for g in s["store"]["segments"] if g not in fix["segments"]]
+                kind = "treated" if seg in fix["segments"] else "control" if len(controls) >= 2 else "only control"
+                worst = max(sum(f0 <= _o(r["date"]) < f0 + 28 for r in zero) for f0 in (f - 28, f))
+                self.assertEqual(worst, len(zero))                                # all in one window
+                if worst == 2 and u["expect"] == "measurable":
+                    self.assertEqual(u["pre_days"] + u["post_days"], 54)       # the two days are not measured
+                    seen.add(f"{kind} 2: allowed")
+                if worst == 3 and u["reason"] == "sync_gaps":
+                    seen.add(f"{kind} 3: sync_gaps")
+        self.assertEqual(seen, {"control 2: allowed", "control 3: sync_gaps", "treated 2: allowed",
+                                "treated 3: sync_gaps"})
+
     def test_round_one_classes_present(self):
         names = Counter(min(k["units"], key=lambda u: u["fix_ids"])["class"] for k in K)
         for cls in ("heavy_tail_null", "heavy_tail_lift", "big_order_null", "big_order_lift", "ramp_control",

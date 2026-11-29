@@ -50,14 +50,18 @@ Method (ratio-adjusted difference-in-differences, nominal 98% range, robust-clai
    segment that day (or, for a prior-year control, 364 days earlier), the day is not within POST_PROMO_BUFFER (14)
    days after such a promotion ended (``post_promotion``: the stock-up dip that follows a promotion) nor within
    PRE_PROMO_BUFFER (14) days before one starts, whenever it starts, even after the window ends (``pre_promotion``:
-   the lull while shoppers wait), and the control's revenue is above zero. Fewer than 14 measured days in either
+   the lull while shoppers wait), and no watched series (each treated and control segment; for a prior-year control
+   also the treated segments 364 days earlier) reports zero revenue that day (``zero_filled``: AEGIS round 5, a
+   complete row at zero is treated like a partial one). Fewer than 14 measured days in either
    window -> ``unmeasured`` (``insufficient_data``); more than 10% of either window's 28 days are gap days ->
    ``unmeasured`` (``sync_gaps``: missing days are assumed unrelated to sales only below that share). A gap day is a
    day on which ANY watched series (each treated and control segment; for a prior-year control also the treated
-   segments 364 days earlier) is missing or incomplete, or the control's revenue is zero (a zero-filled sync),
-   counted once per day whatever else excluded it; the measured pre and post days' counts of any weekday differ by
+   segments 364 days earlier) is missing or incomplete, or reports zero revenue (a zero-filled sync, AEGIS round 5:
+   per series, so one control segment or one treated segment at zero is enough), counted once per day whatever
+   else excluded it; the measured pre and post days' counts of any weekday differ by
    more than one -> ``unmeasured`` (``weekday_imbalance``; excluded days must not turn a weekday pattern into a
-   lift); no treated revenue in the pre window -> ``unmeasured`` (``no_baseline``); any measured post day whose control revenue is under a quarter of the
+   lift); no treated revenue in the pre window -> ``unmeasured`` (``no_baseline``; kept as a guard, but since round 5
+   a measured day has revenue on every treated segment, so it cannot fire); any measured post day whose control revenue is under a quarter of the
    control's mean over the measured pre days (decided in integers) -> ``unmeasured`` (``control_collapsed``).
 5. Estimate. T and C are the treated and control revenue per measured day; P the pre days, Q the post days;
    r = T / C per day. k = sum_P T / sum_P C. E = sum_Q T - k * sum_Q C (the change beyond what the control predicts).
@@ -162,6 +166,9 @@ POST_PROMO_BUFFER = 14            # the 14 days after a promotion ends are exclu
 MAX_INCOMPLETE_NUM, MAX_INCOMPLETE_DEN = 1, 10  # more than 10% of a window's days are gap days -> sync_gaps
 # AEGIS round 4
 PRE_PROMO_BUFFER = 14             # the 14 days before a promotion starts are excluded too (the anticipation lull)
+# AEGIS round 5: a zero-revenue row on ANY watched series (treated, control, prior-year treated) is a zero-filled
+# sync: the day is excluded (zero_filled) and is a gap day. Revenue is validated >= 0, so this includes the round 4
+# zero-control-sum case.
 
 # The private context for the statistics (never the ambient one).
 _STATS = Context(prec=50, rounding=ROUND_HALF_EVEN, traps=[InvalidOperation, DivisionByZero, Overflow])
@@ -385,16 +392,23 @@ def _choose_control(store, unit_fixes, treated, span):
     return ("prior_year", ()) if usable else None
 
 
-def _gap_day(cells, treated, control, t: int) -> bool:
-    """Any watched series missing or incomplete on day t, or the control's revenue that day zero (AEGIS round 4)."""
+def _series(treated, control, t: int) -> list:
+    """The (segment, day) cells of every watched series on day t: each treated and control segment, and for a
+    prior-year control also each treated segment 364 days earlier."""
     kind, controls = control
-    series = [(g, t) for g in sorted(treated | frozenset(controls))]
+    cells = [(g, t) for g in sorted(treated | frozenset(controls))]
     if kind == "prior_year":
-        series += [(g, t - YEAR_DAYS) for g in sorted(treated)]
+        cells += [(g, t - YEAR_DAYS) for g in sorted(treated)]
+    return cells
+
+
+def _gap_day(cells, treated, control, t: int) -> bool:
+    """Any watched series missing, incomplete or at zero revenue on day t (AEGIS rounds 4-5: the union of series;
+    a zero on one series is enough)."""
+    series = _series(treated, control, t)
     if not all(_complete(cells, g, d) for g, d in series):
         return True
-    ctl = [(g, t - YEAR_DAYS) for g in sorted(treated)] if kind == "prior_year" else [(g, t) for g in controls]
-    return sum(cells[c][0] for c in ctl) <= 0
+    return any(cells[c][0] == 0 for c in series)
 
 
 def _select(store, treated, control, window):
@@ -419,12 +433,12 @@ def _select(store, treated, control, window):
         if any(s - PRE_PROMO_BUFFER <= d < s and pg & watched for d in days for s, _e, pg in promos):
             excluded.append((_iso(t), "pre_promotion"))      # AEGIS round 4: shoppers waiting for a promotion
             continue
+        if any(cells[c][0] == 0 for c in _series(treated, control, t)):
+            excluded.append((_iso(t), "zero_filled"))        # AEGIS round 5: one series at zero is a zero-filled sync
+            continue
         tv = sum(cells[(g, t)][0] for g in sorted(treated))
         cv = sum(cells[(g, t - YEAR_DAYS)][0] for g in sorted(treated)) if prior else \
             sum(cells[(g, t)][0] for g in controls)
-        if cv <= 0:
-            excluded.append((_iso(t), "no_control_revenue"))
-            continue
         kept.append((t, tv, cv, sum(cells[(g, t)][1] for g in sorted(treated))))
     return kept, excluded
 
@@ -560,10 +574,10 @@ def _measure(store, fix_group):
     kw["evidence"] = sums
     if len(pre) < MIN_DAYS or len(post) < MIN_DAYS:
         return done("unmeasured", "insufficient_data", **kw)
-    # AEGIS rounds 3-4: missing, partial or zero-filled days are assumed unrelated to sales only while they are rare.
+    # AEGIS rounds 3-5: missing, partial or zero-filled days are assumed unrelated to sales only while they are rare.
     # A window day is a gap day when ANY watched series (each treated and control segment; for a prior-year control
-    # also the treated segments 364 days earlier) is missing or incomplete that day, or the control's revenue that
-    # day is zero (a zero-filled sync). More than 10% gap days in either window -> not measured.
+    # also the treated segments 364 days earlier) is missing or incomplete that day, or reports zero revenue (a
+    # zero-filled sync; round 5: per series). More than 10% gap days in either window -> not measured.
     # Decided from the rows, whatever reason the day was excluded for (a zero-filled promotion day is a gap day too).
     for lo_w, hi_w in (pre_w, post_w):
         n_gaps = sum(_gap_day(store[3], treated, control, d) for d in range(lo_w, hi_w + 1))
