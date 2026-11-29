@@ -14,12 +14,14 @@ The rules (each code is an error, a review or a notice; a row with any error is 
 - availability: in_stock, out_of_stock, preorder, backorder; a case, space or underscore variant needs review;
   preorder without availability_date is an error, backorder without one needs review; an availability_date that is
   not a full date-time with an offset, or is before as_of, needs review.
-- GTIN: digits only, not all zeros (gtin_invalid), 8/12/13/14 long; then on the 14-digit zero-padded form: the
+- GTIN: digits with ASCII spaces or hyphens between them need review (gtin_formatting) and are judged on the
+  digits; otherwise digits only; not all zeros (gtin_invalid), 8/12/13/14 long; then on the 14-digit zero-padded form: the
   GS1 check digit; after an indicator 0, a prefix of 02, 04 or 2 is restricted and 98-99 a coupon; a GTIN-8 form
   (00000 after the indicator) starting 0 or 2, 05 after the indicator, indicator 9, or a restricted or coupon prefix
   after another indicator need review.
 - identifiers (condition absent or "new"): no brand is brand_missing, neither gtin nor mpn is identifier_missing,
-  when identifier_exists is "yes" or absent (no brand on a valid ISBN is the review brand_unverified); any other
+  when identifier_exists is "yes" or absent; no brand with a gtin whose digits (spaces and hyphens removed) are a
+  valid ISBN-13 or ISBN-10 is always the review brand_unverified, never brand_missing; any other
   identifier_exists turns those into a review; identifier_exists "no" with a gtin or mpn, or without a brand,
   needs review.
 - apparel (google_product_category "Apparel & Accessories" or 166; size also under "> Clothing" / "> Shoes" or
@@ -32,8 +34,8 @@ The rules (each code is an error, a review or a notice; a row with any error is 
 - currency: a price or sale_price ISO code other than the target country's own (or a target outside the table)
   needs review (currency_country_unverified).
 - sale: sale_price as a price (sale_price_invalid); window "start/end" of full date-times with offsets; other
-  date-like ends on a real date (date-only, naive, fractions, "+05"), or end not after start, need review; ends
-  that are not date-like, not real dates, or strict-shaped with an impossible time or offset are errors; as_of exactly on start or end needs review; a valid window that
+  date-like ends on a real date (date-only, naive, fractions, "+05", second 60, 24:00, any time the strict parse
+  rejects), or end not after start, need review; only ends that are not date-like or not real dates are errors; as_of exactly on start or end needs review; a valid window that
   does not hold as_of is the notice sale_not_active; sale not lower than price needs review.
 - catalog (when the catalog is available, for rows with a unique id of at most 50 characters): no variant with that
   offer_id needs review; the effective price (an active sale, else the price) unequal to the catalog price is
@@ -121,17 +123,26 @@ def _dt(v: str):
 
 
 def _end_kind(v: str) -> str:
-    """ok / error / review for one sale-window end: the strict shape must be real; any other date-like form on a
-    real calendar date is a review; anything else an error."""
-    if DT.fullmatch(v):
-        return "ok" if _dt(v) else "error"
-    if LOOSE_DT.fullmatch(v):
-        try:
-            datetime(int(v[:4]), int(v[5:7]), int(v[8:10]))
-            return "review"
-        except ValueError:
-            return "error"
-    return "error"
+    """error only when not date-like or not a real calendar date; ok when strict and parsed; else review."""
+    if not LOOSE_DT.fullmatch(v):
+        return "error"
+    try:
+        datetime(int(v[:4]), int(v[5:7]), int(v[8:10]))
+    except ValueError:
+        return "error"
+    return "ok" if _dt(v) is not None else "review"
+
+
+def _book(v: str) -> bool:
+    """A valid ISBN-13 (also with a leading 0) or ISBN-10 once spaces and hyphens are removed."""
+    d = "".join(c for c in v if c not in " -")
+    if len(d) in (13, 14) and d.isdigit() and d.lstrip("0")[:3] in ("978", "979") and len(d.lstrip("0")) == 13:
+        x = [int(c) for c in d[-13:]]
+        return (10 - sum(n * (1 if i % 2 == 0 else 3) for i, n in enumerate(x[:-1])) % 10) % 10 == x[-1]
+    if len(d) == 10 and d[:9].isdigit() and (d[9].isdigit() or d[9] in "Xx"):
+        vals = [int(c) for c in d[:9]] + [10 if d[9] in "Xx" else int(d[9])]
+        return sum(w * n for w, n in zip(range(10, 0, -1), vals)) % 11 == 0
+    return False
 
 
 def _gtin(v: str):
@@ -284,8 +295,14 @@ def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
                 errs.add(code)
     # gtin
     gtin14 = None
-    if g("gtin"):
-        e, r, gtin14 = _gtin(g("gtin"))
+    gv = g("gtin")
+    if gv and re.fullmatch(r"[0-9][0-9 -]*[0-9]", gv) and (" " in gv or "-" in gv):
+        revs.add("gtin_formatting")              # the agent's rule: judged on the digits, never passed
+        e, r, _g14 = _gtin(gv.replace(" ", "").replace("-", ""))
+        errs |= e
+        revs |= r
+    elif gv:
+        e, r, gtin14 = _gtin(gv)
         errs |= e
         revs |= r
     # identifiers
@@ -296,8 +313,7 @@ def _row(row, store, as_of, dup_ids, catalog_by_offer, product_rows):
                 revs.add("identifier_exists_unverified")
         else:
             lacking = []
-            book = gtin14 is not None and gtin14[:4] in ("0978", "0979")
-            if not g("brand") and book and ie in ("", "yes"):
+            if not g("brand") and g("gtin") and _book(g("gtin")):
                 revs.add("brand_unverified")
             elif not g("brand"):
                 lacking.append("brand_missing")

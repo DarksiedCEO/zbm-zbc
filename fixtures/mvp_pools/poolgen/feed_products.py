@@ -24,7 +24,7 @@ from . import common
 from .common import Stream
 
 POOL_ID = "feed-products"
-STORES, CONTROLS_PER_STORE, INSTANCES_PER_STORE, PER_CLASS = 24, 10, 16, 3
+STORES, CONTROLS_PER_STORE, INSTANCES_PER_STORE, PER_CLASS = 24, 10, 18, 3
 AS_OF = "2026-11-29T08:00:00Z"
 CURRENCY = {"US": "USD", "GB": "GBP", "CA": "CAD"}
 WINDOWS = {
@@ -180,6 +180,53 @@ def m_gtin(length, leads=(), check_ok=True):
         row["gtin"] = _gtin(s, length, leads, check_ok)
         var["barcode"] = "" if not check_ok or leads else row["gtin"]
     return m
+
+
+SPLITS = {8: (4,), 12: (6,), 13: (1, 7)}      # group layouts the fixture scan accepts (no 7/10/11-digit run of
+#                                              whole groups ending in a 4-digit group, no dialable 10 or 11 digits)
+
+
+def _dashed(s: Stream, g: str) -> str:
+    sep, out, last = s.pick(("-", " ")), [], 0
+    for cut in SPLITS[len(g)]:
+        out.append(g[last:cut])
+        last = cut
+    return sep.join(out + [g[last:]])
+
+
+def m_gtin_dashed(length, check_ok=True):
+    def m(row, var, product, st, s):
+        row["gtin"] = _dashed(s, _gtin(s, length, check_ok=check_ok))
+        var["barcode"] = ""
+    return m
+
+
+def _isbn13_dashed(s: Stream) -> str:
+    """978/979, a one-digit group of 0 or 1 (so no run of whole groups is a dialable number), then 3-5-1."""
+    while True:
+        body = s.pick(("978", "979")) + s.pick(("0", "1")) + _digits(s, 8)
+        g = body + _check_digit(body)
+        if not _luhn(g):
+            return "-".join((g[:3], g[3], g[4:7], g[7:12], g[12]))
+
+
+def _isbn10(s: Stream) -> str:
+    body = s.pick(("0", "1")) + _digits(s, 8)
+    check = (11 - sum((10 - i) * int(c) for i, c in enumerate(body)) % 11) % 11
+    return body + ("X" if check == 10 else str(check))
+
+
+def m_isbn10(row, var, product, st, s):
+    row["gtin"] = _isbn10(s)
+    var["barcode"] = ""
+    row.pop("brand", None)
+
+
+def b_isbn10(st, s):
+    row, product, var = _one(st, s)
+    m_isbn10(row, var, product, st, s)
+    err = "gtin_not_numeric" if row["gtin"].endswith("X") else "gtin_length"
+    return _planted([row], [product], {err}, {"brand_unverified"})
 
 
 def m_gtin_value(values):
@@ -408,6 +455,18 @@ CLASSES: dict[str, tuple] = {
                                          {"sale_window_unverified"}), ()),
     "isbn_no_brand": (_simple(lambda r, v, p, st, s: (m_gtin(13, ("978", "979"))(r, v, p, st, s), r.pop("brand")),
                               (), {"brand_unverified"}), ()),
+    "gtin_dashed_valid": (_simple(lambda r, v, p, st, s: m_gtin_dashed(s.pick((8, 12, 13)))(r, v, p, st, s), (),
+                                  {"gtin_formatting"}), ()),
+    "gtin_dashed_check_digit": (_simple(lambda r, v, p, st, s: m_gtin_dashed(s.pick((8, 12, 13)), False)(r, v, p, st, s),
+                                        {"gtin_check_digit"}, {"gtin_formatting"}), ()),
+    "isbn_dashed_no_brand": (_simple(lambda r, v, p, st, s: (r.update(gtin=_isbn13_dashed(s)), v.update(barcode=""),
+                                                             r.pop("brand")), (),
+                                     {"gtin_formatting", "brand_unverified"}), ()),
+    "isbn10_no_brand": (b_isbn10, ()),
+    "sale_window_leap_second": (_simple(m_sale("2026-11-20T23:59:60Z/2026-12-05T00:00:00Z"), (),
+                                        {"sale_window_unverified"}), ()),
+    "sale_window_hour_24": (_simple(m_sale("2026-11-20T24:00:00Z/2026-12-05T00:00:00Z"), (),
+                                    {"sale_window_unverified"}), ()),
     "category_unparsed": (_simple(_set(color=None, google_product_category=lambda s, st: s.pick((
         "Apparel &amp; Accessories > Clothing", "1604 - Apparel & Accessories > Clothing",
         "Bekleidung & Accessoires > Bekleidung", "apparel & accessories > clothing"))), (), {"category_unverified"},

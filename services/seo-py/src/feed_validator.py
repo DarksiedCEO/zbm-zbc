@@ -17,8 +17,7 @@ Errors (sourced from the Merchant Center product data specification unless noted
   characters;
 - price: no readable number (``price_amount_invalid``); a number with a currency token that is not a 3-letter code
   (``price_currency_invalid``). ``sale_price`` the same (``sale_price_invalid``). A sale_price_effective_date that
-  is not ``start/end``, an end that is not date-like, an end not on a real calendar date, or an end in the strict
-  ``YYYY-MM-DDTHH:MM[:SS](Z|+HH[:]MM)`` shape with an impossible time or offset
+  is not ``start/end``, or an end that is not date-like or not on a real calendar date
   (``sale_price_effective_date_invalid``);
 - availability: not one of in_stock, out_of_stock, preorder, backorder in any case/space/underscore form; preorder
   without availability_date;
@@ -27,7 +26,8 @@ Errors (sourced from the Merchant Center product data specification unless noted
   wrong mod-10 check digit; with indicator 0, a restricted-circulation prefix 02, 04 or 2, or a coupon prefix 98
   or 99, in the 13 digits after the indicator;
 - identifiers, for a new product (condition absent or "new") with identifier_exists "yes" or absent: no brand
-  (``brand_missing``; a review instead for a fully valid ISBN, 978/979), neither gtin nor mpn
+  (``brand_missing``; never for a possible book, see ``_possible_book``: that is the review ``brand_unverified``),
+  neither gtin nor mpn
   (``identifier_missing``);
 - condition, gender, age_group, identifier_exists: a value outside the allowed set in any letter case (for
   identifier_exists, "true" and "false" in any case are reviews too);
@@ -57,7 +57,7 @@ Reviews (a person checks): every case in ``REVIEWS``. Among them, on purpose:
   "1,299.00 USD", "9,99 EUR", a lowercase code, more than 2 decimals, a minus sign, a zero price; "in stock",
   "In_Stock" or "InStock"; "Female"; "No" or "true" for identifier_exists; a GTIN with spaces or dashes;
 - a sale window end in any other date-like form on a real date (date-only, no offset, fractional seconds, an
-  hours-only offset such as "+05"), an end not after the start, or a window that starts or ends exactly at
+  hours-only offset such as "+05", second 60, 24:00, an offset past 23:59), an end not after the start, or a window that starts or ends exactly at
   ``as_of`` (whether the ends are inclusive is not settled); an availability_date not in the strict shape;
 - a google_product_category text path whose first segment is not exactly a Google taxonomy top-level name
   (``TOP_CATEGORIES``: HTML-escaped, localized, "id - path" or another letter case), when any apparel attribute is
@@ -404,18 +404,17 @@ def _parse_datetime(v: str):
 
 
 def _date_end(v: str) -> str:
-    """"ok" for a strict date-time with an offset that is real; "error" for that strict shape with an impossible
-    value, or for text that is not date-like; "review" for any other date-like form on a real calendar date
-    (date-only, naive, fractional seconds, "+05"): the inverted default (AEGIS C1 round 1)."""
-    if _DATETIME.fullmatch(v):
-        return "ok" if _parse_datetime(v) is not None else "error"
+    """"error" only for text that is not date-like or whose date is not a real calendar date; "ok" for a strict
+    date-time with an offset that parses; "review" for every other date-like form on a real date: date-only,
+    naive, fractional seconds, "+05", and strict-shaped times the parser rejects (second 60, 24:00, an offset past
+    23:59), the inverted default (AEGIS C1 rounds 1 and 2)."""
     if not _LOOSE_DATE.fullmatch(v):
         return "error"
     try:
         datetime(int(v[:4]), int(v[5:7]), int(v[8:10]))
     except ValueError:
         return "error"
-    return "review"
+    return "ok" if _DATETIME.fullmatch(v) and _parse_datetime(v) is not None else "review"
 
 
 # ------------------------------------------------------------------ field rules
@@ -537,8 +536,19 @@ def _valid_barcode(code: str) -> str | None:
     return None if errors or reviews else code.zfill(14)
 
 
-def _is_isbn(gtin14) -> bool:
-    return bool(gtin14) and gtin14[0] == "0" and gtin14[1:4] in ("978", "979")
+def _possible_book(gtin: str | None) -> bool:
+    """True when the gtin, with ASCII spaces and hyphens removed, is a valid ISBN-13 (978/979 and a correct check
+    digit; also as a 14-digit form with a leading 0) or a valid ISBN-10 (mod 11, final X allowed), and when the gtin
+    is present but unreadable (it might be one). AEGIS C1 round 2: an unsure book is never an error."""
+    if gtin is None:
+        return True
+    d = gtin.replace(" ", "").replace("-", "")
+    if re.fullmatch(r"0?97[89][0-9]{10}", d):
+        return _gs1_check_ok(d[-13:])
+    if re.fullmatch(r"[0-9]{9}[0-9Xx]", d):
+        total = sum((10 - i) * (10 if c in "Xx" else int(c)) for i, c in enumerate(d))
+        return total % 11 == 0
+    return False
 
 
 def _check_gtin(r: _Row) -> str | None:
@@ -620,7 +630,7 @@ def _check_enums(r: _Row, as_of: datetime) -> None:
                 r.error(code, k)
 
 
-def _check_identifiers(r: _Row, gtin14) -> None:
+def _check_identifiers(r: _Row) -> None:
     cond = r.readable("condition")
     if cond is None or (cond and cond.lower() != "new"):
         return                        # identifier rules are for new products only
@@ -630,8 +640,8 @@ def _check_identifiers(r: _Row, gtin14) -> None:
         if has_gtin or has_mpn or not has_brand:
             r.review("identifier_exists_unverified", "identifier_exists")
         return
-    if not has_brand and _is_isbn(gtin14) and ie in ("", "yes"):
-        r.review("brand_unverified", "brand")         # a book: brand is not settled (AEGIS C1 round 1)
+    if not has_brand and has_gtin and _possible_book(r.readable("gtin")):
+        r.review("brand_unverified", "brand")         # a possible book: brand is not settled (AEGIS C1 rounds 1-2)
         has_brand = True
     lacking = ([("brand_missing", "brand")] if not has_brand else []) + \
               ([("identifier_missing", "gtin")] if not has_gtin and not has_mpn else [])
@@ -883,7 +893,7 @@ def _validate(store: dict) -> FeedReport:
         _check_basics(r, dup_ids)
         _check_enums(r, as_of)
         gtin14 = _check_gtin(r)
-        _check_identifiers(r, gtin14)
+        _check_identifiers(r)
         _check_apparel(r, target)
         _check_shipping(r, target, account)
         effective = _check_prices(r, currency, as_of, target)

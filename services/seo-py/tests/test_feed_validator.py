@@ -138,7 +138,7 @@ def test_feed_gtin_and_catalog_barcode():
     assert junk.verdict == "pass"                    # a barcode that is not a valid GTIN is not used
 
 
-@pytest.mark.parametrize("n", [1, 3, 8, 9, 12, 13, 14])
+@pytest.mark.parametrize("n", range(1, 15))
 def test_an_all_zero_gtin_is_invalid_at_any_length(n):
     products = [{"product_id": "p1", "variants": [variant(barcode="")]}]
     assert codes(one(products=products, gtin="0" * n))[0] == {"gtin_invalid"}
@@ -169,6 +169,34 @@ def test_one_gtin_gets_one_verdict_at_every_written_length():
         assert len(forms) >= 2
         assert len({tuple(map(frozenset, codes(one(products=[{"product_id": "p1", "variants": [variant(barcode="")]}],
                                                    gtin=f)))) for f in forms}) == 1, g
+
+
+@pytest.mark.parametrize("gtin, extra_errors, extra_reviews", [
+    ("978-0-306-40615-7", set(), {"gtin_formatting"}), ("978 0306406157", set(), {"gtin_formatting"}),
+    ("09780306406157", set(), set()), ("0306406152", {"gtin_length"}, set()),
+    ("0-306-40615-2", {"gtin_length"}, {"gtin_formatting"}), ("080442957X", {"gtin_not_numeric"}, set()),
+    ("080442957x", {"gtin_not_numeric"}, set()), ("\uff19780306406157", set(), {"nonstandard_characters"})])
+def test_a_possible_book_without_a_brand_is_never_brand_missing(gtin, extra_errors, extra_reviews):
+    """AEGIS C1 round 2: the book test reads the digits after spaces and hyphens are removed, ISBN-10 included;
+    an unreadable gtin might be a book too."""
+    products = [{"product_id": "p1", "variants": [variant(barcode="")]}]
+    p = one(products=products, gtin=gtin, brand=None)
+    assert codes(p)[0] == extra_errors and codes(p)[1] == {"brand_unverified"} | extra_reviews
+    q = one(products=products, gtin=gtin, brand=None, identifier_exists="Yes")      # an unreadable flag: still a review
+    assert "brand_missing" not in codes(q)[0] and "brand_unverified" in codes(q)[1]
+
+
+def test_a_non_book_without_a_brand_is_still_brand_missing():
+    products = [{"product_id": "p1", "variants": [variant(barcode="")]}]
+    for gtin in ("978-0-306-40615-8", "0306406153", "4006381333931"):        # bad ISBN check digits; not a book
+        assert "brand_missing" in codes(one(products=products, gtin=gtin, brand=None))[0], gtin
+
+
+def test_a_coupon_or_restricted_prefix_after_a_nonzero_indicator_is_a_review():
+    for gtin in ("19800000000004", "19900000000001", "12000000000005"):
+        assert fv._gs1_check_ok(gtin)
+        p = one(products=[{"product_id": "p1", "variants": [variant(barcode="")]}], gtin=gtin)
+        assert (p.verdict, codes(p)[0], codes(p)[1]) == ("needs_review", set(), {"gtin_prefix_unverified"}), gtin
 
 
 def test_isbn_without_a_brand_is_reviewed():
@@ -208,6 +236,9 @@ def test_currency_against_the_target_country():
     p = one(nz, [{"product_id": "p1", "variants": [variant()]}], price="19.99 NZD", shipping=["NZ:::4.99 NZD"])
     assert "currency_country_unverified" in codes(p)[1] and p.verdict == "needs_review"
     assert codes(one(shipping=["US:::4.99 EUR"]))[1] == {"shipping_currency_unverified"}
+    p = one(sale_price="14.99 EUR", products=[{"product_id": "p1", "variants": [variant(price="19.99")]}])
+    assert ("currency_country_unverified", "sale_price") in {(f.code, f.attribute) for f in p.reviews}
+    assert ("currency_country_unverified", "price") not in {(f.code, f.attribute) for f in p.reviews}
 
 
 def test_shipping_only_for_other_countries_does_not_count():
@@ -265,6 +296,10 @@ def test_as_of_exactly_on_a_window_end_is_reviewed(window):
 @pytest.mark.parametrize("window", ["2026-11-01/2026-12-01", "2026-11-01T00:00/2026-12-01T00:00",
                                     "2026-11-20T00:00:00.500Z/2026-12-05T00:00:00Z",
                                     "2026-11-20T00:00:00+05/2026-12-05T00:00:00+05", "2026-11-20 00:00/2026-12-05",
+                                    "2026-11-20T23:59:60Z/2026-12-05T00:00:00Z",
+                                    "2026-11-20T24:00:00Z/2026-12-05T00:00:00Z",
+                                    "2026-11-01T25:00:00Z/2026-12-01T00:00:00Z",
+                                    "2026-11-01T00:00:00+24:00/2026-12-01T00:00:00Z",
                                     "2026-12-31T00:00:00Z/2026-12-01T00:00:00Z"])
 def test_unsettled_windows_are_reviewed(window):
     p = sale_case(window)
@@ -272,8 +307,8 @@ def test_unsettled_windows_are_reviewed(window):
 
 
 @pytest.mark.parametrize("window", ["next week", "2026-11-31T00:00:00Z/2026-12-31T00:00:00Z", "a/b/c",
-                                    "2026-11-01T25:00:00Z/2026-12-01T00:00:00Z",
-                                    "2026-11-01T00:00:00+24:00/2026-12-01T00:00:00Z"])
+                                    "2026-02-29T00:00:00Z/2026-12-31T00:00:00Z", "2026-11-01Tnoon/2026-12-01",
+                                    "1 Nov 2026/2026-12-01T00:00:00Z"])
 def test_unreadable_windows_are_errors(window):
     assert "sale_price_effective_date_invalid" in codes(sale_case(window))[0]
 
@@ -302,8 +337,9 @@ def test_availability_dates_and_stock():
     assert codes(one(availability="backorder", availability_date="2026-12-15"))[1] == {"availability_date_unverified"}
     for av in ("preorder", "backorder"):
         assert codes(one(availability=av, availability_date="2026-11-01T00:00:00Z"))[1] == {"availability_date_past"}
-        assert codes(one(availability=av, availability_date="2026-11-01T00:00:00.5Z"))[1] == \
-            {"availability_date_unverified"}
+        for odd in ("2026-11-01T00:00:00.5Z", "2026-12-01T23:59:60Z", "2026-12-01T24:00:00Z", "soon"):
+            p = one(availability=av, availability_date=odd)
+            assert (codes(p)[0], codes(p)[1]) == (set(), {"availability_date_unverified"}), odd
     assert one(availability="preorder", availability_date=AS_OF).verdict == "pass"   # at as_of is not past
     sold_out = [{"product_id": "p1", "variants": [variant(inventory_quantity=0)]}]
     assert codes(one(products=sold_out))[0] == {"availability_mismatch"}
