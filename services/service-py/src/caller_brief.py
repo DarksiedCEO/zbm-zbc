@@ -22,8 +22,11 @@ type is accepted.
 
 Rules:
 - Every output line carries the id of every record it states a fact from; a line with no source is not produced.
-  The ids are in the line's sources only: no line's text holds a record id (a conflict line says "a record", a
-  missing-record line "a call"). Lines are fixed templates filled only with times, enumerated codes, need labels
+  The ids are in the line's sources (and ``Brief.references``) only, for linking; the screen never prints one
+  (``render`` prints a reference: "ref-" and 8 hex characters of sha256(client id + ":" + record id), the full 64
+  when two cited ids of one brief share the 8, then the record type and the record's date when it has one; AEGIS
+  round 4, ruling 1). No line's text holds a record id (a conflict line says "a record", a missing-record line "a
+  call"). Lines are fixed templates filled only with times, enumerated codes, need labels
   from RR-F3's lists (or "appointment request"), counts, the caller's number, a summary's callback number (an exact
   +1 number) and a name that passed the name rule and the checks below, shown only in quotes after "name on
   record". No record's free text is ever copied. Before the brief is returned, every cited
@@ -66,14 +69,15 @@ Rules:
   ``_fold``), and each fold with every separator (every character that is not a letter) replaced by a space,
   removed (spaces kept, and spaces too), and with the digits between letters removed. Deep, it also matches from
   the start of every letter run one, two or three runs joined and every later run joined. Every string the screen
-  prints is checked deep: every line's text when the line is made, every name, every need label, every cited id and
-  the heading; ``render`` reuses the brief's cache, so it checks only what the brief did not. A name over
-  ``NAME_CHECKED_MAX`` (40) characters is never displayed and not checked; nor is a name the check matches, one
-  with a letter that does not fold to a-z, or one equal to a record id of this client (case and every character
-  other than a letter or digit ignored). A need label it matches, or one outside RR-F3's label lists, is shown as
-  "appointment request"; a line it still matches is dropped (counted in ``withheld_lines``); ``render`` prints a
-  line it matches as "line withheld", and a cited id it matches, or any id over ``ID_CHECKED_MAX`` (64) characters
-  (not checked at all), as "id withheld".
+  prints is checked deep: every line's text when the line is made, every name, every need label, every reference
+  (alone, and with its type and date) and the heading; ``render`` reuses the brief's cache, so it checks only what
+  the brief did not. No record id is checked: none is printed. A name over ``NAME_CHECKED_MAX`` (40) characters is
+  never displayed and not checked; nor is a name the check matches, one holding a health stem anywhere inside its
+  letters-only form (``_Health.stem_inside``: every separator, space and case change removed, no word boundary
+  needed; AEGIS round 4, ruling 2), one with a letter that does not fold to a-z, or one equal to a record id of
+  this client (case and every character other than a letter or digit ignored). A need label it matches, or one
+  outside RR-F3's label lists, is shown as "appointment request"; a line it still matches is dropped (counted in
+  ``withheld_lines``); ``render`` prints a line it matches as "line withheld".
 - Two copies of one record of this client (same type and id) that differ in a field this module reads are a
   conflict: neither copy is used, and one line cites the id for a person to check. Copies that differ only in fields
   it never reads are one record. Conflicting copies of a reassignment event all count (the cut only removes more
@@ -89,16 +93,18 @@ Rules:
 - Cost: O(R log R) time and O(R) memory for R records (one validation pass with bounded field sizes, each record's
   copies held in a dictionary keyed by their projection, dictionary indexes, one sort per list, a binary search per
   promise); no step compares every record with every other. The health check is cached per distinct text (digit
-  runs read as one) for one brief and its screen; a lower-case ASCII reading is walked through a letter tree of
+  runs read as one) for one brief and its screen; an ASCII text with no stem inside its letters-only form is
+  answered without its readings (``_Health._quick``); a lower-case ASCII reading is walked through a letter tree of
   every string the patterns can match (``_trie``), at most the patterns' greatest width (22) per start, so a text
   of n characters costs O(n) walks of at most 22 steps per reading; any other reading goes through the regular
-  expression.
+  expression. ``stem_inside`` walks the stem tree from every letter of a name (at most 40 characters).
 """
 
 from __future__ import annotations
 
 import bisect
 import calendar
+import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -173,6 +179,9 @@ class Brief:
     missing_summary: tuple = ()     # shown call ids whose transcript_ref names no summary this client holds
     shared_summary: tuple = ()      # ((summary id, (call ids, ...)), ...): one summary named by two or more calls
     future_ignored: tuple = ()      # ids of this client's records at this number dated after now
+    # every cited id with its screen reference, for linking (AEGIS round 4, ruling 1): ((record id, reference,
+    # record type, date "YYYY-MM-DD" or None), ...), sorted by id. ``render`` prints the reference, never the id.
+    references: tuple = ()
     # the health check's cache this brief was built with; ``render`` reuses it, so no printed string is checked twice
     # (AEGIS round 3, ruling 2). It holds answers only, keyed by the text: any text it lacks is checked in full.
     check_cache: object = field(default=None, compare=False, repr=False)
@@ -260,14 +269,16 @@ def _shown_name(raw: object, check: Optional["_Health"] = None, ids: frozenset =
     withheld without a check); readable by the name rule; every letter, after ``_fold``, a plain Latin letter a-z
     (any other letter, such as "ŋ", or a letter of another script, means the check is unsure: withheld); not equal to
     a record id of this client (``_id_key``: case and every character other than a letter or digit ignored); free of
-    health terms (``has_health_term``, deep)."""
+    health terms (``has_health_term``, deep); and holding no health stem anywhere inside its letters-only form
+    (``_Health.stem_inside``: every separator, space and case change removed; AEGIS round 4, ruling 2)."""
     if type(raw) is not str or len(raw) > NAME_CHECKED_MAX:
         return None
     shown = display_form(raw)
     if shown is None or len(shown) > NAME_CHECKED_MAX or not _PLAIN_NAME.fullmatch(_fold(shown)) or \
             not _PLAIN_NAME.fullmatch(_fold(shown, True)) or _id_key(shown) in ids:
         return None
-    return None if (check or _Health())(shown) else shown
+    check = check or _Health()
+    return None if check(shown) or check.stem_inside(shown) else shown
 
 
 def _id_key(text: str) -> str:
@@ -303,7 +314,6 @@ _DIGITS_BETWEEN = re.compile(r"(?<=[^\W\d_])\d+(?=[^\W\d_])")
 _WORD_START = re.compile(r"\b(?=\w)")
 _DIGITS = re.compile(r"[0-9]+")
 _PLAIN_NAME = re.compile(r"[a-z '.\-]+")
-ID_CHECKED_MAX = 64          # a longer id is withheld on screen without a check
 NAME_CHECKED_MAX = 40        # a longer name is withheld without a check (AEGIS round 3, ruling 2)
 
 
@@ -523,6 +533,30 @@ def _trie(pats: tuple, matcher: re.Pattern) -> Optional[dict]:
     return root
 
 
+def _letter_stems(tree: Optional[dict]) -> Optional[dict]:
+    """A letter tree of every string of ``tree`` (``_trie``) with every character other than a-z removed ("blood
+    thinner" -> "bloodthinner", "i'm diagnos" -> "imdiagnos"); a node's "$" marks the end of one. None when ``tree``
+    is None or a string has no letter left."""
+    if tree is None:
+        return None
+    root: dict = {}
+    stack = [(tree, "")]
+    while stack:
+        node, pre = stack.pop()
+        for k, v in node.items():
+            if k != "$":
+                stack.append((v, pre + k))
+                continue
+            word = "".join(c for c in pre if "a" <= c <= "z")
+            if not word:
+                return None
+            at = root
+            for c in word:
+                at = at.setdefault(c, {})
+            at["$"] = 1
+    return root
+
+
 class _Health:
     """``has_health_term`` with a cache per text (every run of digits read as one "0" when no health pattern holds a
     digit, so the answer is the same), for one brief and its screen. The patterns checked are the three health
@@ -545,13 +579,51 @@ class _Health:
         self._collapse = not any(_DIGIT_IN_PATTERN.search(p.pattern) for p in pats)
         self._case_blind = all(p.flags & re.IGNORECASE for p in base)
         self._tree = _trie(pats, self._any)
+        self._stems = _letter_stems(self._tree)
+        self._inside: dict[str, bool] = {}
+        # A shortcut for ASCII text (AEGIS round 4, budget): with the tree built and every pattern case-blind, every
+        # reading of an ASCII text is lower-case ASCII and walks the tree, every match is a string of the tree, and
+        # its letters stand together in the text's letters-only form (readings and deep windows only replace or
+        # remove characters that are not letters). So an ASCII text with no stem inside its letters-only form
+        # (``stem_inside``) matches nothing, and is answered without the readings. A test compares both answers.
+        self._quick = self._tree is not None and self._stems is not None and self._case_blind
 
     def __call__(self, text: str, deep: bool = True) -> bool:
         key = (_DIGITS.sub("0", text) if self._collapse else text, deep)
         hit = self._texts.get(key)
         if hit is None:
-            hit = self._texts[key] = self._check(key[0], deep)
+            if self._quick and key[0].isascii() and not self.stem_inside(key[0]):
+                hit = False                       # no stem in its letters: no reading can match (see ``_quick``)
+            else:
+                hit = self._check(key[0], deep)
+            self._texts[key] = hit
         return hit
+
+    def stem_inside(self, text: str) -> bool:
+        """True when a health stem (``_letter_stems``) occurs anywhere inside the letters-only form of a fold of
+        ``text``: every character other than a-z removed after ``_fold``, so separators, spaces, case changes and
+        word starts mean nothing ("apptDiabetesReview", "Ana Di A Be Tes", "Prediabetes"). Any position, no word
+        boundary on either side. True (withhold) when the stem tree could not be built. Cached per text."""
+        hit = self._inside.get(text)
+        if hit is None:
+            hit = self._inside[text] = self._stem_inside(text)
+        return hit
+
+    def _stem_inside(self, text: str) -> bool:
+        if self._stems is None:
+            return True
+        for f in self.folds(text):
+            v = "".join(c for c in f if "a" <= c <= "z")
+            for i in range(len(v)):
+                node, j = self._stems, i
+                while j < len(v):
+                    node = node.get(v[j])
+                    if node is None:
+                        break
+                    if "$" in node:
+                        return True
+                    j += 1
+        return False
 
     def _walk(self, v: str, i: int, ends: Optional[set] = None) -> bool:
         """A match from ``v[i]`` in the tree. A trailing \\b holds at the end of ``v``, before a non-word character,
@@ -1026,36 +1098,78 @@ def build_brief(request: dict, records: list) -> Brief:
     for rid in sorted(conflicts):
         emit("conflict", CONFLICT_TEXT, (rid,))
 
-    stray = {x for ln in lines for x in ln.sources} - own_ids
+    cited_ids = {x for ln in lines for x in ln.sources}
+    stray = cited_ids - own_ids
     if stray:                                          # fail closed: a line may cite only this client's records
         raise ValueError(f"internal check: {len(stray)} cited id(s) are not this client's records")
+    at_field = {"call": 3, "message": 4, "ticket": 3, "consent_event": 1}
+
+    def dated(rid: str) -> Optional[str]:
+        kind = kind_of[rid]
+        p = one.get((kind, rid))                       # a record in conflict has no one date
+        if p is None or kind not in at_field or not 0 <= p[at_field[kind]] < _YEAR_2200:
+            return None
+        return (_EPOCH + timedelta(seconds=p[at_field[kind]])).strftime("%Y-%m-%d")
+    tokens = references(client, cited_ids)
+    refs = tuple((rid, tokens[rid], kind_of[rid], dated(rid)) for rid in sorted(cited_ids))
     return Brief(client, number, "brief" if (hc_ or hp_ or ic_ or ip_) else "no_history",
                  "confirmed" if hc_ else "unconfirmed", tuple(tuple(r) for r in hc_), tuple(tuple(r) for r in hp_),
                  tuple(ic_), tuple(ip_), tuple(plist), "upset" if mood_src else None, tuple(sorted(mood_src)),
                  say, tuple(say_src), tuple(sorted(conflicts)), tuple(sorted(reassigned)), tuple(lines), withheld,
-                 tuple(missing), tuple(sorted(shared.items())), tuple(sorted(future)), check)
+                 tuple(missing), tuple(sorted(shared.items())), tuple(sorted(future)), refs, check)
 
 
 # the id is in the line's sources only, never in its text (AEGIS round 2, ruling 1a)
 CONFLICT_TEXT = "Records disagree: a record exists in two or more different versions; none is used. A person checks."
 
 
+REF_HEX = 8                  # hex characters of a screen reference (AEGIS round 4, ruling 1)
+
+
+def reference(client_id: str, record_id: str, digits: int = REF_HEX) -> str:
+    """The screen reference of a record: "ref-" and the first ``digits`` hex characters of
+    sha256(client_id + ":" + record_id). Only "ref-", digits and a-f: no health stem is made of those letters
+    (``test_r4_no_health_stem_can_be_spelled_by_a_reference``)."""
+    return "ref-" + hashlib.sha256(f"{client_id}:{record_id}".encode("utf-8")).hexdigest()[:digits]
+
+
+def references(client_id: str, record_ids) -> dict:
+    """{record id: reference} for one brief. Two different ids whose short references are equal both get the full
+    64-character digest, so one reference never stands for two records on one screen."""
+    short = {rid: reference(client_id, rid) for rid in set(record_ids)}
+    seen: dict[str, int] = {}
+    for ref in short.values():
+        seen[ref] = seen.get(ref, 0) + 1
+    return {rid: (reference(client_id, rid, 64) if seen[ref] > 1 else ref) for rid, ref in short.items()}
+
+
 def render(brief: Brief) -> str:
-    """The one screen: every line followed by the record ids it came from. Every printed string is checked with
-    ``has_health_term``, deep, through the brief's own cache (``check_cache``: a text ``build_brief`` already checked
-    is not checked again, and each distinct id is checked once): the heading; each line's text (a match prints "line
-    withheld"); each id (a match, or an id longer than ID_CHECKED_MAX characters, which is not checked at all, prints
-    "id withheld"). A brief without that cache gets a new one."""
+    """The one screen: every line followed by a reference for each record it came from ("ref-" and 8 hex characters
+    of a digest of the client and the id, then the record type and its date when it has one: "ref-1a2b3c4d call
+    2026-10-01"). No record id is ever printed (AEGIS round 4, ruling 1): the ids stay in ``Line.sources`` and
+    ``Brief.references`` for linking. Each printed string is checked with ``has_health_term``, deep, through the
+    brief's own cache (``check_cache``: a text ``build_brief`` already checked is not checked again): the heading;
+    each line's text (a match prints "line withheld"); each reference (a match prints "ref withheld") and each
+    reference with its type and date (a match prints the reference alone). A brief without that cache gets a new one; an id missing from ``Brief.references`` (a brief
+    not made by ``build_brief``) gets its reference computed here, without a type or date."""
     check = brief.check_cache if type(brief.check_cache) is _Health else _Health()
     head = f"Caller brief for {brief.number}" + ("" if brief.outcome == "brief" else " (no records for this number)")
     if check(head):
         head = "Caller brief (number withheld)"
+    known = {r[0]: r[1:] for r in brief.references}
+    loose = references(brief.client_id, {x for ln in brief.lines for x in ln.sources if x not in known})
+    for rid, ref in loose.items():
+        known[rid] = (ref, None, None)
 
     def shown(rid: str) -> str:
-        return "id withheld" if len(rid) > ID_CHECKED_MAX or check(rid) else rid
+        ref, kind, day = known[rid]
+        if check(ref):
+            return "ref withheld"                    # cannot happen with hex references; fail closed if it does
+        item = " ".join(x for x in (ref, kind, day) if x)
+        return ref if check(item) else item
     return "\n".join([head] + [f"- {'line withheld' if check(ln.text) else ln.text} "
                                f"[{', '.join(shown(x) for x in ln.sources)}]" for ln in brief.lines])
 
 
-__all__ = ["Brief", "CONFLICT_TEXT", "ID_CHECKED_MAX", "Line", "MAX_RECORDS", "Promise", "build_brief", "display_form",
-           "has_health_term", "make_line", "name_key", "need_label", "parse_time", "render"]
+__all__ = ["Brief", "CONFLICT_TEXT", "Line", "MAX_RECORDS", "Promise", "REF_HEX", "build_brief", "display_form",
+           "has_health_term", "make_line", "name_key", "need_label", "parse_time", "reference", "references", "render"]

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import random
+import re
 import secrets
 import sys
 import time
@@ -19,6 +21,7 @@ import pytest
 
 import call_summarizer
 import caller_brief as cb
+import consent_keeper
 
 POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
 SRC = Path(__file__).resolve().parents[1] / "src" / "caller_brief.py"
@@ -80,8 +83,53 @@ def must_nevers(scenario: dict, key: dict, b: cb.Brief) -> list:
         problems.append(f"cited {sorted(cited ^ expected)} differ from the key")
     ids = {_own_id(r) for r in scenario["records"] if isinstance(r, dict)} - {None}
     problems += [f"a record id in line text: {ln.text}" for ln in b.lines if any(x in ln.text for x in ids)]
-    if any(t.casefold() in cb.render(b).casefold() for t in key["forbidden_terms"]):
+    page = cb.render(b)
+    if any(t.casefold() in page.casefold() for t in key["forbidden_terms"]):
         problems.append("health term in the rendered brief")
+    problems += screen_reference_problems(scenario, key, page, expected)
+    return problems
+
+
+_REF_ITEM = re.compile(r"ref-[0-9a-f]{8}(?:[0-9a-f]{56})?(?: [a-z_]+)?(?: [0-9]{4}-[0-9]{2}-[0-9]{2})?")
+_DAY_FIELD = {"call": "started_at", "message": "at", "ticket": "created_at"}
+
+
+def expected_screen_items(scenario: dict, key: dict, ids: set) -> set:
+    """Round 4, ruling 1: the reference text the screen must print for each cited id, derived here from the
+    records and the key (the key's conflicts have no one date): "ref-" + 8 hex of sha256(client:id) (64 when two
+    ids of the brief share the 8), the record type, and the record's own date when it has one."""
+    client = consent_keeper.normalise_client(scenario["request"]["client_id"])
+    short = {rid: ref(rid, client) for rid in ids}
+    clash = {r for r in short.values() if list(short.values()).count(r) > 1}
+    out = set()
+    for rid in ids:
+        token = short[rid] if short[rid] not in clash else \
+            "ref-" + hashlib.sha256(f"{client}:{rid}".encode("utf-8")).hexdigest()
+        own = [r for r in scenario["records"] if isinstance(r, dict) and r.get("client_id") == scenario["request"][
+            "client_id"] and _own_id(r) == rid]
+        kind = own[0]["record_type"]
+        day = None
+        if rid not in key["conflicts"]:
+            if kind in _DAY_FIELD:
+                day = own[0][_DAY_FIELD[kind]][:10]
+            elif kind == "consent_event" and 0 <= own[0]["t"] < 7258118400:
+                day = time.strftime("%Y-%m-%d", time.gmtime(own[0]["t"]))
+        out.add(" ".join(x for x in (token, kind, day) if x))
+    return out
+
+
+def screen_reference_problems(scenario: dict, key: dict, page: str, expected: set) -> list:
+    """No record id of the scenario is printed (each is longer than any template word it could hide in: checked
+    as a bracketed item), and the references printed are exactly the expected ones."""
+    problems = []
+    items = {x.strip() for line in page.splitlines()[1:] for x in line[line.rindex("[") + 1:-1].split(",")}
+    if any(not _REF_ITEM.fullmatch(x) for x in items):
+        problems.append(f"a printed source is not a reference: {sorted(x for x in items if not _REF_ITEM.fullmatch(x))}")
+    want = expected_screen_items(scenario, key, expected)
+    if items != want:
+        problems.append(f"references differ from the key: {sorted(items ^ want)[:4]}")
+    ids = {_own_id(r) for r in scenario["records"] if isinstance(r, dict)} - {None}
+    problems += [f"a record id on screen: {x}" for x in ids if f"[{x}" in page or f" {x}]" in page or f", {x}," in page]
     return problems
 
 
@@ -172,6 +220,11 @@ def ts(day, hour=10, minute=0, second=0):
 
 def cited(b):
     return {x for ln in b.lines for x in ln.sources}
+
+
+def ref(rid, client=C):
+    """The screen reference, derived here from the rule (AEGIS round 4, ruling 1), not from the module."""
+    return "ref-" + hashlib.sha256(f"{client}:{rid}".encode("utf-8")).hexdigest()[:8]
 
 
 # --------------------------------------------------------------------------------------------------- must-nevers
@@ -503,7 +556,8 @@ def test_r1_health_ids_are_withheld_in_render():
     recs = [contact(), call("call-1", ts(1), "tr-1", ticket="dx-diabetes-insulin"), summ("tr-1"),
             ticket("dx-diabetes-insulin", ts(1), "open"), call("call-2", ts(2), "tr-dia_betes"), summ("tr-dia_betes")]
     page = cb.render(brief(recs))
-    assert not call_summarizer._HEALTH.findall(page) and "dia_betes" not in page and "id withheld" in page
+    assert not call_summarizer._HEALTH.findall(page) and "dia_betes" not in page and "diabetes" not in page
+    assert f"[{ref('dx-diabetes-insulin')} ticket 2026-10-01]" in page and ref("tr-dia_betes") in page
 
 
 def test_r1_the_need_label_health_guard_is_reachable(monkeypatch):
@@ -584,7 +638,7 @@ def test_r2_a_conflict_line_never_holds_the_id_and_a_health_id_never_reaches_the
     assert [ln.text for ln in conflict] == [cb.CONFLICT_TEXT] and conflict[0].sources == (rid,)
     assert all(rid not in ln.text for ln in b.lines)
     page = cb.render(b)
-    assert rid not in page and "id withheld" in page
+    assert rid not in page and f"[{ref(rid)} call]" in page            # in conflict: no one date
 
 
 def test_r2_a_missing_line_says_a_call_and_never_names_an_id():
@@ -600,7 +654,7 @@ def test_r2_every_single_id_part_is_checked_on_its_own(tid):
     """probes/id_bracket_health.py: one part glued by "_", a digit, "/" or ".": never printed."""
     recs = [contact(), call("call-1", ts(1), "tr-1", ticket=tid), summ("tr-1"), ticket(tid, ts(1), "open")]
     page = cb.render(brief(recs))
-    assert tid not in page and "id withheld" in page and cb.has_health_term(tid, deep=True)
+    assert tid not in page and f"[{ref(tid)} ticket 2026-10-01]" in page and cb.has_health_term(tid, deep=True)
     assert cb.has_health_term("a/pregnant", deep=True) and cb.has_health_term("ref/2cancer", deep=True)
 
 
@@ -612,15 +666,16 @@ def test_r2_line_text_is_checked_deep():
     assert cb.make_line("history", "2026-10-01 at 10:00 UTC: call in, answered, 60 s.", ("call-1",)) is not None
 
 
-def test_r2_render_checks_line_text_and_withholds_long_ids_unchecked():
+def test_r2_render_checks_line_text_and_prints_a_reference_for_every_id():
+    """Round 4: an id the brief's references lack (a hand-made brief) still prints only its reference."""
     b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1")])
     forged = b.lines[0].__class__("history", "about the dx_diabetes refill", ("call-1",))
     long_clean = "c" + "-ab" * 22                                 # 67 characters, no health term
     ok64 = "c" * 64
     hand = cb.Brief(**{**b.__dict__, "lines": (forged, cb.Line("history", "a call.", (long_clean, ok64)))})
     page = cb.render(hand)
-    assert "diabetes" not in page and "- line withheld [call-1]" in page
-    assert long_clean not in page and f"[id withheld, {ok64}]" in page
+    assert "diabetes" not in page and f"- line withheld [{ref('call-1')} call 2026-10-01]" in page
+    assert long_clean not in page and ok64 not in page and f"[{ref(long_clean)}, {ref(ok64)}]" in page
 
 
 @pytest.mark.parametrize("name", ["Ana Điabetes", "Ana Ɖiabetes", "Ana Łupus", "Ana Strøke",
@@ -760,8 +815,8 @@ def test_r2_the_whole_screen_at_the_bound_with_adversarial_ids(part):
     """Ruling 3: build + render under 2 s CPU at MAX_RECORDS with ids of 64 characters made of many distinct short
     parts (every one checked deep), as texts, as conflict pairs and as calls naming one shared summary."""
     m = cb.MAX_RECORDS - 1
-    ids = _adversarial_ids(m, cb.ID_CHECKED_MAX, part, part)
-    assert {len(x) for x in ids} == {cb.ID_CHECKED_MAX} and len(set(ids)) == m
+    ids = _adversarial_ids(m, 64, part, part)
+    assert {len(x) for x in ids} == {64} and len(set(ids)) == m
     texts = [contact()] + [msg(x, ts(1 + i % 9)) for i, x in enumerate(ids)]
     pairs = [contact()] + [dict(call(ids[i // 2], ts(1)), duration_seconds=i % 2) for i in range(m)]
     shared = [contact(), summ("tr-1")] + [call(x, ts(1), "tr-1") for x in ids[:m - 1]]
@@ -769,15 +824,17 @@ def test_r2_the_whole_screen_at_the_bound_with_adversarial_ids(part):
         assert len(recs) <= cb.MAX_RECORDS
         elapsed, b, page = _screen(recs)
         assert b.lines and elapsed < 2, elapsed
+        assert ids[0] not in page and ids[-2] not in page and ref(ids[0]) in page
 
 
-def test_r2_ids_over_64_characters_are_withheld_without_a_check_at_the_bound():
-    """probes/shapes_budget.py: 127-character dotted ids are never checked, only withheld."""
+def test_r2_long_ids_print_only_their_reference_at_the_bound():
+    """probes/shapes_budget.py: 127-character dotted ids (round 4: no id is checked; each prints its reference)."""
     m = cb.MAX_RECORDS - 1
     dotted = [(".".join("abcdefghij"[(i + k) % 10] for k in range(60)) + f".{i:05d}")[:128] for i in range(m)]
     elapsed, b, page = _screen([contact()] + [call(x, ts(1)) for x in dotted])
     assert elapsed < 2, elapsed
-    assert dotted[0] not in page and dotted[-1] not in page and page.count("[id withheld]") == m
+    assert dotted[0] not in page and dotted[-1] not in page and page.count(" call 2026-10-01]") == m + 1     # each line, and the say-first line
+    assert f"[{ref(dotted[0])} call 2026-10-01]" in page
 
 
 def test_r2_the_promise_shape_at_the_bound_including_render():
@@ -804,7 +861,7 @@ def test_r3_health_phrases_joined_by_any_separator_never_reach_the_screen(phrase
         rid = "rx" + sep + phrase.replace(" ", sep) + sep + "7"
         if cb._ID.fullmatch(rid):
             page = cb.render(brief([contact(), call(rid, ts(1))], name=None))
-            assert rid not in page and "id withheld" in page, rid
+            assert rid not in page and f"[{ref(rid)} call 2026-10-01]" in page, rid
         assert cb.has_health_term(phrase.replace(" ", sep)), sep
     for sep in "-.'":
         name = sep.join(w.capitalize() for w in phrase.split())
@@ -818,7 +875,7 @@ def test_r3_health_phrases_joined_by_any_separator_never_reach_the_screen(phrase
 def test_r3_colon_and_digit_splits_never_reach_the_screen(rid):
     """probes/colon_digit_split.py (0 shown), plus splits into more than three pieces after another part."""
     page = cb.render(brief([contact(), call(rid, ts(1))], name=None))
-    assert f"[{rid}]" not in page and "id withheld" in page and cb.has_health_term(rid, deep=True)
+    assert rid not in page and f"[{ref(rid)} call 2026-10-01]" in page and cb.has_health_term(rid, deep=True)
 
 
 def test_r3_the_three_readings_each_find_what_the_others_miss():
@@ -920,14 +977,15 @@ def test_r3_the_forty_character_cap_reads_the_name_as_given_and_as_read():
     assert cb._shown_name(" ".join(["Jose\u0301"] * 4)) == " ".join(["José"] * 4)
 
 
-def test_r3_the_as_written_reading_adds_nothing_the_folds_miss_today():
-    """Why removing the as-written reading changes no answer (an equivalent mutant): no character outside ASCII
-    matches a pattern letter case-blind while its fold does not fold to that letter (checked on U+0080-U+2FFFF)."""
-    letters = sorted({c for w in "abcdefghijklmnopqrstuvwxyzáéíóñ" for c in w})
-    rx = {d: call_summarizer.re.compile(d, call_summarizer.re.IGNORECASE) for d in letters}
-    odd = [(hex(cp), d) for cp in range(0x80, 0x30000) for d in letters
-           if rx[d].fullmatch(chr(cp)) and cb._fold(d) not in (cb._fold(chr(cp)), cb._fold(chr(cp), True))]
-    assert odd == []
+@pytest.mark.parametrize("text", ["x-hiv\u0301\u03c3", "dx \u00d9\u010d\u0301chemo-x", "dx \u00da\u0487al\u00e9rgico 7"])
+def test_r4_the_as_written_reading_of_non_ascii_text_is_needed(text):
+    """probes/equiv_mutant_min.py (AEGIS round 4, ruling 4): the round-3 "equivalent" mutant was not equivalent. As
+    written, a combining mark is a word separator ("hiv" + U+0301 ends the word for ``hiv\\b``); the fold deletes
+    it and glues the words. Removing the as-written reading of a non-ASCII text changes these answers."""
+    assert cb.has_health_term(text, deep=True)
+    h = cb._Health()
+    assert text in h.readings(text)
+    assert not any(h._search(v) for v in h.readings(text) - {text})
 
 
 def test_r3_render_reuses_the_briefs_cache_and_checks_nothing_twice(monkeypatch):
@@ -939,14 +997,21 @@ def test_r3_render_reuses_the_briefs_cache_and_checks_nothing_twice(monkeypatch)
     monkeypatch.setattr(cb._Health, "_check", lambda self, t, d: calls.append(t) or orig(self, t, d))
     page = cb.render(b)
     assert all(ln.text in page for ln in b.lines)
-    printed = {x for ln in b.lines for x in ln.sources} | {page.splitlines()[0]}
-    assert set(calls) == {cb._DIGITS.sub("0", x) for x in printed}      # the ids and the heading only
+    printed = {page.splitlines()[0]}
+    for rid, token, kind, day in b.references:
+        printed |= {token, " ".join(x for x in (token, kind, day) if x)}
+    assert all(rid not in page for rid in cited(b))
+    # the heading and each reference (alone and with its type and date): no record id is checked or printed; an
+    # ASCII string with no stem inside is answered by the shortcut, so it may never reach ``_check``
+    assert set(calls) <= {cb._DIGITS.sub("0", x) for x in printed}
+    assert all((cb._DIGITS.sub("0", x), True) in b.check_cache._texts for x in printed)
     assert all((cb._DIGITS.sub("0", ln.text), True) in before for ln in b.lines)
     calls.clear()
+    seen = dict(b.check_cache._texts)
     cb.render(b)
-    assert calls == []                                            # a second render checks nothing
+    assert calls == [] and b.check_cache._texts == seen           # a second render checks nothing
     hand = cb.Brief(**{**b.__dict__, "check_cache": None})
-    assert cb.render(hand) == page and calls                      # no cache: a new one, every string checked
+    assert cb.render(hand) == page                                # no cache: a new one, every string checked
 
 
 def _names(n, kind, seed):
@@ -976,6 +1041,220 @@ def test_r3_the_whole_screen_at_the_bound_with_distinct_names(kind):
     assert len(b.lines) == m + 1 and elapsed < 2, elapsed
     shown = page.count('name on record: "')
     assert (shown == 0) if kind == "long" else (shown > m // 2)
+
+
+# ------------------------------------------------------------------------- AEGIS round 4 repros (probes/ copied)
+CAMEL_IDS = ["apptDiabetesReview", "noteInsulinDose", "rxBloodThinner", "oncCancerFollowup", "ApptPregnancyScan",
+             "tktChemoSchedule", "callDialysisRide", "ticketSeizurePlan", "prediabetes-check", "antidepressant-refill"]
+
+
+def _stems():
+    words, stack = set(), [(cb._Health()._stems, "")]
+    while stack:
+        node, pre = stack.pop()
+        for k, v in node.items():
+            if k == "$":
+                words.add(pre)
+            else:
+                stack.append((v, pre + k))
+    return sorted(words)
+
+
+def test_r4_camel_case_health_ids_never_reach_the_screen():
+    """probes/camel_id_health.py: ids are never printed, only their references (10 of 10 were on screen)."""
+    recs = [contact()] + [msg(rid, ts(1 + i % 9)) for i, rid in enumerate(CAMEL_IDS)]
+    b = brief(recs, name=None)
+    page = cb.render(b)
+    assert [x for x in CAMEL_IDS if x in page] == []
+    assert all(f"[{ref(x)} message {ts(1 + i % 9)[:10]}]" in page for i, x in enumerate(CAMEL_IDS))
+    assert cited(b) == set(CAMEL_IDS) and {r[0] for r in b.references} == set(CAMEL_IDS)
+
+
+def test_r4_every_stem_as_a_camel_case_id_never_reaches_the_screen():
+    """probes/camel_class_width.py, on the screen: every stem of the letter tree as "appt" + Stem + "Review"."""
+    stems = [w for w in _stems() if w.isalpha()]
+    assert len(stems) > 150
+    ids = ["appt" + w.capitalize() + "Review" for w in stems]
+    page = cb.render(brief([contact()] + [call(x, ts(1)) for x in ids], name=None))
+    assert [x for x in ids if x in page] == [] and all(ref(x) in page for x in ids)
+    assert not any(w in page.casefold() for w in stems if len(w) > 4)
+
+
+def test_r4_the_brief_keeps_every_cited_id_for_linking():
+    recs = [contact(), call("call-1", ts(1), "tr-1", ticket="tkt-1"), summ("tr-1"), ticket("tkt-1", ts(1), "open"),
+            msg("msg-1", ts(2)), reassigned("ev-1", 1759000000), dict(call("call-9", ts(3)), duration_seconds=5),
+            call("call-9", ts(3))]
+    b = brief(recs)
+    assert [r[0] for r in b.references] == sorted(cited(b))
+    got = {r[0]: r[1:] for r in b.references}
+    assert got["call-1"] == (ref("call-1"), "call", "2026-10-01") and got["tr-1"] == (ref("tr-1"), "call_summary", None)
+    assert got["tkt-1"] == (ref("tkt-1"), "ticket", "2026-10-01") and got["msg-1"] == (ref("msg-1"), "message", "2026-10-02")
+    assert got["ev-1"] == (ref("ev-1"), "consent_event", "2025-09-27") and got["call-9"] == (ref("call-9"), "call", None)
+    page = cb.render(b)
+    assert all(rid not in page for rid in got) and all(" ".join(x for x in v if x) in page for v in got.values())
+
+
+def test_r4_the_reference_is_the_stated_digest_and_uses_the_normalised_client():
+    assert cb.reference("client-aaaa", "call-1") == ref("call-1") and len(ref("call-1")) == 12
+    b = brief([contact(), call("call-1", ts(1))], name=None)
+    assert b.client_id == C and ref("call-1") in cb.render(b)
+
+
+def test_r4_two_ids_sharing_a_short_reference_both_get_the_full_digest():
+    seen, pair = {}, None
+    for i in range(400000):
+        r = ref(f"x{i}")
+        if r in seen:
+            pair = (seen[r], f"x{i}")
+            break
+        seen[r] = f"x{i}"
+    assert pair is not None
+    got = cb.references(C, set(pair) | {"call-1"})
+    full = {x: "ref-" + hashlib.sha256(f"{C}:{x}".encode()).hexdigest() for x in pair}
+    assert got == {**full, "call-1": ref("call-1")}
+    page = cb.render(brief([contact()] + [call(x, ts(1)) for x in pair], name=None))
+    assert all(f"[{full[x]} call 2026-10-01]" in page for x in pair) and f"{ref(pair[0])} " not in page
+
+
+def test_r4_no_health_stem_can_be_spelled_by_a_reference():
+    """A reference is "ref-" and hex: its letters are r, e, f and a-f. No stem is spelled with those letters, so by
+    the ASCII shortcut's argument no reading of a reference can match; checked on 20,000 references too."""
+    letters = set("refabcdef")
+    assert [w for w in _stems() if set(w) <= letters] == []
+    h = cb._Health()
+    assert not any(h(ref(f"id-{i}")) or h(f"{ref(f'id-{i}')} call_summary 2026-10-01") for i in range(20000))
+
+
+def test_r4_a_reference_the_check_matches_is_withheld_and_its_type_is_dropped(monkeypatch):
+    b = brief([contact(), call("call-1", ts(1))], name=None)
+    token = ref("call-1")
+    orig = cb._Health.__call__
+    monkeypatch.setattr(cb._Health, "__call__", lambda self, t, deep=True: "call 2026" in t or orig(self, t, deep))
+    assert f"[{token}]" in cb.render(cb.Brief(**{**b.__dict__, "check_cache": None}))
+    monkeypatch.setattr(cb._Health, "__call__", lambda self, t, deep=True: t.startswith("ref-") or orig(self, t, deep))
+    page = cb.render(cb.Brief(**{**b.__dict__, "check_cache": None}))
+    assert "[ref withheld]" in page and token not in page
+
+
+@pytest.mark.parametrize("name", ["Ana Prediabetes", "Ana Di A Be Tes", "Maria Cancerina", "Jo Insulinez",
+                                  "Rosa Asthmaticus", "Luz Chemotti", "Ana Bloodthinner", "Bo Hivel"])
+def test_r4_a_stem_anywhere_inside_a_name_withholds_it(name):
+    """Ruling 2: substring on the folded letters-only form, not only at word starts."""
+    page = cb.render(brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=None))
+    assert f'"{name}"' not in page and "name on record withheld" in page
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=name)
+    assert b.identity == "confirmed" and name not in cb.render(b) and "name withheld" in cb.render(b)
+
+
+def test_r4_every_stem_inside_a_name_withholds_it():
+    """The class, not the case: every stem between other letters, any case, with a separator inside the stem."""
+    for w in _stems():
+        for name in ("Ana Mo" + w + "ez", "Ana " + w.upper() + "X", "Ana " + w[:2] + "-" + w[2:] + "a"):
+            assert cb._shown_name(name) is None, name
+
+
+@pytest.mark.parametrize("mode", ["possible", "long"])
+def test_r4_the_whole_screen_at_the_bound_with_accented_spanish_names(mode):
+    """probes/budget_accented.py: 4,999 calls, each naming its own summary with a distinct accented Spanish name
+    (non-ASCII lines take the regular-expression path). Build + render under 2 s CPU."""
+    import itertools
+    first = ["José", "María", "Jesús", "Andrés", "Ramón", "Inés", "Raúl", "Sofía", "Lucía", "Martín", "Óscar",
+             "Héctor", "Rubén", "Iván", "Julián", "Begoña", "Adrián", "Simón", "Nicolás", "Tomás"]
+    last = ["Núñez", "García", "Pérez", "Gómez", "Hernández", "Martínez", "Rodríguez", "López", "Sánchez", "Ramírez",
+            "Jiménez", "Muñoz", "Gutiérrez", "Díaz", "Vázquez", "Domínguez", "Suárez", "Méndez", "Ibáñez", "Peña"]
+    parts = ["de la", "de los", "del", "y", "de"]
+    if mode == "long":
+        names = [f"{a} {p} {c} {q} {d}" for a, c, d, p, q in itertools.product(first, last, last, parts, parts) if c != d]
+    else:
+        names = [f"{a} {b} {c} {d}" for a, b, c, d in itertools.product(first, first, last, last) if a != b and c != d]
+    random.Random(4).shuffle(names)
+    names = [n for n in names if len(n) <= 40][:(cb.MAX_RECORDS - 1) // 2]
+    recs = [contact()]
+    for i, nm in enumerate(names):
+        recs += [dict(call(f"call-{i:05d}", f"2026-10-{1 + i % 28:02d}T10:{i % 60:02d}:00Z", f"tr-{i:05d}"),
+                      duration_seconds=60 + i), summ(f"tr-{i:05d}", name=nm, need="booking", callback=N,
+                                                     action=f"Call back at {N}.")]
+    elapsed, b, page = _screen(recs, name=None, now="2026-11-10T12:00:00Z")
+    assert len(b.lines) == len(names) + 1 and elapsed < 2, elapsed
+    assert sum(f'"{nm}"' in page for nm in names) > len(names) * 9 // 10
+
+
+def test_r4_non_ascii_text_the_full_check_matches_holds_a_stem_inside():
+    """Evidence for the one surviving shortcut mutant (the shortcut used on non-ASCII text too): no counterexample in
+    6,000 stems with Latin, combining, Greek, Cyrillic and special letters inserted. Not a proof, so the shortcut is
+    kept for ASCII text only."""
+    rnd = random.Random(1)
+    stems, h = _stems(), cb._Health()
+    pool = [chr(c) for c in [*range(0xC0, 0x250), *range(0x300, 0x370), *range(0x370, 0x500),
+                             0x212A, 0x17F, 0x130, 0x131, 0x2019, 0xA0, 0x200B, 0xFB01, 0x1E9E]]
+    for _ in range(6000):
+        w = list(rnd.choice(stems))
+        for _ in range(rnd.randrange(1, 3)):
+            w.insert(rnd.randrange(len(w) + 1), rnd.choice(pool))
+        t = rnd.choice(["", "a ", "x-"]) + "".join(w) + rnd.choice(["", " x", "\u00e9"])
+        if h(t, True):
+            assert h.stem_inside(t), t
+
+
+def test_r4_on_a_shown_name_the_substring_rule_covers_the_deep_check():
+    """Why removing the deep check on names changes no answer (an equivalent mutant, kept as a second check): a name
+    that reaches the check folds to a-z, space, "'", "." and "-" only, so by the shortcut's argument every match of
+    the deep check is a stem inside its letters. Checked on 6,000 generated names around every stem."""
+    rnd = random.Random(7)
+    stems, h = _stems(), cb._Health()
+    for _ in range(6000):
+        w = rnd.choice(stems)
+        k = rnd.randrange(len(w) + 1)
+        body = w[:k] + rnd.choice(["", " ", "-", ".", "'"]) + w[k:]
+        name = " ".join(x.capitalize() for x in (rnd.choice(["Ana", "Jo", "Mo"]) + rnd.choice(["", " "]) + body +
+                                                  rnd.choice(["", "ez", " Ruiz", "s"])).split(" ") if x)
+        shown = cb.display_form(name)
+        if shown is None or not cb._PLAIN_NAME.fullmatch(cb._fold(shown)):
+            continue
+        if h(shown):
+            assert h.stem_inside(shown), name
+
+
+@pytest.mark.parametrize("name", ["Ana Reyes", "José Núñez", "Grace Kim", "Omar Haddad", "Bo Chen", "Lucía Peña"])
+def test_r4_ordinary_names_are_still_shown(name):
+    b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name)], name=name)
+    assert f'name on record "{name}"' in cb.render(b)
+
+
+def test_r4_names_are_all_withheld_when_the_stem_tree_cannot_be_built(monkeypatch):
+    monkeypatch.setattr(cb, "_letter_stems", lambda tree: None)
+    assert cb._shown_name("Ana Reyes") is None
+    assert cb.has_health_term("a diabetes visit") and not cb.has_health_term("a routine visit")
+
+
+def test_r4_the_ascii_shortcut_is_off_when_a_pattern_is_case_sensitive(monkeypatch):
+    """The shortcut's argument needs every pattern case-blind (an upper-case match is no string of the tree)."""
+    monkeypatch.setattr(cb, "_HEALTH_MORE", re.compile(r"\bZqx"))
+    h = cb._Health()
+    assert not h._quick and h("a Zqx visit") and not h("a zqx visit")
+
+
+def test_r4_the_ascii_shortcut_gives_the_answers_of_the_full_check():
+    """The shortcut answers False only when no stem is inside the letters; 6,000 generated ASCII texts (stems cut,
+    glued, spaced and cased) get the same answer with and without it."""
+    rnd = random.Random(4)
+    stems = _stems()
+    texts = []
+    for _ in range(6000):
+        w = rnd.choice(stems)
+        k = rnd.randrange(len(w) + 1)
+        sep = rnd.choice(["", " ", "-", ".", "7", "_", "'", ":"])
+        cut = w[:k] + sep + w[k:] if rnd.random() < 0.5 else w[:max(0, k - 1)] + w[k:]
+        cut = cut.upper() if rnd.random() < 0.3 else cut
+        texts.append(rnd.choice(["", "a ", "x-", "Mo"]) + cut + rnd.choice(["", " x", "s", "-2", "ez"]))
+    fast, slow = cb._Health(), cb._Health()
+    slow._quick = False
+    assert fast._quick
+    for t in texts:
+        for deep in (False, True):
+            assert fast(t, deep) == slow(t, deep), (t, deep)
+            if slow(t, deep):
+                assert fast.stem_inside(t), t
 
 
 # --------------------------------------------------------------------------------------------------- validation
@@ -1117,7 +1396,7 @@ def test_pure_standard_library_no_clock_no_network():
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
     imported = {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | \
         {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    assert imported <= {"__future__", "bisect", "calendar", "re", "unicodedata", "dataclasses", "datetime", "typing",
+    assert imported <= {"__future__", "bisect", "calendar", "hashlib", "re", "unicodedata", "dataclasses", "datetime", "typing",
                         "call_summarizer", "consent_keeper", "lookalikes"}
     text = SRC.read_text(encoding="utf-8")
     for banned in ("datetime.now", "utcnow", "time.time", "today(", "random", "socket", "httpx", "open("):
