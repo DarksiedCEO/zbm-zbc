@@ -3,7 +3,11 @@ SEO-X3 — schema generator and validator (MVP spec v0.1). One job: write the JS
 own structured data, and check JSON-LD a page already carries. Deterministic, standard library only, no network, no
 clock; nothing is published from here (the blocks are a proposal that goes through SEO-X1's approval path).
 
-Generation (``generate``). For each type the page template asks for, in the order asked:
+Generation (``generate``). **Rating generation is OFF by default** (AEGIS X3 round 5): unless the caller passes
+``generate_ratings=True``, no AggregateRating or Review is ever written and each one the client data holds is refused
+(``ratings_generation_off``); it stays off until a later review signs it off. Every other type generates as described
+below, and validation runs every rating check on existing markup either way. For each type the page template asks
+for, in the order asked:
 - Types with rules here: LocalBusiness and the subtypes in ``LOCAL_BUSINESS_TYPES``, Organization, Product (with its
   Offer, AggregateRating and Review), FAQPage and BreadcrumbList. Any other requested type is refused whole
   (``unsupported_type``); a type is never guessed.
@@ -30,10 +34,11 @@ Generation (``generate``). For each type the page template asks for, in the orde
   and a product that ``_Identity.classify`` calls the business (by the client's business name or any business name
   in the page's existing markup) gets no rating or review either (``self_serving_review``; ``business_unverified``
   when it matches a node of an unknown type).
-- **When identity cannot be fully established, no rating is written** (AEGIS X3 round 4): if any existing script on
-  the page cannot be read (unparseable, duplicate keys, a breakout, too deep or too large), a Product gets no
-  AggregateRating and no Review (``identity_unverifiable``); a product whose name shares two consecutive words with
-  a business or unknown name, or that matches an unknown node, gets none either (``business_unverified``). A client
+- **When identity cannot be fully established, no rating is written** (AEGIS X3 rounds 4-5; with the flag on): if any
+  existing script on the page cannot be read (unparseable, duplicate keys, a breakout, too deep or too large, a context
+  object, a name in a form this module cannot read), a Product gets no AggregateRating and no Review
+  (``identity_unverifiable``); a product that ``_Identity.classify`` calls unverified (a shared long word or two words
+  in a row with the business, a match with an unknown node) gets none either (``business_unverified``). A client
   review whose author is the business (``_Identity.authored_by_business``) is refused (``self_serving_review``).
 - **Every block is checked by ``validate`` before it is returned**, together with the page's existing scripts and the
   other new blocks, with the client's business name and the page URL; a block it does not call ``valid`` is not
@@ -162,7 +167,8 @@ KNOWN_OTHER_TYPES = frozenset({"Product", "Offer", "AggregateOffer", "Review", "
 REFUSAL_REASONS = frozenset({"not_on_page", "case_differs", "missing_required", "self_serving_review", "fake_rating",
                              "fake_review", "cannot_verify", "invalid_client_value", "unsafe_text", "unsupported_type",
                              "page_content_unavailable", "client_data_unavailable", "no_client_data",
-                             "type_mismatch", "failed_self_check", "business_unverified", "identity_unverifiable"})
+                             "type_mismatch", "failed_self_check", "business_unverified", "identity_unverifiable",
+                             "ratings_generation_off"})
 HARD_FINDINGS = frozenset({"unparseable_json", "bad_context", "missing_required", "invalid_value",
                            "self_serving_review", "not_on_page", "fake_rating", "script_breakout"})
 REVIEW_FINDINGS = frozenset({"unknown_type", "unknown_property", "page_content_unavailable", "case_differs",
@@ -601,7 +607,8 @@ def _business_block(t: str, biz: Optional[dict], page: _Page):
     return block, out.refusals
 
 
-def _product_block(p: Optional[dict], page: _Page, identity: Optional["_Identity"] = None):
+def _product_block(p: Optional[dict], page: _Page, identity: Optional["_Identity"] = None,
+                   generate_ratings: bool = False):
     out = _Out("Product")
     if p is None:
         out.refuse("*", "no_client_data")
@@ -634,6 +641,8 @@ def _product_block(p: Optional[dict], page: _Page, identity: Optional["_Identity
     own = who != "other"
     own_reason = WHO_FINDING.get(who)
     r = p["rating"]
+    if not generate_ratings:              # AEGIS X3 round 5: rating generation is off until it is signed off
+        own, own_reason = True, "ratings_generation_off"
     if r is not None and own:
         out.refuse("aggregateRating", own_reason)
     elif r is not None:
@@ -755,7 +764,7 @@ def _client_names(p: dict) -> list:
     return [biz["name"]] if biz is not None and biz["name"] is not None else []
 
 
-def _generate(p: dict) -> tuple:
+def _generate(p: dict, generate_ratings: bool = False) -> tuple:
     blocks, refusals = [], []
     page = _Page(p["visible"]) if p["visible"] is not None else None
     try:
@@ -772,7 +781,7 @@ def _generate(p: dict) -> tuple:
         else:
             c = p["client"]
             if t == "Product":
-                block, refs = _product_block(c["product"], page, identity)
+                block, refs = _product_block(c["product"], page, identity, generate_ratings)
             elif t == "FAQPage":
                 block, refs = _faq_block(c["faq"], page)
             elif t == "BreadcrumbList":
@@ -797,8 +806,8 @@ def _generate(p: dict) -> tuple:
 
 # ------------------------------------------------------------------------------------------------ validation
 _KNOWN = {
-    "business": frozenset({"@context", "@type", "@id", "name", "address", "telephone", "url", "logo", "image",
-                           "sameAs", "description", "aggregateRating", "review"}),
+    "business": frozenset({"@context", "@type", "@id", "name", "legalName", "alternateName", "address", "telephone",
+                           "url", "logo", "image", "sameAs", "description", "aggregateRating", "review"}),
     "Product": frozenset({"@type", "@id", "name", "description", "image", "sku", "brand", "offers",
                           "aggregateRating", "review"}),
     "Offer": frozenset({"@type", "price", "priceCurrency"}),
@@ -949,15 +958,103 @@ def _host_fragment(url: str) -> Optional[tuple]:
     return (parts.netloc, parts.fragment) if parts.netloc and parts.fragment else None
 
 
+NAME_FIELDS = ("name", "legalName", "alternateName")
+_CORPORATE = frozenset({"inc", "llc", "ltd", "co", "corp", "company", "group", "the"})
+STOPWORDS = _CORPORATE | frozenset({"and", "for", "with", "from", "your", "our", "this", "that", "https", "http",
+                                    "www", "test"})
+
+
+class _Unreadable(Exception):
+    """A name-ish field in a form this module cannot read."""
+
+
+def _read_names(value) -> list:
+    """Every name a JSON-LD name-ish value holds: a string, a list of strings, {"@value": ...}, a list of @value
+    objects, or a language map ({"en": "...", "es": [...]}); anything else raises ``_Unreadable``."""
+    if value is None:
+        return []
+    if type(value) is str:
+        return [value]
+    if type(value) is list:
+        out = []
+        for v in value:
+            out += _read_names(v) if type(v) is not list else _bad_name()
+        return out
+    if type(value) is dict:
+        if "@value" in value:
+            if type(value["@value"]) is not str or set(value) - {"@value", "@language", "@direction", "@type"}:
+                _bad_name()
+            return [value["@value"]]
+        out = []
+        for lang, v in value.items():           # a language map: every value a string or a list of strings
+            if type(lang) is not str or lang.startswith("@") or not (type(v) is str or (
+                    type(v) is list and all(type(x) is str for x in v))):
+                _bad_name()
+            out += [v] if type(v) is str else list(v)
+        return out
+    return _bad_name()
+
+
+def _bad_name():
+    raise _Unreadable()
+
+
+_CYRILLIC = str.maketrans({"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
+                           "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p",
+                           "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch",
+                           "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"})
+
+
+def _biz_key(name) -> Optional[str]:
+    """A business name with its spelling set aside: NFKC, case folded, Russian Cyrillic transliterated to Latin,
+    accents dropped (NFD, then every Mn mark), punctuation and apostrophes dropped, corporate words (inc, llc, ltd, co,
+    corp, company, group, the) dropped, spaces collapsed. Other scripts are kept as they are (not transliterated)."""
+    if type(name) is not str:
+        return None
+    text = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", name).casefold().translate(_CYRILLIC))
+    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
+    text = "".join(c if c.isalnum() or c.isspace() else ("" if c in "'\u2019" else " ") for c in text)
+    words = [w for w in text.split() if w not in _CORPORATE]
+    return " ".join(words) or None
+
+
+def _keys(name) -> set:
+    """A name's keys: the spaced key and the same key with the spaces removed ("DesertSky" = "Desert Sky")."""
+    k = _biz_key(name)
+    return {k, k.replace(" ", "")} if k else set()
+
+
 def _tokens(name) -> tuple:
-    key = _name_key(name)
-    return tuple(re.findall(r"\w+", key)) if key else ()
+    k = _biz_key(name)
+    return tuple(k.split()) if k else ()
+
+
+def _long_words(text) -> set:
+    """Every word of four letters or more in a string, stopwords aside."""
+    k = _biz_key(text)
+    return {w for w in (k or "").split() if len(w) >= 4 and w.isalpha() and w not in STOPWORDS}
 
 
 def _shares_run(a: tuple, b: tuple) -> bool:
     """Two names share a run of two or more consecutive words."""
     pairs = {a[k:k + 2] for k in range(len(a) - 1)}
     return any(b[k:k + 2] in pairs for k in range(len(b) - 1))
+
+
+def _node_strings(node) -> list:
+    """Every string value anywhere in a node (keys starting with "@" aside, "@id" kept)."""
+    out, stack = [], [node]
+    while stack:
+        x = stack.pop()
+        if type(x) is dict:
+            for k, v in x.items():
+                if not (type(k) is str and k.startswith("@") and k != "@id"):
+                    stack.append(v)
+        elif type(x) is list:
+            stack += x
+        elif type(x) is str:
+            out.append(x)
+    return out
 
 
 _UNREADABLE = object()                  # an existing script whose content the identity rule cannot read
@@ -974,13 +1071,21 @@ class _Identity:
     the page URL and normalised (``_norm_url``); with no page URL (None or ""), a fragment-only @id also matches an
     absolute one with the same fragment.
 
+    Names (AEGIS X3 round 5) are read from ``name``, ``legalName`` and ``alternateName`` in every JSON-LD form: a
+    string, a list of strings, {"@value": ...}, a list of @value objects, or a language map; any other form makes the
+    page unverifiable. Names are compared by ``_keys`` (NFKC, case folded, Russian Cyrillic transliterated, accents and
+    punctuation dropped, corporate words dropped, spaced and unspaced). A node with a name or @id whose type is missing,
+    empty, unreadable or not a known type is unknown; a context object anywhere makes the page unverifiable (it could
+    alias @type, name or @id). Every string of a business or unknown node feeds the word net.
+
     ``classify`` judges a rated item by ITSELF, in this order:
-    - "self": it has a business type, or its own @id is a business @id, or its own name is a business name;
+    - "self": it has a business type, or its own @id is a business @id, or one of its names has a business name's key;
     - "unverifiable": an existing script on the page could not be read (unparseable, duplicate keys, a breakout, too
-      deep or too large), so names or @ids may be hidden;
-    - "unverified": any of its types is not ``Product``; or its own @id or name matches an unknown node; or its @id has
-      the host and fragment of a business or unknown @id without matching it; or its name shares a run of two or more
-      words with a business or unknown name;
+      deep or too large, a context object, a name-ish field in another form), so names or @ids may be hidden;
+    - "unverified": its own name is in a form that cannot be read; any of its types is not ``Product``; or its own @id
+      or name matches an unknown node; or its @id has the host and fragment of a business or unknown @id without
+      matching it; or one of its names shares a word of four letters or more (``STOPWORDS`` aside) with any string of
+      a business or unknown node or the client's name, or a run of two words with a business or unknown name;
     - "other": none of these. A Product whose brand is the business is not the business (own-brand products may be
       rated), as long as its own name does not share two words with the business's name.
 
@@ -988,9 +1093,11 @@ class _Identity:
 
     def __init__(self, names, docs, base_url: Optional[str] = None):
         self.base = _norm_url(base_url) if base_url else None
-        self.names = {k for k in (_name_key(n) for n in names) if k is not None}
+        self.names = set().union(*(_keys(n) for n in names)) if names else set()
         self.ids, self.fragments, self.unknown_names, self.unknown_ids = set(), set(), set(), set()
         self.unreadable = any(d is _UNREADABLE for d in docs)
+        self.raw_names = [n for n in names if type(n) is str]
+        self.words = set().union(*(_long_words(n) for n in self.raw_names)) if self.raw_names else set()
         stack = [d for d in docs if d is not None and d is not _UNREADABLE]
         while stack:
             x = stack.pop()
@@ -999,23 +1106,36 @@ class _Identity:
                 continue
             if type(x) is not dict:
                 continue
-            ts = set(_types(x.get("@type")) or ())
+            if "@context" in x and type(x["@context"]) is not str:
+                self.unreadable = True           # a context object can alias @type, name or @id: not read here
+            raw_type = x.get("@type")
+            ts = set(_types(raw_type) or ())
             ident = x.get("@id") if type(x.get("@id")) is str and x["@id"] else None
-            if ts & BUSINESS_TYPES:
-                if _name_key(x.get("name")) is not None:
-                    self.names.add(_name_key(x.get("name")))
+            try:
+                found = [n for f in NAME_FIELDS for n in _read_names(x.get(f))]
+            except _Unreadable:
+                self.unreadable = True           # a name in a form this module cannot read: identity not established
+                found = []
+            business = bool(ts & BUSINESS_TYPES)
+            # a node whose type is missing, empty, unreadable or not a known non-business type is unknown
+            unknown = not business and (ts - KNOWN_OTHER_TYPES or (not ts and (found or ident is not None)))
+            if raw_type is not None and _types(raw_type) is None:
+                unknown = not business
+            if business or unknown:
+                names_to, ids_to = (self.names, self.ids) if business else (self.unknown_names, self.unknown_ids)
+                for n in found:
+                    names_to |= _keys(n)
+                    self.raw_names.append(n)
                 if ident is not None:
-                    self.ids.add(self.resolve(ident))
-                    self.fragments.add(self.fragment(ident))
-            elif ts - KNOWN_OTHER_TYPES:          # any type the rules do not know, alone or in a list
-                if _name_key(x.get("name")) is not None:
-                    self.unknown_names.add(_name_key(x.get("name")))
-                if ident is not None:
-                    self.unknown_ids.add(self.resolve(ident))
+                    ids_to.add(self.resolve(ident))
+                    if business:
+                        self.fragments.add(self.fragment(ident))
+                for s in _node_strings(x):        # every string of a business-ish node feeds the word net
+                    self.words |= _long_words(s)
             stack += list(x.values())
         self.fragments.discard(None)
         self.host_fragments = {hf for hf in map(_host_fragment, self.ids | self.unknown_ids) if hf}
-        self.name_tokens = [_tokens(n) for n in self.names | self.unknown_names]
+        self.name_tokens = [_tokens(n) for n in self.raw_names]
 
     def resolve(self, ident: str) -> str:
         if self.base is None:
@@ -1040,23 +1160,35 @@ class _Identity:
 
     def classify(self, obj: dict) -> str:
         ts = set(_types(obj.get("@type")) or ())
-        ident, name = obj.get("@id"), obj.get("name")
-        if ts & BUSINESS_TYPES or self._same(ident, self.ids) or _name_key(name) in self.names:
+        ident = obj.get("@id")
+        try:
+            names = [n for f in NAME_FIELDS for n in _read_names(obj.get(f))]
+        except _Unreadable:
+            names, unread = [], True
+        else:
+            unread = False
+        keys = set().union(*(_keys(n) for n in names)) if names else set()
+        if ts & BUSINESS_TYPES or self._same(ident, self.ids) or keys & self.names:
             return "self"
         if self.unreadable:
             return "unverifiable"
-        if ts - PRODUCT_TYPES or self._same(ident, self.unknown_ids) or _name_key(name) in self.unknown_names:
+        if unread or ts - PRODUCT_TYPES or self._same(ident, self.unknown_ids) or keys & self.unknown_names:
             return "unverified"
         if type(ident) is str and ident and _host_fragment(self.resolve(ident)) in self.host_fragments:
             return "unverified"           # the business's host and fragment, another path: a person checks
-        toks = _tokens(name)
-        if any(_shares_run(toks, b) for b in self.name_tokens):
-            return "unverified"
+        for n in names:                   # any shared word of 4+ letters, or two shared words in a row
+            if _long_words(n) & self.words or any(_shares_run(_tokens(n), b) for b in self.name_tokens):
+                return "unverified"
         return "other"
 
     def authored_by_business(self, author) -> bool:
-        return type(author) is dict and (self._same(author.get("@id"), self.ids) or
-                                         _name_key(author.get("name")) in self.names)
+        if type(author) is not dict:
+            return False
+        try:
+            names = _read_names(author.get("name"))
+        except _Unreadable:
+            return True                   # cannot tell who wrote it: fails toward self-serving
+        return self._same(author.get("@id"), self.ids) or any(_keys(n) & self.names for n in names)
 
 
 WHO_FINDING = {"self": "self_serving_review", "unverified": "business_unverified",
@@ -1545,9 +1677,16 @@ def _guard(fn, *args):
         raise ValueError("the input cannot be read") from exc
 
 
-def generate(page: dict) -> tuple:
-    """(blocks, refusals) for one page. See the module docstring for the rules."""
-    return _guard(lambda: _generate(_read_page(page)))
+def _flag(generate_ratings) -> bool:
+    if type(generate_ratings) is not bool:
+        _fail("generate_ratings must be True or False")
+    return generate_ratings
+
+
+def generate(page: dict, generate_ratings: bool = False) -> tuple:
+    """(blocks, refusals) for one page. See the module docstring for the rules. AggregateRating and Review are written
+    only with ``generate_ratings=True``: rating generation is OFF by default until a later review signs it off."""
+    return _guard(lambda: _generate(_read_page(page), _flag(generate_ratings)))
 
 
 def validate(scripts: list, visible: Optional[dict], business_names: Optional[list] = None,
@@ -1615,11 +1754,12 @@ def serialize(block: dict) -> str:
     return _guard(go)
 
 
-def run(page: dict) -> PageResult:
-    """Generation and validation for one page."""
+def run(page: dict, generate_ratings: bool = False) -> PageResult:
+    """Generation and validation for one page (``generate_ratings`` as for ``generate``; validation always runs every
+    rating check on the existing markup)."""
     def go():
         p = _read_page(page)
-        blocks, refusals = _generate(p)
+        blocks, refusals = _generate(p, _flag(generate_ratings))
         validation = _verdicts(p["scripts"], None if p["visible"] is None else _Page(p["visible"]), _client_names(p),
                                p["url"])
         advisories = (FAQ_ADVISORY,) if any(b["@type"] == "FAQPage" for b in blocks) else ()

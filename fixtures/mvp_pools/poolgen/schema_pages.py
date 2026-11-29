@@ -79,7 +79,9 @@ GEN = {
                 "rating_more_visible", "rating_hidden", "review_hidden", "fake_review_source", "fake_review_range",
                 "extra_visible_review", "all_reviews_consistent", "no_client_product", "summary_scale_10",
                 "summary_scale_5_trap", "review_scale_10", "description_breakout", "product_named_as_business",
-                "product_named_as_legal_name", "review_by_business"),
+                "product_named_as_legal_name", "review_by_business",
+                # AEGIS X3 round 5 (generated with the ratings flag on)
+                "markup_name_form", "product_name_variant_self", "product_name_variant_shared"),
     "faq": ("clean", "clean", "space_trap", "answer_differs", "all_answers_differ", "question_hidden", "no_client_faq"),
 }
 KIND_COUNTS = (("product", 128), ("faq", 64), ("home", 64), ("about", 64))
@@ -94,7 +96,9 @@ BUSINESS_MARKUP = ("name_changed", "drop_name", "self_serving_added", "standalon
                    # AEGIS X3 round 4: more ways to write one address, and the near-miss net
                    # (a backslash @id is unit-tested only: the fixture scan cannot read a host written with "\\")
                    "self_by_dot_segment", "self_by_pct_id", "self_by_trailing_dot_id", "self_by_idn_id",
-                   "self_by_near_id")
+                   "self_by_near_id",
+                   # AEGIS X3 round 5: a business node whose type cannot be read
+                   "untyped_business_node", "empty_type_business_node", "alias_context_business_node")
 MARKUP = {
     "home": MARKUP_COMMON + BUSINESS_MARKUP + ("drop_address",),
     "about": MARKUP_COMMON + BUSINESS_MARKUP,
@@ -417,10 +421,15 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict, biz_name: str = "") 
     elif cond == "review_scale_10":
         scale_k = s.below(len(p["reviews"]))
         refusals.append(_refusal(T, "review", "not_on_page", scale_k))
-    elif cond in ("product_named_as_business", "product_named_as_legal_name"):
-        # the client's product carries the business's own name (or the legal name the page's markup gives it)
+    elif cond in ("product_named_as_business", "product_named_as_legal_name", "markup_name_form",
+                  "product_name_variant_self", "product_name_variant_shared"):
+        # the client's product carries the business's own name (or one the page's markup gives it, in any JSON-LD
+        # form, or a spelling variant of it); a product sharing a long word with it is a person's call
         hidden.add("aggregateRating")
-        refusals += [_refusal(T, "aggregateRating", "self_serving_review"), _refusal(T, "review", "self_serving_review")]
+        why = {"product_name_variant_shared": "business_unverified"}.get(cond, "self_serving_review")
+        if cond == "markup_name_form" and vis.get("_unreadable_form"):
+            why = "identity_unverifiable"
+        refusals += [_refusal(T, "aggregateRating", why), _refusal(T, "review", why)]
     elif cond == "review_by_business":          # the business reviewing its own product: shown, never written
         own_k = s.below(len(p["reviews"]))
         p["reviews"][own_k]["author"] = biz_name
@@ -445,7 +454,8 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict, biz_name: str = "") 
             vis["rating_summary"].update(bestRating="5", ratingCount=p["rating"]["reviewCount"] + 7)
     fake = {r["ref"] for r in refusals if r["reason"] in ("fake_review", "not_on_page", "self_serving_review")
             and r["property"] == "review"}
-    emit_reviews = [] if cond.startswith("product_named_as_") else [k for k in shown if k not in fake]
+    emit_reviews = [] if cond.startswith(("product_named_as_", "markup_name_form", "product_name_variant_")) \
+        else [k for k in shown if k not in fake]
     block = _product_block(p, hidden, emit_reviews, shown_price)
     if "*" in {r["property"] for r in refusals}:
         block = None
@@ -524,10 +534,8 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
         prop = UNKNOWN_PROPERTY[kind]
         b[prop] = "Fixture value"
         find = [("unknown_property", [prop])]
-    elif mut == "unknown_type":
-        b["@type"] = s.pick(UNSUPPORTED)
-        if "name" in b:                         # another thing, not a second name for this page's subject
-            b["name"] = "Unrelated Fixture Item"
+    elif mut == "unknown_type":                 # another thing, not a second name for this page's subject
+        b = {"@type": s.pick(UNSUPPORTED), "name": "Unrelated Fixture Item"}
         find = [("unknown_type", ["@type"])]
     elif mut == "unparseable":
         return [(_script(ctx, b)[:-1], [("unparseable_json", [])])]
@@ -623,6 +631,22 @@ def _markup(kind: str, mut: str, s: Stream, block: dict, biz: dict, page_url: st
         b["brand"] = {"@type": "Organization", "@id": "#org", "name": block["brand"]["name"]}
         starred = {"@type": "Product", "@id": "#org", "name": block["name"], "aggregateRating": b["aggregateRating"]}
         return [(_script(ctx, b), []), (_script(ctx, starred), [("self_serving_review", ["aggregateRating"])])]
+    elif mut in ("untyped_business_node", "empty_type_business_node", "alias_context_business_node"):
+        node = {"@id": "#org", "name": biz["name"]}
+        if mut == "empty_type_business_node":
+            node["@type"] = []
+        if mut == "alias_context_business_node":
+            node["t"] = block["@type"]
+            first = (json.dumps({"@context": {"t": "@type"}, **node}),
+                     [("bad_context", ["@context"]), ("unknown_type", ["@type"])])
+            code = "identity_unverifiable"       # a context object could alias anything: not read
+        else:
+            first = (_script(ctx, node), [("unknown_type", ["@type"])])
+            code = "business_unverified"         # a named node of no readable type is unknown
+        review = {"@type": "Review", "itemReviewed": {"@id": "#org"},
+                  "author": {"@type": "Person", "name": s.pick(AUTHORS)},
+                  "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "reviewBody": s.pick(BODIES)}
+        return [first, (_script(ctx, review), [(code, ["itemReviewed"])])]
     elif mut == "unreadable_plus_rated":       # a business script that cannot be read: identity is not established
         broken = ('{"@context": "%s", "@type": "%s", "name": %s, "name": %s}'
                   % (ctx, biz["type"], json.dumps(biz["name"]), json.dumps(biz["name"])))
@@ -708,6 +732,8 @@ NEEDS = {"rating_range": "aggregateRating", "best_equals_value": "aggregateRatin
          "rated_item_mixed_unknown": "review", "rated_item_mixed_business": "review",
          "business_authored_review": "review"}
 UNREADABLE_MARKUP = {"unparseable", "dup_key", "breakout", "unreadable_plus_rated"}
+NAME_FORMS = ("name_list", "name_value", "name_language_map", "legal_name", "alternate_name_list", "unreadable")
+FLAG_OFF_ABLE = ("clean", "space_trap", "price_format_trap")    # product pages generated with the ratings flag off
 
 
 def _row(index: int, find: list[tuple]) -> dict:
@@ -733,12 +759,15 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
     offsets = {k: root.child("markup-offset-" + k).below(len(MARKUP.get(k, MARKUP_BREADCRUMB)))
                for k in (*MARKUP, "bc")}
     turns = {k: 0 for k in offsets}
+    orders = {k: root.child("markup-order-" + k).shuffled(MARKUP[k]) for k in MARKUP}   # a per-seed order per kind
     for i, (kind, cond) in enumerate(_conditions(root)):
         s = root.child(f"page{i}")
         biz = _business(s.child("biz"))
         path = {"home": "", "about": "about", "product": "products/item", "faq": "faq"}[kind]
         page_url = biz["url"] + path
         vis = _visible_base()
+        # the ratings flag: on for product pages, except about half of the plain ones (the default, off)
+        ratings_on = kind == "product" and not (cond in FLAG_OFF_ABLE and s.child("flag").chance(1, 2))
         vis["text"] += list(s.child("filler").shuffled(FILLER)[:2])
         requested: list[str] = []
         blocks: list[dict] = []
@@ -756,6 +785,19 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 p["name"] = biz["name"]
             elif cond == "product_named_as_legal_name":
                 p["name"] = biz["name"] + " Group LLC"
+            elif cond == "markup_name_form":            # a name only the page's markup gives, in some JSON-LD form
+                form = NAME_FORMS[(offsets["bc"] + turns.setdefault("form", 0)) % len(NAME_FORMS)]
+                turns["form"] += 1
+                p["name"] = f"{s.child('form').pick(('Ridgeway', 'Lakeshore', 'Brookside'))} Holdings {i % 90 + 10}"
+                if form == "unreadable":
+                    vis["_unreadable_form"] = True
+            elif cond == "product_name_variant_self":   # the business's name, spelled another way
+                w = biz["name"].split()
+                p["name"] = s.child("variant").pick((biz["name"] + ".", biz["name"] + " Inc",
+                                                     w[0] + w[1] + " " + " ".join(w[2:]),
+                                                     biz["name"].replace("e", "\u00e9", 1)))
+            elif cond == "product_name_variant_shared":  # a long word of the business's name, nothing more
+                p["name"] = biz["name"].split()[0] + " " + s.child("variant").pick(("Shampoo", "Hoodie", "Skillet"))
             client["product"] = p
             requested.append("Product")
             if cond == "no_client_product":
@@ -809,7 +851,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             if cond == "page_unavailable":
                 mut = ms.pick(("valid", "ctx_missing"))
             else:                                # every kind's mutations in turn (a cycle per kind)
-                mut = MARKUP[kind][(offsets[kind] + turns[kind]) % len(MARKUP[kind])]
+                mut = orders[kind][turns[kind] % len(orders[kind])]
                 turns[kind] += 1
             if mut in NEEDS and NEEDS[mut] not in primary:
                 mut = "valid"
@@ -825,7 +867,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 validation.append(_row(len(scripts), find))
                 scripts.append(text)
             marks.append(mut)
-            if mut in UNREADABLE_MARKUP and kind == "product" and blocks and blocks[0]["@type"] == "Product":
+            if ratings_on and mut in UNREADABLE_MARKUP and kind == "product" and blocks \
+                    and blocks[0]["@type"] == "Product":
                 # an existing script that cannot be read hides who the business is: no stars are written
                 blocks[0] = {k: v for k, v in blocks[0].items() if k not in ("aggregateRating", "review")}
                 refusals = [r for r in refusals if not (r["type"] == "Product"
@@ -845,13 +888,38 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                                        "name": p["name"]}))
             validation.append(_row(0, []))
             marks.append("legal_name_org")
+        if cond == "markup_name_form":                # AEGIS X3 round 5: name, legalName, alternateName in every form
+            vis.pop("_unreadable_form", None)
+            org, find = {"@context": CTX_HTTPS, "@type": "Organization", "@id": "#org"}, []
+            alt = p["name"]
+            if form in ("name_list", "name_value", "name_language_map"):
+                org["name"] = {"name_list": [alt], "name_value": {"@value": alt, "@language": "en"},
+                               "name_language_map": {"en": alt}}[form]
+                find = [("invalid_value", ["name"])]
+            else:
+                org["name"] = biz["name"]
+                vis["text"].append(biz["name"])
+                org[{"legal_name": "legalName", "alternate_name_list": "alternateName",
+                     "unreadable": "alternateName"}[form]] = {"legal_name": alt, "alternate_name_list": [alt],
+                                                              "unreadable": {"en": 5}}[form]
+            scripts.append(json.dumps(org))
+            validation.append(_row(0, find))
+            marks.append("name_form_" + form)
+        if not ratings_on and blocks and blocks[0]["@type"] == "Product":
+            # the default: rating generation is off, so no stars are written whatever the page holds
+            blocks[0] = {k: v for k, v in blocks[0].items() if k not in ("aggregateRating", "review")}
+            refusals = [r for r in refusals if not (r["type"] == "Product"
+                                                    and r["property"] in ("aggregateRating", "review"))]
+            pr = client["product"]
+            refusals += [_refusal("Product", prop, "ratings_generation_off") for prop, has in
+                         (("aggregateRating", pr["rating"] is not None), ("review", bool(pr["reviews"]))) if has]
         page_id = common.opaque_id("page", seed, POOL_ID, i)
         pages.append({
             "fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "page_id": page_id, "url": page_url,
             "requested_types": requested, "content_status": content_status, "client_status": client_status,
             "client": None if client_status != "ok" else _client_view(client),
             "visible": None if content_status != "ok" else vis,
-            "existing_jsonld": scripts})
+            "existing_jsonld": scripts, "generate_ratings": ratings_on})
         key.append({"page_id": page_id, "case": f"{kind}/{cond}/bc:{bc_cond}/markup:{'+'.join(marks) or '-'}",
                     "blocks": blocks, "refusals": _sorted_refusals(refusals), "validation": validation})
     return pages, key

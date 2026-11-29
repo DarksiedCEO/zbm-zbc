@@ -176,6 +176,12 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   stars generated on any product page whose markup cannot be read), dot-segment, percent-encoded, trailing-dot and IDN
   forms of the business @id, a near-miss @id (same host and fragment), and a review by the business. The backslash @id
   form is not plantable (the fixture-safety scan cannot read a host written with backslashes).
+- **AEGIS round 5 (Nov 28 2026):** rating generation is off by default in the agent. Each page now carries
+  `generate_ratings` (graders pop it and pass it to `run`); about half of the plain product pages are generated with it
+  off (no ratings, `ratings_generation_off`), the rest with it on. Also planted: business names in markup in six JSON-LD
+  forms (list, @value, language map, legalName, alternateName list, an unreadable form), spelling variants of the
+  business name, a product sharing one long word with it, and named business nodes with no type, an empty type or an
+  aliasing context object. The oracle reads every string of a business-ish node as a candidate name.
 - **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
   exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
   appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count

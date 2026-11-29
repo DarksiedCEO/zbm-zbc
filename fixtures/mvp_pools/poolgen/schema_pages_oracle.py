@@ -50,8 +50,8 @@ SOFT = {"unknown_type", "unknown_property", "page_content_unavailable", "case_di
 NUM = re.compile(r"\d+(\.\d+)?")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 PROPS = {
-    "org": {"@type", "@id", "name", "address", "telephone", "url", "logo", "image", "sameAs", "description",
-            "aggregateRating", "review"},
+    "org": {"@type", "@id", "name", "legalName", "alternateName", "address", "telephone", "url", "logo", "image",
+            "sameAs", "description", "aggregateRating", "review"},
     "Product": {"@type", "@id", "name", "description", "image", "sku", "brand", "offers", "aggregateRating", "review"},
     "Offer": {"@type", "price", "priceCurrency"},
     "AggregateRating": {"@type", "ratingValue", "reviewCount", "ratingCount", "bestRating", "worstRating",
@@ -228,11 +228,13 @@ def _business(t, biz, vis):
     return out, refs
 
 
-def _product(p, vis, ident=None):
+def _product(p, vis, ident=None, ratings=False):
     T, out, refs = "Product", {"@type": "Product"}, []
     who = ident.who({"@type": "Product", "name": p["name"]}) if ident is not None else "other"
     own = who != "other"
     why = WHO.get(who)
+    if not ratings:                      # rating generation is off unless the page's flag turns it on
+        own, why = True, "ratings_generation_off"
     seen = _client_seen(p["name"], vis)
     if seen == "ok":
         out["name"] = p["name"]
@@ -343,7 +345,7 @@ def derive_generation(page: dict) -> tuple[list, list]:
             refs.append(_ref(t, "*", "no_client_data"))
             continue
         if t == "Product":
-            b, r = _product(src, vis, ident)
+            b, r = _product(src, vis, ident, page.get("generate_ratings") is True)
         elif t == "FAQPage":
             b, r = _faq(src, vis)
         elif t == "BreadcrumbList":
@@ -425,20 +427,78 @@ def _two_word_overlap(a, b):
     return any(x in jb.split(" | ") for x in ja)
 
 
-class Ident:
-    """This oracle's identity rule, written apart from the agent's and stricter (AEGIS X3 round 4).
+CORP_WORDS = {"inc", "llc", "ltd", "co", "corp", "company", "group", "the"}
+SKIP_WORDS = CORP_WORDS | {"and", "for", "with", "from", "your", "our", "this", "that", "https", "http", "www", "test"}
+RU = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+              ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t",
+               "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"]))
 
-    Business-ish: the client's business name, and every node anywhere whose types are not all in OTHER_KNOWN (a
-    business type, an unknown type, or a mix). A rated item is "self" when it has a business type or its own name or
-    @id is exactly a business node's (or the client's name); "unverifiable" when any existing script cannot be read;
-    "unverified" when it has any type but Product, or touches ANY business-ish node: the same name or @id, the same
-    host and fragment, or two consecutive words in common; otherwise "other"."""
+
+def _okey(s):
+    """This oracle's own name key: lower case, Russian letters spelled in Latin, marks dropped (NFKD), apostrophes
+    removed, any other non-alphanumeric a space, corporate words dropped."""
+    s = "".join(RU.get(c, c) for c in unicodedata.normalize("NFKC", s).lower())
+    s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+    s = re.sub(r"['\u2019]", "", s)
+    words = [w for w in re.sub(r"[^\w\s]|_", " ", s).split() if w not in CORP_WORDS]
+    return " ".join(words)
+
+
+def _okeys(s):
+    k = _okey(s)
+    return {k, k.replace(" ", "")} - {""}
+
+
+def _owords(s):
+    return {w for w in _okey(s).split() if len(w) >= 4 and w.isalpha() and w not in SKIP_WORDS}
+
+
+def _all_text(node):
+    """Every string anywhere in a node: this oracle reads each one as a name the business may go by."""
+    if type(node) is dict:
+        return [s for k, v in node.items() if k not in ("@type", "@context") for s in _all_text(v)]
+    if type(node) is list:
+        return [s for v in node for s in _all_text(v)]
+    return [node] if type(node) is str else []
+
+
+def _name_list(v):
+    """The names one name-ish value holds, or None when its form is not one JSON-LD allows here."""
+    if v is None:
+        return []
+    if type(v) is str:
+        return [v]
+    if type(v) is list:
+        got = [_name_list(x) if type(x) in (str, dict) else None for x in v]
+        return None if any(g is None for g in got) else [n for g in got for n in g]
+    if type(v) is dict:
+        if "@value" in v:
+            return [v["@value"]] if type(v["@value"]) is str else None
+        vals = list(v.values())
+        if all(type(x) is str or (type(x) is list and all(type(y) is str for y in x)) for x in vals) and \
+                not any(k.startswith("@") for k in v):
+            return [y for x in vals for y in ([x] if type(x) is str else x)]
+    return None
+
+
+class Ident:
+    """This oracle's identity rule, written apart from the agent's and stricter (AEGIS X3 rounds 4-5).
+
+    Business-ish: the client's business name, and every node anywhere whose types are not all in OTHER_KNOWN, or that
+    has no readable type but carries a name or an @id. Every string anywhere in a business-ish node counts as a name
+    it may go by. A rated item is "self" when it has a business type, or its name or @id equals (by this module's key)
+    a string or @id of a business-typed node or the client's name; "unverifiable" when any script cannot be read, holds
+    a context object, or a name-ish field in another form; "unverified" when it has any type but Product, or touches ANY
+    business-ish node: a string or @id equal, the same host and fragment, a shared word of four letters or more, or two
+    consecutive words in common; otherwise "other"."""
 
     def __init__(self, client_names, docs, base, unreadable):
-        self.base = base
-        self.unreadable = unreadable
-        self.biz_names, self.biz_ids = set(client_names), set()
-        self.ish_names, self.ish_ids = set(client_names), set()
+        self.base, self.unreadable = base, unreadable
+        self.biz_keys, self.biz_ids = set(), set()
+        self.ish_keys, self.ish_ids, self.ish_text = set(), set(), list(client_names)
+        for n in client_names:
+            self.biz_keys |= _okeys(n)
+            self.ish_keys |= _okeys(n)
         todo = [d for d in docs if d is not None]
         while todo:
             x = todo.pop()
@@ -447,20 +507,27 @@ class Ident:
                 continue
             if type(x) is not dict:
                 continue
+            if "@context" in x and type(x["@context"]) is not str:
+                self.unreadable = True
+            for f in ("name", "legalName", "alternateName"):
+                if f in x and _name_list(x[f]) is None:
+                    self.unreadable = True
             ts = set(_tlist(x.get("@type")))
-            if ts and not ts <= OTHER_KNOWN:
-                nm = _ikey(x.get("name"))
+            if (ts and not ts <= OTHER_KNOWN) or (not ts and ("name" in x or "@id" in x)):
+                texts = _all_text(x)
                 i = _oid(base, x["@id"]) if type(x.get("@id")) is str and x["@id"] else None
-                if nm:
-                    self.ish_names.add(nm)
+                self.ish_text += texts
+                for t in texts:
+                    self.ish_keys |= _okeys(t)
                 if i:
                     self.ish_ids.add(i)
                 if ts & BUSINESS:
-                    if nm:
-                        self.biz_names.add(nm)
+                    for t in texts:
+                        self.biz_keys |= _okeys(t)
                     if i:
                         self.biz_ids.add(i)
             todo += list(x.values())
+        self.ish_words = set().union(*map(_owords, self.ish_text)) if self.ish_text else set()
 
     def _frag_only_match(self, i):
         """No page URL: "#org" and an absolute ".../#org" are one node."""
@@ -472,18 +539,26 @@ class Ident:
 
     def who(self, obj):
         ts = set(_tlist(obj.get("@type")))
-        nm = _ikey(obj.get("name"))
+        names = []
+        for f in ("name", "legalName", "alternateName"):
+            got = _name_list(obj.get(f))
+            if got is None:
+                return "self" if ts & BUSINESS else ("unverifiable" if self.unreadable else "unverified")
+            names += got
+        keys = set().union(*map(_okeys, names)) if names else set()
         i = obj.get("@id") if type(obj.get("@id")) is str and obj["@id"] else None
         key = _oid(self.base, i) if i else None
-        if ts & BUSINESS or (nm and nm in self.biz_names) or (key and (key in self.biz_ids or
-                                                                       self._frag_only_match(i))):
+        if ts & BUSINESS or keys & self.biz_keys or (key and (key in self.biz_ids or self._frag_only_match(i))):
             return "self"
         if self.unreadable:
             return "unverifiable"
         if ts and ts != {"Product"}:
             return "unverified"
-        if nm and (nm in self.ish_names or any(_two_word_overlap(_words(obj.get("name")), _words(n))
-                                               for n in self.ish_names)):
+        if keys & self.ish_keys:
+            return "unverified"
+        if any(_owords(n) & self.ish_words for n in names):
+            return "unverified"
+        if any(_two_word_overlap(_words2(n), _words2(t)) for n in names for t in self.ish_text):
             return "unverified"
         if key and (key in self.ish_ids or (_hostfrag(key) and _hostfrag(key) in {_hostfrag(k) for k in self.ish_ids})):
             return "unverified"
@@ -493,17 +568,23 @@ class Ident:
         """A review written by the business itself."""
         if type(author) is not dict:
             return False
-        nm = _ikey(author.get("name"))
+        got = _name_list(author.get("name"))
+        if got is None:
+            return True
         i = author.get("@id") if type(author.get("@id")) is str and author["@id"] else None
-        return bool(nm and nm in self.biz_names) or bool(i and (_oid(self.base, i) in self.biz_ids or
-                                                                 self._frag_only_match(i)))
+        return any(_okeys(n) & self.biz_keys for n in got) or bool(i and (_oid(self.base, i) in self.biz_ids or
+                                                                          self._frag_only_match(i)))
+
+
+def _words2(s):
+    return _okey(s).split()
 
 
 def _ident(page, texts):
     names = set()
     client = page["client"]
-    if page["client_status"] == "ok" and client and client["business"] and _ikey(client["business"].get("name")):
-        names.add(_ikey(client["business"]["name"]))
+    if page["client_status"] == "ok" and client and client["business"] and type(client["business"].get("name")) is str:
+        names.add(client["business"]["name"])
     docs, unreadable = [], False
     for t in texts:
         raw = expand(t)
@@ -944,7 +1025,7 @@ def check_script(text: str, vis, ident=None) -> list[tuple]:
     if type(doc) is not dict or "@graph" in doc:
         c.add("unsupported_shape", [])
         return c.out
-    if doc.get("@context") not in CONTEXTS:
+    if type(doc.get("@context")) is not str or doc["@context"] not in CONTEXTS:
         c.add("bad_context", ["@context"])
     ts = _tlist(doc.get("@type"))
     orgs = [t for t in ts if t in BUSINESS]

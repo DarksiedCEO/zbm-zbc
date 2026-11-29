@@ -43,7 +43,7 @@ class Shape(unittest.TestCase):
         for seed in ("dev-a", "dev-b", "dev-c"):
             counts = _cases(schema_pages.generate(seed)[1])
             self.assertEqual(set(counts), want, seed)
-            self.assertTrue(all(n >= 4 for n in counts.values()), (seed, counts))
+            self.assertTrue(all(n >= 3 for n in counts.values()), (seed, counts))
 
     def test_kind_counts(self):
         kinds = Counter(k["case"].split("/")[0] for k in KEY)
@@ -55,7 +55,8 @@ class Shape(unittest.TestCase):
         self.assertEqual(reasons, {"not_on_page", "case_differs", "missing_required", "self_serving_review",
                                    "fake_rating", "fake_review", "unsupported_type", "page_content_unavailable",
                                    "client_data_unavailable", "no_client_data", "unsafe_text",
-                                   "invalid_client_value", "identity_unverifiable"})
+                                   "invalid_client_value", "identity_unverifiable", "business_unverified",
+                                   "ratings_generation_off"})
         codes = {f["code"] for k in rows for v in k["validation"] for f in v["findings"]}
         self.assertEqual(codes, {"unparseable_json", "bad_context", "missing_required", "invalid_value",
                                  "self_serving_review", "not_on_page", "fake_rating", "unknown_type",
@@ -64,7 +65,8 @@ class Shape(unittest.TestCase):
         self.assertEqual({v["verdict"] for k in rows for v in k["validation"]}, {"valid", "invalid", "needs_review"})
         marks = {m for k in rows for m in k["case"].split("markup:")[1].split("+")} - {"-"}
         want = {m for ms in schema_pages.MARKUP.values() for m in ms} | \
-            {"bc_" + m for m in schema_pages.MARKUP_BREADCRUMB} | {"legal_name_org"}
+            {"bc_" + m for m in schema_pages.MARKUP_BREADCRUMB} | {"legal_name_org"} | \
+            {"name_form_" + f for f in schema_pages.NAME_FORMS}
         self.assertEqual(marks, want)
 
     def test_no_schema_org_host_in_any_rendered_file(self):
@@ -119,6 +121,34 @@ class Traps(unittest.TestCase):
         for mark in ("self_by_absolute_id", "self_in_graph", "rating_count_only_more_shown"):     # round 2
             self.assertTrue(any(mark in c for c in cases), mark)
 
+    def test_round_5_ratings_flag_and_identity_cases(self):
+        """Rating generation is off by default; a separate set is generated with it on (AEGIS X3 round 5)."""
+        rows = [(p, k) for seed in ("dev-a", "dev-b", "dev-c") for p, k in zip(*schema_pages.generate(seed))]
+        off = [(p, k) for p, k in rows if k["case"].startswith("product/") and not p["generate_ratings"]]
+        self.assertTrue(off)
+        for p, k in off:
+            for b in k["blocks"]:
+                self.assertFalse({"aggregateRating", "review"} & set(b))
+            if k["blocks"] and p["client"]["product"]["rating"] is not None:
+                self.assertIn(("aggregateRating", "ratings_generation_off"),
+                              {(r["property"], r["reason"]) for r in k["refusals"]})
+        self.assertTrue(any(p["generate_ratings"] and "aggregateRating" in b for p, k in rows for b in k["blocks"]))
+        self.assertTrue(all(type(p["generate_ratings"]) is bool for p, k in rows))
+        forms = {m for p, k in rows for m in _marks(k) if m.startswith("name_form_")}
+        self.assertEqual(forms, {"name_form_" + f for f in schema_pages.NAME_FORMS})
+        for cond, reasons in (("markup_name_form", {"self_serving_review", "identity_unverifiable"}),
+                              ("product_name_variant_self", {"self_serving_review"}),
+                              ("product_name_variant_shared", {"business_unverified"})):
+            got = [k for p, k in rows if k["case"].split("/")[1] == cond]
+            self.assertTrue(got, cond)
+            for k in got:
+                self.assertTrue({r["reason"] for r in k["refusals"] if r["property"] == "aggregateRating"} <= reasons)
+                self.assertNotIn("aggregateRating", k["blocks"][0])
+        found = {(m, f["code"]) for p, k in rows for m in _marks(k) for v in k["validation"] for f in v["findings"]}
+        for m, code in (("untyped_business_node", "business_unverified"), ("empty_type_business_node",
+                        "business_unverified"), ("alias_context_business_node", "identity_unverifiable")):
+            self.assertIn((m, code), found)
+
     def test_round_4_cases_are_planted(self):
         """K1 (["Product", X]), K2 (an unreadable script), URL forms, the near-miss net, the business as author."""
         rows = [(p, k) for seed in ("dev-a", "dev-b", "dev-c") for p, k in zip(*schema_pages.generate(seed))]
@@ -137,7 +167,7 @@ class Traps(unittest.TestCase):
             got = finds(mark)
             self.assertTrue(got, mark)
             self.assertTrue(all(want in g for g in got), mark)
-        unreadable = [k for p, k in rows if k["case"].startswith("product/") and
+        unreadable = [k for p, k in rows if k["case"].startswith("product/") and p["generate_ratings"] and
                       set(_marks(k)) & schema_pages.UNREADABLE_MARKUP and k["blocks"]]
         self.assertTrue(unreadable)     # K2: generation writes no stars on these pages
         for k in unreadable:
@@ -198,7 +228,8 @@ class Traps(unittest.TestCase):
     def test_double_spaces_are_formatting(self):
         for page, k in self._rows("space_trap"):
             self.assertTrue(k["blocks"])
-            self.assertFalse([r for r in k["refusals"] if r["type"] != "BreadcrumbList"])
+            self.assertFalse([r for r in k["refusals"] if r["type"] != "BreadcrumbList"
+                              and r["reason"] != "ratings_generation_off"])
 
     def test_self_serving_reviews_are_shown_on_the_page_and_still_refused(self):
         rows = self._rows("self_serving")

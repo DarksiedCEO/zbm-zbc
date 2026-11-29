@@ -1799,3 +1799,38 @@ rating is `needs_review`.** Each case is in the agent, planted in the pool (X3 p
   a person); an Organization-typed review author counts as a business node, so its name joins the identity; the pool's
   `unknown_type` mutation now renames the node "Unrelated Fixture Item".
 Bars after round 4 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 5 for SEO-X3 (Nov 28 2026, Inquisitor on 067baa6c): every earlier repro held and fresh seeds were clean;
+one High and three review items. **Lead decision: rating generation is OFF by default.** `generate(page,
+generate_ratings=False)` and `run(page, generate_ratings=False)`: with the flag off (the default; it must be exactly a
+bool) no AggregateRating or Review is ever generated, and each one the client data holds is refused
+(`ratings_generation_off`); every other type generates as before, and the validator runs every rating check on
+existing markup either way. **Rating generation stays off until a later review signs it off.** The ON path is kept as
+safe as it can be made:
+- **High: business names in markup** are read from `name`, `legalName` and `alternateName` in every JSON-LD form
+  (string, list of strings, `{"@value": ...}`, list of @value objects, language map); any other form makes identity
+  unverifiable for the page (no generated ratings; ratings in markup `identity_unverifiable`). Pool: generation class
+  `markup_name_form`, planting all six forms (`name_form_*`).
+- **Name variants** are compared by a normalised key (NFKC, case folding, accents dropped, punctuation and apostrophes
+  dropped, corporate words inc/llc/ltd/co/corp/company/group/the dropped, spaces collapsed, and with spaces removed):
+  equal keys are self-serving; any shared non-stopword word of four letters or more is `business_unverified`. Russian
+  Cyrillic is transliterated to Latin before comparing ("Зенит Дентал" = "Zenit Dental"); other scripts are not
+  transliterated (disclosed). Pool: `product_name_variant_self` (".", " Inc", joined words, an accent),
+  `product_name_variant_shared`.
+- **Nodes of no readable type**: a node with a name or @id whose type is missing, `[]`, unreadable or unknown is an
+  unknown node (a rating matching it is `business_unverified`, generation writes none); a context object anywhere makes
+  the page unverifiable (it could alias @type, name or @id). Pool: `untyped_business_node`, `empty_type_business_node`,
+  `alias_context_business_node`.
+- **Oracle**: the object-@context crash is fixed; its name reading now deliberately differs: it reads EVERY string
+  anywhere in a business-ish node as a candidate name (for "self" and for the word net), with its own key function.
+  On the pool it agrees with the agent exactly. The documented difference: a product named exactly like a non-name
+  string of a business node (its street, say) is self-serving to the oracle and `business_unverified` to the agent
+  (neither valid). `test_the_agent_never_calls_valid_a_rating_the_independent_oracle_does_not` runs on the round-4 and
+  round-5 hand-made cases and passes; `test_the_documented_difference_from_the_oracle` pins the known difference.
+- **Pool key**: pages carry a `generate_ratings` field (graders strip it from the page and pass it as the argument);
+  about half of the plain product pages (`clean`, `space_trap`, `price_format_trap`) are generated with the flag off
+  (no ratings, `ratings_generation_off`), every other product page with it on. The `unknown_type` markup is now a bare
+  node; markup mutations take a per-seed order per page kind.
+Bars after round 5 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+Note for graders: the pool's page records now hold `generate_ratings`; a harness that passes the page dict to `run`
+unchanged gets ValueError (unknown field) and must pop it and pass it as the argument.
