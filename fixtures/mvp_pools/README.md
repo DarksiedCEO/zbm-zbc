@@ -186,6 +186,9 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   keys names under both lower() and casefold(), drops marks before case, and sends other-script names to a person; the
   mark, ß and other-script cases are not plantable here (fixture-safety scan) and are unit- and property-tested in
   seo-py.
+- **AEGIS round 7 (Nov 28 2026):** identity is compared in ASCII only in both the agent and the oracle (any character
+  above U+007F in a name, with a business present, goes to a person); the accented `product_name_variant_self` case is
+  now `business_unverified` in the key.
 - **Rule edges on the DEV seeds:** shown reviews exactly one more than the count are planted on every seed; a rating of
   exactly 5.0 and a count of exactly 1 appear on dev-a and dev-c only; a half-up rounding tie with every review shown
   appears on dev-b only; a rating of exactly 1.0 is never planted (the agent's unit tests cover the range and count

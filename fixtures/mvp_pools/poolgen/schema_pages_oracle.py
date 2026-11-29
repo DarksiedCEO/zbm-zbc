@@ -429,56 +429,40 @@ def _two_word_overlap(a, b):
 
 CORP_WORDS = {"inc", "llc", "ltd", "co", "corp", "company", "group", "the"}
 SKIP_WORDS = CORP_WORDS | {"and", "for", "with", "from", "your", "our", "this", "that", "https", "http", "www", "test"}
-def _strip_marks(s):
-    """Drop combining marks (NFKD, unicodedata.combining), repeated until nothing changes."""
-    for _ in range(8):
-        t = unicodedata.normalize("NFKC", "".join(c for c in unicodedata.normalize("NFKD", s)
-                                               if not unicodedata.combining(c)))
-        if t == s:
-            break
-        s = t
-    return s
+def _odd(s):
+    """AEGIS X3 round 7: this oracle compares ASCII only. Any code point above 127 (after NFKC) is a name it will not
+    compare."""
+    return any(ord(c) > 127 for c in unicodedata.normalize("NFKC", s))
 
 
-def _okey_with(s, lower):
-    """This oracle's own name key with one case rule (lower() or casefold()): marks dropped first, apostrophes
-    removed, any other non-alphanumeric a space, corporate words dropped."""
-    s = _strip_marks(lower(_strip_marks(unicodedata.normalize("NFKC", s))))
-    s = re.sub(r"['\u2019]", "", s)
-    words = [w for w in re.sub(r"[^\w\s]|_", " ", s).split() if w not in CORP_WORDS]
-    return " ".join(words)
-
-
-def _okey(s):
-    return _okey_with(s, str.casefold)
-
-
-def _okeys(s):
-    """Keys under BOTH case rules (lower() and casefold()), spaced and joined: any one matching flags it, so the
-    oracle stays at least as strict as a reader using either rule (AEGIS X3 round 6: "Großhaus" / "Grosshaus")."""
-    out = set()
-    for low in (str.lower, str.casefold):
-        k = _okey_with(s, low)
-        out |= {k, k.replace(" ", "")}
-    return out - {""}
-
-
-def _owords(s):
-    """Words of four or more letters and digits with a letter in them ("Studio54"), under both case rules."""
-    out = set()
-    for low in (str.lower, str.casefold):
-        out |= {w for w in _okey_with(s, low).split()
-                if len(w) >= 4 and w.isalnum() and re.search(r"[^\W\d_]", w) and w not in SKIP_WORDS}
+def _oforms(s):
+    """The name's word lists: lower case, only [a-z0-9] and spaces kept (other characters dropped, and, as a second
+    reading, made spaces), corporate words dropped (the full list when nothing else is left)."""
+    if _odd(s):
+        return []
+    t = unicodedata.normalize("NFKC", s).lower()
+    out = []
+    for repl in ("", " "):
+        words = re.sub(r"[^a-z0-9 ]", repl, t).split()
+        kept = [w for w in words if w not in CORP_WORDS]
+        if words:
+            out.append(kept or words)
     return out
 
 
-def _odd(s):
-    """Characters this oracle will not compare: marks left after stripping, or letters and digits outside Latin and
-    ASCII."""
-    t = _strip_marks(_strip_marks(unicodedata.normalize("NFKC", s)).casefold())
-    if any(unicodedata.combining(c) for c in unicodedata.normalize("NFKD", t)):
-        return True
-    return any(c.isalnum() and not (("0" <= c <= "9") or "LATIN" in unicodedata.name(c, "")) for c in t)
+def _okey(s):
+    f = _oforms(s)
+    return " ".join(f[0]) if f else ""
+
+
+def _okeys(s):
+    """Whole keys, spaced and joined, of both readings."""
+    return {k for w in _oforms(s) for k in (" ".join(w), "".join(w))} - {""}
+
+
+def _owords(s, least=4):
+    """Words of `least` or more characters with a letter in them ("Studio54"), stopwords aside."""
+    return {w for f in _oforms(s) for w in f if len(w) >= least and re.search(r"[a-z]", w) and w not in SKIP_WORDS}
 
 
 def _all_text(node):
@@ -524,6 +508,8 @@ class Ident:
         self.base, self.unreadable = base, unreadable
         self.biz_keys, self.biz_ids = set(), set()
         self.ish_keys, self.ish_ids, self.ish_text = set(), set(), list(client_names)
+        self.short_names = list(client_names)
+        self.corp_words = set()
         for n in client_names:
             self.biz_keys |= _okeys(n)
             self.ish_keys |= _okeys(n)
@@ -542,6 +528,9 @@ class Ident:
                     self.unreadable = True
             ts = set(_tlist(x.get("@type")))
             if (ts and not ts <= OTHER_KNOWN) or (not ts and ("name" in x or "@id" in x)):
+                for f in ("name", "legalName", "alternateName"):   # short business names add short words
+                    for n in _name_list(x.get(f)) or []:
+                        self.short_names.append(n)
                 texts = _all_text(x)
                 i = _oid(base, x["@id"]) if type(x.get("@id")) is str and x["@id"] else None
                 self.ish_text += texts
@@ -556,6 +545,12 @@ class Ident:
                         self.biz_ids.add(i)
             todo += list(x.values())
         self.ish_words = set().union(*map(_owords, self.ish_text)) if self.ish_text else set()
+        for n in self.short_names:                    # a name with at most one long word: its 2+ words count too
+            if len(_owords(n)) <= 1:
+                self.ish_words |= _owords(n, 2)
+                forms = _oforms(n)
+                if forms and set(forms[0]) <= CORP_WORDS:   # only corporate words: all of them count
+                    self.corp_words |= {w for f in forms for w in f if len(w) >= 2}
         self.any_business = bool(self.ish_text or self.ish_ids)
         self.odd = any(_odd(t) for t in self.ish_text)
 
@@ -588,9 +583,9 @@ class Ident:
             return "unverified"
         if keys & self.ish_keys:
             return "unverified"
-        if any(_owords(n) & self.ish_words for n in names):
+        if any(_owords(n, 2) & self.ish_words or {w for f in _oforms(n) for w in f} & self.corp_words for n in names):
             return "unverified"
-        if any(_two_word_overlap(_words2(n), _words2(t)) for n in names for t in self.ish_text):
+        if any(_two_word_overlap(a, b) for n in names for t in self.ish_text for a in _words2(n) for b in _words2(t)):
             return "unverified"
         if key and (key in self.ish_ids or (_hostfrag(key) and _hostfrag(key) in {_hostfrag(k) for k in self.ish_ids})):
             return "unverified"
@@ -609,7 +604,7 @@ class Ident:
 
 
 def _words2(s):
-    return _okey(s).split()
+    return [w for f in _oforms(s) for w in [f]]
 
 
 def _ident(page, texts):

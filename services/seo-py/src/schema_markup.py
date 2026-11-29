@@ -1001,63 +1001,76 @@ def _bad_name():
     raise _Unreadable()
 
 
-_MARKS = frozenset({"Mn", "Mc", "Me"})
+_ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 
-def _fold(text: str) -> str:
-    """NFKC, then until stable: NFD, every combining mark (Mn, Mc, Me) dropped, case folded, NFKC (AEGIS X3 round 6:
-    U+0345 folds to a Greek iota, so marks go before case folding, and the round repeats until nothing changes)."""
-    t = unicodedata.normalize("NFKC", text)
-    for _ in range(8):
-        u = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) not in _MARKS)
-        u = unicodedata.normalize("NFKC", u.casefold())
-        if u == t:
-            break
-        t = u
-    return t
+def _nonascii(text) -> bool:
+    """AEGIS X3 round 7 (lead decision): identity is compared in ASCII only. A name holding ANY character above
+    U+007F after NFKC (an accent, a mark, a dotless i, a small capital, a stroke letter, a Unicode hyphen or dot,
+    another script) is not compared: with a business on the page it is ``business_unverified`` (a person checks)."""
+    return type(text) is str and any(ord(c) > 127 for c in unicodedata.normalize("NFKC", text))
 
 
-def _suspect(text) -> bool:
-    """A name the key cannot be trusted on: after folding, a combining mark is left, or a letter or digit is not a
-    Latin letter or an ASCII digit (Greek, Cyrillic, Armenian look-alikes, other scripts, other digits). US-market MVP:
-    over-blocking such names is accepted."""
-    if type(text) is not str:
-        return False
-    t = _fold(text)
-    if any(unicodedata.category(c) in _MARKS for c in unicodedata.normalize("NFD", t)):
-        return True
-    return any(c.isalnum() and not (c in "0123456789" or unicodedata.name(c, "").startswith("LATIN")) for c in t)
+def _word_forms(name) -> list:
+    """An ASCII name's words two ways: every ASCII punctuation mark a word break, and every one removed ("Gr-oup" is
+    "group"); each with corporate words (inc, llc, ltd, co, corp, company, group, the) dropped after splitting, or the
+    full word list when nothing else is left ("The Company Inc"). Empty for a name that is not ASCII after NFKC."""
+    if type(name) is not str or _nonascii(name):
+        return []
+    text = unicodedata.normalize("NFKC", name).lower()
+    out = []
+    for joiner in (" ", ""):
+        words = "".join(joiner if c in _ASCII_PUNCT else c for c in text).split()
+        kept = [w for w in words if w not in _CORPORATE]
+        if words:
+            out.append(kept or words)
+    return out
 
 
 def _biz_key(name) -> Optional[str]:
-    """A business name with its spelling set aside: ``_fold`` (marks dropped, case folded, repeated until stable),
-    punctuation and apostrophes dropped, corporate words (inc, llc, ltd, co, corp, company, group, the) dropped, spaces
-    collapsed. Names in other scripts are not transliterated: ``_suspect`` sends them to a person instead."""
-    if type(name) is not str:
-        return None
-    text = _fold(name)
-    text = "".join(c if c.isalnum() or c.isspace() else ("" if c in "'\u2019" else " ") for c in text)
-    words = [w for w in text.split() if w not in _CORPORATE]
-    return " ".join(words) or None
+    forms = _word_forms(name)
+    return " ".join(forms[0]) if forms else None
 
 
 def _keys(name) -> set:
-    """A name's keys: the spaced key and the same key with the spaces removed ("DesertSky" = "Desert Sky")."""
-    k = _biz_key(name)
-    return {k, k.replace(" ", "")} if k else set()
+    """A name's keys, in both word forms: spaced, and with the spaces removed ("DesertSky" = "Desert Sky")."""
+    out = set()
+    for words in _word_forms(name):
+        out |= {" ".join(words), "".join(words)}
+    return out - {""}
 
 
-def _tokens(name) -> tuple:
-    k = _biz_key(name)
-    return tuple(k.split()) if k else ()
+def _tokens(name) -> list:
+    return [tuple(w) for w in _word_forms(name)]
+
+
+def _words_of(text, least: int) -> set:
+    return {w for words in _word_forms(text) for w in words
+            if len(w) >= least and w.isalnum() and any(c.isalpha() for c in w) and w not in STOPWORDS}
 
 
 def _long_words(text) -> set:
     """Every word of four characters or more (letters and digits, at least one letter: "Studio54", not a ZIP code) in
     a string, stopwords aside."""
-    k = _biz_key(text)
-    return {w for w in (k or "").split() if len(w) >= 4 and w.isalnum() and any(c.isalpha() for c in w)
-            and w not in STOPWORDS}
+    return _words_of(text, 4)
+
+
+def _name_words(name) -> set:
+    """The words a business NAME adds to the word net: its long words; and, when it has at most one long word that is
+    not a corporate word ("ABC Dental", "ABC Co"), also its words of two characters or more; for a name made only of
+    corporate words ("The Company Inc"), all of its words."""
+    long = _long_words(name)
+    if len(long) > 1:
+        return long
+    return long | _words_of(name, 2)
+
+
+def _corporate_only_words(name) -> set:
+    """The words of a business name made only of corporate words ("The Company Inc"), else nothing."""
+    forms = _word_forms(name)
+    if forms and all(w in _CORPORATE for w in forms[0]):
+        return {w for words in forms for w in words if len(w) >= 2}
+    return set()
 
 
 def _shares_run(a: tuple, b: tuple) -> bool:
@@ -1098,8 +1111,9 @@ class _Identity:
 
     Names (AEGIS X3 round 5) are read from ``name``, ``legalName`` and ``alternateName`` in every JSON-LD form: a
     string, a list of strings, {"@value": ...}, a list of @value objects, or a language map; any other form makes the
-    page unverifiable. Names are compared by ``_keys`` (``_fold``: combining marks dropped before case folding, repeated
-    until stable; punctuation dropped, corporate words dropped, spaced and unspaced; no transliteration). A node with a name or @id whose type is missing,
+    page unverifiable. Names are compared in ASCII only (AEGIS X3 round 7): ``_keys`` lower-cases an ASCII name, reads it
+    two ways (every ASCII punctuation mark a word break, and every one removed), drops corporate words after splitting
+    (keeping the full name when nothing else is left), and keys it spaced and unspaced. A node with a name or @id whose type is missing,
     empty, unreadable or not a known type is unknown; a context object anywhere makes the page unverifiable (it could
     alias @type, name or @id). Every string of a business or unknown node feeds the word net.
 
@@ -1109,10 +1123,11 @@ class _Identity:
       deep or too large, a context object, a name-ish field in another form), so names or @ids may be hidden;
     - "unverified": its own name is in a form that cannot be read; any of its types is not ``Product``; or its own @id
       or name matches an unknown node; or its @id has the host and fragment of a business or unknown @id without
-      matching it; or, when the page or client has a business, any of its names or any string of a business-ish node is
-      ``_suspect`` (a combining mark left after folding, or a letter or digit that is not Latin or ASCII); or one of
-      its names has the key of any string of a business-ish node, or shares a word of four or more letters and digits
-      (at least one letter; ``STOPWORDS`` aside) or a run of two words with any such string or the client's name;
+      matching it; or, when the page or client has a business, any of its names, any string of a business-ish node or
+      the client's name holds a character above U+007F after NFKC (``_nonascii``); or one of its names has the key of
+      any string of a business-ish node, or shares a word of the word net (words of four or more letters and digits
+      with a letter, ``STOPWORDS`` aside, from every such string; and every word of two or more characters of a
+      business name that has no longer word) or a run of two words with any such string or the client's name;
     - "other": none of these. A Product whose brand is the business is not the business (own-brand products may be
       rated), as long as its own name shares no long word or two-word run with the business's strings.
 
@@ -1164,9 +1179,13 @@ class _Identity:
         self.fragments.discard(None)
         self.host_fragments = {hf for hf in map(_host_fragment, self.ids | self.unknown_ids) if hf}
         self.words = set().union(*map(_long_words, self.strings)) if self.strings else set()
+        self.corporate_words = set()
+        for n in self.raw_names:                   # short business names: their short words count too
+            self.words |= _name_words(n)
+            self.corporate_words |= _corporate_only_words(n)
         self.string_keys = set().union(*map(_keys, self.strings)) if self.strings else set()
-        self.name_tokens = [_tokens(n) for n in self.strings]
-        self.suspect = any(_suspect(s) for s in self.strings)
+        self.name_tokens = [t for n in self.strings for t in _tokens(n)]
+        self.nonascii = any(_nonascii(s) for s in self.strings)
 
     def resolve(self, ident: str) -> str:
         if self.base is None:
@@ -1205,14 +1224,15 @@ class _Identity:
             return "unverifiable"
         if unread or ts - PRODUCT_TYPES or self._same(ident, self.unknown_ids) or keys & self.unknown_names:
             return "unverified"
-        if self.has_business and (self.suspect or any(_suspect(n) for n in names)):
-            return "unverified"           # a name in another script or with marks left: the key cannot be trusted
+        if self.has_business and (self.nonascii or any(_nonascii(n) for n in names)):
+            return "unverified"           # identity is compared in ASCII only: anything else goes to a person
         if type(ident) is str and ident and _host_fragment(self.resolve(ident)) in self.host_fragments:
             return "unverified"           # the business's host and fragment, another path: a person checks
         if keys & self.string_keys:       # the same as any string of a business-ish node
             return "unverified"
-        for n in names:                   # any shared word of 4+ characters, or two shared words in a row
-            if _long_words(n) & self.words or any(_shares_run(_tokens(n), b) for b in self.name_tokens):
+        for n in names:                   # any shared word of the net, or two shared words in a row
+            if _words_of(n, 2) & self.words or any(_shares_run(t, b) for t in _tokens(n) for b in self.name_tokens) \
+                    or {w for f in _word_forms(n) for w in f} & self.corporate_words:
                 return "unverified"
         return "other"
 

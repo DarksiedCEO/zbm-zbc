@@ -432,6 +432,8 @@ def _page_product(cond: str, s: Stream, p: dict, vis: dict, biz_name: str = "") 
                "product_digit_word": "business_unverified"}.get(cond, "self_serving_review")
         if cond == "markup_name_form" and vis.get("_unreadable_form"):
             why = "identity_unverifiable"
+        if any(ord(c) > 127 for c in p["name"]):   # round 7: identity is compared in ASCII only
+            why = "business_unverified"
         refusals += [_refusal(T, "aggregateRating", why), _refusal(T, "review", why)]
     elif cond == "review_by_business":          # the business reviewing its own product: shown, never written
         own_k = s.below(len(p["reviews"]))

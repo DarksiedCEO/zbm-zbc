@@ -1863,3 +1863,30 @@ live; each is fixed and unit-tested:
   ASCII and the Spanish letters); they are covered by unit tests and the randomised property test. `product_digit_word`
   is planted.
 Bars after round 6 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 7 for SEO-X3 (Nov 28 2026, Inquisitor on 698c797d): the flag-OFF path is clean; three Highs (two reaching
+the validator). **Lead decision: the identity comparison is ASCII-only and fails closed.**
+- **x1 / x2** whenever the page or client has a business, a rated item's name, any business name, the client's name
+  or any string of a business-ish node holding ANY character above U+007F after NFKC (accents, marks, dotless i, small
+  capitals, stroke letters, Latin alpha, every Unicode hyphen or dot, other scripts) is `business_unverified`
+  (`needs_review`); generation writes no stars. The `_suspect` / `_fold` Latin-name heuristic is deleted. Inside
+  ASCII, names are lower-cased and read two ways, every ASCII punctuation mark a word break and every one removed
+  ("Gr-oup" is "group"), corporate words dropped after splitting, keyed spaced and unspaced. **Disclosed:** every
+  accented or non-Latin business or product name ("Café Zenith", "Großhaus", "東京歯科") goes to a person; accepted
+  for the US-market MVP. Compatibility forms NFKC maps to ASCII (full-width, mathematical, circled letters) are
+  compared as ASCII. Not plantable in the pool (the fixture-safety scan admits only printable ASCII and the Spanish
+  letters, so only the é variant of `product_name_variant_self` is planted, now `business_unverified`).
+- **x3** the oracle's rule is rewritten as its own simple ASCII rule: any code point above 127 (after NFKC) in a
+  business-ish string or a rated item's name, with a business present, is unverified; names are lower-cased, only
+  [a-z0-9] and spaces kept (other characters dropped, and as a second reading made spaces), compared by whole keys,
+  shared words of four or more characters, and two-word runs. Checks before commit: every assigned code point from
+  U+0080 to U+2FFFF (146,682) inserted inside the business's name: 0 valid and 0 disagreements between agent and
+  oracle; the round-7 `u7_corpus` (594 rows): 0 leaks, 0 oracle-less-safe, 0 agent-less-strict; the randomised property
+  test (now with the u7/sweep7 code points: U+20DD, U+FE0F, U+034F, U+180B, ı, ᴅ, ø, ɑ, stroke letters, Unicode
+  hyphens and dots, more scripts) asserts both directions in the suite (1,800 pairs) and found 0 disagreements in a
+  6,000-pair run.
+- **Corporate-only and short names**: a name made only of corporate words keys on its full words ("The Company Inc"),
+  and those words are matched; a business name with at most one long word adds its words of two or more characters
+  to the word net ("ABC Dental": "abc" catches "ABC Whitening Kit"). Agent and oracle apply the same rule in their
+  own code.
+Bars after round 7 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

@@ -1317,7 +1317,8 @@ def test_l1_a_name_in_a_form_that_cannot_be_read_means_identity_is_unverifiable(
 
 @pytest.mark.parametrize("business, product_name, verdict", [
     ("Zenith", "Zenith.", "invalid"), ("Zenith", "Zenith Inc", "invalid"), ("Zenith Dental", "Zenith", "needs_review"),
-    ("Desert Sky Dental", "DesertSky Dental", "invalid"), ("Café Zenith", "Cafe Zenith", "invalid"),
+    ("Desert Sky Dental", "DesertSky Dental", "invalid"),
+    ("Café Zenith", "Cafe Zenith", "needs_review"),         # round 7: ASCII only, an accented name goes to a person
     ("O'Brien Dental", "OBrien Dental", "invalid"),
     ("Зенит Дентал", "Zenit Dental", "needs_review"),       # round 6: another script goes to a person, no transliteration
     ("The Zenith Company", "zenith", "invalid"), ("Zenith Dental", "Zenith Floss", "needs_review")])
@@ -1423,11 +1424,12 @@ def _rated_pair(business, product_name):
 
 @pytest.mark.parametrize("product_name", ["Desertͅ Sky Dentalͅ", "DesertͅSkyͅDental",
                                           "Desert Sky Dentaĺ", "Desert Sky Dental⃝"])
-def test_m1_marks_are_dropped_before_case_folding(product_name):
+def test_m1_marks_are_never_compared_round_7(product_name):
+    """Round 7 (lead decision): any character above U+007F after NFKC is not compared; a person checks."""
     texts, vis = _rated_pair("Desert Sky Dental", product_name)
     v = sm.validate(texts, vis, ["Desert Sky Dental"], R4_URL)[1]
-    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
-    assert _oracle_verdicts(texts, vis, ["Desert Sky Dental"])[1] != "valid"
+    assert v.verdict == "needs_review" and sm.Finding("business_unverified", ("aggregateRating",)) in v.findings
+    assert _oracle_verdicts(texts, vis, ["Desert Sky Dental"])[1] == "needs_review"
     p = page(types=("Product",), client={"business": biz(name="Desert Sky Dental", type=None),
                                          "product": product(name=product_name)},
              vis=visible(text=visible()["text"] + [product_name]))
@@ -1474,12 +1476,10 @@ def test_m2_a_number_alone_is_not_a_name_word():
 
 @pytest.mark.parametrize("business, product_name", [("Großhaus", "Grosshaus"), ("Weißstein", "WEISSSTEIN"),
                                                     ("Strauß", "Strauss")])
-def test_m3_eszett_both_readers_agree_it_is_the_business(business, product_name):
+def test_m3_eszett_both_readers_send_it_to_a_person(business, product_name):
     texts, vis = _rated_pair(business, product_name)
-    assert sm.validate(texts, vis, [business], R4_URL)[1].verdict == "invalid"
-    assert _oracle_verdicts(texts, vis, [business])[1] == "invalid"
-    oracle = _pool_oracle()
-    assert oracle._okeys(business) & oracle._okeys(product_name)
+    assert sm.validate(texts, vis, [business], R4_URL)[1].verdict == "needs_review"
+    assert _oracle_verdicts(texts, vis, [business])[1] == "needs_review"
 
 
 def test_r6_business_ratings_are_self_serving_whatever_the_flag():
@@ -1493,7 +1493,11 @@ def test_r6_business_ratings_are_self_serving_whatever_the_flag():
 _CHARS = (list("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .-'&,") +
           ["́", "̈", "ͅ", "⃝", "̧", "ß", "ẞ", "é", "ü", "ñ",
            "а", "е", "о", "і", "Α", "ο", "օ", "٠", "Ａ", "Ⅰ",
-           "ﬁ", "ſ", "ı", "ª", "’"])
+           "ﬁ", "ſ", "ı", "ª", "’",
+           # round 7: the u7_corpus and sweep7 code points
+           "\ufe0f", "\u034f", "\u180b", "\u1d05", "\u1d00", "\u029f", "\u026a", "\ua731", "\u00f8", "\u0251",
+           "\u0110", "\u0142", "\u0167", "\u2010", "\u00b7", "\u2027", "\U0001d400", "\u24b6", "\u00b2",
+           "\u0488", "\u0900", "\u07a6", "\u6771", "\u0627"])
 
 
 def _random_name(rng, base):
@@ -1534,3 +1538,49 @@ def test_random_unicode_names_agent_and_oracle_agree_on_validity(seed):
         if (agent == "valid") != (oracle == "valid"):
             disagreements.append((business, product_name, agent, oracle))
     assert disagreements == [], disagreements[:5]
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 7
+@pytest.mark.parametrize("business, product_name", [
+    ("Hollis Law Group", "Hollıs Law Group"), ("Hollis Law Group", "Hᴏʟʟɪꜱ Lᴀᴡ Gʀᴏᴜᴘ"),
+    ("Desert Sky Dental", "Đeserŧ Sky Đenŧał"), ("ABC Dental", "ABC Dentɑl"),
+    ("Bright Smile Clinic", "Brıght Smıle Clınıc"),
+    ("Hollis Law Group", "Ho‐llis Law Gr‐oup"), ("Hollis Law Group", "Hollis Law Gr·oup"),
+    ("Hollis Law Group", "Ho‧llis Law Gr‧oup"),
+    ("Hollis Law Group", "Ho⃝llis Law Gr⃝oup"), ("Hollis Law Group", "Ho️llis Law Gr️oup"),
+    ("Hollis Law Group", "Ho͏llis Law Gr͏oup"), ("Hollis Law Group", "Ho᠋llis Law Gr᠋oup"),
+    ("Høllis Law Group", "Hollis Law Group")])
+def test_x_any_non_ascii_name_is_business_unverified_for_both_readers(business, product_name):
+    texts, vis = _rated_pair(business, product_name)
+    v = sm.validate(texts, vis, [business], R4_URL)[1]
+    assert v.verdict == "needs_review" and sm.Finding("business_unverified", ("aggregateRating",)) in v.findings
+    assert _oracle_verdicts(texts, vis, [business])[1] == "needs_review"
+    p = page(types=("Product",), client={"business": biz(name=business, type=None),
+                                         "product": product(name=product_name)},
+             vis=visible(text=visible()["text"] + [product_name]))
+    assert not any("aggregateRating" in b for b in sm.run(p, generate_ratings=True).blocks)
+
+
+@pytest.mark.parametrize("product_name", ["Ho-llis Law Gr-oup", "Hollis.Law.Group", "Hollis_Law_Group!",
+                                          "HOLLIS LAW (GROUP)", "Hollis Law"])
+def test_x_ascii_punctuation_is_a_word_break_and_also_removed(product_name):
+    texts, vis = _rated_pair("Hollis Law Group", product_name)
+    v = sm.validate(texts, vis, ["Hollis Law Group"], R4_URL)[1]
+    assert v.verdict == "invalid" and sm.Finding("self_serving_review", ("aggregateRating",)) in v.findings
+    assert _oracle_verdicts(texts, vis, ["Hollis Law Group"])[1] == "invalid"
+
+
+@pytest.mark.parametrize("business, product_name, verdict", [
+    ("The Company Inc", "The Company Inc", "invalid"), ("The Company Inc", "Company", "needs_review"),
+    ("ABC Dental", "ABC Whitening Kit", "needs_review"), ("ABC Co", "ABC Kit", "needs_review"),
+    ("ABC Co", "XYZ Kit", "valid"), ("Desert Sky Dental", "Sky Kit", "valid")])
+def test_r7_corporate_only_and_short_business_names(business, product_name, verdict):
+    texts, vis = _rated_pair(business, product_name)
+    assert sm.validate(texts, vis, [business], R4_URL)[1].verdict == verdict
+    assert _oracle_verdicts(texts, vis, [business])[1] == verdict
+
+
+def test_r7_keys_of_a_corporate_only_name_are_the_full_name():
+    assert sm._keys("The Company Inc") == {"the company inc", "thecompanyinc"}
+    assert sm._keys("Hollis Law Gr-oup") >= {"hollis law", "hollislaw"}
+    assert sm._keys("Café") == set() and sm._nonascii("Café") and not sm._nonascii("Ｃafe")
