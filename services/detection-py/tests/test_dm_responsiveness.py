@@ -804,13 +804,13 @@ def _two(replies, *, gap_b=0, export_days=3):
 
 def test_a_late_reply_after_the_next_test_is_credited_to_neither():
     """AEGIS round 1, ruling 5 (probe ``crosses``): the late answer to A lands 30 s after B went out. It is never a
-    30-second reply to B, and never A's reply: both are unmeasured."""
+    30-second reply to B, and never A's reply: both are unmeasured (B as a later test on the thread)."""
     b = plan(engagement(request={"tests": 2, "horizon_days": 14})).tests[1]
     (ra, rb), _sa, _sb = _two([(T(b.at) + timedelta(seconds=30), "business_human",
                                 "Sorry for the delay, yes we have openings!")])
-    for r in (ra, rb):
+    for r, reason in ((ra, "reply_attribution_ambiguous"), (rb, "later_test_on_thread")):
         assert (r.status, r.reason, r.outcome, r.first_human_reply_seconds, r.finding) == \
-            ("unmeasured", "reply_attribution_ambiguous", None, None, None)
+            ("unmeasured", reason, None, None, None)
 
 
 def test_tests_on_one_channel_are_planned_48_hours_apart_so_crossing_is_rare():
@@ -818,17 +818,17 @@ def test_tests_on_one_channel_are_planned_48_hours_apart_so_crossing_is_rare():
     assert T(b.at) - T(a.at) >= timedelta(hours=48, minutes=15)
 
 
-def test_after_an_answered_test_a_reply_to_the_next_one_is_credited_to_neither():
+def test_after_an_answered_test_the_next_one_is_never_scored_reply_or_silence():
     """AEGIS round 2, ruling 2: round 1 credited B here. A was answered two hours after it went out, so the
-    conversation on the thread is A's, and the business may be following it up: B's reply is ambiguous. A keeps its
-    own score."""
+    conversation on the thread is A's, and the business may be following it up. AEGIS round 3: B is a later test on
+    the thread, so it is unmeasured whether or not a reply follows (round 2 scored B's silence ``dm_never``). A
+    keeps its own score."""
     eng = engagement(request={"tests": 2, "horizon_days": 14})
     a, b = plan(eng).tests
-    (ra, rb), sa, sb = _two([(T(a.at) + timedelta(hours=2),), (T(b.at) + timedelta(seconds=90),)])
-    assert (ra.status, ra.first_human_reply_seconds) == ("scored", 7200)
-    assert (rb.status, rb.reason, rb.outcome) == ("unmeasured", "reply_attribution_ambiguous", None)
-    (ra, rb), sa, sb = _two([(T(a.at) + timedelta(hours=2),)])       # no reply after B: B is a measured silence
-    assert (ra.status, rb.status, rb.finding) == ("scored", "scored", "dm_never")
+    for after_b in ([(T(b.at) + timedelta(seconds=90),)], []):
+        (ra, rb), sa, sb = _two([(T(a.at) + timedelta(hours=2),)] + after_b)
+        assert (ra.status, ra.first_human_reply_seconds) == ("scored", 7200)
+        assert (rb.status, rb.reason, rb.outcome, rb.finding) == ("unmeasured", "later_test_on_thread", None, None)
 
 
 def _followup_repro():
@@ -849,7 +849,7 @@ def test_followup_repro_never_scores_the_later_test_at_30_seconds():
     assert (T(t2.at) - T(t1.at)) > timedelta(hours=48)       # the literal 60-minute rule alone would not catch it
     assert (r1.status, r1.outcome, r1.first_human_reply_seconds) == ("scored", "human_reply", 7200)
     assert (r2.status, r2.reason, r2.outcome, r2.first_human_reply_seconds) == \
-        ("unmeasured", "reply_attribution_ambiguous", None, None)
+        ("unmeasured", "later_test_on_thread", None, None)
 
 
 @pytest.mark.parametrize("before, credited", [(3600, False), (3599, False), (60, False), (0, False), (3601, True),
@@ -884,7 +884,7 @@ def test_an_active_hour_does_not_turn_a_silence_into_a_reply_or_an_ambiguity():
 def test_only_a_real_reply_after_the_next_test_makes_the_earlier_one_ambiguous():
     """A has no reply before B. After B, an automated message, a human-labelled copy of an automated text or a
     stranger's message is not a reply that may answer A, so A stays a measured silence; a real reply makes it
-    ambiguous. B is never credited (an earlier ZBM message is on the thread)."""
+    ambiguous. B is never scored (an earlier ZBM message is on the thread)."""
     a, b = plan(engagement(request={"tests": 2, "horizon_days": 14})).tests
     away = "We are away right now."
     sb = T(b.at)
@@ -895,7 +895,7 @@ def test_only_a_real_reply_after_the_next_test_makes_the_earlier_one_ambiguous()
                             ([(sb + timedelta(seconds=60), "business_human", "Hi!")], "reply_attribution_ambiguous")):
         (ra, rb), _sa, _sb = _two(after)
         assert ra.reason == a_reason, after
-        assert rb.outcome != "human_reply", after
+        assert (rb.status, rb.reason) == ("unmeasured", "later_test_on_thread"), after
         if a_reason is None:
             assert (ra.status, ra.finding) == ("scored", "dm_never"), after
 
@@ -908,15 +908,17 @@ def test_a_reply_at_the_next_tests_own_instant_belongs_after_it():
     th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=3)), "messages": msgs}]
     eng = engagement(request={"tests": 2, "horizon_days": 14})
     ra, rb = s6.evaluate(eng, now=NOW, records=[record(a, sa), record(b, sb)], threads=th).results
-    assert (ra.reason, rb.reason) == ("reply_attribution_ambiguous", "reply_attribution_ambiguous")
+    assert (ra.reason, rb.reason) == ("reply_attribution_ambiguous", "later_test_on_thread")
     th[0]["messages"] = msgs[:3]                  # that reply alone: still after A's observation, so A is ambiguous
     ra, rb = s6.evaluate(eng, now=NOW, records=[record(a, sa), record(b, sb)], threads=th).results
-    assert (ra.reason, rb.finding) == ("reply_attribution_ambiguous", "dm_never")
+    assert (ra.reason, rb.reason, rb.finding) == ("reply_attribution_ambiguous", "later_test_on_thread", None)
 
 
-def test_no_reply_to_either_test_scores_both():
+def test_no_reply_to_either_test_scores_only_the_first():
+    """AEGIS round 3: only the first ZBM message on a thread is scored; the later test is never a dm_never."""
     (ra, rb), _sa, _sb = _two([])
-    assert (ra.finding, rb.finding) == ("dm_never", "dm_never")
+    assert (ra.status, ra.finding) == ("scored", "dm_never")
+    assert (rb.status, rb.reason, rb.outcome, rb.finding) == ("unmeasured", "later_test_on_thread", None, None)
 
 
 def test_a_reply_after_consent_ends_never_makes_the_earlier_test_ambiguous():
@@ -929,7 +931,126 @@ def test_a_reply_after_consent_ends_never_makes_the_earlier_test_ambiguous():
     th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=3)),
            "messages": [out_msg(a, sa), out_msg(b, sb), biz(rv)]}]
     ra, rb = s6.evaluate(eng, now=NOW, records=[record(a, sa), record(b, sb)], threads=th).results
-    assert (ra.finding, rb.finding) == ("dm_never", "dm_never")
+    assert (ra.finding, rb.reason) == ("dm_never", "later_test_on_thread")
+
+
+# t2bias.py and t2active.py (AEGIS round 3, rt-inquisitor), copied: three (or two) tests on one Instagram thread,
+# 48 h+ apart, each sent 60 s after its planned instant, export two days after the last.
+def _round3_engagement(tests):
+    return engagement(request={"tests": tests, "horizon_days": 14},
+                      handles={"instagram_dm": IG, "facebook_message": None})
+
+
+def _round3_report(tests, answered, *, auto_first=False, before_second=None):
+    e = _round3_engagement(tests)
+    ts = s6.plan_tests(e, now=NOW).tests[:tests]
+    assert len(ts) == tests and len({t.channel for t in ts}) == 1
+    ss = [T(t.at) + timedelta(seconds=60) for t in ts]
+    msgs = []
+    for i, (t, sent) in enumerate(zip(ts, ss)):
+        if i == 1 and before_second is not None:
+            msgs.append(biz(sent - before_second, text="Hi again - did you still want that Tuesday slot?"))
+        msgs.append(out_msg(t, sent))
+        if auto_first and i == 0:
+            msgs.append(biz(sent + timedelta(seconds=2), "meta_instant_reply",
+                            "Thanks for messaging! We typically reply within an hour."))
+        if i in answered:
+            msgs.append(biz(sent + timedelta(minutes=5 if i == 0 else 10), text=f"Yes we can help - reply {i + 1}."))
+    th = [{"channel": "instagram_dm", "exported_at": Z(ss[-1] + timedelta(days=2)), "messages": msgs}]
+    return s6.evaluate(e, now=NOW, records=[record(t, x) for t, x in zip(ts, ss)], threads=th)
+
+
+def _row(r):
+    return r.status, r.reason, r.outcome, r.first_human_reply_seconds, r.finding
+
+
+LATER = ("unmeasured", "later_test_on_thread", None, None, None)
+
+
+@pytest.mark.parametrize("case, answered, auto_first, first", [
+    ("A", {0}, True, ("scored", None, "human_reply", 300, None)),
+    ("B", {0, 1}, False, ("scored", None, "human_reply", 300, None)),
+    ("C", {1, 2}, False, ("unmeasured", "reply_attribution_ambiguous", None, None, None)),
+])
+def test_t2bias_a_later_test_on_a_thread_is_never_scored(case, answered, auto_first, first):
+    """AEGIS round 3 (t2bias.py printed LATER_TEST_DM_NEVER_AFTER_ANSWERED_T1 for A and SCORED_REPLY_RATE_BELOW_TRUTH
+    for B): T2 and T3 are later tests on T1's thread, so each is unmeasured ``later_test_on_thread`` whether the
+    business ignored it (A: T2 and T3; B: T3) or answered it (B: T2; C: T2 and T3). No later test is ``dm_never``
+    and the scored set is T1 alone in A and B. In C, T1 had no reply before T2 went out and the reply 10 min after
+    T2 may answer T1, so T1 is credited with neither (``reply_attribution_ambiguous``) and nothing is scored."""
+    rep = _round3_report(3, answered, auto_first=auto_first)
+    r1, r2, r3 = rep.results
+    assert _row(r1) == first
+    if r1.status == "scored":
+        assert r1.auto_reply_seen is auto_first
+    assert (_row(r2), _row(r3)) == (LATER, LATER)
+    assert all(r.finding != "dm_never" for r in (r2, r3))
+    scored = [r for r in rep.results if r.status == "scored"]
+    # the marker conditions of t2bias.py
+    assert not (r1.outcome == "human_reply" and r2.finding == "dm_never")
+    assert not (scored and sum(r.outcome == "human_reply" for r in scored) / len(scored) < 2 / 3 and case == "B")
+    assert [r.ref for r in scored] == ([] if case == "C" else [r1.ref])
+
+
+def test_t2active_a_silent_later_test_after_a_business_follow_up_is_not_dm_never():
+    """AEGIS round 3 (t2active.py printed ACTIVE_HOUR_SILENCE_SCORED_DM_NEVER): T1 answered in 5 min, the business
+    writes again 20 min before T2 goes out, then nothing for two days. T2 is a later test on the thread: unmeasured,
+    never ``dm_never``."""
+    rep = _round3_report(2, {0}, before_second=timedelta(minutes=20))
+    r1, r2 = rep.results
+    assert _row(r1) == ("scored", None, "human_reply", 300, None)
+    assert _row(r2) == LATER
+
+
+def test_a_later_test_is_unmeasured_after_a_void_or_unplanned_zbm_message_too():
+    """Any ZBM message listed before ours makes ours a later test: a void test's outbound (here an edited one) or an
+    unplanned message. A first test is still scored; nothing after the earlier message is walked."""
+    eng = engagement(request={"tests": 2, "horizon_days": 14})
+    a, b = plan(eng).tests
+    sa, sb = T(a.at), T(b.at)
+    for first in (out_msg(a, sa, edited=True),
+                  {"at": Z(sa), "role": "zbm", "sender": a.sender, "text": "hello", "edited": False}):
+        th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=3)),
+               "messages": [first, out_msg(b, sb), biz(sb + timedelta(seconds=90), "unlabeled")]}]
+        rb = s6.evaluate(eng, now=NOW, records=[record(a, sa), record(b, sb)], threads=th).results[1]
+        assert _row(rb) == LATER
+    th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=3)), "messages": [out_msg(b, sb)]}]
+    rb = s6.evaluate(eng, now=NOW, records=[record(b, sb)], threads=th).results[1]
+    assert (rb.status, rb.finding) == ("scored", "dm_never")     # B alone on its thread is its first test
+
+
+def test_void_and_incomplete_come_before_the_later_test_rule():
+    """Verification first: a later test with a bad record or send keeps its void or incomplete reason."""
+    eng = engagement(request={"tests": 2, "horizon_days": 14})
+    a, b = plan(eng).tests
+    sa, sb = T(a.at), T(b.at)
+    th = [{"channel": "instagram_dm", "exported_at": Z(sb + timedelta(days=3)),
+           "messages": [out_msg(a, sa), out_msg(b, sb, edited=True)]}]
+    ra, rb = s6.evaluate(eng, now=NOW, records=[record(a, sa), record(b, sb)], threads=th).results
+    assert (ra.finding, rb.status, rb.reason) == ("dm_never", "void", "message_edited")
+    ra, rb = s6.evaluate(eng, now=NOW, records=[record(a, sa)], threads=th).results
+    assert (rb.status, rb.reason) == ("incomplete", "record_missing")
+
+
+@pytest.mark.parametrize("seed", ["dev-a", "dev-b", "dev-c"])
+def test_every_scored_test_and_finding_comes_from_a_first_test_on_its_thread(seed):
+    """AEGIS round 3: on the pool, every scored test is the first ZBM message on its thread, so a business's
+    findings (dm_never included) come only from first tests."""
+    recs, _key = _pool().generate(seed)
+    later = 0
+    for rec in recs:
+        rep = _evaluate(rec)
+        firsts = {}
+        for th in rec["threads"]:
+            first = next((m for m in th["messages"] if m["role"] == "zbm"), None)
+            if first is not None:
+                firsts[th["channel"]] = first["text"]
+        planned = {t.ref: t for t in rep.plan.tests}
+        for r in rep.results:
+            if r.status == "scored" or r.finding is not None:
+                assert firsts.get(r.channel) == planned[r.ref].text, (seed, rec["business_id"], r.ref)
+            later += r.reason == "later_test_on_thread"
+    assert later > 100
 
 
 # ---------------------------------------------------------------- unconsented and unplanned evidence

@@ -20,9 +20,11 @@ Ground truth is planted:
   with the documented precedence. Reply delays are bounded so every planted reply lands at least a minute before
   the next ZBM message on its channel and before consent ends (expiry or revocation), except the ``crosses_next``
   trap, whose late reply lands after the next test went out, and the planted follow-up just after the next test.
-  A post-pass over the planted messages then applies the attribution rule: a reply after the next ZBM message to
-  an unanswered test is credited to neither, and a reply is credited only to the first ZBM message on its thread
-  and only when no other message lies in the 60 minutes before that message (``reply_attribution_ambiguous``);
+  A post-pass over the planted messages then applies the attribution rule: a verified test with any ZBM message
+  before it on its thread is a later test and is never scored, a reply or not (``later_test_on_thread``, AEGIS
+  round 3); a reply after the next ZBM message to an unanswered test is credited to neither, and a reply to the
+  first ZBM message on its thread is credited only when no other message lies in the 60 minutes before that
+  message (``reply_attribution_ambiguous``);
 - each business has a configured list of automated texts (``automated_texts``, sometimes empty). A human label on a
   text whose skeleton (NFKC, casefold, letters and digits only) equals a configured or exported automated text's is
   planted as ``label_conflict`` (exact copies; case, whitespace, punctuation, emoticon and quote variants; and a
@@ -35,7 +37,6 @@ One window set reaches 00:30-03:30, so on the DST dates its slot is skipped or r
 
 from __future__ import annotations
 
-import hashlib
 import unicodedata
 from datetime import date, datetime, timedelta
 
@@ -44,7 +45,7 @@ from .common import Stream
 from .verticals import NAME_SUFFIX, NAME_WORDS, VERTICAL_IDS
 
 POOL_ID = "dm-responsiveness"
-ENGAGEMENTS = 600
+ENGAGEMENTS = 900
 
 CHANNELS = ("instagram_dm", "facebook_message")
 SENDERS = {"instagram_dm": "zbm_media_ig", "facebook_message": "zbm_media_fb"}
@@ -221,12 +222,6 @@ def _open_at(hours: dict, local: datetime) -> bool:
     return h is not None and _mins(h[0]) * 60 <= s < _mins(h[1]) * 60
 
 
-def _letters_id(prefix: str, *parts: object) -> str:
-    """An opaque id with no digits (so the fixture scan reads no number in it)."""
-    digest = hashlib.sha256("|".join(map(str, parts)).encode("utf-8")).hexdigest()
-    return prefix + "-" + "".join(chr(ord("a") + int(ch, 16)) for ch in digest[:16])
-
-
 # ---------------------------------------------------------------- the plan (interval intersection)
 def _pieces(day: date, window: list, hours: dict) -> list:
     """The window instance starting on ``day`` cut into (start, end, kind) pieces, in absolute local minutes."""
@@ -349,7 +344,7 @@ def _consent(s: Stream, seed: str, i: int, bid: str, now: datetime, ig, fb, wind
     if len(chans) == 2 and cs.chance(1, 6):
         chans = [cs.pick(chans)]
     chans = {"scope_ig_only": ["instagram_dm"], "scope_no_channel": ["facebook_message"]}.get(plant, chans)
-    consent = {"consent_id": _letters_id("consent", seed, i), "business_id": bid,
+    consent = {"consent_id": common.opaque_id("cons", seed, "dm", i, "consent"), "business_id": bid,
                "recorded_at": _iso(now - timedelta(days=cs.between(1, 20), seconds=cs.below(86400))),
                "channels": chans, "windows_local": windows, "max_tests": max_tests, "used_tests": used}
     if plant == "unrecorded":
@@ -550,7 +545,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                                             or nxt["ref"] in follow):
                     r = "nothing"
             if (r in REPLY_PLANTS[:10] and any(x < sent for x in zbm_times[ch]) and rp.chance(1, 2)):
-                # a later test on the thread: a human reply is never credited to it, so plant silence more often
+                # a later test on the thread: never scored (later_test_on_thread); plant silence half the time so
+                # both a silent and an answered later test occur
                 r = rp.pick(("nothing", "nothing", "away_only", "instant_faq_only"))
             if r == "configured_mislabel" and not automated_texts:
                 r = "nothing"
@@ -704,15 +700,20 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
             others = [(m[0], m[1]) for m in rows if m[2]["role"] != "zbm"]
             for t in tests_on[ch]:
                 ref, res = t["ref"], results[t["ref"]]
-                if ref not in ends or res["status"] == "needs_review":
+                if ref not in ends:
                     continue
                 sent, sq, observed_to = ends[ref]
                 ours = (sent, sq)
+                if any(z < ours for z in zbms):
+                    # a later test on the thread (any ZBM message before it): never scored, reply or silence
+                    results[ref] = _result(ref, ch, "unmeasured", "later_test_on_thread")
+                    continue
+                if res["status"] == "needs_review":
+                    continue
                 if res["outcome"] == "human_reply":
-                    # credited only to the first ZBM message on the thread, and only when the business was not
-                    # active (no message of its own) in the 60 minutes before it
-                    if any(z < ours for z in zbms) or any(
-                            x < ours and (sent - x[0]).total_seconds() <= ACTIVE_S for x in others):
+                    # credited to the first ZBM message on the thread only when nothing but ZBM's messages lies in
+                    # the 60 minutes before it
+                    if any(x < ours and (sent - x[0]).total_seconds() <= ACTIVE_S for x in others):
                         results[ref] = _result(ref, ch, "unmeasured", "reply_attribution_ambiguous")
                 elif observed_to is not None and stop is not None and any(
                         x > ours and observed_to <= x[0] < stop for x in replies):

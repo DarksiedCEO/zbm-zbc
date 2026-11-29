@@ -59,7 +59,7 @@ class Shape(unittest.TestCase):
                           "thread_unreadable", "thread_text_mismatch", "outbound_missing", "duplicate_send",
                           "message_edited", "sender_not_zbm", "clock_skew_too_large", "sent_off_schedule",
                           "unlabeled_message", "unknown_sender", "label_conflict", "observation_too_short",
-                          "reply_attribution_ambiguous"})
+                          "reply_attribution_ambiguous", "later_test_on_thread"})
         # an on-schedule send is inside a window by the planner's margin, so this reason is unit-tested only
         self.assertNotIn("sent_outside_consent", {x["reason"] for x in res})
         self.assertEqual({x["finding"] for x in res} - {None}, {"dm_slow", "dm_auto_reply_only", "dm_never"})
@@ -123,7 +123,8 @@ class Shape(unittest.TestCase):
 
     def test_a_late_reply_crossing_into_the_next_test_is_credited_to_neither(self):
         """The reply lands within 15 minutes after the next test's outbound, with no reply to the earlier test before
-        it: both tests are unmeasured (reply_attribution_ambiguous), never a fast reply to the later one."""
+        it: the earlier test is unmeasured (reply_attribution_ambiguous) and the later one is a later test on the
+        thread (later_test_on_thread), never a fast reply to the later one."""
         hits = 0
         for r, k in _rows():
             res = {x["ref"]: x for x in k["results"]}
@@ -139,8 +140,8 @@ class Shape(unittest.TestCase):
                     tb = oracle._t(msgs[b]["at"])
                     late = [m for m in msgs[b + 1:] if m["role"] == "business_human"
                             and tb <= oracle._t(m["at"]) <= tb + timedelta(minutes=15)]
-                    if late and not answered and res[ra]["reason"] == res[rb]["reason"] == \
-                            "reply_attribution_ambiguous":
+                    if late and not answered and res[ra]["reason"] == "reply_attribution_ambiguous" and \
+                            res[rb]["reason"] == "later_test_on_thread":
                         hits += 1
                     if late and not answered and res[rb]["status"] == "scored":
                         self.fail(f"{rb} credited with a reply that may answer {ra}")
@@ -228,7 +229,8 @@ class Shape(unittest.TestCase):
 
     def test_a_follow_up_after_an_answered_test_is_credited_to_neither_test(self):
         """AEGIS round 2, ruling 2 (followup.py): the business answers a test, then follows that conversation up
-        just after the next test went out. The follow-up is never credited to the later test."""
+        just after the next test went out. The follow-up is never credited to the later test, which is a later
+        test on the thread (AEGIS round 3: later_test_on_thread)."""
         hits = 0
         for r, k in _rows():
             res = {x["ref"]: x for x in k["results"]}
@@ -243,8 +245,45 @@ class Shape(unittest.TestCase):
                     answered = any(msgs[j]["role"] == "business_human" for j in range(ours[-2] + 1, ours[-1]))
                     self.assertTrue(answered and later)
                     self.assertNotEqual(res[later]["outcome"], "human_reply", later)
-                    hits += res[later]["reason"] == "reply_attribution_ambiguous"
+                    hits += res[later]["reason"] == "later_test_on_thread"
         self.assertGreater(hits, 10)
+
+    def test_only_the_first_zbm_message_on_a_thread_is_ever_scored(self):
+        """AEGIS round 3 (t2bias.py, t2active.py): a verified test with any ZBM message before it on its thread is
+        unmeasured later_test_on_thread, whether or not a reply follows, so no outcome and no finding (dm_never
+        included) ever comes from a later test, and a business's findings come only from first tests. Checked on
+        the DEV seeds and a fresh seed, from the records (the thread order), not from the generator's plants."""
+        later = Counter()
+        for seed in DEV + (FRESH,):
+            recs, key = SETS.get(seed) or dm_responsiveness.generate(seed)
+            by = {k["business_id"]: k for k in key}
+            for r in recs:
+                k = by[r["business_id"]]
+                res = {x["ref"]: x for x in k["results"]}
+                first_refs = set()
+                for th in r["threads"]:
+                    msgs = th["messages"]
+                    zbm = [n for n, m in enumerate(msgs) if m["role"] == "zbm"]
+                    for t in k["plan"]["tests"]:
+                        if t["channel"] != th["channel"]:
+                            continue
+                        exact = [n for n in zbm if msgs[n]["text"] == t["text"]]
+                        if len(exact) != 1:
+                            continue
+                        x = res[t["ref"]]
+                        if exact[0] == zbm[0]:
+                            first_refs.add(t["ref"])
+                            continue
+                        self.assertNotEqual(x["status"], "scored", (seed, t["ref"]))
+                        self.assertIsNone(x["finding"], (seed, t["ref"]))
+                        if x["reason"] == "later_test_on_thread":
+                            replied = any(m["role"] == "business_human" for m in msgs[exact[0] + 1:])
+                            later["replied" if replied else "silent"] += 1
+                scored = [x for x in k["results"] if x["status"] == "scored"]
+                self.assertTrue(all(x["ref"] in first_refs for x in scored), (seed, r["business_id"]))
+                self.assertEqual({x["finding"] for x in k["results"]} - {None},
+                                 {x["finding"] for x in scored if x["ref"] in first_refs} - {None})
+        self.assertTrue(later["replied"] > 50 and later["silent"] > 50, later)
 
     def test_a_business_message_in_the_hour_before_a_first_test_is_planted_on_the_line(self):
         """AEGIS round 2, ruling 2: a business message 3,600 s before the first ZBM message on a thread makes a
@@ -384,15 +423,18 @@ class Proof(unittest.TestCase):
             return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
         self.assertTrue(self._mutant_disagrees("_same", round_1))
 
-    def test_an_oracle_without_the_hour_before_rule_or_the_earlier_message_rule_disagrees_with_the_key(self):
-        """Each half of ruling 2, removed from the oracle on its own, is caught by the key."""
+    def test_an_oracle_without_the_later_test_rule_or_the_hour_before_rule_disagrees_with_the_key(self):
+        """The round 3 later-test rule (off, or applied only when a reply follows, as in round 2) and the round 2
+        hour-before rule, each removed from the oracle on its own, are caught by the key."""
         import inspect
         src = inspect.getsource(oracle._score)
-        hour = 'any(msgs[k]["role"] == "zbm" for k in range(n)) or any(\n'
-        self.assertIn(hour, src)
-        for old, new in ((hour, 'any(msgs[k]["role"] == "zbm" for k in range(n)) or False and any(\n'),
-                         ('if any(msgs[k]["role"] == "zbm" for k in range(n)) or',
-                          'if False or')):
+        later = '    if any(msgs[k]["role"] == "zbm" for k in range(n)):\n'
+        hour = ('        if any(msgs[k]["role"] != "zbm" and at - _t(msgs[k]["at"]) <= timedelta(hours=1) '
+                'for k in range(n)):')
+        for old, new in ((later, '    if False:\n'),
+                         (later, '    if any(msgs[k]["role"] == "zbm" for k in range(n)) and any(\n'
+                                 '            m["role"] == "business_human" for m in msgs[n + 1:]):\n'),
+                         (hour, '        if False:')):
             ns = dict(vars(oracle))
             exec(compile(src.replace(old, new, 1), "<mutant>", "exec"), ns)
             self.assertNotEqual(src, src.replace(old, new, 1))

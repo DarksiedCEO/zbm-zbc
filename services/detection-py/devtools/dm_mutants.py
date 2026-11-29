@@ -125,12 +125,22 @@ MUTANTS: list[tuple] = [
     ("other threads' automated texts ignored", "for _end, msgs in ths.values() for m in msgs\n",
      "for _end, msgs in list(ths.values())[:1] for m in msgs\n"),
     ("empty configured text accepted", "        if not n:\n            raise", "        if False:\n            raise"),
-    ("attribution: an earlier zbm message ignored", "        if earlier or active:", "        if active:"),
-    ("attribution: round 1 rule (an answered earlier test lets the next be credited)",
-     '        earlier = any(m.index < ours.index and m.role == "zbm" for m in msgs)',
-     '        earlier = any(m.index < ours.index and m.role == "zbm" for m in msgs) and not any(\n'
-     '            m.index < ours.index and _is_reply(m) for m in msgs)'),
-    ("attribution: active hour ignored", "        if earlier or active:", "        if earlier:"),
+    # AEGIS round 3: a verified test with any zbm message before it on its thread is never scored
+    ("later test: rule off", '    if any(m.index < ours.index and m.role == "zbm" for m in msgs):\n',
+     "    if False:\n"),
+    ("later test: only when a reply follows (round 2: a later silence scored dm_never)",
+     '    if any(m.index < ours.index and m.role == "zbm" for m in msgs):\n',
+     '    if any(m.index < ours.index and m.role == "zbm" for m in msgs) and any(\n'
+     '            m.index > ours.index and m.role == "business_human" for m in msgs):\n'),
+    ("later test: only when no reply follows (a later reply credited)",
+     '    if any(m.index < ours.index and m.role == "zbm" for m in msgs):\n',
+     '    if any(m.index < ours.index and m.role == "zbm" for m in msgs) and not any(\n'
+     '            m.index > ours.index and m.role == "business_human" for m in msgs):\n'),
+    ("later test: only an earlier exact planned outbound counts",
+     '    if any(m.index < ours.index and m.role == "zbm" for m in msgs):\n',
+     '    if any(m.index < ours.index and any(m is x for xs, _n in out_of.values() for x in xs) for m in msgs):\n'),
+    ("attribution: active hour ignored", "        if active:\n            return",
+     "        if False:\n            return"),
     ("attribution: active hour exclusive", "m.at >= ours.at - ACTIVE_WINDOW", "m.at > ours.at - ACTIVE_WINDOW"),
     ("attribution: active hour 59 minutes", "ACTIVE_WINDOW = timedelta(minutes=60)",
      "ACTIVE_WINDOW = timedelta(minutes=59)"),

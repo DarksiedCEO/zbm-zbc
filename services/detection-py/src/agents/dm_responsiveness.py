@@ -65,10 +65,17 @@ list of messages (instant, role, sender, text, edited) and the export instant (t
   void ``sent_outside_consent`` (the outbound's local time is in no consented window, or it is at or before
   ``recorded_at``, or at or after ``expires_at`` / ``revoked_at``; defence in depth, since an on-schedule send is
   inside a window by the planner's margin).
-- Scoring a verified test. Time is measured on the EXPORT's clock from the outbound's exported instant (never the
-  app's ``sent_at``, which is only checked for skew). Observation ends at the earliest of ``exported_at``, the next
-  ``zbm`` message after the outbound in the thread, ``expires_at`` and ``revoked_at`` (expiry or revocation ends all
-  measurement); a message counts only when it is listed after the outbound and is strictly before that end.
+- A later test on its thread (AEGIS round 3): when any ``zbm`` message (an earlier test, a void test's outbound or
+  an unplanned one) is listed before our outbound in the thread, the verified test is unmeasured
+  ``later_test_on_thread``, whether or not a reply follows, and its messages are not walked. Only the first ``zbm``
+  message on a thread can be credited with a human reply, so a later test is never scored as silence either: no
+  ``human_reply``, ``no_human_reply`` or ``finding`` (``dm_never`` included) ever comes from a later test, and the
+  findings of a report come only from first tests.
+- Scoring a verified test (the first ``zbm`` message on its thread). Time is measured on the EXPORT's clock from
+  the outbound's exported instant (never the app's ``sent_at``, which is only checked for skew). Observation ends
+  at the earliest of ``exported_at``, the next ``zbm`` message after the outbound in the thread, ``expires_at`` and
+  ``revoked_at`` (expiry or revocation ends all measurement); a message counts only when it is listed after the
+  outbound and is strictly before that end.
   Known automated texts are the engagement's ``automated_texts`` (the business's configured away, instant-reply or
   FAQ texts) and the text of every automated-role message in any supplied thread, compared by SKELETON
   (``_skeleton``: NFKC, casefolded, then only letters and digits kept, general categories L* and N*, minus the
@@ -83,11 +90,9 @@ list of messages (instant, role, sender, text, edited) and the export instant (t
   FAQ answers NEVER count as human; they set ``auto_reply_seen``. A message labelled human is automated only when
   its skeleton is a known automated text's.
   Attribution (a "reply" here is a ``business_human`` message from the business's handle whose skeleton is not a
-  known automated text's): the first human reply is credited to this test only when (a) no ``zbm`` message is
-  listed before our outbound in the thread (an earlier test or other ZBM message, answered or not: the business
-  may be following up that conversation) and (b) no non-``zbm`` message is listed before our outbound at or after
-  60 minutes before it (ACTIVE_WINDOW: an active conversation). Otherwise the test is unmeasured
-  ``reply_attribution_ambiguous``. When no human reply is found and a reply is
+  known automated text's): the first human reply is credited to this test only when no non-``zbm`` message is
+  listed before our outbound at or after 60 minutes before it (ACTIVE_WINDOW: an active conversation). Otherwise
+  the test is unmeasured ``reply_attribution_ambiguous``. When no human reply is found and a reply is
   listed after the outbound at or after the end of observation and before the earliest of ``exported_at``,
   ``expires_at`` and ``revoked_at`` (so the end was the next ``zbm`` message), it is credited to this test neither:
   unmeasured ``reply_attribution_ambiguous``.
@@ -121,8 +126,9 @@ a person, but a human reply mislabelled as automated is not caught, an automated
 neither configured nor exported as automated anywhere in the record is a human reply, look-alike letters from other
 scripts are not folded, and a human reply whose skeleton happens to equal an automated text's goes to a person); a
 reply after the next test on a channel, to a test still unanswered, is credited to neither test, so a business that
-ignores one test and answers the next leaves both unmeasured; only the first ZBM message on a thread can have a
-human reply credited, so a later test on a channel can be scored ``no_human_reply`` but never ``human_reply``; the evaluator re-plans from the consent record it is given, so an expiry or
+ignores one test and answers the next leaves both unmeasured; only the first ZBM message on a thread can be
+scored, so a later test on a channel that passes verification is unmeasured ``later_test_on_thread`` and a channel
+yields at most one scored test; the evaluator re-plans from the consent record it is given, so an expiry or
 revocation recorded after planning removes the affected tests from the re-plan and their records become
 ``unplanned_record``; the sender handles in SENDERS are placeholders until ZBM's real accounts are set at go-live;
 Meta's platform terms for manual test DMs are UNVERIFIED and need counsel's review; holidays are not modelled;
@@ -212,7 +218,8 @@ STATUS_OF = {"duplicate_record": "void", "record_missing": "incomplete", "channe
              "message_edited": "void", "sender_not_zbm": "void", "clock_skew_too_large": "void",
              "sent_off_schedule": "void", "sent_outside_consent": "void", "unlabeled_message": "needs_review",
              "unknown_sender": "needs_review", "label_conflict": "needs_review",
-             "observation_too_short": "unmeasured", "reply_attribution_ambiguous": "unmeasured"}
+             "observation_too_short": "unmeasured", "reply_attribution_ambiguous": "unmeasured",
+             "later_test_on_thread": "unmeasured"}
 VIOLATIONS = ("unconsented_record", "unconsented_message", "unplanned_record", "unplanned_message")
 
 SEND_TOLERANCE_MINUTES = 15                 # the person sends within [planned, planned + 15 min]
@@ -732,6 +739,10 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
     if (not _in_window(e, local_sent) or not c.recorded_at < ours.at
             or any(x is not None and ours.at >= x for x in (c.expires_at, c.revoked_at))):
         return _result(t.ref, t.channel, "sent_outside_consent")
+    # a later test on the thread: only the first zbm message on a thread can be credited with a human reply, so a
+    # later test is never scored, reply or silence (fail closed: no per-test dm_never can come from a later test)
+    if any(m.index < ours.index and m.role == "zbm" for m in msgs):
+        return _result(t.ref, t.channel, "later_test_on_thread")
     # observation: from our exported instant to the earliest of export end, next zbm message, expiry, revocation
     stop = min([exported_at] + [x for x in (c.expires_at, c.revoked_at) if x is not None])
     end = min([stop] + [m.at for m in msgs if m.index > ours.index and m.role == "zbm"][:1])
@@ -760,12 +771,10 @@ def _check_and_score(e: _Engagement, t: PlannedTest, recs: list, thread: Optiona
         break
     sent_text, open_sent = _iso(ours.at), _open_at(e, local_sent)
     if human is not None:
-        # credited to this test only when no zbm message is listed before ours (an earlier conversation on the thread,
-        # answered or not, may be what the business is following up) and the business was not active: no non-zbm
-        # message listed before ours at or after ours - 60 min
-        earlier = any(m.index < ours.index and m.role == "zbm" for m in msgs)
+        # ours is the first zbm message on the thread (a later test stopped above); the reply is credited to it only
+        # when the business was not active: no non-zbm message listed before ours at or after ours - 60 min
         active = any(m.index < ours.index and m.role != "zbm" and m.at >= ours.at - ACTIVE_WINDOW for m in msgs)
-        if earlier or active:
+        if active:
             return _result(t.ref, t.channel, "reply_attribution_ambiguous")
         seconds = int((human.at - ours.at).total_seconds())
         within = seconds <= SCORE_WINDOW_SECONDS

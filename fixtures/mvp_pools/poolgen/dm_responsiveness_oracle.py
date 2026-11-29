@@ -277,8 +277,11 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
         return _blank(test, "void", "sent_off_schedule")
     if not _inside_consent(rec, at):
         return _blank(test, "void", "sent_outside_consent")
-    c = rec["consent"]
     msgs = thread["messages"]
+    if any(msgs[k]["role"] == "zbm" for k in range(n)):
+        # not the first ZBM message on its thread: never scored, a reply or not (no "never replies" from it)
+        return _blank(test, "unmeasured", "later_test_on_thread")
+    c = rec["consent"]
     later = msgs[n + 1:]
     hard = [_t(thread["exported_at"])] + [_t(c[f]) for f in ("expires_at", "revoked_at") if c.get(f)]
     nxt = [_t(m["at"]) for m in later if m["role"] == "zbm"][:1]
@@ -309,9 +312,8 @@ def _score(rec: dict, test: dict, logs: list, thread: dict | None, sane: bool, o
                 sent_in_business_hours=_open(rec, _local(at, rec["time_zone"])), clock_skew_seconds=skew,
                 auto_reply_seen=saw_machine)
     if reply is not None:
-        # an earlier ZBM message on the thread, or anything else in the hour before ours: whose reply is it?
-        if any(msgs[k]["role"] == "zbm" for k in range(n)) or any(
-                msgs[k]["role"] != "zbm" and at - _t(msgs[k]["at"]) <= timedelta(hours=1) for k in range(n)):
+        # anything not from ZBM in the hour before ours: whose reply is it?
+        if any(msgs[k]["role"] != "zbm" and at - _t(msgs[k]["at"]) <= timedelta(hours=1) for k in range(n)):
             return _blank(test, "unmeasured", "reply_attribution_ambiguous")
         secs = int((_t(reply["at"]) - at).total_seconds())
         late = secs > 86400
