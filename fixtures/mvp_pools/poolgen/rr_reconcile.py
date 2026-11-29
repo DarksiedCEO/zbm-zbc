@@ -160,6 +160,11 @@ def _plan_store(cls: str, s: Stream, seed: str, idx: int) -> dict:
             window = range(f, f + POST_DAYS) if s.chance(1, 2) else range(f - PRE_DAYS, f)
             # on the line (14 kept: still measurable), one under it, or well under it
             keep = s.pick((MIN_DAYS, MIN_DAYS - 1, s.between(5, MIN_DAYS - 2)))
+            if keep == MIN_DAYS:
+                # the last two weeks of BOTH windows go, so the weekdays stay balanced (round 2 weekday rule)
+                for t in list(range(f + MIN_DAYS, f + POST_DAYS)) + list(range(f - PRE_DAYS + MIN_DAYS, f)):
+                    (p["drop"] if s.chance(2, 3) else p["partial"]).add((x, t))
+                return p
             for t in s.shuffled(list(window))[: len(window) - keep]:
                 (p["drop"] if s.chance(2, 3) else p["partial"]).add((x, t))
         return p
@@ -239,9 +244,13 @@ def _plan_store(cls: str, s: Stream, seed: str, idx: int) -> dict:
     if cls == "separate_fixes":
         p = _base_plan(s, seed, idx, 3)
         f = s.between(F_LO, F_LO + 60)
-        fb = f + (PRE_DAYS + POST_DAYS if s.chance(1, 3) else s.between(57, 90))   # 56: spans no longer touch
+        # 56: spans no longer touch (two units). Round 2: the earlier fix on the SAME segment is inside the second
+        # unit's lookback when fb - f <= 28 + 56 = 84 (prior_fix_ramping); 85 is just outside it
+        fb = f + s.pick((PRE_DAYS + POST_DAYS, PRE_DAYS + CONTROL_LOOKBACK, PRE_DAYS + CONTROL_LOOKBACK + 1,
+                         s.between(57, 110)))
         x = s.pick(p["segs"])
-        p["fixes"].append(_fix(seed, idx, 0, VERIFIED, f, [x], _pct(s, s.pick(("lift", "null")))))
+        ramp = s.between(20, CONTROL_LOOKBACK) if s.chance(1, 2) else 0
+        p["fixes"].append(_fix(seed, idx, 0, VERIFIED, f, [x], _pct(s, s.pick(("lift", "null"))), ramp=ramp))
         p["fixes"].append(_fix(seed, idx, 1, VERIFIED, fb, [x], _pct(s, s.pick(("lift", "null")))))
         p["as_of"] = _as_of_after(s, fb)
         return p
@@ -345,6 +354,8 @@ def _expect(cls: str, p: dict) -> list[dict]:
             unit.update(expect="refused", reason="overlap_unverified")
         elif post.stop - 1 >= p["as_of"]:
             unit.update(expect="unmeasured", reason="window_not_complete")
+        elif cls == "separate_fixes" and grp[0] is fixes[1] and fixes[1]["F"] - fixes[0]["F"] <= PRE_DAYS + CONTROL_LOOKBACK:
+            unit.update(expect="unmeasured", reason="prior_fix_ramping")   # the first fix may still be ramping in
         else:
             controls = [g for g in p["segs"] if g not in treated]
             if cls == "contaminated_control" and p["variant"] != 3:
@@ -367,6 +378,8 @@ def _expect(cls: str, p: dict) -> list[dict]:
                 unit.update(control=control, pre_days=len(pre_d), post_days=len(post_d))
                 if len(pre_d) < MIN_DAYS or len(post_d) < MIN_DAYS:
                     unit.update(expect="unmeasured", reason="insufficient_data")
+                elif any(abs(sum(d % 7 == w for d in pre_d) - sum(d % 7 == w for d in post_d)) > 1 for w in range(7)):
+                    unit.update(expect="unmeasured", reason="weekday_imbalance")
                 elif cls == "near_zero_control" and p["variant"] == "collapse":
                     unit.update(expect="unmeasured", reason="control_collapsed")
                 else:

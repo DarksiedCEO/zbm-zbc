@@ -8,6 +8,9 @@ What is re-derived for every store, field by field, and compared type-strictly w
   insufficient_data) / measurable, from the verify statuses, as_of, the other fixes, the rows and the calendar;
 - the control (same-dates segments with no fix inside the span or in the 56 days before it, else the 52-week prior
   year under the same rule, else none);
+- a fix on a TREATED segment, not in the unit, live in the 56 days before the pre window or inside the span
+  (prior_fix_ramping);
+- weekday imbalance: the measured pre and post days' counts of any weekday differ by more than one;
 - a collapsed control: any measured post day whose control revenue is under a quarter of the control's mean over the
   measured pre days;
 - the number of measurable pre and post days;
@@ -79,6 +82,10 @@ def derive(record: dict, planted: dict) -> list[dict]:
         if hi >= as_of:
             ans.update(expect="unmeasured", reason="window_not_complete")
             continue
+        others = [f for f in fixes if f["fix_id"] not in ids]
+        if any(set(f["segments"]) & set(treated) and lo - LOOKBACK <= _o(f["fixed_on"]) <= hi for f in others):
+            ans.update(expect="unmeasured", reason="prior_fix_ramping")      # round 2: a fix on a treated segment
+            continue
 
         def touched(g: str, a: int, b: int) -> bool:
             return any(g in f["segments"] and a <= _o(f["fixed_on"]) <= b for f in fixes)
@@ -120,6 +127,11 @@ def derive(record: dict, planted: dict) -> list[dict]:
         ans.update(pre_days=len(pre_days), post_days=len(post_days))
         if len(pre_days) < MIN_KEEP or len(post_days) < MIN_KEEP:
             ans.update(expect="unmeasured", reason="insufficient_data")
+            continue
+        weekday = lambda d: date.fromordinal(d).weekday()
+        if any(abs(sum(weekday(d) == w for d in pre_days) - sum(weekday(d) == w for d in post_days)) > 1
+               for w in range(7)):
+            ans.update(expect="unmeasured", reason="weekday_imbalance")       # round 2: weekdays unbalanced
             continue
 
         def control_on(t: int) -> int:

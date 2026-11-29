@@ -48,7 +48,8 @@ class Shape(unittest.TestCase):
                      ("measurable", None, "decline"), ("not_reconciled", "not_verified", None),
                      ("refused", "overlap_unverified", None), ("unmeasured", "window_not_complete", None),
                      ("unmeasured", "no_same_season_control", None), ("unmeasured", "insufficient_data", None),
-                     ("unmeasured", "control_collapsed", None)):
+                     ("unmeasured", "control_collapsed", None), ("unmeasured", "prior_fix_ramping", None),
+                     ("unmeasured", "weekday_imbalance", None)):
             self.assertGreater(seen[want], 0, want)
         self.assertGreaterEqual(sum(v for (e, _r, kind), v in seen.items() if kind == "null"), 300)
         self.assertGreaterEqual(sum(v for (e, _r, kind), v in seen.items() if kind == "lift"), 300)
@@ -224,6 +225,24 @@ class RoundOneLines(unittest.TestCase):
                     if gap == 57 and other["segments"][0] in ((unit["control"] or {}).get("segments") or []):
                         seen.add("57: a control")
         self.assertEqual(seen, {"56: not a control", "57: a control"})
+
+    def test_treated_segment_lookback_line_on_both_sides(self):
+        """Round 2: an earlier fix on the SAME segment 84 days before (56 before the pre window) blocks the unit as
+        prior_fix_ramping; 85 days does not."""
+        seen = set()
+        for stores, key in POOLS.values():
+            for s, k in zip(stores, key):
+                fixes = sorted(s["store"]["fixes"], key=lambda f: f["fixed_on"])
+                if len(fixes) != 2 or fixes[0]["segments"] != fixes[1]["segments"]:
+                    continue
+                gap = _o(fixes[1]["fixed_on"]) - _o(fixes[0]["fixed_on"])
+                later = next(u for u in k["units"] if u["fix_ids"] == [fixes[1]["fix_id"]] or
+                             fixes[1]["fix_id"] in u["fix_ids"])
+                if gap == 84 and later["reason"] == "prior_fix_ramping":
+                    seen.add("84: blocked")
+                if gap == 85 and later["reason"] != "prior_fix_ramping" and len(later["fix_ids"]) == 1:
+                    seen.add("85: not blocked")
+        self.assertEqual(seen, {"84: blocked", "85: not blocked"})
 
     def test_round_one_classes_present(self):
         names = Counter(min(k["units"], key=lambda u: u["fix_ids"])["class"] for k in K)

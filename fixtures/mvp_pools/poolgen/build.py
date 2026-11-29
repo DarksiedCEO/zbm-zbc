@@ -22,15 +22,22 @@ import sys
 from pathlib import Path
 
 from . import (
+    ai_crawlers,
+    after_hours,
     call_bank,
     ci_watch,
     common,
     f3_transcripts,
+    feed_products,
+    feed_page,
+    fix_exec,
     frontdesk_sets,
     local_ops,
     pool_b,
+    redirects,
     review_replies,
     rr_reconcile,
+    schema_pages,
     seo_local,
 )
 
@@ -51,6 +58,13 @@ SETS = (
     ("seo_l1_listings.jsonl", "seo_l1_answers.jsonl", local_ops.generate_l1),
     ("seo_l6_review_requests.jsonl", "seo_l6_answers.jsonl", local_ops.generate_l6),
     ("seo_l7_reviews.jsonl", "seo_l7_answers.jsonl", review_replies.generate),
+    ("seo_x4_sites.jsonl", "seo_x4_answers.jsonl", redirects.generate),
+    ("seo_x3_schema_pages.jsonl", "seo_x3_answers.jsonl", schema_pages.generate),
+    ("seo_c3_crawler_configs.jsonl", "seo_c3_answers.jsonl", ai_crawlers.generate),
+    ("seo_c1_feed_stores.jsonl", "seo_c1_answers.jsonl", feed_products.generate),
+    ("seo_c2_feed_page_pairs.jsonl", "seo_c2_answers.jsonl", feed_page.generate),
+    ("fix_exec_scenarios.jsonl", "fix_exec_answers.jsonl", fix_exec.generate),
+    ("after_hours_engagements.jsonl", "after_hours_answers.jsonl", after_hours.generate),
     ("rr_p2_stores.jsonl", "rr_p2_answers.jsonl", rr_reconcile.generate),
 )
 

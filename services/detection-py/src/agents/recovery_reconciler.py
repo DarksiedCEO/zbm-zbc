@@ -35,7 +35,9 @@ Method (ratio-adjusted difference-in-differences, nominal 98% range, robust-clai
    before its earliest fix; its post window the 28 days from its latest fix (days between are not measured).
 2. Status before any arithmetic (first match wins): no VERIFIED fix -> ``not_reconciled`` (``not_verified``); a
    FAILED or INCONCLUSIVE fix in the unit -> ``refused`` (``overlap_unverified``); the post window is not over before
-   ``as_of`` -> ``unmeasured`` (``window_not_complete``).
+   ``as_of`` -> ``unmeasured`` (``window_not_complete``); any fix of any status, not in the unit, that touched a
+   treated segment and went live in the 56 days before the pre window or inside the span -> ``unmeasured``
+   (``prior_fix_ramping``): its ramp would be credited to this unit.
 3. Control (it must cover the same season). First choice: every segment outside the unit that no fix (of any
    status) touched with a go-live day inside the unit's span or in the CONTROL_LOOKBACK (56) days before it (a fix
    that ramps in may still be moving the control), and that has at least one row in the span; their revenue is summed
@@ -46,7 +48,9 @@ Method (ratio-adjusted difference-in-differences, nominal 98% range, robust-clai
 4. Days. A window day is measured only when every treated and control segment has a complete row that day (for a
    prior-year control: also on the day 364 earlier), no promotion on the calendar touches a treated or control
    segment that day (or, for a prior-year control, 364 days earlier), and the control's revenue is above zero. Fewer
-   than 14 measured days in either window -> ``unmeasured`` (``insufficient_data``); no treated revenue in the pre
+   than 14 measured days in either window -> ``unmeasured`` (``insufficient_data``); the measured pre and post days'
+   counts of any weekday differ by more than one -> ``unmeasured`` (``weekday_imbalance``; excluded days must not
+   turn a weekday pattern into a lift); no treated revenue in the pre
    window -> ``unmeasured`` (``no_baseline``); any measured post day whose control revenue is under a quarter of the
    control's mean over the measured pre days (decided in integers) -> ``unmeasured`` (``control_collapsed``).
 5. Estimate. T and C are the treated and control revenue per measured day; P the pre days, Q the post days;
@@ -132,13 +136,15 @@ ROW_KEYS = frozenset({"segment", "date", "revenue_cents", "orders", "complete"})
 FIX_KEYS = frozenset({"fix_id", "verify_status", "fixed_on", "segments"})
 PROMO_KEYS = frozenset({"promo_id", "start", "end", "segments"})
 
-# Student-t critical values from the standard three-decimal table, by degrees of freedom: T98 is the one-tail 0.01
-# column (two-sided 98%, the claim level), T80 the one-tail 0.20 column (80% power, for the MDE). A df that is not in
-# the table uses the nearest tabulated df BELOW it, whose value is larger (conservative). tests/test_recovery_reconciler.py
-# re-derives every entry by numerical integration and checks the step-down is never below the true value.
-T98 = {24: "2.492", 25: "2.485", 26: "2.479", 27: "2.473", 28: "2.467", 29: "2.462", 30: "2.457", 40: "2.423",
-       50: "2.403"}
-T80 = {24: "0.857", 25: "0.856", 26: "0.856", 27: "0.855", 28: "0.855", 29: "0.854", 30: "0.854", 40: "0.851",
+# Student-t critical values by degrees of freedom: T98 the 0.99 quantile (two-sided 98%, the claim level), T80 the
+# 0.80 quantile (80% power, for the MDE). Each is the true quantile rounded UP at the third decimal (AEGIS round 2: the
+# standard table rounds to nearest, which is up to 1e-5 below the quantile), so no entry is below the true value. A df
+# that is not in the table uses the nearest tabulated df BELOW it, whose value is larger (conservative).
+# tests/test_recovery_reconciler.py checks, by numerical integration of the t density, that every value used for df
+# 24..60 is at or above the true quantile, with no tolerance.
+T98 = {24: "2.493", 25: "2.486", 26: "2.479", 27: "2.473", 28: "2.468", 29: "2.463", 30: "2.458", 40: "2.424",
+       50: "2.404"}
+T80 = {24: "0.857", 25: "0.857", 26: "0.856", 27: "0.856", 28: "0.855", 29: "0.855", 30: "0.854", 40: "0.851",
        50: "0.849"}
 
 # AEGIS round 1 (docs/adr/0001-amendments/2026-11-29-rr-p2.md): robustness of a claim.
@@ -506,6 +512,12 @@ def _measure(store, fix_group):
         return done("refused", "overlap_unverified")
     if post_w[1] >= as_of:
         return done("unmeasured", "window_not_complete")
+    # AEGIS round 2: the lookback applies to the TREATED segments too. A fix of any status, not in this unit, that
+    # touched a treated segment and went live in the 56 days before the pre window (or inside the span) may still be
+    # ramping in, and its ramp would be credited to this unit.
+    if any(f[0] not in fix_ids and f[3] & treated and pre_w[0] - CONTROL_LOOKBACK <= f[2] <= post_w[1]
+           for f in store[4]):
+        return done("unmeasured", "prior_fix_ramping")
     control = _choose_control(store, fix_group, treated, (pre_w[0], post_w[1]))
     if control is None:
         return done("unmeasured", "no_same_season_control")
@@ -519,6 +531,15 @@ def _measure(store, fix_group):
     kw["evidence"] = sums
     if len(pre) < MIN_DAYS or len(post) < MIN_DAYS:
         return done("unmeasured", "insufficient_data", **kw)
+    # AEGIS round 2 (fail closed): excluded days must not unbalance the weekdays. If the pre and post windows' counts
+    # of any weekday differ by more than one day, a weekday pattern could pass for recovery.
+    pre_wd, post_wd = [0] * 7, [0] * 7
+    for x in pre:
+        pre_wd[x[0] % 7] += 1
+    for x in post:
+        post_wd[x[0] % 7] += 1
+    if any(abs(a - b) > 1 for a, b in zip(pre_wd, post_wd)):
+        return done("unmeasured", "weekday_imbalance", **kw)
     if sums[0][1] == 0:
         return done("unmeasured", "no_baseline", **kw)
     pre_c = sums[1][1]
