@@ -28,7 +28,8 @@ REFUSAL_CLASSES = {"approval_missing", "not_approved", "approval_wrong_store", "
                    "redirect_loop", "redirect_off_domain", "redirect_invalid", "jsonld_invalid", "robots_blocks_site",
                    "robots_blocks_wanted_crawler", "robots_unverifiable", "value_too_long",
                    "redirect_target_ambiguous", "redirect_duplicate", "robots_blocks_content",
-                   "store_redirects_unreadable", "robots_rule_after_default_block"}
+                   "store_redirects_unreadable", "robots_rule_after_default_block", "robots_dangling_group",
+                   "rollback_not_possible"}
 
 # Dotted tokens in this set's decoded strings that are not hosts: the JSON-LD vocabulary IRI the spec requires, Liquid
 # variables of Shopify's default robots template and of the JSON-LD Liquid case, and theme / sitemap file names.
@@ -93,7 +94,8 @@ class Counts(unittest.TestCase):
         self.assertTrue({"whitespace_approved", "redirect_chain_target", "approval_wrong_store", "reused_prior",
                          "redirect_chain_canonical", "redirect_target_ambiguous", "redirect_duplicate",
                          "robots_blocks_content", "robots_pure_removal", "redirect_chain_stored_extras",
-                         "redirect_store_unreadable", "robots_rule_after_block"} <= set(CLASSES))
+                         "redirect_store_unreadable", "robots_rule_after_block", "redirect_chain_stored_source",
+                         "redirect_retarget_unsafe_original", "robots_dangling"} <= set(CLASSES))
 
     def test_stored_extras_and_unreadable_stored_targets_use_each_form(self):
         """AEGIS round 2: stored targets with '#', '?', userinfo, and 'https:/path'."""
@@ -209,3 +211,29 @@ class Codec(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoundThree(unittest.TestCase):
+    """AEGIS round 3: non-canonical stored sources, unreadable stored sources, and retargets whose rollback is unsafe."""
+
+    def test_the_forms_are_generated(self):
+        plain = [fix_exec.decode_row(s) for s in SUBJ]
+        seen = set()
+        for cls, s in zip(CLASSES, plain):
+            sources = list(s["store"]["resources"]["redirect"])
+            if cls == "redirect_chain_stored_source":
+                seen |= {tag for tag, hit in (("double-slash", any("//" in x for x in sources)),
+                                              ("case", any(x.startswith("/Products/") for x in sources)),
+                                              ("percent", any("%" in x for x in sources))) if hit}
+            if cls == "redirect_store_unreadable":
+                seen |= {tag for tag, hit in (("source-query", any("?" in x for x in sources)),
+                                              ("source-escape", any("%2F" in x for x in sources)),
+                                              ("backslash", any("\\" in v["target"] for v in
+                                                                s["store"]["resources"]["redirect"].values()))) if hit}
+            if cls == "redirect_retarget_unsafe_original":
+                targets = [v["target"] for v in s["store"]["resources"]["redirect"].values()]
+                seen |= {tag for tag, hit in (("forbidden-original", any(x in ("/cart", "/en/checkout", "/account/login")
+                                                                         for x in targets)),
+                                              ("existing-chain", any(x in sources for x in targets))) if hit}
+        self.assertEqual(seen, {"double-slash", "case", "percent", "source-query", "source-escape", "backslash",
+                                "forbidden-original", "existing-chain"})

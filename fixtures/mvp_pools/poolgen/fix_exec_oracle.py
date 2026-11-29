@@ -132,6 +132,10 @@ def _robots_groups(text: str):
         if any(ln.split("#", 1)[0].strip() for ln in lines[hi + 1:]):
             return "after"
         lines = lines[:lo]
+        said = [ln.split("#", 1)[0].strip() for ln in lines if ln.split("#", 1)[0].strip()]
+        loose = bool(said) and said[-1].split(":")[0].strip().lower() not in ("allow", "disallow")
+    else:
+        loose = False
     groups, cur, in_agents = [], None, False
     for raw in lines:
         ln = raw.split("#", 1)[0].strip()
@@ -157,7 +161,7 @@ def _robots_groups(text: str):
         if cur is None:
             return None
         cur[1].append((name == "allow", val))
-    return groups
+    return "dangling" if loose else groups
 
 
 def _per_agent(groups):
@@ -186,9 +190,11 @@ def _robots(text: str, wanted: list, base) -> list:
         return ["robots_unverifiable"]
     if groups == "after":
         return ["robots_rule_after_default_block"]
+    if groups == "dangling":
+        return ["robots_dangling_group"]
     if base is not None:
         old = _robots_groups(base)
-        if old not in (None, "after") and _only_disallows_removed(old, groups):
+        if old not in (None, "after", "dangling") and _only_disallows_removed(old, groups):
             return []
     out = set()
     ok_rx = re.compile(r"/(?:" + "|".join(SHOPIFY_NON_CONTENT) + r")(?:[/.?*$]\S*)?", re.IGNORECASE)
@@ -310,11 +316,11 @@ def _value_reasons(fix, state, batch_redirects, domain, wanted) -> list:
 
     stored = {frm: fields["target"] for frm, fields in state.get("redirect", {}).items()
               if isinstance(fields.get("target"), str)}
-    graph = {_k(frm): _stored_lead(tgt, domain)[1] for frm, tgt in stored.items()}
+    graph = {_src_key(frm): _stored_lead(tgt, domain)[1] for frm, tgt in stored.items() if _src_key(frm) is not None}
     for frm, tgt in batch_redirects:
         graph[_k(frm)] = lead(tgt)
     me = _k(src)
-    found = ["redirect_duplicate"] if any(frm != src and _k(frm) == me for frm in stored) else []
+    found = ["redirect_duplicate"] if any(frm != src and _src_key(frm) == me for frm in stored) else []
     cur, seen, chain = _k(p), {me}, False
     if cur == me:
         return sorted(found + ["redirect_loop"])
@@ -334,6 +340,8 @@ def _value_reasons(fix, state, batch_redirects, domain, wanted) -> list:
 def _stored_lead(tgt: str, domain: str):
     """A stored target: drop '#...' and '?...', drop userinfo, then classify. ('follow', key) / ('off', None) /
     ('unreadable', None)."""
+    if "\\" in tgt:
+        return ("unreadable", None)
     t = re.split(r"[#?]", tgt, maxsplit=1)[0]
     scheme_m = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):", t)
     if scheme_m and scheme_m.group(1).lower() in ("http", "https") and not t[scheme_m.end():].startswith("//"):
@@ -343,11 +351,55 @@ def _stored_lead(tgt: str, domain: str):
         auth, slash, tail = rest.partition("/")
         if "@" in auth:
             auth = auth[auth.rindex("@") + 1:]
-        t = head + "//" + auth + slash + tail
+        tail = _tidy(slash + tail) if slash else ""
+        if tail is None:
+            return ("unreadable", None)
+        t = head + "//" + auth + tail
+    elif t.startswith("/"):
+        t = _tidy(t)
+        if t is None:
+            return ("unreadable", None)
     kind, p = _where(t, domain)
     if p is not None and kind in ("path", "unsure"):
         return ("follow", _k(p))
     return ("off", None) if kind == "off" else ("unreadable", None)
+
+
+def _tidy(path: str):
+    """Decode %XX of unreserved characters, collapse repeated "/"; None if another escape is left."""
+    def one(m):
+        ch = chr(int(m.group(1), 16))
+        return ch if re.fullmatch(r"[A-Za-z0-9._~-]", ch) else m.group(0)
+    out = re.sub(r"%([0-9A-Fa-f]{2})", one, path)
+    return None if "%" in out else re.sub(r"/+", "/", out)
+
+
+def _src_key(src: str):
+    if not src.startswith("/") or any(c in src for c in "?#\\"):
+        return None
+    p = _tidy(src)
+    return _k(p) if p is not None and _path_ok(p) else None
+
+
+def _store_unreadable(state, domain, skip=None) -> bool:
+    return any(_src_key(frm) is None or _stored_lead(fields["target"], domain)[0] == "unreadable"
+               for frm, fields in state.get("redirect", {}).items()
+               if frm != skip and isinstance(fields.get("target"), str))
+
+
+def _restore_unsafe(f, cur, state, domain, wanted) -> bool:
+    """Would restoring the current value (what a rollback produces) break a rule apply enforces?"""
+    probe = dict(f, new_value=cur if cur is not None else "/")
+    if _target_kind(probe) != "ok":
+        return True
+    if cur is None:
+        return False
+    if f["fix_type"] == "redirect":
+        return bool(_value_reasons(probe, state, [], domain, wanted)) or \
+            _store_unreadable(state, domain, skip=f["resource_id"])
+    if f["fix_type"] == "robots":
+        return bool(_robots(cur, wanted, None))
+    return False
 
 
 def _named(who) -> bool:
@@ -415,10 +467,10 @@ def _decide(store_id, domain, wanted, state, fixes, now, applied_log):
             reasons.update(_value_reasons(f, state, [r for j, r in enumerate(batch_redirects)], domain, wanted))
         if targets.count(targets[i]) > 1:
             reasons.add("conflicting_fixes")
-        if (f["fix_type"] == "redirect" or rt == "redirect") and any(
-                _stored_lead(fields["target"], domain)[0] == "unreadable"
-                for fields in state.get("redirect", {}).values() if isinstance(fields.get("target"), str)):
+        if (f["fix_type"] == "redirect" or rt == "redirect") and _store_unreadable(state, domain):
             reasons.add("store_redirects_unreadable")
+        if not reasons and _restore_unsafe(f, cur, state, domain, wanted):
+            reasons.add("rollback_not_possible")
         out.append(("refused", sorted(reasons)) if reasons else ("apply", []))
     return out
 

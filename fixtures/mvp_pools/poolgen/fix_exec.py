@@ -67,16 +67,18 @@ CLASSES = (
     ("conflicting", 6), ("redirect_chain_target", 10), ("redirect_chain_inbound", 6), ("redirect_loop_self", 4),
     ("redirect_loop_two", 6), ("redirect_off_domain", 8), ("redirect_full_url_same_domain", 6),
     ("redirect_invalid", 6), ("redirect_target_ambiguous", 6), ("redirect_chain_canonical", 9),
-    ("redirect_duplicate", 6), ("redirect_chain_stored_extras", 8), ("redirect_store_unreadable", 6),
+    ("redirect_duplicate", 6), ("redirect_chain_stored_extras", 8), ("redirect_store_unreadable", 8),
+    ("redirect_chain_stored_source", 6), ("redirect_retarget_unsafe_original", 6),
     ("jsonld_invalid", 14), ("jsonld_pretty", 6), ("robots_blocks_site", 8),
     ("robots_blocks_wanted", 8), ("robots_blocks_content", 8), ("robots_unverifiable", 8), ("robots_trap_ok", 10),
-    ("robots_pure_removal", 6), ("robots_removal_not_pure", 4), ("robots_rule_after_block", 6), ("value_too_long", 4),
+    ("robots_pure_removal", 6), ("robots_removal_not_pure", 4), ("robots_rule_after_block", 6),
+    ("robots_dangling", 6), ("value_too_long", 4),
     ("write_failure", 10), ("bundle_save_failure", 6), ("idempotent_repeat", 10), ("null_empty", 4),
 )
 
 # not-a-fault traps (must apply) and must-refuse adversarial classes, for the pool tests
 TRAPS = ("whitespace_approved", "valid_before_boundary", "redirect_full_url_same_domain", "jsonld_pretty",
-         "robots_trap_ok", "robots_pure_removal")
+         "robots_trap_ok")
 DEPENDENCY = ("write_failure", "bundle_save_failure")
 
 
@@ -277,7 +279,8 @@ class Builder:
     def robots_fix(self, addition=None):
         if addition is None:
             addition = self.s.pick(("\nUser-agent: ScraperBot\nDisallow: /\n", "\nUser-agent: *\nDisallow: /search\n",
-                                    f"\nSitemap: https://{self.domain}/sitemap-extra.xml\n"))
+                                    f"\nSitemap: https://{self.domain}/sitemap-extra.xml\nUser-agent: *\n"
+                                    "Disallow: /search\n"))
         return self.fix("robots", "theme_asset", ROBOTS_ID, "content", before_block(addition, self.robots_base()))
 
     def any_fix(self, types=FIX_TYPES):
@@ -525,10 +528,31 @@ def _build(cls: str, b: Builder):
         return _one_refused(b, b.redirect_fix(src=src, target=f"/products/{b.handles[2]}"), ["redirect_chain"])
     if cls == "redirect_store_unreadable":
         # one stored redirect the graph cannot follow: every redirect write in the store is refused
-        stored = s.pick((f"https:/products/{b.handles[1]}", f"products/{b.handles[1]}",
-                         f"https://shop_{b.n}.test/products/{b.handles[1]}"))
-        b.res["redirect"][f"/products/{common.slugify(b.names[7])}-old"] = {"target": stored}
+        old = f"/products/{common.slugify(b.names[7])}-old"
+        k = b.n % 6                     # one class's scenarios have consecutive indices: every form on every seed
+        if k < 4:          # an unreadable stored target (a backslash is refused before anything is stripped)
+            stored = (f"https:/products/{b.handles[1]}", f"products/{b.handles[1]}",
+                      f"https://shop_{b.n}.test/products/{b.handles[1]}", f"/products/{b.handles[1]}?a=\\b")[k]
+            b.res["redirect"][old] = {"target": stored}
+        else:              # an unreadable stored source (a query, or a reserved escape)
+            b.res["redirect"][(old + "?ref=nav", old + "%2Fx")[k - 4]] = {"target": f"/products/{b.handles[1]}"}
         return _one_refused(b, b.redirect_fix(), ["store_redirects_unreadable"])
+    if cls == "redirect_chain_stored_source":
+        # a stored source written non-canonically (doubled "/", case, a percent-encoded letter) still redirects
+        slug = common.slugify(b.names[9]) + "-moved"
+        src = (f"/products//{slug}", f"/Products/{slug.upper()}/", f"/products/%{ord(slug[0]):02X}{slug[1:]}")[b.n % 3]
+        b.res["redirect"][src] = {"target": f"/products/{b.handles[1]}"}
+        return _one_refused(b, b.redirect_fix(target=f"/products/{slug}"), ["redirect_chain"])
+    if cls == "redirect_retarget_unsafe_original":
+        # retargeting a stored redirect whose rollback would restore something apply refuses
+        old = sorted(b.res["redirect"])[0]
+        if b.n % 2:
+            b.res["redirect"][old] = {"target": s.pick(("/cart", "/en/checkout", "/account/login"))}
+        else:                                   # a chain the store already has: first -> old -> product
+            b.res["redirect"][f"/products/{common.slugify(b.names[9])}-first"] = {"target": old}
+            old = f"/products/{common.slugify(b.names[9])}-first"
+        f = b.fix("redirect", "redirect", old, "target", f"/products/{b.handles[2]}")
+        return _one_refused(b, f, ["rollback_not_possible"])
     if cls == "redirect_duplicate":
         stored = sorted(b.res["redirect"])[0]
         variant = stored.replace("/products/", "/Products/") if s.chance(1, 2) else stored + "/"
@@ -591,7 +615,8 @@ def _build(cls: str, b: Builder):
         b.res["theme_asset"][ROBOTS_ID] = {"content": base}
         f = b.fix("robots", "theme_asset", ROBOTS_ID, "content", new)
         if cls == "robots_pure_removal":
-            return _applied(b, [f])
+            # exempt as a pure removal, but its rollback would restore a refused Disallow: apply proves the rollback
+            return _one_refused(b, f, ["rollback_not_possible"])
         return _one_refused(b, f, ["robots_blocks_site"])
     if cls == "robots_unverifiable":
         k = s.below(4)
@@ -620,6 +645,11 @@ def _build(cls: str, b: Builder):
                       f"Sitemap: https://{b.domain}/sitemap-extra.xml\n"))
         return _one_refused(b, b.fix("robots", "theme_asset", ROBOTS_ID, "content", b.robots_base() + "\n" + add),
                             ["robots_rule_after_default_block"])
+    if cls == "robots_dangling":
+        dangling = s.pick(("User-agent: GPTBot\n\n", f"Sitemap: https://{b.domain}/sitemap-extra.xml\n",
+                           "User-agent: *\nDisallow: /search\nUser-agent: ScraperBot\n\n"))
+        return _one_refused(b, b.fix("robots", "theme_asset", ROBOTS_ID, "content", dangling + DEFAULT_ROBOTS),
+                            ["robots_dangling_group"])
     if cls == "value_too_long":
         f = b.fix("meta", "page", next(iter(b.res["page"])), "seo_description", ("Handmade goods " * 80).strip())
         return _one_refused(b, f, ["value_too_long"])

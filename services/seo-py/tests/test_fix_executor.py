@@ -584,7 +584,7 @@ def before_block(addition):
 @pytest.mark.parametrize("addition", [
     "", "\nUser-agent: ScraperBot\nDisallow: /\n", "\nUser-agent: *\nDisallow: /search\n",
     "\nUser-agent: GPTBot\nDisallow: /search\n", "\nUser-agent: *\nDisallow: /cart.js\nDisallow: /checkouts/*\n",
-    "\n# a comment\nSitemap: https://shop-fixture.test/sitemap-2.xml\n", "\nUSER-AGENT: *\ndisallow: /Account/  # x\n",
+    "\n# a comment\nSitemap: https://shop-fixture.test/sitemap-2.xml\nUser-agent: *\nDisallow: /search\n", "\nUSER-AGENT: *\ndisallow: /Account/  # x\n",
     "\nUser-agent: *\nDisallow:\n", "\nUser-agent: *\nDisallow: /policies/\nDisallow: /admin\nAllow: /\n",
 ])
 def test_robots_changes_that_disallow_only_non_content_paths_apply(addition):
@@ -632,9 +632,17 @@ def _robots_change(base, new):
     return [fix("robots", "theme_asset", "templates/robots.txt.liquid", "content", new, base=base)], snap
 
 
-def test_a_pure_removal_of_disallow_rules_applies_even_with_others_left():
+def test_a_pure_removal_from_a_violating_base_cannot_be_applied_its_rollback_would_restore_it():
+    """AEGIS round 3: apply proves its rollback first. The pure-removal exemption still clears the new file, but
+    restoring the base would put back a Disallow the rules refuse."""
     base = before_block("User-agent: *\nDisallow: /tmp-a\nDisallow: /tmp-b\n")
     fixes, snap = _robots_change(base, before_block("User-agent: *\nDisallow: /tmp-a\n"))
+    assert reasons(fixes, snap=snap) == [("rollback_not_possible",)]
+
+
+def test_a_pure_removal_from_a_clean_base_applies():
+    base = before_block("User-agent: *\nDisallow: /search\nDisallow: /cart\n")
+    fixes, snap = _robots_change(base, before_block("User-agent: *\nDisallow: /search\n"))
     assert run(fixes, snap=snap)[1].outcome == "applied"
 
 
@@ -983,11 +991,24 @@ def test_a_bundle_whose_batch_failed_cannot_be_rolled_back():
     assert "rollback_not_latest" in fx.rollback(store, r.bundle, NOW).reasons
 
 
-def test_rollback_of_a_newer_bundle_on_another_target_does_not_block_an_older_one():
+def test_rollback_is_last_in_first_out_across_the_whole_store():
+    """AEGIS round 3: a newer bundle on ANOTHER target also blocks rolling back an older one."""
     store, r1 = run([fix()])
     r2 = fx.apply(store, [fix(fid="fix-2", aid="appr-2", rid="prod-b", field="seo_description", new="Key tray.")], NOW)
-    assert fx.rollback(store, r1.bundle, NOW).outcome == "restored"
-    assert fx.rollback(store, r2.bundle, NOW).outcome == "restored" and store.snapshot() == snapshot()
+    assert fx.rollback(store, r1.bundle, NOW).reasons == ("rollback_not_latest",)
+    assert fx.rollback(store, r2.bundle, NOW).outcome == "restored"
+    assert fx.rollback(store, r1.bundle, NOW).outcome == "restored" and store.snapshot() == snapshot()
+
+
+def test_a_later_bundle_that_was_never_applied_does_not_block_rollback():
+    """Kills the mutant that counts every later bundle, not only applied ones."""
+    store, r1 = run([fix()])
+    r2 = fx.apply(store, [redirect("/products/new-one", "/products/tray", fid="fix-2", aid="appr-2")], NOW)
+    store._fail = frozenset({("image", "img-b", "alt")})              # the batch below fails: saved, never applied
+    r3 = fx.apply(store, [fix("alt_text", "image", "img-b", "alt", "Tray", base=None, fid="fix-3", aid="appr-3")], NOW)
+    assert r3.outcome == "not_applied" and store.bundle_state(r3.bundle["bundle_id"]) == "saved"
+    assert fx.rollback(store, r2.bundle, NOW).outcome == "restored"
+    assert fx.rollback(store, r1.bundle, NOW).outcome == "restored" and store.snapshot() == snapshot()
 
 
 def test_a_saved_bundle_whose_content_no_longer_fits_its_id_is_unknown():
@@ -1002,3 +1023,100 @@ def test_a_saved_bundle_whose_content_no_longer_fits_its_id_is_unknown():
     after = store.snapshot()
     assert fx.rollback(store, forged, NOW).reasons == ("bundle_unknown",)
     assert store.snapshot() == after
+
+
+
+# ---------------------------------------------------------------- AEGIS round 3
+def test_rollback_that_would_recreate_a_chain_is_refused_and_writes_nothing():
+    """The state a rollback produces gets the same redirect rules apply runs."""
+    store, r = run([redirect("/products/old-mug", "/products/tray", base="/products/blue-mug")])
+    assert r.outcome == "applied"
+    store.write("redirect", "/products/blue-mug", "target", "/products/zebra")   # the owner adds a redirect later
+    after = store.snapshot()
+    rb = fx.rollback(store, r.bundle, NOW)
+    assert rb.outcome == "refused" and {"rollback_would_violate", "redirect_chain"} <= set(rb.reasons)
+    assert store.snapshot() == after and rb.evidence == ()
+
+
+@pytest.mark.parametrize("original", ["/cart", "/en/checkout.json", "/account/login", f"https://{DOMAIN}/cart"])
+def test_retargeting_a_redirect_whose_current_target_is_forbidden_is_refused_before_any_write(original):
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/old-mug"] = {"target": original}
+    f = redirect("/products/old-mug", "/products/tray", base=original)
+    store = fx.FixtureStore(snap)
+    assert fx.plan(store, [f], NOW).decisions[0].reasons == ("rollback_not_possible",)
+    r = fx.apply(store, [f], NOW)
+    assert r.decisions[0].reasons == ("rollback_not_possible",) and store.snapshot() == snap and r.bundle is None
+
+
+def test_repairing_an_existing_chain_is_refused_because_its_rollback_would_recreate_it():
+    """Disclosed limit: the executor cannot apply a fix whose rollback would restore a chain; a person does it."""
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/first"] = {"target": "/products/old-mug"}   # first -> old-mug -> blue-mug
+    f = redirect("/products/first", "/products/blue-mug", base="/products/old-mug")
+    assert reasons([f], snap=snap) == [("rollback_not_possible",)]
+
+
+def test_a_robots_fix_whose_current_file_breaks_the_rules_is_refused():
+    base = before_block("User-agent: *\nDisallow: /tmp\n")
+    fixes, snap = _robots_change(base, before_block("User-agent: *\nDisallow: /tmp\nDisallow: /search\n"))
+    assert "rollback_not_possible" not in reasons(fixes, snap=snap)[0]              # already refused on its own
+    fixes, snap = _robots_change(base, before_block("User-agent: *\nDisallow: /search\n"))
+    assert reasons(fixes, snap=snap) == [("rollback_not_possible",)]
+
+
+@pytest.mark.parametrize("stored", ["/products/x?a=\\b", f"https://{DOMAIN}/products/x#\\", f"https://u\\@{DOMAIN}/x",
+                                    "/products\\x"])
+def test_a_backslash_anywhere_in_a_stored_target_is_unreadable(stored):
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/broken"] = {"target": stored}
+    assert reasons([redirect("/products/new-one", "/products/tray")], snap=snap) == [("store_redirects_unreadable",)]
+
+
+@pytest.mark.parametrize("source", ["/products/x?ref=1", "/products/x#a", "/products/%2Fx", "products/x",
+                                    "/products/x\\y", "/products/a b", "/products/%zz"])
+def test_an_unreadable_stored_source_blocks_every_redirect_write(source):
+    snap = snapshot()
+    snap["resources"]["redirect"][source] = {"target": "/products/tray"}
+    store = fx.FixtureStore(snap)
+    p = fx.plan(store, [redirect("/products/new-one", "/products/tray")], NOW)
+    assert p.unreadable_redirects == (source,) and "store_redirects_unreadable" in p.decisions[0].reasons
+
+
+@pytest.mark.parametrize("source", ["/products//x", "/Products/%78/", "/products/%58", "//products/x"])
+def test_stored_sources_are_canonicalised_before_the_graph(source):
+    snap = snapshot()
+    snap["resources"]["redirect"][source] = {"target": "/products/tray"}
+    assert reasons([redirect("/products/new-one", "/products/x")], snap=snap) == [("redirect_chain",)]
+    assert "redirect_duplicate" in reasons([redirect("/products/x", "/products/zebra")], snap=snap)[0]
+
+
+def test_stored_target_paths_are_normalised_like_sources():
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/older"] = {"target": "/products//%78"}
+    assert reasons([redirect("/products/x", "/products/tray")], snap=snap) == [("redirect_chain",)]
+
+
+@pytest.mark.parametrize("before", ["User-agent: GPTBot\n\n", "Sitemap: https://shop-fixture.test/s.xml\n",
+                                    "User-agent: *\nDisallow: /search\nUser-agent: ScraperBot\n# note\n\n"])
+def test_a_dangling_directive_right_before_the_default_block_is_refused(before):
+    fixes, snap = robots_fix(before + DEFAULT_ROBOTS)
+    assert reasons(fixes, snap=snap) == [("robots_dangling_group",)]
+
+
+def test_a_redirect_write_of_any_shape_is_blocked_by_an_unreadable_store():
+    """Kills the mutants that narrow the blocked condition to one of fix type or resource type."""
+    snap = snapshot()
+    snap["resources"]["redirect"]["/products/broken"] = {"target": "https:/x"}
+    a = fix("meta", "redirect", "/products/new-one", "target", "/products/tray", base=None)
+    b = fix("redirect", "product", "prod-a", "seo_title", "/products/tray", fid="fix-2", aid="appr-2")
+    got = reasons([a, b], snap=snap)
+    assert all({"store_redirects_unreadable", "out_of_scope"} <= set(r) for r in got)
+
+
+def test_rollback_is_refused_when_another_stored_redirect_became_unreadable():
+    """Kills the mutant that drops the unreadable-store check from the rollback post-state."""
+    store, r = run([redirect("/products/old-mug", "/products/tray", base="/products/blue-mug")])
+    store.write("redirect", "/products/elsewhere", "target", "https:/products/x")    # written outside the executor
+    rb = fx.rollback(store, r.bundle, NOW)
+    assert rb.outcome == "refused" and {"rollback_would_violate", "store_redirects_unreadable"} <= set(rb.reasons)
