@@ -1,6 +1,6 @@
 """
 Agent: RR-S2 after-hours response tester, consented (MVP spec v0.1, service-business detection; AEGIS rounds 1-4
-rulings applied Nov 29 2026).
+rulings and the planner-margin ruling applied Nov 29 2026).
 Single job: decide which consented test calls and texts may be placed after hours (or refuse each, with every
 reason), then check the harness's evidence of what it did and say what a caller experienced.
 
@@ -25,6 +25,11 @@ of these hold; otherwise it is refused and every reason that applies is listed, 
   exclusive; a window whose start is after its end crosses midnight, so 22:00-00:00 is 22:00 to 23:59);
 - ``inside_business_hours``: an after-hours test is never placed while the business is open (open inclusive, close
   exclusive, so a contact exactly at closing time is after hours);
+- ``no_room_for_full_call`` (calls only; listed only when the dial itself is inside the window and after hours): the
+  whole CLOSED interval [dial, dial + MAX_CALL_SECONDS] must be inside the window (end exclusive) and outside business
+  hours. So a dial exactly 10 minutes before the window ends or before opening time is refused (its last possible
+  second would sit on the boundary), and 11 minutes before is placed. A window shorter than 10 minutes refuses every
+  call. Texts are instants and are unchanged;
 - ``recording_without_disclosure``: a recorded call needs ``disclosure == "all_party_notice"`` when the business's
   state OR the caller's state is in ALL_PARTY_CONSENT_STATES;
 - ``script_not_approved``: the message must equal CALL_SCRIPT (calls) or TEXT_SCRIPT (texts) exactly, character for
@@ -165,7 +170,8 @@ OUTCOMES = ("answered", "voicemail", "mailbox_full", "no_answer", "needs_review"
 GATE_REASONS = ("consent_missing", "consent_other_business", "consent_not_yet_recorded", "time_zone_unsupported",
                 "zone_state_mismatch", "consent_window_empty")
 CONTACT_REASONS = ("consent_after_test", "consent_expired", "consent_revoked", "time_passed", "outside_window",
-                   "inside_business_hours", "recording_without_disclosure", "script_not_approved")
+                   "inside_business_hours", "no_room_for_full_call", "recording_without_disclosure",
+                   "script_not_approved")
 VIOLATIONS = ("unplanned_contact", "not_approved", "dialed_at_mismatch", "recording_unreadable",
               "conduct_outside_window", "script_mismatch", "notice_on_unrecorded",
               "recorded_without_approval", "recording_notice_missing", "test_not_identified")
@@ -484,6 +490,22 @@ def _in_window(minute: int, window: tuple) -> bool:
     return minute >= start or minute < end          # crosses midnight (start > end; equal is gated before)
 
 
+def _room_for_full_call(e: _Engagement, dial: datetime) -> bool:
+    """True when the whole closed interval [dial, dial + MAX_CALL_SECONDS] is inside the consented window and outside
+    business hours. Window and hours boundaries fall on whole minutes and a dial is a whole minute, so checking each
+    whole minute in the interval and its end point decides every second of it."""
+    offsets = sorted(set(range(0, MAX_CALL_SECONDS, 60)) | {MAX_CALL_SECONDS})
+    for off in offsets:
+        loc = _local(dial + timedelta(seconds=off), e.zone)
+        sec = loc.hour * 3600 + loc.minute * 60 + loc.second
+        start, end = e.window[0] * 60, e.window[1] * 60
+        inside = start <= sec < end if start < end else (sec >= start or sec < end)
+        hours = e.hours[WEEKDAYS[loc.weekday()]]
+        if not inside or (hours is not None and hours[0] * 60 <= sec < hours[1] * 60):
+            return False
+    return True
+
+
 def _two_party(e: _Engagement) -> bool:
     return e.state in ALL_PARTY_CONSENT_STATES or e.caller_state in ALL_PARTY_CONSENT_STATES
 
@@ -513,6 +535,9 @@ def _plan(e: _Engagement, now: datetime, now_text: str) -> AfterHoursPlan:
                 ("time_passed", p.at < now),
                 ("outside_window", not _in_window(minute, e.window)),
                 ("inside_business_hours", hours is not None and hours[0] <= minute < hours[1]),
+                ("no_room_for_full_call", p.channel == "call" and _in_window(minute, e.window)
+                 and not (hours is not None and hours[0] <= minute < hours[1])
+                 and not _room_for_full_call(e, p.at)),
                 ("recording_without_disclosure",
                  p.record_audio and p.disclosure != "all_party_notice" and _two_party(e)),
                 ("script_not_approved", p.message != (CALL_SCRIPT if p.channel == "call" else TEXT_SCRIPT)),

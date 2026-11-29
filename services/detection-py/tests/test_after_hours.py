@@ -372,8 +372,11 @@ def test_the_zone_must_belong_to_the_state(state, zone, ok):
     ("2026-12-02T06:00Z", False),    # 22:00, window end: outside
     ("2026-12-02T15:00Z", False)])   # 07:00
 def test_must_never_call_outside_the_window(at, ok):
-    d = decision(engagement([contact(at=at)]))
+    """Window membership of the contact's instant, shown with texts (instants); calls also need the margin below."""
+    d = decision(engagement([contact(at=at, channel="text")]))
     assert d == (("place", ()) if ok else ("refuse", ("outside_window",)))
+    if not ok:
+        assert decision(engagement([contact(at=at)])) == ("refuse", ("outside_window",))
 
 
 @pytest.mark.parametrize("window, local_at, ok", [
@@ -384,7 +387,7 @@ def test_must_never_call_outside_the_window(at, ok):
     (["22:00", "00:00"], "2026-12-02T08:00Z", False),   # 00:00
 ])
 def test_a_window_can_cross_midnight(window, local_at, ok):
-    d = decision(engagement([contact(at=local_at)], consent=consent(window_local=window)))
+    d = decision(engagement([contact(at=local_at, channel="text")], consent=consent(window_local=window)))
     assert (d[0] == "place") is ok and (ok or d[1] == ("outside_window",))
 
 
@@ -1132,36 +1135,103 @@ def _rings_until(end, step=6):
 LATE = "2026-12-02T04:58Z"              # Tue 21:58 MST: two minutes before the window ends (18:00-22:00)
 
 
-@pytest.mark.parametrize("end, ok", [(119, True), (120, False), (150, False)])
-def test_a_long_ring_that_crosses_the_window_end_is_conduct_outside_window(end, ok):
-    r = run(_rings_until(end), eng=az([contact(at=LATE)]), dialed_at=LATE)
-    if ok:
-        assert one(r).outcome == "no_answer" and r.harness_violations == ()
-    else:
-        assert violations(r) == [("c1", "conduct_outside_window")] and r.calls == ()
+@pytest.mark.parametrize("end, outside", [(119, False), (120, True), (150, True)])
+def test_a_long_ring_that_crosses_the_window_end_is_never_credited(end, outside):
+    """Dialled 2 minutes before the window ends: the planner refuses it (no room for a full call). If the harness
+    rings anyway, the recording is not_approved; the whole-call check itself is also exercised directly."""
+    eng = az([contact(at=LATE)])
+    assert decision(eng) == ("refuse", ("no_room_for_full_call",))
+    r = run(_rings_until(end), eng=eng, dialed_at=LATE)
+    assert violations(r) == [("c1", "not_approved")] and r.calls == ()
+    e = s2._read_engagement(eng)
+    assert s2._outside_consent(e, e.by_id["c1"].at, _rings_until(end)) is outside
 
 
-def test_a_long_ring_that_crosses_into_business_hours_is_conduct_outside_window():
+def test_a_long_ring_that_crosses_into_business_hours_is_never_credited():
     early = "2026-12-02T14:58Z"         # Wed 07:58 MST; open 08:00; window 20:00-08:30
     eng = az([contact(at=early)], consent=consent(window_local=["20:00", "08:30"]))
-    assert one(run(_rings_until(119), eng=eng, dialed_at=early)).outcome == "no_answer"
-    r = run(_rings_until(121), eng=eng, dialed_at=early)
-    assert violations(r) == [("c1", "conduct_outside_window")] and r.calls == ()
+    assert decision(eng) == ("refuse", ("no_room_for_full_call",))
+    e = s2._read_engagement(eng)
+    assert s2._outside_consent(e, e.by_id["c1"].at, _rings_until(119)) is False
+    assert s2._outside_consent(e, e.by_id["c1"].at, _rings_until(121)) is True
     r = run(_rings_until(121), eng=eng, dialed_at=early,
             inbound=[{"at": "2026-12-02T15:30Z", "from": MAIN, "channel": "call"}])
-    assert [x[3:] for x in _absorbed(r)] == [("c1", "conduct_outside_window")]
+    assert violations(r) == [("c1", "not_approved")] and [x[3:] for x in _absorbed(r)] == [("c1", "not_approved")]
+
+
+def test_defence_in_depth_conduct_outside_window_on_a_placed_call():
+    """A placed call cannot leave consent within MAX_CALL_SECONDS (the planner margin), so the evaluator's whole-call
+    check is defence in depth: shown by planning with a wide window and evaluating with a narrower one."""
+    wide = az([contact(at=LATE)], consent=consent(window_local=["18:00", "23:00"]))
+    assert decision(wide) == ("place", ())
+    narrow = s2._read_engagement(az([contact(at=LATE)]))
+    assert s2._outside_consent(narrow, narrow.by_id["c1"].at, _rings_until(150)) is True
+    assert s2._outside_consent(narrow, narrow.by_id["c1"].at, _rings_until(119)) is False
 
 
 def test_the_repro_long_call_is_not_credited():
-    """AEGIS round 4 repro: dialled inside the window, rings 9.5 h, connects while the business is open."""
+    """AEGIS round 4 repro: dialled 1 minute before the window ends, rings 9.5 h, connects while the business is open."""
     late = "2026-12-02T05:59Z"
     eng = az([contact(at=late)], consent=consent(window_local=["18:00", "23:00"]))
+    assert decision(eng) == ("refuse", ("no_room_for_full_call",))
     events = [{"t": 0, "type": "dial"}, {"t": 3, "type": "ring"}, {"t": 34200, "type": "connected"},
               {"t": 34201, "type": "greeting", "text": "Good morning"}, {"t": 34202, "type": "caller_speech",
               "text": s2.CALL_SCRIPT}, {"t": 34205, "type": "callee_speech", "text": "Sure"},
               {"t": 34220, "type": "hangup", "by": "caller"}]
     r = run(events, eng=eng, dialed_at=late, inbound=[{"at": "2026-12-02T16:00Z", "from": MAIN, "channel": "call"}])
+    assert violations(r) == [("c1", "not_approved")] and r.calls == ()
+    # with room planned (a wider window), the same recording is still never credited: it is off the grammar
+    wide = az([contact(at=late)], consent=consent(window_local=["18:00", "23:30"]))
+    r = run(events, eng=wide, dialed_at=late)
     assert violations(r) == [("c1", "recording_unreadable")] and r.calls == ()
+
+
+# ---------------------------------------------------------------- planner margin: room for the whole call
+@pytest.mark.parametrize("at, ok", [
+    ("2026-12-02T05:49Z", True),     # 21:49 PST: [21:49:00, 21:59:00] fits in 18:00-22:00
+    ("2026-12-02T05:50Z", False),    # 21:50: its last possible second, 22:00:00, is the (exclusive) window end
+    ("2026-12-02T05:59Z", False)])
+def test_the_margin_is_a_closed_interval_against_an_exclusive_window_end(at, ok):
+    """Inclusive interval [dial, dial + MAX_CALL_SECONDS]; the window end is exclusive. So exactly 10 minutes before
+    the end is refused and 11 minutes before is placed."""
+    d = decision(engagement([contact(at=at)]))
+    assert d == (("place", ()) if ok else ("refuse", ("no_room_for_full_call",)))
+    assert decision(engagement([contact(at=at, channel="text")])) == ("place", ())     # texts are instants
+
+
+@pytest.mark.parametrize("at, ok", [("2026-12-02T14:49Z", True), ("2026-12-02T14:50Z", False)])
+def test_the_margin_stops_short_of_opening_time(at, ok):
+    eng = az([contact(at=at)], consent=consent(window_local=["20:00", "08:30"]))    # Wed, opens 08:00 MST
+    assert decision(eng) == (("place", ()) if ok else ("refuse", ("no_room_for_full_call",)))
+
+
+@pytest.mark.parametrize("window", [["21:00", "21:09"], ["21:00", "21:10"], ["21:00", "21:01"]])
+def test_a_window_of_ten_minutes_or_less_refuses_every_call(window):
+    starts = [f"2026-12-02T05:{m:02d}Z" for m in range(0, 10)]          # 21:00 .. 21:09 PST
+    eng = engagement([contact(f"c{i}", at=a) for i, a in enumerate(starts)] + [contact("t1", channel="text")],
+                     consent=consent(window_local=window, max_calls=20))
+    got = {c.call_id: (c.decision, c.reasons) for c in plan(eng).contacts}
+    calls = [v for k, v in got.items() if k.startswith("c")]
+    assert all(v[0] == "refuse" for v in calls)
+    assert any(v == ("refuse", ("no_room_for_full_call",)) for v in calls)
+    assert got["t1"][0] == "refuse"                   # the text at 20:00 is before this window
+    assert decision(engagement([contact(at="2026-12-02T05:00Z", channel="text")],
+                               consent=consent(window_local=window))) == ("place", ())
+
+
+def test_no_room_is_listed_only_when_the_dial_itself_is_in_consent():
+    assert decision(engagement([contact(at="2026-12-02T06:00Z")])) == ("refuse", ("outside_window",))
+    cons = consent(window_local=["16:00", "21:00"])
+    assert decision(engagement([contact(at="2026-12-02T00:59Z")], consent=cons)) == \
+        ("refuse", ("inside_business_hours",))
+
+
+def test_the_margin_crosses_midnight_with_the_window():
+    cons = consent(window_local=["20:00", "06:00"])
+    assert decision(engagement([contact(at="2026-12-02T07:55Z")], consent=cons)) == ("place", ())   # 23:55 -> 00:05
+    cons = consent(window_local=["22:00", "00:00"])
+    assert decision(engagement([contact(at="2026-12-02T07:55Z")], consent=cons)) == \
+        ("refuse", ("no_room_for_full_call",))
 
 
 @pytest.mark.parametrize("end, ok", [(s2.MAX_CALL_SECONDS, True), (s2.MAX_CALL_SECONDS + 1, False)])

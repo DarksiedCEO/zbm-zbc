@@ -96,13 +96,32 @@ def _reasons(rec: dict, p: dict) -> list[str]:
     if not inside:
         out.append("outside_window")
     h = rec["business_hours"][WEEKDAYS[loc.weekday()]]
-    if h is not None and _minute(h[0]) <= m < _minute(h[1]):
+    open_now = h is not None and _minute(h[0]) <= m < _minute(h[1])
+    if open_now:
         out.append("inside_business_hours")
+    if p["channel"] == "call" and inside and not open_now and not _whole_call_fits(rec, at):
+        out.append("no_room_for_full_call")
     if p["record_audio"] and p["disclosure"] != "all_party_notice" and _two_party(rec):
         out.append("recording_without_disclosure")
     if p["message"] != (CALL_SCRIPT if p["channel"] == "call" else TEXT_SCRIPT):
         out.append("script_not_approved")
     return out
+
+
+def _whole_call_fits(rec: dict, dial: datetime) -> bool:
+    """Planner margin: every half-minute of [dial, dial + 600 s], end point included, inside the window and outside
+    business hours (boundaries are whole minutes, so half-minute steps decide every second)."""
+    c = rec["consent"]
+    a, b = _minute(c["window_local"][0]) * 60, _minute(c["window_local"][1]) * 60
+    for step in range(0, LONGEST_CALL_S + 1, 30):
+        loc = _local(dial + timedelta(seconds=step), rec["time_zone"])
+        s = loc.hour * 3600 + loc.minute * 60 + loc.second
+        if not ((a <= s < b) if a < b else not (b <= s < a)):
+            return False
+        h = rec["business_hours"][WEEKDAYS[loc.weekday()]]
+        if h is not None and _minute(h[0]) * 60 <= s < _minute(h[1]) * 60:
+            return False
+    return True
 
 
 def _two_party(rec: dict) -> bool:

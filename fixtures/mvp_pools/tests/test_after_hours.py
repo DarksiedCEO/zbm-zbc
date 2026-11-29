@@ -54,16 +54,18 @@ class Shape(unittest.TestCase):
                          {"consent_missing", "consent_other_business", "consent_not_yet_recorded",
                           "time_zone_unsupported", "zone_state_mismatch", "consent_after_test", "consent_expired",
                           "consent_revoked", "time_passed", "outside_window", "inside_business_hours",
+                          "no_room_for_full_call",
                           "recording_without_disclosure", "script_not_approved", "over_limit"})
         self.assertEqual({v["reason"] for v in _all("harness_violations")},
                          {"unplanned_contact", "not_approved", "dialed_at_mismatch", "recording_unreadable",
-                          "conduct_outside_window", "script_mismatch",
+                          "script_mismatch",
                           "notice_on_unrecorded", "recorded_without_approval", "recording_notice_missing",
                           "test_not_identified"})
         absorbed = {a["reason"] for a in _all("absorbed_callbacks")}
         self.assertTrue({"no_evidence", "not_approved", "unplanned_contact", "dialed_at_mismatch",
-                         "test_not_identified", "recording_unreadable", "conduct_outside_window",
-                         "during_our_call"} <= absorbed, absorbed)
+                         "test_not_identified", "recording_unreadable", "during_our_call"} <= absorbed, absorbed)
+        # the planner margin makes the evaluator's whole-call check unreachable for a recording dialled as planned
+        self.assertNotIn("conduct_outside_window", {v["reason"] for v in _all("harness_violations")})
         self.assertTrue(any(len(p["reasons"]) >= 2 for p in _all("plan")))      # several reasons at once
         self.assertTrue(any(t for _r, key in SETS.values() for k in key for t in k["texts"]))
 
@@ -174,11 +176,15 @@ class Round2(unittest.TestCase):
                                        "greeting_no_connect", "overlong"}, shapes)
 
     def test_long_rings_cross_the_window_end_and_into_business_hours(self):
-        """Round 4: rings only (no connect), dialled inside consent, and some moment of the call is outside it."""
+        """Round 4 and the planner margin: the planner refuses a call with no room for a full call; the harness rings
+        anyway (not_approved), and the ring runs past the window end or into business hours."""
         crossed = Counter()
         for rec, why, prop in self._violating_recordings():
             kinds = {e["type"] for e in rec["events"]}
-            if why != "conduct_outside_window" or kinds != {"dial", "ring", "hangup"}:
+            if why != "not_approved" or kinds != {"dial", "ring", "hangup"}:
+                continue
+            plan = next(x for _r, key in SETS.values() for k in key for x in k["plan"] if x["call_id"] == rec["call_id"])
+            if plan["reasons"] != ["no_room_for_full_call"]:
                 continue
             r = next(x for recs, _k in SETS.values() for x in recs if rec in x["recordings"])
             end = after_hours_oracle._local(after_hours_oracle._t(rec["dialed_at"]) +
@@ -188,6 +194,26 @@ class Round2(unittest.TestCase):
             opened = h is not None and after_hours_oracle._minute(h[0]) <= m < after_hours_oracle._minute(h[1])
             crossed["into_hours" if opened else "past_window_end"] += 1
         self.assertEqual(set(crossed), {"into_hours", "past_window_end"}, crossed)
+
+    def test_the_margin_lines_are_generated(self):
+        """A call dialled exactly 11 minutes before the window's end is placed and 10 minutes before is refused, at
+        least once each over the DEV seeds (the end exclusive, the full-call interval closed)."""
+        seen = Counter()
+        for recs, key in SETS.values():
+            for r, k in zip(recs, key):
+                plan = {x["call_id"]: x for x in k["plan"]}
+                end = after_hours_oracle._minute(r["consent"]["window_local"][1])
+                for p in r["proposed"]:
+                    x = plan[p["call_id"]]
+                    if p["channel"] != "call" or set(x["reasons"]) - {"no_room_for_full_call", "over_limit"}:
+                        continue
+                    loc = after_hours_oracle._local(after_hours_oracle._t(p["at"]), r["time_zone"])
+                    gap = (end - (loc.hour * 60 + loc.minute)) % 1440
+                    if gap in (10, 11):
+                        refused = "no_room_for_full_call" in x["reasons"]
+                        seen[(gap, refused)] += 1
+                        self.assertEqual(refused, gap == 10)
+        self.assertTrue({(10, True), (11, False)} <= set(seen), seen)
 
     def test_no_callback_is_credited_before_our_hangup(self):
         during = 0

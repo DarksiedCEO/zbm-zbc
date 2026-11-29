@@ -159,6 +159,15 @@ def _gap_s(d: date, minute: int, hours: dict, window: list) -> int | None:
     return None
 
 
+def _room(d: date, minute: int, hours: dict, window: list) -> bool:
+    """Planner margin: every minute of [dial, dial + MAX_CALL_SECONDS] (end point included) is in the ok region."""
+    for k in range(MAX_CALL_SECONDS // 60 + 1):
+        m = minute + k
+        if _region_of(d + timedelta(days=m // 1440), m % 1440, hours, window) != "ok":
+            return False
+    return True
+
+
 def _leaves(d: date, minute: int, events: list, hours: dict, window: list) -> bool:
     """Round 4: does any event (dial + t seconds, local wall clock) fall outside the ok region?"""
     for e in events:
@@ -180,9 +189,9 @@ def _pick_minute(s: Stream, d: date, hours: dict, window: list, want: tuple, nea
         cands = [m for m in cands if not 60 <= m < 180 and _region_of(d, m, hours, window) in want]
         if cands:
             return s.pick(cands)
-    edges = [s0, (e0 - 1) % 1440, e0, (s0 - 1) % 1440]
+    edges = [s0, (e0 - 1) % 1440, e0, (s0 - 1) % 1440, (e0 - 10) % 1440, (e0 - 11) % 1440]   # margin lines too
     if h:
-        edges += [_mins(h[1]), _mins(h[1]) - 1, _mins(h[0])]
+        edges += [_mins(h[1]), _mins(h[1]) - 1, _mins(h[0]), (_mins(h[0]) - 10) % 1440, (_mins(h[0]) - 11) % 1440]
     ok = lambda m: not 60 <= m < 180 and _region_of(d, m, hours, window) in want
     if s.chance(1, 3):
         cands = [m for m in edges if ok(m)]
@@ -481,7 +490,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 ch = s.pick(channels)
                 props.append({"call_id": common.opaque_id("call", seed, "after-hours", i, "past"), "channel": ch,
                               "at": _utc(d0, minute, tz), "record_audio": False, "disclosure": "none",
-                              "message": CALL_SCRIPT if ch == "call" else TEXT_SCRIPT, "region": "ok"})
+                              "message": CALL_SCRIPT if ch == "call" else TEXT_SCRIPT, "region": "ok",
+                              "local": (d0, minute), "near": False})
         props.sort(key=lambda p: (p["at"], p["call_id"]))
         if past and s.chance(1, 3) and len(props) > 1:
             now = props[1]["at"]                                    # boundary: a contact exactly at "now" is allowed
@@ -526,6 +536,8 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                 ("consent_expired", expires_at is not None and p["at"] >= expires_at),
                 ("consent_revoked", revoked_at is not None and p["at"] >= revoked_at),
                 ("time_passed", p["at"] < now)) if on] + REASONS_OF_REGION[p["region"]] + \
+                (["no_room_for_full_call"] if p["channel"] == "call" and p["region"] == "ok" and
+                 not _room(*p["local"], hours, window) else []) + \
                 (["recording_without_disclosure"] if p["record_audio"] and p["disclosure"] == "none" and two_party
                  else []) + (["script_not_approved"] if p["message"] != script else [])
         # the limit: in time order, contacts with no other reason use up what is left
@@ -550,8 +562,6 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     plant = rs.pick(CALL_OUTCOMES * 4 + RECORDED_FAULTS + (("notice_missing",) if two_party else ()))
                 else:
                     plant = rs.pick(UNRECORDED_OUTCOMES * 4 + UNRECORDED_FAULTS)
-                if p["near"]:
-                    plant = "long_ring"
                 if plant == "recording_missing":
                     calls_key.append((p, {"outcome": "needs_review", "review_reason": "recording_missing"}))
                     targets[(p["at"], p["call_id"])] = "no_evidence"
@@ -616,6 +626,16 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
                     violations.append({"call_id": p["call_id"], "reason": reason})
                 else:
                     texts_key.append((p, None))
+            elif p["channel"] == "call" and p["near"] and rs.chance(1, 2):
+                # harness fault: the plan refused (no room for a full call) and the harness rang anyway, long enough
+                # to cross the boundary
+                gap = _gap_s(*p["local"], hours, window)
+                end = gap + 30
+                ev = [{"t": 0, "type": "dial"}] + [{"t": k, "type": "ring"} for k in range(6, end, 6)] + \
+                    [{"t": end, "type": "hangup", "by": "caller"}]
+                recordings.append({"call_id": p["call_id"], "dialed_at": _iso(p["at"]), "events": ev})
+                violations.append({"call_id": p["call_id"], "reason": "not_approved"})
+                targets[(p["at"], p["call_id"])] = "not_approved"
             elif rs.chance(1, 12):
                 # harness fault: it contacted the business when the plan refused
                 if p["channel"] == "call":
