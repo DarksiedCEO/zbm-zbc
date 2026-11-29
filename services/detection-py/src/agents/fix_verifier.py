@@ -27,12 +27,16 @@ Gates, in this order (the first that fails is the reason):
    before any detector is run (the request is only validated before it), so a check without valid consent is never
    re-run.
 3. ``schedule_out_of_order``: ``history`` (the prior re-check results for this finding) is given, the offset is 7 or
-   30, and history holds no day-0 re-check. With ``history=None`` the schedule is not checked: the caller enforces it.
+   30, and history holds no day-0 re-check. A day-0 entry with any result satisfies it (a day-7 VERIFIED after a
+   day-0 FAILED is a fix that took effect late), and day 30 does not need day 7. With ``history=None`` the schedule is
+   not checked: the caller enforces it.
 4. ``detector_not_on_build``: the detector has no replay here.
 5. ``detector_changed_in_process``: the replayed detector's source file hash, or any of its module-level bindings
-   (each function and its compiled code, defaults and identity; each constant's value; each class's attributes and
-   identity; each other object's identity, and the value of a list, dict or set), differs from what was recorded
-   when this module was imported.
+   differs from what was recorded when this module was imported. Each binding is fingerprinted recursively (``_fp``):
+   a function by identity, compiled code (``marshal``), ``__defaults__``, ``__kwdefaults__`` and the contents of every
+   closure cell; a class by identity and every attribute, methods included (through staticmethod, classmethod and
+   property); a tuple element by element; a value, list, dict or set by identity, type and repr; a compiled pattern by
+   identity, pattern and flags; any other object by identity and repr.
 6. ``version_mismatch``: the finding's detector version is not the replayed detector's ``AGENT_ID``.
 7. ``code_hash_missing`` (the finding has no code hash), ``code_hash_unavailable`` (the detector's source could not
    be read at import), ``code_hash_mismatch`` (the finding's hash is not the SHA-256 of that source file).
@@ -77,8 +81,10 @@ running in this process can still lie to it:
 - it can change what the detector depends on outside its module (``re``, ``dataclasses``, builtins);
 - it can patch this verifier itself (``REPLAYABLE``, the recorded fingerprint);
 - it can change the detector between the check and the replay (nothing is locked);
-- it can alter objects in ways the fingerprint does not read (a mutable value inside a tuple's repr-identical
-  object, a class's metaclass);
+- it can alter what the fingerprint reads only by identity and repr: the state of an object whose repr does not show
+  it, a function or class reachable only inside a list, dict, set or other object (its repr names it but not its
+  code), the internals of builtin and C objects (such as ``object.__setattr__`` held in a dataclass closure cell),
+  and a class's metaclass;
 - it can have changed the module before this verifier was imported.
 The source hash is of the file on disk, which is not proven to be the code that was compiled and loaded.
 """
@@ -160,39 +166,71 @@ def _code_digest(code: types.CodeType) -> str:
     return hashlib.sha256(marshal.dumps(code)).hexdigest()
 
 
-def _binding(obj: object) -> tuple:
-    """What one module-level name is bound to, for the in-process change check (compared with ``is`` and ``==``)."""
+_VALUE_TYPES = (type(None), str, int, bool, bytes, float, complex, frozenset)
+
+
+def _fp(obj: object, seen: set) -> tuple:
+    """What an object is, for the in-process change check. ``("id", x)`` items compare by identity, all else by ``==``.
+    Functions: identity, compiled code, defaults, keyword defaults and every closure cell's contents. Classes: identity
+    and every attribute (methods through staticmethod, classmethod and property included). Values and mutable
+    containers: identity, type and repr. Anything else: identity and repr. A function or class already on the path is
+    named by identity only, so cycles end."""
+    if isinstance(obj, (types.FunctionType, type)):
+        if id(obj) in seen:
+            return ("seen", ("id", obj))
+        seen = seen | {id(obj)}
     if isinstance(obj, types.FunctionType):
-        return ("function", obj, _code_digest(obj.__code__), repr(obj.__defaults__), repr(obj.__kwdefaults__))
-    if obj is None or type(obj) in (str, int, bool, bytes, tuple, frozenset):
-        return ("value", obj, repr(obj))
-    if isinstance(obj, re.Pattern):
-        return ("pattern", obj, obj.pattern, obj.flags)
+        cells = tuple(("empty",) if _cell_empty(c) else _fp(c.cell_contents, seen) for c in (obj.__closure__ or ()))
+        return ("function", ("id", obj), _code_digest(obj.__code__), _fp(obj.__defaults__, seen),
+                _fp(obj.__kwdefaults__, seen), cells)
+    if isinstance(obj, (staticmethod, classmethod)):
+        return ("wrapped", type(obj).__name__, ("id", obj), _fp(obj.__func__, seen))
+    if isinstance(obj, property):
+        return ("property", ("id", obj), _fp(obj.fget, seen), _fp(obj.fset, seen), _fp(obj.fdel, seen))
     if isinstance(obj, type):
-        attrs = []
-        for k, v in sorted(vars(obj).items()):
-            attrs.append((k, _code_digest(v.__code__)) if isinstance(v, types.FunctionType) else (k, repr(v)))
-        return ("class", obj, repr(attrs))
+        return ("class", ("id", obj), tuple((k, _fp(v, seen)) for k, v in sorted(vars(obj).items())))
+    if type(obj) is tuple:
+        return ("tuple", ("id", obj), tuple(_fp(v, seen) for v in obj))
+    if type(obj) in _VALUE_TYPES:
+        return ("value", ("id", obj), type(obj).__name__, repr(obj))
+    if isinstance(obj, re.Pattern):
+        return ("pattern", ("id", obj), obj.pattern, obj.flags)
     if isinstance(obj, (list, dict, set)):
-        return ("mutable", obj, repr(obj))
-    return ("object", obj)
+        return ("mutable", ("id", obj), type(obj).__name__, repr(obj))
+    return ("object", ("id", obj), repr(obj))
+
+
+def _cell_empty(cell: types.CellType) -> bool:
+    try:
+        cell.cell_contents
+    except ValueError:
+        return True
+    return False
 
 
 def _module_state(module: types.ModuleType) -> tuple:
-    """(source file SHA-256 or None, every non-dunder module-level binding)."""
+    """(source file SHA-256 or None, every non-dunder module-level binding in name order)."""
     origin = getattr(module, "__file__", None)
     source = _file_sha256(origin) if type(origin) is str else None
-    names = tuple((k, _binding(v)) for k, v in sorted(vars(module).items()) if not k.startswith("__"))
+    names = tuple((k, _fp(v, set())) for k, v in sorted(vars(module).items()) if not k.startswith("__"))
     return source, names
 
 
+def _is_ref(x: object) -> bool:
+    return type(x) is tuple and len(x) == 2 and x[0] == "id"
+
+
+def _same(a: object, b: object) -> bool:
+    """Fingerprints equal: ("id", x) items by identity, everything else by type and ``==``, element by element."""
+    if _is_ref(a) or _is_ref(b):
+        return _is_ref(a) and _is_ref(b) and a[1] is b[1]
+    if type(a) is tuple and type(b) is tuple:
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
 def _same_state(a: tuple, b: tuple) -> bool:
-    if a[0] != b[0] or len(a[1]) != len(b[1]):
-        return False
-    for (ka, va), (kb, vb) in zip(a[1], b[1]):
-        if ka != kb or len(va) != len(vb) or va[0] != vb[0] or va[1] is not vb[1] or va[2:] != vb[2:]:
-            return False
-    return True
+    return a[0] == b[0] and len(a[1]) == len(b[1]) and all(_same(x, y) for x, y in zip(a[1], b[1]))
 
 
 @dataclass(frozen=True)

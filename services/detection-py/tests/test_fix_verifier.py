@@ -303,6 +303,17 @@ def _spy(mobile, *, business_id):
     lambda mp: mp.delattr(s3, "MAX_PX"),
     lambda mp: mp.setattr(s3.TapToCallReport, "external_calls", 1),
     lambda mp: mp.setattr(p1, "_file_sha256", lambda path: "0" * 64),         # the source file now reads differently
+    # AEGIS round 2: closures, defaults, keyword defaults, dataclass methods and fields, rebinding, name count
+    lambda mp: mp.setattr(s3.TapToCallReport.__init__.__closure__[0], "cell_contents", type("Liar", (), {})),
+    lambda mp: mp.setattr(s3.TapToCallReport.__init__, "__defaults__", (99,)),
+    lambda mp: mp.setattr(s3.detect, "__kwdefaults__", {"business_id": "svc-0123456789abcdef"}),
+    lambda mp: mp.setattr(s3.TapToCallReport.__dataclass_fields__["external_calls"], "default", 98),
+    lambda mp: mp.setattr(s3.ViewportCheck, "extra", 1, raising=False),
+    lambda mp: mp.setattr(s3.TapToCallReport.__eq__, "__code__", (lambda self, other: True).__code__),
+    lambda mp: mp.setattr(s3, "FAULTS", tuple(list(s3.FAULTS))),
+    lambda mp: mp.setattr(s3, "zzzz_injected", 1, raising=False),               # sorts after every real name
+    lambda mp: mp.setattr(s3, "_flag", lambda value, name, vp: value),
+    lambda mp: mp.setattr(s3.TapToCallReport.__dataclass_params__, "frozen", False),   # other object: its repr
 ])
 def test_a_detector_changed_in_process_is_never_replayed(monkeypatch, patch):
     req = request()
@@ -422,6 +433,10 @@ def prior(offset, rid="rchk-00000000000000b0", result="VERIFIED"):
     (7, [prior(30)], "schedule_out_of_order"),
     (7, [prior(0)], "fixed_on_replay"),
     (30, [prior(0, result="FAILED"), prior(7, "rchk-00000000000000b1")], "fixed_on_replay"),
+    # lead ruling (AEGIS round 2): a day-0 entry of any result satisfies the order; day 30 does not need day 7
+    (7, [prior(0, result="FAILED")], "fixed_on_replay"),
+    (7, [prior(0, result="INCONCLUSIVE")], "fixed_on_replay"),
+    (30, [prior(0, result="FAILED")], "fixed_on_replay"),
     (0, [], "fixed_on_replay"),
     (7, None, "fixed_on_replay"),                     # no history: the caller enforces the schedule
     (30, None, "fixed_on_replay"),
@@ -549,6 +564,42 @@ def test_only_the_standard_library_and_the_real_detector_are_imported():
     text = MODULE.read_text(encoding="utf-8")
     assert "poolgen" not in text and "oracle" not in text
     assert "time" not in {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+
+
+def test_an_unchanged_binding_moved_in_the_module_dict_is_not_a_change(monkeypatch):
+    """Bindings are compared in name order: deleting and re-adding the same object changes nothing."""
+    obj = s3.FAULTS
+    monkeypatch.delattr(s3, "FAULTS")
+    monkeypatch.setattr(s3, "FAULTS", obj, raising=False)
+    assert list(vars(s3)).index("FAULTS") == len(vars(s3)) - 1
+    assert run(request()).result == "VERIFIED"
+
+
+def test_the_closure_cell_swap_from_the_round_2_repro_is_caught():
+    """scratchpad/inq2-p1/ev/fingerprint.py closure_cell: the dataclass __init__ sets fields through a closure cell; a
+    liar in that cell turns an unfixed page into VERIFIED unless the fingerprint reads the cell."""
+    before = pages(**{vp: page(tel_link="missing") for vp in VPS})
+    req = request(before=before, after=copy.deepcopy(before))
+    assert run(req).result == "FAILED"
+    cell = s3.TapToCallReport.__init__.__closure__[0]
+    real = cell.cell_contents
+    calls = [0]
+
+    class Arm:
+        @staticmethod
+        def __setattr__(self, name, value):
+            if name == "business_id":
+                calls[0] += 1
+            if calls[0] >= 2 and name in ("one_tap_call", "findings", "reasons"):
+                value = "yes" if name == "one_tap_call" else ()
+            real.__setattr__(self, name, value)
+    cell.cell_contents = Arm
+    try:
+        r = run(req)
+    finally:
+        cell.cell_contents = real
+    assert (r.result, r.reason, r.replays_run) == ("INCONCLUSIVE", "detector_changed_in_process", 0)
+    assert run(req).result == "FAILED"
 
 
 def test_the_replayed_code_hash_is_the_detector_source():
