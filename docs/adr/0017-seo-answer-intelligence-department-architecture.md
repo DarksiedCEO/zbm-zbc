@@ -2052,3 +2052,23 @@ shared both).
   dev seeds. X3 pins re-pinned only. The two repros are unit tests (agent and oracle), with valid single-type
   controls.
 Bars after round 11 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.
+
+AEGIS round 12 for SEO-X3 (Nov 28 2026, Inquisitor on 49df26de): the multi-type rule held over 62 cases and a
+976-script fuzz; fresh seeds and the hostile run held. One narrow High and two review items.
+- **High (n12_type_bound_oracle_laxer):** the agent reads at most `MAX_TYPES` (16) entries in an `@type` list, the
+  oracle had no bound, so for 17 or more types the oracle said valid where the agent said `needs_review`. The oracle
+  now has the same cap. **Documented limit: a script's `@type` list may hold at most 16 types**; a longer list is not
+  read, the node is `unknown_type` (`needs_review`) and none of its listed types' rules run, in agent and oracle.
+- **priceRange digits are ASCII only** (`[0-9]`, not `\d`, in agent and oracle: Arabic-Indic or full-width digits are
+  rejected), and a currency code must come from a fixed ISO 4217 list (`ISO_4217`, 181 active codes, funds and
+  special codes, USD, CAD, MXN, EUR and GBP among them). The rest of the rule is unchanged. **Disclosed
+  over-rejection:** "€", "£" and other currency signs, thousands commas ("$1,000-$2,000") and words ("$10 to $50")
+  are not accepted as a price range; such a value is `invalid_value` (`invalid_client_value` in generation).
+- **An @id made only of invisible characters is empty:** format (Cf) and default-ignorable characters (soft hyphen,
+  U+034F, variation selectors, Mongolian selectors, Hangul fillers, Khmer inherent vowels, U+2060-206F, tags) are
+  dropped and outer spaces stripped before the emptiness check; such an `@id` is `invalid_value`. An @id with visible
+  characters is still read as itself.
+- Tests: the repro (16, 17 and 32 types at the top, on an Offer and on a PostalAddress, agent and oracle), price-range
+  digit and currency cases, invisible-only @ids and a visible control. The pool key is unchanged (no planted value
+  reaches these edges), so no pin moved.
+Bars after round 12 on dev-a, dev-b, dev-c: 960 pages, 0 mismatches (two cert seeds too); 60 sweep seeds agree.

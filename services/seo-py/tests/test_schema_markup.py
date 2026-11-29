@@ -2238,3 +2238,46 @@ def test_n11_shown_rating_like_free_text_is_not_rating_markup():
     faq = [b for b in r.blocks if b["@type"] == "FAQPage"][0]
     assert faq["mainEntity"][0]["acceptedAnswer"]["text"] == words
     assert not [x for x in r.refusals if x.type == "FAQPage"]
+
+
+# ------------------------------------------------------------------------------------- AEGIS X3 round 12
+@pytest.mark.parametrize("n", [16, 17, 32])
+def test_n12_an_over_long_type_list_is_unknown_for_both_readers(n):
+    """n12_type_bound_oracle_laxer: an @type list longer than MAX_TYPES (16) is not read, by the agent or the oracle:
+    unknown_type (needs_review); 16 types are read as usual."""
+    for doc, path in (({"@type": ["Dentist"] * n, "name": "Acme Dental", "address": N11_ADDR}, ("@type",)),
+                      ({"@type": "Product", "name": "Gentle Pet Shampoo",
+                        "offers": dict(N11_OFFER, **{"@type": ["Offer"] * n})}, ("offers", "@type")),
+                      ({"@type": "Dentist", "name": "Acme Dental",
+                        "address": dict(N11_ADDR, **{"@type": ["PostalAddress"] * n})}, ("address", "@type"))):
+        v, oracle = _n11(doc)
+        if n <= sm.MAX_TYPES:
+            assert (v.verdict, v.findings) == ("valid", ()) and oracle == set()
+        else:
+            assert v.verdict == "needs_review" and sm.Finding("unknown_type", path) in v.findings
+            assert ("unknown_type", path) in oracle and not {c for c, _ in oracle} - _pool_oracle().SOFT
+    assert sm.MAX_TYPES == 16
+
+
+@pytest.mark.parametrize("value, ok", [("USD 10-50", True), ("10-50 EUR", True), ("CAD 10.50-20", True),
+                                       ("MXN 100-500", True), ("GBP 5-9", True), ("$10-$50", True),
+                                       ("$١٠-$٥٠", False), ("$１０-$50", False),
+                                       ("QQQ 10-50", False), ("10-50 ABC", False), ("€10-€50", False),
+                                       ("£10-50", False), ("$1,000-$2,000", False), ("$10 to $50", False)])
+def test_n12_a_price_range_uses_ascii_digits_and_an_iso_4217_code(value, ok):
+    assert {"USD", "CAD", "MXN", "EUR", "GBP"} <= sm.ISO_4217 and len(sm.ISO_4217) > 150
+    assert bool(sm._PRICE_RANGE.fullmatch(value)) == ok
+    assert _pool_oracle().price_range_ok(value) == ok
+
+
+@pytest.mark.parametrize("ident", ["​", "⁠", "️", "­", " ​ ", "‎‏", "͏",
+                                   "\U000e0041", "᠋"])
+def test_n12_an_id_of_only_invisible_characters_is_empty(ident):
+    v, oracle = _n11({"@type": "Dentist", "name": "Acme Dental", "address": N11_ADDR, "@id": ident})
+    assert v.verdict == "invalid" and sm.Finding("invalid_value", ("@id",)) in v.findings
+    assert ("invalid_value", ("@id",)) in oracle
+
+
+def test_n12_a_visible_id_with_an_invisible_character_is_still_an_id():
+    v, oracle = _n11({"@type": "Dentist", "name": "Acme Dental", "address": N11_ADDR, "@id": "#org​"})
+    assert sm.Finding("invalid_value", ("@id",)) not in v.findings and ("invalid_value", ("@id",)) not in oracle

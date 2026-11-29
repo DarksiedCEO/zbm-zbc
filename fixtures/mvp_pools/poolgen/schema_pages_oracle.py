@@ -348,7 +348,7 @@ def derive_generation(page: dict) -> tuple[list, list]:
 def _tlist(v):
     if type(v) is str:
         return [v]
-    if type(v) is list and v and all(type(x) is str for x in v):
+    if type(v) is list and 0 < len(v) <= 16 and all(type(x) is str for x in v):    # round 12: at most 16 types
         return list(v)
     return []
 
@@ -1045,10 +1045,31 @@ def price_range_ok(v):
     v = v.strip()
     if v and set(v) == {"$"}:
         return len(v) <= 4
-    amt = r"\d+(\.\d\d?)?"
+    amt = r"[0-9]+(\.[0-9][0-9]?)?"            # round 12: ASCII digits only
     dash = r" ?[-\u2013] ?"
-    return bool(re.fullmatch(r"(\$|[A-Z]{3} ?)" + amt + dash + r"\$?" + amt, v)
-                or re.fullmatch(amt + dash + amt + r" ?[A-Z]{3}", v))
+    m = re.fullmatch(r"(\$|([A-Z]{3}) ?)" + amt + dash + r"\$?" + amt, v)
+    if m:
+        return m.group(2) is None or m.group(2) in CURRENCIES
+    m = re.fullmatch(amt + dash + amt + r" ?([A-Z]{3})", v)
+    return bool(m) and m.group(m.lastindex) in CURRENCIES
+
+
+CURRENCIES = set("""AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD
+CAD CDF CHE CHF CHW CLF CLP CNY COP COU CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP
+GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW
+KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN
+NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL
+SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES
+VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL""".split())
+
+
+HIDDEN = {0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0} | set(range(0x180B, 0x1810)) | \
+    set(range(0xFE00, 0xFE10)) | set(range(0x2060, 0x2070)) | set(range(0xE0000, 0xE1000))
+
+
+def _seen_id(i):
+    """Round 12: what is left of an @id once format and default-ignorable characters and outer spaces are gone."""
+    return "".join(ch for ch in i if ord(ch) not in HIDDEN and unicodedata.category(ch) != "Cf").strip()
 
 
 def _bad_ids(x, path, c):
@@ -1057,7 +1078,7 @@ def _bad_ids(x, path, c):
         for i, y in enumerate(x):
             _bad_ids(y, path + [i], c)
     elif type(x) is dict:
-        if "@id" in x and not (type(x["@id"]) is str and x["@id"].strip()):
+        if "@id" in x and not (type(x["@id"]) is str and _seen_id(x["@id"])):
             c.add("invalid_value", path + ["@id"])
         for k, y in x.items():
             if k != "@context":

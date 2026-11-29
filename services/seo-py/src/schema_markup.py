@@ -105,9 +105,13 @@ listed ``@type`` apply (a LocalBusiness-family type anywhere in the list brings 
 Product brings Product's requirements; Review and AggregateRating theirs), a property must be allowed by at least
 one listed type, the same finding from two types is reported once, and the verdict is the strictest across them. A
 listed type the rules do not know, or one not allowed in that position, is ``unknown_type`` (``needs_review``).
-Any ``@id`` that is not non-empty text, and an empty ``sameAs`` list, is ``invalid_value``. ``priceRange`` must be a
-price range (``_PRICE_RANGE``: "$" to "$$$$", or two amounts with a currency, such as "$10-$50", "USD 10-50" or "10-50
-USD"); anything else (stars, words) is ``invalid_value`` in validation and ``invalid_client_value`` in generation.
+Any ``@id`` that is not non-empty text (after dropping format and default-ignorable characters, round 12), and an
+empty ``sameAs`` list, is ``invalid_value``. An ``@type`` list longer than ``MAX_TYPES`` (16) is not read: the node is
+``unknown_type`` (``needs_review``) and none of its listed types' rules run. ``priceRange`` must be a price range
+(``_PRICE_RANGE``: "$" to "$$$$", or two amounts of ASCII digits with a currency, "$" or an ``ISO_4217`` code, such as
+"$10-$50", "USD 10-50" or "10-50 USD"); anything else (stars, words, other digits, an unknown code) is
+``invalid_value`` in validation and ``invalid_client_value`` in generation. Disclosed over-rejection: "€", "£", other
+currency signs, thousands commas and "10 to 50" are not accepted.
 Rating-like words in plain shown text (a description, a brand, an FAQ answer) are not rating markup (ruling).
 Verdict: ``invalid`` when any hard finding, else ``needs_review`` when any review finding, else ``valid``.
 
@@ -1598,8 +1602,40 @@ _U_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 TOP_KINDS = frozenset({"Product", "FAQPage", "BreadcrumbList", "Review", "AggregateRating"})
 # round 11: a price range: "$" to "$$$$", or a numeric range with a currency ("$10-$50", "USD 10-50", "10-50 USD")
-_PRICE_RANGE = re.compile(r"\${1,4}|(?:\$|[A-Z]{3} ?)\d+(?:\.\d{1,2})? ?[-\u2013] ?\$?\d+(?:\.\d{1,2})?"
-                          r"|\d+(?:\.\d{1,2})? ?[-\u2013] ?\d+(?:\.\d{1,2})? ?[A-Z]{3}")
+# round 12: ASCII digits only, and a currency code from the fixed ISO 4217 list (active codes and funds)
+ISO_4217 = frozenset("""AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD
+CAD CDF CHE CHF CHW CLF CLP CNY COP COU CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP
+GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW
+KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN
+NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL
+SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES
+VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL""".split())
+_PRICE_RANGE_FORM = re.compile(r"\${1,4}|(?:\$|(?P<pre>[A-Z]{3}) ?)[0-9]+(?:\.[0-9]{1,2})? ?[-\u2013] ?\$?[0-9]+"
+                               r"(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})? ?[-\u2013] ?[0-9]+(?:\.[0-9]{1,2})? ?(?P<post>[A-Z]{3})")
+
+
+class _PriceRange:
+    """``fullmatch`` as a price range: the form, and any currency code in ``ISO_4217``."""
+
+    @staticmethod
+    def fullmatch(text):
+        m = _PRICE_RANGE_FORM.fullmatch(text) if type(text) is str else None
+        return m is not None and all(c in ISO_4217 for c in (m.group("pre"), m.group("post")) if c)
+
+
+_PRICE_RANGE = _PriceRange()
+
+
+# round 12: default-ignorable code points outside Cf (Cf itself is dropped by category)
+_DEFAULT_IGNORABLE = frozenset("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u3164\uffa0") | \
+    frozenset(map(chr, range(0x180b, 0x1810))) | frozenset(map(chr, range(0xfe00, 0xfe10))) | \
+    frozenset(map(chr, range(0x2060, 0x2070))) | frozenset(map(chr, range(0xe0000, 0xe1000)))
+
+
+def _visible_id(text: str) -> str:
+    """An @id with every format (Cf) and default-ignorable character removed, and surrounding spaces stripped: what is
+    left is what a reader could see; an @id made only of invisibles is empty (round 12)."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf" and c not in _DEFAULT_IGNORABLE).strip()
 
 
 def _check_ids(x, path: tuple, v: "_Validator") -> None:
@@ -1610,7 +1646,7 @@ def _check_ids(x, path: tuple, v: "_Validator") -> None:
         if type(y) is list:
             stack += [(z, p + (k,)) for k, z in enumerate(y)]
         elif type(y) is dict:
-            if "@id" in y and (type(y["@id"]) is not str or not y["@id"].strip()):
+            if "@id" in y and (type(y["@id"]) is not str or not _visible_id(y["@id"])):
                 v.note("invalid_value", p + ("@id",))
             stack += [(z, p + (k,)) for k, z in y.items() if k != "@context"]
 
