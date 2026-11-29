@@ -399,7 +399,8 @@ def _restore_unsafe(f, cur, state, domain, wanted) -> bool:
             _store_unreadable(state, domain, skip=f["resource_id"])
     if f["fix_type"] == "robots":
         return bool(_robots(cur, wanted, None))
-    return False
+    # meta, alt text, JSON-LD: apply's value rules on the value a rollback would put back
+    return bool(_value_reasons(probe, state, [], domain, wanted))
 
 
 def _named(who) -> bool:

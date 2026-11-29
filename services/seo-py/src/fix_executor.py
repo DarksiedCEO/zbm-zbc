@@ -111,15 +111,17 @@ hashing to what was recorded, its content still fitting its id, and the bundle p
 anything else is ``bundle_unknown``. Rollback is last in, first out across the whole store (``rollback_not_latest``):
 the bundle must be the newest one in the store whose batch was applied and not rolled back (a failed batch's bundle
 never was applied). Before writing, rollback builds the state it would produce and runs apply's must-never checks on
-every restored entry (forbidden resource, scope, the redirect rules on that state's graph, no unreadable stored
-redirect, the robots rules); any failure refuses the whole rollback (``rollback_would_violate`` plus the specific
+every restored entry (forbidden resource, scope, apply's value rules on the restored value: unsafe characters,
+length, JSON-LD; the redirect rules on that state's graph, no unreadable stored redirect, the robots rules); any
+failure refuses the whole rollback (``rollback_would_violate`` plus the specific
 reasons) and writes nothing.
 
 Apply proves its rollback first: a fix that passes every other rule is still refused (``rollback_not_possible``)
 when restoring the field's current value (the state a rollback would produce) would fail those same checks, e.g.
 retargeting a redirect whose current target is ``/cart``, repairing an existing chain (its rollback would recreate
-it; a person makes that change), or any robots change while the current file breaks the robots rules (including a
-pure removal from such a file). Every entry must also pass the forbidden-resource and scope checks, belong to this store and still
+it; a person makes that change), any robots change while the current file breaks the robots rules (including a
+pure removal from such a file), and replacing a current value that breaks the value rules (an invalid JSON-LD
+snippet, a title with invisible characters or over the length limit): a person makes those changes. Every entry must also pass the forbidden-resource and scope checks, belong to this store and still
 hold the applied value (``rollback_stale``); any failure refuses the whole rollback and writes nothing.
 
 Idempotency: a fix whose approval id, fix id and exact diff (SHA-256 of store, fix type, target, base and new) were
@@ -441,7 +443,12 @@ class FixtureStore:
     def latest_applied_bundle(self) -> Optional[str]:
         """The id of the newest bundle, in the whole store, whose batch was applied and not rolled back (reads only
         the store's own order and state table, never bundle content)."""
-        live = [(seq, bid) for bid, (seq, state) in self._bundle_state.items() if state == "applied"]
+        live = []
+        for bid, row in self._bundle_state.items():
+            if type(row) is not list or len(row) != 2 or type(row[0]) is not int or type(row[1]) is not str:
+                raise ValueError("the store's bundle table is unreadable")
+            if row[1] == "applied":
+                live.append((row[0], bid))
         return max(live)[1] if live else None
 
     def resources_view(self) -> dict:
@@ -1049,7 +1056,8 @@ def _decide(store: "FixtureStore", fixes: list, now: datetime, evidence: list) -
 
 def _restore_problems(resources: dict, domain: str, wanted: tuple, entries: list) -> set:
     """The must-never checks apply runs, run on the state a rollback would produce (``resources``) for each restored
-    entry: forbidden resource and scope on its target and restored value; for a restored redirect target, the redirect
+    entry: forbidden resource and scope on its target and restored value; apply's value rules on the restored value
+    (unsafe characters, length, and for JSON-LD the full JSON-LD rules); for a restored redirect target, the redirect
     rules on the graph of that state (chain, loop, off-domain, ambiguous, invalid, duplicate) and no unreadable
     stored redirect; for a restored robots file, the robots rules. Empty when the restore is safe. A restore that
     removes the field (nothing was there before) is checked for target and scope only."""
@@ -1068,6 +1076,16 @@ def _restore_problems(resources: dict, domain: str, wanted: tuple, entries: list
             continue
         if value is None:
             continue
+        # apply's value rules, on the exact value a rollback would write back
+        multi = e["fix_type"] in ("json_ld", "robots")
+        if _unsafe(value, multi):
+            out.add("value_unsafe_chars")
+            continue
+        if len(value) > (MAX_FILE if multi else MAX_SINGLE_LINE):
+            out.add("value_too_long")
+            continue
+        if e["fix_type"] == "json_ld" and not _jsonld_valid(value):
+            out.add("jsonld_invalid")
         if e["fix_type"] == "redirect":
             graph = _stored_graph({s: v for s, v in redirects.items() if s != e["resource_id"]}, domain)
             graph[_path_key(e["resource_id"])] = _graph_key(value, domain)

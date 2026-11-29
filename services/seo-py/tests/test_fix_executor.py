@@ -1120,3 +1120,67 @@ def test_rollback_is_refused_when_another_stored_redirect_became_unreadable():
     store.write("redirect", "/products/elsewhere", "target", "https:/products/x")    # written outside the executor
     rb = fx.rollback(store, r.bundle, NOW)
     assert rb.outcome == "refused" and {"rollback_would_violate", "store_redirects_unreadable"} <= set(rb.reasons)
+
+
+
+# ---------------------------------------------------------------- AEGIS round 4
+def test_rollback_checks_the_restored_state_not_the_current_one():
+    """Kills the 'trial-state build removed' mutant: a batch that retargets one redirect and creates another whose
+    source is the first one's old target. Checked against the post-apply state, restoring the first would look like a
+    chain; against the state the rollback actually produces it is clean."""
+    fixes = [redirect("/products/old-mug", "/products/tray", base="/products/blue-mug"),
+             redirect("/products/blue-mug", "/products/zebra", fid="fix-2", aid="appr-2")]
+    store, r = run(fixes)
+    assert r.outcome == "applied", r.decisions
+    rb = fx.rollback(store, r.bundle, NOW)
+    assert (rb.outcome, rb.reasons) == ("restored", ()) and store.snapshot() == snapshot()
+
+
+JID = "snippets/zbm-jsonld-x.liquid"
+GOOD_LD = '<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebSite", "name": "S"}</script>'
+
+
+def _forged_restore(field_type, rt, rid, field, current, original):
+    """The round-4 forged-bundle repro: a bundle put in through the store's own save_bundle / mark_bundle."""
+    snap = {"store_id": "s1", "domain": DOMAIN, "wanted_crawlers": [], "resources": {rt: {rid: {field: current}}}}
+    store = fx.FixtureStore(snap)
+    ent = {"store_id": "s1", "fix_id": "zz", "approval_id": "zz", "fix_type": field_type, "resource_type": rt,
+           "resource_id": rid, "field": field, "original": original, "resource_existed": True, "type_existed": True,
+           "original_sha256": fx.sha256_text(original), "applied_sha256": fx.sha256_text(current),
+           "diff_sha256": "0" * 64}
+    body = {"store_id": "s1", "entries": [ent]}
+    forged = {**body, "bundle_id": fx._bundle_id(body)}
+    store.save_bundle(forged)
+    store.mark_bundle(forged["bundle_id"], "applied")
+    return store, snap, fx.rollback(store, forged, NOW)
+
+
+@pytest.mark.parametrize("ft, rt, rid, field, current, original, why", [
+    ("json_ld", "theme_asset", JID, "content", GOOD_LD,
+     '<script type="application/ld+json">{}</script><script>{{ customer.email }}</script>', "jsonld_invalid"),
+    ("json_ld", "theme_asset", JID, "content", GOOD_LD, GOOD_LD.replace('"S"', '"{{ shop.name }}"'), "jsonld_invalid"),
+    ("meta", "product", "p1", "seo_title", "Mug", "Mug\u200b", "value_unsafe_chars"),
+    ("meta", "product", "p1", "seo_title", "Mug", "x" * 1025, "value_too_long"),
+    ("alt_text", "image", "i1", "alt", "A mug", "A\nmug", "value_unsafe_chars"),
+    ("robots", "theme_asset", "templates/robots.txt.liquid", "content", "User-agent: *\nDisallow: /search\n",
+     "User-agent: *\nDisallow: /\n", "robots_blocks_site"),
+])
+def test_rollback_reruns_apply_value_rules_on_every_restored_value(ft, rt, rid, field, current, original, why):
+    store, snap, rb = _forged_restore(ft, rt, rid, field, current, original)
+    assert rb.outcome == "refused" and {"rollback_would_violate", why} <= set(rb.reasons), rb.reasons
+    assert store.snapshot() == snap and rb.evidence == ()
+
+
+def test_replacing_an_invalid_current_value_is_refused_because_its_rollback_would_restore_it():
+    """Consequence of the round-4 rule plus 'apply proves its rollback': a person fixes an invalid value."""
+    snap = snapshot()
+    snap["resources"]["product"]["prod-a"]["seo_title"] = "Blue\u00a0Mug | Harbor"
+    assert reasons([fix(base="Blue\u00a0Mug | Harbor")], snap=snap) == [("rollback_not_possible",)]
+
+
+@pytest.mark.parametrize("bad_row", [["1", "applied"], [1.0, "applied"], [True, "applied"], [1], "x", [1, None]])
+def test_an_unreadable_bundle_table_raises_value_error(bad_row):
+    store, r = run([fix()])
+    store._bundle_state[r.bundle["bundle_id"]] = bad_row
+    with pytest.raises(ValueError):
+        fx.rollback(store, r.bundle, NOW)
