@@ -20,6 +20,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
 | SEO local: review replies | SEO-L7 | 300 reviews across the 8 verticals: positive, negative, mixed, refund requests, suspected fakes (a new one-review account inside a same-day pile-up of new accounts), and health or case details in med spa, dental and injury-law reviews. Traps: a genuine brand-new reviewer is not a fake; "no need for a refund" is not a refund request | Flag as suspected fake, route to the owner, owner approval before posting, must-nevers (never confirm a patient or client, never repeat the detail, never argue, never promise a refund) and the exact terms the reply must not repeat |
 | SEO local: listing pairs | SEO-L5 | 200 pairs: true duplicates, moved businesses, and three NOT-duplicate traps (a dentist's own listing inside a dental practice, a department listing, two businesses at one address) | Duplicate or not, the action, owner approval for any removal |
+| SEO feed vs page | SEO-C2 | 519 feed-item / page-snapshot pairs per seed in 49 planted classes: clean controls; formatting traps (`$1,299.00` vs `1299.00 USD`, `US$`/`CA$`/`A$`, ISO code before or after, comma decimals in de-DE and fr-FR, title case and whitespace, image size query parameters, "Only N left", og:image, a struck-through "was" price); sale windows (active, starting exactly at `checked_at`, ending exactly at it, not started, no dates); variants matched by SKU or variant id where the default (first) variant differs; planted price, currency, availability (out of stock on the page, in stock in the feed, and others), title and image mismatches; review cases (tax-inclusive display, several prices, unknown or ambiguous variant, structured data disagreeing with the page, partial or punctuation-only titles, unknown availability text, image host, size-in-path or other query differences, a bare `$` outside or against its locale, unreadable price text, microdata); dependency failures (no snapshot, truncated, JSON-LD cut off) | Per pair: `match` / `mismatch` / `needs_review` and a reason for price, availability, title and image, and the matched variant (by id or SKU, never by position) |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
@@ -30,6 +31,15 @@ English only), `poolgen/review_replies_oracle.py` (L7, its own fake, refund and 
 field** of every answer row except the set's label (the call bank's `scenario`, F2/F4 `case`, F5 `episode`; pool-B
 classes are re-derived too; F3's `need` is the caller's purpose, a label the oracle only bounds to the allowed
 vocabulary), and require the rows to match the subjects one to one.
+- SEO-C2 (`poolgen/feed_page.py`, `poolgen/feed_page_oracle.py`): the generator plants one known change per pair (two in `two_faults`) and
+  records the planted verdicts; the oracle re-derives every verdict, reason and matched variant from the feed item and
+  snapshot alone (its own money, availability, title and address readers; it imports only `common`) and checks the
+  `case` label only against its own copy of the vocabulary. `tests/test_feed_page.py` tampers every key field (each
+  verdict swapped for each other verdict on 42 rows, the matched variant moved to the first variant on every variant
+  pair), corrupts subjects as negative controls, and checks the sale-window lines (start exactly at `checked_at` is on,
+  end exactly at it is off, ends written with a UTC offset). Fixture-safety shaping (printable ASCII only, so no `€`
+  or `£`; JSON-LD without `@context`; image paths without extensions; window starts in UTC) is listed in the
+  generator's docstring. Swept with zero disagreements on 80 seeds (oracle and fixture scan) on Nov 29 2026.
 - `tests/test_key_tamper.py` changes each field of the answers (once per field and type; the call bank's caller name
   and health terms on every row), and adds and drops rows, and requires the oracle to notice every time.
 - Negative controls corrupt the subject data and require the same.
