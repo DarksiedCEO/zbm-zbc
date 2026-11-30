@@ -350,7 +350,9 @@ def settle(it: tuple, changes: list, ours: set, known: set):
         if last == "removed_feature":           # a latest "Shipped:" entry decides, in any order (ci-3-r5 item 2)
             return "changes", None, seen, (first, last, said)
         return lane(said, ours, known) + (seen, (first, last, said))
-    listed = "new_plan" if kind == "plan" else "new_feature"
+    if kind == "feat":                                          # a feature on a plan: the latest version's listing
+        return plan_feature(changes, ours, known)
+    listed = "new_plan"
     state = changes[0]["type"] != listed
     start = state
     for c in changes:
@@ -358,11 +360,37 @@ def settle(it: tuple, changes: list, ours: set, known: set):
             return None
         state = not state
     back = len(changes) > 1 and state == start
-    if kind == "plan":
-        return "changes", None, [], (start, state, back)
-    if back or not state:
-        return "changes", None, seen, (start, state, back, said)
-    return lane(said, ours, known) + (seen, (start, state, back, said))
+    return "changes", None, [], (start, state, back)
+
+
+def plan_feature(changes: list, ours: set, known: set):
+    """A feature on a plan, its case variants one item (ruling ci-3-r7 item 2): each exact text keeps its own listed
+    state (before its first change: the opposite of that change); the item is listed when any text is, read after
+    each version (``_version``). None when an exact text is listed or removed twice in a row."""
+    texts = {}
+    for c in changes:
+        if c["feature"] not in texts:
+            texts[c["feature"]] = c["type"] == "removed_feature"
+    on = dict(texts)
+    course = [any(on.values())]
+    versions = sorted({c["_version"] for c in changes})
+    for v in versions:
+        for c in [c for c in changes if c["_version"] == v]:
+            now = c["type"] == "new_feature"
+            if on[c["feature"]] == now:
+                return None
+            on[c["feature"]] = now
+        course.append(any(on.values()))
+    seen = sorted({c["feature"] for c in changes})
+    still = [c["feature"] for c in changes if on[c["feature"]]]
+    said = still[-1] if still else changes[-1]["feature"]
+    start, end = course[0], course[-1]
+    moved = any(x != start for x in course)
+    if start == end and not moved:
+        return None if not end else ("changes", None, seen, (start, end, "recase", said))
+    if start == end or not end:
+        return "changes", None, seen, (start, end, start == end, said)
+    return lane(said, ours, known) + (seen, (start, end, False, said))
 
 
 def chain_complete(reports: list) -> bool:
@@ -391,6 +419,11 @@ def holes(dropped_ids: list, page_of: dict) -> dict:
         if sid in page_of:
             out.setdefault(page_of[sid], set()).add(sid)
     return out
+
+
+def now_listed_not_at_start(moves: list) -> bool:
+    """A plan whose first listing change lists it (so the week's start did not) and whose last one lists it too."""
+    return bool(moves) and moves[0] == "new_plan" and moves[-1] == "new_plan"
 
 
 def relisted(moves: list) -> bool:
@@ -453,12 +486,14 @@ def derive(bundle: dict) -> dict:
     holed = holes([d["source_id"] for d in dropped[mark:]], page_of)
     proposals = keep(bundle["proposals"], "proposals", proposal_ok,
                      lambda p: p.get("proposal_id") if isinstance(p, dict) and ident(p.get("proposal_id")) else None)
+    ev_mark = len(dropped)
     events = keep(bundle["events"], "events", event_ok,
                   lambda e: e.get("event_id") if isinstance(e, dict) and ident(e.get("event_id")) else None)
     both = {p["proposal_id"] for p in proposals} & {e["event_id"] for e in events}
     dropped.extend({"source_id": i, "code": "malformed"} for i in sorted(both) for _ in (0, 1))
     proposals = [p for p in proposals if p["proposal_id"] not in both]
     events = [e for e in events if e["event_id"] not in both]
+    unread_events = ({d["source_id"] for d in dropped[ev_mark:]} | both) - {e["event_id"] for e in events}
     pages = {}
     for n, p in enumerate(bundle["pages"]):
         if page_ok(p.get("page_id"), p):
@@ -553,6 +588,17 @@ def derive(bundle: dict) -> dict:
             else:
                 track.setdefault((r["page_id"], it), []).append((r["version"], n, r["status"], c))
     # a plan delisted or relisted in the week: all of its items held, one line per plan (ruling ci-3-r4 item 1)
+    for (pid, it), lst in sorted(track.items(), key=lambda kv: str(kv[0])):   # listed now, not at the week's start
+        moves = [m[3]["type"] for m in sorted(lst)]
+        if it[0] != "plan" or not now_listed_not_at_start(moves):
+            continue
+        ids = sorted(f"{pid}/v{v}#{n}" for k, ms in track.items() if k[0] == pid and k[1][0] in ("plan", "price", "feat")
+                     and k[1][1] == it[1] for v, n, _, _ in ms)
+        p = pages.get(pid)
+        if p is not None and p["url"] is not None and usable(p["url"]):
+            alerts.append({"class": "new_plan", "source_ids": ids})
+        else:
+            unlinked.append({"class": "new_plan", "source_id": ids[0]})
     for (pid, it), lst in list(track.items()):
         if it[0] != "plan":
             continue
@@ -583,7 +629,7 @@ def derive(bundle: dict) -> dict:
         last_rid = f"{pid}/v{live[-1][0]}"
         under_review = any(m[2] == "needs_review" for m in own) or \
             (it[0] == "feat" and it[1] is None and any(x > live[0][0] for x in rewritten.get(pid, ())))
-        mine = [c for _, _, c in live]
+        mine = [dict(c, _version=v) for v, _, c in live]
         verdict = None if under_review else settle(it, mine, ours, known)
         if verdict is None:
             parts = {}
@@ -620,6 +666,18 @@ def derive(bundle: dict) -> dict:
         fact = ("held", e["event_id"]) if not all(clean_name(x) for x in names) else \
             ("event", e["kind"], e["competitor"], e["counterparty"], e["amount_usd"])
         add("urgent", fact, e["event_id"], cls)
+    # an event id dropped as malformed, with a copy of a known kind, still alerts (ruling ci-3-r7 item 3): one per class
+    # among its copies; linked only when every copy carries the same address and it is usable
+    for eid in sorted(i for i in unread_events if ident(i)):
+        copies = [e for e in bundle["events"] if isinstance(e, dict) and e.get("event_id") == eid
+                  and e.get("kind") in ("funding", "acquired", "acquired_by")]
+        addresses = {e.get("url") if isinstance(e.get("url"), str) else None for e in copies}
+        link = next(iter(addresses)) if len(addresses) == 1 else None
+        for cls in sorted({"funding" if e["kind"] == "funding" else "acquisition" for e in copies}):
+            if link is not None and usable(link):
+                alerts.append({"class": cls, "source_ids": [eid]})
+            else:
+                unlinked.append({"class": cls, "source_id": eid})
 
     for p in proposals:
         sid = p["proposal_id"]
@@ -652,7 +710,7 @@ def derive(bundle: dict) -> dict:
                    key=lambda x: (ORDER.index(x["section"]), x["source_ids"][0]))
     return {"bundle_id": bundle["bundle_id"],
             "urgent": [{"class": x["cls"], "source_ids": x["source_ids"]} for x in lines if x["section"] == "urgent"]
-            + sorted(alerts, key=lambda a: a["source_ids"]),
+            + sorted(alerts, key=lambda a: (a["source_ids"], a["class"])),
             "lines": [{"section": x["section"], "source_ids": x["source_ids"]} for x in lines],
             "dropped": sorted(dropped, key=lambda d: (d["source_id"], d["code"])),
             "duplicates": sorted(dups), "counts": counts,

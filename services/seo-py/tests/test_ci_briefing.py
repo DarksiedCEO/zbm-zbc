@@ -536,7 +536,7 @@ def test_change_lines_and_alerts_use_neutral_wording(change, want):
     assert out.lines[0].text == want
     # the alert's class label is part of the scan: "lower listed price", never "price cut"
     for t in [x.text for x in out.lines] + [a.text for a in out.alerts]:
-        low = t.lower()
+        low = t.lower().replace("(new plan listed)", "")          # the lead's label (ruling ci-3-r7 item 1)
         assert not re.search(r"\b(new|added|adds|launch\w*|introduc\w*|cut|raised)\b", low), t
         assert "shipped" not in low or ("plan" not in change and change["type"] == "new_feature")
 
@@ -680,7 +680,10 @@ def test_identical_records_are_used_once_and_conflicting_ones_are_dropped_as_mal
                      ["evt-1", "evt-1"])):
         out = cb.brief(b)
         assert [s for s, c in out.dropped if c == "malformed"] == gone and out.duplicates == ()
-        assert [a.source_ids for a in out.alerts if a.urgent_class != "incomplete"] == [("page-9/v1#0",)]
+        assert [a.source_ids for a in out.alerts if a.urgent_class != "incomplete" and cb.EVENT_UNREAD not in a.text] \
+            == [("page-9/v1#0",)]
+        # an event id dropped as malformed still alerts, numberless (ruling ci-3-r7 item 3)
+        assert [a.source_ids for a in out.alerts if cb.EVENT_UNREAD in a.text] == ([("evt-1",)] if "evt-1" in gone else [])
         # the rest of the week is kept; a malformed id is a line's source only on its page's held line, when no other
         # report of that page is kept (ruling ci-3-r6 item 2)
         assert all(g not in x.source_ids for x in out.lines for g in gone if "captures" not in x.text)
@@ -792,7 +795,12 @@ def test_one_malformed_record_is_dropped_and_the_urgent_alert_survives(field, re
         b[field] = records
     out = cb.brief(b)
     assert (sid, "malformed") in out.dropped
-    assert [a.source_ids for a in out.alerts if a.urgent_class != "incomplete"] == [("page-9/v1#0",)]
+    assert [a.source_ids for a in out.alerts if a.urgent_class != "incomplete" and cb.EVENT_UNREAD not in a.text] \
+        == [("page-9/v1#0",)]
+    unread = [a for a in out.alerts if cb.EVENT_UNREAD in a.text]
+    readable = field == "events" and type(records[0]) is dict and records[0].get("kind") in cb.EVENT_KINDS and \
+        sid == records[0].get("event_id")
+    assert [a.source_ids for a in unread] == ([(sid,)] if readable else [])
     held = [a for a in out.alerts if a.urgent_class == "incomplete"]
     if field == "reports" and "/v" in sid:                  # its page's chain is incomplete (ruling ci-3-r5 item 3)
         assert [a.source_ids for a in held] == [(sid,)] and not re.search(r"\d", held[0].text.split(" Source: ")[0])
@@ -897,10 +905,11 @@ def test_no_template_states_an_outcome_the_records_do_not():
                    "Dropped records by reason:", "Urgent alerts with no usable link:"):
         assert any(marker in t for t in rendered), marker
     for t in texts:
-        own = _without_quoted_fields(t).replace("as shipped on its changelog", "")
+        # "new plan listed" is the lead's own label (ruling ci-3-r7 item 1), the only exemption
+        own = _without_quoted_fields(t).replace("as shipped on its changelog", "").replace("(new plan listed)", "")
         assert not OUTCOME_WORDS.search(own), t
-    for words in (list(cb.URGENT_LABELS.values()) + list(cb.HEADINGS.values()) + [lb for lb, _ in cb.DROP_LABELS]
-                  + [cb.UNLINKED_PAGE, cb.UNLINKED_EVENT]):
+    for words in ([w for k, w in cb.URGENT_LABELS.items() if k != "new_plan"] + list(cb.HEADINGS.values())
+                  + [lb for lb, _ in cb.DROP_LABELS] + [cb.UNLINKED_PAGE, cb.UNLINKED_EVENT]):
         assert not OUTCOME_WORDS.search(words), words
 
 
@@ -1557,8 +1566,107 @@ def test_case_variants_of_a_feature_on_a_plan_are_one_item_and_every_variant_mus
     add, drop = feat("AI receptionist", plan="Pro"), feat("AI Receptionist", plan="Pro", kind="removed_feature")
     out = cb.brief(bundle([rep(changes=[add]), rep(version=2, changes=[drop])]))
     assert out.alerts == () and len(out.lines) == 1
-    assert out.lines[0].text == '"Rival Oak" listed "AI Receptionist" on its "Pro" plan during the week and no longer lists it.'
+    # "AI Receptionist" was listed at the start (its first change removes it) and "AI receptionist" is listed at the
+    # end: the item, by the lane fold, is listed throughout (ruling ci-3-r7 item 2)
+    assert out.lines[0].text == ('"Rival Oak" now lists "AI receptionist" on its "Pro" plan; only the way its name is '
+                                 "written changed this week.")
     bad = feat("AI receptionist see rival.test", plan="Pro", kind="removed_feature")
     out = cb.brief(bundle([rep(changes=[feat("AI receptionist see rival.test", plan="Pro")]),
                            rep(version=2, changes=[bad, feat("ai RECEPTIONIST see rival.test", plan="Pro")])]))
     assert "rival.test" not in out.text and "a person checks" in out.text
+
+
+# ---------------------------------------------------------------- AEGIS round 7 (lead ruling ci-3-r7)
+def _pages_run(pages_seq, comp="Podium"):
+    reps, pages = [], {}
+    for pid, seq in pages_seq.items():
+        url = f"https://{pid}.test/pricing"
+        pages[pid] = {"competitor": comp, "url": url}
+        reps += cw.watch([{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": pid, "url": url, "version": v,
+                           "html": _pricing_html(p)} for v, p in enumerate(seq)])
+    b = bundle(reps, proposals=[dict(p.__dict__) for p in ga.analyse(list(reps), pages)])
+    b["pages"] = pages
+    return reps, cb.brief(b)
+
+
+@pytest.mark.parametrize("name,pages_seq,plan", [
+    ("rename_cheaper_with_lane", {"rival-a": [[("Pro", 109, ["Web chat"])], [("Pro AI", 59, ["AI receptionist", "Web chat"])]]},
+     "Pro AI"),
+    ("new_plan_with_lane", {"rival-b": [[("Pro", 109, ["Web chat"])],
+                                        [("Pro", 109, ["Web chat"]), ("Enterprise", 299, ["AI receptionist"])]]},
+     "Enterprise"),
+    ("moved_between_pages", {"rival-c": [[("Pro", 109, ["Web chat"]), ("Team", 50, [])], [("Team", 50, [])]],
+                             "rival-c2": [[("Starter", 19, [])], [("Starter", 19, []), ("Pro", 59, ["AI receptionist"])]]},
+     "Pro"),
+    ("case_rename_cheaper", {"rival-d": [[("Pro", 109, ["Web chat"])], [("PRO", 59, ["Web chat"])]]}, "PRO"),
+])
+def test_aegis_r7_repro_a_plan_listed_now_and_not_at_the_start_always_alerts(name, pages_seq, plan):
+    """rt-inquisitor new_plan_hides.py (ruling ci-3-r7 item 1): CI-1's new_plan carries no price or feature."""
+    reps, out = _pages_run(pages_seq)
+    new = [a for a in out.alerts if a.urgent_class == "new_plan"]
+    assert len(new) == 1 and _no_number_before_source(new[0])
+    assert new[0].text.startswith(f'URGENT (new plan listed): "Podium" — it now lists a "{plan}" plan it did not '
+                                  "list at the start of the week; a person checks. Source: https://")
+    page_id = new[0].source_ids[0].rsplit("/v", 1)[0]
+    ids = {cb.change_id(r.page_id, r.version, n) for r in reps if r.page_id == page_id for n, c in enumerate(r.changes)
+           if c.get("plan") == plan}
+    assert set(new[0].source_ids) == ids
+    assert "$" not in new[0].text
+
+
+def test_a_plan_listed_throughout_or_removed_never_gets_the_new_plan_alert():
+    out = cb.brief(bundle([rep(changes=[price(109, 99)])]))
+    assert [a.urgent_class for a in out.alerts] == ["price_cut"]
+    out = cb.brief(bundle([rep(changes=[{"type": "new_plan", "plan": "Pro/Team"}])], pages=[page(url=None)]))
+    assert [(a.urgent_class, a.url) for a in out.alerts] == [("new_plan", None)]
+    out = cb.brief(bundle([rep(changes=[{"type": "new_plan", "plan": "Pro/Team"}])]))
+    assert out.alerts[0].text.startswith('URGENT (new plan listed): "Rival Oak" — it now lists a plan it did not')
+    out = cb.brief(bundle([rep(changes=[{"type": "new_plan", "plan": "Max"}]),
+                           rep(version=2, changes=[{"type": "removed_plan", "plan": "Max"}])]))
+    assert out.alerts == ()
+
+
+@pytest.mark.parametrize("seq,want", [
+    ([[("Pro", 109, ["AI receptionist", "Web chat"])], [("Pro", 109, ["AI Receptionist", "Web chat"])]],
+     '"Podium" now lists "AI Receptionist" on its "Pro" plan; only the way its name is written changed this week.'),
+    ([[("Pro", 109, ["Call tracking"])], [("Pro", 109, ["Call Tracking"])]],
+     '"Podium" now lists "Call Tracking" on its "Pro" plan; only the way its name is written changed this week.'),
+    ([[("Pro", 109, ["AI receptionist"])], [("Pro", 109, ["AI Receptionist"])], [("Pro", 99, ["AI Receptionist"])]],
+     '"Podium" now lists "AI Receptionist" on its "Pro" plan; only the way its name is written changed this week.'),
+])
+def test_aegis_r7_repro_a_recase_is_never_a_removal(seq, want):
+    """rt-inquisitor recase_no_longer.py (ruling ci-3-r7 item 2): the state follows the latest version's listing by
+    the lane fold; the latest listed variant's text is printed; no lane alert (listed at the start too)."""
+    _, out = _pages_run({"rival-r": seq})
+    assert want in [x.text for x in out.lines]
+    assert "no longer" not in out.text
+    assert all(a.urgent_class != "lane_feature" for a in out.alerts)
+
+
+def test_a_feature_variant_listed_at_the_end_and_none_at_the_start_is_now_listed():
+    out = cb.brief(bundle([rep(changes=[feat("AI receptionist", plan="Pro")]),
+                           rep(version=2, changes=[feat("AI Receptionist", plan="Pro"),
+                                                   feat("AI receptionist", plan="Pro", kind="removed_feature")])]))
+    assert [x.text for x in out.lines] == ['"Rival Oak" now lists "AI Receptionist" on its "Pro" plan.']
+    assert [a.urgent_class for a in out.alerts] == ["lane_feature"]
+
+
+def test_aegis_r7_repro_an_unreadable_event_of_a_readable_kind_still_alerts():
+    """rt-inquisitor event_vanish.py (ruling ci-3-r7 item 3)."""
+    events = [event(event_id="e1", url="https://news.test/b"), event(event_id="e1", url="https://news.test/c"),
+              event(event_id="e2", amount_usd=0), event(event_id="e3", counterparty="Yext"),
+              event(event_id="e4", kind="ipo"), event(event_id="e5", kind="acquired", counterparty=None,
+                                                      url="ftp://news.test/x")]
+    out = cb.brief(bundle([], events=events))
+    got = [(a.source_ids, a.urgent_class, a.url, a.text) for a in out.alerts]
+    assert got == [
+        (("e2",), "funding", "https://news.test/story",
+         'URGENT (funding): "Rival Oak" — an event record could not be read; a person checks. Source: '
+         "https://news.test/story"),
+        (("e3",), "funding", "https://news.test/story",
+         'URGENT (funding): "Rival Oak" — an event record could not be read; a person checks. Source: '
+         "https://news.test/story"),
+        (("e1",), "funding", None, 'URGENT (funding): "Rival Oak" — an event record could not be read; a person checks'),
+        (("e5",), "acquisition", None,
+         'URGENT (acquisition): "Rival Oak" — an event record could not be read; a person checks')]
+    assert all(not re.search(r"\d", a.text.split(" Source: ")[0]) for a in out.alerts)

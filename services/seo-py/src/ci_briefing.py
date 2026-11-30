@@ -97,6 +97,11 @@ Must-nevers, enforced in code:
   alert, and any quoted text holding it outside a registered name is withheld.
 - **a needs_review report's changes are never stated.** Its line counts them; a CI-2 proposal (any decision) on one
   of its changes is held with it: counted on that line, its id among the line's sources, never printed.
+- **an event never vanishes over its form.** An event of a well-formed id dropped as malformed (a bad field, a
+  differing duplicate, an id clash) whose copies carry a known kind still alerts, once per class among them (ruling
+  ci-3-r7 item 3): "URGENT (<class>): <competitor or "a competitor"> — an event record could not be read; a person
+  checks", with ". Source: <link>" only when every copy carries the same usable link (``url`` None otherwise); the
+  competitor named only when every copy names the same printable, digit-free one.
 - **never send.** ``send`` returns a refusal and does nothing else.
 
 **Only what is provably simple is netted** (lead ruling ci-3-r4 item 1). A page's changes are read only when its
@@ -132,7 +137,17 @@ later listed again also alerts once, always, because CI-1's ``new_plan`` carries
 is hidden (ruling ci-3-r6 item 1): "URGENT (plan relisted): <competitor> — its "P" plan was removed and listed again
 this week; a person checks. Source: <link>" (the plan named only when the plan rule prints it, else "one of its
 plans"; class ``relisted``; its source ids every change id of the plan's items; with no usable link, the
-link-unusable form). Every other item
+link-unusable form). Any plan the latest version lists and the week's start did not (its first and last listing
+changes both list it: new, renamed, moved from another page, re-cased) also alerts once, always (ruling ci-3-r7 item
+1): "URGENT (new plan listed): <competitor> — it now lists a "P" plan it did not list at the start of the week; a
+person checks. Source: <link>" ("a plan" when the plan rule refuses the name; class ``new_plan``; its source ids
+every change id of the plan's items; with no usable link, the link-unusable form). A feature on a plan is listed or
+not by its case variants together (ruling ci-3-r7 item 2): each exact text keeps its own state (before its first
+change, the opposite of that change), the item is listed after a version when any text is, and the line prints the
+text listed last (or the latest change's text when none is listed at the end); a feature listed at the start and at
+the end and never off in between (a re-case) reads "now lists "F" on its "P" plan; only the way its name is written
+changed this week." and is never urgent. Limit: a variant with no change this week is not seen, so its listing is
+not counted. Every other item
 with a change on a ``changed`` report is one line on its NET change, in version order, from the earliest change's
 "from" to the latest change's "to": "now lists" always states the latest version and "was" only ever the earliest
 "from" of that complete chain. A price back where it started reads "listed the "P" plan at $79/mo during the week
@@ -223,9 +238,9 @@ MAX_CHANGES = 50_000
 SECTIONS = ("urgent", "changes", "proposals", "andre_decides", "person_checks")
 HEADINGS = {"urgent": "Urgent", "changes": "Changes", "proposals": "Proposals for Andre to approve",
             "andre_decides": "Andre decides", "person_checks": "A person checks"}
-URGENT_CLASSES = ("price_cut", "lane_feature", "funding", "acquisition", "incomplete", "relisted")
+URGENT_CLASSES = ("price_cut", "lane_feature", "funding", "acquisition", "incomplete", "relisted", "new_plan")
 # the words an alert prints for its class: what the records show, never an outcome ("price_cut" is a code only)
-URGENT_LABELS = {"incomplete": "incomplete captures", "relisted": "plan relisted", "price_cut": "lower listed price",
+URGENT_LABELS = {"incomplete": "incomplete captures", "relisted": "plan relisted", "new_plan": "new plan listed", "price_cut": "lower listed price",
                  "lane_feature": "feature in our lane", "funding": "funding",
                  "acquisition": "acquisition"}
 # CI-2's parity-table competitors: the only names the domain check lets through (``Smith.ai``)
@@ -709,6 +724,27 @@ def _item_key(c: dict):
     return None
 
 
+def _feature_states(changes: list, versions: list):
+    """A feature item (its case variants folded together) by version: (listed or not at the week's start and after
+    each version, the text to print), or None when a variant's changes do not alternate. Each variant's own changes
+    give its state; the item is listed when any variant is (the latest version's listing, by the lane fold). The text
+    printed is the variant listed last, or the latest change's text when none is listed at the end."""
+    first: dict = {}
+    for c in changes:
+        first.setdefault(c["feature"], c["type"] != "new_feature")      # listed before its first change
+    cur = dict(first)
+    states = [any(cur.values())]
+    for i, c in enumerate(changes):
+        on = c["type"] == "new_feature"
+        if cur[c["feature"]] == on:
+            return None
+        cur[c["feature"]] = on
+        if i + 1 == len(changes) or versions[i + 1] != versions[i]:
+            states.append(any(cur.values()))
+    listed = [c["feature"] for c in changes if cur[c["feature"]]]
+    return states, (listed[-1] if listed else changes[-1]["feature"])
+
+
 def _states(changes: list, listed_type: str):
     """Listed (True) or not, before the first change and after each one; None when a change does not start from the
     state the change before it left (versions that do not agree)."""
@@ -743,7 +779,7 @@ def _lane_line(text: str, feature: str, lane_ours: frozenset, lane_not: frozense
             None)
 
 
-def _net(key: tuple, changes: list, comp: str, lane_ours: frozenset, lane_not: frozenset):
+def _net(key: tuple, changes: list, comp: str, lane_ours: frozenset, lane_not: frozenset, versions: list = ()):
     """One item's NET change over this bundle's versions, in version order: (section, text, urgent class, the quoted
     texts it prints), or None when the versions do not agree. "now lists" always states the latest version; an item
     that ends where it started says so ("... during the week and now lists ... again") and is never urgent. CI-1
@@ -798,11 +834,17 @@ def _net(key: tuple, changes: list, comp: str, lane_ours: frozenset, lane_not: f
         plan = q(key[1])
         return ("changes", f"{comp} now lists a plan {plan}." if st[-1] else f"{comp} no longer lists the {plan} plan.",
                 None, [])
-    st = _states(changes, "new_feature")                        # a feature on a plan
-    if st is None:
+    fs = _feature_states(changes, versions)                    # a feature on a plan, by version (ruling ci-3-r7 item 2)
+    if fs is None:
         return None
+    st, name = fs
     feat, plan = q(name), q(key[1])
-    if len(st) > 2 and st[0] == st[-1]:
+    if st[0] == st[-1] and not any(x != st[0] for x in st):
+        if not st[-1]:
+            return None
+        return ("changes", f"{comp} now lists {feat} on its {plan} plan; only the way its name is written changed this "
+                "week.", None, variants)
+    if st[0] == st[-1]:
         text = (f"{comp} no longer listed {feat} on its {plan} plan during the week and now lists it again." if st[0]
                 else f"{comp} listed {feat} on its {plan} plan during the week and no longer lists it.")
         return ("changes", text, None, variants)
@@ -863,6 +905,8 @@ def _alert(line: Line) -> Alert:
 UNLINKED_PAGE = "a watched page"
 UNLINKED_EVENT = "a news item"
 CAPTURES = "a person checks this week's captures"
+UNREAD_EVENT = "a competitor"
+EVENT_UNREAD = "an event record could not be read; a person checks"
 INCOMPLETE = "this week's captures are incomplete; a person checks"
 PLANS_HELD = "a person checks this week's changes to one of its plans"
 PLAN_RELISTED = "was removed and listed again this week"
@@ -888,6 +932,20 @@ def _held_alert(uc: str, name: Optional[str], what: str, sids: list, url: str) -
     return Alert(text, uc, url, tuple(sorted(sids)))
 
 
+def _new_plan_alert(name: Optional[str], plan: str, sids: list, url: str) -> Alert:
+    """A plan the latest version lists and the week's start did not: "URGENT (new plan listed): <competitor> — it now
+    lists a "<plan>" plan it did not list at the start of the week; a person checks. Source: <link>" (the plan named
+    only when the plan rule prints it, else "a plan"); no number or price."""
+    ref = f"a {quoted(plan)} plan" if printable_plan(plan) else "a plan"
+    head = f"URGENT ({URGENT_LABELS['new_plan']}): "
+    text = f"{head}{_who(name, UNLINKED_PAGE)} — it now lists {ref} it did not list at the start of the week; a person " \
+        f"checks. Source: {url}"
+    if _words(text) > MAX_ALERT_WORDS:
+        text = f"{head}{UNLINKED_PAGE} — it now lists a plan it did not list at the start of the week; a person " \
+            f"checks. Source: {url}"
+    return Alert(text, "new_plan", url, tuple(sorted(sids)))
+
+
 def _relist_alert(name: Optional[str], plan: str, sids: list, url: str) -> Alert:
     """A plan removed and listed again this week: one alert with its link and no number or price, "URGENT (plan
     relisted): <competitor> — its "<plan>" plan was removed and listed again this week; a person checks. Source:
@@ -899,6 +957,17 @@ def _relist_alert(name: Optional[str], plan: str, sids: list, url: str) -> Alert
     if _words(text) > MAX_ALERT_WORDS:
         text = f"{head}{UNLINKED_PAGE} — one of its plans {PLAN_RELISTED}; a person checks. Source: {url}"
     return Alert(text, "relisted", url, tuple(sorted(sids)))
+
+
+def _event_alert(uc: str, name: Optional[str], url: Optional[str], eid: str) -> Alert:
+    """An event record of a readable kind that could not be read: "URGENT (<class>): <competitor> — an event record
+    could not be read; a person checks", with " Source: <link>" only when its link is usable; no other field."""
+    who = _who(name, UNREAD_EVENT)
+    tail = f". Source: {url}" if url else ""
+    text = f"URGENT ({URGENT_LABELS[uc]}): {who} — {EVENT_UNREAD}{tail}"
+    if _words(text) > MAX_ALERT_WORDS:
+        text = f"URGENT ({URGENT_LABELS[uc]}): {UNREAD_EVENT} — {EVENT_UNREAD}{tail}"
+    return Alert(text, uc, url, (eid,))
 
 
 def _unlinked_alert(uc: str, name: Optional[str], fallback: str, sids: tuple) -> Alert:
@@ -954,8 +1023,10 @@ def _brief(bundle: object) -> Briefing:
             bad_reports.setdefault(key_page[sid], set()).add(sid)
     proposals = _dedupe(_each(raw_proposals, _proposal, _field_id("proposal_id"), "proposals", dropped),
                         "proposal_id", duplicates, dropped)
+    ev_mark = len(dropped)
     events = _dedupe(_each(raw_events, _event, _field_id("event_id"), "events", dropped), "event_id", duplicates,
                      dropped)
+    bad_events = {sid for sid, code in dropped[ev_mark:] if code == D_MALFORMED}
     # report and change ids hold "/" and proposal and event ids cannot, so the only cross-kind clash is a proposal
     # and an event sharing an id: both are dropped as malformed
     clash = {p["proposal_id"] for p in proposals} & {e["event_id"] for e in events}
@@ -963,6 +1034,7 @@ def _brief(bundle: object) -> Briefing:
     dropped.extend((e["event_id"], D_MALFORMED) for e in events if e["event_id"] in clash)
     proposals = [p for p in proposals if p["proposal_id"] not in clash]
     events = [e for e in events if e["event_id"] not in clash]
+    bad_events = (bad_events | clash) - {e["event_id"] for e in events}
 
     raw: list = []          # (merge key, section, text, url, source id, urgent class)
     unlinked: list = []     # Alert: an urgent record whose link is missing or unusable
@@ -1069,6 +1141,19 @@ def _brief(bundle: object) -> Briefing:
         else:
             unlinked.append(_unlinked_alert("incomplete", page["competitor"] if page else None, UNLINKED_PAGE, rids))
 
+    # a plan the latest version lists and the week's start did not (new, renamed, moved, re-cased): CI-1's new_plan
+    # carries no price or feature, so one numberless alert, always (ruling ci-3-r7 item 1)
+    for (pid, key), ms in sorted(members.items(), key=lambda kv: kv[1][0][4]):
+        if key[0] != "plan" or ms[0][3]["type"] != "new_plan" or ms[-1][3]["type"] != "new_plan":
+            continue
+        ids = sorted(m[4] for (p2, k2), ms2 in members.items() if p2 == pid and k2[0] in ("plan", "price", "feature")
+                     and k2[1] == key[1] for m in ms2)
+        page = pages.get(pid)
+        if page is not None and page["url"] is not None and usable_link(page["url"]):
+            held_alerts.append(_new_plan_alert(page["competitor"], key[1], ids, page["url"]))
+        else:
+            unlinked.append(_unlinked_alert("new_plan", page["competitor"] if page else None, UNLINKED_PAGE, tuple(ids)))
+
     # a plan delisted or relisted in the week: every item of that plan is held, per plan, with the true reason
     planned = {(pid, key[1]) for pid, key in members if key[0] in ("price", "feature")}
     for (pid, key), ms in sorted(members.items(), key=lambda kv: kv[1][0][4]):
@@ -1113,7 +1198,8 @@ def _brief(bundle: object) -> Briefing:
             (key[0] == "entry" and any(x > live[0][0] for x in rewrites.get(pid, ())))
         page = pages.get(pid)
         comp = page["competitor"] if page is not None else None
-        net = None if reviewed else _net(key, [m[3] for m in live], quoted(comp or "x"), lane_ours, lane_not)
+        net = None if reviewed else _net(key, [m[3] for m in live], quoted(comp or "x"), lane_ours, lane_not,
+                                          [m[0] for m in live])
         if net is None:                                 # held for a person: each change keeps its own class
             by_class: dict = {}
             for m in live:
@@ -1225,9 +1311,25 @@ def _brief(bundle: object) -> Briefing:
         raw.append((("event", e["kind"], e["competitor"], e["counterparty"], e["amount_usd"]), "urgent",
                     _event_text(e), e["url"], sid, uc))
 
+    # an event of a well-formed id and a readable kind dropped as malformed still alerts, numberless (ruling ci-3-r7
+    # item 3): its class from each readable kind its copies carry; named and linked only when every copy agrees
+    for eid in sorted(bad_events):
+        copies = [e for e in raw_events if type(e) is dict and e.get("event_id") == eid and type(e.get("kind")) is str
+                  and e["kind"] in EVENT_KINDS]
+        if not copies or _id_or_none(eid) is None:
+            continue
+        comps = {e.get("competitor") for e in copies if type(e.get("competitor")) is str}
+        urls = {e.get("url") for e in copies if type(e.get("url")) is str}
+        name = next(iter(comps)) if len(comps) == 1 else None
+        url = next(iter(urls)) if len(urls) == 1 and len(copies) == sum(type(e.get("url")) is str for e in copies) \
+            else None
+        for uc in sorted({"funding" if e["kind"] == "funding" else "acquisition" for e in copies}):
+            alert = _event_alert(uc, name, url if url is not None and usable_link(url) else None, eid)
+            (held_alerts if alert.url else unlinked).append(alert)
+
     lines = _merge(raw)
     unlinked.sort(key=lambda a: a.source_ids)
-    held_alerts.sort(key=lambda a: a.source_ids)
+    held_alerts.sort(key=lambda a: (a.source_ids, a.urgent_class))
     alerts = tuple(_alert(x) for x in lines if x.section == "urgent") + tuple(held_alerts) + tuple(unlinked)
     text, shown = _render(bundle_id, week, lines, dropped, len(duplicates), counts, len(unlinked))
     return Briefing(bundle_id, text, _words(text), alerts, lines, shown, tuple(sorted(dropped)),

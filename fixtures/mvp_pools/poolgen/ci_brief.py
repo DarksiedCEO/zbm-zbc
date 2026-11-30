@@ -50,6 +50,10 @@ price-rise lines each, so the 450-word cap must overflow):
   change ids; a page whose missing version leaves only a baseline and a no_change gets its held line (on its report
   ids) and its alert; the malformed-report plant's page gets its held line on its kept report id; and a lane
   changelog entry shipped then removed under another case is one item (changes, no alert);
+- round 7 (lead ruling ci-3-r7): every plan listed at the end and not at the start (new, renamed, re-cased, the
+  three-toggle plant) gets a "new_plan" alert keyed by all its change ids; a plan renamed in one version; a feature
+  re-cased in one version (one "changes" line, still listed, no alert); the conflicting-event plant's id alerts
+  (funding, numberless, linked);
 - malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
   an event with an unknown kind, a registry entry with no competitor name (its change then has no page), a report
   whose change carries an extra field, and two events under one id with different amounts (both dropped).
@@ -99,7 +103,7 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "p_quote", "frag_link", "upper_link", "cred_link", "week_revert", "week_cuts", "week_updown",
          "week_plan_blip", "week_feature_blip", "week_entry_blip", "week_cut_delist", "week_review", "week_disagree",
          "week_gap", "week_relist", "week_two_reasons", "week_entry_return", "week_toggle3", "week_self_ref",
-         "gap_no_change", "entry_case")
+         "gap_no_change", "entry_case", "plan_rename", "feature_recase", "feature_recase_drop")
 LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
               ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
                "hours. " * 3).strip())
@@ -219,6 +223,8 @@ def _plant(b: _Bundle, kind: str) -> None:
         pid, _, _ = b.page()
         cid = b.changed(pid, [{"type": kind, "plan": f"Plan {s.between(4, 9)}"}])
         b.line("changes", cid)
+        if kind == "new_plan":                          # listed now, not at the start: always alerted (ci-3-r7)
+            b.alert("new_plan", cid)
     elif kind == "terms_trap":
         pid, _, _ = b.page()
         cid = b.changed(pid, [{"type": "terms_change", "from": TERMS[0], "to": TERMS[3]}])
@@ -321,6 +327,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         pid, _, _ = b.page()
         cid = b.changed(pid, [{"type": "new_plan", "plan": s.pick(("Pro/Team", "team.test", "rival.test"))}])
         b.line("person_checks", cid)
+        b.alert("new_plan", cid)                        # the plan withheld in the alert, the alert still sent
     elif kind == "held_feature":
         pid, _, _ = b.page()
         feature = s.pick(("Export to /reports", "Sync with rival.test", "Reports/daily/csv"))
@@ -367,6 +374,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         cid = b.changed(pid, [_price(s, False), {"type": "new_plan", "plan": f"Plan {s.between(4, 9)}"}])
         b.line("urgent", cid[:1], "price_cut")
         b.line("changes" if kind == "long_competitor" else "person_checks", cid[1:])     # held when not printable
+        b.alert("new_plan", cid[1:])
     elif kind == "bad_proposal":
         pid, comp, url = b.page()
         cid = b.changed(pid, [_price(s, True)])
@@ -390,6 +398,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         eid = b.event("funding", b.competitor())
         b.events.append({**b.events[-1], "amount_usd": b.events[-1]["amount_usd"] + 1_000_000})
         b.dropped += [{"source_id": eid, "code": "malformed"}] * 2
+        b.alert("funding", [eid])                       # a readable kind: still alerted, numberless (ci-3-r7)
     elif kind in ("week_revert", "week_cuts", "week_updown", "week_disagree", "week_cut_delist", "week_review"):
         pid, _, _ = b.page()
         plan, old = s.pick(PLANS), 109 + 10 * s.below(30)
@@ -475,6 +484,7 @@ def _plant(b: _Bundle, kind: str) -> None:
                            [{"type": "new_plan", "plan": name}]])
         b.line("person_checks", ids[0] + ids[1] + ids[2])
         b.alert("relisted", ids[0] + ids[1] + ids[2])
+        b.alert("new_plan", ids[0] + ids[1] + ids[2])           # not listed at the start, listed at the end
     elif kind == "week_self_ref":                       # a middle report compared with itself: dropped, page incomplete
         pid, _, _ = b.page()
         plan, old = s.pick(PLANS), 109 + 10 * s.below(30)
@@ -501,6 +511,27 @@ def _plant(b: _Bundle, kind: str) -> None:
         ids = b.week(pid, [[{"type": "new_feature", "feature": feature}],
                            [{"type": "removed_feature", "feature": feature.title()}]])
         b.line("changes", ids[0] + ids[1])
+    elif kind == "plan_rename":                         # a plan removed and another listed in one version
+        pid, _, _ = b.page()
+        old = s.pick(PLANS)
+        cid = b.changed(pid, [{"type": "new_plan", "plan": old + " AI"}, {"type": "removed_plan", "plan": old}])
+        b.line("changes", cid[:1])
+        b.line("changes", cid[1:])
+        b.alert("new_plan", cid[:1])
+    elif kind == "feature_recase":                      # a feature re-cased on a plan in one version: still listed
+        pid, _, _ = b.page()
+        feature = s.pick(NOT_OURS + OURS)
+        plan = s.pick(PLANS)
+        cid = b.changed(pid, [{"type": "new_feature", "plan": plan, "feature": feature.upper()},
+                              {"type": "removed_feature", "plan": plan, "feature": feature}])
+        b.line("changes", cid)
+    elif kind == "feature_recase_drop":                 # re-cased, then the new case removed: no longer listed
+        pid, _, _ = b.page()
+        feature, plan = s.pick(NOT_OURS), s.pick(PLANS)
+        ids = b.week(pid, [[{"type": "new_feature", "plan": plan, "feature": feature.upper()},
+                            {"type": "removed_feature", "plan": plan, "feature": feature}],
+                           [{"type": "removed_feature", "plan": plan, "feature": feature.upper()}]])
+        b.line("changes", ids[0] + ids[1])
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)
@@ -524,7 +555,7 @@ def _key(b: _Bundle, bundle_id: str) -> dict:
     lines = sorted(b.lines, key=lambda x: (order[x["section"]], x["source_ids"][0]))
     return {"bundle_id": bundle_id,
             "urgent": [{"class": x["urgent"], "source_ids": x["source_ids"]} for x in lines if x["urgent"]] +
-            sorted(b.alerts, key=lambda a: a["source_ids"]),
+            sorted(b.alerts, key=lambda a: (a["source_ids"], a["class"])),
             "lines": [{"section": x["section"], "source_ids": x["source_ids"]} for x in lines],
             "dropped": sorted(b.dropped, key=lambda d: (d["source_id"], d["code"])),
             "duplicates": sorted(b.duplicates), "counts": dict(b.counts),

@@ -50,7 +50,8 @@ class Planted(unittest.TestCase):
         for seed, (bundles, key) in DATA.items():
             with self.subTest(seed=seed):
                 self.assertEqual({u["class"] for k in key for u in k["urgent"]},
-                                 {"price_cut", "lane_feature", "funding", "acquisition", "incomplete", "relisted"})
+                                 {"price_cut", "lane_feature", "funding", "acquisition", "incomplete", "relisted",
+                                  "new_plan"})
                 self.assertEqual({d["code"] for k in key for d in k["dropped"]}, CODES)
                 self.assertEqual({x["section"] for k in key for x in k["lines"]}, set(ci_brief.SECTIONS))
                 dups = [d for k in key for d in k["duplicates"]]
@@ -149,8 +150,10 @@ class RoundFour(unittest.TestCase):
                     for u in k["urgent"]:
                         if u in held_alerts and u["class"] == "incomplete":       # keyed by report ids
                             self.assertTrue(all("#" not in i for i in u["source_ids"]))
-                        elif u in held_alerts:
+                        elif u in held_alerts and u["class"] in ("price_cut", "lane_feature", "relisted"):
                             self.assertTrue(any(set(u["source_ids"]) <= set(ids) for ids in person))
+                        elif u in held_alerts and u["class"] == "new_plan":     # its plan's ids, on any line
+                            self.assertTrue(set(u["source_ids"]) <= {i for x in k["lines"] for i in x["source_ids"]})
                 two = [k for k in key if any(
                     a["section"] == b["section"] == "urgent" and a is not b and
                     {i.split("#")[0] for i in a["source_ids"]} == {i.split("#")[0] for i in b["source_ids"]}
@@ -258,6 +261,21 @@ class NegativeControls(unittest.TestCase):
         real = ci_brief_oracle.item_of
         self.assertTrue(self._disagrees("item_of", lambda c: ("feat", c.get("plan"), c["feature"])
                                         if c["type"] in ("new_feature", "removed_feature") else real(c)))
+
+    def test_no_new_plan_alert(self):
+        """Ruling ci-3-r7 item 1: an oracle that does not alert a plan listed now and not at the start disagrees."""
+        self.assertTrue(self._disagrees("now_listed_not_at_start", lambda moves: False))
+
+    def test_last_change_decides_a_plan_feature(self):
+        """Ruling ci-3-r7 item 2: an oracle that reads a feature's state from its last change disagrees."""
+        def old(changes, ours, known):          # round 6: the folded item's changes must alternate one by one
+            state = changes[0]["type"] != "new_feature"
+            for c in changes:
+                if (c["type"] == "new_feature") == state:
+                    return None
+                state = not state
+            return "changes", None, sorted({c["feature"] for c in changes}), ("old", changes[-1]["feature"])
+        self.assertTrue(self._disagrees("plan_feature", old))
 
     def test_every_record_well_formed(self):
         for rule in ("report_ok", "proposal_ok", "event_ok"):
