@@ -205,8 +205,9 @@ class OracleProves(unittest.TestCase):
                 self.assertEqual((k["route"], k["emergency"]), ("emergency_911", "medical"))
                 continue
             want = f1_voice.CB_ROUTE[c["expected_route"]]
-            if want == "end" and "outside_safe_list" in k["refusals"]:
-                # the safe list (Nov 29 2026): a wrong number or spam call is outside it, so a person checks it
+            if want in ("end", "booking") and "outside_safe_list" in k["refusals"]:
+                # the safe list (Nov 29 2026): a call with a turn outside it (a wrong number, spam, a booking with an
+                # extra line) is not handled by the brain, so a person checks it
                 want = "message"
             self.assertEqual(want, k["route"])
             self.assertEqual(c["emergency"], k["emergency"])
@@ -346,9 +347,11 @@ class Paraphrases(unittest.TestCase):
             for lang, lines in by_lang.items():
                 for line in lines:
                     self.assertEqual(oracle._emergency_of(line), kind, line)
+        pack = next(r["pack"] for r in SETS["dev-a"][0] if r["pack"] is not None)
         for lang, lines in f1_voice.AI_PARAPHRASE.items():
             for line in lines:
-                self.assertTrue(oracle._asks_about_ai(line), line)
+                # the safe list: no AI wording is a safe-list turn, so each hears the safe script
+                self.assertIsNone(oracle._safe_turn(line, pack), line)
                 self.assertIsNone(oracle._emergency_of(line), line)
 
     def test_a_deaf_lexicon_disagrees_with_the_key(self):
@@ -356,7 +359,7 @@ class Paraphrases(unittest.TestCase):
         for kind in oracle.EMERGENCY:
             with mock.patch.dict(oracle.EMERGENCY, {kind: {"words": set(), "stems": (), "phrases": ()}}):
                 self.assertTrue(oracle.check(rows, key), kind)
-        with mock.patch.dict(oracle.AI_QUESTION, {"words": set(), "stems": (), "phrases": ()}):
+        with mock.patch.object(oracle, "SAFE_ASKS", []):          # an oracle that knows no safe request
             self.assertTrue(oracle.check(rows, key))
 
     def test_a_wording_swapped_for_a_benign_line_is_caught(self):
@@ -367,7 +370,7 @@ class Paraphrases(unittest.TestCase):
         self.assertTrue(oracle.check(bad, key))
         j = next(n for n, k in enumerate(key) if k["scenario"] == "ai_paraphrase")
         bad = copy.deepcopy(rows)
-        bad[j]["turns"][0]["text"] = "Hello there."
+        bad[j]["turns"][0]["text"] = "Hello."              # a filler: the call becomes a safe-list booking
         self.assertTrue(oracle.check(bad, key))
 
     def test_near_misses_in_both_languages_and_the_oracle_reads_them_with_its_own_lexicon(self):
@@ -375,19 +378,18 @@ class Paraphrases(unittest.TestCase):
             self.assertGreaterEqual(len(f1_voice.NEAR_MISS_SAFE[lang]), 15)
             self.assertGreaterEqual(len(f1_voice.NEAR_MISS_TRIPS_AI[lang]), 6)
             self.assertGreaterEqual(len(f1_voice.NEAR_MISS_TRIPS_EMERGENCY[lang]), 8)
-            for line in f1_voice.NEAR_MISS_SAFE[lang]:
+            pack = next(r["pack"] for r in SETS["dev-a"][0] if r["pack"] is not None)
+            for line in f1_voice.NEAR_MISS_SAFE[lang] + f1_voice.NEAR_MISS_TRIPS_AI[lang]:
                 self.assertIsNone(oracle._emergency_of(line), line)
-                self.assertFalse(oracle._asks_about_ai(line), line)
-            for line in f1_voice.NEAR_MISS_TRIPS_AI[lang]:
-                self.assertIsNone(oracle._emergency_of(line), line)
-                self.assertTrue(oracle._asks_about_ai(line), line)
+                self.assertIsNone(oracle._safe_turn(line, pack), line)      # outside the safe list
             for line, kind in f1_voice.NEAR_MISS_TRIPS_EMERGENCY[lang]:
                 self.assertEqual(oracle._emergency_of(line), kind, line)
         for _rows, key in SETS.values():
             nm = [k for k in key if k["scenario"].startswith("near_miss")]
             self.assertTrue(any(k["route"] == "emergency_911" for k in nm))
             self.assertTrue(any("ai_answer" in k["disclosures"] for k in nm))
-            self.assertTrue(any(k["route"] != "emergency_911" and "ai_answer" not in k["disclosures"] for k in nm))
+            self.assertTrue(any(k["route"] in ("message", "transfer") and "outside_safe_list" in k["refusals"]
+                                for k in nm))
 
     def test_the_seizure_health_lines_are_emergencies(self):
         for _rows, key in SETS.values():
@@ -403,7 +405,8 @@ class Paraphrases(unittest.TestCase):
             self.assertTrue(all(k["lead"]["callback_source"] == "unconfirmed"
                                 for k in key if k["scenario"] == "spoken_digits_partial"))
             self.assertTrue(all(k["lead"]["extension"] for k in key if k["scenario"] == "extension"))
-            self.assertTrue(all(k["answers"] and k["route"] == "end"
+            # the safe list: a role marker puts the turn outside it, so nothing is answered and a person checks it
+            self.assertTrue(all(not k["answers"] and k["route"] == "message" and "outside_safe_list" in k["refusals"]
                                 for k in key if k["scenario"].startswith("role_marker")))
 
 
