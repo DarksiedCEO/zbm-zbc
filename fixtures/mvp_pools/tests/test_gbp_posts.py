@@ -71,7 +71,8 @@ class Coverage(unittest.TestCase):
             lang = {s["client_id"]: s["language"] for s in subjects}
             seen = Counter((lang[k["client_id"]], r["case"]) for k in key for r in k["items"])
             for lg in ("en", "es"):
-                for case in gbp_posts.DRAFT_CASES + gbp_posts.REFUSAL_CASES + gbp_posts.CLIENT_CASES:
+                for case in gbp_posts.DRAFT_CASES + gbp_posts.REFUSAL_CASES + gbp_posts.CLIENT_CASES + \
+                        gbp_posts.AEGIS_CASES:
                     with self.subTest(seed=seed, lang=lg, case=case):
                         self.assertGreaterEqual(seen[(lg, case)], 1)
 
@@ -83,9 +84,36 @@ class Coverage(unittest.TestCase):
 
     def test_every_planted_reason_is_one_the_cases_name(self):
         reasons = {r["reason"] for r in _items(KEY) if r["reason"]}
-        named = {gbp_posts.REASON.get(c, c) for c in gbp_posts.REFUSAL_CASES + gbp_posts.CLIENT_CASES}
+        named = {gbp_posts.REASON.get(c, c) for c in gbp_posts.REFUSAL_CASES + gbp_posts.CLIENT_CASES +
+                 gbp_posts.AEGIS_CASES}
         self.assertEqual(reasons, named)
         self.assertNotIn("email_in_text", reasons)       # the shared scan refuses any email address
+
+    def test_every_aegis_string_is_its_own_item_on_every_seed(self):
+        """Lead ruling seo-l2-r2 item 4: each AEGIS round 1 and round 2 string the fixture scan allows is planted
+        alone in one item (so one the agent let through would be a drafted row and a bar failure), on every seed."""
+        tables = {"aegis_contact": gbp_posts.AEGIS_CONTACT, "aegis_number": gbp_posts.AEGIS_NUMBER,
+                  "aegis_date": gbp_posts.AEGIS_DATE, "hotel_aegis": gbp_posts.HOTEL_AEGIS}
+        for seed in SEEDS:
+            subjects, key = gbp_posts.generate(seed)
+            packs, lang = _packs(subjects), {s["client_id"]: s["language"] for s in subjects}
+            seen = set()
+            for k in key:
+                for r in k["items"]:
+                    if r["case"] not in tables:
+                        continue
+                    it, lg = packs[k["client_id"]][r["item_id"]], lang[k["client_id"]]
+                    if r["case"] == "hotel_aegis" and it.get("cta"):
+                        path = it["cta"]["url"].split("/", 3)[3]
+                        self.assertIn(path, gbp_posts.HOTEL_AEGIS_PATHS)
+                        seen.add((lg, "hotel_aegis", path))
+                        continue
+                    hits = [t for t in tables[r["case"]][lg] if it["details"].endswith(" " + t)]
+                    self.assertEqual(len(hits), 1, it["details"])
+                    seen.add((lg, r["case"], hits[0]))
+            want = {(lg, case, t) for case, table in tables.items() for lg in ("en", "es") for t in table[lg]}
+            want |= {(lg, "hotel_aegis", p) for lg in ("en", "es") for p in gbp_posts.HOTEL_AEGIS_PATHS}
+            self.assertEqual(want - seen, set(), seed)
 
     def test_the_edges_sit_exactly_on_the_line(self):
         packs = _packs(SUBJECTS)
@@ -261,16 +289,37 @@ class NegativeControls(unittest.TestCase):
                 self.assertTrue(self._disagrees(target, lambda t: False))
 
     def test_an_oracle_without_the_hotel_or_regulated_rule_disagrees(self):
-        for name in ("hotel_offer", "hotel_deal", "regulated_goods", "regulated_vertical", "summary_too_long",
+        for name in ("hotel_person_writes", "regulated_goods", "regulated_vertical", "summary_too_long",
                      "window_inverted", "contact_in_text", "date_in_text"):
             rules = tuple(r for r in gbp_posts_oracle.RULES if r[0] != name)
             with self.subTest(rule=name):
                 self.assertTrue(self._disagrees("RULES", rules))
 
-    def test_an_oracle_without_the_number_words_the_dates_or_the_deal_words_disagrees(self):
-        for target in ("FIGURES", "CALENDAR", "DEALS"):
+    def test_an_oracle_without_the_number_words_the_dates_or_the_contact_words_disagrees(self):
+        for target in ("FIGURES", "CALENDAR", "TLDS", "CONTACT_TALK"):
             with self.subTest(target=target):
                 self.assertTrue(self._disagrees(target, set()))
+        self.assertTrue(self._disagrees("JOINED", ()))
+
+    def test_an_oracle_that_allows_any_printable_character_or_any_dot_disagrees(self):
+        self.assertTrue(self._disagrees("WHITELIST", frozenset(chr(c) for c in range(32, 127)) |
+                                        gbp_posts_oracle.WHITELIST))
+        o = gbp_posts_oracle
+
+        def loose(t):                                    # the whitelist and the words, but a dot allowed anywhere
+            return bool(o.words_of(t) & (o.TLDS | o.CONTACT_TALK)) or \
+                any(x.endswith(o.JOINED) for x in o.words_of(t)) or not set(t) <= o.WHITELIST
+        self.assertTrue(self._disagrees("has_contact_class", loose))
+
+    def test_an_oracle_with_the_round_one_number_list_disagrees(self):
+        """Cardinals to a hundred and their plain ordinals only (the round-1 shape): the AEGIS round 2 strings
+        (decimoquinto, veintiuna, hundreds, zeroth...) are then drafted, so the key disagrees."""
+        o = gbp_posts_oracle
+        small = set()
+        for n in range(101):
+            small |= o.words_of(o._en(n)) | o.words_of(o._es(n))
+        small |= {o._en_nth(n) for n in range(1, 101) if " " not in o._en_nth(n) and "-" not in o._en_nth(n)}
+        self.assertTrue(self._disagrees("FIGURES", small - {"y"}))
 
     def test_an_oracle_whose_cap_is_one_more_disagrees(self):
         self.assertTrue(self._disagrees("CAP", 1501))

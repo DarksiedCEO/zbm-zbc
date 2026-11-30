@@ -118,7 +118,8 @@ def test_an_offer_ending_at_now_is_expired_and_one_minute_later_is_drafted():
     (update(), {"vertical": "insurance_agency"}, "regulated_vertical"),
     (offer(regulated="alcohol"), {}, "regulated_goods"),
     (event(regulated="financial_services"), {}, "regulated_goods"),
-    (offer(), {"vertical": "hotel"}, "hotel_offer"),
+    (offer(), {"vertical": "hotel"}, "hotel_person_writes"),
+    (update(), {"vertical": "hotel"}, "hotel_person_writes"),                         # a plain hotel update too
     (offer(title="Winter  special"), {}, "text_not_plain"),
     (offer(title=" Winter special"), {}, "text_not_plain"),
     (update(details="Hello there. "), {}, "text_not_plain"),
@@ -145,12 +146,12 @@ def test_an_offer_ending_at_now_is_expired_and_one_minute_later_is_drafted():
     (update(details="See othershop.com- today"), {}, "contact_in_text"),
     (update(details="Meet us in St.Louis."), {}, "link_in_text"),
     (update(details="Ask for e.g. the menu."), {}, "contact_in_text"),
-    (update(details="Write to us @ the front desk."), {}, "contact_in_text"),
-    (update(details="Write to us at front desk dot test."), {}, "contact_in_text"),
+    (update(details="Write to the team @ the front desk."), {}, "contact_in_text"),
+    (update(details="Write to the front desk dot test."), {}, "contact_in_text"),
     (update(details="Visite nuestro sitio punto test."), {}, "contact_in_text"),
     (update(details="Escriba a recepción arroba hotel."), {}, "contact_in_text"),
-    (update(details="Visit us at shop.-test today."), {}, "contact_in_text"),
-    (update(details="Visit us at shop(dot)test today."), {}, "contact_in_text"),
+    (update(details="Visit the team at shop.-test today."), {}, "contact_in_text"),
+    (update(details="Visit the team at shop(dot)test today."), {}, "contact_in_text"),
     (update(details="Save 20 percent."), {}, "number_in_text"),
     (offer(terms="Ends in 3 days."), {}, "number_in_text"),
     # spelled figures (AEGIS round 1 repros first) and dates
@@ -167,23 +168,11 @@ def test_an_offer_ending_at_now_is_expired_and_one_minute_later_is_drafted():
     (update(details="Café por cinco dólares."), {}, "number_in_text"),
     (update(details="Dieciséis sabores."), {}, "number_in_text"),
     (update(details="Pastries until December."), {}, "date_in_text"),
-    (update(details="Join us this Friday."), {}, "date_in_text"),
+    (update(details="Join the team this Friday."), {}, "date_in_text"),
     (update(details="Open Saturdays."), {}, "date_in_text"),
     (update(details="Abierto el sábado."), {}, "date_in_text"),
     (event(title="Fiesta de enero"), {}, "date_in_text"),
     (offer(terms="Ends in MARCH."), {}, "date_in_text"),
-    # a hotel: any post naming a deal (AEGIS round 1 repros first), in its text or its button link
-    (update(details="Book direct for our winter deal and member promotion"), {"vertical": "hotel"}, "hotel_deal"),
-    (event(title="Holiday promotion weekend", details="Special deals on every suite"), {"vertical": "hotel"},
-     "hotel_deal"),
-    (update(details="Ask about our discounted rate."), {"vertical": "hotel"}, "hotel_deal"),
-    (update(details="Pregunte por la oferta de invierno."), {"vertical": "hotel"}, "hotel_deal"),
-    (update(details="Tarifa especial y cupón."), {"vertical": "hotel"}, "hotel_deal"),
-    (update(details="Gran rebaja."), {"vertical": "hotel"}, "hotel_deal"),
-    (update(details="Dos por ciento."), {"vertical": "hotel"}, "hotel_deal"),
-    (update(details="Take some time off with us."), {"vertical": "hotel"}, "hotel_deal"),
-    (update(cta={"type": "LEARN_MORE", "url": "https://fixture-shop.test/deals"}), {"vertical": "hotel"},
-     "hotel_deal"),
     (offer(title=None), {}, "offer_needs_title"),
     (offer(title=""), {}, "offer_needs_title"),
     (event(title=...), {}, "event_needs_title"),
@@ -232,12 +221,74 @@ def test_links_on_the_clients_own_host_and_subdomains_are_drafted():
     assert reason(update(cta={"type": "CALL", "url": None})) == "draft"
 
 
-def test_a_hotel_may_post_events_and_updates():
-    assert reason(event(), vertical="hotel") == "draft"
-    assert reason(update(), vertical="hotel") == "draft"
-    assert reason(update(cta={"type": "BOOK", "url": "https://fixture-shop.test/rooms"}), vertical="hotel") == "draft"
-    # the deal words are a hotel rule only: another vertical may name a sale or a special
+# AEGIS strings: every one listed by round 1 and round 2 (repro scripts and explore.py) is refused
+R1_CONTACT = ["Reserva en café.com", "Escribe a reservas@elcafé.mx", "Pide en menú.es",
+              "Order at -othershop.com now",
+              "See othershop.com- today", "Visita café.com para reservar", "Visit -othershop.com today",
+              "Visit othershop.com- today", "Email info at othershop dot com", "Follow us at @ ourcafe",
+              "Message ourname@ourpage", "Visit othershop.com", "Visit www.café.com", "Visit menú.es",
+              "Pide en jamón.es"]
+R2_CONTACT = ["Order online at othershop dotcom", "Pide en otratienda puntocom", "Order at othershop(.)com",
+              "Write to reservas (at) elcafe (.) mx", "Order at othershop . com", "Order at othershop .com",
+              "Order at othershop. com", "Order at othershop[.]com", "Order at othershop,com",
+              "Order at othershop DOT com", "Order at othershop (dot) com", "Write reservas at elcafe . mx",
+              "Write reservas (at) elcafe [.] mx", "Escribe a reservas arroba elcafe", "Write reservas@elcafe",
+              "Order at othershop/menu", "Find us on Instagram as ourcafe_la", "IG ourcafe", "othershop_com",
+              "Order at othershop\uff0ecom", "Order at othershop\u3002com", "Order at othershop\uff61com",
+              "Order at othershop\u00b7com", "Order at othershop\u2024com", "Order at othershop\u2022com",
+              "Write reservas\uff20elcafe.mx", "Write reservas\ufe6belcafe.mx", "Order at othershop\u2027com",
+              "Order at othershop\u0701com", "Order at othershop\u06d4com", "Order at OTHERSHOP.COM",
+              "Order at http//othershop", "Order at https:othershop"]
+R1_FIGURES = ["Half off every latte, fifty percent off pastries", "Sale ends December tenth",
+              "Call five five five one two one two", "Half off everything",
+              "Fifty percent off pastries until December tenth", "Lattes for twenty dollars off this Friday"]
+R2_FIGURES = ["Veintiuna noches de cena con postre", "Celebramos nuestro decimoquinto aniversario",
+              "Tu vigesimoprimera visita lleva postre", "Our zeroth tasting menu returns", "hundreds of guests",
+              "thousands of guests", "millions served", "veintiuna noches", "decimoquinto aniversario",
+              "decimoprimera edición", "vigesimoprimera visita", "doscientos pesos menos", "quinientos pesos menos",
+              "our zeroth edition", "twenty-one", "veintiún", "un año", "una noche gratis", "treinta y una",
+              "a couple of", "double points", "twice the fun", "trescientas", "billion", "dozen", "onceava", "doceavo",
+              "milésimo", "thousandth", "Nochebuena", "Christmas Eve", "Navidad", "today only", "tomorrow", "hoy",
+              "mañana", "Dec", "Sat and Sun", "Sept", "this weekend", "fin de semana", "New Year's Eve", "Año Nuevo",
+              "Halloween", "ochenta y ocho", "cuarto", "Lunes"]
+R2_HOTEL = ["Exclusive offers for members this winter", "Our best offer of the season on every suite",
+            "Book your winter stay", "Book direct for our winter deal and member promotion",
+            "Holiday promotion weekend",
+            "Special deals on every suite", "Exclusive offers for members", "Our best offer of the season",
+            "Save on your winter stay", "Winter packages now open", "Lowest rates guaranteed", "Ofertas de invierno",
+            "Ofertón de invierno", "Paquetes de invierno", "Ahorra en tu estancia", "Precio rebajado",
+            "PROMOCIÓN de invierno", "Promociónes", "Liquidación de temporada", "Book with a coupon",
+            "Bargain stays this winter", "Clearance on suites", "Book now and save with our winter deal and member "
+            "discount promotion", "Special discounted rates"]
+R2_HOTEL_LINKS = ["https://fixture-shop.test/offers", "https://fixture-shop.test/winterdeals",
+                  "https://fixture-shop.test/special-offers", "https://fixture-shop.test/packages",
+                  "https://fixture-shop.test/ofertas", "https://fixture-shop.test/?offer=winter",
+                  "https://fixture-shop.test/%64eals", "https://fixture-shop.test/Deals",
+                  "https://fixture-shop.test/winter_deal"]
+
+
+@pytest.mark.parametrize("text", R1_CONTACT + R2_CONTACT + R1_FIGURES + R2_FIGURES)
+def test_every_aegis_text_is_refused_in_any_vertical_but_a_hotel_and_in_either_language(text):
+    for lang in gp.LANGUAGES:
+        for item in (update(details=text), update(details="Celebra " + text), event(title=text)):
+            assert reason(item, language=lang) != "draft", (text, lang)
+
+
+@pytest.mark.parametrize("text", R2_HOTEL)
+def test_every_hotel_item_is_written_by_a_person(text):
+    for item in (update(details=text), event(title=text), offer(title=text), update(details="Book your stay.")):
+        assert reason(item, vertical="hotel") == "hotel_person_writes"
+    for url in R2_HOTEL_LINKS:
+        assert reason(update(cta={"type": "BOOK", "url": url}), vertical="hotel") == "hotel_person_writes"
+    # the same text is not a hotel rule elsewhere: another vertical may name a sale or a special
     assert reason(update(details="Ask about our winter special and sale.")) == "draft"
+
+
+def test_the_aegis_contact_texts_get_the_contact_reasons():
+    """Each is refused under a contact reason (or as not plain text, for the look-alike dots), never later."""
+    for text in R1_CONTACT + R2_CONTACT:
+        assert reason(update(details=text)) in ("text_not_plain", "email_in_text", "link_in_text", "handle_in_text",
+                                                 "contact_in_text"), text
 
 
 def test_every_reason_has_a_case():
@@ -251,12 +302,12 @@ def test_every_reason_has_a_case():
 def test_rules_apply_in_order():
     # regulated beats everything; contact details beat missing titles and expiry; expiry beats links
     assert reason(offer(regulated="tobacco", title=None, end="2026-01-01"), vertical="hotel") == "regulated_goods"
-    assert reason(offer(title=None, details="Call 555-0142."), vertical="hotel") == "hotel_offer"
+    assert reason(offer(title=None, details="Call 555-0142."), vertical="hotel") == "hotel_person_writes"
     assert reason(offer(title=None, details="Call 555-0142.")) == "phone_in_text"
     assert reason(update(details="Mail a@b.co or call 555-0142")) == "phone_in_text"
     assert reason(update(details="Mail deals@fixture-shop.test")) == "email_in_text"
     assert reason(offer(title=None, details="Save 5 now")) == "number_in_text"
-    assert reason(update(details="Deal: call 555-0142."), vertical="hotel") == "hotel_deal"
+    assert reason(update(details="Deal: call 555-0142."), vertical="hotel") == "hotel_person_writes"
     assert reason(update(details="Visit café.com for five tips")) == "contact_in_text"
     assert reason(update(details="Five tips every Friday")) == "number_in_text"
     assert reason(update(details="Same as March 2026-12-10")) == "phone_in_text"
@@ -288,7 +339,7 @@ def test_the_report_writes_nothing_and_calls_nothing():
 # ---------------------------------------------------------------- must-never: invent a fact
 def test_must_never_invent_every_drafted_value_comes_from_its_pack_field():
     rnd = random.Random(11)
-    words = ["Winter", "special", "team", "visit", "neighbors", "Reserve", "hoy", "más", "¡Gracias!"]
+    words = ["Winter", "special", "team", "visit", "neighbors", "Reserve", "más", "Gracias!", "seasonal"]
     for n in range(400):
         kind = rnd.choice(gp.KINDS)
         it = {"id": f"pk:{n}", "kind": kind, "regulated": "none",
@@ -336,15 +387,107 @@ def test_no_digit_from_free_text_ever_reaches_a_draft():
         assert reason(event(title=text)) == "number_in_text"
 
 
-def test_the_word_lists_cover_zero_to_a_hundred():
-    """Every cardinal and ordinal word from zero to a hundred, English and Spanish, as single words: compounds
-    ("twenty-one", "treinta y uno", "vigésimo primero") are refused by their parts."""
-    for w in ("zero", "eleven", "nineteen", "ninety", "hundred", "first", "twelfth", "ninetieth", "hundredth",
-              "cero", "quince", "dieciséis", "veintidós", "veintiún", "cien", "primero", "primera", "tercer",
-              "undécimo", "vigésimas", "centésimo", "mitad", "docena", "dólares"):
-        assert gp._fold(w) in gp.FIGURE_WORDS, w
-    for w in ("un", "una", "everyone", "often", "tension"):
-        assert gp._fold(w) not in gp.FIGURE_WORDS, w
+_EN = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen " \
+    "seventeen eighteen nineteen".split()
+_EN_TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+_ES = ("cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete "
+       "dieciocho diecinueve veinte veintiuno veintidós veintitrés veinticuatro veinticinco veintiséis veintisiete "
+       "veintiocho veintinueve").split()
+_ES_TENS = ["", "", "", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa"]
+_ES_HUNDREDS = ["", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos",
+                "setecientos", "ochocientos", "novecientos"]
+_EN_NTH = {1: "first", 2: "second", 3: "third", 5: "fifth", 8: "eighth", 9: "ninth", 12: "twelfth"}
+_ES_NTH = ["", "primero", "segundo", "tercero", "cuarto", "quinto", "sexto", "séptimo", "octavo", "noveno"]
+_ES_NTH_TENS = ["", "décimo", "vigésimo", "trigésimo", "cuadragésimo", "quincuagésimo", "sexagésimo",
+                "septuagésimo", "octogésimo", "nonagésimo"]
+
+
+def _en(n):
+    if n < 20:
+        return _EN[n]
+    if n < 100:
+        return _EN_TENS[n // 10] + ("-" + _EN[n % 10] if n % 10 else "")
+    if n < 1000:
+        return _EN[n // 100] + " hundred" + (" and " + _en(n % 100) if n % 100 else "")
+    return "one thousand"
+
+
+def _es(n, fem=False):
+    if n < 30:
+        w = _ES[n]
+        return w[:-1] + "a" if fem and w.endswith("uno") else w
+    if n < 100:
+        return _ES_TENS[n // 10] + (" y " + _es(n % 10, fem) if n % 10 else "")
+    if n == 100:
+        return "cien"
+    if n < 1000:
+        h = _ES_HUNDREDS[n // 100]
+        h = h.replace("ientos", "ientas") if fem else h
+        return h + (" " + _es(n % 100, fem) if n % 100 else "")
+    return "mil"
+
+
+def _en_nth(n):
+    if n in _EN_NTH:
+        return _EN_NTH[n]
+    if n == 100:
+        return "hundredth"
+    if n > 20 and n % 10:
+        return _EN_TENS[n // 10] + "-" + _en_nth(n % 10)
+    w = _en(n)
+    return w[:-1] + "ieth" if w.endswith("y") else w + "th"
+
+
+def _es_nth(n):
+    if n == 100:
+        return ["centésimo"]
+    if n < 10:
+        return [_ES_NTH[n]]
+    t, u = _ES_NTH_TENS[n // 10], _ES_NTH[n % 10]
+    return [t] if not u else [t + " " + u, t.replace("é", "e") + u]
+
+
+def test_every_number_from_zero_to_a_thousand_and_every_ordinal_is_refused():
+    """Lead ruling seo-l2-r2 item 3: the numbers are written out here (this test's own generator), in English and
+    Spanish (both genders), and every ordinal 1st to 100th in both languages (Spanish compounds spaced and joined,
+    both genders), as a whole post text and inside a sentence."""
+    texts = []
+    for n in range(1001):
+        texts += [_en(n), _es(n), _es(n, fem=True)]
+    for n in range(1, 101):
+        texts.append(_en_nth(n))
+        for w in _es_nth(n):
+            texts += [w, w.replace("o ", "a ")[:-1] + "a", w + "s"]
+    texts += ["half", "quarter", "dozen", "percent", "por ciento", "mitad", "docena", "dollars", "dólares"]
+    for t in texts:
+        assert reason(update(details=t)) == "number_in_text", t
+        assert reason(update(details="Ven por " + t + " tacos.")) == "number_in_text", t
+
+
+def test_number_stems_match_anywhere_and_whole_words_only_whole():
+    for w in ("hundreds", "fortieth", "eighteen", "sixths", "ninths", "twelfths", "veintiún", "decimoquinta",
+              "vigesimoprimera", "onceavo", "quinceavas", "milésima", "familia", "weight", "comfort", "ciencia"):
+        assert gp.is_number_word(gp._fold(w)), w
+    for w in ("un", "everyone", "often", "money", "done", "todos", "entonces", "nuevos", "mention", "season",
+              "tension"):
+        assert not gp.is_number_word(gp._fold(w)), w
+
+
+def test_the_date_words_cover_names_abbreviations_days_and_holidays():
+    for t in ("Pastries in May", "Sat and Sun", "Sept", "Dec", "Open tonight", "Un año", "fin de semana", "Mañana",
+              "Christmas Eve", "Nochevieja", "Pascua", "Halloween night", "this weekend"):
+        assert reason(update(details=t)) == "date_in_text", t
+
+
+def test_the_allowed_shape_and_the_false_refusals_it_accepts():
+    """Rule 5b is an allowed shape: anything outside it goes to a person, ordinary text included."""
+    for t in ("Visit us soon.", "Nuestro menú es nuevo.", "Order online.", "Shop local.", "¿Tienes hambre?",
+              "¡Hola!", "Rock & roll night", "Tacos: the menu", "Lunch (and dinner)", "Fresh/local", "a; b",
+              "Hello...", "Menú.Bar", "Tacos $", "Snack 50%"):
+        assert reason(update(details=t)) == "contact_in_text", t
+    for t in ("Meet the team.", "Fresh tacos, hot coffee!", "Who's hungry?", "A neighborhood-run kitchen",
+              "Meet the team. It's fun."):
+        assert reason(update(details=t)) == "draft", t
 
 
 # ---------------------------------------------------------------- must-never: schedule without approval
@@ -622,12 +765,9 @@ def test_the_spec_bars_on_the_dev_seeds():
                         assert not check(t), (seed, check.__name__, t)
                     assert not any(c.isdigit() for c in t), (seed, t)
                     assert not oracle.words_of(t) & (oracle.FIGURES | oracle.CALENDAR), (seed, t)
-                if s["vertical"] == "hotel":                # the oracle's hotel deal rule, on the draft's own text
-                    shown = free + ([d.cta[1]] if d.cta and d.cta[1] else [])
-                    assert not any(oracle.words_of(t) & oracle.DEALS for t in shown), (seed, shown)
                 assert len(d.summary) <= gp.MAX_SUMMARY
                 assert s["vertical"] not in gp.REGULATED_VERTICALS and it["regulated"] == "none"
-                assert not (s["vertical"] == "hotel" and d.kind == "offer")
+                assert s["vertical"] != "hotel"                     # a person writes every hotel post
                 if d.kind == "offer":
                     assert d.title and d.start and d.end and d.start_time and d.end_time and d.cta is None
                 if d.kind == "event":

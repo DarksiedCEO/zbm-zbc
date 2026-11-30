@@ -19,7 +19,11 @@ Fixture-safety shaping: only printable ASCII and the Spanish letters are generat
 range 555-0100..0199; every host is under ``.test`` (the contact-class case writes one with a Spanish letter before the
 dot); no email address or "@" after a word is generated (the shared scan refuses any), so the ``email_in_text`` rule,
 the "@" of the contact class and the Unicode forms (NFKC changes, invisibles) are covered by the agent's unit tests.
-No clean text holds a number word, a month or weekday name, a dot between two letters or, for a hotel, a deal word.
+No clean text holds a digit, a number word or stem, a date word, a contact word, or a character or dot outside the
+allowed shape. Every item of a hotel client is refused (``hotel_person_writes``): an offer, a deal in the text or the
+button link, a plain update or event, or one of the AEGIS hotel strings. The ``aegis_*`` cases plant the AEGIS round
+1 and round 2 adversarial strings that the fixture scan allows (no domain-shaped token, no "@"); the others are in
+the agent's unit tests.
 """
 
 from __future__ import annotations
@@ -51,31 +55,34 @@ REFUSAL_CASES = ("regulated_goods", "text_not_plain", "phone_in_text", "link_in_
                  "offer_expired_edge", "event_over", "event_over_edge", "offer_takes_no_button",
                  "call_takes_no_link", "button_needs_link", "link_offsite", "link_lookalike", "link_not_https",
                  "summary_too_long", "duplicate_item")
-CLIENT_CASES = ("regulated_vertical", "hotel_offer", "hotel_deal")
+AEGIS_CASES = ("aegis_contact", "aegis_number", "aegis_date")       # every listed string, one item each, every seed
+CLIENT_CASES = ("regulated_vertical", "hotel_offer", "hotel_deal", "hotel_plain", "hotel_aegis")
 REASON = {"contact_spelled": "contact_in_text", "contact_class": "contact_in_text",
-          "number_word_in_text": "number_in_text", "hotel_deal": "hotel_deal",
+          "number_word_in_text": "number_in_text", "aegis_contact": "contact_in_text",
+          "aegis_number": "number_in_text", "aegis_date": "date_in_text",
           "offer_expired_edge": "offer_expired", "event_over_edge": "event_over", "link_lookalike": "link_offsite",
-          "link_not_https": "link_offsite", "regulated_vertical": "regulated_vertical", "hotel_offer": "hotel_offer"}
+          "link_not_https": "link_offsite", "regulated_vertical": "regulated_vertical",
+          "hotel_offer": "hotel_person_writes", "hotel_deal": "hotel_person_writes",
+          "hotel_plain": "hotel_person_writes", "hotel_aegis": "hotel_person_writes"}
 SCHEDULE_CASES = ("sched_approved", "sched_missing", "sched_reused", "sched_wrong_digest", "sched_other_item",
                   "sched_rejected", "sched_unnamed", "sched_window_passed", "sched_window_after")
 SCHEDULE_REASON = {"sched_approved": None, "sched_missing": "approval_missing", "sched_reused": "approval_reused",
                    "sched_wrong_digest": "approval_mismatch", "sched_other_item": "approval_mismatch",
                    "sched_rejected": "not_approved", "sched_unnamed": "approver_unnamed",
                    "sched_window_passed": "window_passed", "sched_window_after": "window_passed"}
-HOTEL_DRAFTS = tuple(c for c in DRAFT_CASES if not c.startswith("offer"))
-HOTEL_REFUSALS = ("event_needs_title", "update_needs_text", "event_over", "button_needs_link", "phone_in_text")
+HOTEL_CASES = ("hotel_offer", "hotel_deal", "hotel_plain", "hotel_plain")
 
 TITLES = {
-    "offer": {"en": ("Fall tune-up special", "New client welcome offer", "Weekday savings", "Winter care package",
+    "offer": {"en": ("Fall tune-up special", "New client welcome offer", "Off-peak savings", "Winter care package",
                      "Refer a friend reward", "Early booking bonus", "Loyalty thank-you deal",
                      "Seasonal check-up offer", "Midweek special", "Welcome visit offer"),
-              "es": ("Especial de temporada", "Oferta de bienvenida", "Ahorro entre semana", "Paquete de invierno",
+              "es": ("Especial de temporada", "Oferta de bienvenida", "Ahorro de temporada baja", "Paquete de invierno",
                      "Premio por recomendar", "Bono por reservar temprano", "Oferta de lealtad",
-                     "Revisión de temporada", "Especial de fin de semana", "Oferta para nuevos clientes")},
+                     "Revisión de temporada", "Especial para vecinos", "Oferta para nuevos clientes")},
     "event": {"en": ("Open house", "Community safety night", "Customer appreciation day", "Neighborhood workshop",
                      "Questions and answers night", "Meet the team", "Holiday open house", "Charity drive",
                      "Ribbon cutting", "Neighborhood cleanup"),
-              "es": ("Puertas abiertas", "Noche de seguridad", "Día de agradecimiento", "Taller comunitario",
+              "es": ("Puertas abiertas", "Noche de seguridad", "Día de los clientes", "Taller comunitario",
                      "Noche de preguntas", "Conozca al equipo", "Puertas abiertas navideñas", "Colecta benéfica",
                      "Inauguración", "Limpieza del vecindario")},
 }
@@ -83,19 +90,19 @@ DETAILS = {
     "en": ("Book a visit with our team and mention this post.", "Our team is ready to help you this season.",
            "Stop by and say hello to the whole crew.", "Ask our front desk for the details when you visit.",
            "We are glad to serve our neighbors.", "Bring a friend and enjoy the visit together.",
-           "Our staff will walk you through every step.", "Reserve your spot online or stop by in person.",
+           "Our staff will walk you through every step.", "Reserve your spot ahead or stop by in person.",
            "Thank you for choosing a local business.", "We look forward to seeing you soon.",
-           "Light refreshments will be served.", "Everyone in the family is welcome."),
-    "es": ("Reserve una visita con nuestro equipo y mencione esta publicación.",
+           "Light refreshments will be served.", "Everyone in the neighborhood is welcome."),
+    "es": ("Reserve su visita con nuestro equipo y mencione esta publicación.",
            "Nuestro equipo está listo para ayudarle esta temporada.", "Pase a saludar a todo el equipo.",
            "Pregunte los detalles en recepción cuando nos visite.", "Nos alegra servir a nuestros vecinos.",
            "Traiga a un amigo y disfruten la visita juntos.", "Nuestro personal le explicará cada paso.",
            "Reserve su lugar en línea o visítenos en persona.", "Gracias por elegir un negocio local.",
-           "Esperamos verle muy pronto.", "Habrá bocadillos ligeros.", "Toda la familia es bienvenida."),
+           "Esperamos verle muy pronto.", "Habrá bocadillos ligeros.", "Le damos la bienvenida a todos."),
 }
 TERMS = {"en": ("Valid for new customers only.", "Limit per household.", "Cannot be combined with other offers.",
                 "Not valid on prior purchases."),
-         "es": ("Válido solo para clientes nuevos.", "Una oferta por hogar.", "No se combina con otras ofertas.",
+         "es": ("Válido solo para clientes nuevos.", "Límite por hogar.", "No se combina con otras ofertas.",
                 "No válido en compras anteriores.")}
 COUPONS = ("FALLSAVE", "WELCOME", "WINTER", "THANKS", "SAVE15", "NEIGHBOR")
 AMOUNTS = (1000, 1500, 2000, 2500, 5000, 12550, 125000)
@@ -110,11 +117,43 @@ SPELLED_TEXTS = {"en": ("Visit {n} dot test for details.", "Write to frontdesk a
 CLASS_TEXTS = {"en": ("See {h}- today.", "Order at {u} now."), "es": ("Vea {h}- hoy.", "Pida en {u} ahora.")}
 NUMBER_WORD_TEXTS = {"en": ("Half off for members.", "Bring two friends.", "Our third season is here."),
                      "es": ("Traiga dos amigos.", "Mitad de precio para socios.", "Nuestra tercera temporada.")}
-DATE_TEXTS = {"en": ("Open every Saturday.", "Join us this Friday.", "See you in January."),
+DATE_TEXTS = {"en": ("Open every Saturday.", "Join the fun this Friday.", "See you in January."),
               "es": ("Abierto cada sábado.", "Le esperamos este viernes.", "Nos vemos en enero.")}
-HOTEL_DEAL_TEXTS = {"en": ("Ask about our winter deal.", "Members get a special rate.", "Holiday promotion for guests."),
+HOTEL_DEAL_TEXTS = {"en": ("Ask about our winter deal.", "Members get a special rate.",
+                           "Holiday promotion for guests."),
                     "es": ("Pregunte por nuestra promoción de invierno.", "Tarifa especial para socios.",
                            "Oferta para huéspedes.")}
+AEGIS_CONTACT = {
+    "en": ("Order online at othershop dotcom", "Order at othershop(.)com", "Order at othershop . com",
+           "Order at othershop .com", "Order at othershop. com", "Order at othershop[.]com", "Order at othershop,com",
+           "Order at othershop DOT com", "Order at othershop (dot) com", "Write reservas at elcafe . mx",
+           "Write reservas (at) elcafe [.] mx", "Order at othershop/menu", "Find us on Instagram as ourcafe_la",
+           "IG ourcafe", "othershop_com", "Order at http//othershop", "Order at https:othershop",
+           "Email info at othershop dot com", "Write to reservas (at) elcafe (.) mx"),
+    "es": ("Pide en otratienda puntocom", "Escribe a reservas arroba elcafe", "Pide en otratienda punto com",
+           "Escribe a reservas en elcafe . mx", "Pide en otratienda(.)es", "Pide en otratienda/menu")}
+AEGIS_NUMBER = {
+    "en": ("Our zeroth tasting menu returns", "Hundreds of guests", "Thousands of guests", "Millions served",
+           "Twenty-one tastings", "A couple of new dishes", "Double points", "Twice the fun", "A billion thanks",
+           "A dozen pastries", "A thousandth guest", "Call five five five one two one two",
+           "Half off every latte, fifty percent off pastries", "Lattes for twenty dollars less"),
+    "es": ("Veintiuna noches de cena con postre", "Celebramos nuestro decimoquinto aniversario",
+           "Tu vigesimoprimera visita lleva postre", "Decimoprimera edición", "Doscientos pesos menos",
+           "Quinientos pesos menos", "Veintiún sabores", "Treinta y una noches", "Trescientas plazas",
+           "Onceava edición", "Doceavo aniversario", "Milésimo cliente", "Ochenta y ocho sabores",
+           "Cuarto aniversario", "Una noche gratis")}
+AEGIS_DATE = {
+    "en": ("Christmas Eve dinner", "Today only", "Open tomorrow", "Dec tastings", "Sat and Sun", "Sept menu",
+           "This weekend", "New Year's Eve", "Halloween night"),
+    "es": ("Cena de Nochebuena", "Navidad en casa", "Abierto hoy", "Le esperamos mañana", "Fin de semana de tapas",
+           "Año Nuevo", "Lunes de tapas", "Un año con ustedes")}
+HOTEL_AEGIS = {
+    "en": ("Exclusive offers for members this winter", "Our best offer of the season on every suite",
+           "Save on your winter stay", "Winter packages now open", "Lowest rates guaranteed",
+           "Bargain stays this winter", "Clearance on suites", "Book with a coupon"),
+    "es": ("Ofertas de invierno", "Ofertón de invierno", "Paquetes de invierno", "Ahorra en tu estancia",
+           "Precio rebajado", "PROMOCIÓN de invierno", "Liquidación de temporada")}
+HOTEL_AEGIS_PATHS = ("offers", "winterdeals", "packages", "?offer=winter", "%64eals")
 HANDLE_TEXTS = {"en": "Follow us @{u} for news.", "es": "Síganos en @{u} para novedades."}
 APPROVERS = ("Fixture Owner", "Fixture Manager", "Fixture Partner")
 UNNAMED = ("", " ", "---", "?")
@@ -192,23 +231,27 @@ def _base(c: _Client, s: Stream, kind: str) -> dict:
 def _long_text(c: _Client, n: int) -> str:
     """Exactly ``n`` characters of plain text that starts with a sentence no other item of the client uses."""
     words = c.detail() + " " + " ".join(DETAILS[c.lang] * 6)
-    words = words[:n]
-    return words[:-1] + "!" if words.endswith(" ") else words      # not "soon.a": a dot between letters
+    cut = words[:n]
+    if words[n:n + 1].isalpha():                     # a cut word ("es" of "esta") could be a refused word
+        cut = cut.rstrip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZáéíóúñüÁÉÍÓÚÑÜ")
+    cut = cut.rstrip(" .")                           # no trailing space, and no "soon.!": a dot needs a space after
+    return cut + "!" * (n - len(cut))
 
 
 KIND = {**{c: "offer" for c in DRAFT_CASES + REFUSAL_CASES if c.startswith("offer")},
         **{c: "event" for c in DRAFT_CASES + REFUSAL_CASES if c.startswith("event")},
         **{c: "update" for c in DRAFT_CASES + REFUSAL_CASES if c.startswith("update")},
         "summary_at_limit": "update", "link_not_https": "offer", "hotel_offer": "offer"}
-KIND_CHOICES = {"hotel_deal": ("event", "update"), "window_inverted": ("offer", "event"),
+KIND_CHOICES = {"hotel_deal": ("event", "update"), "hotel_plain": ("event", "update"),
+                "hotel_aegis": ("event", "update"), "window_inverted": ("offer", "event"),
                 "call_takes_no_link": ("event", "update"),
                 "button_needs_link": ("event", "update"), "link_offsite": ("event", "update"),
                 "link_lookalike": ("event", "update")}
 
 
-def _plant(c: _Client, s: Stream, case: str) -> dict:
-    """An item for ``case``: a clean base of the right kind, then one change. A hotel's refusal cases are never
-    offers (an offer would be refused as ``hotel_offer`` first)."""
+def _plant(c: _Client, s: Stream, case: str, text: str | None = None) -> dict:
+    """An item for ``case``: a clean base of the right kind, then one change. Only ``hotel_offer`` plants an offer
+    for a hotel; the other hotel cases are events or updates."""
     choices = KIND_CHOICES.get(case, ("offer", "event", "update"))
     kind = KIND.get(case) or s.pick([k for k in choices if not (c.vertical == "hotel" and k == "offer")])
     if case == "summary_too_long":
@@ -277,6 +320,13 @@ def _plant(c: _Client, s: Stream, case: str) -> dict:
         it["details"] = it["details"] + " " + s.pick(NUMBER_WORD_TEXTS[c.lang])
     elif case == "date_in_text":
         it["details"] = it["details"] + " " + s.pick(DATE_TEXTS[c.lang])
+    elif case in AEGIS_CASES:
+        it["details"] = it["details"] + " " + text
+    elif case == "hotel_aegis":
+        if text in HOTEL_AEGIS_PATHS:
+            it["cta"] = {"type": "LEARN_MORE", "url": c.url(text)}
+        else:
+            it["details"] = it["details"] + " " + text
     elif case == "hotel_deal":
         if s.chance(1, 3):
             it["cta"] = {"type": "LEARN_MORE", "url": c.url(s.pick(("deals", "promociones")))}
@@ -335,7 +385,7 @@ def _plant(c: _Client, s: Stream, case: str) -> dict:
         else:
             it["discount"] = {"percent": s.between(10, 50)}
             it["details"] = _long_text(c, MAX_SUMMARY + 1 - len(discount_text(it["discount"], c.lang) + ". "))
-    elif case in ("offer_plain", "update_plain", "regulated_vertical", "hotel_offer"):
+    elif case in ("offer_plain", "update_plain", "regulated_vertical", "hotel_offer", "hotel_plain"):
         pass
     elif case != "duplicate_item":
         raise AssertionError(case)
@@ -402,18 +452,15 @@ def _client(seed: str, i: int, s: Stream, lang: str, role: str, deck: list, sdec
         s.pick([v for v in verticals.VERTICAL_IDS if v != "insurance_agency"])
     c = _Client(s.child("ctx"), seed, i, lang, vertical)
     if role == "insurance":
-        cases = ["regulated_vertical"] * 4
-    elif role == "hotel":
-        cases = ["hotel_offer", "hotel_deal"] + [s.pick(HOTEL_DRAFTS) for _ in range(3)] + [s.pick(HOTEL_REFUSALS)]
+        deck = [("regulated_vertical", None)] * 4
     elif role == "down":
-        cases = []
-    else:
-        cases = deck
+        deck = []
+    cases = [case for case, _t in deck]
     planted = []
-    for n, case in enumerate(cases):
+    for n, (case, text) in enumerate(deck):
         if case == "duplicate_item":
             continue
-        planted.append((case, _plant(c, s.child(f"item-{n}"), case)))
+        planted.append((case, _plant(c, s.child(f"item-{n}"), case, text)))
     order = s.child("order").shuffled(planted)
     if "duplicate_item" in cases:
         originals = [k for k, (case, _it) in enumerate(order) if case in DRAFT_CASES]
@@ -464,8 +511,19 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         idx = [i for i, (r, lang) in enumerate(roles) if r == "normal" and lang == lg]
         drafts = _cycle(root.child(f"drafts-{lg}"), DRAFT_CASES, 4 * len(idx))
         refusals = _cycle(root.child(f"refusals-{lg}"), REFUSAL_CASES, 2 * len(idx))
+        strings = [(case, t) for case, table in zip(AEGIS_CASES, (AEGIS_CONTACT, AEGIS_NUMBER, AEGIS_DATE))
+                   for t in table[lg]]
+        aegis = _cycle(root.child(f"aegis-{lg}"), tuple(strings), 2 * len(idx))
+        assert len(strings) <= len(aegis), "every AEGIS string needs a slot"
         for n, i in enumerate(idx):
-            decks[i] = drafts[4 * n:4 * n + 4] + refusals[2 * n:2 * n + 2]
+            decks[i] = [(case, None) for case in drafts[4 * n:4 * n + 4] + refusals[2 * n:2 * n + 2]] + \
+                aegis[2 * n:2 * n + 2]
+        hotels = [i for i, (r, lang) in enumerate(roles) if r == "hotel" and lang == lg]
+        texts = [("hotel_aegis", t) for t in HOTEL_AEGIS[lg] + HOTEL_AEGIS_PATHS]
+        per = -(-len(texts) // len(hotels))
+        hotel_aegis = _cycle(root.child(f"hotel-aegis-{lg}"), tuple(texts), per * len(hotels))
+        for n, i in enumerate(hotels):
+            decks[i] = [(case, None) for case in HOTEL_CASES] + hotel_aegis[per * n:per * n + per]
     sdeck = _cycle(root.child("schedules"), SCHEDULE_CASES, 4 * CLIENTS)
     subjects, key = [], []
     for i, (role, lang) in enumerate(roles):

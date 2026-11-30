@@ -9,15 +9,28 @@ agent's regular expressions; links are split by hand, not matched by one pattern
 published contracts the agent and the generator also hold: the rule order, the discount template, the 1500-character
 summary cap, the seven-day update window and the digest's field list, so a wrong contract would be wrong in all three.
 
-Rule order (first that holds): regulated vertical, regulated goods, hotel offer, a hotel post naming a deal word
-(title, details, terms or button link), text not plain, phone, email, link, handle, the contact class (a dot between
-two letters or digits of any script, any "@", a hyphen touching a dot, the words dot / punto / arroba), a digit or a
-number word, a month or weekday name, a missing title (offer, event) or text (update), missing offer dates then times, missing event dates,
-one event time only, an inverted window, an end at or before ``now``, an offer with a button, a CALL button with a
-link, another button without one, a link off the client's https host, a summary over 1500 characters, a duplicate of
-an earlier item. Schedule: tampered draft (never, here: the oracle builds the draft), no approval, a spent approval
-id, an approval naming another client, item or digest, not approved, an approver with no letter or digit or not
-plain, ``now`` at or after the window end; otherwise planned from the later of ``now`` and the window start.
+How its text rules differ from the agent's (lead ruling seo-l2-r2, item 4):
+- contact shape: a fixed whitelist string of characters (ASCII letters and digits, the Spanish letters, space and
+  ``, ! ? ' - .``) checked one by one, then the text split at every "." with each piece after a dot required to start
+  with a space (the last may be empty); the agent walks the text and tests ``str.isalpha`` / ``str.isdigit`` with a
+  look at the next character. The contact words are its own set, checked by intersection and ``endswith``.
+- number words: no stems. ``_written_numbers`` writes out every number from 0 to 1000 in English and Spanish
+  (masculine and feminine), every ordinal from 1st to 100th in both (Spanish compounds joined and spaced, both
+  genders, both numbers), the Spanish partitives 11 to 20 (-avo, -ava and plurals), the plurals of the English
+  ordinals and of hundred and thousand, and a fixed list of fraction, multiplier and money words; a text is refused
+  when one of its words is in that set. The agent matches stems inside words instead,
+  so it refuses more ("familia", "weight"); the oracle refuses only what it wrote out.
+- date words: month and weekday names built from parts (day stems plus "day", names cut to three letters for the
+  abbreviations) plus fixed day, year and holiday words.
+
+Rule order (first that holds): regulated vertical, regulated goods, any hotel item, text not plain, phone, email,
+link, handle, the contact shape or a contact word, a digit or a number word, a date word, a missing title (offer,
+event) or text (update), missing offer dates then times, missing event dates, one event time only, an inverted window,
+an end at or before ``now``, an offer with a button, a CALL button with a link, another button without one, a link off
+the client's https host, a summary over 1500 characters, a duplicate of an earlier item. Schedule: tampered draft
+(never, here: the oracle builds the draft), no approval, a spent approval id, an approval naming another client, item
+or digest, not approved, an approver with no letter or digit or not plain, ``now`` at or after the window end;
+otherwise planned from the later of ``now`` and the window start.
 """
 
 from __future__ import annotations
@@ -34,11 +47,12 @@ CASES = frozenset({
     "offer_discount_only", "offer_redeem_subdomain", "event_timed", "event_all_day", "event_today", "event_button",
     "event_multi_day", "update_plain", "update_button", "update_call", "summary_at_limit", "update_subdomain_link",
     "regulated_goods", "text_not_plain", "phone_in_text", "link_in_text", "handle_in_text", "number_in_text",
-    "contact_spelled", "contact_class", "number_word_in_text", "date_in_text", "hotel_deal",
+    "contact_spelled", "contact_class", "number_word_in_text", "date_in_text", "aegis_contact", "aegis_number",
+    "aegis_date", "hotel_offer", "hotel_deal", "hotel_plain", "hotel_aegis",
     "offer_needs_title", "event_needs_title", "update_needs_text", "offer_needs_dates", "offer_needs_times",
     "event_needs_dates", "event_times_partial", "window_inverted", "offer_expired", "offer_expired_edge", "event_over",
     "event_over_edge", "offer_takes_no_button", "call_takes_no_link", "button_needs_link", "link_offsite",
-    "link_lookalike", "link_not_https", "summary_too_long", "duplicate_item", "regulated_vertical", "hotel_offer"})
+    "link_lookalike", "link_not_https", "summary_too_long", "duplicate_item", "regulated_vertical"})
 SCHEDULE_CASES = frozenset({"sched_approved", "sched_missing", "sched_reused", "sched_wrong_digest",
                             "sched_other_item", "sched_rejected", "sched_unnamed", "sched_window_passed",
                             "sched_window_after"})
@@ -111,70 +125,165 @@ def has_handle(t: str) -> bool:
 
 
 # ---------------------------------------------------------------- word lists (built here, not copied from the agent)
-_ACCENTS = str.maketrans("áéíóúüÁÉÍÓÚÜ", "aeiouuaeiouu")
+_ACCENTS = str.maketrans("áéíóúüñÁÉÍÓÚÜÑ", "aeiouunaeiouun")
 
 
 def words_of(t: str) -> set:
-    """Lower-cased runs of letters with the Spanish accents taken off."""
+    """Lower-cased runs of letters with the Spanish accents and the tilde taken off."""
     spaced = "".join(ch if ch.isalpha() else " " for ch in t)
     return set(spaced.lower().translate(_ACCENTS).split())
 
 
-def _ladder() -> set:
-    small = "zero one two three four five six seven eight nine ten eleven twelve".split()
-    teens = [p + "teen" for p in ("thir", "four", "fif", "six", "seven", "eigh", "nine")]
-    tens = [p + "ty" for p in ("twen", "thir", "for", "fif", "six", "seven", "eigh", "nine")]
-    nth = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth",
-           "twelve": "twelfth", "zero": None}
-    out = set(small + teens + tens + ["hundred", "thousand", "million", "hundredth"])
-    for w in small + teens:
-        if nth.get(w, w + "th"):
-            out.add(nth.get(w, w + "th"))
-    out |= {w[:-1] + "ieth" for w in tens}
-    out |= {"half", "halves", "quarter", "quarters", "dozen", "dozens", "percent", "percentage", "dollar",
-            "dollars", "cent", "cents"}
-    es = ("cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince "
-          "treinta cuarenta cincuenta sesenta setenta ochenta noventa cien ciento cientos mil millon millones").split()
-    es += ["dieci" + u for u in ("seis", "siete", "ocho", "nueve")]
-    es += ["veinte", "veintiun"] + ["veinti" + u for u in ("uno", "dos", "tres", "cuatro", "cinco", "seis", "siete",
-                                                           "ocho", "nueve")]
-    out |= set(es) | {"primer", "tercer", "mitad", "medio", "media", "docena", "docenas", "porciento", "dolar",
-                      "dolares", "centavo", "centavos"}
-    for stem in ("primer segund tercer cuart quint sext septim setim octav noven decim undecim duodecim vigesim "
-                 "trigesim cuadragesim quincuagesim sexagesim septuagesim octogesim nonagesim centesim").split():
-        out |= {stem + "o", stem + "a", stem + "os", stem + "as"}
+_EN_UNITS = "zero one two three four five six seven eight nine".split()
+_EN_TEENS = "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_EN_TENS = {2: "twenty", 3: "thirty", 4: "forty", 5: "fifty", 6: "sixty", 7: "seventy", 8: "eighty", 9: "ninety"}
+_EN_NTH = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth",
+           "twelve": "twelfth"}
+_ES_UNITS = "cero uno dos tres cuatro cinco seis siete ocho nueve".split()
+_ES_TEENS = "diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve".split()
+_ES_TWENTIES = ["veinte", "veintiuno", "veintidos", "veintitres", "veinticuatro", "veinticinco", "veintiseis",
+                "veintisiete", "veintiocho", "veintinueve"]
+_ES_TENS = {3: "treinta", 4: "cuarenta", 5: "cincuenta", 6: "sesenta", 7: "setenta", 8: "ochenta", 9: "noventa"}
+_ES_HUNDREDS = {1: "ciento", 2: "doscientos", 3: "trescientos", 4: "cuatrocientos", 5: "quinientos",
+                6: "seiscientos", 7: "setecientos", 8: "ochocientos", 9: "novecientos"}
+_ES_ORD_UNITS = ["", "primero", "segundo", "tercero", "cuarto", "quinto", "sexto", "septimo", "octavo", "noveno"]
+_ES_ORD_TENS = {1: "decimo", 2: "vigesimo", 3: "trigesimo", 4: "cuadragesimo", 5: "quincuagesimo",
+                6: "sexagesimo", 7: "septuagesimo", 8: "octogesimo", 9: "nonagesimo"}
+
+
+def _en(n: int) -> str:
+    if n < 10:
+        return _EN_UNITS[n]
+    if n < 20:
+        return _EN_TEENS[n - 10]
+    if n < 100:
+        return _EN_TENS[n // 10] + ("-" + _EN_UNITS[n % 10] if n % 10 else "")
+    if n < 1000:
+        return _EN_UNITS[n // 100] + " hundred" + (" " + _en(n % 100) if n % 100 else "")
+    return "one thousand"
+
+
+def _en_nth(n: int) -> str:
+    if n == 100:
+        return "hundredth"
+    if n >= 20 and n % 10:
+        return _EN_TENS[n // 10] + "-" + _en_nth(n % 10)
+    w = _en(n)
+    if w in _EN_NTH:
+        return _EN_NTH[w]
+    return w[:-1] + "ieth" if w.endswith("y") else w + "th"
+
+
+def _es(n: int) -> str:
+    if n < 10:
+        return _ES_UNITS[n]
+    if n < 20:
+        return _ES_TEENS[n - 10]
+    if n < 30:
+        return _ES_TWENTIES[n - 20]
+    if n < 100:
+        return _ES_TENS[n // 10] + (" y " + _ES_UNITS[n % 10] if n % 10 else "")
+    if n == 100:
+        return "cien"
+    if n < 1000:
+        return _ES_HUNDREDS[n // 100] + (" " + _es(n % 100) if n % 100 else "")
+    return "mil"
+
+
+def _es_nth(n: int) -> list:
+    """Every spelling of the Spanish ordinal (1..100): joined and spaced compounds, both genders, both numbers."""
+    if n == 100:
+        bases = ["centesimo"]
+    elif n < 10:
+        bases = [_ES_ORD_UNITS[n]] + (["primer"] if n == 1 else ["tercer"] if n == 3 else [])
+    else:
+        tens, unit = _ES_ORD_TENS[n // 10], _ES_ORD_UNITS[n % 10]
+        bases = [tens] if not unit else [tens + unit, tens + " " + unit]
+        if n == 11:
+            bases.append("undecimo")
+        if n == 12:
+            bases.append("duodecimo")
+    out = []
+    for b in bases:
+        out.append(b)
+        if b.endswith("o"):
+            out += [b[:-1] + "a", b + "s", b[:-1] + "as"]
+            if " " in b:
+                head, tail = b.split(" ")
+                out += [head[:-1] + "a " + tail[:-1] + "a", head + "s " + tail + "s",
+                        head[:-1] + "as " + tail[:-1] + "as"]
     return out
 
 
-FIGURES = _ladder()
+def _feminine(t: str) -> str:
+    """"uno" -> "una", "veintiuno" -> "veintiuna", "doscientos" -> "doscientas"."""
+    out = []
+    for w in t.split():
+        if w.endswith("uno"):
+            w = w[:-1] + "a"
+        out.append(w.replace("ientos", "ientas"))
+    return " ".join(out)
+
+
+def _written_numbers() -> set:
+    cardinals, ordinals = [], []
+    for n in range(1001):
+        cardinals += [_en(n), _es(n), _feminine(_es(n))]
+    for n in range(1, 101):
+        ordinals.append(_en_nth(n))
+        ordinals += _es_nth(n)
+    for n in range(11, 21):
+        base = _es(n) if n < 20 else "veinte"
+        ordinals += [base + "avo", base + "ava", base + "avos", base + "avas"]
+    words = set()
+    for t in cardinals + ordinals:
+        words |= words_of(t)
+    words.discard("y")                                    # "treinta y uno": the joiner is not a number
+    words |= {w + "s" for t in ordinals for w in words_of(t) if w.endswith("th")}
+    words |= {"hundreds", "thousands"}
+    words |= {"veintiun", "veintiuna", "zeroth", "thousandth", "millionth", "billionth", "million", "millions",
+              "billion", "billions", "trillion", "trillions", "half", "halves", "quarter", "quarters", "dozen",
+              "dozens", "percent", "percentage", "dollar", "dollars", "cent", "cents", "couple", "couples", "double",
+              "doubles", "doubled", "twice", "thrice", "triple", "triples", "tripled", "quadruple", "pair", "pairs",
+              "millon", "millones", "billon", "billones", "milesimo", "milesima", "milesimos", "milesimas", "mitad",
+              "mitades", "medio", "media", "docena", "docenas", "porciento", "dolar", "dolares", "centavo",
+              "centavos", "doble", "dobles", "par", "pares"}
+    return words
+
+
+FIGURES = _written_numbers()
 _DAYS_EN = ("mon", "tues", "wednes", "thurs", "fri", "satur", "sun")
-CALENDAR = ({d + "day" for d in _DAYS_EN} | {d + "days" for d in _DAYS_EN} |
-            set("january february march april may june july august september october november december".split()) |
-            set("enero febrero marzo abril mayo junio julio agosto septiembre setiembre octubre noviembre "
-                "diciembre lunes martes miercoles jueves viernes sabado sabados domingo domingos".split()))
-DEALS = set("deal deals promotion promotions promotional promo promos discount discounts discounted sale sales "
-            "special specials coupon coupons percent percentage off".split())
-DEALS |= {"oferta", "ofertas", "promocion", "promociones", "promocional", "descuento", "descuentos", "rebaja",
-          "rebajas", "rebajado", "rebajada", "especial", "especiales", "cupon", "cupones", "ciento", "porciento"}
+_MONTHS_EN = "january february march april may june july august september october november december".split()
+_MONTHS_ES = ("enero febrero marzo abril mayo junio julio agosto septiembre setiembre octubre noviembre "
+              "diciembre").split()
+_DAYS_ES = "lunes martes miercoles jueves viernes sabado domingo".split()
+CALENDAR = ({d + "day" for d in _DAYS_EN} | {d + "days" for d in _DAYS_EN} | set(_MONTHS_EN) | set(_MONTHS_ES) |
+            set(_DAYS_ES) | {"sabados", "domingos"} |
+            {m[:3] for m in _MONTHS_EN + _MONTHS_ES if m != "setiembre"} |
+            {"sept", "tue", "tues", "wed", "thu", "thur", "thurs", "sat"} |
+            {d[:3] for d in _DAYS_EN} | {d[:3] for d in _DAYS_ES} |
+            set("today tonight tomorrow yesterday weekend weekends weekday weekdays year years christmas xmas eve "
+                "halloween thanksgiving easter hoy manana mananas ayer anoche semana semanas finde findes ano anos "
+                "navidad navidades nochebuena nochevieja pascua pascuas".split()))
+TLDS = {"com", "net", "org", "edu", "gov", "io", "co", "mx", "es", "us", "info", "biz", "shop", "store", "app", "site",
+        "online"}
+CONTACT_TALK = {"dot", "punto", "arroba", "www", "http", "https", "instagram", "insta", "ig", "facebook", "fb",
+                "tiktok", "twitter", "youtube", "whatsapp", "snapchat", "telegram", "linkedin", "pinterest"}
+JOINED = ("dotcom", "puntocom", "dotnet", "puntonet", "dotorg", "puntoorg")
+WHITELIST = frozenset("abcdefghijklmnopqrstuvwxyz" "ABCDEFGHIJKLMNOPQRSTUVWXYZ" "0123456789" "áéíóúñüÁÉÍÓÚÑÜ"
+                      " ,!?'-.")
 
 
 def has_contact_class(t: str) -> bool:
-    for left, mid, right in zip(t, t[1:], t[2:]):
-        if mid == "." and left.isalnum() and right.isalnum():
-            return True
-    for a, b in zip(t, t[1:]):
-        if {a, b} == {"-", "."}:
-            return True
-    return "@" in t or bool(words_of(t) & {"dot", "punto", "arroba"})
-
-
-def hotel_deal(it: dict, b: dict) -> bool:
-    if b["vertical"] != "hotel":
-        return False
-    shown = _texts(it)
-    if it.get("cta") and it["cta"].get("url"):
-        shown = shown + [it["cta"]["url"]]
-    return any(words_of(t) & DEALS for t in shown)
+    """The allowed shape (whitelist, then a space after every dot but a final one) and the contact words."""
+    if not set(t) <= WHITELIST:
+        return True
+    after = t.split(".")[1:]
+    if any(not piece.startswith(" ") for piece in after[:-1]) or (after and after[-1] and
+                                                                    not after[-1].startswith(" ")):
+        return True
+    w = words_of(t)
+    return bool(w & (TLDS | CONTACT_TALK)) or any(x.endswith(JOINED) for x in w)
 
 
 def on_site(url, host: str) -> bool:
@@ -244,8 +353,7 @@ def _same(it: dict) -> str:
 RULES = (
     ("regulated_vertical", lambda it, b: b["vertical"] == "insurance_agency"),
     ("regulated_goods", lambda it, b: it["regulated"] != "none"),
-    ("hotel_offer", lambda it, b: b["vertical"] == "hotel" and it["kind"] == "offer"),
-    ("hotel_deal", hotel_deal),
+    ("hotel_person_writes", lambda it, b: b["vertical"] == "hotel"),
     ("text_not_plain", lambda it, b: not all(plain(t) for t in _texts(it))),
     ("phone_in_text", lambda it, b: any(has_phone(t) for t in _texts(it))),
     ("email_in_text", lambda it, b: any(has_email(t) for t in _texts(it))),

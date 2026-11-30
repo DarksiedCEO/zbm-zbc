@@ -542,14 +542,25 @@ module), so it is byte-identical on every Python version and platform.
   every schedule case, the edges sitting exactly on their lines, the key proven on the DEV seeds and a fresh seed,
   a change to any item, draft or schedule field caught, every drafted value equal to its pack field (the trace bar),
   no digit in a summary but the structured discount, and oracles without the expiry edge, the midnight rule, the
-  host rule, https, the phone / link / handle / contact-class rules, the hotel offer, hotel deal or regulated rules,
-  the number-word, month / weekday or deal word lists, the cap or the update window disagreeing with the key.
+  host rule, https, the phone / link / handle / contact-class rules, the hotel or regulated rules, the figure or
+  calendar sets, the top-level / contact words or joined endings, a whitelist of every printable character, a dot
+  allowed anywhere, the round-1 number list, the cap or the update window disagreeing with the key; and every AEGIS
+  string planted as its own item on every seed.
 - **AEGIS round 1 (lead ruling seo-l2-r1, Nov 30 2026):** planted cases `contact_spelled`, `contact_class`,
   `number_word_in_text`, `date_in_text` and `hotel_deal`; the oracle holds its own word lists and contact-class scan
   (built here, not imported), and the agent's spec-bar test re-checks drafts with them. Generator texts that hold a
   number word were reworded ("First visit offer", "One offer per household", "primera", "mitad"), and an exact-length
   summary no longer ends in "soon.a". The three seo_l2 DEV seeds were re-pinned.
-- **Not generated** (the shared scan): email addresses and any "@" after a word (`email_in_text` and the "@" of the
-  contact class are covered by the agent's unit tests), and
+- **AEGIS round 2 (lead ruling seo-l2-r2, Nov 30 2026):** every hotel item is refused as `hotel_person_writes`
+  (cases `hotel_offer`, `hotel_deal`, `hotel_plain`, `hotel_aegis`; hotel clients carry no drafts). Contact details
+  are an allowed shape plus contact words, number words are stems in the agent and a written-out 0-1000 / 1st-100th
+  set in the oracle (its own generator), and date words grew abbreviations, day, year and holiday words. Each normal
+  client carries two `aegis_contact` / `aegis_number` / `aegis_date` items and each hotel client its share of the
+  `hotel_aegis` strings and links, dealt so that every AEGIS round 1 and round 2 string the scan allows is its own
+  item on every seed. Clean texts were reworded to hold no refused word ("Off-peak savings", "Join the fun this
+  Friday", "Le damos la bienvenida a todos", "Límite por hogar"), and an exact-length summary never ends on a cut
+  word or a dot followed by "!". The three seo_l2 DEV seeds were re-pinned.
+- **Not generated** (the shared scan): email addresses and any "@" (`email_in_text` and the "@" strings are covered
+  by the agent's unit tests), domain-shaped tokens outside `.test` (the AEGIS "café.com" forms are unit tests), and
   any character outside printable ASCII and the Spanish letters (NFKC changes, invisibles and look-alikes are unit
   tests). Fact references are written `<item id>#<field>` because `pk:1.cta` reads as a host name to the scan.
