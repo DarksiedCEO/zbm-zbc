@@ -799,7 +799,7 @@ def test_one_malformed_record_is_dropped_and_the_urgent_alert_survives(field, re
         == [("page-9/v1#0",)]
     unread = [a for a in out.alerts if cb.EVENT_UNREAD in a.text]
     readable = field == "events" and type(records[0]) is dict and records[0].get("kind") in cb.EVENT_KINDS and \
-        sid == records[0].get("event_id")
+        (sid == records[0].get("event_id") or sid.startswith("events["))       # a bad id alerts under its place
     assert [a.source_ids for a in unread] == ([(sid,)] if readable else [])
     held = [a for a in out.alerts if a.urgent_class == "incomplete"]
     if field == "reports" and "/v" in sid:                  # its page's chain is incomplete (ruling ci-3-r5 item 3)
@@ -1080,7 +1080,7 @@ def test_a_cut_on_a_plan_later_delisted_is_held_per_plan_and_alerts_without_numb
          "features this week are not stated; a person checks; it holds a change of an urgent class, alerted without "
          "detail.", ("page-1/v1#0", "page-1/v2#0"))]
     assert [(a.text, a.url, a.source_ids) for a in out.alerts] == [
-        ('URGENT (lower listed price): "Rival Oak" \u2014 a person checks this week\'s changes to one of its plans. '
+        ('URGENT (lower listed price): "Rival Oak" \u2014 a person checks this week\'s changes to a plan on this page. '
          f"Source: {URL}", URL, ("page-1/v1#0",))]
     # delisted and listed again: CI-1's new_plan carries no price, so none is stated and a person checks
     out = cb.brief(bundle([rep(changes=[price(109, 79)]), rep(version=2, changes=[{"type": "removed_plan", "plan": "Pro"}]),
@@ -1089,7 +1089,7 @@ def test_a_cut_on_a_plan_later_delisted_is_held_per_plan_and_alerts_without_numb
         ("person_checks", ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0"))]
     assert 'its "Pro" plan was removed and listed again this week' in out.lines[0].text
     assert [a.urgent_class for a in out.alerts] == ["price_cut", "relisted"]
-    assert out.alerts[1].text == ('URGENT (plan relisted): "Rival Oak" \u2014 its "Pro" plan was removed and listed '
+    assert out.alerts[1].text == ('URGENT (plan relisted): "Rival Oak" \u2014 this page\'s "Pro" plan was removed and listed '
                                   f"again this week; a person checks. Source: {URL}")
     assert out.alerts[1].source_ids == ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0")
     assert not re.search(r"\d", out.alerts[0].text.split(" Source: ")[0])
@@ -1267,9 +1267,9 @@ def test_aegis_r4_repro_a_gap_in_the_chain_states_nothing_about_the_page():
          "bundle, or one was dropped as malformed), so its changes are not stated; a person checks; it holds a change "
          "of an urgent class, alerted without detail.", ("rival-a/v1#0", "rival-a/v3#0"))]
     assert [(a.text, a.source_ids) for a in out.alerts] == [
-        ("URGENT (incomplete captures): \"Podium\" \u2014 this week's captures are incomplete; a person checks. "
+        ("URGENT (incomplete captures): \"Podium\" \u2014 this page's captures this week are incomplete; a person checks. "
          "Source: " + url, ("rival-a/v0", "rival-a/v1", "rival-a/v3")),
-        ("URGENT (lower listed price): \"Podium\" \u2014 a person checks this week's captures. Source: " + url,
+        ("URGENT (lower listed price): \"Podium\" \u2014 a person checks this page's captures this week. Source: " + url,
          ("rival-a/v3#0",))]
     assert "CI-2's reason is withheld here" in out.text
 
@@ -1360,9 +1360,9 @@ def test_a_held_alert_names_no_competitor_it_would_not_print_and_stays_short():
         out = cb.brief(bundle([rep(changes=[price(109, 99)]), rep(version=3, changes=[price(99, 89)], compared_to=2)],
                               pages=[page(competitor=comp.strip())]))
         assert [a.text for a in out.alerts] == [
-            f"URGENT (incomplete captures): {who} \u2014 this week's captures are incomplete; a person checks. Source: "
+            f"URGENT (incomplete captures): {who} \u2014 this page's captures this week are incomplete; a person checks. Source: "
             f"{URL}",
-            f"URGENT (lower listed price): {who} \u2014 a person checks this week's captures. Source: {URL}"]
+            f"URGENT (lower listed price): {who} \u2014 a person checks this page's captures this week. Source: {URL}"]
         assert all(len(a.text.split()) <= cb.MAX_ALERT_WORDS for a in out.alerts)
 
 
@@ -1514,7 +1514,7 @@ def test_aegis_r6_repro_a_relisted_plan_always_alerts_without_numbers(pid, seq):
     rel = [a for a in out.alerts if a.urgent_class == "relisted"]
     ids = {cb.change_id(r.page_id, r.version, n) for r in reports for n, c in enumerate(r.changes) if c.get("plan") == "Pro"}
     assert len(rel) == 1 and set(rel[0].source_ids) == ids and rel[0].url == url
-    assert rel[0].text == ('URGENT (plan relisted): "Podium" \u2014 its "Pro" plan was removed and listed again this '
+    assert rel[0].text == ('URGENT (plan relisted): "Podium" \u2014 this page\'s "Pro" plan was removed and listed again this '
                            f"week; a person checks. Source: {url}")
     assert "$" not in out.text
 
@@ -1523,7 +1523,7 @@ def test_a_relisted_plan_the_plan_rule_refuses_is_not_named_and_no_link_still_al
     removed, listed = {"type": "removed_plan", "plan": "Pro/Team"}, {"type": "new_plan", "plan": "Pro/Team"}
     out = cb.brief(bundle([rep(changes=[removed]), rep(version=2, changes=[listed])]))
     rel = [a for a in out.alerts if a.urgent_class == "relisted"]
-    assert rel[0].text.startswith('URGENT (plan relisted): "Rival Oak" \u2014 one of its plans was removed and listed')
+    assert rel[0].text.startswith('URGENT (plan relisted): "Rival Oak" \u2014 a plan on this page was removed and listed')
     assert "Pro/Team" not in out.text + "".join(a.text for a in out.alerts)
     out = cb.brief(bundle([rep(changes=[removed]), rep(version=2, changes=[listed])], pages=[page(url=None)]))
     assert [(a.urgent_class, a.url) for a in out.alerts] == [("relisted", None)]
@@ -1605,7 +1605,7 @@ def test_aegis_r7_repro_a_plan_listed_now_and_not_at_the_start_always_alerts(nam
     reps, out = _pages_run(pages_seq)
     new = [a for a in out.alerts if a.urgent_class == "new_plan"]
     assert len(new) == 1 and _no_number_before_source(new[0])
-    assert new[0].text.startswith(f'URGENT (new plan listed): "Podium" — it now lists a "{plan}" plan it did not '
+    assert new[0].text.startswith(f'URGENT (new plan listed): "Podium" — this page now lists a "{plan}" plan it did not '
                                   "list at the start of the week; a person checks. Source: https://")
     page_id = new[0].source_ids[0].rsplit("/v", 1)[0]
     ids = {cb.change_id(r.page_id, r.version, n) for r in reps if r.page_id == page_id for n, c in enumerate(r.changes)
@@ -1620,7 +1620,7 @@ def test_a_plan_listed_throughout_or_removed_never_gets_the_new_plan_alert():
     out = cb.brief(bundle([rep(changes=[{"type": "new_plan", "plan": "Pro/Team"}])], pages=[page(url=None)]))
     assert [(a.urgent_class, a.url) for a in out.alerts] == [("new_plan", None)]
     out = cb.brief(bundle([rep(changes=[{"type": "new_plan", "plan": "Pro/Team"}])]))
-    assert out.alerts[0].text.startswith('URGENT (new plan listed): "Rival Oak" — it now lists a plan it did not')
+    assert out.alerts[0].text.startswith('URGENT (new plan listed): "Rival Oak" — this page now lists a plan it did not')
     out = cb.brief(bundle([rep(changes=[{"type": "new_plan", "plan": "Max"}]),
                            rep(version=2, changes=[{"type": "removed_plan", "plan": "Max"}])]))
     assert out.alerts == ()
@@ -1670,3 +1670,80 @@ def test_aegis_r7_repro_an_unreadable_event_of_a_readable_kind_still_alerts():
         (("e5",), "acquisition", None,
          'URGENT (acquisition): "Rival Oak" — an event record could not be read; a person checks')]
     assert all(not re.search(r"\d", a.text.split(" Source: ")[0]) for a in out.alerts)
+
+
+# ---------------------------------------------------------------- AEGIS round 8 (lead ruling ci-3-r8)
+def test_aegis_r8_repro_new_plan_alert_speaks_of_the_page():
+    """rt-inquisitor new_plan_same_comp.py (ruling ci-3-r8 item 1): one competitor, two pages; "Pro" listed on page A
+    all week and added to page B. The alert says this page now lists it, never that the competitor did not."""
+    _, out = _pages_run({"rival-a": [[("Pro", 109, [])], [("Pro", 109, [])]],
+                         "rival-b": [[("Starter", 19, [])], [("Starter", 19, []), ("Pro", 109, [])]]})
+    new = [a for a in out.alerts if a.urgent_class == "new_plan"]
+    assert [a.text for a in new] == ['URGENT (new plan listed): "Podium" — this page now lists a "Pro" plan it did '
+                                     "not list at the start of the week; a person checks. Source: https://rival-b.test/"
+                                     "pricing"]
+    assert all("it now lists" not in a.text and "one of its plans" not in a.text for a in out.alerts)
+
+
+@pytest.mark.parametrize("name,seq", [
+    ("new_plan_on_review", [[("Pro", 109, [])], [("Pro", 109, []), ("Enterprise", 299, [])]]),
+    ("relist_on_review", [[("Pro", 109, []), ("Team", 50, [])], [("Team", 50, [])], [("Pro", 109, []), ("Team", 50, [])]]),
+])
+def test_aegis_r8_repro_a_review_change_is_never_stated_in_an_alert(name, seq):
+    """rt-inquisitor review_change_alerted.py (ruling ci-3-r8 item 2): the plan's only listing change is on a
+    needs_review report; no alert is sourced from it and no line names the plan or says it was listed or removed."""
+    url = "https://rival-r.test/pricing"
+    promo = '<div class="promo">x</div>'
+    snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": "rival-r", "url": url, "version": v,
+              "html": _pricing_html(p).replace("<p class=", (promo if v == 1 else "") + "<p class=")}
+             for v, p in enumerate(seq)]
+    reps = cw.watch(snaps)
+    assert reps[1].status == "needs_review"
+    b = bundle(reps)
+    b["pages"] = {"rival-r": {"competitor": "Podium", "url": url}}
+    out = cb.brief(b)
+    status = {cb.report_id(r.page_id, r.version): r.status for r in reps}
+    for a in out.alerts:
+        assert {status[s.rsplit("#", 1)[0]] for s in a.source_ids} != {"needs_review"}, a.text
+    assert "Enterprise" not in out.text and "removed and listed" not in out.text and "listed and then" not in out.text
+
+
+def test_a_plan_held_over_a_review_names_no_plan_and_no_listing():
+    review = rep(version=2, status="needs_review", changes=[{"type": "removed_plan", "plan": "Pro"}],
+                 reasons=[cw.R_REST], compared_to=1)
+    out = cb.brief(bundle([rep(changes=[price(109, 99)]), review]))
+    held = [x.text for x in out.lines if "plan on it" in x.text]
+    assert held == ["Page page-1 version 1: a plan on it is changed by a version of this page that CI-1 asks a person "
+                    "to check, so the plan's price and features this week are not stated; a person checks; it holds a "
+                    "change of an urgent class, alerted without detail."]
+    assert "Pro" not in out.text and "removed" not in out.text
+
+
+def test_aegis_r8_repro_differing_event_copies_drop_the_id_whole():
+    """rt-inquisitor event_copy_conflict.py (ruling ci-3-r8 item 3): one valid funding copy and one invalid acquisition
+    copy of e7: both dropped, one numberless alert per readable kind, no amount stated."""
+    base = {"event_id": "e7", "competitor": "Podium", "url": "https://news.test/a", "counterparty": None}
+    events = [dict(base, kind="funding", amount_usd=5000000),
+              dict(base, kind="acquired", counterparty="Yext", amount_usd=0)]
+    out = cb.brief(bundle([], events=events))
+    assert [d for d in out.dropped if d[0] == "e7"] == [("e7", "malformed")] * 2
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("acquisition", ("e7",)), ("funding", ("e7",))]
+    assert "$" not in out.text + "".join(a.text for a in out.alerts) and out.lines == ()
+    # identical copies stay one record; a True for an int is not identical
+    out = cb.brief(bundle([], events=[event(), event()]))
+    assert out.duplicates == ("evt-1",) and len(out.lines) == 1
+    out = cb.brief(bundle([], events=[event(amount_usd=1), event(amount_usd=True)]))
+    assert out.lines == () and [a.source_ids for a in out.alerts] == [("evt-1",)]
+
+
+@pytest.mark.parametrize("record,sid", [
+    (dict(event(), event_id="e 1"), "events[0]"), (dict(event(), event_id=17), "events[0]"),
+    ({k: v for k, v in event().items() if k != "event_id"}, "events[0]"), (dict(event(), event_id="e" * 201), "events[0]"),
+    (dict(event(), note="x"), "evt-1"),
+])
+def test_aegis_r8_probe_an_unreadable_event_of_a_readable_kind_alerts_under_its_id_or_place(record, sid):
+    """rt-inquisitor probe_events.py (ruling ci-3-r8 item 4): a bad or missing id alerts under its place."""
+    out = cb.brief(bundle([], events=[record]))
+    assert (sid, "malformed") in out.dropped
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("funding", (sid,))]
+    assert cb.EVENT_UNREAD in out.alerts[0].text and _no_number_before_source(out.alerts[0])

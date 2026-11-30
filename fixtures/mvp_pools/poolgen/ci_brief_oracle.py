@@ -486,14 +486,36 @@ def derive(bundle: dict) -> dict:
     holed = holes([d["source_id"] for d in dropped[mark:]], page_of)
     proposals = keep(bundle["proposals"], "proposals", proposal_ok,
                      lambda p: p.get("proposal_id") if isinstance(p, dict) and ident(p.get("proposal_id")) else None)
-    ev_mark = len(dropped)
-    events = keep(bundle["events"], "events", event_ok,
-                  lambda e: e.get("event_id") if isinstance(e, dict) and ident(e.get("event_id")) else None)
+    # events: grouped by id before any check (ruling ci-3-r8 items 3-4); an id whose copies differ in anything drops
+    # every copy; a record with no well-formed id drops under its place; survivors are then checked
+    lost = {}                                   # source id -> the records behind it
+    by_id = {}
+    for n, e in enumerate(bundle["events"]):
+        eid = e.get("event_id") if isinstance(e, dict) else None
+        if ident(eid):
+            by_id.setdefault(eid, []).append(e)
+        else:
+            dropped.append({"source_id": f"events[{n}]", "code": "malformed"})
+            lost[f"events[{n}]"] = [e]
+    events = []
+    for eid, copies in by_id.items():
+        if any(common.differs(c, copies[0]) for c in copies):
+            dropped.extend({"source_id": eid, "code": "malformed"} for _ in copies)
+            lost[eid] = copies
+            continue
+        if len(copies) > 1:
+            dups.add(eid)
+        if event_ok(copies[0]):
+            events.append(copies[0])
+        else:
+            dropped.append({"source_id": eid, "code": "malformed"})
+            lost[eid] = copies[:1]
     both = {p["proposal_id"] for p in proposals} & {e["event_id"] for e in events}
     dropped.extend({"source_id": i, "code": "malformed"} for i in sorted(both) for _ in (0, 1))
     proposals = [p for p in proposals if p["proposal_id"] not in both]
     events = [e for e in events if e["event_id"] not in both]
-    unread_events = ({d["source_id"] for d in dropped[ev_mark:]} | both) - {e["event_id"] for e in events}
+    for eid in both:
+        lost[eid] = by_id[eid][:1]
     pages = {}
     for n, p in enumerate(bundle["pages"]):
         if page_ok(p.get("page_id"), p):
@@ -589,11 +611,14 @@ def derive(bundle: dict) -> dict:
                 track.setdefault((r["page_id"], it), []).append((r["version"], n, r["status"], c))
     # a plan delisted or relisted in the week: all of its items held, one line per plan (ruling ci-3-r4 item 1)
     for (pid, it), lst in sorted(track.items(), key=lambda kv: str(kv[0])):   # listed now, not at the week's start
-        moves = [m[3]["type"] for m in sorted(lst)]
-        if it[0] != "plan" or not now_listed_not_at_start(moves):
+        ordered = sorted(lst)
+        moves = [m[3]["type"] for m in ordered]
+        # stated only from changed reports: its first and last listing changes both there (ruling ci-3-r8 item 2)
+        if it[0] != "plan" or not now_listed_not_at_start(moves) or \
+                ordered[0][2] != "changed" or ordered[-1][2] != "changed":
             continue
         ids = sorted(f"{pid}/v{v}#{n}" for k, ms in track.items() if k[0] == pid and k[1][0] in ("plan", "price", "feat")
-                     and k[1][1] == it[1] for v, n, _, _ in ms)
+                     and k[1][1] == it[1] for v, n, st, _ in ms if st == "changed")
         p = pages.get(pid)
         if p is not None and p["url"] is not None and usable(p["url"]):
             alerts.append({"class": "new_plan", "source_ids": ids})
@@ -608,11 +633,14 @@ def derive(bundle: dict) -> dict:
         why = plan_held(moves, bool(mine))
         if why is None:
             continue
+        if any(m[2] != "changed" for m in lst):         # a review touches the plan: no listing claim (ci-3-r8 item 2)
+            why = "reviewed"
+        changed_moves = [m[3]["type"] for m in sorted(lst) if m[2] == "changed"]
         everything = [m for k in [(pid, it)] + mine for m in track[k]]
         for k in [(pid, it)] + mine:
             del track[k]
-        if relisted(moves):                    # its price and features are hidden: one alert, always (ci-3-r6 item 1)
-            every_id = sorted(f"{pid}/v{v}#{n}" for v, n, _, _ in everything)
+        if relisted(changed_moves):            # its price and features are hidden: one alert, always (ci-3-r6 item 1)
+            every_id = sorted(f"{pid}/v{v}#{n}" for v, n, st, _ in everything if st == "changed")
             p = pages.get(pid)
             if p is not None and p["url"] is not None and usable(p["url"]):
                 alerts.append({"class": "relisted", "source_ids": every_id})
@@ -668,9 +696,8 @@ def derive(bundle: dict) -> dict:
         add("urgent", fact, e["event_id"], cls)
     # an event id dropped as malformed, with a copy of a known kind, still alerts (ruling ci-3-r7 item 3): one per class
     # among its copies; linked only when every copy carries the same address and it is usable
-    for eid in sorted(i for i in unread_events if ident(i)):
-        copies = [e for e in bundle["events"] if isinstance(e, dict) and e.get("event_id") == eid
-                  and e.get("kind") in ("funding", "acquired", "acquired_by")]
+    for eid in sorted(lost):
+        copies = [e for e in lost[eid] if isinstance(e, dict) and e.get("kind") in ("funding", "acquired", "acquired_by")]
         addresses = {e.get("url") if isinstance(e.get("url"), str) else None for e in copies}
         link = next(iter(addresses)) if len(addresses) == 1 else None
         for cls in sorted({"funding" if e["kind"] == "funding" else "acquisition" for e in copies}):

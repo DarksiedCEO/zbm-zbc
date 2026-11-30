@@ -54,6 +54,10 @@ price-rise lines each, so the 450-word cap must overflow):
   three-toggle plant) gets a "new_plan" alert keyed by all its change ids; a plan renamed in one version; a feature
   re-cased in one version (one "changes" line, still listed, no alert); the conflicting-event plant's id alerts
   (funding, numberless, linked);
+- round 8 (lead ruling ci-3-r8): a plan listed only on a needs_review report (its review line only, no alert), an
+  event id with a valid funding copy and an invalid acquisition copy (both dropped; one alert per kind). An event with
+  no id (dropped and alerted under its place, ``events[n]``) is not planted: the fixture scan refuses that id shape
+  in a key, so the agent's own tests cover it;
 - malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
   an event with an unknown kind, a registry entry with no competitor name (its change then has no page), a report
   whose change carries an extra field, and two events under one id with different amounts (both dropped).
@@ -103,7 +107,8 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "p_quote", "frag_link", "upper_link", "cred_link", "week_revert", "week_cuts", "week_updown",
          "week_plan_blip", "week_feature_blip", "week_entry_blip", "week_cut_delist", "week_review", "week_disagree",
          "week_gap", "week_relist", "week_two_reasons", "week_entry_return", "week_toggle3", "week_self_ref",
-         "gap_no_change", "entry_case", "plan_rename", "feature_recase", "feature_recase_drop")
+         "gap_no_change", "entry_case", "plan_rename", "feature_recase", "feature_recase_drop",
+         "review_new_plan", "event_copy_mix")
 LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
               ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
                "hours. " * 3).strip())
@@ -532,6 +537,19 @@ def _plant(b: _Bundle, kind: str) -> None:
                             {"type": "removed_feature", "plan": plan, "feature": feature}],
                            [{"type": "removed_feature", "plan": plan, "feature": feature.upper()}]])
         b.line("changes", ids[0] + ids[1])
+    elif kind == "review_new_plan":                     # a plan listed only on a review: never stated or alerted
+        pid, _, _ = b.page()
+        b.report(pid, 0, "baseline", [], [], None)
+        b.counts["baseline"] += 1
+        b.line("person_checks", [b.report(pid, 1, "needs_review", [{"type": "new_plan", "plan": f"Plan {s.between(4, 9)}"}],
+                                          [R_REST], 0)])
+    elif kind == "event_copy_mix":                      # one valid funding copy, one invalid acquisition copy: both go
+        comp = b.competitor()
+        eid = b.event("funding", comp)
+        b.events.append({**b.events[-1], "kind": "acquired", "counterparty": s.pick(HOLDCOS), "amount_usd": 0})
+        b.dropped += [{"source_id": eid, "code": "malformed"}] * 2
+        b.alert("acquisition", [eid])
+        b.alert("funding", [eid])
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)
