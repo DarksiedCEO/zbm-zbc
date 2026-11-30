@@ -469,7 +469,10 @@ def test_a_proposal_on_a_needs_review_change_is_held_never_stated(decision):
     assert [x.source_ids for x in review] == [("page-1/v1", "prop-1")] and len(out.lines) == 2
     assert review[0].text.endswith("1 change(s) held, 1 of an urgent class; 1 gap-analyst proposal(s) on them held.")
     assert "109" not in out.text and "69" not in out.text and "Team" not in out.text
-    assert out.counts["no_gap"] == 0 and [a.source_ids for a in out.alerts] == [("page-9/v1#0",)]
+    assert out.counts["no_gap"] == 0 and [a.source_ids for a in out.alerts] == [("page-9/v1#0",), ("page-1/v1#0",)]
+    assert out.alerts[1].text == ('URGENT (lower listed price): "Rival Oak" \u2014 a version of this page that CI-1 '
+                                  'asks a person to check shows a lower listed price on the "Team" plan; a person '
+                                  f"checks. Source: {URL}")
 
 
 def test_the_drop_counts_are_labelled_by_reason_and_only_when_not_zero():
@@ -556,7 +559,10 @@ def test_every_page_id_ci1_accepts_is_read_and_its_cut_alerted_with_the_id_withh
                           proposal(proposal_id="prop-2", change_id=f"{pid}/v1#0 ", evidence_url=url,
                                    competitor="Podium")])
     out = cb.brief(b)
-    assert [(a.urgent_class, a.source_ids, a.url) for a in out.alerts] == [("price_cut", (f"{pid}/v1#0",), url)]
+    # the Elite cut seen only on the review alerts too, numberless (ruling ci-3-r11 item 1)
+    assert [(a.urgent_class, a.source_ids, a.url) for a in out.alerts] == [("price_cut", (f"{pid}/v1#0",), url),
+                                                                          ("price_cut", (f"{pid}/v2#0",), url)]
+    assert not re.search(r"[0-9$]", out.alerts[1].text.split(" Source: ")[0].replace("CI-1", ""))
     assert out.dropped == (("prop-2", "proposal_unknown_change"),)
     assert [x.section for x in out.lines] == ["urgent", "proposals", "person_checks", "person_checks"]
     if pid == "p" * 200:
@@ -628,12 +634,20 @@ def test_urgent_classes_and_their_non_urgent_neighbours():
     assert len(out.alerts) == 4 and all(a.text.startswith("URGENT") for a in out.alerts)
 
 
-def test_a_cut_on_a_review_is_held_counted_and_never_alerted():
+def test_a_cut_on_a_review_is_held_counted_and_alerted_without_a_number():
+    """Ruling ci-3-r11 item 1: an urgent-class change seen only on a needs_review version alerts once per (page, plan,
+    class), numberless; the review's changes are never stated in a line."""
     r = rep(changes=[price(99, 79), feat("AI receptionist")], status="needs_review", reasons=[cw.R_REST],
             compared_to=0)
     out = cb.brief(bundle([r]))
-    assert out.alerts == () and [x.section for x in out.lines] == ["person_checks"]
+    assert [x.section for x in out.lines] == ["person_checks"]
     assert "2 change(s) held, 2 of an urgent class" in out.lines[0].text and "$79" not in out.text
+    assert [(a.urgent_class, a.source_ids, a.text) for a in out.alerts] == [
+        ("price_cut", ("page-1/v1#0",), 'URGENT (lower listed price): "Rival Oak" \u2014 a version of this page that '
+         f'CI-1 asks a person to check shows a lower listed price on the "Pro" plan; a person checks. Source: {URL}'),
+        ("lane_feature", ("page-1/v1#1",), 'URGENT (feature in our lane): "Rival Oak" \u2014 a version of this page '
+         "that CI-1 asks a person to check shows a feature in our lane on its changelog; a person checks. Source: "
+         f"{URL}")]
 
 
 def test_baseline_no_change_and_refused_are_only_counted():
@@ -1223,7 +1237,7 @@ def _real(pid, url, seq, keep=None, comp="Podium", extra=None):
 
 
 def _no_number_before_source(alert):
-    return not re.search(r"\d", alert.text.split(" Source: ")[0])
+    return not re.search(r"\d", alert.text.split(" Source: ")[0].replace("CI-1", ""))
 
 
 def test_aegis_r4_repro_relist_is_held_with_its_true_reason_not_disagree():
@@ -1696,9 +1710,11 @@ def test_aegis_r8_repro_a_review_change_is_never_stated_in_a_line_and_alerts_rea
     b["pages"] = {"rival-r": {"competitor": "Podium", "url": url}}
     out = cb.brief(b)
     assert "Enterprise" not in out.text and "removed and listed" not in out.text and "listed and then" not in out.text
-    want = {"new_plan_on_review": ["new_plan"], "relist_on_review": ["relisted"]}[name]
-    assert [a.urgent_class for a in out.alerts] == want
-    assert all(not re.search(r"\d", a.text.split(" Source: ")[0]) for a in out.alerts)
+    # a listing change behind the alert is on a review: one "plan listing" alert, no removal asserted (ruling ci-3-r11
+    # item 2)
+    assert [a.urgent_class for a in out.alerts] == ["listing"]
+    assert "removed" not in out.alerts[0].text and "now lists" not in out.alerts[0].text
+    assert all(not re.search(r"\d", a.text.split(" Source: ")[0].replace("CI-1", "")) for a in out.alerts)
 
 
 def test_a_plan_held_over_a_review_names_no_plan_and_no_listing():
@@ -1839,15 +1855,11 @@ def test_aegis_r9_repro_a_new_plan_later_touched_by_a_review_still_alerts_number
                                                                                             "url": url}})])
     b["pages"] = {"rival-n": {"competitor": "Podium", "url": url}}
     out = cb.brief(b)
-    new = [a for a in out.alerts if a.urgent_class == "new_plan"]
-    if promo_at == 2:           # not listed at the end: the r9 alert, no plan named
-        assert [a.text for a in new] == ['URGENT (new plan listed): "Podium" \u2014 a plan on this page is changed by a '
-                                         "version of this page that CI-1 asks a person to check; a person checks. "
-                                         "Source: " + url]
-    else:                       # listed at the end, read from every report (ruling ci-3-r10 item 1)
-        assert [a.text for a in new] == ['URGENT (new plan listed): "Podium" \u2014 this page now lists a "Ent" plan it '
-                                         "did not list at the start of the week; a person checks. Source: " + url]
-        assert [a.urgent_class for a in out.alerts if a.urgent_class == "relisted"] == ["relisted"]
+    # a listing change on the review: one "plan listing" alert for the plan (ruling ci-3-r11 item 2)
+    new = [a for a in out.alerts if a.urgent_class == "listing"]
+    assert [a.text for a in new] == ['URGENT (plan listing): "Podium" \u2014 this week\'s captures of this page disagree '
+                                     f'on whether the "{"Enterprise" if promo_at == 2 else "Ent"}" plan is listed, and '
+                                     "CI-1 asks a person to check some of them; a person checks. Source: " + url]
     assert "rival-n/v1#0" in new[0].source_ids
 
 
@@ -1889,9 +1901,9 @@ def test_aegis_r10_repro_a_plan_removed_on_a_review_and_listed_again_alerts_reli
     rs, out = _r10_run("rival-r", [_r10_page([("Pro", 109), ("Ent", 299)]), _r10_page([("Pro", 109)], True),
                                    _r10_page([("Pro", 109), ("Ent", 199)], True)])
     assert [r.status for r in rs] == ["baseline", "needs_review", "changed"]
-    assert [a.text for a in out.alerts] == ['URGENT (plan relisted): "Podium" — this page\'s "Ent" plan was removed '
-                                            "and listed again this week; a person checks. Source: "
-                                            "https://rival-r.test/pricing"]
+    assert [a.text for a in out.alerts] == ['URGENT (plan listing): "Podium" \u2014 this week\'s captures of this page '
+                                            'disagree on whether the "Ent" plan is listed, and CI-1 asks a person to '
+                                            "check some of them; a person checks. Source: https://rival-r.test/pricing"]
     assert out.alerts[0].source_ids == ("rival-r/v1#0", "rival-r/v2#0") and "$199" not in out.text
 
 
@@ -1900,8 +1912,8 @@ def test_aegis_r10_repro_a_plan_first_listed_on_a_review_and_listed_at_the_end_a
     rs, out = _r10_run("rival-f", [_r10_page([("Pro", 109)]), _r10_page([("Pro", 109), ("Ent", 299)], True),
                                    _r10_page([("Pro", 109)]), _r10_page([("Pro", 109), ("Ent", 199)])])
     assert [r.status for r in rs] == ["baseline", "needs_review", "needs_review", "changed"]
-    assert [a.urgent_class for a in out.alerts] == ["new_plan", "relisted"]
-    assert out.alerts[0].text.startswith('URGENT (new plan listed): "Podium" — this page now lists a "Ent" plan')
+    assert [a.urgent_class for a in out.alerts] == ["listing"]          # one per plan (ruling ci-3-r11 item 2)
+    assert out.alerts[0].source_ids == ("rival-f/v1#0", "rival-f/v2#0", "rival-f/v3#0")
 
 
 R10_NO_PROMO_DIGEST = "a729d980394c092ce3243451833c1a97fa67e06d0d2af85a276783f8866195ff"   # computed at c3c59c41
@@ -1970,3 +1982,98 @@ def test_aegis_r10_repro_huge_or_non_finite_numbers_drop_their_record_alone():
     assert "$10,000,000,000,000" in out.text
     assert cb._same({"a": [1, True]}, {"a": [1, True]}) and not cb._same({"a": [1]}, {"a": [True]})
     assert not cb._same({"a": 1}, {"a": 1.0}) and not cb._same([float("nan")], [float("nan")])
+
+
+# ---------------------------------------------------------------- AEGIS round 11 (lead ruling ci-3-r11)
+def _r11_body(alert):
+    return alert.text.split(" Source: ")[0].replace("CI-1", "")
+
+
+def test_aegis_r11_repro_a_cut_seen_only_on_a_review_alerts_without_a_number():
+    """rt-inquisitor r11_review_cut_no_alert.py (ruling ci-3-r11 item 1): a promo banner plus a price cut."""
+    banner = '<div class="promo">Black Friday: save on every plan</div>'
+    rs, out = _r10_run("rival-k", [_r10_page([("Pro", 299)]),
+                                   _r10_page([("Pro", 199)]).replace("<p class=", banner + "<p class=")])
+    assert rs[1].status == "needs_review"
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("price_cut", ("rival-k/v1#0",))]
+    assert out.alerts[0].text == ('URGENT (lower listed price): "Podium" — a version of this page that CI-1 asks a '
+                                  'person to check shows a lower listed price on the "Pro" plan; a person checks. '
+                                  "Source: https://rival-k.test/pricing")
+    assert not re.search(r"[0-9$]", _r11_body(out.alerts[0])) and "$199" not in out.text
+
+
+def test_a_review_alert_never_duplicates_a_class_already_alerted_for_that_plan():
+    review = rep(version=2, status="needs_review", changes=[price(79, 69)], reasons=[cw.R_REST], compared_to=1)
+    out = cb.brief(bundle([rep(changes=[price(109, 79)]), review]))
+    assert [a.urgent_class for a in out.alerts] == ["price_cut"]          # the held line's cut covers the review's
+    review = rep(version=2, status="needs_review", changes=[price(50, 40, plan="Team")], reasons=[cw.R_REST],
+                 compared_to=1)
+    out = cb.brief(bundle([rep(changes=[price(109, 79)]), review]))
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("price_cut", ("page-1/v1#0",)),
+                                                                   ("price_cut", ("page-1/v2#0",))]
+
+
+def test_aegis_r11_repro_an_address_or_kind_round_trip_gives_one_listing_alert_per_plan_and_no_removal_claim():
+    """rt-inquisitor r11_address_roundtrip.py (ruling ci-3-r11 item 2)."""
+    plans = [("Starter", 29), ("Pro", 79), ("Team", 149), ("Max", 299)]
+    a, b_ = "https://rival-x.test/pricing", "https://rival-x.test/enterprise"
+    for middle in ({"url": b_, "html": _r10_page([("Enterprise", 999)])},
+                   {"url": a, "html": _changelog_html([("ship", 3, "Web chat")])}):
+        snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": "rival-x", "url": a, "version": 0,
+                  "html": _r10_page(plans)},
+                 {"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": "rival-x", "version": 1, **middle},
+                 {"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": "rival-x", "url": a, "version": 2,
+                  "html": _r10_page(plans)}]
+        rs = cw.watch(snaps)
+        b = bundle(rs)
+        b["pages"] = {"rival-x": {"competitor": "Podium", "url": a}}
+        out = cb.brief(b)
+        assert [r.status for r in rs] == ["baseline", "needs_review", "needs_review"]
+        assert [x.urgent_class for x in out.alerts] == ["listing"] * 4
+        assert all("removed" not in x.text and "now lists" not in x.text for x in out.alerts)
+        assert sorted(x.text.split('"')[3] for x in out.alerts) == sorted(p for p, _ in plans)
+
+
+R11_NO_PROMO_DIGEST = "c5adc158dfa77d182b4261ecf1ada619cba3c4a129e888ed3e1361cedcb3c547"   # computed at 196495c7
+
+
+def test_aegis_r11_every_week_with_a_price_cut_dimension_alerts_its_urgent_outcome_and_states_no_review_number():
+    """The r10 enumerator extended with a price-cut dimension (ruling ci-3-r11, bars): "Ent" absent, $299 or $199 per
+    version; "Pro" $109 at the start and $109 or $89 after; a promo block (a version CI-1 marks needs_review) on or off
+    after the first. Every week whose truth is urgent (Ent or Pro lower at the end than at the start, or Ent listed at
+    the end and not at the start) gets an alert carrying a change of that plan; no line cites a review change outside
+    "a person checks", no alert citing one holds a digit or "$"; the weeks with no promo give round 10's output."""
+    import hashlib
+    import itertools
+    weeks, urgent, holes, numbers, control = 0, 0, [], [], hashlib.sha256()
+    for st in itertools.product((None, 299, 199), repeat=4):
+        for pro in itertools.product((109, 89), repeat=3):
+            pp = (109,) + pro
+            for pr in itertools.product((0, 1), repeat=3):
+                pr = (0,) + pr
+                rs, out = _r10_run("rival-e", [_r10_page([("Pro", a)] + ([("Ent", p)] if p else []), bool(f))
+                                               for a, p, f in zip(pp, st, pr)])
+                weeks += 1
+                if not any(pr):
+                    control.update(repr((out.text, out.lines, out.alerts)).encode())
+                status = {cb.report_id(r.page_id, r.version): r.status for r in rs}
+                ids = {plan: {cb.change_id("rival-e", r.version, n) for r in rs for n, c in enumerate(r.changes)
+                              if c.get("plan") == plan} for plan in ("Ent", "Pro")}
+                truth = {"Ent": (st[0] and st[3] and st[3] < st[0]) or (st[0] is None and st[3] is not None),
+                         "Pro": pp[3] < pp[0]}
+                for plan, due in truth.items():
+                    if due:
+                        urgent += 1
+                        if not any(set(a.source_ids) & ids[plan] for a in out.alerts):
+                            holes.append((plan, st, pp, pr))
+                for x in out.lines:
+                    if any(status.get(s.rsplit("#", 1)[0]) == "needs_review" for s in x.source_ids if "#" in s) and \
+                            x.section != "person_checks":
+                        numbers.append(x.text)
+                for a in out.alerts:
+                    if any(status.get(s.rsplit("#", 1)[0]) == "needs_review" for s in a.source_ids if "#" in s) and \
+                            re.search(r"[0-9$]", _r11_body(a)):
+                        numbers.append(a.text)
+    assert weeks == 5184 and urgent > 0
+    assert holes == [] and numbers == []
+    assert control.hexdigest() == R11_NO_PROMO_DIGEST

@@ -601,25 +601,32 @@ def derive(bundle: dict) -> dict:
             else:
                 track.setdefault((r["page_id"], it), []).append((r["version"], n, r["status"], c))
     # a plan delisted or relisted in the week: all of its items held, one line per plan (ruling ci-3-r4 item 1)
-    for (pid, it), lst in sorted(track.items(), key=lambda kv: str(kv[0])):   # listed now, not at the week's start
+    # listing alerts, read from every version (ruling ci-3-r10 item 1), one per plan when a review is behind them
+    for (pid, it), lst in sorted(track.items(), key=lambda kv: str(kv[0])):
+        if it[0] != "plan":
+            continue
         ordered = sorted(lst)
         moves = [m[3]["type"] for m in ordered]
-        if it[0] != "plan" or not moves or moves[0] != "new_plan":
-            continue
         family = [m for k, ms in track.items() if k[0] == pid and k[1][0] in ("plan", "price", "feat")
                   and k[1][1] == it[1] for m in ms]
-        # listing changes read from every version, any status (ruling ci-3-r10 item 1): listed at the end -> alerted;
-        # not listed at the end but first listed on a changed report and later touched by a review -> alerted with no
-        # claim (ruling ci-3-r9 item 3)
-        later_review = ordered[0][2] == "changed" and any(m[2] != "changed" and m[0] > ordered[0][0] for m in family)
-        if not now_listed_not_at_start(moves) and not later_review:
+        listed_end = now_listed_not_at_start(moves)
+        again = relisted(moves)
+        # first listed on a changed report, later touched by a review, not listed at the end (ruling ci-3-r9 item 3)
+        later_review = bool(moves) and moves[0] == "new_plan" and moves[-1] != "new_plan" and \
+            ordered[0][2] == "changed" and any(m[2] != "changed" and m[0] > ordered[0][0] for m in family)
+        if not (listed_end or again or later_review):
             continue
         ids = sorted(f"{pid}/v{v}#{n}" for v, n, _, _ in family)
-        p = pages.get(pid)
-        if p is not None and p["url"] is not None and usable(p["url"]):
-            alerts.append({"class": "new_plan", "source_ids": ids})
+        if any(m[2] != "changed" for m in ordered):     # a listing change on a review: one alert (ruling ci-3-r11 2)
+            classes = ["listing"]
         else:
-            unlinked.append({"class": "new_plan", "source_id": ids[0]})
+            classes = (["new_plan"] if listed_end or later_review else []) + (["relisted"] if again else [])
+        p = pages.get(pid)
+        for cls in classes:
+            if p is not None and p["url"] is not None and usable(p["url"]):
+                alerts.append({"class": cls, "source_ids": ids})
+            else:
+                unlinked.append({"class": cls, "source_id": ids[0]})
     for (pid, it), lst in list(track.items()):
         if it[0] != "plan":
             continue
@@ -634,13 +641,6 @@ def derive(bundle: dict) -> dict:
         everything = [m for k in [(pid, it)] + mine for m in track[k]]
         for k in [(pid, it)] + mine:
             del track[k]
-        if relisted(moves):                    # any status (ci-3-r10 item 1): one alert, always (ci-3-r6 item 1)
-            every_id = sorted(f"{pid}/v{v}#{n}" for v, n, _, _ in everything)
-            p = pages.get(pid)
-            if p is not None and p["url"] is not None and usable(p["url"]):
-                alerts.append({"class": "relisted", "source_ids": every_id})
-            else:
-                unlinked.append({"class": "relisted", "source_id": every_id[0]})
         live = [(v, n, c) for v, n, st, c in everything if st == "changed"]
         if live:
             held(pid, ("plan", pid, it[1], why), live)
@@ -728,6 +728,36 @@ def derive(bundle: dict) -> dict:
             add("person_checks", ("held", sid), sid)
         else:
             add("proposals" if p["decision"] == "propose" else "andre_decides", ("p", sid), sid)
+
+    # an urgent-class change seen only on a review of a complete chain: one alert per (page, plan, class) unless that
+    # class is already alerted for that plan (ruling ci-3-r11 item 1)
+    plan_of = {f"{r['page_id']}/v{r['version']}#{n}": (r["page_id"], c.get("plan"))
+               for r in reports for n, c in enumerate(r["changes"])}
+    covered = set()
+    for g in groups.values():
+        if g["section"] == "urgent" and g["cls"]:
+            covered |= {(*plan_of[i], g["cls"]) for i in g["ids"] if i in plan_of}
+    for a in alerts:
+        covered |= {(*plan_of[i], a["class"]) for i in a["source_ids"] if i in plan_of}
+    for u in unlinked:
+        if u["source_id"] in plan_of:
+            covered.add((*plan_of[u["source_id"]], u["class"]))
+    on_review = {}
+    for r in reports:
+        if r["status"] != "needs_review" or r["page_id"] in broken:
+            continue
+        for n, c in enumerate(r["changes"]):
+            cls = change_class(c, ours)
+            if cls:
+                on_review.setdefault((r["page_id"], c.get("plan"), cls), []).append(f"{r['page_id']}/v{r['version']}#{n}")
+    for (pid, plan, cls), ids in on_review.items():
+        if (pid, plan, cls) in covered:
+            continue
+        p = pages.get(pid)
+        if p is not None and p["url"] is not None and usable(p["url"]):
+            alerts.append({"class": cls, "source_ids": sorted(ids)})
+        else:
+            unlinked.append({"class": cls, "source_id": min(ids)})
 
     lines = sorted(({"section": g["section"], "source_ids": sorted(g["ids"]), "cls": g["cls"]} for g in groups.values()),
                    key=lambda x: (ORDER.index(x["section"]), x["source_ids"][0]))

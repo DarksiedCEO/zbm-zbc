@@ -64,6 +64,10 @@ price-rise lines each, so the 450-word cap must overflow):
   an event id is not planted (the fixture scan holds each id field to its own prefix). The door's
   reading of OrderedDicts, str subclasses and deep values is not planted (JSON fixtures hold none); the agent's tests
   cover it;
+- round 11 (lead ruling ci-3-r11): a price cut seen only on a review (the review-cut and review-proposal plants) now
+  alerts numberless; a plan whose listing changes include one on a review (the review-only new plan, the new plan then
+  a review, the plan removed on a review then listed again) gets one "listing" alert instead of a new-plan or relist
+  claim;
 - round 10 (lead ruling ci-3-r10): listing alerts read every report: the plan listed only on a review now gets its
   "new_plan" alert, the new-plan-then-review plant's alert carries the review's change too, and a plan removed on a
   review and listed again on a changed report gets its "relisted" alert (held per plan, no name). Mapping-form reports
@@ -259,6 +263,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         b.counts["baseline"] += 1
         rid = b.report(pid, 1, "needs_review", [_price(s, False)], [R_REST], 0)
         b.line("person_checks", [rid])
+        b.alert("price_cut", [f"{rid}#0"])                    # seen only on a review: numberless (ruling ci-3-r11)
     elif kind == "review_unreadable":
         pid, _, _ = b.page()
         b.line("person_checks", [b.report(pid, 0, "needs_review", [], [R_UNREADABLE], None)])
@@ -373,6 +378,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         prop = b.proposal(f"{rid}#0", comp, url, "andre_decides", agent=None, bar_id=None, current_bar=None,
                           suggested_bar=None, reason=reason)
         b.line("person_checks", [rid, prop])
+        b.alert("price_cut", [f"{rid}#0"])                    # seen only on a review: numberless (ruling ci-3-r11)
     elif kind == "long_reason":
         pid, comp, url = b.page()
         cid = b.changed(pid, [{"type": "terms_change", "from": LONG_TERMS[0], "to": LONG_TERMS[1]}])
@@ -555,7 +561,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         b.counts["baseline"] += 1
         rid = b.report(pid, 1, "needs_review", [{"type": "new_plan", "plan": f"Plan {s.between(4, 9)}"}], [R_REST], 0)
         b.line("person_checks", [rid])
-        b.alert("new_plan", [f"{rid}#0"])                     # listing alerts read every report (ruling ci-3-r10)
+        b.alert("listing", [f"{rid}#0"])                      # a listing change on a review: "plan listing" (ci-3-r11)
     elif kind == "event_copy_mix":                      # one valid funding copy, one invalid acquisition copy: both go
         comp = b.competitor()
         eid = b.event("funding", comp)
@@ -586,7 +592,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         v2 = b.report(pid, 2, "needs_review", [{"type": "removed_plan", "plan": name}], [R_REST], 1)
         b.line("person_checks", [f"{v1}#0"])                  # held per plan, no plan named
         b.line("person_checks", [v2])
-        b.alert("new_plan", [f"{v1}#0", f"{v2}#0"])           # still alerted, with no claim; every report's change
+        b.alert("listing", [f"{v1}#0", f"{v2}#0"])            # a listing change on a review: "plan listing" (ci-3-r11)
     elif kind == "review_removed_then_new":             # removed on a review, listed again on a changed report
         pid, _, _ = b.page()
         plan = s.pick(PLANS)
@@ -596,7 +602,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         v2 = b.report(pid, 2, "changed", [{"type": "new_plan", "plan": plan}], [], 1)
         b.line("person_checks", [v1])                         # the review line
         b.line("person_checks", [f"{v2}#0"])                  # held per plan, no plan named
-        b.alert("relisted", [f"{v1}#0", f"{v2}#0"])           # removed and listed again: always alerted
+        b.alert("listing", [f"{v1}#0", f"{v2}#0"])            # a listing change on a review: "plan listing" (ci-3-r11)
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)

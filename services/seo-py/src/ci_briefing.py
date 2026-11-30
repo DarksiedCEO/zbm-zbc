@@ -13,8 +13,9 @@ bool, int and float are kept only as those exact types (an int or float subclass
 an int past ±10^15 (``MAX_INT``) or a float that is not finite (NaN, infinity) is not read either (ruling ci-3-r10
 item 3). Copies are compared on the values so read, iteratively, and a comparison that fails reads as "not the
 same" (the id's copies are dropped alone).
-A report record that is not a CI-1 ``VersionReport`` but whose page id and version read as text and a whole number
-(a Mapping's keys or an object's attributes) is unreadable yet keeps that id: it groups with that id's copies, drops
+A report record that is not a CI-1 ``VersionReport`` but carries a well-formed id (a text page id of 1-200 characters
+and an int version 0..MAX_VERSION, read from a Mapping's keys or an object's attributes) is unreadable yet keeps that
+id: it groups with that id's copies, drops
 them, and makes its page incomplete; only a record with no readable id is named by its place (``reports[3]``; ruling
 ci-3-r10 item 2). Each record (a registry entry, a report's six fields, a proposal, an event) is read on its own, at most
 ``MAX_DEPTH`` (32) levels deep and ``MAX_NODES`` values (``MAX_REPORT_NODES`` for a report), within a bundle-wide
@@ -112,7 +113,11 @@ Must-nevers, enforced in code:
   registered names aside before it looks. Any other page id is withheld from the text ("a watched page (its id is
   withheld)", "a change on that page (its id is withheld)") while its line keeps its link, its section and its
   alert, and any quoted text holding it outside a registered name is withheld.
-- **a needs_review report's changes are never stated.** Its line counts them; a CI-2 proposal (any decision) on one
+- **a needs_review report's changes are never stated.** Its line counts them; an urgent-class change on it (a price cut,
+  a lane feature) of a complete chain alerts once per (page, plan, class) with no number, "URGENT (<class>):
+  <competitor> — a version of this page that CI-1 asks a person to check shows a <class> on the "P" plan; a person
+  checks" (the plan named only when the plan rule prints it and it holds no digit; "its changelog" for an entry),
+  unless that class is already alerted for that plan (ruling ci-3-r11 item 1); a CI-2 proposal (any decision) on one
   of its changes is held with it: counted on that line, its id among the line's sources, never printed.
 - **an event never vanishes over its form.** Event records are grouped by id before they are checked (ruling
   ci-3-r8 item 3): an id whose records are not all identical (types included, an invalid copy included) is dropped
@@ -159,7 +164,12 @@ by a version of this page that CI-1 asks a person to check"; ruling ci-3-r8 item
 the page, never of the competitor, which may list the plan on another page (ruling ci-3-r8 item 1). These listing
 alerts read the plan's ``new_plan`` and ``removed_plan`` changes from EVERY version of the complete chain, changed or
 ``needs_review`` (ruling ci-3-r10 item 1, replacing r8 item 2's changed-only scope for them; the numbered lines stay
-built from changed reports only), and their sources are every change id of the plan's items. A plan removed and
+built from changed reports only), and their sources are every change id of the plan's items. When any listing change
+behind them is on a ``needs_review`` version, the plan gets ONE alert instead, asserting no removal or listing:
+"URGENT (plan listing): <competitor> — this week's captures of this page disagree on whether the "P" plan is listed,
+and CI-1 asks a person to check some of them; a person checks" (class ``listing``; ruling ci-3-r11 item 2); the
+"removed and listed again" and "now lists" alerts below are said only when every listing change is on a changed
+report. A plan removed and
 later listed again (in any mix of statuses) also alerts once, always, because CI-1's ``new_plan`` carries no price or feature, so what they did
 is hidden (ruling ci-3-r6 item 1): "URGENT (plan relisted): <competitor> — this page's "P" plan was removed and listed
 again this week; a person checks. Source: <link>" (the plan named only when the plan rule prints it, else "a plan on
@@ -273,9 +283,10 @@ MAX_CHANGES = 50_000
 SECTIONS = ("urgent", "changes", "proposals", "andre_decides", "person_checks")
 HEADINGS = {"urgent": "Urgent", "changes": "Changes", "proposals": "Proposals for Andre to approve",
             "andre_decides": "Andre decides", "person_checks": "A person checks"}
-URGENT_CLASSES = ("price_cut", "lane_feature", "funding", "acquisition", "incomplete", "relisted", "new_plan")
+URGENT_CLASSES = ("price_cut", "lane_feature", "funding", "acquisition", "incomplete", "relisted", "new_plan",
+                  "listing")
 # the words an alert prints for its class: what the records show, never an outcome ("price_cut" is a code only)
-URGENT_LABELS = {"incomplete": "incomplete captures", "relisted": "plan relisted", "new_plan": "new plan listed", "price_cut": "lower listed price",
+URGENT_LABELS = {"incomplete": "incomplete captures", "relisted": "plan relisted", "new_plan": "new plan listed", "listing": "plan listing", "price_cut": "lower listed price",
                  "lane_feature": "feature in our lane", "funding": "funding",
                  "acquisition": "acquisition"}
 # CI-2's parity-table competitors: the only names the domain check lets through (``Smith.ai``)
@@ -1103,6 +1114,42 @@ def _new_plan_alert(name: Optional[str], plan: str, sids: list, url: str) -> Ale
     return Alert(text, "new_plan", url, tuple(sorted(sids)))
 
 
+def _plan_ref(plan: Optional[str]) -> str:
+    """The plan an alert names: quoted only when the plan rule prints it and it holds no digit (an alert with no
+    detail states no number), else "a plan"; a changelog entry (no plan) is "its changelog"."""
+    if plan is None:
+        return "its changelog"
+    return f"the {quoted(plan)} plan" if printable_plan(plan) and not any(ch.isdigit() for ch in plan) else "a plan"
+
+
+def _review_alert(uc: str, name: Optional[str], plan: Optional[str], sids: list, url: str) -> Alert:
+    """An urgent-class change seen only on a needs_review version (ruling ci-3-r11 item 1): "URGENT (<class>):
+    <competitor> — a version of this page that CI-1 asks a person to check shows a <class> on the "P" plan; a person
+    checks. Source: <link>"; never a number."""
+    label = URGENT_LABELS[uc]
+    head = f"URGENT ({label}): "
+    text = f"{head}{_who(name, UNLINKED_PAGE)} — a version of this page that CI-1 asks a person to check shows a " \
+        f"{label} on {_plan_ref(plan)}; a person checks. Source: {url}"
+    if _words(text) > MAX_ALERT_WORDS:
+        text = f"{head}{UNLINKED_PAGE} — a version of this page that CI-1 asks a person to check shows a {label}; a " \
+            f"person checks. Source: {url}"
+    return Alert(text, uc, url, tuple(sorted(sids)))
+
+
+def _listing_alert(name: Optional[str], plan: str, sids: list, url: str) -> Alert:
+    """A plan whose listing changes this week include one on a needs_review version (ruling ci-3-r11 item 2): one
+    alert, no removal or listing asserted: "URGENT (plan listing): <competitor> — this week's captures of this page
+    disagree on whether the "P" plan is listed, and CI-1 asks a person to check some of them; a person checks.
+    Source: <link>"."""
+    head = f"URGENT ({URGENT_LABELS['listing']}): "
+    text = f"{head}{_who(name, UNLINKED_PAGE)} — this week's captures of this page disagree on whether " \
+        f"{_plan_ref(plan)} is listed, and CI-1 asks a person to check some of them; a person checks. Source: {url}"
+    if _words(text) > MAX_ALERT_WORDS:
+        text = f"{head}{UNLINKED_PAGE} — this week's captures of this page disagree on whether a plan is listed, and " \
+            f"CI-1 asks a person to check some of them; a person checks. Source: {url}"
+    return Alert(text, "listing", url, tuple(sorted(sids)))
+
+
 def _relist_alert(name: Optional[str], plan: str, sids: list, url: str) -> Alert:
     """A plan removed and listed again this week: one alert with its link and no number or price, "URGENT (plan
     relisted): <competitor> — this page's "<plan>" plan was removed and listed again this week; a person checks.
@@ -1373,24 +1420,43 @@ def _brief(bundle: object) -> Briefing:
     # ci-3-r10 item 1, replacing r8 item 2's changed-only scope for these numberless alerts); the numbered lines stay
     # built from changed reports only
     for (pid, key), ms in sorted(members.items(), key=lambda kv: kv[1][0][4]):
-        if key[0] != "plan" or ms[0][3]["type"] != "new_plan":
+        if key[0] != "plan":
             continue
+        moves = [m[3]["type"] for m in ms]
         group = [m for (p2, k2), ms2 in members.items() if p2 == pid and k2[0] in ("plan", "price", "feature")
                  and k2[1] == key[1] for m in ms2]
-        listed_at_end = ms[-1][3]["type"] == "new_plan"
+        new_at_end = moves[0] == "new_plan" and moves[-1] == "new_plan"
+        relisted = "removed_plan" in moves and "new_plan" in moves[moves.index("removed_plan"):]
         # newly listed on a changed report, then touched by a needs_review version, and not listed at the end: it keeps
         # its class, alerted with no plan and no listing claim, as a price cut is (ruling ci-3-r9 item 3)
-        reviewed_later = not listed_at_end and ms[0][2] == "changed" and \
+        reviewed_later = moves[0] == "new_plan" and moves[-1] != "new_plan" and ms[0][2] == "changed" and \
             any(m[2] != "changed" and m[0] > ms[0][0] for m in group)
-        if not listed_at_end and not reviewed_later:
+        if not (new_at_end or relisted or reviewed_later):
             continue
         ids = sorted(m[4] for m in group)
         page = pages.get(pid)
-        if page is not None and page["url"] is not None and usable_link(page["url"]):
-            held_alerts.append(_held_alert("new_plan", page["competitor"], NEW_PLAN_REVIEWED, ids, page["url"])
-                               if reviewed_later else _new_plan_alert(page["competitor"], key[1], ids, page["url"]))
+        linked = page is not None and page["url"] is not None and usable_link(page["url"])
+        comp = page["competitor"] if page else None
+        if any(m[2] != "changed" for m in ms):
+            # a listing change behind it is on a needs_review version: no removal or listing is asserted, one alert for
+            # the plan (ruling ci-3-r11 item 2)
+            found = [("listing", _listing_alert(comp, key[1], ids, page["url"]) if linked else None)]
         else:
-            unlinked.append(_unlinked_alert("new_plan", page["competitor"] if page else None, UNLINKED_PAGE, tuple(ids)))
+            found = []
+            if new_at_end:
+                found.append(("new_plan", _new_plan_alert(comp, key[1], ids, page["url"]) if linked else None))
+            if relisted:
+                # removed and listed again: CI-1's new_plan carries no price or feature, so whatever the plan's price and
+                # features did is hidden; one numberless alert always (ruling ci-3-r6 item 1)
+                found.append(("relisted", _relist_alert(comp, key[1], ids, page["url"]) if linked else None))
+            if reviewed_later:
+                found.append(("new_plan", _held_alert("new_plan", comp, NEW_PLAN_REVIEWED, ids, page["url"])
+                                          if linked else None))
+        for uc, alert in found:
+            if alert is not None:
+                held_alerts.append(alert)
+            else:
+                unlinked.append(_unlinked_alert(uc, comp, UNLINKED_PAGE, tuple(ids)))
 
     # a plan delisted or relisted in the week: every item of that plan is held, per plan, with the true reason
     planned = {(pid, key[1]) for pid, key in members if key[0] in ("price", "feature")}
@@ -1410,16 +1476,6 @@ def _brief(bundle: object) -> Briefing:
         quiet.update(m[4] for m in group)
         live = [m for m in group if m[2] == "changed"]
         held_plans.add((pid, key[1]))
-        if "new_plan" in types[types.index("removed_plan"):]:
-            # removed and listed again, in any mix of statuses (ruling ci-3-r10 item 1): CI-1's new_plan carries no
-            # price or feature, so whatever the plan's price and features did is hidden; one numberless alert always
-            rel_ids = sorted(m[4] for m in group)
-            page = pages.get(pid)
-            if page is not None and page["url"] is not None and usable_link(page["url"]):
-                held_alerts.append(_relist_alert(page["competitor"], key[1], rel_ids, page["url"]))
-            else:
-                unlinked.append(_unlinked_alert("relisted", page["competitor"] if page else None, UNLINKED_PAGE,
-                                                tuple(rel_ids)))
         if live:
             ref = "a plan on it" if reviewed_plan or not printable_plan(key[1]) else f"its {quoted(key[1])} plan"
             hold(pid, ("plan", pid, key[1], why), live,
@@ -1569,6 +1625,34 @@ def _brief(bundle: object) -> Briefing:
             (held_alerts if alert.url else unlinked).append(alert)
 
     lines = _merge(raw)
+    # an urgent-class change seen only on a needs_review version of a complete chain: one numberless alert per (page,
+    # plan, class), its sources those changes, unless that class is already alerted for that plan (ruling ci-3-r11
+    # item 1); the listing classes are covered by the listing alerts above
+    covered = set()
+    for uc, ids in [(x.urgent_class, x.source_ids) for x in lines if x.section == "urgent"] + \
+            [(a.urgent_class, a.source_ids) for a in held_alerts + unlinked]:
+        for sid in ids:
+            if sid in change_at:
+                rec, place = change_at[sid]
+                covered.add((rec["page_id"], rec["changes"][place].get("plan"), uc))
+    seen_on_review: dict = {}
+    for r in sorted(reports, key=lambda x: x["id"]):
+        if r["status"] != "needs_review" or r["page_id"] in incomplete:
+            continue
+        for n, c in enumerate(r["changes"]):
+            uc = _urgent_class("changed", c, lane_ours)
+            if uc is not None:
+                seen_on_review.setdefault((r["page_id"], c.get("plan"), uc), []).append(change_id(r["page_id"],
+                                                                                                r["version"], n))
+    for (pid, plan, uc), ids in seen_on_review.items():
+        if (pid, plan, uc) in covered:
+            continue
+        page = pages.get(pid)
+        comp = page["competitor"] if page else None
+        if page is not None and page["url"] is not None and usable_link(page["url"]):
+            held_alerts.append(_review_alert(uc, comp, plan, ids, page["url"]))
+        else:
+            unlinked.append(_unlinked_alert(uc, comp, UNLINKED_PAGE, tuple(sorted(ids))))
     unlinked.sort(key=lambda a: a.source_ids)
     held_alerts.sort(key=lambda a: (a.source_ids, a.urgent_class))
     alerts = tuple(_alert(x) for x in lines if x.section == "urgent") + tuple(held_alerts) + tuple(unlinked)

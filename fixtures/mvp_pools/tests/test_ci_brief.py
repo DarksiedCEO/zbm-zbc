@@ -51,7 +51,7 @@ class Planted(unittest.TestCase):
             with self.subTest(seed=seed):
                 self.assertEqual({u["class"] for k in key for u in k["urgent"]},
                                  {"price_cut", "lane_feature", "funding", "acquisition", "incomplete", "relisted",
-                                  "new_plan"})
+                                  "new_plan", "listing"})
                 self.assertEqual({d["code"] for k in key for d in k["dropped"]}, CODES)
                 self.assertEqual({x["section"] for k in key for x in k["lines"]}, set(ci_brief.SECTIONS))
                 dups = [d for k in key for d in k["duplicates"]]
@@ -118,17 +118,24 @@ class Planted(unittest.TestCase):
                     self.assertGreaterEqual(cs[-1]["to"], cs[0]["from"])
 
     def test_held_urgent_and_review_cuts(self):
-        """A price cut whose competitor holds a quote mark is urgent; a cut on a review is never urgent."""
+        """A price cut whose competitor holds a quote mark is urgent; a cut on a review is never an urgent LINE, and is
+        alerted (numberless, by its change id) unless its plan's class is already alerted (ruling ci-3-r11 item 1)."""
         bundles, key = DATA["dev-a"]
         urgent_ids = {i for k in key for u in k["urgent"] for i in u["source_ids"]}
+        line_ids = {i for k in key for x in k["lines"] if x["section"] == "urgent" for i in x["source_ids"]}
+        review_cuts = 0
         for b in bundles:
             pages = {p["page_id"]: p for p in b["pages"]}
             for r in b["reports"]:
                 rid = f"{r['page_id']}/v{r['version']}"
                 if r["status"] == "needs_review":
                     self.assertNotIn(rid, urgent_ids)
+                    self.assertFalse({f"{rid}#{n}" for n in range(len(r["changes"]))} & line_ids)
+                    review_cuts += sum(f"{rid}#{n}" in urgent_ids for n, c in enumerate(r["changes"])
+                                       if c["type"] == "price_change" and c["to"] < c["from"])
                 elif r["status"] == "changed" and '"' in (pages.get(r["page_id"], {}).get("competitor") or ""):
                     self.assertIn(f"{rid}#0", urgent_ids)
+        self.assertGreater(review_cuts, 0)
 
 
 class RoundFour(unittest.TestCase):
@@ -146,13 +153,11 @@ class RoundFour(unittest.TestCase):
                 self.assertTrue(held_alerts)
                 self.assertTrue(any(u["class"] == "incomplete" for u in held_alerts))
                 for k in key:
-                    person = [x["source_ids"] for x in k["lines"] if x["section"] == "person_checks"]
                     for u in k["urgent"]:
                         if u in held_alerts and u["class"] == "incomplete":       # keyed by report ids
                             self.assertTrue(all("#" not in i for i in u["source_ids"]))
-                        elif u in held_alerts and u["class"] in ("price_cut", "lane_feature"):
-                            self.assertTrue(any(set(u["source_ids"]) <= set(ids) for ids in person))
-                        elif u in held_alerts and u["class"] in ("new_plan", "relisted"):
+                        elif u in held_alerts and u["class"] in ("price_cut", "lane_feature", "new_plan", "relisted",
+                                                                  "listing"):
                             # its plan's ids, every report's (ruling ci-3-r10): each on a line, or its review's line
                             seen = {i for x in k["lines"] for i in x["source_ids"]}
                             self.assertTrue(all(i in seen or i.split("#")[0] in seen for i in u["source_ids"]))
