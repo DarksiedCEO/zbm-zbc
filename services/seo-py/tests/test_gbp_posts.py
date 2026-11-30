@@ -585,6 +585,7 @@ def test_a_matching_approval_plans_and_nothing_is_posted():
     r = gp.schedule(d, approval(d), "2026-12-10T11:00")
     assert (r.status, r.reason, r.publish_from, r.publish_until, r.posted, r.network_calls) == \
         ("planned", None, "2026-12-10T11:00", "2026-12-20T18:00", False, 0)
+    assert r.draft_sha256 == approval(d)["draft_sha256"] == gp._digest_of(d)
     r = gp.schedule(d, approval(d), NOW)
     assert r.publish_from == NOW
 
@@ -694,6 +695,166 @@ def test_an_offer_s_discount_part_must_be_the_template():
         bad = dataclasses.replace(d, summary_parts=parts, summary="".join(p for p, _r in parts))
         bad = dataclasses.replace(bad, draft_sha256=gp._digest_of(bad))
         assert gp.schedule(bad, approval(bad), "2026-12-10T11:00").reason == "draft_tampered", text
+
+
+class _AnyEq(str):
+    """sched_subclass.py (AEGIS round 5): a str subclass equal to anything."""
+    def __eq__(self, other):
+        return True
+
+    def __ne__(self, other):
+        return False
+
+    __hash__ = str.__hash__
+
+
+class _Falsy(str):
+    def __bool__(self):
+        return False
+
+    __hash__ = str.__hash__
+
+
+class _Sub(str):
+    pass
+
+
+def test_schedule_refuses_both_aegis_round_five_subclass_forgeries():
+    d = the_draft(update(details="Fresh pastries every morning"))
+    a = approval(d)
+    assert gp.schedule(d, a, "2026-12-10T11:00").status == "planned"
+    invented = "Everything off today only"
+    # A: content changed, checks blanked, the digest a str subclass equal to anything; the genuine approval and one
+    # naming an arbitrary digest
+    fa = dataclasses.replace(d, summary=invented, summary_parts=((invented, "pk:1#details"),),
+                             approver_checks=tuple(_AnyEq("") for _ in gp.APPROVER_CHECKS),
+                             draft_sha256=_AnyEq("0" * 64))
+    for appr in (a, approval(d, approval_id="apr:2", draft_sha256="f" * 64)):
+        r = gp.schedule(fa, appr, "2026-12-10T11:00")
+        assert (r.status, r.reason, r.draft_sha256) == ("refused", "draft_tampered", None)
+    # B: re-signed, a falsy title shown with the flag False and blank checks
+    e = the_draft(event(details=None))
+    fb = dataclasses.replace(e, title=_Falsy(e.title), free_text_present=False,
+                             approver_checks=tuple(_AnyEq("") for _ in gp.APPROVER_CHECKS))
+    fb = dataclasses.replace(fb, draft_sha256=gp._digest_of(fb))
+    assert gp.schedule(fb, approval(fb), "2026-12-10T11:00").reason == "draft_tampered"
+
+
+def _full_offer():
+    return the_draft(offer(discount={"percent": 15}, coupon_code="WINTER", terms="While supplies last",
+                           redeem_url=SITE + "redeem"))
+
+
+def _subclassed(d):
+    """Each str value of the draft, and each str element of its tuple fields, swapped for an equal str subclass."""
+    out = []
+    for f in dataclasses.fields(d):
+        v = getattr(d, f.name)
+        if type(v) is str:
+            out.append((f.name, _Sub(v)))
+        elif type(v) is tuple:
+            for i, x in enumerate(v):
+                if type(x) is str:
+                    out.append((f"{f.name}[{i}]", v[:i] + (_Sub(x),) + v[i + 1:]))
+                elif type(x) is tuple:
+                    for j, y in enumerate(x):
+                        if type(y) is str:
+                            inner = x[:j] + (_Sub(y),) + x[j + 1:]
+                            out.append((f"{f.name}[{i}][{j}]", v[:i] + (inner,) + v[i + 1:]))
+    return out
+
+
+@pytest.mark.parametrize("make", [_full_offer, lambda: the_draft(update(cta={"type": "BOOK", "url": SITE + "b"}))])
+def test_a_str_subclass_in_any_field_or_element_is_tampered_signed_or_not(make):
+    d = make()
+    assert gp.schedule(d, approval(d), "2026-12-10T11:00").status == "planned"
+    cases = _subclassed(d)
+    names = {n.split("[")[0] for n, _v in cases}
+    assert names >= {"client_id", "item_id", "kind", "language", "summary", "summary_parts", "window_start",
+                     "window_end", "draft_sha256", "facts", "approver_checks"}
+    assert names >= ({"title", "start", "start_time", "end", "end_time", "coupon_code", "terms", "redeem_url"}
+                     if d.kind == "offer" else {"cta"})
+    for name, value in cases:
+        bad = dataclasses.replace(d, **{name.split("[")[0]: value})
+        assert gp._digest_of(bad) == d.draft_sha256, name          # equal content: the old approval names it
+        r = gp.schedule(bad, approval(d), "2026-12-10T11:00")
+        assert (r.status, r.reason) == ("refused", "draft_tampered"), name
+        assert type(r.client_id) is str and type(r.item_id) is str
+
+
+@pytest.mark.parametrize("field, value", [
+    ("cta", ["BOOK", SITE + "b"]),
+    ("cta", ("BOOK", SITE + "b", None)),
+    ("facts", ["pk:1#cta", "pk:1#details"]),
+    ("approver_checks", list(gp.APPROVER_CHECKS)),
+    ("summary_parts", [("We are glad to serve our neighbors.", "pk:1#details")]),
+    ("free_text_present", 1),
+    ("approval_required", 1),
+    ("title", 5),
+    ("window_end", None),
+])
+def test_a_list_for_a_tuple_or_a_bool_like_value_is_tampered(field, value):
+    d = the_draft(update(cta={"type": "BOOK", "url": SITE + "b"}))
+    bad = dataclasses.replace(d, **{field: value})
+    assert gp.schedule(bad, approval(d), "2026-12-10T11:00").reason == "draft_tampered", field
+
+
+def test_aegis_round_five_list_cta_is_not_planned_and_a_plan_carries_its_digest():
+    """sched_plain.py (AEGIS round 5): a list cta has the same canonical JSON as the tuple, so the genuine approval
+    names its digest; it is refused before any comparison, and no plan can be changed after the check."""
+    d = the_draft(update(cta={"type": "BOOK", "url": SITE + "b"}))
+    lst = ["BOOK", SITE + "b"]
+    y = dataclasses.replace(d, cta=lst)
+    assert gp._digest_of(y) == d.draft_sha256
+    assert gp.schedule(y, approval(d), "2026-12-10T11:00").reason == "draft_tampered"
+    assert {f.name for f in dataclasses.fields(gp.ScheduleResult)} >= {"draft_sha256"}
+    r = gp.schedule(d, approval(d), "2026-12-10T11:00")
+    assert r.status == "planned" and r.draft_sha256 == approval(d)["draft_sha256"]
+
+
+def _resigned(d, **kw):
+    bad = dataclasses.replace(d, **kw)
+    return dataclasses.replace(bad, draft_sha256=gp._digest_of(bad))
+
+
+@pytest.mark.parametrize("make, changes", [
+    (lambda: the_draft(), {"window_end": "2027-06-01T00:00"}),                        # past the offer's end
+    (lambda: the_draft(), {"window_end": "2026-12-20T17:59"}),
+    (lambda: the_draft(), {"end_time": "23:00"}),                                   # end moved, window kept
+    (lambda: the_draft(), {"start_time": None, "end_time": None}),                  # an offer needs times
+    (lambda: the_draft(), {"start": "2026-12-21"}),                                 # start after end
+    (lambda: the_draft(), {"window_start": "2026-12-20T18:00"}),                    # window start at the end
+    (lambda: the_draft(), {"start": "2026-02-30"}),
+    (lambda: the_draft(), {"window_start": "soon"}),
+    (lambda: the_draft(event()), {"window_end": "2026-12-12T23:59"}),               # all-day: midnight after
+    (lambda: the_draft(event()), {"start_time": "18:00"}),                          # one time only
+    (lambda: the_draft(event(start_time="18:00", end_time="20:00")), {"window_end": "2026-12-13T00:00"}),
+    (lambda: the_draft(event(start_time="18:00", end_time="20:00")), {"end": None}),
+    (lambda: the_draft(update()), {"window_end": "2026-12-24T10:00"}),              # an update: seven days
+    (lambda: the_draft(update()), {"window_start": "2026-12-11T10:00"}),
+    (lambda: the_draft(update()), {"start": "2026-12-12", "end": "2026-12-12"}),   # an update takes no dates
+])
+def test_the_window_is_re_derived_and_a_re_signed_change_is_tampered(make, changes):
+    d = make()
+    assert gp.schedule(d, approval(d), "2026-12-10T11:00").status == "planned"
+    bad = _resigned(d, **changes)
+    assert gp.schedule(bad, approval(bad), "2026-12-10T11:00").reason == "draft_tampered", changes
+
+
+def test_a_draft_whose_window_start_moved_and_window_followed_is_consistent():
+    # the update rule: a re-signed update whose window start and end moved together is a different, consistent
+    # draft; only an approval naming its own digest plans it
+    d = the_draft(update())
+    moved = _resigned(d, window_start="2026-12-11T10:00", window_end="2026-12-18T10:00")
+    assert gp.schedule(moved, approval(d), "2026-12-10T11:00").reason == "approval_mismatch"
+    r = gp.schedule(moved, approval(moved), "2026-12-10T11:00")
+    assert (r.status, r.publish_from, r.publish_until) == ("planned", "2026-12-11T10:00", "2026-12-18T10:00")
+
+
+def test_the_exact_type_walk_covers_every_draft_field():
+    walked = set(gp._STR_FIELDS) | set(gp._OPT_STR_FIELDS) | set(gp._TUPLE_FIELDS) | set(gp._BOOL_FIELDS)
+    assert walked == {f.name for f in dataclasses.fields(gp.Draft)}
+    assert sum(map(len, (gp._STR_FIELDS, gp._OPT_STR_FIELDS, gp._TUPLE_FIELDS, gp._BOOL_FIELDS))) == len(walked)
 
 
 def test_the_digest_covers_exactly_the_published_fields():

@@ -107,10 +107,14 @@ approves every draft before any schedule, and nothing is posted.
 
 Schedule (``schedule``): a draft is planned only with an approval record whose client id, item id and
 ``draft_sha256`` equal the draft's, decision ``approved``, a named approver, an approval id not already spent, and a
-``now`` before the draft's window end. First (``draft_tampered``): the draft's digest is recomputed over every field
-(``DIGEST_FIELDS``), and the fields ``schedule`` and the approver rely on are re-derived from the draft's own content
-(``_consistent``: the summary parts' shape and source labels, the summary, the facts, ``free_text_present``,
-``approver_checks`` exactly ``APPROVER_CHECKS``, ``approval_required`` True). The re-derivation reads the draft, not
+``now`` before the draft's window end. First (``draft_tampered``): every Draft field, and every element of every tuple
+field, must have its exact type (``_exact_types``: ``type(x) is str``, ``is tuple``, ``is bool``, or None where the
+field allows None; a str subclass, a list for a tuple or a bool-like object is tampered), before any comparison; then
+the draft's digest is recomputed over every field (``DIGEST_FIELDS``), and the fields ``schedule`` and the approver rely
+on are re-derived from the draft's own content (``_consistent``: the summary parts' shape and source labels, the
+summary, the facts, ``free_text_present``, ``approver_checks`` exactly ``APPROVER_CHECKS``, ``approval_required``
+True, and the window: ``window_end`` from the post type and its dates and times exactly as ``draft_posts`` derives it,
+seven days after ``window_start`` for an update). A planned result carries the ``draft_sha256`` it was approved for. The re-derivation reads the draft, not
 the pack item, which ``schedule`` is not given. A named approver is plain text (rule 4's test) holding at least one letter or digit.
 The schedule is a plan, never a post: ``posted`` is always False.
 """
@@ -373,6 +377,7 @@ class ScheduleResult:
     reason: str | None
     publish_from: str | None
     publish_until: str | None
+    draft_sha256: str | None = None   # planned: the digest the approval named (the content planned); refused: None
     posted: bool = False              # always: a plan, never a post
     network_calls: int = 0
 
@@ -634,16 +639,71 @@ _DISCOUNT_TEXT = {lang: re.compile(r"(?:[1-9][0-9]?%|\$(?:0|[1-9][0-9]{0,2}(?:,[
                   for lang, tail in (("en", " off"), ("es", " de descuento"))}
 
 
+_STR_FIELDS = ("client_id", "item_id", "kind", "language", "summary", "window_start", "window_end", "draft_sha256")
+_OPT_STR_FIELDS = ("title", "start", "start_time", "end", "end_time", "coupon_code", "terms", "redeem_url")
+_TUPLE_FIELDS = ("summary_parts", "cta", "facts", "approver_checks")
+_BOOL_FIELDS = ("free_text_present", "approval_required")
+
+
+def _opt_str(v: object) -> bool:
+    return v is None or type(v) is str
+
+
+def _pair(v: object) -> bool:
+    """An exact tuple of an exact str and an exact str or None."""
+    return type(v) is tuple and len(v) == 2 and type(v[0]) is str and _opt_str(v[1])
+
+
+def _exact_types(d: Draft) -> bool:
+    """Every field of the draft, and every element of every tuple field, has its exact type: no str subclass, no
+    list for a tuple, no bool-like object. Checked before any comparison, so no field's own ``__eq__`` runs."""
+    if not all(type(getattr(d, f)) is str for f in _STR_FIELDS) or \
+            not all(_opt_str(getattr(d, f)) for f in _OPT_STR_FIELDS) or \
+            not all(type(getattr(d, f)) is bool for f in _BOOL_FIELDS):
+        return False
+    if type(d.summary_parts) is not tuple or not all(_pair(p) for p in d.summary_parts):
+        return False
+    if d.cta is not None and not _pair(d.cta):
+        return False
+    return all(type(getattr(d, f)) is tuple and all(type(x) is str for x in getattr(d, f))
+               for f in ("facts", "approver_checks"))
+
+
+def _window_end(d: Draft) -> int | None:
+    """The window end re-derived from the draft's post type and its dates and times exactly as ``draft_posts`` does
+    (an offer to its end date and end time, a timed event to its end date and end time, an all-day event to midnight
+    after its end date, an update seven days after ``window_start``), in minutes; None when the stored
+    ``window_end`` differs, the dates and times do not have the shape ``draft_posts`` drafts for that kind, the item's
+    start is not before its end, or ``window_start`` is not before the end."""
+    try:
+        ws = _now(d.window_start)
+        dated = (d.start, d.start_time, d.end, d.end_time)
+        if d.kind == "update":
+            if dated != (None, None, None, None):
+                return None
+            end = ws + UPDATE_WINDOW_DAYS * 1440
+        else:
+            s, e = _date(d.start, "start"), _date(d.end, "end")
+            st, et = _time(d.start_time, "start_time"), _time(d.end_time, "end_time")
+            if s is None or e is None or (st is None) != (et is None) or (d.kind == "offer" and st is None):
+                return None
+            start, end = _window({"kind": d.kind, "start": s, "end": e, "start_time": st, "end_time": et})
+            if start >= end or ws >= end:
+                return None
+    except ValueError:
+        return None
+    return end if d.window_end == _stamp(end) else None
+
+
 def _consistent(d: Draft) -> bool:
     """The fields ``schedule`` and the approver rely on, re-derived from the draft's own content and compared: the
     summary parts have exactly the shape ``draft_posts`` builds (an optional discount part that is the fixed template,
     the joiner only between it and a details part, each labelled with this draft's item id), the summary is their
     join, the facts are the labels plus the shown fields, ``free_text_present`` is re-derived, the approver checks
-    are exactly ``APPROVER_CHECKS`` and ``approval_required`` is True."""
+    are exactly ``APPROVER_CHECKS``, ``approval_required`` is True and the window is re-derived (``_window_end``).
+    Call it only on a draft that passed ``_exact_types``."""
     parts, iid = d.summary_parts, d.item_id
-    if type(parts) is not tuple or any(type(p) is not tuple or len(p) != 2 or type(p[0]) is not str for p in parts):
-        return False
-    if d.language not in LANGUAGES or d.kind not in KINDS:
+    if d.language not in LANGUAGES or d.kind not in KINDS or _window_end(d) is None:
         return False
     disc, det = (iid + "#discount", iid + "#details")
     shapes = ((), (disc,), (det,), (disc, None, det)) if d.kind == "offer" else ((), (det,))
@@ -661,7 +721,7 @@ def _consistent(d: Draft) -> bool:
                          {f"{iid}#{f}" for f in _SHOWN if shown[f] is not None}))
     free_text = bool(d.title) or bool(d.terms) or any(r == det for _p, r in parts)
     return d.facts == facts and d.free_text_present is free_text and \
-        type(d.approver_checks) is tuple and d.approver_checks == APPROVER_CHECKS and d.approval_required is True
+        d.approver_checks == APPROVER_CHECKS and d.approval_required is True
 
 
 def _draft(cid: str, lang: str, it: dict, now: int) -> Draft:
@@ -757,7 +817,9 @@ def schedule(draft: object, approval: object, now: object, spent: object = ()) -
     """A schedule plan for one draft, or a refusal (``SCHEDULE_REASONS``, in that order). ``approval`` is None or
     {approval_id, client_id, item_id, draft_sha256, approver, decision}; ``spent`` holds approval ids already used.
     An approval is caller data here: nothing in this module proves a person made it, so live wiring must check it
-    against the approval store first. Malformed input raises ValueError and nothing else."""
+    against the approval store first. A planned result carries the draft's ``draft_sha256`` (the approved digest). A
+    ``draft_tampered`` refusal echoes the draft's client id and item id only when each is an exact str (else "").
+    Malformed input raises ValueError and nothing else."""
     try:
         return _schedule(draft, approval, now, spent)
     except ValueError:
@@ -782,6 +844,11 @@ def _schedule(draft: object, approval: object, now: object, spent: object) -> Sc
         if type(a["approver"]) is not str or len(a["approver"]) > 200:
             raise ValueError("approval.approver must be a string of at most 200 characters")
 
+    if not _exact_types(draft):
+        cid, iid = draft.client_id, draft.item_id
+        return ScheduleResult(cid if type(cid) is str else "", iid if type(iid) is str else "", "refused",
+                              "draft_tampered", None, None)
+
     def refuse(reason: str) -> ScheduleResult:
         return ScheduleResult(draft.client_id, draft.item_id, "refused", reason, None, None)
 
@@ -799,11 +866,12 @@ def _schedule(draft: object, approval: object, now: object, spent: object) -> Sc
     name = approval["approver"]
     if not _plain(name) or not any(c.isalnum() for c in name):
         return refuse("approver_unnamed")
-    end = _now(draft.window_end)
-    if at >= end:
+    end = _window_end(draft)
+    if end is None or at >= end:      # end is never None here: _consistent passed
         return refuse("window_passed")
     start = max(at, _now(draft.window_start))
-    return ScheduleResult(draft.client_id, draft.item_id, "planned", None, _stamp(start), draft.window_end)
+    return ScheduleResult(draft.client_id, draft.item_id, "planned", None, _stamp(start), draft.window_end,
+                          draft_sha256=draft.draft_sha256)
 
 
 def publish(*_args: Any, **_kwargs: Any) -> dict:
