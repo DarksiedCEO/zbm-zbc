@@ -29,6 +29,7 @@ from . import (
     ci_gaps,
     ci_watch,
     common,
+    f1_voice,
     dm_responsiveness,
     dollar_range,
     f3_transcripts,
@@ -39,6 +40,7 @@ from . import (
     fix_exec,
     f6_bookings,
     frontdesk_sets,
+    gbp_posts,
     local_ops,
     pool_b,
     rank_serps,
@@ -79,10 +81,12 @@ SETS = (
     ("seo_c2_feed_page_pairs.jsonl", "seo_c2_answers.jsonl", feed_page.generate),
     ("fix_exec_scenarios.jsonl", "fix_exec_answers.jsonl", fix_exec.generate),
     ("after_hours_engagements.jsonl", "after_hours_answers.jsonl", after_hours.generate),
+    ("f1_calls.jsonl", "f1_answers.jsonl", f1_voice.generate),
     ("dm_responsiveness_engagements.jsonl", "dm_responsiveness_answers.jsonl", dm_responsiveness.generate),
     ("seo_l3_businesses.jsonl", "seo_l3_answers.jsonl", ask_maps.generate),
     ("f6_booking_requests.jsonl", "f6_answers.jsonl", f6_bookings.generate),
     ("rr_p2_stores.jsonl", "rr_p2_answers.jsonl", rr_reconcile.generate),
+    ("seo_l2_packs.jsonl", "seo_l2_answers.jsonl", gbp_posts.generate),
     ("rr_p3_requests.jsonl", "rr_p3_answers.jsonl", dollar_range.generate),
 )
 
