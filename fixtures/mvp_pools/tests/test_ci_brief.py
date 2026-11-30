@@ -88,8 +88,7 @@ class Planted(unittest.TestCase):
                 self.assertEqual({u["class"] for u in unlinked}, {"price_cut", "lane_feature", "funding"})
                 urls = [p["url"] for p in pages if isinstance(p["url"], str)]
                 self.assertTrue(any("#" in u for u in urls) and any(u.startswith("HTTPS://") for u in urls))
-                self.assertTrue(any(u.startswith("https://192.0.2.") for u in urls))
-                self.assertTrue(any(p["competitor"] == "Smith.ai" for p in pages))
+                self.assertTrue(any(u.endswith("?token=fixture") for u in urls))
                 self.assertTrue(any(p["suggested_bar"] and '"' in p["suggested_bar"] for p in props))
                 lanes = [x for b in bundles for x in b["lane"]["ours"]]
                 self.assertTrue(any(x != x.lower() for x in lanes) and any(x == x.lower() for x in lanes))
@@ -150,9 +149,6 @@ class NegativeControls(unittest.TestCase):
         """A rule that refuses what CI-2 accepts (a fragment, an upper-case scheme) disagrees with the key."""
         real = ci_brief_oracle.usable
         self.assertTrue(self._disagrees("usable", lambda u: real(u) and "#" not in u and u.startswith(("http:", "https:"))))
-
-    def test_no_parity_name_exemption(self):
-        self.assertTrue(self._disagrees("PARITY_NAMES", ()))
 
     def test_no_plan_or_text_shape_rule(self):
         for rule, plain in (("clean_plan", ci_brief_oracle.clean), ("clean_text", lambda t, _h: ci_brief_oracle.clean(t))):

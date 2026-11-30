@@ -15,9 +15,10 @@ price-rise lines each, so the 450-word cap must overflow):
 - not urgent: a price rise; a feature outside our lane; a removed lane feature; a new and a removed plan; a terms
   change whose text says "price cut"; a feature in neither lane list holding a quote mark (printed, a person checks);
   a plan name that looks like a domain or a path and a feature holding a domain or a path (held for a person); a
-  plan on a page of CI-2's parity competitor "Smith.ai" (printed: the domain check exempts CI-2's names); a price cut
-  and an unreadable version on ``needs_review`` reports (a person checks, never an alert);
-- missing links: a page with no address, a page with no record, an ``ftp://`` address, an IP-literal address, an
+  price cut and an unreadable version on ``needs_review`` reports (a person checks, never an alert). CI-2's parity
+  competitor "Smith.ai" is not planted: the fixture scan refuses a real domain (the agent's own tests cover it);
+- missing links: a page with no address, a page with no record, an ``ftp://`` address, an address with a credential
+  key in its query (CI-1's reader refuses it; the fixture scan refuses IP literals, so none is planted), an
   event with no address and one with an ``ftp://`` address (each dropped; each is an urgent kind, so each is also an
   alert with no link);
 - duplicates: a report and a proposal given twice; the same price rise on two pages of one competitor;
@@ -77,7 +78,7 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "p_competitor", "p_held", "andre_bare", "p_no_evidence", "held_name", "held_competitor", "two_pages", "noise",
          "review_proposal", "long_reason", "long_competitor", "overlong_competitor", "domain_competitor",
          "bad_proposal", "bad_event", "bad_page", "bad_report", "conflict_event", "held_plan", "held_feature",
-         "parity_competitor", "p_quote", "frag_link", "upper_link", "ip_link")
+         "p_quote", "frag_link", "upper_link", "cred_link")
 LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
               ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
                "hours. " * 3).strip())
@@ -108,7 +109,7 @@ class _Bundle:
         comp = competitor or self.competitor()
         address = {"plain": f"https://{host}/{kind}", "none": None, "ftp": f"ftp://{host}/{kind}",
                    "fragment": f"https://{host}/{kind}#plans", "upper": f"HTTPS://{host}/{kind}",
-                   "ip": f"https://192.0.2.{j % 250 + 1}/{kind}"}[url]
+                   "cred": f"https://{host}/{kind}?token=fixture"}[url]
         if record:
             self.pages.append({"page_id": pid, "competitor": comp, "url": address})
         return pid, comp, address
@@ -265,13 +266,13 @@ def _plant(b: _Bundle, kind: str) -> None:
         eid = b.event("funding", b.competitor(), url="none" if kind == "event_no_link" else "ftp")
         b.dropped.append({"source_id": eid, "code": "no_link" if kind == "event_no_link" else "link_unusable"})
         b.unlinked.append({"class": "funding", "source_id": eid})
-    elif kind in ("frag_link", "upper_link", "ip_link"):
+    elif kind in ("frag_link", "upper_link", "cred_link"):
         pid, _, _ = b.page("changelog" if kind == "upper_link" else "pricing",
-                           url={"frag_link": "fragment", "upper_link": "upper", "ip_link": "ip"}[kind])
+                           url={"frag_link": "fragment", "upper_link": "upper", "cred_link": "cred"}[kind])
         lane = kind == "upper_link"
         cid = b.changed(pid, [{"type": "new_feature", "feature": s.pick(OURS)} if lane else _price(s, False)])
         cls = "lane_feature" if lane else "price_cut"
-        if kind == "ip_link":                               # CI-2 refuses an IP literal: dropped, alerted with no link
+        if kind == "cred_link":                             # CI-2 refuses a credential key: dropped, alerted, no link
             b.dropped.append({"source_id": cid[0], "code": "link_unusable"})
             b.unlinked.append({"class": cls, "source_id": cid[0]})
         else:
@@ -282,17 +283,13 @@ def _plant(b: _Bundle, kind: str) -> None:
         b.line("person_checks", cid)                        # printed in switched quotes; in neither lane list
     elif kind == "held_plan":
         pid, _, _ = b.page()
-        cid = b.changed(pid, [{"type": "new_plan", "plan": s.pick(("Pro/Team", "Team.Plus", "rival.test"))}])
+        cid = b.changed(pid, [{"type": "new_plan", "plan": s.pick(("Pro/Team", "team.test", "rival.test"))}])
         b.line("person_checks", cid)
     elif kind == "held_feature":
         pid, _, _ = b.page()
         feature = s.pick(("Export to /reports", "Sync with rival.test", "Reports/daily/csv"))
         cid = b.changed(pid, [{"type": "removed_feature", "plan": "Pro", "feature": feature}])
         b.line("person_checks", cid)
-    elif kind == "parity_competitor":
-        pid, _, _ = b.page(competitor="Smith.ai")
-        cid = b.changed(pid, [{"type": "new_plan", "plan": f"Plan {100 + b._next()}"}])
-        b.line("changes", cid)
     elif kind == "held_competitor":
         pid, _, _ = b.page(competitor=f'Rival "{b.names[0]}" Co')
         cid = b.changed(pid, [_price(s, False)])
