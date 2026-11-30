@@ -1095,3 +1095,34 @@ def test_the_spec_bars_on_the_dev_seeds():
                 for f in d.facts:
                     assert f.startswith(r.item_id + "#") and f.rsplit("#", 1)[1] in it
         assert n >= 200, (seed, n)
+
+
+def test_round6_spent_container_with_a_faking_metaclass_is_refused():
+    """AEGIS round 6: a container class whose metaclass fakes == must not pass the spent type check."""
+    class Meta(type):
+        def __eq__(cls, other):
+            return True
+
+        def __hash__(cls):
+            return 0
+
+    class Spent(metaclass=Meta):
+        def __iter__(self):
+            return iter(())
+
+        def __contains__(self, item):
+            return False
+
+    with pytest.raises(ValueError):
+        gp.schedule(object.__new__(gp.Draft), approval={}, now="2026-12-01T09:00", spent=Spent())
+
+
+@pytest.mark.parametrize("bad", ["٢٠٢٦-١٢-٠٥", "２０２６-１２-０５"])
+def test_round6_dates_must_use_ascii_digits(bad):
+    """AEGIS round 6: only ASCII digits are dates, so nothing is silently reformatted."""
+    assert gp._DATE.fullmatch(bad) is None
+
+
+@pytest.mark.parametrize("bad", ["1٨:00", "１８:００"])
+def test_round6_times_must_use_ascii_digits(bad):
+    assert gp._TIME.fullmatch(bad) is None

@@ -165,9 +165,9 @@ MAX_TEXT = 4000             # characters in any free-text field; longer is malfo
 MAX_CENTS = 10 ** 8
 
 _ID = re.compile(r"[!-~]{1,128}")
-_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
-_TIME = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
-_NOW = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})")
+_DATE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
+_TIME = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
+_NOW = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2})")
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 _WEBSITE = re.compile(r"https://(" + _HOST.pattern + r")/")
 _URL = re.compile(r"https://(" + _HOST.pattern + r")(?:/[!-~]*)?")
@@ -832,7 +832,9 @@ def _schedule(draft: object, approval: object, now: object, spent: object) -> Sc
     if type(draft) is not Draft:
         raise ValueError("schedule takes a Draft")
     at = _now(now)
-    if type(spent) not in (tuple, list, frozenset, set) or any(type(s) is not str for s in spent):
+    # exact identity checks: a `type(x) in (...)` test would compare classes with ==, which a metaclass can fake
+    if not (type(spent) is tuple or type(spent) is list or type(spent) is frozenset or type(spent) is set) \
+            or any(type(s) is not str for s in spent):
         raise ValueError("spent must be a collection of approval ids")
     if approval is not None:
         a = _obj(approval, "approval", _APPROVAL_KEYS)
