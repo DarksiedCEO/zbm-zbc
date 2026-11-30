@@ -150,10 +150,12 @@ class RoundFour(unittest.TestCase):
                     for u in k["urgent"]:
                         if u in held_alerts and u["class"] == "incomplete":       # keyed by report ids
                             self.assertTrue(all("#" not in i for i in u["source_ids"]))
-                        elif u in held_alerts and u["class"] in ("price_cut", "lane_feature", "relisted"):
+                        elif u in held_alerts and u["class"] in ("price_cut", "lane_feature"):
                             self.assertTrue(any(set(u["source_ids"]) <= set(ids) for ids in person))
-                        elif u in held_alerts and u["class"] == "new_plan":     # its plan's ids, on any line
-                            self.assertTrue(set(u["source_ids"]) <= {i for x in k["lines"] for i in x["source_ids"]})
+                        elif u in held_alerts and u["class"] in ("new_plan", "relisted"):
+                            # its plan's ids, every report's (ruling ci-3-r10): each on a line, or its review's line
+                            seen = {i for x in k["lines"] for i in x["source_ids"]}
+                            self.assertTrue(all(i in seen or i.split("#")[0] in seen for i in u["source_ids"]))
                 two = [k for k in key if any(
                     a["section"] == b["section"] == "urgent" and a is not b and
                     {i.split("#")[0] for i in a["source_ids"]} == {i.split("#")[0] for i in b["source_ids"]}

@@ -64,6 +64,11 @@ price-rise lines each, so the 450-word cap must overflow):
   an event id is not planted (the fixture scan holds each id field to its own prefix). The door's
   reading of OrderedDicts, str subclasses and deep values is not planted (JSON fixtures hold none); the agent's tests
   cover it;
+- round 10 (lead ruling ci-3-r10): listing alerts read every report: the plan listed only on a review now gets its
+  "new_plan" alert, the new-plan-then-review plant's alert carries the review's change too, and a plan removed on a
+  review and listed again on a changed report gets its "relisted" alert (held per plan, no name). Mapping-form reports
+  and out-of-bound numbers are not planted (the pool's reports become CI-1 objects; JSON holds no such numbers here);
+  the agent's tests cover them;
 - malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
   an event with an unknown kind, a registry entry with no competitor name (its change then has no page), a report
   whose change carries an extra field, and two events under one id with different amounts (both dropped).
@@ -114,7 +119,8 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "week_plan_blip", "week_feature_blip", "week_entry_blip", "week_cut_delist", "week_review", "week_disagree",
          "week_gap", "week_relist", "week_two_reasons", "week_entry_return", "week_toggle3", "week_self_ref",
          "gap_no_change", "entry_case", "plan_rename", "feature_recase", "feature_recase_drop",
-         "review_new_plan", "event_copy_mix", "proposal_conflict", "report_conflict", "new_plan_then_review")
+         "review_new_plan", "event_copy_mix", "proposal_conflict", "report_conflict", "new_plan_then_review",
+         "review_removed_then_new")
 LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
               ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
                "hours. " * 3).strip())
@@ -547,8 +553,9 @@ def _plant(b: _Bundle, kind: str) -> None:
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)
         b.counts["baseline"] += 1
-        b.line("person_checks", [b.report(pid, 1, "needs_review", [{"type": "new_plan", "plan": f"Plan {s.between(4, 9)}"}],
-                                          [R_REST], 0)])
+        rid = b.report(pid, 1, "needs_review", [{"type": "new_plan", "plan": f"Plan {s.between(4, 9)}"}], [R_REST], 0)
+        b.line("person_checks", [rid])
+        b.alert("new_plan", [f"{rid}#0"])                     # listing alerts read every report (ruling ci-3-r10)
     elif kind == "event_copy_mix":                      # one valid funding copy, one invalid acquisition copy: both go
         comp = b.competitor()
         eid = b.event("funding", comp)
@@ -579,7 +586,17 @@ def _plant(b: _Bundle, kind: str) -> None:
         v2 = b.report(pid, 2, "needs_review", [{"type": "removed_plan", "plan": name}], [R_REST], 1)
         b.line("person_checks", [f"{v1}#0"])                  # held per plan, no plan named
         b.line("person_checks", [v2])
-        b.alert("new_plan", [f"{v1}#0"])                      # still alerted, with no claim
+        b.alert("new_plan", [f"{v1}#0", f"{v2}#0"])           # still alerted, with no claim; every report's change
+    elif kind == "review_removed_then_new":             # removed on a review, listed again on a changed report
+        pid, _, _ = b.page()
+        plan = s.pick(PLANS)
+        b.report(pid, 0, "baseline", [], [], None)
+        b.counts["baseline"] += 1
+        v1 = b.report(pid, 1, "needs_review", [{"type": "removed_plan", "plan": plan}], [R_REST], 0)
+        v2 = b.report(pid, 2, "changed", [{"type": "new_plan", "plan": plan}], [], 1)
+        b.line("person_checks", [v1])                         # the review line
+        b.line("person_checks", [f"{v2}#0"])                  # held per plan, no plan named
+        b.alert("relisted", [f"{v1}#0", f"{v2}#0"])           # removed and listed again: always alerted
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)

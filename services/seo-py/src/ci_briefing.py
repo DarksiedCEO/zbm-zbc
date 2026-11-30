@@ -9,8 +9,14 @@ is False and there is no send code); the output is text only.
 
 **The door** (lead ruling ci-3-r9 item 1). Before anything else, the bundle is read ITERATIVELY (no recursion) into
 plain JSON values: any Mapping becomes a dict with str keys, a list or tuple a list, a str subclass a str; None,
-bool, int and float are kept only as those exact types (an int or float subclass, or any other type, is not read).
-Each record (a registry entry, a report's six fields, a proposal, an event) is read on its own, at most
+bool, int and float are kept only as those exact types (an int or float subclass, or any other type, is not read);
+an int past ±10^15 (``MAX_INT``) or a float that is not finite (NaN, infinity) is not read either (ruling ci-3-r10
+item 3). Copies are compared on the values so read, iteratively, and a comparison that fails reads as "not the
+same" (the id's copies are dropped alone).
+A report record that is not a CI-1 ``VersionReport`` but whose page id and version read as text and a whole number
+(a Mapping's keys or an object's attributes) is unreadable yet keeps that id: it groups with that id's copies, drops
+them, and makes its page incomplete; only a record with no readable id is named by its place (``reports[3]``; ruling
+ci-3-r10 item 2). Each record (a registry entry, a report's six fields, a proposal, an event) is read on its own, at most
 ``MAX_DEPTH`` (32) levels deep and ``MAX_NODES`` values (``MAX_REPORT_NODES`` for a report), within a bundle-wide
 ``MAX_TOTAL_NODES``; a record past any of them, or holding a key that is not text, is malformed (dropped alone),
 never the bundle. From then on every check sees only plain dicts, lists and strs.
@@ -150,19 +156,21 @@ plan's price and features this week are not stated; a person checks"), and one a
 changes, numberless as above ("... a person checks this week's changes to a plan on this page."). When a
 ``needs_review`` version changes the plan, the line names no plan and makes no listing claim ("a plan on it is changed
 by a version of this page that CI-1 asks a person to check"; ruling ci-3-r8 item 2). Every alert below is said of
-the page, never of the competitor, which may list the plan on another page (ruling ci-3-r8 item 1), and is built only
-from changes on ``changed`` reports, its sources those changes alone (ruling ci-3-r8 item 2). A plan removed and
-later listed again (a removal and a later listing, both on changed reports) also alerts once, always, because CI-1's ``new_plan`` carries no price or feature, so what they did
+the page, never of the competitor, which may list the plan on another page (ruling ci-3-r8 item 1). These listing
+alerts read the plan's ``new_plan`` and ``removed_plan`` changes from EVERY version of the complete chain, changed or
+``needs_review`` (ruling ci-3-r10 item 1, replacing r8 item 2's changed-only scope for them; the numbered lines stay
+built from changed reports only), and their sources are every change id of the plan's items. A plan removed and
+later listed again (in any mix of statuses) also alerts once, always, because CI-1's ``new_plan`` carries no price or feature, so what they did
 is hidden (ruling ci-3-r6 item 1): "URGENT (plan relisted): <competitor> — this page's "P" plan was removed and listed
 again this week; a person checks. Source: <link>" (the plan named only when the plan rule prints it, else "a plan on
-this page"; class ``relisted``; its source ids every changed-report change id of the plan's items; with no usable
+this page"; class ``relisted``; with no usable
 link, the link-unusable form). Any plan the page's latest version lists and the week's start did not (its first and
-last listing changes both list it and both are on changed reports: new, renamed, moved from another page, re-cased)
+last listing changes both list it, whatever their reports' status: new, renamed, moved from another page, re-cased)
 also alerts once, always (ruling ci-3-r7 item 1): "URGENT (new plan listed): <competitor> — this page now lists a "P"
 plan it did not list at the start of the week; a person checks. Source: <link>" ("a plan" when the plan rule refuses
-the name; class ``new_plan``; its source ids every changed-report change id of the plan's items; with no usable
-link, the link-unusable form). A plan newly listed on a changed report and later touched by a ``needs_review``
-version keeps that class: "URGENT (new plan listed): <competitor> — a plan on this page is changed by a version of
+the name; class ``new_plan``; with no usable
+link, the link-unusable form). A plan newly listed on a changed report, later touched by a ``needs_review`` version
+and not listed at the end keeps that class: "URGENT (new plan listed): <competitor> — a plan on this page is changed by a version of
 this page that CI-1 asks a person to check; a person checks. Source: <link>" (no plan named, no listing claimed;
 ruling ci-3-r9 item 3). A feature on a plan is listed or
 not by its case variants together (ruling ci-3-r7 item 2): each exact text keeps its own state (before its first
@@ -234,7 +242,7 @@ index (``reports[3]``, ``events[3]``) in ``dropped`` and, for an event, in its a
 
 from __future__ import annotations
 
-import json
+import math
 import re
 import unicodedata
 from collections.abc import Mapping
@@ -561,6 +569,7 @@ def _report_key(r: object):
 
 
 # ---------------------------------------------------------------- the door (ruling ci-3-r9 item 1)
+MAX_INT = 10 ** 15         # the largest integer the door reads (CI-1's prices and versions, CI-3's amounts are far below)
 MAX_DEPTH = 32              # the deepest a record may nest (a report's change value sits at depth 4)
 MAX_NODES = 1_000           # values in one registry entry, proposal or event (CI-2's records hold about a dozen)
 MAX_REPORT_NODES = 8 * MAX_CHANGES + 1_000     # values in one report: up to MAX_CHANGES changes of a few fields
@@ -586,7 +595,15 @@ def _plain(value: object, max_nodes: int, budget: list) -> object:
         budget[0] -= 1
         if nodes > max_nodes or depth > MAX_DEPTH or budget[0] < 0:
             raise _Unreadable("too deep or too large")
-        if x is None or type(x) in (bool, int, float):
+        if x is None or type(x) is bool:
+            into[at] = x
+        elif type(x) is int:
+            if not -MAX_INT <= x <= MAX_INT:               # past it, a value no producer writes (ruling ci-3-r10 item 3)
+                raise _Unreadable("an integer out of bounds")
+            into[at] = x
+        elif type(x) is float:
+            if not math.isfinite(x):                       # NaN and infinities: no JSON number
+                raise _Unreadable("a number JSON cannot hold")
             into[at] = x
         elif isinstance(x, str):
             into[at] = str.__str__(x)
@@ -630,8 +647,28 @@ def _report_fields(r: object, budget: list):
 
 
 def _same(a: object, b: object) -> bool:
-    """Two plain records are the same record: identical JSON with sorted keys (so True is not 1, nor 1.0 1)."""
-    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+    """Two plain records (already read at the door) are the same record: the same exact types all the way down (so
+    True is not 1, nor 1.0 1) and equal values, compared ITERATIVELY. Any error reads as "not the same", so it drops
+    that id's copies alone (ruling ci-3-r10 item 3)."""
+    try:
+        stack = [(a, b)]
+        while stack:
+            x, y = stack.pop()
+            if type(x) is not type(y):
+                return False
+            if type(x) is dict:
+                if x.keys() != y.keys():
+                    return False
+                stack.extend((x[k], y[k]) for k in x)
+            elif type(x) is list:
+                if len(x) != len(y):
+                    return False
+                stack.extend(zip(x, y))
+            elif x != y:
+                return False
+        return True
+    except Exception:                               # noqa: BLE001 - not the same: the id is dropped whole
+        return False
 
 
 def _shallow_id(record: object, where: str):
@@ -639,8 +676,13 @@ def _shallow_id(record: object, where: str):
     copies still group by id: a report's page id and version, a proposal's or an event's id."""
     out: dict = {}
     try:
-        if where == "reports" and type(record) is cw.VersionReport:
-            pid, v = record.page_id, record.version
+        if where == "reports":
+            # a CI-1 report, or any record whose page id and version read as plain text and a whole number (a Mapping's
+            # keys or an object's attributes), groups with that id's copies (ruling ci-3-r10 item 2)
+            if isinstance(record, Mapping):
+                pid, v = record.get("page_id"), record.get("version")
+            else:
+                pid, v = getattr(record, "page_id", None), getattr(record, "version", None)
             out = {"page_id": str.__str__(pid) if isinstance(pid, str) else None, "version": v if type(v) is int else None}
         elif isinstance(record, Mapping):
             k = "proposal_id" if where == "proposals" else "event_id"
@@ -1327,19 +1369,22 @@ def _brief(bundle: object) -> Briefing:
 
     # a plan the latest version lists and the week's start did not (new, renamed, moved, re-cased): CI-1's new_plan
     # carries no price or feature, so one numberless alert, always (ruling ci-3-r7 item 1)
-    # only from changes on ``changed`` reports: the first and the last listing change of the plan both list it and both
-    # are on changed reports, and the alert's sources are changed-report changes only (ruling ci-3-r8 item 2)
+    # the plan's listing changes are read from EVERY version of the complete chain, changed or needs_review (ruling
+    # ci-3-r10 item 1, replacing r8 item 2's changed-only scope for these numberless alerts); the numbered lines stay
+    # built from changed reports only
     for (pid, key), ms in sorted(members.items(), key=lambda kv: kv[1][0][4]):
-        if key[0] != "plan" or ms[0][3]["type"] != "new_plan" or ms[0][2] != "changed":
+        if key[0] != "plan" or ms[0][3]["type"] != "new_plan":
             continue
         group = [m for (p2, k2), ms2 in members.items() if p2 == pid and k2[0] in ("plan", "price", "feature")
                  and k2[1] == key[1] for m in ms2]
-        # newly listed on a changed report, then touched by a needs_review version: it keeps its class, alerted with
-        # no plan and no listing claim, as a price cut is (ruling ci-3-r9 item 3)
-        reviewed_later = any(m[2] != "changed" and m[0] > ms[0][0] for m in group)
-        if not reviewed_later and (ms[-1][3]["type"] != "new_plan" or ms[-1][2] != "changed"):
+        listed_at_end = ms[-1][3]["type"] == "new_plan"
+        # newly listed on a changed report, then touched by a needs_review version, and not listed at the end: it keeps
+        # its class, alerted with no plan and no listing claim, as a price cut is (ruling ci-3-r9 item 3)
+        reviewed_later = not listed_at_end and ms[0][2] == "changed" and \
+            any(m[2] != "changed" and m[0] > ms[0][0] for m in group)
+        if not listed_at_end and not reviewed_later:
             continue
-        ids = sorted(m[4] for m in group if m[2] == "changed")
+        ids = sorted(m[4] for m in group)
         page = pages.get(pid)
         if page is not None and page["url"] is not None and usable_link(page["url"]):
             held_alerts.append(_held_alert("new_plan", page["competitor"], NEW_PLAN_REVIEWED, ids, page["url"])
@@ -1360,16 +1405,15 @@ def _brief(bundle: object) -> Briefing:
         reviewed_plan = any(m[2] != "changed" for m in ms)
         why = (PLAN_REVIEWED if reviewed_plan else PLAN_RELISTED if types[-1] == "new_plan" else
                PLAN_LISTED_REMOVED if "new_plan" in types else PLAN_REMOVED)
-        ctypes = [m[3]["type"] for m in ms if m[2] == "changed"]
         group = [m for (p2, k2), ms2 in members.items() if p2 == pid and k2[0] in ("plan", "price", "feature")
                  and k2[1] == key[1] for m in ms2]
         quiet.update(m[4] for m in group)
         live = [m for m in group if m[2] == "changed"]
         held_plans.add((pid, key[1]))
-        if "removed_plan" in ctypes and "new_plan" in ctypes[ctypes.index("removed_plan"):]:
-            # removed and listed again: CI-1's new_plan carries no price or feature, so whatever the plan's price and
-            # features did is hidden; one numberless alert always (ruling ci-3-r6 item 1)
-            rel_ids = sorted(m[4] for m in group if m[2] == "changed")
+        if "new_plan" in types[types.index("removed_plan"):]:
+            # removed and listed again, in any mix of statuses (ruling ci-3-r10 item 1): CI-1's new_plan carries no
+            # price or feature, so whatever the plan's price and features did is hidden; one numberless alert always
+            rel_ids = sorted(m[4] for m in group)
             page = pages.get(pid)
             if page is not None and page["url"] is not None and usable_link(page["url"]):
                 held_alerts.append(_relist_alert(page["competitor"], key[1], rel_ids, page["url"]))
