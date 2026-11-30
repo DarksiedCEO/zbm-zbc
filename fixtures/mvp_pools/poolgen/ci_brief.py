@@ -1,0 +1,296 @@
+"""CI briefing bundles for CI-3 (weekly briefing writer): 40 fictional weekly bundles per seed.
+
+Each bundle is what CI-3 receives for one week: CI-1 version reports (the records ``change_watcher.watch`` returns,
+written as JSON objects: ``changes`` and ``reasons`` as lists), the page records behind them (competitor name and the
+address CI-1 read, or no address), CI-2 proposals (exactly CI-2's ten fields), news events (funding, acquisitions)
+and the lane table (our features and features outside our lane).
+
+Planted per seed (each kind at least once; dealt over 37 normal bundles; 3 more "big" bundles carry 70 or more
+price-rise lines each, so the 450-word cap must overflow):
+- urgent: a price cut; a new feature in our lane on a pricing plan and on a changelog (the lane sometimes written in
+  another case); funding with and without an amount; an acquisition both ways; a price cut beside two other changes
+  in one report; the same funding reported twice under two ids (one line, two sources); a price cut on a page whose
+  competitor name cannot be printed (held, still urgent);
+- not urgent: a price rise; a feature outside our lane; a removed lane feature; a new and a removed plan; a terms
+  change whose text says "price cut"; a feature in neither lane list (a person checks); a name holding a quote mark
+  (held); a price cut and an unreadable version on ``needs_review`` reports (a person checks, never an alert);
+- missing links: a page with no address, a page with no record, an ``ftp://`` address, an event with no address and
+  one with an ``ftp://`` address (each dropped);
+- duplicates: a report and a proposal given twice; the same price rise on two pages of one competitor;
+- proposals: propose, andre_decides, no_gap; one naming a change not in the bundle, one whose evidence link is not
+  the change's link, one naming another competitor (each dropped); one holding a quote mark (held);
+- noise: baseline, no_change and refused versions, which make no line.
+
+The key per bundle: urgent lines (class and source ids), every line (section and source ids, in briefing order),
+dropped records (id and code), duplicate ids, and the counts. It is written from what was planted, never from text.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+from . import common
+from .common import Stream
+
+POOL_ID = "ci-brief"
+BUNDLES, BIG = 37, 3
+SECTIONS = ("urgent", "changes", "proposals", "andre_decides", "person_checks")
+
+OURS = ("Missed-call text-back", "Review requests", "AI receptionist", "Listing sync", "Rank tracking", "Call tracking")
+NOT_OURS = ("Payments by text", "Zapier integration", "Team inbox", "Web chat", "Reporting dashboard")
+UNKNOWN = ("Spanish support", "Booking widget", "Auto-replies", "Two-way texting")
+NAMES = ("Alder", "Birch", "Cedar", "Dogwood", "Elm", "Fir", "Ginkgo", "Hazel", "Ironwood", "Juniper", "Kapok",
+         "Larch", "Maple", "Nutmeg", "Oak", "Pine", "Quince", "Rowan", "Spruce", "Teak", "Upas", "Viburnum", "Willow",
+         "Yew", "Zelkova", "Aspen", "Beech", "Cypress", "Ebony", "Hemlock", "Linden", "Magnolia", "Olive", "Poplar",
+         "Redwood", "Sequoia", "Tamarack", "Walnut", "Acacia", "Banyan", "Catalpa", "Holly", "Laurel", "Mesquite")
+HOLDCOS = ("Northgate Holdings", "Bluefield Partners", "Harbor Lane Capital", "Summit Ridge Group")
+PLANS = ("Starter", "Pro", "Elite")
+TERMS = ("Month to month. Cancel anytime.", "12-month agreement required.", "Annual plan billed upfront.",
+         "Price cut for annual plans: billed yearly.")
+AGENTS = ("RR-F2", "SEO-L4", "SEO-L1", "RR-S3", "SEO-X2")
+# CI-1's reason sentences, copied (the pool never imports the service; a wrong copy fails the agent's own test)
+R_REST = "something outside the known page sections changed; a person checks"
+R_UNREADABLE = "the page cannot be read in the fixed form; a person checks"
+R_ROBOTS = "the capture does not show robots rules allowed it: the watcher never fetches beyond robots rules"
+
+KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", "unknown_lane", "removed_lane",
+         "new_plan", "removed_plan", "terms_trap", "multi", "review_cut", "review_unreadable", "funding",
+         "funding_no_amount", "acquired", "acquired_by", "event_twice", "report_dup", "proposal_dup", "no_link",
+         "no_page", "ftp_link", "event_no_link", "event_ftp", "propose", "andre", "no_gap", "p_unknown", "p_link",
+         "p_competitor", "p_held", "held_name", "held_competitor", "two_pages", "noise")
+
+
+class _Bundle:
+    def __init__(self, seed: str, i: int, s: Stream) -> None:
+        self.seed, self.i, self.s = seed, i, s
+        self.pages, self.reports, self.proposals, self.events = [], [], [], []
+        self.lines, self.dropped, self.duplicates = [], [], []
+        self.counts = {"baseline": 0, "no_change": 0, "refused": 0, "no_gap": 0}
+        self.n = 0
+        self.names = s.shuffled(NAMES)
+
+    def _next(self) -> int:
+        self.n += 1
+        return self.n
+
+    def competitor(self) -> str:
+        """A name no other draw in this bundle has (so no two records merge unless a plant means them to)."""
+        k = self._next()
+        return "Rival " + self.names[k % len(self.names)] + ("" if k < len(self.names) else f" {k}")
+
+    def page(self, kind: str = "pricing", url: object = "plain", record: bool = True, competitor: str = None):
+        j = self._next()
+        pid = common.opaque_id("page", self.seed, "cib", self.i, j)
+        host = f"rival-{pid[-6:]}.test"
+        comp = competitor or self.competitor()
+        address = {"plain": f"https://{host}/{kind}", "none": None, "ftp": f"ftp://{host}/{kind}"}[url]
+        if record:
+            self.pages.append({"page_id": pid, "competitor": comp, "url": address})
+        return pid, comp, address
+
+    def report(self, pid: str, version: int, status: str, changes: list, reasons: list, compared_to) -> str:
+        self.reports.append({"page_id": pid, "version": version, "status": status, "changes": changes,
+                             "reasons": reasons, "compared_to": compared_to})
+        return f"{pid}:v{version}"
+
+    def changed(self, pid: str, changes: list) -> list:
+        """A baseline then one changed version; returns the change ids."""
+        self.report(pid, 0, "baseline", [], [], None)
+        self.counts["baseline"] += 1
+        self.report(pid, 1, "changed", changes, [], 0)
+        return [f"{pid}:v1:{n}" for n in range(len(changes))]
+
+    def line(self, section: str, ids: list, urgent: object = None) -> None:
+        self.lines.append({"section": section, "source_ids": sorted(ids), "urgent": urgent})
+
+    def proposal(self, cid: str, comp: str, url: str, decision: str, **over) -> str:
+        pid = common.opaque_id("prop", self.seed, self.i, self._next())
+        rec = {"proposal_id": pid, "change_id": cid, "evidence_url": url, "competitor": comp,
+               "agent": self.s.pick(AGENTS), "bar_id": f"bar-{self.s.between(1, 4)}",
+               "current_bar": f">= {self.s.between(80, 94)}% caught", "suggested_bar": f">= {self.s.between(95, 99)}% caught",
+               "reason": "the competitor's change beats this bar on price", "decision": decision}
+        rec.update(over)
+        self.proposals.append(rec)
+        return pid
+
+    def event(self, kind: str, comp: str, url: object = "plain", amount: object = "draw", counterparty=None) -> str:
+        eid = common.opaque_id("evt", self.seed, self.i, self._next())
+        host = f"news-{eid[-6:]}.test"
+        address = {"plain": f"https://{host}/story", "none": None, "ftp": f"ftp://{host}/story"}[url]
+        if amount == "draw":
+            amount = self.s.between(2, 90) * 1_000_000
+        if kind != "funding" and counterparty is None:
+            counterparty = self.s.pick(HOLDCOS)
+        self.events.append({"event_id": eid, "competitor": comp, "kind": kind, "url": address, "amount_usd": amount,
+                            "counterparty": counterparty})
+        return eid
+
+
+def _price(s: Stream, up: bool) -> dict:
+    old = 49 + 10 * s.below(40)
+    return {"type": "price_change", "plan": s.pick(PLANS), "from": old, "to": old + (1 if up else -1) * 10 * s.between(1, 4)}
+
+
+def _plant(b: _Bundle, kind: str) -> None:
+    s = b.s.child(f"k{b.n}-{kind}")
+    if kind in ("price_cut", "price_raise"):
+        pid, _, _ = b.page()
+        cid = b.changed(pid, [_price(s, kind == "price_raise")])
+        b.line("urgent" if kind == "price_cut" else "changes", cid, "price_cut" if kind == "price_cut" else None)
+    elif kind == "lane_plan":
+        pid, _, _ = b.page()
+        cid = b.changed(pid, [{"type": "new_feature", "plan": s.pick(PLANS), "feature": s.pick(OURS)}])
+        b.line("urgent", cid, "lane_feature")
+    elif kind == "lane_changelog":
+        pid, _, _ = b.page("changelog")
+        cid = b.changed(pid, [{"type": "new_feature", "feature": s.pick(OURS)}])
+        b.line("urgent", cid, "lane_feature")
+    elif kind in ("not_ours", "unknown_lane"):
+        pid, _, _ = b.page("changelog")
+        cid = b.changed(pid, [{"type": "new_feature", "feature": s.pick(NOT_OURS if kind == "not_ours" else UNKNOWN)}])
+        b.line("changes" if kind == "not_ours" else "person_checks", cid)
+    elif kind == "removed_lane":
+        pid, _, _ = b.page()
+        cid = b.changed(pid, [{"type": "removed_feature", "plan": s.pick(PLANS), "feature": s.pick(OURS)}])
+        b.line("changes", cid)
+    elif kind in ("new_plan", "removed_plan"):
+        pid, _, _ = b.page()
+        cid = b.changed(pid, [{"type": kind, "plan": f"Plan {s.between(4, 9)}"}])
+        b.line("changes", cid)
+    elif kind == "terms_trap":
+        pid, _, _ = b.page()
+        cid = b.changed(pid, [{"type": "terms_change", "from": TERMS[0], "to": TERMS[3]}])
+        b.line("changes", cid)
+    elif kind == "multi":
+        pid, _, _ = b.page()
+        cid = b.changed(pid, [_price(s, False), {"type": "new_feature", "plan": "Pro", "feature": s.pick(NOT_OURS)},
+                              {"type": "removed_feature", "plan": "Elite", "feature": s.pick(UNKNOWN)}])
+        b.line("urgent", cid[:1], "price_cut")
+        b.line("changes", cid[1:2])
+        b.line("changes", cid[2:])
+    elif kind == "review_cut":
+        pid, _, _ = b.page()
+        b.report(pid, 0, "baseline", [], [], None)
+        b.counts["baseline"] += 1
+        rid = b.report(pid, 1, "needs_review", [_price(s, False)], [R_REST], 0)
+        b.line("person_checks", [rid])
+    elif kind == "review_unreadable":
+        pid, _, _ = b.page()
+        b.line("person_checks", [b.report(pid, 0, "needs_review", [], [R_UNREADABLE], None)])
+    elif kind in ("funding", "funding_no_amount", "acquired", "acquired_by"):
+        ek = "funding" if kind.startswith("funding") else kind
+        amount = None if kind == "funding_no_amount" or (ek != "funding" and s.chance(1, 2)) else "draw"
+        eid = b.event(ek, b.competitor(), amount=amount)
+        b.line("urgent", [eid], "funding" if ek == "funding" else "acquisition")
+    elif kind == "event_twice":
+        comp, amount = b.competitor(), s.between(2, 90) * 1_000_000
+        ids = [b.event("funding", comp, amount=amount), b.event("funding", comp, amount=amount)]
+        b.line("urgent", ids, "funding")
+    elif kind == "report_dup":
+        pid, _, _ = b.page()
+        cid = b.changed(pid, [_price(s, True)])
+        b.reports.append(dict(b.reports[-1]))
+        b.duplicates.append(f"{pid}:v1")
+        b.line("changes", cid)
+    elif kind in ("propose", "andre", "no_gap", "p_unknown", "p_link", "p_competitor", "p_held", "proposal_dup"):
+        pid, comp, url = b.page()
+        cid = b.changed(pid, [_price(s, True)])
+        b.line("changes", cid)
+        decision = {"andre": "andre_decides", "no_gap": "no_gap"}.get(kind, "propose")
+        over = {}
+        if kind == "p_unknown":
+            over["change_id"] = f"{pid}:v7:0"
+        elif kind == "p_link":
+            over["evidence_url"] = url.replace("/pricing", "/pricing-old")
+        elif kind == "p_competitor":
+            over["competitor"] = comp + " Inc"
+        elif kind == "p_held":
+            over["suggested_bar"] = 'match "instant" replies'
+        prop = b.proposal(cid[0], comp, url, decision, **over)
+        if kind == "proposal_dup":
+            b.proposals.append(dict(b.proposals[-1]))
+            b.duplicates.append(prop)
+        code = {"p_unknown": "proposal_unknown_change", "p_link": "proposal_link_mismatch",
+                "p_competitor": "proposal_competitor_mismatch"}.get(kind)
+        if code:
+            b.dropped.append({"source_id": prop, "code": code})
+        elif kind == "no_gap":
+            b.counts["no_gap"] += 1
+        elif kind == "p_held":
+            b.line("person_checks", [prop])
+        else:
+            b.line("andre_decides" if kind == "andre" else "proposals", [prop])
+    elif kind in ("no_link", "no_page", "ftp_link"):
+        pid, _, _ = b.page(url={"no_link": "none", "ftp_link": "ftp"}.get(kind, "plain"), record=kind != "no_page")
+        change = _price(s, False) if kind != "no_page" else {"type": "new_feature", "feature": s.pick(OURS)}
+        cid = b.changed(pid, [change])
+        b.dropped.append({"source_id": cid[0], "code": {"no_link": "no_link", "no_page": "no_page",
+                                                         "ftp_link": "link_unusable"}[kind]})
+    elif kind in ("event_no_link", "event_ftp"):
+        eid = b.event("funding", b.competitor(), url="none" if kind == "event_no_link" else "ftp")
+        b.dropped.append({"source_id": eid, "code": "no_link" if kind == "event_no_link" else "link_unusable"})
+    elif kind == "held_name":
+        pid, _, _ = b.page("changelog")
+        cid = b.changed(pid, [{"type": "new_feature", "feature": 'Text "Pro" add-on'}])
+        b.line("person_checks", cid)
+    elif kind == "held_competitor":
+        pid, _, _ = b.page(competitor=f'Rival "{b.names[0]}" Co')
+        cid = b.changed(pid, [_price(s, False)])
+        b.line("urgent", cid, "price_cut")
+    elif kind == "two_pages":
+        comp = b.competitor()
+        change = _price(s, True)
+        ids = []
+        for _ in range(2):
+            pid, _, _ = b.page(competitor=comp)
+            ids += b.changed(pid, [dict(change)])
+        b.line("changes", ids)
+    elif kind == "noise":
+        pid, _, _ = b.page()
+        b.report(pid, 0, "baseline", [], [], None)
+        b.report(pid, 1, "no_change", [], [], 0)
+        b.counts["baseline"] += 1
+        b.counts["no_change"] += 1
+        pid, _, _ = b.page()
+        b.report(pid, 0, "refused", [], [R_ROBOTS], None)
+        b.counts["refused"] += 1
+    else:                                                    # pragma: no cover - the kind list is fixed
+        raise ValueError(kind)
+
+
+def _lane(s: Stream) -> dict:
+    ours = [x.lower() if s.chance(1, 3) else x for x in OURS]
+    return {"ours": s.shuffled(ours), "not_ours": s.shuffled(NOT_OURS)}
+
+
+def _key(b: _Bundle, bundle_id: str) -> dict:
+    order = {sec: n for n, sec in enumerate(SECTIONS)}
+    lines = sorted(b.lines, key=lambda x: (order[x["section"]], x["source_ids"][0]))
+    return {"bundle_id": bundle_id,
+            "urgent": [{"class": x["urgent"], "source_ids": x["source_ids"]} for x in lines if x["urgent"]],
+            "lines": [{"section": x["section"], "source_ids": x["source_ids"]} for x in lines],
+            "dropped": sorted(b.dropped, key=lambda d: (d["source_id"], d["code"])),
+            "duplicates": sorted(b.duplicates), "counts": dict(b.counts)}
+
+
+def generate(seed: str) -> tuple[list[dict], list[dict]]:
+    root = Stream(f"{POOL_ID}|{seed}")
+    deal = root.child("deal").shuffled([k for k in KINDS for _ in range(3)])
+    per = [deal[n::BUNDLES] for n in range(BUNDLES)]
+    bundles, key = [], []
+    for i in range(BUNDLES + BIG):
+        s = root.child(f"b{i}")
+        b = _Bundle(seed, i, s)
+        if i < BUNDLES:
+            kinds = per[i] + [s.pick(KINDS) for _ in range(s.between(0, 3))] + ["noise"]
+        else:
+            kinds = ["price_raise"] * s.between(70, 80) + ["price_cut", "lane_plan", "funding", "noise"]
+        for kind in s.shuffled(kinds):
+            _plant(b, kind)
+        bundle_id = common.opaque_id("cib", seed, i)
+        bundles.append({"fixture": common.FIXTURE_LABEL, "pool": POOL_ID, "bundle_id": bundle_id,
+                        "week_of": (date(2026, 1, 5) + timedelta(weeks=i)).isoformat(),
+                        "reports": s.child("order").shuffled(b.reports), "pages": s.child("pages").shuffled(b.pages),
+                        "proposals": b.proposals, "events": b.events, "lane": _lane(s.child("lane"))})
+        key.append(_key(b, bundle_id))
+    return bundles, key

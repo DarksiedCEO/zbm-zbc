@@ -1,0 +1,128 @@
+"""CI-3 briefing bundles: determinism, sizes, every planted kind on the DEV seeds and a fresh seed, the key proven by
+the independent oracle, tampering caught, and negative controls (oracles missing one rule disagree with the key)."""
+
+from __future__ import annotations
+
+import copy
+import secrets
+import sys
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from poolgen import ci_brief, ci_brief_oracle, common
+
+FRESH = secrets.token_hex(16)
+SEEDS = ("dev-a", "dev-b", "dev-c", FRESH)
+DATA = {s: ci_brief.generate(s) for s in SEEDS}
+CODES = {"no_page", "no_link", "link_unusable", "proposal_unknown_change", "proposal_link_mismatch",
+         "proposal_competitor_mismatch"}
+
+
+class Shape(unittest.TestCase):
+    def test_same_seed_same_bytes_and_seed_changes_everything(self):
+        self.assertEqual(common.canonical_json(ci_brief.generate("dev-a")), common.canonical_json(DATA["dev-a"]))
+        self.assertNotEqual(common.canonical_json(DATA[FRESH][1]), common.canonical_json(DATA["dev-a"][1]))
+
+    def test_sizes_and_the_big_bundles_overflow_any_cap(self):
+        for seed, (bundles, key) in DATA.items():
+            self.assertEqual(len(bundles), ci_brief.BUNDLES + ci_brief.BIG, seed)
+            big = [k for k in key if len(k["lines"]) >= 70]
+            self.assertGreaterEqual(len(big), ci_brief.BIG, seed)        # 70+ lines, most of them 13-word price rises: > 450 words
+
+    def test_every_record_is_fixture_shaped(self):
+        for b in DATA["dev-a"][0]:
+            self.assertEqual(b["fixture"], common.FIXTURE_LABEL)
+            self.assertEqual(set(b), {"fixture", "pool", "bundle_id", "week_of", "reports", "pages", "proposals",
+                                      "events", "lane"})
+            for p in b["proposals"]:
+                self.assertEqual(set(p), {"proposal_id", "change_id", "evidence_url", "competitor", "agent", "bar_id",
+                                          "current_bar", "suggested_bar", "reason", "decision"})
+            for r in b["reports"]:
+                self.assertEqual(set(r), {"page_id", "version", "status", "changes", "reasons", "compared_to"})
+
+
+class Planted(unittest.TestCase):
+    def test_every_kind_on_every_seed(self):
+        for seed, (bundles, key) in DATA.items():
+            with self.subTest(seed=seed):
+                self.assertEqual({u["class"] for k in key for u in k["urgent"]}, {"price_cut", "lane_feature", "funding", "acquisition"})
+                self.assertEqual({d["code"] for k in key for d in k["dropped"]}, CODES)
+                self.assertEqual({x["section"] for k in key for x in k["lines"]}, set(ci_brief.SECTIONS))
+                dups = [d for k in key for d in k["duplicates"]]
+                self.assertTrue(any(d.startswith("page-") for d in dups))
+                self.assertTrue(any(d.startswith("prop-") for d in dups))
+                merged = Counter(x["section"] for k in key for x in k["lines"] if len(x["source_ids"]) > 1)
+                self.assertGreater(merged["urgent"], 0)                 # the same funding under two ids
+                self.assertGreater(merged["changes"], 0)                # the same price rise on two pages
+                counts = Counter()
+                for k in key:
+                    counts.update(k["counts"])
+                self.assertTrue(all(counts[c] > 0 for c in ("baseline", "no_change", "refused", "no_gap")))
+                reports = [r for b in bundles for r in b["reports"]]
+                self.assertTrue(any(r["status"] == "needs_review" and r["changes"] for r in reports))
+                self.assertTrue(any(r["status"] == "needs_review" and not r["changes"] for r in reports))
+                pages = [p for b in bundles for p in b["pages"]]
+                self.assertTrue(any('"' in p["competitor"] for p in pages))
+                self.assertTrue(any(p["url"] and p["url"].startswith("ftp://") for p in pages))
+                lanes = [x for b in bundles for x in b["lane"]["ours"]]
+                self.assertTrue(any(x != x.lower() for x in lanes) and any(x == x.lower() for x in lanes))
+
+    def test_held_urgent_and_review_cuts(self):
+        """A price cut whose competitor name cannot be printed is still urgent; a cut on a review is never urgent."""
+        bundles, key = DATA["dev-a"]
+        urgent_ids = {i for k in key for u in k["urgent"] for i in u["source_ids"]}
+        for b in bundles:
+            pages = {p["page_id"]: p for p in b["pages"]}
+            for r in b["reports"]:
+                rid = f"{r['page_id']}:v{r['version']}"
+                if r["status"] == "needs_review":
+                    self.assertNotIn(rid, urgent_ids)
+                elif r["status"] == "changed" and '"' in pages.get(r["page_id"], {}).get("competitor", ""):
+                    self.assertIn(f"{rid}:0", urgent_ids)
+
+
+class Proven(unittest.TestCase):
+    def test_key_is_proven_on_every_seed(self):
+        for seed, (bundles, key) in DATA.items():
+            self.assertEqual(ci_brief_oracle.check(bundles, key), [], seed)
+
+    def test_tampering_is_caught(self):
+        bundles, key = DATA["dev-a"]
+        i = next(n for n, k in enumerate(key) if k["urgent"] and k["dropped"] and len(k["lines"]) > 1)
+        edits = [lambda k: k["urgent"].pop(), lambda k: k["dropped"].pop(), lambda k: k["lines"].reverse(),
+                 lambda k: k["lines"][0].update(section="changes" if k["lines"][0]["section"] != "changes" else "urgent"),
+                 lambda k: k["urgent"][0].update(**{"class": "funding" if k["urgent"][0]["class"] != "funding"
+                                                    else "price_cut"}),
+                 lambda k: k["counts"].update(refused=k["counts"]["refused"] + 1),
+                 lambda k: k["duplicates"].append("prop-0000000000000000"), lambda k: k.pop("counts")]
+        for n, edit in enumerate(edits):
+            bad = copy.deepcopy(key)
+            edit(bad[i])
+            with self.subTest(edit=n):
+                self.assertTrue(ci_brief_oracle.check(bundles, bad))
+        self.assertTrue(ci_brief_oracle.check(bundles, key[:-1]))
+
+
+class NegativeControls(unittest.TestCase):
+    """An oracle missing one rule must disagree with the key, so the key really depends on that rule."""
+
+    def _disagrees(self, target, replacement):
+        with mock.patch.object(ci_brief_oracle, target, replacement):
+            return any(ci_brief_oracle.check(*DATA[s]) for s in ("dev-a", "dev-b", "dev-c"))
+
+    def test_no_case_folding_of_the_lane(self):
+        self.assertTrue(self._disagrees("fold", lambda x: x))
+
+    def test_every_link_usable(self):
+        self.assertTrue(self._disagrees("usable", lambda u: isinstance(u, str)))
+
+    def test_every_name_printable(self):
+        self.assertTrue(self._disagrees("clean", lambda t: True))
+
+
+if __name__ == "__main__":
+    unittest.main()
