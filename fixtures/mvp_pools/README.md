@@ -32,6 +32,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | SEO feed vs page | SEO-C2 | 609 feed-item / page-snapshot pairs per seed in 64 planted classes: clean controls; formatting traps (`$1,299.00` vs `1299.00 USD`, `US$`/`CA$`/`A$`, ISO code before or after, comma decimals in de-DE and fr-FR, title case and whitespace, numeric image size query parameters, "Only N left", og:image, a struck-through "was" price); sale windows (active, starting exactly at `checked_at`, ending exactly at it, not started, no dates); variants matched by SKU or variant id where the default (first) variant differs; planted price, currency, availability (out of stock on the page, in stock in the feed, and others), title and image mismatches; review cases (tax-inclusive display, several prices, unknown or ambiguous variant, structured data disagreeing with the page, JSON-LD outside the canonical shape (`schema:` types, `@id`, prefixed keys, `@graph`, an untyped offer, `priceSpecification` or `lowPrice`/`highPrice`/`minPrice`/`maxPrice` keys, a product under `mainEntity`, a disallowed side node), canonical JSON-LD with BreadcrumbList/Organization side nodes, sku-less offers (one read; beside a matching offer, or two of them, ambiguous), decoy offers with an empty, look-alike or unknown sku (ambiguous: only an exact other-variant sku is excluded), partial or punctuation-only titles, unknown availability text, image host, size-in-path, size words (`size=large`), repeated query keys or other query differences, a bare `$` outside or against its locale, unreadable price text, microdata); dependency failures (no snapshot, truncated, JSON-LD cut off) | Per pair: `match` / `mismatch` / `needs_review` and a reason for price, availability, title and image, and the matched variant (by id or SKU, never by position) |
 | SEO fix executor | SEO-X1 | 435 batches of proposed fixes (meta title/description, image alt, URL redirects, JSON-LD snippets, `robots.txt.liquid`) against small fictional stores, each fix with its approval record. Every refusal class: missing, tier-0, other-store, other-fix, unnamed, expired (on the line and one second before), reused (earlier batch and same batch) approvals; unapproved diffs; out of scope; checkout, payment, shipping and settings targets; missing resource; stale base; no change; conflicting fixes; redirect chains (including through a stored target that reaches the store over `http://`, an upper-case host or `:443`, or carries a fragment, query or userinfo), a stored target or source that cannot be read (every redirect write refused), a stored source written non-canonically, a retarget whose rollback would restore a forbidden target or an existing chain, loops, case-variant duplicates, off-domain, ambiguous-host and invalid targets; protected paths behind a locale prefix or an extension; invalid JSON-LD (Liquid, `&`, `>`, compact `}}`); robots that disallow `/`, content or a wanted crawler, put a rule after Shopify's default block or a dangling directive right before it, or cannot be read; too-long values. Traps that must apply: a whitespace-only change approved exactly, a same-domain full-URL redirect in a non-canonical form, pretty-printed JSON-LD, robots that block only an unwanted crawler or only Shopify non-content paths Dependency failures: an injected write failure mid-batch, a rollback bundle that cannot be saved. Idempotency: the same batch run twice | Batch outcome, every fix's status and every reason, and the exact fields that end up changed |
 | RR-S2 after-hours | RR-S2 | 280 engagements per seed: a fictional business, its consent record (the business it names, flags, recorded-at, optional expiry and revocation, local window, call/text limits and what is used, callback window), the proposed test calls and texts (UTC instants, recording and disclosure, message), the planning time, the harness's recordings (typed events: rings, forward, connect, greeting, menu, DTMF, tone, our lines, the business's speech, hangup), its text send records and the test line's inbound (shuffled, with same-minute ties). 231-239 placed and recorded calls per DEV seed. Traps: an IVR that answers then drops or loops, a forward to an answering service, a full-mailbox greeting (four forms, capitals), "fully booked" in a normal greeting, a callback from the business's second number, a stranger's call, a callback after the window, DST weeks and Arizona, a zone of another state; harness faults: the business's words on an unrecorded call, no recording notice, a notice on an unrecorded call, a silent caller after a greeting, a menu, a full mailbox, a record tone or an unrecorded connect, speaking before identifying, events off the grammar (no hangup, out-of-order times, a second connect, a script after the hangup, a greeting with no connect), a retry or duplicate, a late dial, a refused or unknown contact, a text with another body; dependency failures: a missing, truncated or failed recording, a missing send record; a contact dialled 30 minutes off plan with a callback between its two instants; long rings that cross the window's end or into business hours; a business call while our call still rings; a hangup past 600 s | Per contact place / refuse and every reason; per placed call the outcome (answered / voicemail / mailbox_full / no_answer / needs_review and why), ring count, forward, menu, and the callback (happened, minutes, from, channel, after the window); per placed text the callback; harness violations; callbacks absorbed by a violating or unevidenced contact, and why |
+| SEO local: Ask-Maps readiness | SEO-L3 | 80 fictional businesses per seed (32 in Spanish), 12 questions each (960 per seed): hours, holiday hours, a service's price, a service offered or not, service area, online booking, parking, wheelchair access, credit cards, Spanish spoken, wait time, emergency service. Sources as the extract layer delivers them: Business Profile fields (regular hours as periods, special hours, attributes, services with a price, service area), website snippets, FAQ-pack entries, review and owner-reply sentences, each with an age. Every case in English and Spanish on every seed: answered controls, formatting-only variants, missing (none, or a "call for details" only), conflicting (profile vs profile, vs a review, vs an owner reply, reviews only), stale (only old content; old content contradicted by newer), review-only, unreadable forms ("9-5", "9:00-5:00", "PST", "$1.790", "No problem!", "the whole valley"), and traps: a constant-offset time zone (Eastern for a Los Angeles business), the same digits in another zone, a zone whose offset changes in the year (Arizona), overnight hours, 24 hours, by appointment, holiday named or dated, last year's holiday notice, price from / range / thousands / free, a price labelled with its service's name vs any other label, a qualifier in a price ("Up to $179", "$179 plus parts"), a special day whose opening equals its closing, a negated service area ("Phoenix only", "but not Tempe"), St. / Saint, wait in hours; round 2: last year's year-less holiday notice (EN and ES) and a last-year FAQ entry beside this year's profile hours, a negated area outside the round-1 word list ("never Mesa", "fuera de Mesa", "Mesa by request"), a regular-hours field with no periods. Dependency failures: one source unavailable or timed out on 8 businesses | Per question: verdict, reason, every cited claim id, and the fix (action, targets, the FAQ fact verbatim and its entry, priority); `case` is the planted label |
 
 ## How the answers are proven
 Each answer key is planted by the generator **and** re-derived independently from the subject data by
@@ -395,3 +396,74 @@ module), so it is byte-identical on every Python version and platform.
 - **Known limit:** the generator and the oracle hold separate copies of the approved scripts, the notice, the
   full-mailbox forms, the all-party state list and the state-to-zone table (the spec's constants), so a wrong
   constant would be wrong in both. Pool B is unchanged.
+
+## SEO-L3 Ask-Maps readiness set (Nov 29 2026): how the answers are proven
+- `poolgen/ask_maps.py` plants one case per question from a deck per language (every case at least once in English
+  and once in Spanish on every seed) and writes the verdict, reason, cited ids and fix from what it planted (which
+  claim holds the value, which holds the other value, which is unreadable, how old each is). It never reads text.
+- `poolgen/ask_maps_oracle.py` re-derives every field of every row from the business record alone. Its readers are
+  whole-string patterns for the forms this set renders (anything else is unreadable); its rule order, fact rule and
+  priority are written out in its docstring. It imports only `common`. Its price-label rule (a split on the colon
+  and a lookup in its own service-name table) and its qualifier rule (a word scan) are written differently from the
+  agent's.
+- `tests/test_ask_maps.py` checks:
+  - determinism, the sizes and the languages;
+  - every case in both languages on the DEV seeds and a fresh seed;
+  - every verdict and reason in both languages;
+  - the key proven on the DEV seeds and a fresh seed;
+  - a change to any question or fix field is caught, and so are an unknown case label and a missing question;
+  - every update fact is the FAQ entry verbatim;
+  - negative controls: a changed Business Profile period, an answer aged past the line, and oracles that ignore time
+    zones, read "No problem" as no or read bare hours as am/pm all disagree with the key;
+  - every planted unreadable form is unreadable to the oracle;
+  - the AEGIS round 1 traps (`price_label`: a price labelled with the service's own name, answered;
+    `price_label_other`: any other label, such as "Old rate: $179" or "Starting at: $179", unreadable;
+    `price_qualifier`: "Up to $179", "$179 plus parts", "Mínimo $179" and the like, unreadable;
+    `holiday_same_start_end`: a special day or a holiday sentence whose opening equals its closing, unreadable;
+    `area_negated`: "We serve Phoenix only", "but not Tempe", "excepto Mesa" or an item of five words, unreadable)
+    are planted with those verdicts, and oracles that drop any label, read equal times as a whole day, or lack the
+    negation words disagree with the key;
+  - the AEGIS round 2 traps (`holiday_last_year_yearless`: a year-less notice dated before last year's holiday,
+    missing; `holiday_last_year_faq`: this year's profile special hours, fresh or old, beside a disagreeing year-less
+    FAQ entry from last year, answered or stale, the entry never cited and never the fact; `area_negated_word`:
+    "never Mesa", "outside Mesa", "Mesa by request", "sin Mesa", "fuera de Mesa", "Mesa bajo pedido", unreadable;
+    `hours_empty_periods`: a regular-hours field with no periods, unreadable) are planted in both languages, and
+    oracles that resolve a year-less date against the run date, read no periods as closed all week, or drop the
+    capital-letter rule disagree with the key. Round 3 changed the two holiday rows: last year's year-less notice is
+    far outside the 45-day window, so both are `needs_review`, the entry cited and checked, never the fact;
+  - the AEGIS round 3 and 4 traps (`holiday_list_last_year` and `holiday_list_this_year`: two lists per question
+    with the year written once, last year's or this year's, of four kinds, Thanksgiving and the asked holiday, a
+    November date and the asked holiday, December-to-January, three holidays, EN and ES ("Closed Thanksgiving and
+    New Year's Day 2026", "Cerrado el 27 de noviembre y el 24 de diciembre de 2026"); needs_review, every kind in both
+    languages on every seed;
+    `holiday_two_years`: last year's date and this year's in one claim, needs_review; `holiday_yearless_inside` and
+    `holiday_yearless_outside`: a year-less notice written 42 to 45 days, or 46 days or more, before the date,
+    answered or needs_review; `area_negated_r3`: "Mesa Excluded", "Mesa Coming Soon", "Mesa Temporarily Paused",
+    "Mesa Cerrado", "Mesa Próximamente" and the like, unreadable) are planted in both languages, and oracles without
+    the window, with a year that binds only its own date, without the two-years or the year's-end rule, or without
+    the round-3 area words disagree with the key.
+- **Freshness per fact** (AEGIS round 5): for hours, each day of the week needs a fresh profile claim stating it;
+  the traps `stale_partial_week_gbp` / `stale_partial_week_web` (an old full week and a fresh claim on some days),
+  `stale_price_other_service` (a fresh price for another service) and `stale_area_single_city` (a fresh single city
+  against an old list) are planted in both languages, and an oracle that judges freshness per question disagrees.
+- **Service-area corroboration** (lead ruling before AEGIS round 6): a service area stated by text counts only with
+  a fresh Business Profile field or text from a second independent source (website, FAQ pack, reviews); the
+  generator derives it from its plants (`_corroborate`) and the oracle per city (`_uncorroborated`). Traps:
+  `area_text_noncity` (a title-cased non-city item on one page), `area_text_single`, `area_text_two_sources` and
+  `area_old_profile_fresh_text`, in both languages.
+- **Year-less dates** (round 3) answer the asked date only when the source that states them (its page, entry,
+  review or reply) is dated on or before it and at most 45 days before it; otherwise they are unreadable (a person
+  checks). A list with the year written fewer times than it names dates is unreadable for each date it names (round
+  4); with the year on every date, that year applies. The generator writes the year on any
+  holiday claim, reviews included, dated outside the window, so a year-less claim outside the window is only ever a
+  planted one (`holiday_last_year_yearless`, `holiday_last_year_faq`, `holiday_yearless_outside`). Where the run date
+  leaves no age inside the window (New Year's Day more than 45 days ahead), `holiday_yearless_inside` writes the year.
+- The staleness line is generated exactly on it (`stale_after_days`: fresh, answered) and one past it (old).
+- **Not generated** (the shared fixture scan allows printable ASCII and the Spanish letters only): en and em dashes
+  ("09:00-17:00" with U+2013), curly apostrophes, line breaks, invisible characters and other-script digits. The
+  agent's unit tests cover them.
+- **Known limits:** the generator, the oracle and the agent hold separate copies of the fixed forms (yes / no
+  sentences, non-answers, holiday names, zone labels, the service names a price label may carry), so a form missing
+  from all three would be missed in all three.
+  Topic tagging is upstream: every claim arrives tagged with the topic it states; a mis-tagged claim is out of scope.
+  Only the two seo_l3 files are pinned in `seeds/dev.json` (re-pinned for AEGIS rounds 1 to 5 and the lead ruling on service areas); no other set changed.
