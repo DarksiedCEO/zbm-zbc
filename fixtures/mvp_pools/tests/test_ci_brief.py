@@ -68,6 +68,10 @@ class Planted(unittest.TestCase):
                 pages = [p for b in bundles for p in b["pages"]]
                 self.assertTrue(any('"' in p["competitor"] for p in pages))
                 self.assertTrue(any(p["url"] and p["url"].startswith("ftp://") for p in pages))
+                props = [p for b in bundles for p in b["proposals"]]
+                self.assertTrue(any(p["agent"] is None and p["evidence_url"] for p in props))   # CI-2, no row
+                self.assertTrue(any(p["evidence_url"] is None for p in props))                  # CI-2, no link
+                self.assertTrue(all("/v" in p["change_id"] and "#" in p["change_id"] for p in props))
                 lanes = [x for b in bundles for x in b["lane"]["ours"]]
                 self.assertTrue(any(x != x.lower() for x in lanes) and any(x == x.lower() for x in lanes))
 
@@ -78,11 +82,11 @@ class Planted(unittest.TestCase):
         for b in bundles:
             pages = {p["page_id"]: p for p in b["pages"]}
             for r in b["reports"]:
-                rid = f"{r['page_id']}:v{r['version']}"
+                rid = f"{r['page_id']}/v{r['version']}"
                 if r["status"] == "needs_review":
                     self.assertNotIn(rid, urgent_ids)
                 elif r["status"] == "changed" and '"' in pages.get(r["page_id"], {}).get("competitor", ""):
-                    self.assertIn(f"{rid}:0", urgent_ids)
+                    self.assertIn(f"{rid}#0", urgent_ids)
 
 
 class Proven(unittest.TestCase):

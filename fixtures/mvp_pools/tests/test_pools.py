@@ -131,8 +131,8 @@ class FixtureSafety(unittest.TestCase):
         "inputs_sha256": r"[0-9a-f]{64}", "evidence_sha256": r"[0-9a-f]{64}", "detector_code_sha256": r"[0-9a-f]{64}",
         # CI-3 briefing bundles: bundle, proposal and event ids, CI-1 change and report ids, and the key's source ids
         "bundle_id": rf"cib-{HEX16}", "proposal_id": rf"prop-{HEX16}", "event_id": rf"evt-{HEX16}",
-        "change_id": rf"page-{HEX16}:v\d:\d", "source_id": rf"page-{HEX16}:v\d(?::\d)?|prop-{HEX16}|evt-{HEX16}",
-        "source_ids": rf"page-{HEX16}:v\d(?::\d)?|prop-{HEX16}|evt-{HEX16}",
+        "change_id": rf"page-{HEX16}/v\d#\d", "source_id": rf"page-{HEX16}/v\d(?:#\d)?|prop-{HEX16}|evt-{HEX16}",
+        "source_ids": rf"page-{HEX16}/v\d(?:#\d)?|prop-{HEX16}|evt-{HEX16}",
     }
     ID_FIELDS = frozenset(ID_SHAPES)
     DIRECTORY_PATH = re.compile(r"(/biz/)[0-9a-f]{8}$")      # the directory's listing id in a citation URL

@@ -10,32 +10,40 @@ Input: one bundle, a dict with exactly these fields:
 - ``bundle_id`` and ``week_of`` (``YYYY-MM-DD``, a real date; it is only printed);
 - ``reports``: a list of ``change_watcher.VersionReport`` (that exact type) with CI-1's shapes (statuses, change
   dicts with exactly CI-1's fields per type, CI-1's own reason sentences);
-- ``pages``: a list of ``{"page_id", "competitor", "url"}`` (each page_id once): the competitor's name and the
-  address CI-1 read (the snapshot's ``url``, text or None); ``None`` or a page with no record is a missing link;
-- ``proposals``: CI-2 records with exactly ``proposal_id, change_id, evidence_url, competitor, agent, bar_id,
-  current_bar, suggested_bar, reason, decision`` (``propose`` | ``no_gap`` | ``andre_decides``), all text;
+- ``pages``: the page registry, exactly CI-2's form: ``{page_id: {"competitor": name, "url": address}}``, the
+  competitor's name and the address CI-1 read (the snapshot's ``url``). A page with no entry is a missing link; so is
+  ``url: None`` (CI-2 refuses None, so a registry CI-2 also reads never holds one; CI-3 tolerates it);
+- ``proposals``: CI-2 records (plain mappings) with exactly ``proposal_id, change_id, evidence_url, competitor,
+  agent, bar_id, current_bar, suggested_bar, reason, decision`` (``propose`` | ``no_gap`` | ``andre_decides``), with
+  CI-2's types: ``proposal_id``, ``change_id``, ``reason`` and ``decision`` text; the other six text or None, and all
+  six text on a ``propose`` record;
 - ``events``: news records ``{event_id, competitor, kind, url, amount_usd, counterparty}``; ``kind`` is ``funding``
   (``counterparty`` None), ``acquired`` (the competitor bought ``counterparty``) or ``acquired_by``; ``amount_usd`` a
   positive int or None. No agent produces events yet (CI-1 reads pricing and changelog pages only);
 - ``lane``: ``{"ours": [...], "not_ours": [...]}``, feature names (compared NFKC'd, casefolded, whitespace collapsed;
   a name in both lists is malformed).
 
-A change's id is ``<page_id>:v<version>:<n>`` (n: its 0-based place in the report's ``changes``; ``change_id``), a
-report's ``<page_id>:v<version>``. A proposal's ``change_id`` must name a change of this bundle in that form.
+A change's id is CI-2's form, ``<page_id>/v<version>#<n>`` (n: its 0-based place in the report's ``changes``;
+``change_id``), a report's ``<page_id>/v<version>``. A proposal's ``change_id`` must equal the id of a change of this
+bundle exactly; any other text up to 500 characters (another form, case, padding) is dropped
+(``proposal_unknown_change``), never parsed or guessed, and is never printed (only a matched id, which this module
+built, is); longer text is malformed.
 
 Must-nevers, enforced in code:
 - **never state anything without a source link.** Every line carries exactly one link and is dropped otherwise (with
   its id and reason in ``dropped``): a page with no record, a ``None`` url, or a url that is not a plain
   ``http(s)://`` address (LDH host labels with at least one dot, optional port, then only unreserved, percent,
   sub-delimiter, ``:``, ``/`` and ``?`` characters; no ``@``, quote, space, backslash or non-ASCII). A proposal is
-  dropped unless its ``evidence_url`` is plain, its ``change_id`` names a change in this bundle, that change's page
-  link equals the ``evidence_url`` exactly, and its ``competitor`` equals that page's competitor exactly.
+  dropped unless its ``evidence_url`` is given and plain, its ``change_id`` names a change in this bundle, that
+  change's page link equals the ``evidence_url`` exactly, and its ``competitor`` equals that page's competitor
+  exactly (a ``None`` competitor never does).
 - **never state a number or name not in a source record.** Lines are fixed templates filled only with fields of the
   record behind them (names quoted); the briefing's own counts are the only other numbers. A name or text that is not
   printable ASCII, or holds a double quote, ``://``, ``www.`` or ``source:`` (casefolded), is never printed: the line
-  becomes a "a person checks" line naming only the page or record id (``held``). Ids (bundle, page, proposal,
-  change, event) are ASCII letters, digits, ``_``, ``:`` and ``-``, starting with a letter or digit; any other
-  id is malformed.
+  becomes a "a person checks" line naming only the page or record id (``held``). Input ids (bundle, page,
+  proposal, event) are ASCII letters, digits, ``_``, ``:`` and ``-``, starting with a letter or digit; any other id
+  is malformed. With no ``/``, ``#`` or ``.`` in a page id, a built change or report id can never spell ``://`` or
+  ``www.``, and no two (page, version, place) triples build the same id.
 - **never send.** ``send`` returns a refusal and does nothing else.
 
 Lines, in this order of sections (within a section, by the smallest source id):
@@ -107,7 +115,8 @@ DROP_REASONS = {
 }
 
 BUNDLE_KEYS = frozenset({"bundle_id", "week_of", "reports", "pages", "proposals", "events", "lane"})
-PAGE_KEYS = frozenset({"page_id", "competitor", "url"})
+PAGE_KEYS = frozenset({"competitor", "url"})
+OPTIONAL_PROPOSAL_TEXT = ("evidence_url", "competitor", "agent", "bar_id", "current_bar", "suggested_bar")
 PROPOSAL_KEYS = frozenset({"proposal_id", "change_id", "evidence_url", "competitor", "agent", "bar_id", "current_bar",
                            "suggested_bar", "reason", "decision"})
 DECISIONS = frozenset({"propose", "no_gap", "andre_decides"})
@@ -170,11 +179,11 @@ class Briefing:
 
 
 def change_id(page_id: str, version: int, n: int) -> str:
-    return f"{page_id}:v{version}:{n}"
+    return f"{page_id}/v{version}#{n}"
 
 
 def report_id(page_id: str, version: int) -> str:
-    return f"{page_id}:v{version}"
+    return f"{page_id}/v{version}"
 
 
 def send(*_args: object, **_kwargs: object) -> dict:
@@ -278,12 +287,14 @@ def _report(r: object) -> dict:
 
 def _proposal(p: object) -> dict:
     p = _dict(p, PROPOSAL_KEYS, "a proposal")
-    out = {"proposal_id": _ident(p["proposal_id"], "proposal_id"), "change_id": _ident(p["change_id"], "change_id"),
-           "evidence_url": _text(p["evidence_url"], "evidence_url", MAX_URL)}
-    for k in ("competitor", "agent", "bar_id", "current_bar", "suggested_bar", "reason"):
-        out[k] = _text(p[k], f"proposal {k}")
+    out = {"proposal_id": _ident(p["proposal_id"], "proposal_id"), "change_id": _text(p["change_id"], "change_id", MAX_TEXT),
+           "reason": _text(p["reason"], "proposal reason")}
+    for k in OPTIONAL_PROPOSAL_TEXT:
+        out[k] = None if p[k] is None else _text(p[k], f"proposal {k}", MAX_URL if k == "evidence_url" else MAX_TEXT)
     if type(p["decision"]) is not str or p["decision"] not in DECISIONS:
         raise ValueError("proposal decision must be propose, no_gap or andre_decides")
+    if p["decision"] == "propose" and any(out[k] is None for k in OPTIONAL_PROPOSAL_TEXT):
+        raise ValueError("a propose record carries its evidence link, competitor, agent, bar and both bar texts")
     out["decision"] = p["decision"]
     return out
 
@@ -433,14 +444,13 @@ def _brief(bundle: object) -> Briefing:
     bundle_id = _ident(b["bundle_id"], "bundle_id")
     week = _week(b["week_of"])
     lane_ours, lane_not = _lane(b["lane"])
+    if type(b["pages"]) is not dict or len(b["pages"]) > MAX_RECORDS:
+        raise ValueError(f"pages must be an object keyed by page_id, of at most {MAX_RECORDS} entries")
     pages = {}
-    for rec in _list(b["pages"], "pages", MAX_RECORDS):
-        rec = _dict(rec, PAGE_KEYS, "a page record")
-        pid = _ident(rec["page_id"], "page_id")
-        if pid in pages:
-            raise ValueError("a page record appears twice")
-        pages[pid] = {"competitor": _text(rec["competitor"], "competitor", MAX_ID),
-                      "url": _url_or_none(rec["url"], "page url")}
+    for pid, rec in b["pages"].items():
+        rec = _dict(rec, PAGE_KEYS, "a page registry entry")
+        pages[_ident(pid, "page_id")] = {"competitor": _text(rec["competitor"], "competitor", MAX_ID),
+                                         "url": _url_or_none(rec["url"], "page url")}
     duplicates: set = set()
     reports = [_report(r) for r in _list(b["reports"], "reports", MAX_RECORDS)]
     for r in reports:
@@ -530,6 +540,9 @@ def _brief(bundle: object) -> Briefing:
 
     for p in sorted(proposals, key=lambda x: x["proposal_id"]):
         sid = p["proposal_id"]
+        if p["evidence_url"] is None:
+            dropped.append((sid, D_NO_LINK))
+            continue
         if not plain_link(p["evidence_url"]):
             dropped.append((sid, D_LINK))
             continue
@@ -548,7 +561,7 @@ def _brief(bundle: object) -> Briefing:
             counts["no_gap"] += 1
             continue
         texts = [p[k] for k in ("competitor", "agent", "bar_id", "current_bar", "suggested_bar", "reason")]
-        if not all(printable(x) for x in texts):
+        if not all(printable(x) for x in texts if x is not None):
             raw.append((("held", sid), "person_checks",
                         f"Proposal {sid}: holds text the briefing will not print; a person checks.",
                         p["evidence_url"], sid, None))
@@ -558,8 +571,8 @@ def _brief(bundle: object) -> Briefing:
                     f'{p["bar_id"]}; now "{p["current_bar"]}", suggested "{p["suggested_bar"]}".')
             raw.append((("proposal", sid), "proposals", text, p["evidence_url"], sid, None))
         else:
-            text = (f'Andre decides {sid}: "{p["competitor"]}" change {p["change_id"]}, {p["agent"]} bar '
-                    f'{p["bar_id"]}: "{p["reason"]}"')
+            bar = "" if p["agent"] is None or p["bar_id"] is None else f', {p["agent"]} bar {p["bar_id"]}'
+            text = f'Andre decides {sid}: "{p["competitor"]}" change {p["change_id"]}{bar}: "{p["reason"]}"'
             raw.append((("andre", sid), "andre_decides", text, p["evidence_url"], sid, None))
 
     lines = _merge(raw)

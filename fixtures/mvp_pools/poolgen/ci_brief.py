@@ -17,7 +17,8 @@ price-rise lines each, so the 450-word cap must overflow):
 - missing links: a page with no address, a page with no record, an ``ftp://`` address, an event with no address and
   one with an ``ftp://`` address (each dropped);
 - duplicates: a report and a proposal given twice; the same price rise on two pages of one competitor;
-- proposals: propose, andre_decides, no_gap; one naming a change not in the bundle, one whose evidence link is not
+- proposals: propose, andre_decides (with and without an agent and bar, as CI-2 writes them), no_gap; one with no
+  evidence link (CI-2's form for a page it could not link: dropped); one naming a change not in the bundle, one whose evidence link is not
   the change's link, one naming another competitor (each dropped); one holding a quote mark (held);
 - noise: baseline, no_change and refused versions, which make no line.
 
@@ -57,7 +58,7 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "new_plan", "removed_plan", "terms_trap", "multi", "review_cut", "review_unreadable", "funding",
          "funding_no_amount", "acquired", "acquired_by", "event_twice", "report_dup", "proposal_dup", "no_link",
          "no_page", "ftp_link", "event_no_link", "event_ftp", "propose", "andre", "no_gap", "p_unknown", "p_link",
-         "p_competitor", "p_held", "held_name", "held_competitor", "two_pages", "noise")
+         "p_competitor", "p_held", "andre_bare", "p_no_evidence", "held_name", "held_competitor", "two_pages", "noise")
 
 
 class _Bundle:
@@ -91,14 +92,14 @@ class _Bundle:
     def report(self, pid: str, version: int, status: str, changes: list, reasons: list, compared_to) -> str:
         self.reports.append({"page_id": pid, "version": version, "status": status, "changes": changes,
                              "reasons": reasons, "compared_to": compared_to})
-        return f"{pid}:v{version}"
+        return f"{pid}/v{version}"
 
     def changed(self, pid: str, changes: list) -> list:
         """A baseline then one changed version; returns the change ids."""
         self.report(pid, 0, "baseline", [], [], None)
         self.counts["baseline"] += 1
         self.report(pid, 1, "changed", changes, [], 0)
-        return [f"{pid}:v1:{n}" for n in range(len(changes))]
+        return [f"{pid}/v1#{n}" for n in range(len(changes))]
 
     def line(self, section: str, ids: list, urgent: object = None) -> None:
         self.lines.append({"section": section, "source_ids": sorted(ids), "urgent": urgent})
@@ -190,28 +191,35 @@ def _plant(b: _Bundle, kind: str) -> None:
         pid, _, _ = b.page()
         cid = b.changed(pid, [_price(s, True)])
         b.reports.append(dict(b.reports[-1]))
-        b.duplicates.append(f"{pid}:v1")
+        b.duplicates.append(f"{pid}/v1")
         b.line("changes", cid)
-    elif kind in ("propose", "andre", "no_gap", "p_unknown", "p_link", "p_competitor", "p_held", "proposal_dup"):
+    elif kind in ("propose", "andre", "no_gap", "p_unknown", "p_link", "p_competitor", "p_held", "proposal_dup",
+                  "andre_bare", "p_no_evidence"):
         pid, comp, url = b.page()
         cid = b.changed(pid, [_price(s, True)])
         b.line("changes", cid)
-        decision = {"andre": "andre_decides", "no_gap": "no_gap"}.get(kind, "propose")
+        decision = {"andre": "andre_decides", "no_gap": "no_gap", "andre_bare": "andre_decides",
+                    "p_no_evidence": "andre_decides"}.get(kind, "propose")
         over = {}
         if kind == "p_unknown":
-            over["change_id"] = f"{pid}:v7:0"
+            over["change_id"] = f"{pid}/v7#0"
         elif kind == "p_link":
             over["evidence_url"] = url.replace("/pricing", "/pricing-old")
         elif kind == "p_competitor":
             over["competitor"] = comp + " Inc"
         elif kind == "p_held":
             over["suggested_bar"] = 'match "instant" replies'
+        elif kind == "andre_bare":                       # CI-2's andre_decides with no row: no agent, no bar
+            over.update(agent=None, bar_id=None, current_bar=None, suggested_bar=None)
+        elif kind == "p_no_evidence":                    # CI-2's andre_decides for a page it could not link
+            over.update(evidence_url=None, competitor=None, agent=None, bar_id=None, current_bar=None,
+                        suggested_bar=None)
         prop = b.proposal(cid[0], comp, url, decision, **over)
         if kind == "proposal_dup":
             b.proposals.append(dict(b.proposals[-1]))
             b.duplicates.append(prop)
         code = {"p_unknown": "proposal_unknown_change", "p_link": "proposal_link_mismatch",
-                "p_competitor": "proposal_competitor_mismatch"}.get(kind)
+                "p_competitor": "proposal_competitor_mismatch", "p_no_evidence": "no_link"}.get(kind)
         if code:
             b.dropped.append({"source_id": prop, "code": code})
         elif kind == "no_gap":
@@ -219,7 +227,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         elif kind == "p_held":
             b.line("person_checks", [prop])
         else:
-            b.line("andre_decides" if kind == "andre" else "proposals", [prop])
+            b.line("andre_decides" if kind in ("andre", "andre_bare") else "proposals", [prop])
     elif kind in ("no_link", "no_page", "ftp_link"):
         pid, _, _ = b.page(url={"no_link": "none", "ftp_link": "ftp"}.get(kind, "plain"), record=kind != "no_page")
         change = _price(s, False) if kind != "no_page" else {"type": "new_feature", "feature": s.pick(OURS)}

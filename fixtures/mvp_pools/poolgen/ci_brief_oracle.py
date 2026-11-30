@@ -3,8 +3,8 @@
 Rules, written out here on their own (the agent's module is never imported):
 1. Records: a report, proposal or event repeated with identical content is used once and its id is a duplicate.
 2. Reports: baseline, no_change and refused are counted. A needs_review report is one "person_checks" line (its id
-   ``<page>:v<version>``) when its page has a usable link. A changed report gives one line per change (its id
-   ``<page>:v<version>:<n>``) when its page has a usable link.
+   ``<page>/v<version>``) when its page has a usable link. A changed report gives one line per change (its id
+   ``<page>/v<version>#<n>``) when its page has a usable link.
 3. Links: no page record -> dropped ``no_page``; an address of None -> ``no_link``; an address that is not a plain
    http(s) address -> ``link_unusable``. Plain: scheme http or https, a host of two or more letters-digits-hyphens
    labels, no user part, no fragment, only the characters listed in ``SAFE``.
@@ -14,7 +14,8 @@ Rules, written out here on their own (the agent's module is never imported):
 5. Urgent classes, on changed reports only: a price that went down; a new feature whose folded name is in the lane's
    own list. A new feature in neither lane list is "person_checks". Everything else is "changes".
 6. Events: link checks as in 3 (``no_link`` / ``link_unusable``); otherwise urgent (funding, or acquisition for both
-   acquisition kinds). Proposals: unusable evidence link -> ``link_unusable``; a change id not in the bundle ->
+   acquisition kinds). Proposals: no evidence link -> ``no_link``; an unusable one -> ``link_unusable``; a change
+   id not in the bundle ->
    ``proposal_unknown_change``; the change's page link not equal to the evidence link ->
    ``proposal_link_mismatch``; another competitor -> ``proposal_competitor_mismatch``; then no_gap is counted, a
    proposal with unprintable text is "person_checks", propose -> "proposals", andre_decides -> "andre_decides".
@@ -82,7 +83,7 @@ def derive(bundle: dict) -> dict:
     def once(items, key):
         out = []
         for it in items:
-            k = it[key] if key else f"{it['page_id']}:v{it['version']}"
+            k = it[key] if key else f"{it['page_id']}/v{it['version']}"
             if k in seen:
                 dups.add(k)
                 continue
@@ -113,9 +114,9 @@ def derive(bundle: dict) -> dict:
         return p
 
     for r in reports:
-        rid = f"{r['page_id']}:v{r['version']}"
+        rid = f"{r['page_id']}/v{r['version']}"
         for n in range(len(r["changes"])):
-            change_page[f"{rid}:{n}"] = r["page_id"]
+            change_page[f"{rid}#{n}"] = r["page_id"]
         if r["status"] in counts:
             counts[r["status"]] += 1
         elif r["status"] == "needs_review":
@@ -123,7 +124,7 @@ def derive(bundle: dict) -> dict:
                 add("person_checks", ("review", rid), rid)
         else:
             for n, c in enumerate(r["changes"]):
-                sid = f"{rid}:{n}"
+                sid = f"{rid}#{n}"
                 p = page_link(r["page_id"], sid)
                 if not p:
                     continue
@@ -157,7 +158,9 @@ def derive(bundle: dict) -> dict:
     for p in proposals:
         sid = p["proposal_id"]
         page = pages.get(change_page.get(p["change_id"], ""))
-        if not usable(p["evidence_url"]):
+        if p["evidence_url"] is None:
+            code = "no_link"
+        elif not usable(p["evidence_url"]):
             code = "link_unusable"
         elif p["change_id"] not in change_page:
             code = "proposal_unknown_change"
@@ -171,7 +174,8 @@ def derive(bundle: dict) -> dict:
             dropped.append({"source_id": sid, "code": code})
         elif p["decision"] == "no_gap":
             counts["no_gap"] += 1
-        elif not all(clean(p[k]) for k in ("competitor", "agent", "bar_id", "current_bar", "suggested_bar", "reason")):
+        elif not all(clean(p[k]) for k in ("competitor", "agent", "bar_id", "current_bar", "suggested_bar", "reason")
+                     if p[k] is not None):
             add("person_checks", ("held", sid), sid)
         else:
             add("proposals" if p["decision"] == "propose" else "andre_decides", ("p", sid), sid)

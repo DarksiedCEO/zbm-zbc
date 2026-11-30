@@ -30,11 +30,17 @@ def _pool(seed):
         sys.path.remove(str(POOLS))
 
 
+def registry(pages):
+    """CI-2's page registry form, {page_id: {competitor, url}}, from page records."""
+    return {p["page_id"]: {"competitor": p["competitor"], "url": p["url"]} for p in pages}
+
+
 def _agent_input(b):
     """What a real run sees: the records, CI-1's reports as CI-1's own type, no fixture label, no answers."""
     b = copy.deepcopy(b)
     b.pop("fixture")
     b.pop("pool")
+    b["pages"] = registry(b["pages"])            # the pool keeps the registry as a list (see the pool README)
     b["reports"] = [cw.VersionReport(r["page_id"], r["version"], r["status"], tuple(r["changes"]), tuple(r["reasons"]),
                                      r["compared_to"]) for r in b["reports"]]
     return b
@@ -86,8 +92,8 @@ def _record_values(b, sid):
     vals = []
     pages = {p["page_id"]: p for p in b["pages"]}
     for r in b["reports"]:
-        rid = f"{r['page_id']}:v{r['version']}"
-        if sid == rid or sid.startswith(rid + ":"):
+        rid = f"{r['page_id']}/v{r['version']}"
+        if sid == rid or sid.startswith(rid + "#"):
             vals += [r["page_id"], r["version"], pages[r["page_id"]]["competitor"], pages[r["page_id"]]["url"]]
             for c in r["changes"]:
                 vals += list(c.values())
@@ -146,14 +152,14 @@ def page(page_id="page-1", competitor="Rival Oak", url=URL):
 
 def bundle(reports=(), pages=None, proposals=(), events=(), lane=None, **over):
     b = {"bundle_id": "cib-1", "week_of": "2026-11-23", "reports": list(reports),
-         "pages": [page()] if pages is None else list(pages), "proposals": list(proposals), "events": list(events),
+         "pages": registry([page()] if pages is None else pages), "proposals": list(proposals), "events": list(events),
          "lane": copy.deepcopy(LANE) if lane is None else lane}
     b.update(over)
     return b
 
 
 def proposal(**over):
-    p = {"proposal_id": "prop-1", "change_id": "page-1:v1:0", "evidence_url": URL, "competitor": "Rival Oak",
+    p = {"proposal_id": "prop-1", "change_id": "page-1/v1#0", "evidence_url": URL, "competitor": "Rival Oak",
          "agent": "SEO-L4", "bar_id": "bar-1", "current_bar": ">= 95% caught", "suggested_bar": ">= 98% caught",
          "reason": "the rival's cut undercuts our plan", "decision": "propose"}
     p.update(over)
@@ -176,7 +182,7 @@ def one(changes, **kw):
                                         ([page(url="ftp://rival-abc123.test/pricing")], "link_unusable")])
 def test_a_change_without_a_usable_link_is_dropped_and_never_alerted(pages, code):
     out = one([price()], pages=pages)
-    assert out.lines == () and out.alerts == () and out.dropped == (("page-1:v1:0", code),)
+    assert out.lines == () and out.alerts == () and out.dropped == (("page-1/v1#0", code),)
     assert "Rival Oak" not in out.text and "$79" not in out.text
 
 
@@ -188,7 +194,7 @@ def test_a_change_without_a_usable_link_is_dropped_and_never_alerted(pages, code
 def test_non_plain_links_are_unusable(url):
     assert not cb.plain_link(url)
     out = one([price()], pages=[page(url=url)])
-    assert out.lines == () and out.dropped == (("page-1:v1:0", "link_unusable"),)
+    assert out.lines == () and out.dropped == (("page-1/v1#0", "link_unusable"),)
 
 
 @pytest.mark.parametrize("url", ["https://rival-abc123.test/pricing", "http://a.example.com",
@@ -203,14 +209,42 @@ def test_an_event_without_a_usable_link_is_dropped():
 
 
 @pytest.mark.parametrize("over,code", [
-    ({"change_id": "page-1:v9:0"}, "proposal_unknown_change"),
+    ({"change_id": "page-1/v9#0"}, "proposal_unknown_change"),
     ({"evidence_url": "https://rival-abc123.test/pricing-old"}, "proposal_link_mismatch"),
     ({"competitor": "Rival Oak Inc"}, "proposal_competitor_mismatch"),
     ({"evidence_url": "ftp://rival-abc123.test/pricing"}, "link_unusable"),
-    ({"decision": "andre_decides", "change_id": "page-2:v1:0"}, "proposal_unknown_change")])
+    ({"decision": "andre_decides", "change_id": "page-2/v1#0"}, "proposal_unknown_change")])
 def test_a_proposal_must_match_its_change_record(over, code):
     out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[proposal(**over)]))
     assert ("prop-1", code) in out.dropped and all("prop-1" not in x.source_ids for x in out.lines)
+
+
+@pytest.mark.parametrize("cid", ["page-1:v1:0", "page-1@v1#0", "page-1/v1/0", "page-1/V1#0", "page-1/v01#0",
+                                 " page-1/v1#0", "page-1/v1#0 ", "page-1/v1", "page-1/v1#00", "PAGE-1/v1#0",
+                                 "page-1/v1#0\u200b", "page-1/v1\uff030", "a b"])
+def test_a_change_id_not_in_ci2s_exact_form_is_dropped_never_guessed(cid):
+    out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[proposal(change_id=cid)]))
+    assert out.dropped == (("prop-1", "proposal_unknown_change"),) and cid not in out.text
+
+
+def test_a_change_id_from_a_200_character_page_id_still_matches():
+    """CI-2 builds ids past 200 characters from a 200-character page id; the exact match still holds."""
+    pid = "p" * 200
+    r = rep(page_id=pid, changes=[price(99, 119)])
+    out = cb.brief(bundle([r], pages=[page(pid)], proposals=[proposal(change_id=f"{pid}/v1#0")]))
+    assert out.dropped == () and out.lines[-1].source_ids == ("prop-1",)
+
+
+def test_a_ci2_record_with_no_row_or_no_evidence():
+    """CI-2 writes None for the agent, the bar and (for a page it could not link) the evidence link."""
+    bare = proposal(decision="andre_decides", agent=None, bar_id=None, current_bar=None, suggested_bar=None)
+    unlinked = proposal(proposal_id="prop-2", decision="andre_decides", evidence_url=None, competitor=None,
+                        agent=None, bar_id=None, current_bar=None, suggested_bar=None)
+    nameless = proposal(proposal_id="prop-3", decision="andre_decides", competitor=None)
+    out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[bare, unlinked, nameless]))
+    assert out.lines[-1].text == ('Andre decides prop-1: "Rival Oak" change page-1/v1#0: '
+                                  '"the rival\'s cut undercuts our plan"')
+    assert out.dropped == (("prop-2", "no_link"), ("prop-3", "proposal_competitor_mismatch"))
 
 
 def test_a_proposal_whose_change_has_no_link_is_dropped():
@@ -222,7 +256,7 @@ def test_valid_proposals_are_listed_in_their_sections():
     out = cb.brief(bundle([rep(changes=[price(99, 119)])],
                           proposals=[proposal(), proposal(proposal_id="prop-2", decision="andre_decides"),
                                      proposal(proposal_id="prop-3", decision="no_gap")]))
-    assert [(x.section, x.source_ids) for x in out.lines] == [("changes", ("page-1:v1:0",)),
+    assert [(x.section, x.source_ids) for x in out.lines] == [("changes", ("page-1/v1#0",)),
                                                                ("proposals", ("prop-1",)),
                                                                ("andre_decides", ("prop-2",))]
     assert out.counts["no_gap"] == 1 and all(x.url == URL for x in out.lines)
@@ -295,7 +329,7 @@ def test_urgent_classes_and_their_non_urgent_neighbours():
     pages = [page(r.page_id, f"Rival {r.page_id}", f"https://{r.page_id}.test/x") for r in reports]
     out = cb.brief(bundle(reports, pages=pages, events=[event(), event(event_id="evt-2", kind="acquired",
                                                                       counterparty="Holdco B")]))
-    got = {(x.source_ids[0].split(":")[0], x.section, x.urgent_class) for x in out.lines}
+    got = {(x.source_ids[0].split("/")[0], x.section, x.urgent_class) for x in out.lines}
     assert got == {("p-cut", "urgent", "price_cut"), ("p-lane", "urgent", "lane_feature"),
                    ("evt-1", "urgent", "funding"), ("evt-2", "urgent", "acquisition"),
                    ("p-rise", "changes", None), ("p-out", "changes", None), ("p-removed", "changes", None),
@@ -345,11 +379,11 @@ def test_a_line_too_long_for_the_cap_is_counted_not_cut():
 def test_identical_records_are_used_once_and_conflicting_ones_are_malformed():
     r = rep(changes=[price(99, 119)])
     out = cb.brief(bundle([r, r], proposals=[proposal(), proposal()], events=[event(), event()]))
-    assert out.duplicates == ("evt-1", "page-1:v1", "prop-1") and len(out.lines) == 3
+    assert out.duplicates == ("evt-1", "page-1/v1", "prop-1") and len(out.lines) == 3
     for b in (bundle([r, rep(changes=[price(99, 129)])]), bundle([r], proposals=[proposal(), proposal(bar_id="x")]),
-              bundle(events=[event(), event(amount_usd=5)]), bundle(pages=[page(), page()]),
-              bundle([r], events=[event(event_id="page-1:v1:0")]),
-              bundle([r], proposals=[proposal(proposal_id="page-1:v1")])):
+              bundle(events=[event(), event(amount_usd=5)]),
+              bundle([r], events=[event(event_id="page-1/v1#0")]),
+              bundle([r], proposals=[proposal(proposal_id="page-1/v1")])):
         with pytest.raises(ValueError):
             cb.brief(b)
 
@@ -359,7 +393,7 @@ def test_the_same_fact_from_two_records_is_one_line_with_the_smaller_ids_link():
     pages = [page("page-a", url="https://a.test/p"), page("page-b", url="https://b.test/p")]
     out = cb.brief(bundle(reports, pages=pages, events=[event(event_id="evt-9"), event(url="https://n2.test/s")]))
     assert [(x.source_ids, x.url) for x in out.lines] == [(("evt-1", "evt-9"), "https://n2.test/s"),
-                                                         (("page-a:v1:0", "page-b:v1:0"), "https://a.test/p")]
+                                                         (("page-a/v1#0", "page-b/v1#0"), "https://a.test/p")]
     assert len(out.alerts) == 1
 
 
@@ -371,14 +405,19 @@ def _bad_bundles():
     yield {**good, "extra": 1}
     yield {k: v for k, v in good.items() if k != "lane"}
     for k, v in (("bundle_id", "has space"), ("bundle_id", "a.b"), ("bundle_id", ""), ("week_of", "2026-02-30"),
-                 ("week_of", "2026-2-3"), ("week_of", 20261123), ("reports", "x"), ("pages", {}),
+                 ("week_of", "2026-2-3"), ("week_of", 20261123), ("reports", "x"), ("pages", []),
                  ("lane", {"ours": ["Web chat"], "not_ours": ["web  chat"]}), ("lane", {"ours": []}),
                  ("lane", {"ours": "AI", "not_ours": []}), ("proposals", [{}]), ("events", [event(kind="ipo")]),
                  ("events", [event(amount_usd=True)]), ("events", [event(amount_usd=0)]),
                  ("events", [event(counterparty="X")]), ("events", [event(kind="acquired")]),
-                 ("proposals", [proposal(decision="maybe")]), ("proposals", [proposal(change_id="a b")]),
-                 ("proposals", [proposal(reason=7)]), ("pages", [page(url=7)]), ("pages", [page(competitor="")]),
-                 ("pages", [{"page_id": "page-1", "competitor": "X"}])):
+                 ("proposals", [proposal(decision="maybe")]), ("proposals", [proposal(change_id="x" * 501)]),
+                 ("proposals", [proposal(reason=7)]), ("pages", registry([page(url=7)])),
+                 ("pages", registry([page(competitor="")])), ("pages", {"page-1": {"competitor": "X"}}),
+                 ("pages", {7: {"competitor": "X", "url": URL}}), ("pages", {"page 1": {"competitor": "X", "url": URL}}),
+                 ("pages", {"page/1": {"competitor": "X", "url": URL}}), ("pages", {"page#1": {"competitor": "X", "url": URL}}),
+                 ("pages", [page()]), ("proposals", [proposal(evidence_url=7)]),
+                 ("proposals", [proposal(agent=None)]), ("proposals", [proposal(suggested_bar=None)]),
+                 ("proposals", [proposal(reason=None)]), ("proposals", [proposal(change_id="")])):
         yield {**good, k: v}
     for r in (dict(page_id="page-1", version=1, status="changed", changes=(price(),), reasons=(), compared_to=0),
               rep(version=True), rep(status="maybe"), rep(changes=[]), rep(status="baseline", changes=[price()]),
@@ -397,7 +436,8 @@ def _bad_bundles():
     class S(str):
         pass
     yield {**good, "bundle_id": S("cib-1")}
-    yield {**good, "pages": [{"page_id": "page-1", "competitor": "Rival Oak", S("url"): URL}]}
+    yield {**good, "pages": {"page-1": {"competitor": "Rival Oak", S("url"): URL}}}
+    yield {**good, "pages": {S("page-1"): {"competitor": "Rival Oak", "url": URL}}}
     yield {**good, "lane": {"ours": [S("Web chat")], "not_ours": []}}
 
 
@@ -423,7 +463,7 @@ def test_the_input_is_never_changed_and_order_does_not_matter():
     before = json.dumps(b, default=repr, sort_keys=True)
     first = cb.brief(b)
     assert json.dumps(b, default=repr, sort_keys=True) == before
-    shuffled = {**b, "reports": list(reversed(b["reports"])), "pages": list(reversed(b["pages"])),
+    shuffled = {**b, "reports": list(reversed(b["reports"])), "pages": dict(reversed(list(b["pages"].items()))),
                 "proposals": list(reversed(b["proposals"])), "events": list(reversed(b["events"]))}
     assert cb.brief(shuffled) == first
 
