@@ -1,0 +1,111 @@
+{
+  "table": "rr-p3-benchmarks",
+  "version": "2026-11-29",
+  "note": "RR-P3 dollar-range benchmark table. Primary sources only, each row read on the source page itself on the retrieved date; each low and high is a token in one of its quoted excerpts, as stated or one minus a stated percent. Rows that could not be verified are not here: see docs/adr/0001-amendments/2026-11-29-rr-p3.md.",
+  "rows": [
+    {
+      "id": "callrail_missed_call_outcomes",
+      "metric": "share of callers lost when a business does not answer the phone",
+      "kind": "share",
+      "low": "0.21",
+      "high": "0.58",
+      "low_from": {
+        "token": "21%",
+        "rule": "as_stated"
+      },
+      "high_from": {
+        "token": "42%",
+        "rule": "one_minus"
+      },
+      "unit": "share of unanswered callers",
+      "verticals": [
+        "home_services",
+        "other_service"
+      ],
+      "population": "U.S. consumers surveyed by CallRail; what they say they do when a business does not answer (stated behaviour, not observed calls)",
+      "title": "Why businesses can't afford to miss calls",
+      "publisher": "CallRail",
+      "author": "Danielle Wood",
+      "url": "https://www.callrail.com/blog/missed-calls-cost-businesses-more-than-ever",
+      "published": "2025-09-25",
+      "retrieved": "2026-11-29",
+      "excerpts": [
+        "Our survey found that when businesses don't answer:",
+        "42% of consumers leave a voicemail.",
+        "21% immediately call another business."
+      ],
+      "data_basis": [
+        "New research from CallRail, based on a survey of 1,000 U.S. consumers"
+      ]
+    },
+    {
+      "id": "servicetitan_call_booking_rate",
+      "metric": "call booking rate, regional medians",
+      "kind": "share",
+      "low": "0.28",
+      "high": "0.38",
+      "low_from": {
+        "token": "28%",
+        "rule": "as_stated"
+      },
+      "high_from": {
+        "token": "38%",
+        "rule": "as_stated"
+      },
+      "unit": "share of calls booked",
+      "verticals": [
+        "home_services"
+      ],
+      "population": "an aggregated, de-identified sample of ServiceTitan customer accounts (trades); ServiceTitan says it is not representative of the entire trades industry",
+      "title": "Trades Industry Trends: Call Booking, Close Rates & Off-Hours Calls",
+      "publisher": "ServiceTitan",
+      "author": null,
+      "url": "https://www.servicetitan.com/toolbox/state-of-the-trades/trends/quarterly-industry-trends",
+      "published": "2026-10-22",
+      "retrieved": "2026-11-29",
+      "excerpts": [
+        "Regional median booking rates range from 28% in the Northeast to 38% in the Midwest.",
+        "Call booking and close rates are calculated based on the median of the sampled population"
+      ],
+      "data_basis": [
+        "Data in these materials (i) is based on an aggregated, de-identified sample of ServiceTitan customer accounts;",
+        "unless otherwise noted, reflects fiscal Q2 FY26 through Q2 FY27 (May 1, 2025–July 31, 2026)",
+        "should not be interpreted as representative of the entire trades industry"
+      ]
+    },
+    {
+      "id": "klaviyo_abandoned_cart_email_rpr",
+      "metric": "abandoned-cart email flow revenue per recipient, average brand to top 10% of brands",
+      "kind": "usd",
+      "low": "6.77",
+      "high": "13.70",
+      "low_from": {
+        "token": "$6.77",
+        "rule": "as_stated"
+      },
+      "high_from": {
+        "token": "$13.70",
+        "rule": "as_stated"
+      },
+      "unit": "USD per abandoned-cart email recipient",
+      "verticals": [
+        "ecommerce"
+      ],
+      "population": "over 110,000 Klaviyo customers across industries; the page does not define revenue per recipient or state the data period",
+      "title": "The abandoned cart benchmarks report: 2026 data to inform your strategy",
+      "publisher": "Klaviyo",
+      "author": "Tiff Regaudie",
+      "url": "https://www.klaviyo.com/marketing-resources/abandoned-cart-benchmarks",
+      "published": "2026-10-02",
+      "retrieved": "2026-11-29",
+      "excerpts": [
+        "abandoned cart flows drive the highest average RPR of all flows, for both email ($6.77) and text messaging ($4.48).",
+        "Top-performing 10% abandoned cart email flow RPR: $13.70"
+      ],
+      "data_basis": [
+        "analyzed over 110,000 Klaviyo customers across industries to gather data on abandoned cart open rates",
+        "Source: Klaviyo’s 2026 Omnichannel Benchmark Report"
+      ]
+    }
+  ]
+}
