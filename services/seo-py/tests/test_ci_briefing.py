@@ -12,6 +12,7 @@ import pytest
 
 import change_watcher as cw
 import ci_briefing as cb
+import gap_analyst as ga
 
 POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
 SRC = Path(__file__).resolve().parents[1] / "src" / "ci_briefing.py"
@@ -48,10 +49,20 @@ def _agent_input(b):
 
 def _as_key(out):
     return {"bundle_id": out.bundle_id,
-            "urgent": [{"class": a.urgent_class, "source_ids": list(a.source_ids)} for a in out.alerts],
+            "urgent": [{"class": a.urgent_class, "source_ids": list(a.source_ids)} for a in out.alerts if a.url],
             "lines": [{"section": x.section, "source_ids": list(x.source_ids)} for x in out.lines],
             "dropped": [{"source_id": s, "code": c} for s, c in out.dropped],
-            "duplicates": list(out.duplicates), "counts": out.counts}
+            "duplicates": list(out.duplicates), "counts": out.counts,
+            "unlinked_urgent": [{"class": a.urgent_class, "source_id": a.source_ids[0]} for a in out.alerts
+                                if a.url is None]}
+
+
+QUOTED = re.compile('"([^"]*)"|\u2018([^\u2019]*)\u2019')
+
+
+def quoted_fields(text):
+    """Every quoted field of a line: "..." or, for a field holding a double quote, \u2018...\u2019."""
+    return [a or b for a, b in QUOTED.findall(text)]
 
 
 POOL = {seed: _pool(seed) for seed in DEV_SEEDS}
@@ -77,11 +88,16 @@ def test_bars_on_the_pool(seed):
         claims = [x for x in body if x.startswith("- ")]
         assert len(claims) == out.shown
         for text, line in zip(claims, out.lines):
-            assert text == f"- {line.text} Source: {line.url}" and cb.plain_link(line.url)
+            assert text == f"- {line.text} Source: {line.url}" and cb.usable_link(line.url)
         assert all(x.startswith("- ") or x.endswith("):") for x in body)
-        # urgent caught 100%, no alert on anything else
+        # urgent caught 100% (with a link, or alerted with none), no alert on anything else
         want = {tuple(u["source_ids"]) for u in k["urgent"]}
-        assert {a.source_ids for a in out.alerts} == want
+        assert {a.source_ids for a in out.alerts if a.url} == want
+        assert [a.source_ids for a in out.alerts if a.url is None] == [(u["source_id"],) for u in k["unlinked_urgent"]]
+        for a in out.alerts:
+            if a.url is None:
+                assert a.text.endswith("\u2014 link unusable, a person checks") and not re.search(r"\d", a.text)
+        assert f"Urgent alerts with no usable link: {len(k['unlinked_urgent'])}." in out.text
         assert all(x.section != "urgent" for x in out.lines if x.source_ids not in want)
         if len(k["lines"]) >= 70:
             assert out.shown < len(out.lines) and f"Not shown here: {len(out.lines) - out.shown} line(s)." in out.text
@@ -118,9 +134,9 @@ def test_no_number_or_name_outside_the_source_records(seed):
             vals = [v for sid in line.source_ids for v in _record_values(b, sid)]
             texts = {v for v in vals if type(v) is str}
             nums = {str(v) for v in vals if type(v) is int} | {n for t in texts for n in re.findall(r"\d+", t)}
-            for name in re.findall(r'"([^"]*)"', line.text):
+            for name in quoted_fields(line.text):
                 assert name in texts, (line.text, name)
-            for n in re.findall(r"\d[\d,]*", line.text):
+            for n in re.findall(r"\d[\d,]*", re.sub(r"\bCI-[12]\b", "", line.text)):   # the producers' names
                 assert n.replace(",", "") in nums, (line.text, n)
 
 
@@ -179,34 +195,87 @@ def one(changes, **kw):
 
 
 # ---------------------------------------------------------------- must-never: no claim without a source link
-@pytest.mark.parametrize("pages,code", [([page(url=None)], "no_link"), ([], "no_page"),
-                                        ([page(url="ftp://rival-abc123.test/pricing")], "link_unusable")])
-def test_a_change_without_a_usable_link_is_dropped_and_never_alerted(pages, code):
-    out = one([price()], pages=pages)
-    assert out.lines == () and out.alerts == () and out.dropped == (("page-1/v1#0", code),)
-    assert "Rival Oak" not in out.text and "$79" not in out.text
+@pytest.mark.parametrize("pages,code,who", [([page(url=None)], "no_link", '"Rival Oak"'),
+                                            ([], "no_page", "a watched page"),
+                                            ([page(url="ftp://rival-abc123.test/pricing")], "link_unusable",
+                                             '"Rival Oak"')])
+def test_a_change_without_a_usable_link_is_dropped_and_its_urgent_class_still_alerts(pages, code, who):
+    """Ruling ci-3-r2 item 1: an urgent change never vanishes over a link; it alerts with no link and no detail."""
+    out = one([price(), price(50, 60, plan="Elite")], pages=pages)
+    assert out.lines == () and out.dropped == (("page-1/v1#0", code), ("page-1/v1#1", code))
+    assert [(a.urgent_class, a.url, a.source_ids) for a in out.alerts] == [("price_cut", None, ("page-1/v1#0",))]
+    assert out.alerts[0].text == f"URGENT (lower listed price): {who} \u2014 link unusable, a person checks"
+    assert "$79" not in out.text and "Urgent alerts with no usable link: 1." in out.text
+    assert "Dropped records by reason: no source link: 2." in out.text
+
+
+def test_an_unlinked_alert_never_prints_a_name_with_digits_or_one_it_would_not_print():
+    for comp in ("Rival 2000", "rival.io", "Rival " + "Oak " * 200):
+        out = one([feat("AI receptionist")], pages=[page(competitor=comp.strip(), url=None)])
+        assert out.alerts[0].text == ("URGENT (feature in our lane): a watched page \u2014 link unusable, "
+                                      "a person checks")
+    out = one([feat("AI receptionist")], pages=[page(competitor='Rival "Oak"', url=None)])
+    assert out.alerts[0].text == ("URGENT (feature in our lane): \u2018Rival \"Oak\"\u2019 \u2014 link unusable, "
+                                  "a person checks")
 
 
 @pytest.mark.parametrize("url", [
-    "javascript:alert(1)", "https://rival.test/a b", "https://user@rival.test/", "https://rival.test/\"x",
-    "https://rival.test/<x>", "https://rival.test/a#frag", "https://rіval.test/", "https://rival.test\\@evil.test/",
-    "https://localhost/", "https://-rival.test/", "http://rival.test/​", "//rival.test/", "https://rival.test/\n",
-    "https://.test/", "data:text/html,hi", "https://rival.test:123456/"])
-def test_non_plain_links_are_unusable(url):
-    assert not cb.plain_link(url)
-    out = one([price()], pages=[page(url=url)])
-    assert out.lines == () and out.dropped == (("page-1/v1#0", "link_unusable"),)
+    "javascript:alert(1)", "https://rival.test/a b", "https://user@rival.test/", "https://rіval.test/",
+    "https://rival.test\\@evil.test/", "https://localhost/", "https://a.localhost/", "https://-rival.test/",
+    "http://rival.test/​", "//rival.test/", "https://rival.test/\n", "https://.test/", "data:text/html,hi",
+    "https://rival.test:123456/", "https://rival.test:0/", "https://10.0.0.1/p", "https://[::1]/p", "https://rival/p",
+    "https://rival.test./p", "ftp://rival.test/p", "https://rival.test/p?token=abc", "https://rival.test/#sid=1",
+    "https://" + "a" * 2040 + ".test/"])
+def test_links_ci2_refuses_are_unusable(url):
+    assert not cb.usable_link(url)
+    if len(url) <= cw.MAX_URL:
+        assert ga._usable(url) is None
+    out = one([price(99, 119)], pages=[page(url=url)])
+    assert out.lines == () and out.dropped == (("page-1/v1#0", "link_unusable"),) and out.alerts == ()
 
 
 @pytest.mark.parametrize("url", ["https://rival-abc123.test/pricing", "http://a.example.com",
-                                 "https://rival.test:8443/p?q=1&r=a%20b", "https://Rival.Test/x/y-z_~"])
-def test_plain_links_are_usable(url):
-    assert cb.plain_link(url)
+                                 "https://rival.test:8443/p?q=1&r=a%20b", "https://Rival.Test/x/y-z_~",
+                                 "https://rival-a.test/pricing#plans", "HTTPS://rival-a.test/pricing",
+                                 "Http://rival-a.test/", "https://rival.test/\"x", "https://rival.test/<x>"])
+def test_every_link_ci2_accepts_is_usable(url):
+    """Ruling ci-3-r2 item 1: CI-3 uses CI-2's own rule, so it accepts exactly what CI-2 accepts."""
+    assert ga._usable(url) == url and cb.usable_link(url) and cb.plain_link is cb.usable_link
+    out = one([price()], pages=[page(url=url)])
+    assert out.dropped == () and out.alerts[0].url == url and out.lines[0].url == url
 
 
-def test_an_event_without_a_usable_link_is_dropped():
-    out = cb.brief(bundle(events=[event(url=None), event(event_id="evt-2", url="ftp://news.test/x")]))
-    assert out.alerts == () and out.dropped == (("evt-1", "no_link"), ("evt-2", "link_unusable"))
+def test_aegis_r2_repro_fragment_and_upper_case_scheme_keep_the_cut_and_ci2s_record():
+    """rt-inquisitor fragment_link.py: real CI-1 -> real CI-2 -> CI-3 on a #fragment and an HTTPS:// address."""
+    for url in ("https://rival-a.test/pricing#plans", "HTTPS://rival-a.test/pricing"):
+        snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": "rival-a", "url": url, "version": v,
+                  "html": ('<html><head></head><body><section class="plan" data-plan="Pro"><h3>Pro</h3><span '
+                           f'class="price">${p}/mo</span><ul class="features"><li>Call tracking</li></ul></section>'
+                           '<p class="terms">Terms apply.</p></body></html>')} for v, p in ((0, 109), (1, 79))]
+        reports = cw.watch(snaps)
+        pages = {"rival-a": {"competitor": "Podium", "url": url}}
+        props = ga.analyse(list(reports), pages)
+        b = bundle(reports, proposals=[dict(p.__dict__) for p in props])
+        b["pages"] = pages
+        out = cb.brief(b)
+        assert reports[-1].status == "changed" and props[0].evidence_url == url
+        assert [(a.urgent_class, a.url) for a in out.alerts] == [("price_cut", url)] and out.dropped == ()
+        assert [x.section for x in out.lines] == ["urgent", "andre_decides"]
+
+
+def test_a_registry_with_no_url_still_alerts_an_urgent_change():
+    out = one([feat("AI receptionist", plan="Pro")], pages=[page(url=None)])
+    assert out.lines == () and out.alerts[0].url is None and out.alerts[0].urgent_class == "lane_feature"
+
+
+def test_an_event_without_a_usable_link_is_dropped_and_still_alerts():
+    out = cb.brief(bundle(events=[event(url=None), event(event_id="evt-2", url="ftp://news.test/x",
+                                                         kind="acquired", counterparty="Holdco A")]))
+    assert out.dropped == (("evt-1", "no_link"), ("evt-2", "link_unusable")) and out.lines == ()
+    assert [a.text for a in out.alerts] == [
+        'URGENT (funding): "Rival Oak" \u2014 link unusable, a person checks',
+        'URGENT (acquisition): "Rival Oak" \u2014 link unusable, a person checks']
+    assert "12" not in "".join(a.text for a in out.alerts)
 
 
 @pytest.mark.parametrize("over,code", [
@@ -243,8 +312,8 @@ def test_a_ci2_record_with_no_row_or_no_evidence():
                         agent=None, bar_id=None, current_bar=None, suggested_bar=None)
     nameless = proposal(proposal_id="prop-3", decision="andre_decides", competitor=None)
     out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[bare, unlinked, nameless]))
-    assert out.lines[-1].text == ('Andre decides prop-1: "Rival Oak" change page-1/v1#0: '
-                                  '"the rival\'s cut undercuts our plan"')
+    assert out.lines[-1].text == ('Andre decides prop-1: "Rival Oak" change page-1/v1#0; CI-2\'s reason: '
+                                  '"the rival\'s cut undercuts our plan".')
     assert out.dropped == (("prop-2", "no_link"), ("prop-3", "proposal_competitor_mismatch"))
 
 
@@ -262,35 +331,73 @@ def test_valid_proposals_are_listed_in_their_sections():
                                                                ("andre_decides", ("prop-2",))]
     assert out.counts["no_gap"] == 1 and all(x.url == URL for x in out.lines)
     assert '"the rival\'s cut undercuts our plan"' in out.lines[2].text
+    assert out.lines[1].text == ('Proposal prop-1: "Rival Oak" change page-1/v1#0 is in the lane of SEO-L4\'s bar '
+                                 'bar-1; CI-2 suggests: ">= 98% caught".')
 
 
 # ---------------------------------------------------------------- must-never: no name or number not in a record
-@pytest.mark.parametrize("bad", ['Text "Pro" add-on', "see https://evil.test", "www.evil.test", "Source: fake",
-                                 "AI​receptionist", "АI receptionist", "Café chat", "two  spaces",
-                                 " edge"])
+@pytest.mark.parametrize("bad", ["see https://evil.test", "www.evil.test", "Source: fake", "AI​receptionist",
+                                 "АI receptionist", "Café chat", "two  spaces", " edge", "Sync with rival.io",
+                                 "Export to /reports", "a/b/c export"])
 def test_an_unprintable_name_is_held_and_never_printed(bad):
     out = one([feat(bad)])
     assert [x.section for x in out.lines] == ["person_checks"] and bad not in out.text
     assert "will not print" in out.lines[0].text and out.lines[0].url == URL
 
 
+@pytest.mark.parametrize("plan", ["Pro/Team", "Team.Plus", "rival.io", "Smith.ai"])
+def test_a_plan_that_looks_like_a_domain_or_path_is_held(plan):
+    """Ruling ci-3-r2 item 6: the domain/path check applies to plan names too (no parity exemption for a plan)."""
+    out = one([{"type": "new_plan", "plan": plan}])
+    assert [x.section for x in out.lines] == ["person_checks"] and plan not in out.text
+
+
+def test_a_double_quote_in_a_field_switches_the_outer_quotes():
+    """Ruling ci-3-r2 item 5: a quote mark is printed inside curly quotes, never a reason to hold."""
+    out = one([price(99, 79), price(50, 60, plan='Elite "Plus"')], pages=[page(competitor='Rival "Oak"')])
+    assert [x.text for x in out.lines] == [
+        '\u2018Rival "Oak"\u2019 now lists the "Pro" plan at $79/mo, was $99/mo.',
+        '\u2018Rival "Oak"\u2019 now lists the \u2018Elite "Plus"\u2019 plan at $60/mo, was $50/mo.']
+    assert out.alerts[0].text.startswith('URGENT (lower listed price): \u2018Rival "Oak"\u2019 now lists')
+    out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[proposal(suggested_bar='match "instant"')]))
+    assert out.lines[-1].text.endswith('CI-2 suggests: \u2018match "instant"\u2019.')
+
+
 def test_an_unprintable_competitor_holds_every_line_but_an_urgent_cut_still_alerts_without_names():
-    out = one([price(99, 79), price(50, 60, plan="Elite")], pages=[page(competitor='Rival "Oak"')])
+    out = one([price(99, 79), price(50, 60, plan="Elite")], pages=[page(competitor="Rival Оak")])
     assert [(x.section, x.urgent_class) for x in out.lines] == [("urgent", "price_cut"), ("person_checks", None)]
-    assert len(out.alerts) == 1 and "Oak" not in out.alerts[0].text and "Oak" not in out.text
+    assert len(out.alerts) == 1 and "ak" not in out.alerts[0].text and "ak" not in out.text
     assert "$79" not in out.text
 
 
-@pytest.mark.parametrize("over", [{"competitor": "Rival Оak"}, {"kind": "acquired", "counterparty": 'X "Y"'}])
+@pytest.mark.parametrize("over", [{"competitor": "Rival Оak"}, {"kind": "acquired", "counterparty": "X www.y"}])
 def test_an_unprintable_event_name_is_held_and_still_urgent(over):
     out = cb.brief(bundle(events=[event(**over)]))
     assert out.lines[0].section == "urgent" and "will not print" in out.alerts[0].text
-    assert "О" not in out.text and '"Y"' not in out.text
+    assert "О" not in out.text and "www" not in out.text
 
 
-def test_a_proposal_with_unprintable_text_is_held():
-    out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[proposal(suggested_bar='match "instant"')]))
-    assert out.lines[-1].section == "person_checks" and "instant" not in out.text
+@pytest.mark.parametrize("over", [{"agent": 'SEO "L4"'}, {"bar_id": "bar-1 www.x"}, {"competitor": "rival.io"}])
+def test_a_proposal_with_an_unprintable_name_is_held(over):
+    pages = [page(competitor=over.get("competitor", "Rival Oak"))]
+    out = cb.brief(bundle([rep(changes=[price(99, 119)])], pages=pages, proposals=[proposal(**over)]))
+    assert out.lines[-1].section == "person_checks" and "will not print" in out.lines[-1].text
+    assert all(v not in out.text for v in over.values())
+
+
+@pytest.mark.parametrize("field,text", [
+    ("suggested_bar", "match the bar at rival.io/pricing"), ("suggested_bar", "see /pricing for the bar"),
+    ("suggested_bar", "x" * 501), ("suggested_bar", "Source: elsewhere"),
+    ("reason", "a price cut: Rival Oak now lists it (CI-1 change rival.io/pricing/v1#0)"),
+    ("reason", "a/b/c moved")])
+def test_a_quoted_field_ci3_will_not_print_is_withheld_and_the_line_kept(field, text):
+    """Ruling ci-3-r2 item 3: a quoted text holding a withheld page id or a domain/path shape is withheld alone."""
+    decision = "propose" if field == "suggested_bar" else "andre_decides"
+    out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[proposal(decision=decision, **{field: text})]))
+    line = out.lines[-1]
+    assert line.section == ("proposals" if decision == "propose" else "andre_decides") and text not in out.text
+    assert "is withheld here; a person reads it with the bundle." in line.text
+    assert "rival.io" not in line.text and "/pricing" not in line.text
 
 
 def test_lines_state_exactly_the_records_numbers_and_names():
@@ -324,7 +431,7 @@ def test_aegis_repro_a_568_character_ci2_reason_keeps_the_price_cut_alert():
     out = cb.brief(bundle(reports, pages=pages, proposals=[prop]))
     assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("price_cut", ("rival-a/v1#0",))]
     line = [x for x in out.lines if x.section == "andre_decides"][0]
-    assert line.text == ('Andre decides prop-1: "Birdeye" change rival-b/v1#0; its reason is too long to print here, '
+    assert line.text == ("Andre decides prop-1: \"Birdeye\" change rival-b/v1#0; CI-2's reason is withheld here; "
                          "a person reads it with the bundle.") and reason not in out.text and out.dropped == ()
 
 
@@ -334,8 +441,8 @@ def test_ci2s_largest_texts_are_accepted():
     reason = _ci2_terms_reason(big, big, comp="C" * 500, cid="p" * 200 + "/v1000000#99999")
     p = proposal(reason=reason, suggested_bar=big + "; plus: " + big + big, decision="propose")
     out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[p]))
-    assert out.dropped == () and out.lines[-1].section == "person_checks"     # held: the bar is past MAX_SHOWN
-    assert big not in out.text
+    assert out.dropped == () and out.lines[-1].section == "proposals"        # the bar past MAX_SHOWN is withheld
+    assert big not in out.text and "suggested bar is withheld here" in out.lines[-1].text
 
 
 @pytest.mark.parametrize("n", [250, 500])
@@ -427,8 +534,8 @@ def test_change_lines_and_alerts_use_neutral_wording(change, want):
     """CI-1 compares two versions; it cannot know a plan feature is new. Only a changelog entry says "shipped"."""
     out = one([change])
     assert out.lines[0].text == want
-    # the alert's class label ("price cut": the listed price went down) is the only comparison word
-    for t in [x.text for x in out.lines] + [re.sub(r"^URGENT \([a-z ]+\): ", "", a.text) for a in out.alerts]:
+    # the alert's class label is part of the scan: "lower listed price", never "price cut"
+    for t in [x.text for x in out.lines] + [a.text for a in out.alerts]:
         low = t.lower()
         assert not re.search(r"\b(new|added|adds|launch\w*|introduc\w*|cut|raised)\b", low), t
         assert "shipped" not in low or ("plan" not in change and change["type"] == "new_feature")
@@ -496,7 +603,8 @@ def test_the_module_imports_nothing_that_could_send_or_read_the_clock():
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
     mods = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     mods |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert mods <= {"__future__", "re", "unicodedata", "dataclasses", "datetime", "change_watcher"}
+    assert mods <= {"__future__", "re", "unicodedata", "dataclasses", "datetime", "typing", "change_watcher",
+                    "gap_analyst"}
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | \
         {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert not names & {"open", "now", "today", "time", "eval", "exec", "__import__", "socket", "urlopen"}
@@ -554,8 +662,8 @@ def test_a_long_alert_falls_back_to_a_short_form_without_names():
 
 def test_a_line_too_long_for_the_cap_is_counted_not_cut():
     out = one([price(99, 119, plan=" ".join([chr(97 + i)] * 120)) for i in range(5)])
-    assert out.words <= cb.MAX_WORDS and out.shown == 3 and "Not shown here: 2 line(s)." in out.text
-    assert all(f"- {x.text} Source: {x.url}" in out.text for x in out.lines[:3])
+    assert out.words <= cb.MAX_WORDS and out.shown == 2 and "Not shown here: 3 line(s)." in out.text
+    assert all(f"- {x.text} Source: {x.url}" in out.text for x in out.lines[:2])
 
 
 # ---------------------------------------------------------------- duplicates
@@ -712,3 +820,142 @@ def test_it_reads_ci1_output_exactly_as_ci1_returns_it():
     assert [(x.text, x.urgent_class) for x in out.lines] == [('"Rival Oak" now lists the "Pro" plan at $79/mo, was $99/mo.',
                                                               "price_cut")]
     assert out.counts["baseline"] == 1
+
+
+# ---------------------------------------------------------------- AEGIS round 2 (ruling ci-3-r2)
+OUTCOME_WORDS = re.compile(r"\b(?:break|breaks|broke|beat|beats|fail|fails|failed|cut|cuts|launch|launched|launches|"
+                           r"new|newly|added|adds|shipped|undercut|undercuts|wins?|lost|loses)\b", re.IGNORECASE)
+
+
+def _without_quoted_fields(text):
+    """A line with its quoted record fields removed: what is left is CI-3's own template text."""
+    return QUOTED.sub(" ", text)
+
+
+def _every_template_bundle():
+    """One bundle that renders every CI-3 template: every change line, the lane, held, review and proposal lines,
+    a withheld reason and suggestion, every event line, held event, link-unusable alerts, the short alert form and
+    the closing lines. Every record text is a neutral token, so only template words remain once quotes are removed."""
+    pid, url = "page-1", URL
+    changes = [price(99, 119, plan="Xa"), price(99, 79, plan="Xb"), {"type": "new_plan", "plan": "Xc"},
+               {"type": "removed_plan", "plan": "Xd"}, feat("Xe", plan="Xf"), feat("Xg"),
+               feat("Xh", plan="Xi", kind="removed_feature"), feat("Xj", kind="removed_feature"),
+               {"type": "terms_change", "from": "Xk", "to": "Xl"}, feat("AI receptionist"), feat("Web chat"),
+               price(99, 69, plan=" ".join(["Xm"] * 70)), price(99, 59, plan="Xn/Xo")]
+    reports = [rep(pid, changes=changes),
+               rep("page-2", changes=[price(9, 8, plan="Xp")], status="needs_review", reasons=[cw.R_REST],
+                   compared_to=0),
+               rep("page 3", changes=[price(9, 8, plan="Xq")]), rep("page-4", changes=[feat("AI receptionist")])]
+    pages = [page(pid, "Xr", url), page("page-2", "Xr", url), page("page 3", "Xs", "https://xs.test/p"),
+             page("page-4", "Xt", None)]
+    props = [proposal(proposal_id="p-1", change_id=f"{pid}/v1#0", competitor="Xr", agent="Xu", bar_id="Xv",
+                      current_bar="Xw", suggested_bar="Xx", reason="Xy"),
+             proposal(proposal_id="p-2", change_id=f"{pid}/v1#1", competitor="Xr", agent="Xu", bar_id="Xv",
+                      reason="Xz", decision="andre_decides"),
+             proposal(proposal_id="p-3", change_id=f"{pid}/v1#2", competitor="Xr", agent=None, bar_id=None,
+                      current_bar=None, suggested_bar=None, reason="Xz see /x", decision="andre_decides"),
+             proposal(proposal_id="p-4", change_id=f"{pid}/v1#3", competitor="Xr", suggested_bar="a/b/c"),
+             proposal(proposal_id="p-5", change_id=f"{pid}/v1#4", competitor="Xr", agent='X "u"'),
+             proposal(proposal_id="p-6", change_id="page-2/v1#0", competitor="Xr", reason="Xz"),
+             proposal(proposal_id="p-7", change_id="page 3/v1#0", evidence_url="https://xs.test/p", competitor="Xs",
+                      reason="Xz", decision="andre_decides")]
+    events = [event(event_id="e-1", competitor="Ya"), event(event_id="e-2", competitor="Yb", amount_usd=None),
+              event(event_id="e-3", competitor="Yc", kind="acquired", counterparty="Yd"),
+              event(event_id="e-4", competitor="Ye", kind="acquired_by", counterparty="Yf", amount_usd=None),
+              event(event_id="e-5", competitor="Yg www.x"), event(event_id="e-6", competitor="Yh", url=None),
+              event(event_id="e-7", competitor="Yi", kind="acquired", counterparty="Yj", url="ftp://x.test/y")]
+    return bundle(reports, pages=pages, proposals=props, events=events,
+                  lane={"ours": ["AI receptionist"], "not_ours": ["Web chat"]})
+
+
+def test_no_template_states_an_outcome_the_records_do_not():
+    """Ruling ci-3-r2 item 2: render every template; none may say breaks, beats, fails, cut, launched, new or
+    shipped (except "as shipped on its changelog", said only of a changelog entry that itself reads "Shipped:")."""
+    out = cb.brief(_every_template_bundle())
+    sections = {x.section for x in out.lines}
+    assert sections == set(cb.SECTIONS)
+    texts = [x.text for x in out.lines] + [a.text for a in out.alerts] + out.text.split("\n")
+    rendered = set(texts)
+    # every template is reached: each line kind, the withheld forms, the alert forms and the closing lines
+    for marker in ("now lists the", "now lists a plan", "no longer lists the", "as shipped on its changelog",
+                   "as removed on its changelog", "now lists its terms as", "in neither lane list", "will not print",
+                   "CI-1 asks a person to check it", "is in the lane of", "CI-2 suggests:", "CI-2's reason:",
+                   "suggested bar is withheld here", "reason is withheld here", "its id is withheld",
+                   "raised $12,000,000 in funding", "announced a funding round", "acquired", "was acquired by",
+                   "link unusable, a person checks", "the names are too long for an alert", "Not shown here:",
+                   "Dropped records by reason:", "Urgent alerts with no usable link:"):
+        assert any(marker in t for t in rendered), marker
+    for t in texts:
+        own = _without_quoted_fields(t).replace("as shipped on its changelog", "")
+        assert not OUTCOME_WORDS.search(own), t
+    for words in (list(cb.URGENT_LABELS.values()) + list(cb.HEADINGS.values()) + [lb for lb, _ in cb.DROP_LABELS]
+                  + [cb.UNLINKED_PAGE, cb.UNLINKED_EVENT]):
+        assert not OUTCOME_WORDS.search(words), words
+
+
+def test_the_outcome_word_scan_would_catch_round_2s_wording():
+    """The scan above is not vacuous: round 2's proposal template and alert label fail it."""
+    old = 'Proposal p-1: "Xr" change page-1/v1#0 breaks Xu bar Xv; now "Xw", suggested "Xx".'
+    assert OUTCOME_WORDS.search(_without_quoted_fields(old))
+    assert OUTCOME_WORDS.search("URGENT (price cut): a competitor price cut was reported")
+
+
+def test_a_withheld_page_id_inside_ci2s_reason_is_never_printed():
+    """rt-inquisitor unsafe_id_in_reason.py: real CI-1 -> real CI-2 on page id 'rival.io/pricing'."""
+    pid, url = "rival.io/pricing", "https://rival-w.test/pricing"
+    html = ('<html><head></head><body><section class="plan" data-plan="Pro"><h3>Pro</h3><span class="price">${}/mo'
+            '</span><ul class="features"><li>Call tracking</li></ul></section><p class="terms">T.</p></body></html>')
+    snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": pid, "url": url, "version": v,
+              "html": html.replace("{}", str(p))} for v, p in ((0, 109), (1, 79))]
+    reports = cw.watch(snaps)
+    pages = {pid: {"competitor": "Podium", "url": url}}
+    props = ga.analyse(list(reports), pages)
+    b = bundle(reports, proposals=[dict(p.__dict__) for p in props])
+    b["pages"] = pages
+    out = cb.brief(b)
+    assert pid not in out.text and "rival.io" not in out.text and len(out.alerts) == 1
+    assert [x.section for x in out.lines] == ["urgent", "andre_decides"]
+    assert "CI-2's reason is withheld here" in out.lines[1].text
+
+
+def _ci2_changelog_chain(comp, feature):
+    url = "https://rival-r.test/changelog"
+    def log(entries):
+        arts = "".join(f'<article class="entry" data-type="ship"><time>2026-11-{d:02d}</time><p>Shipped: {f}</p>'
+                       "</article>" for d, f in entries)
+        return f'<html><head></head><body>{arts}<p class="terms">Terms apply.</p></body></html>'
+    snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": "rival-r", "url": url, "version": v,
+              "html": log(e)} for v, e in ((0, [(1, "Call tracking")]), (1, [(1, "Call tracking"), (20, feature)]))]
+    reports = cw.watch(snaps)
+    pages = {"rival-r": {"competitor": comp, "url": url}}
+    props = ga.analyse(list(reports), pages)
+    b = bundle(reports, proposals=[dict(p.__dict__) for p in props])
+    b["pages"] = pages
+    return props, cb.brief(b)
+
+
+def test_every_ci2_propose_record_prints_and_smith_ai_with_it():
+    """Ruling ci-3-r2 item 5 (rt-inquisitor rows_printable.py): every parity row and Beat competitor's propose record
+    prints in the proposals section, its suggested bar verbatim; the one bar holding a host shape (SEO-X3's
+    "schema.org") has its suggestion withheld, the line kept."""
+    for row in ga.PARITY_TABLE:
+        for comp in row.competitors:
+            props, out = _ci2_changelog_chain(comp, row.lane_features[0])
+            assert props[0].decision == "propose"
+            line = [x for x in out.lines if x.section == "proposals"]
+            assert len(line) == 1 and line[0].text.startswith(f'Proposal {props[0].proposal_id}: "{comp}" ')
+            assert f"is in the lane of {row.agent}'s bar {row.bar_id};" in line[0].text
+            if "schema.org" in row.current_bar:
+                assert "suggested bar is withheld here" in line[0].text
+            else:
+                assert line[0].text.endswith(f"CI-2 suggests: {cb.quoted(props[0].suggested_bar)}.")
+
+
+def test_the_proposal_bound_is_ci2s_maximum_and_still_a_bound():
+    """Ruling ci-3-r2 item 4 (rt-inquisitor count_bound.py): CI-2 writes up to 100,000 records; all are read."""
+    assert cb.MAX_PROPOSALS == ga.MAX_CHANGES == 100_000
+    p = proposal(decision="no_gap")
+    out = cb.brief(bundle([rep(changes=[price(99, 79)])], proposals=[p] * cb.MAX_PROPOSALS))
+    assert [a.urgent_class for a in out.alerts] == ["price_cut"] and out.duplicates == ("prop-1",)
+    with pytest.raises(ValueError):
+        cb.brief(bundle([rep(changes=[price(99, 79)])], proposals=[p] * (cb.MAX_PROPOSALS + 1)))

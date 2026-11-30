@@ -1,8 +1,9 @@
 """
 CI-3 — weekly competitor briefing writer (MVP spec v0.1 Wave 3, Competitive Intelligence). One job: turn one week's
 CI-1 change reports (``change_watcher.VersionReport``, exactly as ``change_watcher.watch`` returns them) and CI-2
-spec-change proposals into a fixed-template text briefing for Andre, plus an urgent alert for each big move: a price
-cut, a new feature in our lane, a funding round, an acquisition. Deterministic, standard library only, pure: no
+spec-change proposals into a fixed-template text briefing for Andre, plus an urgent alert for each big move: a lower
+listed price, a feature in our lane now listed, a funding round, an acquisition. Deterministic and pure: the standard
+library plus CI-1's and CI-2's own modules (``change_watcher``, ``gap_analyst``; imported, read, never changed), no
 network, no clock (the week is an input), no randomness. **Nothing is sent**: ``send`` always refuses (``SEND_ENABLED``
 is False and there is no send code); the output is text only.
 
@@ -12,11 +13,13 @@ Input: one bundle, a dict with exactly these fields:
   dicts with exactly CI-1's fields per type, CI-1's own reason sentences, CI-1's 500-character text cap);
 - ``pages``: the page registry, exactly CI-2's form: ``{page_id: {"competitor": name, "url": address}}``, the
   competitor's name and the address CI-1 read (the snapshot's ``url``). A page with no entry is a missing link; so is
-  ``url: None`` (CI-2 refuses None, so a registry CI-2 also reads never holds one; CI-3 tolerates it);
+  ``url: None`` (CI-2 refuses None, so a registry CI-2 also reads never holds one; CI-3 tolerates it). At most 10,000
+  entries (CI-2's own bound);
 - ``proposals``: CI-2 records (plain mappings) with exactly ``proposal_id, change_id, evidence_url, competitor,
   agent, bar_id, current_bar, suggested_bar, reason, decision`` (``propose`` | ``no_gap`` | ``andre_decides``), with
   CI-2's types: ``proposal_id``, ``change_id``, ``reason`` and ``decision`` text; the other six text or None, and all
-  six text on a ``propose`` record;
+  six text on a ``propose`` record. At most ``MAX_PROPOSALS`` records, CI-2's own maximum (``gap_analyst.MAX_CHANGES``,
+  100,000; one record per change), so CI-3 never refuses a week CI-2 wrote;
 - ``events``: news records ``{event_id, competitor, kind, url, amount_usd, counterparty}``; ``kind`` is ``funding``
   (``counterparty`` None), ``acquired`` (the competitor bought ``counterparty``) or ``acquired_by``; ``amount_usd`` a
   positive int or None. No agent produces events yet (CI-1 reads pricing and changelog pages only);
@@ -26,8 +29,8 @@ Input: one bundle, a dict with exactly these fields:
 Field caps follow the producers: change texts at most 500 characters (CI-1's cap); registry, proposal and event texts
 at most ``MAX_FIELD`` (10,000) characters. CI-2 caps a competitor at 500 and builds a reason or suggested bar from at
 most three 500-character texts, a change id and fixed template text, so its records are well inside that. A text is
-printed only when it is at most ``MAX_SHOWN`` (500) characters; a longer one is withheld from its line (see below),
-never cut and never a reason to refuse the bundle.
+printed only when it is at most ``MAX_SHOWN`` (500) characters; a longer one is withheld (see below), never cut and
+never a reason to refuse the bundle.
 
 **One bad record never costs the rest.** Each report, registry entry, proposal and event is validated on its own; one
 that fails (a missing or extra field, a wrong type, a size past its cap, an id outside the id form, an unknown CI-1
@@ -48,23 +51,42 @@ gives back its triple; for the same reason a report id (ending ``/v<digits>``) n
 
 Must-nevers, enforced in code:
 - **never state anything without a source link.** Every line carries exactly one link and is dropped otherwise (with
-  its id and reason in ``dropped``): a page with no record, a ``None`` url, or a url that is not a plain
-  ``http(s)://`` address of at most 2,048 characters (LDH host labels with at least one dot, optional port, then only
-  unreserved, percent, sub-delimiter, ``:``, ``/`` and ``?`` characters; no ``@``, quote, space, backslash or
-  non-ASCII). A proposal is dropped unless its ``evidence_url`` is given and plain, its ``change_id`` names a change
-  in this bundle, that change's page link equals the ``evidence_url`` exactly, and its ``competitor`` equals that
-  page's competitor exactly (a ``None`` competitor never does).
-- **never state a number or name not in a source record.** Lines are fixed templates filled only with fields of the
-  record behind them (names quoted); the briefing's own counts are the only other numbers. A text longer than
-  ``MAX_SHOWN``, not printable ASCII, with edge or doubled spaces, or holding a double quote, ``://``, ``www.`` or
-  ``source:`` (casefolded) is never printed; nor is a competitor or counterparty name holding ``/`` or a
-  letter-dot-letter (a bare domain or a path). Such a line becomes "a person checks" naming only the page or record id
-  (``held``), except that an ``andre_decides`` reason that is clean but too long is withheld and the rest of its line
-  printed. Bundle, proposal and event ids are ASCII letters, digits, ``_``, ``:`` and ``-``, starting with a letter
-  or digit. A page id is printed only in that same form (and a change id only as that form plus ``/v<digits>#<digits>``,
-  ``safe_id``), so a printed id can never spell ``://`` or ``www.``; any other page id is withheld from the text ("a
-  watched page (its id is withheld)", "a change on that page (its id is withheld)") while its line keeps its link,
-  its section and its alert.
+  its id and reason in ``dropped``): a page with no record, a ``None`` url, or a url CI-2 would not take as an evidence
+  link. The link rule is CI-2's own function (``gap_analyst._usable``, imported, never copied: CI-1's address reader,
+  then ``urlsplit`` agreeing on the host, a port of 1-65535, a public-looking host of two or more labels, no IP
+  literal, not ``localhost``), on text of at most 2,048 characters, so CI-3 accepts exactly what CI-2 accepts (a
+  ``#fragment``, an upper-case scheme) and never judges a producer's link more strictly than the producer. A link is
+  printed as given (CI-1's reader allows printable ASCII other than space, ``@`` and backslash). A proposal is dropped
+  unless its ``evidence_url`` is given and usable, its ``change_id`` names a change in this bundle, that change's page
+  link equals the ``evidence_url`` exactly, and its ``competitor`` equals that page's competitor exactly (a ``None``
+  competitor never does).
+- **an urgent change never vanishes over a link.** A change of an urgent class (on a ``changed`` report) or an event
+  whose link is missing or unusable is still dropped as a line, and is also an alert with no link: "URGENT (<class>):
+  <competitor> — link unusable, a person checks", with no number, price, plan, feature or other field; the
+  competitor is printed only when its name is printable (below) and holds no digit, else "a watched page" ("a news
+  item" for an event). Their count is printed in the closing line.
+- **never state a number, name or outcome not in a source record.** Lines are fixed templates filled only with fields
+  of the record behind them (each field quoted); the briefing's own counts and the producers' names "CI-1" and "CI-2"
+  are the only other numbers. No template says a change breaks, beats or fails a bar, that a price was cut, or that
+  anything was launched, is new or was shipped (other than "as shipped on its changelog" of a changelog entry that
+  itself reads "Shipped:"); an urgent class prints as "lower listed price", "feature in our lane", "funding" or
+  "acquisition". A field is quoted in double quotes, or in single curly quotes when it holds a double quote itself (a
+  printed field is ASCII, so it never holds a curly quote). A text is printable when it is at most ``MAX_SHOWN``
+  characters of printable ASCII with no edge or doubled spaces and no ``://``, ``www.`` or ``source:`` (casefolded).
+  Names: a competitor or counterparty must be printable and either one of CI-2's parity-table competitors exactly
+  (``Smith.ai``) or hold no ``/`` and no letter-dot-letter; a plan the same with no exemption; CI-2's agent and bar
+  id printable with no double quote. A longer quoted text (a feature, terms, CI-2's reason or suggested bar) must be
+  printable, hold no withheld page id (below), and, once CI-2's parity competitor names are set aside, hold no host
+  shape (dotted labels ending in a label of two or more letters: ``rival.io``, ``schema.org``; not ``e.g.``) and no
+  path shape (a ``/`` opening a word, or two ``/`` around one step: ``/pricing``, ``a/b/c``; not ``+/-1`` or
+  ``allow/block``). A change line with any field that fails becomes "a person checks" naming only the page id
+  (``held``, still urgent when its class is); so does a proposal whose competitor, agent or bar id fails. A CI-2
+  reason or suggested bar that fails is withheld alone ("... is withheld here; a person reads it with the bundle")
+  and the rest of its line printed. Bundle, proposal and event ids are ASCII letters, digits, ``_``, ``:`` and ``-``,
+  starting with a letter or digit. A page id is printed only in that same form (and a change id only as that form
+  plus ``/v<digits>#<digits>``, ``safe_id``), so a printed id can never spell ``://`` or ``www.``; any other page id
+  is withheld from the text ("a watched page (its id is withheld)", "a change on that page (its id is withheld)")
+  while its line keeps its link, its section and its alert, and any quoted text holding it is withheld.
 - **a needs_review report's changes are never stated.** Its line counts them; a CI-2 proposal (any decision) on one
   of its changes is held with it: counted on that line, its id among the line's sources, never printed.
 - **never send.** ``send`` returns a refusal and does nothing else.
@@ -73,12 +95,16 @@ Lines, in this order of sections (within a section, by the smallest source id):
 1. Urgent: a ``price_change`` with ``to`` below ``from`` and a ``new_feature`` whose feature is in ``lane.ours``, both
    only on ``changed`` reports; every event. Each urgent line is also an alert of at most 60 words (a fixed short
    form, with no names, replaces any alert that would be longer). A held urgent line stays urgent and alerts with
-   its held text (no names).
+   its held text (no names). ``alerts`` lists the line alerts in line order, then the link-unusable alerts by
+   source id (``Alert.url`` None).
 2. Changes: every other change on a ``changed`` report (a price rise, a feature in ``lane.not_ours``, a feature or
    plan no longer listed, a plan now listed, a terms change). Change lines say what the page now lists against the
    version CI-1 compared it to ("now lists", "no longer lists", "was"), never that anything is new or was added;
    "as shipped" and "as removed" are said only of a changelog entry, which itself reads "Shipped:" or "Removed:".
-3. Proposals (``propose``) and 4. Andre decides (``andre_decides``); ``no_gap`` is only counted.
+3. Proposals (``propose``): CI-2's decision in neutral form, "Proposal <id>: <competitor> <change> is in the lane of
+   <agent>'s bar <bar_id>; CI-2 suggests: <suggested bar>" (verbatim or withheld); CI-2's current bar is not printed.
+4. Andre decides (``andre_decides``): "Andre decides <id>: <competitor> <change>[, <agent>'s bar <bar_id>]; CI-2's
+   reason: <reason>" (verbatim, attributed, or withheld). ``no_gap`` is only counted.
 5. A person checks: one line per ``needs_review`` report (the line says how many changes are held, how many are of an
    urgent class and, when any, how many gap-analyst (CI-2) proposals are held with them); a new feature in neither lane list; held
    lines.
@@ -95,7 +121,8 @@ order while they fit; the first line that does not fit and every line after it a
 closing lines give the counts and point to the full list (``Briefing.lines``, keyed by the bundle id). The heading
 says "Every item line ends with its source": each ``- `` line does; the heading, section and closing lines carry no
 claim about a record. The drop counts are printed by reason, each only when it is not zero: no source link (codes
-``no_page``, ``no_link``, ``link_unusable``), unknown change, link mismatch, competitor mismatch, malformed record.
+``no_page``, ``no_link``, ``link_unusable``), unknown change, link mismatch, competitor mismatch, malformed record;
+then the number of urgent alerts with no usable link.
 
 A malformed bundle raises ValueError and nothing else. The caller's input is never changed.
 """
@@ -106,8 +133,10 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
+from typing import Optional
 
 import change_watcher as cw
+import gap_analyst as ga
 
 SEND_ENABLED = False
 R_SEND_OFF = "send is OFF: the briefing writer never sends; its output is text only"
@@ -115,13 +144,14 @@ R_SEND_OFF = "send is OFF: the briefing writer never sends; its output is text o
 MAX_WORDS = 450
 MAX_ALERT_WORDS = 60
 MAX_RECORDS = 10_000
+MAX_PROPOSALS = ga.MAX_CHANGES      # CI-2 writes one record per change, at most 100,000 per call
 MAX_EVENTS = 1_000
 MAX_LANE = 1_000
 MAX_ID = 200
 MAX_TEXT = 500          # CI-1's own cap on a plan, feature or terms text; the lane names share it
 MAX_SHOWN = 500         # the longest text the briefing prints; a longer one is withheld, never cut
 MAX_FIELD = 10_000      # the longest proposal, registry or event text accepted (CI-2's are well under; see below)
-MAX_URL = 2_048
+MAX_URL = cw.MAX_URL      # 2,048: CI-1's and CI-2's cap on an address
 MAX_AMOUNT = 10 ** 13
 MAX_CHANGES = 50_000
 
@@ -129,6 +159,11 @@ SECTIONS = ("urgent", "changes", "proposals", "andre_decides", "person_checks")
 HEADINGS = {"urgent": "Urgent", "changes": "Changes", "proposals": "Proposals for Andre to approve",
             "andre_decides": "Andre decides", "person_checks": "A person checks"}
 URGENT_CLASSES = ("price_cut", "lane_feature", "funding", "acquisition")
+# the words an alert prints for its class: what the records show, never an outcome ("price_cut" is a code only)
+URGENT_LABELS = {"price_cut": "lower listed price", "lane_feature": "feature in our lane", "funding": "funding",
+                 "acquisition": "acquisition"}
+# CI-2's parity-table competitors: the only names the domain check lets through (``Smith.ai``)
+PARITY_COMPETITORS = frozenset(c for row in ga.PARITY_TABLE for c in row.competitors)
 
 D_NO_PAGE = "no_page"
 D_NO_LINK = "no_link"
@@ -140,7 +175,7 @@ D_MALFORMED = "malformed"
 DROP_REASONS = {
     D_NO_PAGE: "no page record, so no source link: the line is dropped",
     D_NO_LINK: "the record has no source link: the line is dropped",
-    D_LINK: "the source link is not a plain http(s) address: the line is dropped",
+    D_LINK: "the source link is not one CI-2 accepts as an evidence link: the line is dropped",
     D_P_CHANGE: "the proposal names a change that is not in this bundle: dropped",
     D_P_LINK: "the proposal's evidence link is not the change record's link: dropped",
     D_P_COMPETITOR: "the proposal names a competitor its change record does not: dropped",
@@ -178,12 +213,13 @@ REVIEW_REASONS = frozenset({cw.R_UNREADABLE, cw.R_REST, cw.R_REWRITTEN, cw.R_ENT
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{0,199}", re.ASCII)
 _WEEK = re.compile(r"(\d{4})-(\d{2})-(\d{2})", re.ASCII)
-_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-_LINK = re.compile(rf"https?://{_LABEL}(?:\.{_LABEL})+(?::\d{{1,5}})?(?:/[A-Za-z0-9._~%!$&'()*+,;=:/-]*)?"
-                   r"(?:\?[A-Za-z0-9._~%!$&'()*+,;=:/?-]*)?", re.ASCII)
-_HELD_MARKS = ('"', "://", "www.", "source:")
+_HELD_MARKS = ("://", "www.", "source:")
 _SAFE_CHANGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{0,199}/v[0-9]{1,7}#[0-9]{1,6}", re.ASCII)
 _DOMAINISH = re.compile(r"[A-Za-z]\.[A-Za-z]", re.ASCII)
+# in a longer quoted text: a host shape (labels, then a last label of two or more letters: "rival.io", "schema.org";
+# not "e.g." or "v1.2"), a path from the root ("/pricing") or two path steps ("a/b/c"; "+/-1" and "allow/block" pass)
+_DOMAIN = re.compile(r"(?<![A-Za-z0-9-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])", re.ASCII)
+_PATH = re.compile(r"(?:^|[\s(\[{'\"])/[A-Za-z0-9]|[A-Za-z0-9._~-]/[A-Za-z0-9._~%-]+/", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -199,7 +235,7 @@ class Line:
 class Alert:
     text: str               # at most MAX_ALERT_WORDS words, the link included
     urgent_class: str
-    url: str
+    url: Optional[str]      # None on a "link unusable" alert: its record's link is missing or unusable
     source_ids: tuple
 
 
@@ -254,7 +290,7 @@ def _text(v: object, what: str, limit: int = MAX_TEXT) -> str:
 def _url_or_none(v: object, what: str):
     if v is None:
         return None
-    return _text(v, what, MAX_FIELD)        # a link over MAX_URL is accepted here and unusable in ``plain_link``
+    return _text(v, what, MAX_FIELD)        # a link over MAX_URL is accepted here and unusable in ``usable_link``
 
 
 def _list(v: object, what: str, limit: int) -> list:
@@ -440,13 +476,23 @@ def _field_id(field: str):
 
 
 # ---------------------------------------------------------------- rendering helpers
-def plain_link(url: object) -> bool:
-    return type(url) is str and len(url) <= MAX_URL and _LINK.fullmatch(url) is not None
+def usable_link(url: object) -> bool:
+    """Exactly CI-2's evidence-link rule (``gap_analyst._usable``, imported, never copied), on text of at most
+    CI-1's 2,048 characters, so CI-3 never judges a producer's link more strictly than the producer does."""
+    if type(url) is not str or not url or len(url) > cw.MAX_URL:
+        return False
+    try:
+        return ga._usable(url) is not None
+    except Exception:                           # noqa: BLE001 - a link CI-2's reader cannot read is not usable
+        return False
+
+
+plain_link = usable_link        # the name rounds 1-2 used; the same function
 
 
 def clean(text: str) -> bool:
-    """Printable ASCII with none of the held marks: a double quote, "://", "www." or "source:" (casefolded), and no
-    edge or doubled spaces. Any length."""
+    """Printable ASCII with none of the held marks: "://", "www." or "source:" (casefolded), and no edge or doubled
+    spaces. Any length. A double quote is allowed: ``quoted`` then switches the outer quotes."""
     if not all(" " <= c <= "~" for c in text) or text != text.strip() or "  " in text:
         return False
     low = text.casefold()
@@ -454,14 +500,47 @@ def clean(text: str) -> bool:
 
 
 def printable(text: str) -> bool:
-    """Clean and at most MAX_SHOWN characters: a text the briefing prints."""
+    """Clean and at most MAX_SHOWN characters: a text the briefing prints inside quotes."""
     return len(text) <= MAX_SHOWN and clean(text)
 
 
+def bare(text: str) -> bool:
+    """A text printed without quotes (CI-2's agent and bar id): printable and holding no double quote."""
+    return printable(text) and '"' not in text
+
+
+def quoted(text: str) -> str:
+    """A printed field in double quotes, or in single curly quotes when it holds a double quote itself (a printable
+    field is ASCII, so it never holds a curly quote and the reader always sees where it ends)."""
+    return f"‘{text}’" if '"' in text else f'"{text}"'
+
+
+def _domain_or_path(text: str) -> bool:
+    return "/" in text or _DOMAINISH.search(text) is not None
+
+
 def printable_name(name: str) -> bool:
-    """A competitor or counterparty name the briefing prints: printable, with no "/" and no letter-dot-letter (so no
-    bare domain such as ``rival.io`` and no path is ever printed as a name)."""
-    return printable(name) and "/" not in name and _DOMAINISH.search(name) is None
+    """A competitor or counterparty name the briefing prints: printable, and either one of CI-2's parity-table
+    competitors exactly (``Smith.ai``) or holding no "/" and no letter-dot-letter (so no bare domain such as
+    ``rival.io`` and no path is ever printed as a name)."""
+    return printable(name) and (name in PARITY_COMPETITORS or not _domain_or_path(name))
+
+
+def printable_plan(name: str) -> bool:
+    """A plan name the briefing prints: printable, with no "/" and no letter-dot-letter (no exemption)."""
+    return printable(name) and not _domain_or_path(name)
+
+
+def printable_text(text: str, withheld: frozenset) -> bool:
+    """A longer quoted text (a feature, terms, CI-2's reason or suggested bar) the briefing prints: printable, holding
+    none of the withheld page ids, and, once CI-2's parity-table competitor names are set aside, no host shape and no
+    path shape (``_DOMAIN``, ``_PATH``)."""
+    if not printable(text) or any(pid in text for pid in withheld):
+        return False
+    rest = text
+    for name in PARITY_COMPETITORS:
+        rest = rest.replace(name, " ")
+    return _DOMAIN.search(rest) is None and _PATH.search(rest) is None
 
 
 def safe_id(text: str) -> bool:
@@ -488,32 +567,49 @@ def _change_text(comp: str, c: dict) -> str:
     the competitor's history, so nothing is called new, added or launched; "as shipped" and "as removed" appear only for
     a changelog entry, which itself reads "Shipped: ..." or "Removed: ..." (CI-1 builds a plan-less ``new_feature`` or
     ``removed_feature`` only from such an entry)."""
-    t = c["type"]
+    t, q = c["type"], quoted
     if t == "price_change":
-        return f'{comp} now lists the "{c["plan"]}" plan at {_money(c["to"])}/mo, was {_money(c["from"])}/mo.'
+        return f'{comp} now lists the {q(c["plan"])} plan at {_money(c["to"])}/mo, was {_money(c["from"])}/mo.'
     if t == "new_plan":
-        return f'{comp} now lists a plan "{c["plan"]}".'
+        return f'{comp} now lists a plan {q(c["plan"])}.'
     if t == "removed_plan":
-        return f'{comp} no longer lists the "{c["plan"]}" plan.'
+        return f'{comp} no longer lists the {q(c["plan"])} plan.'
     if t == "new_feature":
         if "plan" in c:
-            return f'{comp} now lists "{c["feature"]}" on its "{c["plan"]}" plan.'
-        return f'{comp} lists "{c["feature"]}" as shipped on its changelog.'
+            return f'{comp} now lists {q(c["feature"])} on its {q(c["plan"])} plan.'
+        return f'{comp} lists {q(c["feature"])} as shipped on its changelog.'
     if t == "removed_feature":
         if "plan" in c:
-            return f'{comp} no longer lists "{c["feature"]}" on its "{c["plan"]}" plan.'
-        return f'{comp} lists "{c["feature"]}" as removed on its changelog.'
-    return f'{comp} now lists its terms as "{c["to"]}", was "{c["from"]}".'      # terms_change
+            return f'{comp} no longer lists {q(c["feature"])} on its {q(c["plan"])} plan.'
+        return f'{comp} lists {q(c["feature"])} as removed on its changelog.'
+    return f'{comp} now lists its terms as {q(c["to"])}, was {q(c["from"])}.'      # terms_change
 
 
 def _event_text(e: dict) -> str:
     amount = "" if e["amount_usd"] is None else f" for {_money(e['amount_usd'])}"
+    comp = quoted(e["competitor"])
     if e["kind"] == "funding":
-        return (f'"{e["competitor"]}" raised {_money(e["amount_usd"])} in funding.' if e["amount_usd"] is not None
-                else f'"{e["competitor"]}" announced a funding round.')
+        return (f'{comp} raised {_money(e["amount_usd"])} in funding.' if e["amount_usd"] is not None
+                else f'{comp} announced a funding round.')
     if e["kind"] == "acquired":
-        return f'"{e["competitor"]}" acquired "{e["counterparty"]}"{amount}.'
-    return f'"{e["competitor"]}" was acquired by "{e["counterparty"]}"{amount}.'
+        return f'{comp} acquired {quoted(e["counterparty"])}{amount}.'
+    return f'{comp} was acquired by {quoted(e["counterparty"])}{amount}.'
+
+
+def _proposal_text(sid: str, p: dict, withheld: frozenset) -> str:
+    """CI-2's decision in neutral form: the bar the change is in the lane of, and CI-2's suggested bar verbatim (or
+    withheld), never that the change breaks, beats or fails anything."""
+    sug = (f"CI-2 suggests: {quoted(p['suggested_bar'])}." if printable_text(p["suggested_bar"], withheld)
+           else "CI-2's suggested bar is withheld here; a person reads it with the bundle.")
+    return (f"Proposal {sid}: {quoted(p['competitor'])} {_change_ref(p['change_id'])} is in the lane of "
+            f"{p['agent']}'s bar {p['bar_id']}; {sug}")
+
+
+def _andre_text(sid: str, p: dict, withheld: frozenset) -> str:
+    bar = "" if p["agent"] is None or p["bar_id"] is None else f", {p['agent']}'s bar {p['bar_id']}"
+    why = (f"; CI-2's reason: {quoted(p['reason'])}." if printable_text(p["reason"], withheld)
+           else "; CI-2's reason is withheld here; a person reads it with the bundle.")
+    return f"Andre decides {sid}: {quoted(p['competitor'])} {_change_ref(p['change_id'])}{bar}{why}"
 
 
 def _urgent_class(st: str, c: dict, lane_ours: frozenset):
@@ -530,16 +626,27 @@ def _words(text: str) -> int:
     return len(text.split())
 
 
-_ALERT_SHORT = {"price_cut": "a competitor price cut", "lane_feature": "a competitor feature in our lane",
-                "funding": "a competitor funding round", "acquisition": "a competitor acquisition"}
-
-
 def _alert(line: Line) -> Alert:
-    text = f"URGENT ({line.urgent_class.replace('_', ' ')}): {line.text} Source: {line.url}"
+    label = URGENT_LABELS[line.urgent_class]
+    text = f"URGENT ({label}): {line.text} Source: {line.url}"
     if _words(text) > MAX_ALERT_WORDS:
-        text = (f"URGENT: {_ALERT_SHORT[line.urgent_class]} was reported; the names are too long for an alert, "
-                f"see this week's briefing. Source: {line.url}")
+        text = f"URGENT ({label}): the names are too long for an alert; see this week's briefing. Source: {line.url}"
     return Alert(text, line.urgent_class, line.url, line.source_ids)
+
+
+UNLINKED_PAGE = "a watched page"
+UNLINKED_EVENT = "a news item"
+
+
+def _unlinked_alert(uc: str, name: Optional[str], fallback: str, sid: str) -> Alert:
+    """An urgent record whose link is missing or unusable still alerts, with no link, no number and no other detail:
+    only its class and the competitor's name (printed only when printable and digit-free, else the fallback)."""
+    who = quoted(name) if name is not None and printable_name(name) and not any(c.isdigit() for c in name) \
+        else fallback
+    text = f"URGENT ({URGENT_LABELS[uc]}): {who} — link unusable, a person checks"
+    if _words(text) > MAX_ALERT_WORDS:
+        text = f"URGENT ({URGENT_LABELS[uc]}): {fallback} — link unusable, a person checks"
+    return Alert(text, uc, None, (sid,))
 
 
 # ---------------------------------------------------------------- the writer
@@ -561,7 +668,7 @@ def _brief(bundle: object) -> Briefing:
     if type(b["pages"]) is not dict or len(b["pages"]) > MAX_RECORDS:
         raise ValueError(f"pages must be an object keyed by page_id, of at most {MAX_RECORDS} entries")
     raw_reports = _list(b["reports"], "reports", MAX_RECORDS)
-    raw_proposals = _list(b["proposals"], "proposals", MAX_RECORDS)
+    raw_proposals = _list(b["proposals"], "proposals", MAX_PROPOSALS)
     raw_events = _list(b["events"], "events", MAX_EVENTS)
 
     dropped: list = []
@@ -589,20 +696,25 @@ def _brief(bundle: object) -> Briefing:
     events = [e for e in events if e["event_id"] not in clash]
 
     raw: list = []          # (merge key, section, text, url, source id, urgent class)
+    unlinked: list = []     # Alert: an urgent record whose link is missing or unusable
     counts = {"baseline": 0, "no_change": 0, "refused": 0, "no_gap": 0}
     changes_by_id: dict = {}        # change id -> its report
     held_proposals: dict = {}       # needs_review report id -> ids of the proposals held with it
+    # page ids the text never prints; a quoted field holding one is withheld
+    withheld = frozenset(pid for pid in list(pages) + [r["page_id"] for r in reports] if not _ID.fullmatch(pid))
 
-    def link_of(pid: str, sid: str):
+    def link_of(pid: str, sid: str, uc=None):
         page = pages.get(pid)
         if page is None:
             dropped.append((sid, D_NO_PAGE))
         elif page["url"] is None:
             dropped.append((sid, D_NO_LINK))
-        elif not plain_link(page["url"]):
+        elif not usable_link(page["url"]):
             dropped.append((sid, D_LINK))
         else:
             return page
+        if uc is not None:                      # an urgent change never vanishes over a link
+            unlinked.append(_unlinked_alert(uc, page["competitor"] if page else None, UNLINKED_PAGE, sid))
         return None
 
     for r in reports:
@@ -614,7 +726,7 @@ def _brief(bundle: object) -> Briefing:
         if p["evidence_url"] is None:
             dropped.append((sid, D_NO_LINK))
             continue
-        if not plain_link(p["evidence_url"]):
+        if not usable_link(p["evidence_url"]):
             dropped.append((sid, D_LINK))
             continue
         rec = changes_by_id.get(p["change_id"])
@@ -634,22 +746,19 @@ def _brief(bundle: object) -> Briefing:
         if p["decision"] == "no_gap":
             counts["no_gap"] += 1
             continue
-        shown = [p[k] for k in ("agent", "bar_id", "current_bar", "suggested_bar") if p[k] is not None]
-        if not (printable_name(p["competitor"]) and all(printable(x) for x in shown) and clean(p["reason"])):
+        # the names a proposal line prints bare or as its subject; a quoted text (the reason, the suggested bar) that
+        # cannot be printed is withheld from the line, never a reason to hold it
+        ids = [p[k] for k in ("agent", "bar_id") if p[k] is not None]
+        if not (printable_name(p["competitor"]) and all(bare(x) for x in ids)):
             raw.append((("held", sid), "person_checks",
-                        f"Proposal {sid}: holds text the briefing will not print; a person checks.",
+                        f"Proposal {sid}: holds a name the briefing will not print; a person checks.",
                         p["evidence_url"], sid, None))
             continue
         if p["decision"] == "propose":
-            text = (f'Proposal {sid}: "{p["competitor"]}" {_change_ref(p["change_id"])} breaks {p["agent"]} bar '
-                    f'{p["bar_id"]}; now "{p["current_bar"]}", suggested "{p["suggested_bar"]}".')
-            raw.append((("proposal", sid), "proposals", text, p["evidence_url"], sid, None))
+            raw.append((("proposal", sid), "proposals", _proposal_text(sid, p, withheld), p["evidence_url"], sid,
+                        None))
         else:
-            bar = "" if p["agent"] is None or p["bar_id"] is None else f', {p["agent"]} bar {p["bar_id"]}'
-            why = (f': "{p["reason"]}"' if printable(p["reason"])
-                   else "; its reason is too long to print here, a person reads it with the bundle.")
-            text = f'Andre decides {sid}: "{p["competitor"]}" {_change_ref(p["change_id"])}{bar}{why}'
-            raw.append((("andre", sid), "andre_decides", text, p["evidence_url"], sid, None))
+            raw.append((("andre", sid), "andre_decides", _andre_text(sid, p, withheld), p["evidence_url"], sid, None))
 
     for r in sorted(reports, key=lambda x: x["id"]):
         pid, v, st = r["page_id"], r["version"], r["status"]
@@ -670,15 +779,14 @@ def _brief(bundle: object) -> Briefing:
             continue
         for n, c in enumerate(r["changes"]):                      # changed
             sid = change_id(pid, v, n)
-            page = link_of(pid, sid)
+            uc = _urgent_class(st, c, lane_ours)
+            page = link_of(pid, sid, uc)
             if page is None:
                 continue
             comp = page["competitor"]
-            names = [c[k] for k in ("plan", "feature") if k in c]
-            if c["type"] == "terms_change":
-                names += [c["from"], c["to"]]
-            uc = _urgent_class(st, c, lane_ours)
-            if not (printable_name(comp) and all(printable(x) for x in names)):
+            texts = [c[k] for k in ("feature", "from", "to") if type(c.get(k)) is str]   # terms "from"/"to" only
+            if not (printable_name(comp) and ("plan" not in c or printable_plan(c["plan"]))
+                    and all(printable_text(x, withheld) for x in texts)):
                 # held; an urgent class still alerts, with no names
                 raw.append((("held", r["id"], uc), "urgent" if uc else "person_checks",
                             f"{_page_ref(pid, v)}: a change holds a name or text the briefing will not print; "
@@ -687,22 +795,20 @@ def _brief(bundle: object) -> Briefing:
             fact = (c["type"], comp, c.get("plan"), c.get("feature"), c.get("from"), c.get("to"))
             if c["type"] == "new_feature" and _fold(c["feature"]) not in lane_ours | lane_not:
                 raw.append((("lane_unknown",) + fact, "person_checks",
-                            _change_text(f'"{comp}"', c)[:-1] + "; it is in neither lane list, so a person checks "
+                            _change_text(quoted(comp), c)[:-1] + "; it is in neither lane list, so a person checks "
                             "whether it is in our lane.", page["url"], sid, None))
                 continue
-            raw.append((("change",) + fact, "urgent" if uc else "changes", _change_text(f'"{comp}"', c), page["url"],
+            raw.append((("change",) + fact, "urgent" if uc else "changes", _change_text(quoted(comp), c), page["url"],
                         sid, uc))
 
     for e in sorted(events, key=lambda x: x["event_id"]):
         sid = e["event_id"]
-        if e["url"] is None:
-            dropped.append((sid, D_NO_LINK))
-            continue
-        if not plain_link(e["url"]):
-            dropped.append((sid, D_LINK))
+        uc = "funding" if e["kind"] == "funding" else "acquisition"
+        if e["url"] is None or not usable_link(e["url"]):
+            dropped.append((sid, D_NO_LINK if e["url"] is None else D_LINK))
+            unlinked.append(_unlinked_alert(uc, e["competitor"], UNLINKED_EVENT, sid))
             continue
         names = [e["competitor"]] + ([e["counterparty"]] if e["counterparty"] is not None else [])
-        uc = "funding" if e["kind"] == "funding" else "acquisition"
         if not all(printable_name(x) for x in names):
             raw.append((("held", sid), "urgent", f"Event {sid}: a name the briefing will not print; a person checks.",
                         e["url"], sid, uc))
@@ -711,8 +817,9 @@ def _brief(bundle: object) -> Briefing:
                     _event_text(e), e["url"], sid, uc))
 
     lines = _merge(raw)
-    alerts = tuple(_alert(x) for x in lines if x.section == "urgent")
-    text, shown = _render(bundle_id, week, lines, dropped, len(duplicates), counts)
+    unlinked.sort(key=lambda a: a.source_ids)
+    alerts = tuple(_alert(x) for x in lines if x.section == "urgent") + tuple(unlinked)
+    text, shown = _render(bundle_id, week, lines, dropped, len(duplicates), counts, len(unlinked))
     return Briefing(bundle_id, text, _words(text), alerts, lines, shown, tuple(sorted(dropped)),
                     tuple(sorted(duplicates)), dict(counts))
 
@@ -741,11 +848,13 @@ def dropped_summary(dropped) -> str:
     return "Dropped records by reason: " + ("; ".join(parts) if parts else "none") + "."
 
 
-def _render(bundle_id: str, week: str, lines: tuple, dropped: list, n_dups: int, counts: dict) -> tuple:
+def _render(bundle_id: str, week: str, lines: tuple, dropped: list, n_dups: int, counts: dict,
+            n_unlinked: int) -> tuple:
     head = f"Weekly competitor briefing, week of {week}. Every item line ends with its source."
     def tail(not_shown: int) -> list:
         return [f"Not shown here: {not_shown} line(s). The full list is kept with bundle {bundle_id}.",
-                f"{dropped_summary(dropped)} Duplicates merged: {n_dups}. "
+                f"{dropped_summary(dropped)} Urgent alerts with no usable link: {n_unlinked}. "
+                f"Duplicates merged: {n_dups}. "
                 f"No-gap proposals: {counts['no_gap']}. CI-1 versions: {counts['refused']} refused, "
                 f"{counts['no_change']} no change, {counts['baseline']} baseline."]
     body, used, shown, section = [], _words(head), 0, None

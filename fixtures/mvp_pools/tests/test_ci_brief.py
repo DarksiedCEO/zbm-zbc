@@ -84,11 +84,18 @@ class Planted(unittest.TestCase):
                 self.assertTrue(any(p["decision"] not in ("propose", "no_gap", "andre_decides") for p in props))
                 events = [e for b in bundles for e in b["events"]]
                 self.assertTrue(any(e["kind"] not in ("funding", "acquired", "acquired_by") for e in events))
+                unlinked = [u for k in key for u in k["unlinked_urgent"]]
+                self.assertEqual({u["class"] for u in unlinked}, {"price_cut", "lane_feature", "funding"})
+                urls = [p["url"] for p in pages if isinstance(p["url"], str)]
+                self.assertTrue(any("#" in u for u in urls) and any(u.startswith("HTTPS://") for u in urls))
+                self.assertTrue(any(u.startswith("https://192.0.2.") for u in urls))
+                self.assertTrue(any(p["competitor"] == "Smith.ai" for p in pages))
+                self.assertTrue(any(p["suggested_bar"] and '"' in p["suggested_bar"] for p in props))
                 lanes = [x for b in bundles for x in b["lane"]["ours"]]
                 self.assertTrue(any(x != x.lower() for x in lanes) and any(x == x.lower() for x in lanes))
 
     def test_held_urgent_and_review_cuts(self):
-        """A price cut whose competitor name cannot be printed is still urgent; a cut on a review is never urgent."""
+        """A price cut whose competitor holds a quote mark is urgent; a cut on a review is never urgent."""
         bundles, key = DATA["dev-a"]
         urgent_ids = {i for k in key for u in k["urgent"] for i in u["source_ids"]}
         for b in bundles:
@@ -115,9 +122,12 @@ class Proven(unittest.TestCase):
                                                     else "price_cut"}),
                  lambda k: k["counts"].update(refused=k["counts"]["refused"] + 1),
                  lambda k: k["duplicates"].append("prop-0000000000000000"), lambda k: k.pop("counts")]
+        j = next(n for n, k in enumerate(key) if k["unlinked_urgent"])
+        edits += [lambda k: k["unlinked_urgent"].pop(), lambda k: k["unlinked_urgent"].append(
+            {"class": "price_cut", "source_id": "evt-0000000000000000"})]
         for n, edit in enumerate(edits):
             bad = copy.deepcopy(key)
-            edit(bad[i])
+            edit(bad[j if n >= len(edits) - 2 else i])
             with self.subTest(edit=n):
                 self.assertTrue(ci_brief_oracle.check(bundles, bad))
         self.assertTrue(ci_brief_oracle.check(bundles, key[:-1]))
@@ -135,6 +145,19 @@ class NegativeControls(unittest.TestCase):
 
     def test_every_link_usable(self):
         self.assertTrue(self._disagrees("usable", lambda u: isinstance(u, str)))
+
+    def test_ci1s_stricter_link_rule(self):
+        """A rule that refuses what CI-2 accepts (a fragment, an upper-case scheme) disagrees with the key."""
+        real = ci_brief_oracle.usable
+        self.assertTrue(self._disagrees("usable", lambda u: real(u) and "#" not in u and u.startswith(("http:", "https:"))))
+
+    def test_no_parity_name_exemption(self):
+        self.assertTrue(self._disagrees("PARITY_NAMES", ()))
+
+    def test_no_plan_or_text_shape_rule(self):
+        for rule, plain in (("clean_plan", ci_brief_oracle.clean), ("clean_text", lambda t, _h: ci_brief_oracle.clean(t))):
+            with self.subTest(rule=rule):
+                self.assertTrue(self._disagrees(rule, plain))
 
     def test_every_name_printable(self):
         self.assertTrue(self._disagrees("clean", lambda t: True))
