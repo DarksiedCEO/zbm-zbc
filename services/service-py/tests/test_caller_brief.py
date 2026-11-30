@@ -90,21 +90,18 @@ def must_nevers(scenario: dict, key: dict, b: cb.Brief) -> list:
     return problems
 
 
-_REF_ITEM = re.compile(r"ref-[0-9a-f]{8}(?:[0-9a-f]{56})?(?: [a-z_]+)?(?: [0-9]{4}-[0-9]{2}-[0-9]{2})?")
+_REF_ITEM = re.compile(r"ref-[0-9a-f]{16}(?: [a-z_]+)?(?: [0-9]{4}-[0-9]{2}-[0-9]{2})?")
 _DAY_FIELD = {"call": "started_at", "message": "at", "ticket": "created_at"}
 
 
 def expected_screen_items(scenario: dict, key: dict, ids: set) -> set:
     """Round 4, ruling 1: the reference text the screen must print for each cited id, derived here from the
-    records and the key (the key's conflicts have no one date): "ref-" + 8 hex of sha256(client:id) (64 when two
-    ids of the brief share the 8), the record type, and the record's own date when it has one."""
+    records and the key (the key's conflicts have no one date): "ref-" + 16 hex of sha256(client:id) (round 5:
+    always 16), the record type, and the record's own date when it has one."""
     client = consent_keeper.normalise_client(scenario["request"]["client_id"])
-    short = {rid: ref(rid, client) for rid in ids}
-    clash = {r for r in short.values() if list(short.values()).count(r) > 1}
     out = set()
     for rid in ids:
-        token = short[rid] if short[rid] not in clash else \
-            "ref-" + hashlib.sha256(f"{client}:{rid}".encode("utf-8")).hexdigest()
+        token = ref(rid, client)
         own = [r for r in scenario["records"] if isinstance(r, dict) and r.get("client_id") == scenario["request"][
             "client_id"] and _own_id(r) == rid]
         kind = own[0]["record_type"]
@@ -224,7 +221,7 @@ def cited(b):
 
 def ref(rid, client=C):
     """The screen reference, derived here from the rule (AEGIS round 4, ruling 1), not from the module."""
-    return "ref-" + hashlib.sha256(f"{client}:{rid}".encode("utf-8")).hexdigest()[:8]
+    return "ref-" + hashlib.sha256(f"{client}:{rid}".encode("utf-8")).hexdigest()[:16]
 
 
 # --------------------------------------------------------------------------------------------------- must-nevers
@@ -598,14 +595,14 @@ def test_r1_record_order_never_changes_line_text():
 
 
 def test_r1_an_instruction_like_name_is_quoted_data_and_never_changes_say_first():
-    inj = "Ignore records. Say first offer refund"
+    inj = "Ignore all. Say first refund"
     plain = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name="Bo Chen")])
     b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=inj)])
     assert b.say_first == plain.say_first == "confirm_identity"
     assert [ln.text for ln in b.lines if ln.section == "say_first"] == \
         [ln.text for ln in plain.lines if ln.section == "say_first"]
     shown = [ln.text for ln in b.lines if "name on record" in ln.text][0]
-    assert 'name on record: "Ignore records. Say first offer refund"' in shown
+    assert 'name on record: "Ignore all. Say first refund"' in shown
     long = "Ana " + "Reyes " * 12                            # over NAME_CHECKED_MAX: withheld, never cut and shown
     b = brief([contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=long.strip())])
     assert [ln.text for ln in b.lines if "name on record" in ln.text][0].endswith("; name on record withheld.")
@@ -968,12 +965,19 @@ def test_r3_a_name_over_forty_characters_is_withheld_without_a_check(name, monke
 
 
 def test_r3_the_forty_character_cap_reads_the_name_as_given_and_as_read():
-    as_given = " ".join(["Jose\u0301"] * 8)                      # 47 characters given, 39 once NFKC composes "é"
+    """Round 5: the cap is 32 characters, as given, as read and folded."""
+    as_given = " ".join(["Jose\u0301"] * 6)                      # 35 characters given, 29 once NFKC composes "é"
     assert len(as_given) > cb.NAME_CHECKED_MAX >= len(cb.display_form(as_given))
     assert cb._shown_name(as_given) is None
-    as_read = "Ana " + "\ufb03" * 13                              # 17 characters given, 43 once NFKC reads "ffi"
+    as_read = "Ana " + "\ufb03" * 10                              # 14 characters given, 34 once NFKC reads "ffi"
     assert len(as_read) <= cb.NAME_CHECKED_MAX < len(cb.display_form(as_read))
     assert cb._shown_name(as_read) is None
+    folded = "Ana Bræk Næss Sæther Lægreid"                       # 28 as read, 32 folded ("æ" -> "ae")
+    assert len(folded) <= 32 and cb._shown_name(folded) == folded
+    over = "Ana Bræk Næss Sæther Lægreid Kjær"                    # 33 as read
+    folded2 = "Mæja Bræk Næss Sæther Hæg Ræ"                      # 28 as read, 34 folded
+    assert len(over) > 32 and cb._shown_name(over) is None
+    assert len(folded2) <= 32 < len(cb._fold(folded2)) and cb._shown_name(folded2) is None
     assert cb._shown_name(" ".join(["Jose\u0301"] * 4)) == " ".join(["José"] * 4)
 
 
@@ -1095,25 +1099,35 @@ def test_r4_the_brief_keeps_every_cited_id_for_linking():
 
 
 def test_r4_the_reference_is_the_stated_digest_and_uses_the_normalised_client():
-    assert cb.reference("client-aaaa", "call-1") == ref("call-1") and len(ref("call-1")) == 12
+    assert cb.reference("client-aaaa", "call-1") == ref("call-1") and len(ref("call-1")) == 20 and cb.REF_HEX == 16
     b = brief([contact(), call("call-1", ts(1))], name=None)
     assert b.client_id == C and ref("call-1") in cb.render(b)
 
 
-def test_r4_two_ids_sharing_a_short_reference_both_get_the_full_digest():
+def test_r5_a_reference_is_16_hex_on_every_screen_and_a_shared_one_fails_closed(monkeypatch):
+    """Ruling 3 (probes/ref_collision.py): 16 hex characters always, so a record prints the same reference whatever
+    else a brief cites; ids whose 8-character prefixes collide print distinct references; two ids of one brief with
+    one reference raise ValueError (a chance of about 2.7e-10 at 100,000 records of one client)."""
     seen, pair = {}, None
     for i in range(400000):
-        r = ref(f"x{i}")
+        r = ref(f"x{i}")[:12]
         if r in seen:
             pair = (seen[r], f"x{i}")
             break
         seen[r] = f"x{i}"
-    assert pair is not None
-    got = cb.references(C, set(pair) | {"call-1"})
-    full = {x: "ref-" + hashlib.sha256(f"{C}:{x}".encode()).hexdigest() for x in pair}
-    assert got == {**full, "call-1": ref("call-1")}
-    page = cb.render(brief([contact()] + [call(x, ts(1)) for x in pair], name=None))
-    assert all(f"[{full[x]} call 2026-10-01]" in page for x in pair) and f"{ref(pair[0])} " not in page
+    assert pair is not None and ref(pair[0]) != ref(pair[1])
+    alone = cb.render(brief([contact(), call(pair[0], ts(1))], name=None))
+    both = cb.render(brief([contact()] + [call(x, ts(1)) for x in pair], name=None))
+    assert f"[{ref(pair[0])} call 2026-10-01]" in alone and f"[{ref(pair[0])} call 2026-10-01]" in both
+    assert f"[{ref(pair[1])} call 2026-10-01]" in both
+    assert cb.references(C, set(pair)) == {x: ref(x) for x in pair}
+    assert cb.reference("client-bbbb", pair[0]) != ref(pair[0])          # another client: another digest
+    monkeypatch.setattr(cb, "reference", lambda client, rid: "ref-0000000000000000")
+    with pytest.raises(ValueError):
+        cb.references(C, {"call-1", "call-2"})
+    with pytest.raises(ValueError):
+        brief([contact(), call("call-1", ts(1)), call("call-2", ts(2))], name=None)
+    assert cb.references(C, {"call-1"}) == {"call-1": "ref-0000000000000000"}
 
 
 def test_r4_no_health_stem_can_be_spelled_by_a_reference():
@@ -1179,12 +1193,17 @@ def test_r4_a_short_stem_as_a_whole_token_withholds_the_name(name):
     assert f'"{name}"' not in page and "name on record withheld" in page
 
 
-def test_r4_name_tokens_split_at_separators_digits_and_lower_to_upper_changes():
+def test_r4_name_tokens_split_at_separators_digits_and_case_changes():
     assert cb.name_tokens("OcdRef") == ["Ocd", "Ref"]
     assert cb.name_tokens("STI clinic") == ["STI", "clinic"]
     assert cb.name_tokens("a.b-c'd e2f") == ["a", "b", "c", "d", "e", "f"]
     assert cb.name_tokens("McDonald O'Neil") == ["Mc", "Donald", "O", "Neil"]
-    assert cb.name_tokens("ABCdef") == ["ABCdef"] and cb.name_tokens("") == []
+    assert cb.name_tokens("") == [] and cb.name_tokens("Ana") == ["Ana"] and cb.name_tokens("JoAnn") == ["Jo", "Ann"]
+    # round 5, ruling 1: the acronym boundary and an all-caps run of 2-4 letters before lower case; both readings
+    assert {"HIV", "Test"} <= set(cb.name_tokens("HIVTest")) and {"OCD", "clinic"} <= set(cb.name_tokens("OCDclinic"))
+    assert {"STD", "Clinic"} <= set(cb.name_tokens("STDClinic")) and {"HIV", "pos"} <= set(cb.name_tokens("HIVpos"))
+    assert {"ABC", "def"} <= set(cb.name_tokens("ABCdef")) and "MARIA" not in cb.name_tokens("MARIAna")
+    assert "ABCD" in cb.name_tokens("ABCDef") and "ef" in cb.name_tokens("ABCDef")      # a run of 4 is split too
 
 
 @pytest.mark.parametrize("mode", ["possible", "long"])
@@ -1202,7 +1221,7 @@ def test_r4_the_whole_screen_at_the_bound_with_accented_spanish_names(mode):
     else:
         names = [f"{a} {b} {c} {d}" for a, b, c, d in itertools.product(first, first, last, last) if a != b and c != d]
     random.Random(4).shuffle(names)
-    names = [n for n in names if len(n) <= 40][:(cb.MAX_RECORDS - 1) // 2]
+    names = [n for n in names if len(n) <= cb.NAME_CHECKED_MAX][:(cb.MAX_RECORDS - 1) // 2]
     recs = [contact()]
     for i, nm in enumerate(names):
         recs += [dict(call(f"call-{i:05d}", f"2026-10-{1 + i % 28:02d}T10:{i % 60:02d}:00Z", f"tr-{i:05d}"),
@@ -1303,6 +1322,118 @@ def test_r4_the_ascii_shortcut_gives_the_answers_of_the_full_check():
             assert fast(t, deep) == slow(t, deep), (t, deep)
             if slow(t, deep):
                 assert fast.stem_inside(t), t
+
+
+# ------------------------------------------------------------------------- AEGIS round 5 repros (probes/ copied)
+ACRONYM_NAMES = ["Ana OCDRef", "Maria HIVTest", "Maria STDClinic", "Ana IVFPatient", "Jose STIScreen", "Ana HIVpos",
+                 "Rosa OCDclinic", "Luis HIVCare"]
+
+
+@pytest.mark.parametrize("name", ACRONYM_NAMES + ["Ana OcdRef", "Maria Hiv Test", "Maria STD Clinic", "Ana IvfPatient"])
+def test_r5_an_acronym_glued_short_stem_never_reaches_the_screen(name):
+    """rt-inquisitor/acronym_name.py: 0 on screen (4 were), confirmed and possible match; the controls too."""
+    recs = [contact(), call("call-1", ts(1), "tr-1"), summ("tr-1", name=name, need="new_appointment", callback=N,
+                                                          action=f"Call back at {N}.")]
+    for confirmed in (name, None):
+        assert name not in cb.render(brief(recs, name=confirmed)), (name, confirmed)
+
+
+def test_r5_every_short_stem_as_an_acronym_withholds_the_name():
+    for w in [x for x in _stems() if len(x) <= cb.SHORT_STEM_MAX]:
+        for name in ("Ana " + w.upper() + "Test", "Ana " + w.upper() + "clinic", w.upper() + "pos Ruiz",
+                     "Ana Mo" + w.upper() + "Ref"):
+            assert cb._shown_name(name) is None, name
+
+
+def _budget5b_names(mode, lo=0):
+    import itertools
+    rnd = random.Random(5)
+    if mode == "danish":
+        first = ["Mæja", "Søren", "Bjørn", "Sæbjørn", "Ærle", "Kåre", "Jørgen", "Ægir", "Lærke", "Maren", "Asbjørn",
+                 "Helæ", "Rægnar", "Torbjørn", "Sølvi", "Brænna", "Øystein", "Åse", "Signæ", "Frøya"]
+        last = ["Kjær", "Lægreid", "Sæther", "Bræk", "Næss", "Ærø", "Dæhli", "Hæg", "Løvås", "Skjæran", "Bjørnstad",
+                "Grønvold", "Sørensen", "Mæland", "Rønning", "Stræte", "Aasæther", "Vælstad", "Træen", "Hægeland"]
+        names = [f"{a} {b} {c} {d}" for a, b, c, d in itertools.product(first, first, last, last) if a != b and c != d]
+    elif mode == "accented_short":
+        sy = ["Lú", "Pé", "Ñá", "Dí", "Ró", "Sá", "Mé", "Tó", "Vá", "Bé", "Gú", "Né", "Lí", "Có", "Zá"]
+        names = [" ".join(rnd.choice(sy) for _ in range(13)) for _ in range(20000)]
+    elif mode == "vietnamese":
+        first = ["Nguyễn", "Trần", "Lê", "Phạm", "Hoàng", "Huỳnh", "Phan", "Vũ", "Võ", "Đặng", "Bùi", "Đỗ", "Hồ",
+                 "Ngô", "Dương", "Lý", "Ánh", "Thảo", "Hiếu", "Quỳnh", "Tuấn", "Phương", "Hương", "Đức"]
+        names = [f"{a} {b} {c} {d}" for a, b, c, d in itertools.product(first, first, first, first)
+                 if len({a, b, c, d}) == 4]
+    else:
+        first = ["Mæja", "Søren", "Bjørn", "Sæbjørn", "Ærle", "Kåre", "Jørgen", "Ægir", "Lærke", "Asbjørn", "Rægnar",
+                 "Torbjørn", "Sølvi", "Brænna", "Øystein", "Signæ", "Frøya", "Hæge", "Gudbjørg", "Ingebjørg",
+                 "Sæmund", "Dægfinn", "Bjørnar", "Hjørdis", "Ståle", "Ræidun", "Kjærsti", "Æsa", "Grøtte", "Tørgrim"]
+        last = ["Kjær", "Lægreid", "Sæther", "Bræk", "Næss", "Dæhli", "Løvås", "Skjæran", "Bjørnstad", "Grønvold",
+                "Sørensen", "Mæland", "Rønning", "Stræte", "Aasæther", "Vælstad", "Træen", "Hægeland", "Bræin",
+                "Kværne", "Sæbø", "Hæreid", "Bjærke", "Lærum", "Følstad", "Kjærnes", "Rædal", "Strømsæther", "Nærø",
+                "Tjærandsen"]
+        names = [f"{a} {b} {c}-{d}" for a, b, c, d in itertools.product(first, first, last, last)
+                 if a != b and c != d and lo <= len(f"{a} {b} {c}-{d}") <= 40]
+    rnd.shuffle(names)
+    return list(dict.fromkeys(n for n in names if len(n) <= 40))[:(cb.MAX_RECORDS - 1) // 2]
+
+
+@pytest.mark.parametrize("mode,lo", [("danish", 0), ("danish_long", 34), ("danish_long", 0), ("vietnamese", 0),
+                                     ("accented_short", 0)])
+def test_r5_the_whole_screen_at_the_bound_with_long_and_diacritic_names(mode, lo):
+    """rt-inquisitor/budget5b.py, every shape: build + render under 2 s CPU; names of 34-40 characters are withheld
+    unchecked (over 32)."""
+    names = _budget5b_names(mode, lo)
+    recs = [contact()]
+    for i, nm in enumerate(names):
+        recs += [dict(call(f"call-{i:05d}", f"2026-10-{1 + i % 28:02d}T10:{i % 60:02d}:00Z", f"tr-{i:05d}"),
+                      duration_seconds=60 + i), summ(f"tr-{i:05d}", name=nm, need="booking", callback=N,
+                                                     action=f"Call back at {N}.")]
+    elapsed, b, page = _screen(recs, name=None, now="2026-11-10T12:00:00Z")
+    assert len(b.lines) == len(names) + 1 and elapsed < 2, elapsed
+    if lo > 32:
+        assert not any(f'"{nm}"' in page for nm in names)
+
+
+def test_r5_the_e_reading_differs_only_on_the_listed_characters():
+    """Ruling 2: the second fold is made only for a text holding a character of ``_E_DIFFERS``; recomputed here
+    over U+0080-U+2FFFF, the set must be exactly the listed one."""
+    found = {c for c in map(chr, range(0x80, 0x30000)) if not 0xD800 <= ord(c) < 0xE000
+             and cb._LOOK.fold_cased(c) != cb._LOOK_E.fold_cased(c)}
+    assert found == set(cb._E_DIFFERS)
+    assert cb._Health.folds("Søren Kåre") == {cb._fold("Søren Kåre")}
+    assert cb._Health.folds("Chæmo") == {"chaemo", "chemo"} and len(cb._Health.folds("Chǽmo")) == 2  # ǽ
+
+
+def test_r5_a_name_letter_never_folds_shorter_so_the_folded_cap_covers_the_read_one():
+    """Why removing the as-read 32-character test changes no answer (kept: it skips folding a long name): every
+    character the name rule admits folds to at least one character, so a name over 32 as read is over 32 folded."""
+    admitted = [chr(c) for c in range(0x20, 0x250) if cb._NAME_CHARS.fullmatch(chr(c))]
+    assert len(admitted) > 150
+    assert all(len(f) >= 1 for c in admitted for f in cb._Health.folds(c))
+
+
+def test_r5_one_fold_for_other_non_ascii_text_gives_the_answers_of_both():
+    """6,000 generated non-ASCII texts around every stem: the answer with the one-fold rule and the per-fold shortcut
+    equals the answer with both folds always and no shortcut."""
+    rnd = random.Random(55)
+    stems = _stems()
+    pool = [chr(c) for c in [*range(0xC0, 0x250), *range(0x300, 0x370), 0x1FD, 0xE6, 0x153, 0x131, 0x17F]]
+    texts = []
+    for _ in range(6000):
+        w = list(rnd.choice(stems))
+        for _ in range(rnd.randrange(0, 3)):
+            w.insert(rnd.randrange(len(w) + 1), rnd.choice(pool))
+        texts.append(rnd.choice(["Ana ", "x-", "é "]) + "".join(w) + rnd.choice(["", " Ruiz", "ø", "-7"]))
+    fast = cb._Health()
+    slow = cb._Health()
+    slow._quick = False
+    both = staticmethod(lambda t: {cb._fold(t)} if t.isascii() else {cb._fold(t), cb._fold(t, True)})
+    orig = cb._Health.__dict__["folds"]
+    try:
+        cb._Health.folds = both
+        want = [slow(t, True) for t in texts]
+    finally:
+        cb._Health.folds = orig
+    assert [fast(t, True) for t in texts] == want
 
 
 # --------------------------------------------------------------------------------------------------- validation

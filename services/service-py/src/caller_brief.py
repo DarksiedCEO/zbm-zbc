@@ -23,9 +23,9 @@ type is accepted.
 Rules:
 - Every output line carries the id of every record it states a fact from; a line with no source is not produced.
   The ids are in the line's sources (and ``Brief.references``) only, for linking; the screen never prints one
-  (``render`` prints a reference: "ref-" and 8 hex characters of sha256(client id + ":" + record id), the full 64
-  when two cited ids of one brief share the 8, then the record type and the record's date when it has one; AEGIS
-  round 4, ruling 1). No line's text holds a record id (a conflict line says "a record", a missing-record line "a
+  (``render`` prints a reference: "ref-" and 16 hex characters of sha256(client id + ":" + record id), always,
+  then the record type and the record's date when it has one; AEGIS round 4, ruling 1, and round 5, ruling 3; two
+  cited ids with one reference raise ValueError). No line's text holds a record id (a conflict line says "a record", a missing-record line "a
   call"). Lines are fixed templates filled only with times, enumerated codes, need labels
   from RR-F3's lists (or "appointment request"), counts, the caller's number, a summary's callback number (an exact
   +1 number) and a name that passed the name rule and the checks below, shown only in quotes after "name on
@@ -71,8 +71,8 @@ Rules:
   the start of every letter run one, two or three runs joined and every later run joined. Every string the screen
   prints is checked deep: every line's text when the line is made, every name, every need label, every reference
   (alone, and with its type and date) and the heading; ``render`` reuses the brief's cache, so it checks only what
-  the brief did not. No record id is checked: none is printed. A name over ``NAME_CHECKED_MAX`` (40) characters is
-  never displayed and not checked; nor is a name the check matches, one holding a health stem of 4 or more
+  the brief did not. No record id is checked: none is printed. A name over ``NAME_CHECKED_MAX`` (32) characters, as given or
+  folded, is never displayed and not checked; nor is a name the check matches, one holding a health stem of 4 or more
   letters anywhere inside its letters-only form (every separator, space and case change removed, no word boundary
   needed; AEGIS round 4, ruling 2), one with a token (split at separators, spaces, digits and lower-to-upper case
   changes) that is a stem of at most 3 letters ("Hiv", "STI"; ``_Health.name_stem``, the lead's short-stem
@@ -99,7 +99,9 @@ Rules:
   answered without its readings (``_Health._quick``); a lower-case ASCII reading is walked through a letter tree of
   every string the patterns can match (``_trie``), at most the patterns' greatest width (22) per start, so a text
   of n characters costs O(n) walks of at most 22 steps per reading; any other reading goes through the regular
-  expression. ``name_stem`` walks the stem tree from every letter of a name (at most 40 characters).
+  expression. ``name_stem`` walks the stem tree from every letter of a name (at most 32 characters). Only a text holding one of the characters
+  the two look-alike tables fold differently (``_E_DIFFERS``: æ, œ and their capital and modifier forms) is folded
+  twice.
 """
 
 from __future__ import annotations
@@ -267,8 +269,8 @@ def display_form(raw: object) -> Optional[str]:
 
 
 def _shown_name(raw: object, check: Optional["_Health"] = None, ids: frozenset = frozenset()) -> Optional[str]:
-    """A name that may be printed: at most NAME_CHECKED_MAX characters as given and as read (a longer name is
-    withheld without a check); readable by the name rule; every letter, after ``_fold``, a plain Latin letter a-z
+    """A name that may be printed: at most NAME_CHECKED_MAX (32) characters as given, as read and folded (a longer
+    name is withheld without a check); readable by the name rule; every letter, after ``_fold``, a plain Latin letter a-z
     (any other letter, such as "ŋ", or a letter of another script, means the check is unsure: withheld); not equal to
     a record id of this client (``_id_key``: case and every character other than a letter or digit ignored); free of
     health terms (``has_health_term``, deep); and with no health stem under the name rule (``_Health.name_stem``:
@@ -277,8 +279,10 @@ def _shown_name(raw: object, check: Optional["_Health"] = None, ids: frozenset =
     if type(raw) is not str or len(raw) > NAME_CHECKED_MAX:
         return None
     shown = display_form(raw)
-    if shown is None or len(shown) > NAME_CHECKED_MAX or not _PLAIN_NAME.fullmatch(_fold(shown)) or \
-            not _PLAIN_NAME.fullmatch(_fold(shown, True)) or _id_key(shown) in ids:
+    if shown is None or len(shown) > NAME_CHECKED_MAX:
+        return None
+    folded = _Health.folds(shown)
+    if any(len(f) > NAME_CHECKED_MAX or not _PLAIN_NAME.fullmatch(f) for f in folded) or _id_key(shown) in ids:
         return None
     check = check or _Health()
     return None if check(shown) or check.name_stem(shown) else shown
@@ -317,7 +321,12 @@ _DIGITS_BETWEEN = re.compile(r"(?<=[^\W\d_])\d+(?=[^\W\d_])")
 _WORD_START = re.compile(r"\b(?=\w)")
 _DIGITS = re.compile(r"[0-9]+")
 _PLAIN_NAME = re.compile(r"[a-z '.\-]+")
-NAME_CHECKED_MAX = 40        # a longer name is withheld without a check (AEGIS round 3, ruling 2)
+NAME_CHECKED_MAX = 32        # a longer name, as given or folded, is withheld without a check (AEGIS round 5, ruling 2)
+
+
+def _strip_marks(text: str) -> str:
+    return text if text.isascii() else \
+        "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
 def _fold(text: str, e_reading: bool = False) -> str:
@@ -325,9 +334,15 @@ def _fold(text: str, e_reading: bool = False) -> str:
     "depresion", "Điabetes" "diabetes", "Ɩnsulin" "insulin"."""
     if text.isascii() and _ASCII_FOLD_IS_LOWER:
         return text.lower()
-    stripped = text if text.isascii() else \
-        "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
-    return (_LOOK_E if e_reading else _LOOK).fold_cased(stripped)
+    return (_LOOK_E if e_reading else _LOOK).fold_cased(_strip_marks(text))
+
+
+# the characters the two look-alike tables fold differently (as a single character): only these make the "e"
+# reading differ from the first fold. A test recomputes the set over U+0080-U+2FFFF and requires it to be exactly
+# this one (AEGIS round 5, ruling 2).
+_E_DIFFERS = frozenset("\u00c6\u00e6\u0152\u0153\u1d2d\ua7f9\U00010783")
+_FOLDS: dict[str, frozenset] = {}
+_FOLDS_CAP = 200000
 
 
 def _ascii_fold_is_lower() -> bool:
@@ -584,21 +599,37 @@ def _short_stems(tree: Optional[dict]) -> Optional[frozenset]:
 
 def name_tokens(text: str) -> list:
     """The tokens of a name: runs of letters, split at every character that is not a letter (separators, spaces,
-    digits) and where a lower-case letter is followed by an upper-case one ("OcdRef" -> "Ocd", "Ref")."""
-    out, cur, prev = [], "", ""
+    digits); where a lower-case letter is followed by an upper-case one ("OcdRef" -> "Ocd", "Ref"); before an
+    upper-case letter that follows another upper-case letter and precedes a lower-case one, the acronym boundary
+    ("HIVTest" -> "HIV", "Test"; AEGIS round 5, ruling 1); and where a run of 2-4 upper-case letters is followed by a
+    lower-case one ("OCDclinic" -> "OCD", "clinic"; "HIVpos" -> "HIV", "pos"). The last two can disagree ("HIVpos"
+    reads "HI", "Vpos" at the acronym boundary), so both readings are made and every distinct token of either is
+    returned, in order of first appearance."""
+    runs, cur = [], ""
     for c in text:
-        if not c.isalpha():
-            if cur:
-                out.append(cur)
-            cur = ""
-        elif cur and prev.islower() and c.isupper():
-            out.append(cur)
-            cur = c
-        else:
+        if c.isalpha():
             cur += c
-        prev = c
+        elif cur:
+            runs.append(cur)
+            cur = ""
     if cur:
-        out.append(cur)
+        runs.append(cur)
+    out: list = []
+    for acronym in (True, False):           # the two readings of "HIVpos"-like runs; every token of both is kept
+        for run in runs:
+            start, n = 0, len(run)
+            for k in range(1, n):
+                a, b = run[k - 1], run[k]
+                nxt = run[k + 1] if k + 1 < n else ""
+                head = run[start:k]
+                if (a.islower() and b.isupper()) or \
+                        (acronym and a.isupper() and b.isupper() and nxt.islower()) or \
+                        (not acronym and b.islower() and 2 <= len(head) <= 4 and head.isupper()):
+                    if head not in out:
+                        out.append(head)
+                    start = k
+            if run[start:] not in out:
+                out.append(run[start:])
     return out
 
 
@@ -728,7 +759,21 @@ class _Health:
 
     @staticmethod
     def folds(text: str) -> set:
-        return {_fold(text)} if text.isascii() else {_fold(text), _fold(text, True)}
+        """The folds of ``text``: one for ASCII text; both readings of "æ"/"œ" only when the text, as written or
+        with its combining marks removed, holds a character the two tables fold differently (``_E_DIFFERS``, AEGIS
+        round 5, ruling 2: the second fold doubled every reading of every other non-ASCII text). Cached per text."""
+        got = _FOLDS.get(text)
+        if got is None:
+            if text.isascii():
+                got = frozenset((_fold(text),))
+            elif _E_DIFFERS.isdisjoint(text) and _E_DIFFERS.isdisjoint(_strip_marks(text)):
+                got = frozenset((_fold(text),))
+            else:
+                got = frozenset((_fold(text), _fold(text, True)))
+            if len(_FOLDS) > _FOLDS_CAP:
+                _FOLDS.clear()
+            _FOLDS[text] = got
+        return set(got)
 
     def readings(self, text: str, folded: Optional[set] = None) -> set:
         """Every reading searched whole: the text as written (unless it is ASCII and every pattern ignores case: the
@@ -754,6 +799,11 @@ class _Health:
 
     def _check(self, text: str, deep: bool) -> bool:
         folded = self.folds(text)
+        if self._quick and not text.isascii():
+            # the ASCII shortcut's argument, per fold (AEGIS round 5, budget): a fold that is ASCII is lower case, so
+            # every reading and deep window made from it walks the tree; with no stem inside its letters none of them
+            # can match, and only the other folds and the text as written are searched
+            folded = {f for f in folded if not (f.isascii() and not self._stem_inside(f))}
         if any(self._search(v) for v in self.readings(text, folded)):
             return True
         if not deep:
@@ -1194,30 +1244,31 @@ def build_brief(request: dict, records: list) -> Brief:
 CONFLICT_TEXT = "Records disagree: a record exists in two or more different versions; none is used. A person checks."
 
 
-REF_HEX = 8                  # hex characters of a screen reference (AEGIS round 4, ruling 1)
+REF_HEX = 16                 # hex characters of a screen reference, always (AEGIS round 5, ruling 3)
 
 
-def reference(client_id: str, record_id: str, digits: int = REF_HEX) -> str:
-    """The screen reference of a record: "ref-" and the first ``digits`` hex characters of
-    sha256(client_id + ":" + record_id). Only "ref-", digits and a-f: no health stem is made of those letters
+def reference(client_id: str, record_id: str) -> str:
+    """The screen reference of a record: "ref-" and the first 16 hex characters (64 bits) of
+    sha256(client_id + ":" + record_id), the same on every screen. Unkeyed: anyone who knows the client id can test a
+    guessed record id against it, so a keyed digest with a per-deployment secret is required before live use (live
+    wiring is off). Only "ref-", digits and a-f: no health stem is made of those letters
     (``test_r4_no_health_stem_can_be_spelled_by_a_reference``)."""
-    return "ref-" + hashlib.sha256(f"{client_id}:{record_id}".encode("utf-8")).hexdigest()[:digits]
+    return "ref-" + hashlib.sha256(f"{client_id}:{record_id}".encode("utf-8")).hexdigest()[:REF_HEX]
 
 
 def references(client_id: str, record_ids) -> dict:
-    """{record id: reference} for one brief. Two different ids whose short references are equal both get the full
-    64-character digest, so one reference never stands for two records on one screen."""
-    short = {rid: reference(client_id, rid) for rid in set(record_ids)}
-    seen: dict[str, int] = {}
-    for ref in short.values():
-        seen[ref] = seen.get(ref, 0) + 1
-    return {rid: (reference(client_id, rid, 64) if seen[ref] > 1 else ref) for rid, ref in short.items()}
+    """{record id: reference} for one brief. Two different ids with one reference (a chance of about 2.7e-10 at
+    100,000 records of one client) raise ValueError: one reference never stands for two records on one screen."""
+    out = {rid: reference(client_id, rid) for rid in set(record_ids)}
+    if len(set(out.values())) != len(out):
+        raise ValueError("internal check: two records of this brief share a screen reference")
+    return out
 
 
 def render(brief: Brief) -> str:
-    """The one screen: every line followed by a reference for each record it came from ("ref-" and 8 hex characters
-    of a digest of the client and the id, then the record type and its date when it has one: "ref-1a2b3c4d call
-    2026-10-01"). No record id is ever printed (AEGIS round 4, ruling 1): the ids stay in ``Line.sources`` and
+    """The one screen: every line followed by a reference for each record it came from ("ref-" and 16 hex
+    characters of a digest of the client and the id, then the record type and its date when it has one:
+    "ref-1a2b3c4d5e6f7a8b call 2026-10-01"). No record id is ever printed (AEGIS round 4, ruling 1): the ids stay in ``Line.sources`` and
     ``Brief.references`` for linking. Each printed string is checked with ``has_health_term``, deep, through the
     brief's own cache (``check_cache``: a text ``build_brief`` already checked is not checked again): the heading;
     each line's text (a match prints "line withheld"); each reference (a match prints "ref withheld") and each
