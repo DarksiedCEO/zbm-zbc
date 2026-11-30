@@ -681,7 +681,9 @@ def test_identical_records_are_used_once_and_conflicting_ones_are_dropped_as_mal
         out = cb.brief(b)
         assert [s for s, c in out.dropped if c == "malformed"] == gone and out.duplicates == ()
         assert [a.source_ids for a in out.alerts if a.urgent_class != "incomplete"] == [("page-9/v1#0",)]
-        assert all(g not in x.source_ids for x in out.lines for g in gone)        # the rest of the week is kept
+        # the rest of the week is kept; a malformed id is a line's source only on its page's held line, when no other
+        # report of that page is kept (ruling ci-3-r6 item 2)
+        assert all(g not in x.source_ids for x in out.lines for g in gone if "captures" not in x.text)
         # a report dropped as malformed leaves its page's chain incomplete (ruling ci-3-r5 item 3)
         assert [a.source_ids for a in out.alerts if a.urgent_class == "incomplete"] == \
             ([("page-1/v1",)] if gone[0] == "page-1/v1" else [])
@@ -1077,8 +1079,11 @@ def test_a_cut_on_a_plan_later_delisted_is_held_per_plan_and_alerts_without_numb
     assert "$" not in out.text and [(x.section, x.source_ids) for x in out.lines] == [
         ("person_checks", ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0"))]
     assert 'its "Pro" plan was removed and listed again this week' in out.lines[0].text
-    assert [a.urgent_class for a in out.alerts] == ["price_cut"] and not re.search(r"\d", out.alerts[0].text.split(
-        " Source: ")[0])
+    assert [a.urgent_class for a in out.alerts] == ["price_cut", "relisted"]
+    assert out.alerts[1].text == ('URGENT (plan relisted): "Rival Oak" \u2014 its "Pro" plan was removed and listed '
+                                  f"again this week; a person checks. Source: {URL}")
+    assert out.alerts[1].source_ids == ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0")
+    assert not re.search(r"\d", out.alerts[0].text.split(" Source: ")[0])
 
 
 def test_a_lane_feature_listed_then_removed_is_not_urgent():
@@ -1234,7 +1239,8 @@ def test_aegis_r4_repro_relist_is_held_with_its_true_reason_not_disagree():
     assert [x.text for x in held] == ['Page rival-a version 4: its "Pro" plan was removed and listed again this week, '
                                       "so the plan's price and features this week are not stated; a person checks; it "
                                       "holds a change of an urgent class, alerted without detail."]
-    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("price_cut", ("rival-a/v4#0",))]
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [
+        ("relisted", ("rival-a/v1#0", "rival-a/v2#0", "rival-a/v3#0", "rival-a/v4#0")), ("price_cut", ("rival-a/v4#0",))]
     assert all(_no_number_before_source(a) and a.url == url for a in out.alerts)
     assert all("CI-2's reason:" not in x.text for x in out.lines)
 
@@ -1386,7 +1392,7 @@ def test_every_incomplete_page_alerts_once_whatever_its_versions_hold():
     """Coordinator follow-up to ruling ci-3-r4: a gap alone alerts (a cut that lived only in the missing version is in
     no record CI-3 receives), with no number; a complete chain never gets this alert."""
     out = cb.brief(bundle([rep(version=0, status="baseline"), rep(version=2, status="no_change", compared_to=1)]))
-    assert out.lines == ()
+    assert [(x.section, x.source_ids) for x in out.lines] == [("person_checks", ("page-1/v0", "page-1/v2"))]
     assert [(a.urgent_class, a.url, a.source_ids) for a in out.alerts] == [("incomplete", URL, ("page-1/v0", "page-1/v2"))]
     assert _no_number_before_source(out.alerts[0])
     out = cb.brief(bundle([rep(version=0, status="baseline"), rep(changes=[price(99, 119)]),
@@ -1482,3 +1488,77 @@ def test_an_identical_duplicate_report_keeps_the_chain_complete():
     b["pages"] = {"rival-a": {"competitor": "Podium", "url": url}}
     out = cb.brief(b)
     assert [a.urgent_class for a in out.alerts] == ["price_cut"] and "was $109/mo" in out.text
+
+
+# ---------------------------------------------------------------- AEGIS round 6 (lead ruling ci-3-r6)
+@pytest.mark.parametrize("pid,seq", [
+    ("rival-a", [[("Pro", 109, ["Web chat"]), ("Team", 50, [])], [("Team", 50, [])],
+                 [("Pro", 59, ["Web chat"]), ("Team", 50, [])]]),
+    ("rival-b", [[("Pro", 109, ["Web chat"]), ("Team", 50, [])], [("Team", 50, [])],
+                 [("Pro", 109, ["AI receptionist", "Web chat"]), ("Team", 50, [])]]),
+])
+def test_aegis_r6_repro_a_relisted_plan_always_alerts_without_numbers(pid, seq):
+    """rt-inquisitor relist_hides_cut.py (ruling ci-3-r6 item 1): CI-1's new_plan carries no price or feature, so a cut
+    or a lane feature across a relist is hidden; the relisted plan always alerts, numberless, with its link."""
+    url = f"https://{pid}.test/pricing"
+    reports, out = _real(pid, url, seq)
+    rel = [a for a in out.alerts if a.urgent_class == "relisted"]
+    ids = {cb.change_id(r.page_id, r.version, n) for r in reports for n, c in enumerate(r.changes) if c.get("plan") == "Pro"}
+    assert len(rel) == 1 and set(rel[0].source_ids) == ids and rel[0].url == url
+    assert rel[0].text == ('URGENT (plan relisted): "Podium" \u2014 its "Pro" plan was removed and listed again this '
+                           f"week; a person checks. Source: {url}")
+    assert "$" not in out.text
+
+
+def test_a_relisted_plan_the_plan_rule_refuses_is_not_named_and_no_link_still_alerts():
+    removed, listed = {"type": "removed_plan", "plan": "Pro/Team"}, {"type": "new_plan", "plan": "Pro/Team"}
+    out = cb.brief(bundle([rep(changes=[removed]), rep(version=2, changes=[listed])]))
+    rel = [a for a in out.alerts if a.urgent_class == "relisted"]
+    assert rel[0].text.startswith('URGENT (plan relisted): "Rival Oak" \u2014 one of its plans was removed and listed')
+    assert "Pro/Team" not in out.text + "".join(a.text for a in out.alerts)
+    out = cb.brief(bundle([rep(changes=[removed]), rep(version=2, changes=[listed])], pages=[page(url=None)]))
+    assert [(a.urgent_class, a.url) for a in out.alerts] == [("relisted", None)]
+    # listed then removed (not listed again): no relist alert
+    out = cb.brief(bundle([rep(changes=[listed]), rep(version=2, changes=[removed])]))
+    assert out.alerts == ()
+
+
+def test_aegis_r6_repro_an_incomplete_page_always_gets_its_held_line():
+    """rt-inquisitor incomplete_no_line.py (ruling ci-3-r6 item 2): v1 (a cut) missing, the rest a baseline and a
+    no_change: one held line on the page's report ids, and the incomplete-captures alert."""
+    url = "https://rival-a.test/pricing"
+    seq = [[("Pro", 109, []), ("Team", 50, [])], [("Pro", 59, []), ("Team", 50, [])], [("Pro", 59, []), ("Team", 50, [])]]
+    _, out = _real("rival-a", url, seq, keep={0, 2})
+    assert [(x.section, x.source_ids) for x in out.lines] == [("person_checks", ("rival-a/v0", "rival-a/v2"))]
+    assert "captures of this page are incomplete" in out.lines[0].text
+    assert [a.urgent_class for a in out.alerts] == ["incomplete"]
+
+
+def test_aegis_r6_repro_case_variants_of_a_changelog_entry_are_one_item():
+    """rt-inquisitor entry_case_variant.py (ruling ci-3-r6 item 3): "Shipped: AI receptionist" then "Removed: AI
+    Receptionist" is one item whose latest entry is a removal: no lane alert; one line printing the latest text."""
+    base = [("ship", 1, "Web chat")]
+    _, _, out = _chain("rival-l", "https://rival-l.test/changelog",
+                       [_changelog_html(base), _changelog_html(base + [("ship", 2, "AI receptionist")]),
+                        _changelog_html(base + [("ship", 2, "AI receptionist"), ("remove", 3, "AI Receptionist")])],
+                       comp="Goodcall", lane={"ours": ["AI receptionist"], "not_ours": ["Web chat"]})
+    assert out.alerts == ()
+    assert [x.text for x in out.lines if x.section == "changes"] == [
+        '"Goodcall" lists "AI Receptionist" as shipped on its changelog, then lists it as removed on its changelog.']
+    # the other order alerts once, on both ids
+    _, _, out = _chain("rival-l", "https://rival-l.test/changelog",
+                       [_changelog_html(base), _changelog_html(base + [("remove", 2, "AI Receptionist")]),
+                        _changelog_html(base + [("remove", 2, "AI Receptionist"), ("ship", 3, "AI receptionist")])],
+                       comp="Goodcall", lane={"ours": ["AI receptionist"], "not_ours": ["Web chat"]})
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("lane_feature", ("rival-l/v1#0", "rival-l/v2#0"))]
+
+
+def test_case_variants_of_a_feature_on_a_plan_are_one_item_and_every_variant_must_print():
+    add, drop = feat("AI receptionist", plan="Pro"), feat("AI Receptionist", plan="Pro", kind="removed_feature")
+    out = cb.brief(bundle([rep(changes=[add]), rep(version=2, changes=[drop])]))
+    assert out.alerts == () and len(out.lines) == 1
+    assert out.lines[0].text == '"Rival Oak" listed "AI Receptionist" on its "Pro" plan during the week and no longer lists it.'
+    bad = feat("AI receptionist see rival.test", plan="Pro", kind="removed_feature")
+    out = cb.brief(bundle([rep(changes=[feat("AI receptionist see rival.test", plan="Pro")]),
+                           rep(version=2, changes=[bad, feat("ai RECEPTIONIST see rival.test", plan="Pro")])]))
+    assert "rival.test" not in out.text and "a person checks" in out.text

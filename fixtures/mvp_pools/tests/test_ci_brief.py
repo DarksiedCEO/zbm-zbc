@@ -50,7 +50,7 @@ class Planted(unittest.TestCase):
         for seed, (bundles, key) in DATA.items():
             with self.subTest(seed=seed):
                 self.assertEqual({u["class"] for k in key for u in k["urgent"]},
-                                 {"price_cut", "lane_feature", "funding", "acquisition", "incomplete"})
+                                 {"price_cut", "lane_feature", "funding", "acquisition", "incomplete", "relisted"})
                 self.assertEqual({d["code"] for k in key for d in k["dropped"]}, CODES)
                 self.assertEqual({x["section"] for k in key for x in k["lines"]}, set(ci_brief.SECTIONS))
                 dups = [d for k in key for d in k["duplicates"]]
@@ -248,6 +248,16 @@ class NegativeControls(unittest.TestCase):
                 return "changes", None, [it[2]], (ch[0]["type"], ch[-1]["type"])
             return real(it, ch, ours, known)
         self.assertTrue(self._disagrees("settle", old))
+
+    def test_no_relist_alert(self):
+        """Ruling ci-3-r6 item 1: an oracle that does not alert a relisted plan disagrees with the key."""
+        self.assertTrue(self._disagrees("relisted", lambda moves: False))
+
+    def test_case_sensitive_feature_items(self):
+        """Ruling ci-3-r6 item 3: an oracle that keys features by their exact text disagrees with the key."""
+        real = ci_brief_oracle.item_of
+        self.assertTrue(self._disagrees("item_of", lambda c: ("feat", c.get("plan"), c["feature"])
+                                        if c["type"] in ("new_feature", "removed_feature") else real(c)))
 
     def test_every_record_well_formed(self):
         for rule in ("report_ok", "proposal_ok", "event_ok"):

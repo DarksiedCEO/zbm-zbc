@@ -312,7 +312,7 @@ def item_of(c: dict):
     if c["type"] in ("new_plan", "removed_plan"):
         return ("plan", c["plan"])
     if c["type"] in ("new_feature", "removed_feature"):
-        return ("feat", c.get("plan"), c["feature"])
+        return ("feat", c.get("plan"), fold(c["feature"]))       # case variants are one item (ci-3-r6 item 3)
     if c["type"] == "terms_change":
         return ("terms",)
     return None
@@ -343,11 +343,13 @@ def settle(it: tuple, changes: list, ours: set, known: set):
         if not back and values[-1] < values[0]:
             return "urgent", "price_cut", [], tuple(values)
         return "changes", None, [], tuple(values)
+    if kind == "feat":                                          # printed: the latest text; checked: every variant
+        said, seen = changes[-1]["feature"], sorted({c["feature"] for c in changes})
     if kind == "feat" and it[1] is None:                       # a changelog entry: its latest entry decides
         first, last = changes[0]["type"], changes[-1]["type"]
         if last == "removed_feature":           # a latest "Shipped:" entry decides, in any order (ci-3-r5 item 2)
-            return "changes", None, [it[2]], (first, last)
-        return lane(it[2], ours, known) + ([it[2]], (first, last))
+            return "changes", None, seen, (first, last, said)
+        return lane(said, ours, known) + (seen, (first, last, said))
     listed = "new_plan" if kind == "plan" else "new_feature"
     state = changes[0]["type"] != listed
     start = state
@@ -359,8 +361,8 @@ def settle(it: tuple, changes: list, ours: set, known: set):
     if kind == "plan":
         return "changes", None, [], (start, state, back)
     if back or not state:
-        return "changes", None, [it[2]], (start, state, back)
-    return lane(it[2], ours, known) + ([it[2]], (start, state, back))
+        return "changes", None, seen, (start, state, back, said)
+    return lane(said, ours, known) + (seen, (start, state, back, said))
 
 
 def chain_complete(reports: list) -> bool:
@@ -389,6 +391,11 @@ def holes(dropped_ids: list, page_of: dict) -> dict:
         if sid in page_of:
             out.setdefault(page_of[sid], set()).add(sid)
     return out
+
+
+def relisted(moves: list) -> bool:
+    """A plan removed and, later in the week, listed again."""
+    return "removed_plan" in moves and "new_plan" in moves[moves.index("removed_plan"):]
 
 
 def plan_held(moves: list, has_items: bool) -> object:
@@ -531,6 +538,9 @@ def derive(bundle: dict) -> dict:
         live = [(r["version"], n, c) for r in per_page.get(pid, []) if r["status"] == "changed" for n, c in enumerate(r["changes"])]
         if live:
             held(pid, ("captures", pid), live)
+        elif p is not None and p["url"] is not None and usable(p["url"]):   # its one held line, always (ci-3-r6 2)
+            for sid in sorted({f"{pid}/v{r['version']}" for r in per_page.get(pid, [])}) or rids:
+                add("person_checks", ("captures", pid), sid)
 
     track, rewritten = {}, {}
     for r in reports:
@@ -555,6 +565,13 @@ def derive(bundle: dict) -> dict:
         everything = [m for k in [(pid, it)] + mine for m in track[k]]
         for k in [(pid, it)] + mine:
             del track[k]
+        if relisted(moves):                    # its price and features are hidden: one alert, always (ci-3-r6 item 1)
+            every_id = sorted(f"{pid}/v{v}#{n}" for v, n, _, _ in everything)
+            p = pages.get(pid)
+            if p is not None and p["url"] is not None and usable(p["url"]):
+                alerts.append({"class": "relisted", "source_ids": every_id})
+            else:
+                unlinked.append({"class": "relisted", "source_id": every_id[0]})
         live = [(v, n, c) for v, n, st, c in everything if st == "changed"]
         if live:
             held(pid, ("plan", pid, it[1], why), live)

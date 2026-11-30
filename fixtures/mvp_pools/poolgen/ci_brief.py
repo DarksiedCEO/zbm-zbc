@@ -46,6 +46,10 @@ price-rise lines each, so the 450-word cap must overflow):
 - round 5 (lead ruling ci-3-r5): a lane changelog entry "Removed:" then "Shipped:" (urgent), a plan listed, removed
   and listed again (held per plan, no alert), a middle report compared with itself (dropped as malformed; its page
   held whole with the incomplete-captures alert), and the malformed-report plant's page likewise alerted;
+- round 6 (lead ruling ci-3-r6): every plan removed and listed again also gets a "relisted" alert keyed by all its
+  change ids; a page whose missing version leaves only a baseline and a no_change gets its held line (on its report
+  ids) and its alert; the malformed-report plant's page gets its held line on its kept report id; and a lane
+  changelog entry shipped then removed under another case is one item (changes, no alert);
 - malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
   an event with an unknown kind, a registry entry with no competitor name (its change then has no page), a report
   whose change carries an extra field, and two events under one id with different amounts (both dropped).
@@ -94,7 +98,8 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "bad_proposal", "bad_event", "bad_page", "bad_report", "conflict_event", "held_plan", "held_feature",
          "p_quote", "frag_link", "upper_link", "cred_link", "week_revert", "week_cuts", "week_updown",
          "week_plan_blip", "week_feature_blip", "week_entry_blip", "week_cut_delist", "week_review", "week_disagree",
-         "week_gap", "week_relist", "week_two_reasons", "week_entry_return", "week_toggle3", "week_self_ref")
+         "week_gap", "week_relist", "week_two_reasons", "week_entry_return", "week_toggle3", "week_self_ref",
+         "gap_no_change", "entry_case")
 LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
               ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
                "hours. " * 3).strip())
@@ -380,6 +385,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         b.changed(pid, [{**_price(s, True), "note": "extra"}])
         b.dropped.append({"source_id": f"{pid}/v1", "code": "malformed"})
         b.alert("incomplete", [f"{pid}/v0", f"{pid}/v1"])        # a dropped report leaves its page's chain incomplete
+        b.line("person_checks", [f"{pid}/v0"])                    # and the page its one held line, on its kept ids
     elif kind == "conflict_event":
         eid = b.event("funding", b.competitor())
         b.events.append({**b.events[-1], "amount_usd": b.events[-1]["amount_usd"] + 1_000_000})
@@ -443,6 +449,7 @@ def _plant(b: _Bundle, kind: str) -> None:
                                [{"type": "price_change", "plan": plan, "from": old, "to": old - 30}]])
             b.line("person_checks", ids[0] + ids[1] + ids[2])
             b.alert("price_cut", ids[2])
+            b.alert("relisted", ids[0] + ids[1] + ids[2])       # its price is hidden by the relist: always alerted
         else:                                           # a review on one plan, disagreeing versions on another
             b.report(pid, 0, "baseline", [], [], None)
             b.counts["baseline"] += 1
@@ -467,6 +474,7 @@ def _plant(b: _Bundle, kind: str) -> None:
         ids = b.week(pid, [[{"type": "new_plan", "plan": name}], [{"type": "removed_plan", "plan": name}],
                            [{"type": "new_plan", "plan": name}]])
         b.line("person_checks", ids[0] + ids[1] + ids[2])
+        b.alert("relisted", ids[0] + ids[1] + ids[2])
     elif kind == "week_self_ref":                       # a middle report compared with itself: dropped, page incomplete
         pid, _, _ = b.page()
         plan, old = s.pick(PLANS), 109 + 10 * s.below(30)
@@ -479,6 +487,20 @@ def _plant(b: _Bundle, kind: str) -> None:
         b.line("person_checks", [f"{v1}#0", f"{v3}#0"])
         b.alert("price_cut", [f"{v1}#0"])
         b.alert("incomplete", [f"{pid}/v0", v1, v2, v3])
+    elif kind == "gap_no_change":                       # v1 missing, nothing changed left: the held line still
+        pid, _, _ = b.page()
+        b.report(pid, 0, "baseline", [], [], None)
+        b.report(pid, 2, "no_change", [], [], 1)
+        b.counts["baseline"] += 1
+        b.counts["no_change"] += 1
+        b.line("person_checks", [f"{pid}/v0", f"{pid}/v2"])
+        b.alert("incomplete", [f"{pid}/v0", f"{pid}/v2"])
+    elif kind == "entry_case":                          # a lane entry shipped, then removed in another case: one item
+        pid, _, _ = b.page("changelog")
+        feature = s.pick(OURS)
+        ids = b.week(pid, [[{"type": "new_feature", "feature": feature}],
+                           [{"type": "removed_feature", "feature": feature.title()}]])
+        b.line("changes", ids[0] + ids[1])
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)
