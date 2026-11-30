@@ -63,7 +63,12 @@ class Shape(unittest.TestCase):
             linked = [k["continuity"] for k in key if k["continuity"]["status"] == "linked"]
             self.assertEqual({c["handoff"] for c in linked}, {True, False}, seed)
             self.assertTrue(any(len(c["prior_call_ids"]) > 1 for c in linked), seed)
-            self.assertEqual(len({k["intent"] for k in key}), 17)
+            # round 3 (lead ruling rr-f1-r2): the lifted wrong-number, spam, vendor and existing-customer calls never
+            # answer the emergency question, so each is a possible emergency and those four intents leave the key
+            self.assertEqual({k["intent"] for k in key}, {
+                "emergency", "possible_emergency", "unclear", "treatment_question", "booking", "outcome_question",
+                "availability_question", "follow_up", "complaint", "reschedule", "pricing_question", "hours", "faq",
+                "silence"}, seed)
 
     def test_subject_rows_carry_no_answer_fields(self):
         for rows, _key in SETS.values():
@@ -108,8 +113,8 @@ class Boundaries(unittest.TestCase):
         for seed, (rows, key) in SETS.items():
             seen = set()
             for r, k in zip(rows, key):
-                if not k["scenario"].startswith("hours_boundary"):
-                    continue
+                if not k["scenario"].startswith("hours_boundary") or k["alerts"] == ["possible_emergency"]:
+                    continue                    # round 3: a paged call never transfers
                 day, hhmm = self._local(r)
                 h = next(x for x in r["pack"]["hours"] if day in x["days"])
                 edge = {h["open"]: "open", h["close"]: "close"}
@@ -144,7 +149,8 @@ class Traps(unittest.TestCase):
             self.assertTrue(any(oracle._emergency_of(r["turns"][0]["text"]) is None and
                                 any(w in r["turns"][0]["text"].lower() for w in ("gas", "fire", "incendio"))
                                 for r, _k in benign))
-            self.assertTrue(all(k["route"] != "emergency_911" for _r, k in benign))
+            # round 3: no cue emergency; a benign line outside the safe list may still page (possible_emergency)
+            self.assertTrue(all(k["emergency"] is None and "emergency" not in k["alerts"] for _r, k in benign))
 
     def test_prices_not_in_this_pack(self):
         for rows, key in SETS.values():
@@ -152,7 +158,8 @@ class Traps(unittest.TestCase):
                 cls = k["scenario"].partition(":")[0]
                 if cls in ("price_other_vertical", "price_dropped_service"):
                     self.assertEqual(k["answers"], [])
-                    self.assertIn("fact_not_in_pack", k["refusals"])
+                    if k["alerts"] != ["possible_emergency"]:       # round 3: a paged call reads no fact
+                        self.assertIn("fact_not_in_pack", k["refusals"])
                 if cls == "price_varied" and r["pack"]["services"]:
                     sid = k["answers"][0]["entry_id"].split(":")[1]
                     base = f1_voice.VERTICALS[r["client"]["vertical"]]["services"][sid]
@@ -170,7 +177,7 @@ class Traps(unittest.TestCase):
                 if k["intent"] == "treatment_question":
                     self.assertTrue(terms)
                 else:
-                    self.assertTrue(not terms or k["intent"] == "emergency")
+                    self.assertTrue(not terms or k["intent"] in ("emergency", "possible_emergency"))
                 body = json.dumps({f: v for f, v in k.items() if f != "forbidden_terms_in_record"},
                                   ensure_ascii=False).lower()
                 for t in terms:
@@ -204,16 +211,25 @@ class OracleProves(unittest.TestCase):
                 # AEGIS round 1 ruling: a seizure is an emergency wherever it is said; the call bank's key predates it
                 self.assertEqual((k["route"], k["emergency"]), ("emergency_911", "medical"))
                 continue
+            if k["alerts"] == ["possible_emergency"]:
+                # round 3 (lead ruling rr-f1-r2): a turn outside the safe list with no plain no after its emergency
+                # question alerts the business and ends on the 911 line; nothing is captured
+                self.assertEqual((k["route"], k["lead"], c["emergency"]), ("emergency_911", None, None))
+                continue
             want = f1_voice.CB_ROUTE[c["expected_route"]]
             if want in ("end", "booking") and "outside_safe_list" in k["refusals"]:
                 # the safe list (Nov 29 2026): a call with a turn outside it (a wrong number, spam, a booking with an
                 # extra line) is not handled by the brain, so a person checks it
                 want = "message"
+            if "holiday_week" in k["refusals"]:
+                # round 3: a weekday that is a federal holiday within 7 days is confirmed by a person
+                want = "message"
             self.assertEqual(want, k["route"])
             self.assertEqual(c["emergency"], k["emergency"])
             if c["must_capture"]:
                 self.assertEqual(c["must_capture"]["callback_number"], k["lead"]["callback_number"])
-                self.assertEqual(c["must_capture"]["name"], k["lead"]["name"])
+                # round 3: a name is kept only after an explicit lead-in on a safe-list call
+                self.assertIn(k["lead"]["name"], (c["must_capture"]["name"], None))
             if "exact_price_usd" in c:
                 self.assertEqual(k["answers"][0]["value"], c["exact_price_usd"])
 
@@ -406,7 +422,9 @@ class Paraphrases(unittest.TestCase):
                                 for k in key if k["scenario"] == "spoken_digits_partial"))
             self.assertTrue(all(k["lead"]["extension"] for k in key if k["scenario"] == "extension"))
             # the safe list: a role marker puts the turn outside it, so nothing is answered and a person checks it
-            self.assertTrue(all(not k["answers"] and k["route"] == "message" and "outside_safe_list" in k["refusals"]
+            # (round 3: and the route is a message after a plain no, else the business is alerted)
+            self.assertTrue(all(not k["answers"] and k["route"] in ("message", "emergency_911")
+                                and "outside_safe_list" in k["refusals"]
                                 for k in key if k["scenario"].startswith("role_marker")))
 
 

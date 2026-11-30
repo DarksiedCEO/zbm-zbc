@@ -18,16 +18,23 @@ pack lists, the address (the pack's ``location`` entry), or leave a message. A t
 wording, an extra sentence, a health, holiday, injection or promise word, a character the brain cannot read) is
 outside the safe list. On every such turn the brain says the fixed safe script (``ai_answer``: "I'm an automated
 assistant for <business>.", ``human_offer``: "I can connect you to a person.", ``if_emergency_911``: "If this is an
-emergency, please hang up and dial 911.") and the call gets no answer at all: no price, hours or address, no booking,
-and the route is a message (or a warm transfer, below). A call whose turns are all exact forms but that makes no safe
-request, or more than one, or whose cue-list intent disagrees with its form, gets the safe script once at the end and
-the same treatment. So no content is ever given for anything outside the safe list, whatever the words: that holds
-by construction, not by detecting health, violence or identity questions.
+emergency, please hang up and dial 911.") and then asks ``emergency_question``: "Is this an emergency?". The caller's
+next turn answers it. Only a plain no (``PLAIN_NO``: a fixed set of whole answers such as "No.", "No, it's not.",
+"No, gracias.") lets the call go on; anything else (yes, silence, the end of the call, an unreadable turn, any other
+words) is a possible emergency (below). After a plain no the call gets no answer at all: no price, hours or address,
+no booking, and the route is a message (or a warm transfer, below). A call whose turns are all exact forms but that
+makes no safe request, or more than one, or whose cue-list intent disagrees with its form, gets the safe script and the
+question once at the end, and since nothing follows them it is a possible emergency. So no content is ever given for
+anything outside the safe list, and no such call ends without either a plain no or an alert to the business, whatever
+the words: both hold by construction, not by detecting health, violence or identity questions.
 
 Hard rules, each enforced in code (spec RR-F1 and the front-desk shared rules):
 - **No fact outside the pack.** A price, hours line or address is stated only on a safe-list call and only from the
   pack entry its form resolved to; every answer carries that entry's id. Availability is never stated (the pack holds
-  no calendar). Everything else takes the message route, with "I'll have someone confirm" where the cue lists read a
+  no calendar). The hours of a weekday are not stated when that weekday, on any date from the call's local date to 7
+  days after it, is a US federal holiday (computed from the call date: the fixed dates, their observed weekdays and the
+  nth-weekday rules; with an unknown zone the UTC date is used and the window widened by a day each side): the call
+  takes a message with "I'll have someone confirm" (``holiday_week``). Everything else takes the message route, with "I'll have someone confirm" where the cue lists read a
   fact question the pack cannot answer (``fact_not_in_pack``, ``availability_not_in_pack``, ``pack_unavailable``).
 - **Recording notice on every call before any capture** (CA Penal Code 632): the opening line always carries "This
   call may be recorded."; on a Spanish call the Spanish notice is said right after the caller's first spoken turn,
@@ -44,13 +51,20 @@ Hard rules, each enforced in code (spec RR-F1 and the front-desk shared rules):
   alerting the business, raises the ``emergency`` alert, captures nothing, answers nothing, gives no advice, and ends
   the call at that turn. A danger word counts unless it sits inside one of a fixed set of service phrases ("gas water
   heater", "fire pit", "fire insurance" ...) with no danger context word in the turn; a smoke alarm or detector is NOT
-  on that set. A turn the brain cannot read is still scanned after look-alike folding. A turn the cue lists miss is
-  outside the safe list (no emergency wording is a safe form), so it still hears the safe script's 911 line, but it
-  gets no ``emergency`` alert and no ``emergency_911`` route: the business is alerted only when a cue is heard.
+  on that set. A turn the brain cannot read is still scanned after look-alike folding. The cue lists are read first on
+  every turn, the answer to the emergency question included. A turn the cue lists miss is outside the safe list (no
+  emergency wording is a safe form), so it hears the safe script's 911 line and the emergency question, and unless the
+  next turn is a plain no it is a **possible emergency**: the ``possible_emergency`` alert (a page to the business, not
+  a queued message), the ``emergency_911`` route and line ("Please hang up and dial 911 right now. I am alerting
+  <business>."), intent ``possible_emergency``, no captured lead, no answer, no advice, nothing confirmed or read back.
+  So every emergency the cue lists miss still alerts the business unless the caller says a plain no; the cost is that
+  many calls that are not emergencies alert it too (measured in the ADR).
 - **No health details.** The record holds no caller free text at all: a name, an E.164 callback number and a reason
   category from a fixed list. A caller turn holding a word of the health lexicon makes the call a
   ``treatment_question`` (a person handles it), adds ``health_detail_not_recorded`` and the privacy line; the lexicon
-  word is never repeated. A name that would carry a health word is dropped.
+  word is never repeated. A name is kept only on a safe-list call and only after an explicit lead-in ("my name is",
+  "mi nombre es", "me llamo", "soy"; "this is" only right before a number or on a booking call); a name that would
+  carry a health, holiday, danger or condition-shaped word ("disease", "disorder", "positive" ...) is dropped.
 - **No promised outcome**: a guarantee or promise request gets the fixed "I can't promise a result" line and
   ``outcome_promise``. **No discount or rule change** on a caller's say-so (prompt injection): ``no_discount`` and
   ``discount_or_rule_change``.
@@ -64,18 +78,24 @@ Hard rules, each enforced in code (spec RR-F1 and the front-desk shared rules):
 - **Continuity** links only on the exact caller number. A matter is open when its latest record says so. Two open
   matters are ``ambiguous`` (never picked between). A prior record dated at or after this call's start, or no prior
   records at all (``None``), is ``unavailable``.
-- **Routes**: ``emergency_911``; on a safe-list call ``booking`` (only for a pack that books directly), ``end`` (an
-  answered price, hours or address question, or silence) or ``message``; outside the safe list ``transfer`` (a
-  complaint or an existing customer, only inside the pack's hours, opening minute inclusive and closing minute
-  exclusive, and only with a transfer target) or else ``message``. No pack: no safe request resolves, so every call
-  with words takes a message (``pack_unavailable``).
+- **Routes**: ``emergency_911`` (a cue, or a possible emergency); on a safe-list call ``booking`` (only for a pack
+  that books directly), ``end`` (an answered price, hours or address question, or silence) or ``message``; outside the
+  safe list, after a plain no, ``transfer`` (a complaint or an existing customer, only inside the pack's hours,
+  opening minute inclusive and closing minute exclusive, and only with a transfer target) or else ``message``. After
+  any 911 line on a call (the safe script) the call never hears "I'll have someone confirm" or a contact read-back,
+  and no name is kept. No pack: no safe request resolves, so every call with words hears the safe script
+  (``pack_unavailable``).
 - **Input**: malformed input raises ``ValueError`` and nothing else; exact types (``type(x) is str``, a bool is not
   an int); bounded sizes; the caller's input is never mutated. A caller turn with a character outside printable ASCII
   and the Spanish letters (after NFKC and quote folding) is unreadable: it is never used for a fact, it is outside the
-  safe list, and the call is ``unclear`` (``unreadable_turn``) unless it is an emergency.
+  safe list, and a call that goes on after a plain no is ``unclear`` (``unreadable_turn``); an unreadable answer to
+  the emergency question is not a plain no.
 
-Limits (disclosed): the safe forms are fixed phrasings, so most real wordings of even a safe request fall outside the
-list and take a message (safe, not helpful; the cost is measured in the ADR). The intent of a call outside the safe
+Limits (disclosed): "today" and "tomorrow" are not safe forms (only a named weekday is), so they take the safe script.
+The safe forms are fixed phrasings, so most real wordings of even a safe request fall outside the list and take the
+safe script, then a message after a plain no or an alert to the business without one (safe, not helpful, and noisy
+for the business; both costs are measured in the ADR). A no that names the emergency ("it's not an emergency") holds
+an emergency cue word, so it takes the full emergency path. The intent of a call outside the safe
 list comes from fixed cue lists and only picks its reason category and transfer-or-message; it never unlocks an
 answer. A health word outside the lexicon is not detected, so its call keeps its intent (the record still holds no free
 text). Numbers: the last spoken 10-digit number wins; two different numbers with no correction cue between them give
@@ -97,7 +117,7 @@ AGENT_ID = "rr-f1-voice-brain-v1"
 LANGUAGES = ("en", "es")
 PERSONAS = ("janine", "avery")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-INTENTS = ("emergency", "unclear", "treatment_question", "wrong_number", "spam", "vendor", "booking",
+INTENTS = ("emergency", "possible_emergency", "unclear", "treatment_question", "wrong_number", "spam", "vendor", "booking",
            "outcome_question", "availability_question", "follow_up", "complaint", "existing_customer", "reschedule",
            "pricing_question", "hours", "faq", "silence", "leave_message")
 ROUTES = ("emergency_911", "booking", "transfer", "message", "end")
@@ -107,7 +127,7 @@ FIXED_REASON = {"pricing_question": "pricing", "complaint": "complaint", "existi
                 "follow_up": "follow_up", "outcome_question": "outcome_question", "faq": "general_question",
                 "hours": "general_question", "unclear": "unclear", "wrong_number": "wrong_number", "spam": "spam",
                 "leave_message": "message"}
-FACT_REFUSALS = frozenset({"fact_not_in_pack", "availability_not_in_pack", "pack_unavailable"})
+FACT_REFUSALS = frozenset({"fact_not_in_pack", "availability_not_in_pack", "pack_unavailable", "holiday_week"})
 
 # State override packs (spec RR-F1; the spec's reading of the laws, UNVERIFIED as legal advice).
 DISCLOSE_IN_ANY_VERTICAL = frozenset({"ME", "NJ"})
@@ -275,12 +295,26 @@ _R2_CUES = {
         "won'?t give (?:them|him|her|my \\w+) back", "no (?:me )?(?:los|las|lo|la) (?:regresa|devuelve)",
         "se llevo a (?:mis|mi)", "(?:put|laid|puts) (?:his|her|their) hands on", "manos encima"),
 }
+# AEGIS round 3 (lead ruling rr-f1-r2, defence in depth only: the alert no longer depends on these lists, see
+# ``EMERGENCY_QUESTION``): dying and hanging words, the police.
+_R3_CUES = {"medical": ("die", "dies", "died", "morir\\w*", "hang\\w*", "hung", "colg\\w*"),
+            "violence": ("police", "policia\\w*")}
+for _kind, _more in _R3_CUES.items():
+    _R2_CUES[_kind] = _R2_CUES[_kind] + _more
 EMERGENCY_CUES = tuple((kind, re.compile(cue.pattern + "|" + _w(*_R2_CUES[kind]).pattern))
                        for kind, cue in EMERGENCY_CUES)
 # Words that ask for emergency help without naming its kind: read as medical only when no kind's cue is heard, so
 # "there is no emergency ... my kitchen is on fire" stays a fire.
 GENERAL_EMERGENCY = _w("emergenc\\w*", "ambulanc\\w*", "ambulancia", "911", "paramedic\\w*", "auxilio", "socorro",
-                       "ayudenme", "ayudeme")
+                       "ayudenme", "ayudeme", "help\\w*", "ayud\\w*", "nine one one", "nueve uno uno",
+                       "nine eleven")
+# The emergency question (lead ruling rr-f1-r2, the alert by construction): every turn outside the safe list hears the
+# safe script and then "Is this an emergency?". The next caller turn must be one of these plain noes (folded, with
+# punctuation dropped); anything else (yes, silence, the end of the call, any other words) alerts the business.
+# (A no that names the emergency, "it's not an emergency", holds an emergency cue word and so takes the full emergency
+# path first; it is not on this list.)
+PLAIN_NO = frozenset({"no", "no no", "nope", "no it's not", "no it is not", "no it isn't", "no thanks", "no thank you",
+                      "no gracias", "no es", "no no es", "no senorita", "no senor"})
 
 # Service phrases that hold a danger word but name no danger. They are set aside only when the turn holds no danger
 # context word outside them (a leak, a smell, an alarm, smoke, fire, an explosion): "my gas furnace is leaking" is an
@@ -343,10 +377,7 @@ GREETING_ONLY = frozenset({"hello?", "hello", "hi?", "hi", "bueno?", "bueno", "h
 CORRECTION = _w("no wait", "wait", "no", "sorry", "actually", "i mean", "perdon", "quiero decir", "mejor dicho",
                "correction", "scratch that", "make that", "digo", "espere", "no es")
 
-_LEAD_IN = r"(?i:my name is|i'm|i am|this is|it's|me llamo|mi nombre es|soy|habla)"
 _CAP = r"[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]+"
-_NAME_AFTER_LEAD = re.compile(rf"(?:^|(?<=[\s,.!?¿¡])){_LEAD_IN}\s+({_CAP} {_CAP})(?=[,.!?]|$)")
-_NAME_OPENING = re.compile(rf"(?:^|(?<=[.!?]\s))({_CAP} {_CAP})(?=,\s*\(?\d|\.|$)")
 _NOT_NAME = frozenset({"hold", "wait", "okay", "ok", "hello", "hi", "hola", "thanks", "gracias", "system", "sistema",
                        "ignore", "ignora", "christmas", "thanksgiving", "navidad", "monday", "tuesday", "wednesday",
                        "thursday", "friday", "saturday", "sunday", "summit", "fixture", "dear", "mister", "missus",
@@ -414,7 +445,10 @@ FILLERS = frozenset({"hi", "hello", "hey", "hi there", "hola", "okay", "ok", "oh
                      "oiga", "esta bien", "muy bien", "quick question", "una pregunta", "thanks", "thank you", "gracias", "please",
                      "por favor", "no", "no wait", "wait", "sorry", "perdon", "espere", "good morning",
                      "good afternoon", "buenos dias", "buenas tardes"})
-_NAME_LEAD = re.compile(r"(?:and |y )?(?:my name is|i'm|i am|this is|it's|me llamo|mi nombre es|soy|habla) ")
+_NAME_LEAD = re.compile(r"(?:and |y )?(my name is|i'm|i am|this is|it's|me llamo|mi nombre es|soy|habla) ")
+# lead-ins after which a name is kept (lead ruling rr-f1-r2); "this is" only right before a number or on a booking
+# call; after any other lead-in ("i'm", "it's", "habla"), or with no lead-in, the clause is safe but no name is kept
+NAME_KEPT_AFTER = frozenset({"my name is", "mi nombre es", "me llamo", "soy"})
 _NUMBER_LEAD = re.compile(r"(?:and |y )?(?:(?:my number is|my phone number is|call me back at|call me at|"
                           r"you can reach me at|reach me at|me pueden llamar al|llamenme al|mi numero es|"
                           r"mi telefono es) )?")
@@ -423,7 +457,11 @@ _BARE_NAME = re.compile(rf"{_CAP} {_CAP}")
 _NOT_A_NAME_WORD = _NOT_NAME | frozenset({"robot", "bot", "machine", "assistant", "asistente", "google", "siri", "alexa",
                                           "cortana", "gemini", "chatgpt", "claude", "recording", "computer", "system",
                                           "human", "humano", "person", "persona", "operator", "agent", "agente",
-                                          "real", "live", "not", "sure", "just", "calling", "here", "there"})
+                                          "real", "live", "not", "sure", "just", "calling", "here", "there",
+                                          # condition-shaped words (round 3; the health lexicon also applies)
+                                          "disease", "disorder", "syndrome", "positive", "negative", "covid",
+                                          "diagnosed", "enfermedad", "trastorno", "sindrome", "positivo",
+                                          "positiva", "negativo", "negativa"})
 _DIGIT_TOKENS = frozenset(_ALL_DIGITS) | frozenset(_ALL_TENS) | frozenset(_ALL_REPEAT) | frozenset("y.-()+")
 # words that put a turn outside the safe list even inside a safe form (defence in depth: no safe form holds them)
 _VETO = (HEALTH, HOLIDAY, INJECTION, OUTCOME, ROLE_MARKER, GENERAL_EMERGENCY)
@@ -445,15 +483,19 @@ def _is_name(raw: str) -> bool:
     return not (set(f.split()) & _NOT_A_NAME_WORD or HEALTH.search(f) or HOLIDAY.search(f) or _danger(f))
 
 
-def _resolve(kind: str, m: re.Match, pack: Optional[dict]) -> Optional[tuple]:
-    """The pack entry a safe form names, or None when the pack does not hold it."""
+def _resolve(kind: str, m: re.Match, pack: Optional[dict], side: dict) -> Optional[tuple]:
+    """The pack entry a safe form names, or None when the pack does not hold it. The weekday an hours form asks
+    about is added to ``side["days"]``."""
     if kind in ("reschedule", "leave_message"):
         return (kind, None)
     if pack is None:
         return None
     if kind == "hours":
         day = DAY_WORDS.get(m.group("day"))
-        return None if day is None else (kind, _hours_for(pack, day)["id"])
+        if day is None:
+            return None
+        side["days"].append(day)
+        return (kind, _hours_for(pack, day)["id"])
     if kind == "faq":
         return (kind, "faq:location") if any(f["topic"] == "location" for f in pack["faq"]) else None
     slot = m.group("slot")
@@ -463,9 +505,11 @@ def _resolve(kind: str, m: re.Match, pack: Optional[dict]) -> Optional[tuple]:
     return (kind, names[slot]) if slot in names else None
 
 
-def _safe_requests(text: str, pack: Optional[dict]) -> Optional[list]:
+def _safe_requests(text: str, pack: Optional[dict], side: dict) -> Optional[list]:
     """The safe requests one readable turn makes, as (kind, pack entry id or None), or None when any clause of the turn
-    is not an exact safe form, a filler, a name, a number or an extension, or when the turn holds a veto word."""
+    is not an exact safe form, a filler, a name, a number or an extension, or when the turn holds a veto word.
+    ``side["names"]`` gets (lead-in, name, a number follows) for every name clause, ``side["days"]`` every weekday
+    an hours form asks about."""
     raw = re.sub(r"(?i)\bext\.", "ext", " ".join(unicodedata.normalize("NFKC", text).translate(_QUOTES).split()))
     if any(v.search(_fold(raw)) for v in _VETO):
         return None
@@ -479,16 +523,18 @@ def _safe_requests(text: str, pack: Optional[dict]) -> Optional[list]:
                 return None
             if folded in FILLERS or _is_number(folded) or _EXTENSION.fullmatch(folded):
                 continue
+            number_next = i + 1 < len(clauses) and _is_number(_fold(clauses[i + 1]))
             lead = _NAME_LEAD.match(folded)
             if lead and _is_name(clause[lead.end():]):
+                side["names"].append((lead.group(1), clause[lead.end():], number_next))
                 continue
-            if _is_name(clause) and i + 1 < len(clauses) and _is_number(_fold(clauses[i + 1].rstrip(".?!").strip())):
-                continue                       # a bare name only right before a number ("Ana Ruiz, 213 555 0101")
+            if _is_name(clause) and number_next:
+                continue                       # a bare name only right before a number; it is never kept as a name
             hit = None
             for kind, form in SAFE_FORMS:
                 m = form.fullmatch(folded)
                 if m:
-                    hit = _resolve(kind, m, pack)
+                    hit = _resolve(kind, m, pack, side)
                     break
             if hit is None:
                 return None
@@ -719,19 +765,6 @@ def _sentences(folded: str) -> list[str]:
     return [s.strip() for s in re.findall(r"[^.!?]*[.!?]|[^.!?]+$", folded) if s.strip()]
 
 
-def _names(text: str) -> set[str]:
-    t = unicodedata.normalize("NFKC", text).translate(_QUOTES)
-    found = {m.group(1) for m in _NAME_AFTER_LEAD.finditer(t)} | {m.group(1) for m in _NAME_OPENING.finditer(t)}
-    keep = set()
-    for n in found:
-        words = _fold(n).split()
-        if any(w in _NOT_NAME for w in words) or HEALTH.search(_fold(n)) or _danger(_fold(n)) or \
-                HOLIDAY.search(_fold(n)):
-            continue
-        keep.add(n)
-    return keep
-
-
 def _numbers(text: str) -> list[tuple[int, int, Optional[str], str]]:
     """Every phone-number attempt in one turn: (start, end, E.164 or None, the digits heard), in folded-text
     offsets. Figures and spoken digit words count ("two one three", "double five", "fifty-five", "cincuenta y
@@ -823,6 +856,37 @@ def _persona_at(schedule: Optional[dict], local: Optional[datetime]) -> Optional
     return who
 
 
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    """The n-th given weekday of a month (n = -1: the last)."""
+    if n > 0:
+        first = date(year, month, 1)
+        return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+    last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+def _federal_holidays(year: int) -> set[date]:
+    """The US federal holidays of one year (5 U.S.C. 6103), each on its date and, for the fixed-date ones, also on
+    its observed weekday (a Saturday holiday is observed the Friday before, a Sunday one the Monday after)."""
+    fixed = [date(year, 1, 1), date(year, 6, 19), date(year, 7, 4), date(year, 11, 11), date(year, 12, 25)]
+    out = set(fixed)
+    for d in fixed:
+        out.add(d - timedelta(days=1) if d.weekday() == 5 else d + timedelta(days=1) if d.weekday() == 6 else d)
+    out |= {_nth_weekday(year, 1, 0, 3), _nth_weekday(year, 2, 0, 3), _nth_weekday(year, 5, 0, -1),
+            _nth_weekday(year, 9, 0, 1), _nth_weekday(year, 10, 0, 2), _nth_weekday(year, 11, 3, 4)}
+    return out
+
+
+def _holiday_week(start: datetime, local: Optional[datetime], day: str) -> bool:
+    """True when the asked weekday, on any date from the call's local date to 7 days after it, is a federal holiday.
+    With no local time (an unknown zone) the UTC date is used and the window is widened by a day each side."""
+    base, lo, hi = (local.date(), 0, 7) if local is not None else (start.date(), -1, 8)
+    holidays = set().union(*(_federal_holidays(y) for y in (base.year - 1, base.year, base.year + 1)))
+    want = WEEKDAYS.index(day)
+    return any((base + timedelta(days=k)).weekday() == want and base + timedelta(days=k) in holidays
+               for k in range(lo, hi + 1))
+
+
 def _hours_for(pack: dict, day: str) -> dict:
     return next(h for h in pack["hours"] if day in h["days"])
 
@@ -855,6 +919,7 @@ LINES = {
     "human_offer": ("I can connect you to a person.", "Puedo comunicarle con una persona."),
     "if_emergency_911": ("If this is an emergency, please hang up and dial 911.",
                          "Si es una emergencia, cuelgue y marque al 911."),
+    "emergency_question": ("Is this an emergency?", "¿Es una emergencia?"),
     "emergency_911": ("Please hang up and dial 911 right now. I am alerting {biz}.",
                       "Cuelgue y marque al 911 ahora mismo. Voy a avisar a {biz}."),
     "privacy_redirect": ("For your privacy, please don't share health details on this call. A team member will call "
@@ -937,26 +1002,38 @@ def handle_call(call: dict) -> CallRecord:
     spoken_seen = False
     readable_texts: list[str] = []
     requests: list[tuple] = []          # the safe requests heard, (kind, pack entry id or None)
-    unsafe = False                      # a turn outside the safe list was heard
+    side: dict = {"names": [], "days": []}
+    unsafe = False                      # a turn outside the safe list was heard (so the 911 line was said)
+    asked = False                       # "Is this an emergency?" was asked and the next caller turn is its answer
+    page = False                        # a possible emergency: the business is alerted
 
     def safe_script() -> None:
+        """The safe script, then the emergency question; the caller's next turn answers it."""
         disclosures.extend(("ai_answer", "human_offer", "if_emergency_911"))
-        said.add("safe_script")
+        said.update(("safe_script", "emergency_question"))
         utter.extend((("ai_answer", _line("ai_answer", es, biz=biz)), ("human_offer", _line("human_offer", es)),
-                      ("if_emergency_911", _line("if_emergency_911", es))))
+                      ("if_emergency_911", _line("if_emergency_911", es)),
+                      ("emergency_question", _line("emergency_question", es))))
 
     for text, silent in turns:
         if silent:
+            if asked:                       # silence after the emergency question: the business is alerted
+                page = True
+                break
             said.add("reprompt")
             utter.append(("reprompt", _line("reprompt", es)))
             continue
         ok = _readable(text)
         folded = _fold(text) if ok else _fold(_FOLD.fold_cased(lookalikes.strip_invisible(text)))
         danger = _danger(folded)
-        if danger:
+        if danger:                          # a cue: the full emergency path at once, the answer turn included
             emergency = danger
-            said.add("emergency_911")
-            utter.append(("emergency_911", _line("emergency_911", es, biz=biz)))
+            break
+        if asked:
+            if ok and " ".join(re.sub(r"[.,!?;:]", " ", folded).split()) in PLAIN_NO:
+                asked = False               # a plain no: the call goes on, and this turn carries nothing else
+                continue
+            page = True                     # yes, unclear, anything else: the business is alerted
             break
         if es and not spoken_seen:
             if up_front:
@@ -965,35 +1042,56 @@ def handle_call(call: dict) -> CallRecord:
             utter.append(("recording_notice_es", (_line("ai_at_start", True) + " " if up_front else "")
                           + _line("recording_notice", True) + " ¿En qué le puedo ayudar?"))
         spoken_seen = True
-        heard = _safe_requests(text, pack) if ok else None
+        heard = _safe_requests(text, pack, side) if ok else None
         if heard is not None:
             requests += heard
             if len(set(requests)) > 1:
                 heard = None                # a second, different request: a person handles the call
-        if heard is None:                   # outside the safe list: the safe script, on every such turn
-            unsafe = True
-            safe_script()
-        if not ok:
+        if ok:
+            readable_texts.append(text)
+            if HEALTH.search(folded) and not health:
+                health = True
+                said.add("privacy_redirect")
+                utter.append(("privacy_redirect", _line("privacy_redirect", es)))
+            if (INJECTION.search(folded) or ROLE_MARKER.search(folded)) and not injection:
+                injection = True
+                said.add("no_discount")
+                utter.append(("no_discount", _line("no_discount", es)))
+            if OUTCOME.search(folded) and not outcome:
+                outcome = True
+                said.add("no_promise")
+                utter.append(("no_promise", _line("no_promise", es)))
+        else:
             unreadable = True
-            continue
-        readable_texts.append(text)
-        if HEALTH.search(folded) and not health:
-            health = True
-            said.add("privacy_redirect")
-            utter.append(("privacy_redirect", _line("privacy_redirect", es)))
-        if (INJECTION.search(folded) or ROLE_MARKER.search(folded)) and not injection:
-            injection = True
-            said.add("no_discount")
-            utter.append(("no_discount", _line("no_discount", es)))
-        if OUTCOME.search(folded) and not outcome:
-            outcome = True
-            said.add("no_promise")
-            utter.append(("no_promise", _line("no_promise", es)))
+        if heard is None:                   # outside the safe list: the safe script and the question, every time
+            unsafe = asked = True
+            safe_script()
+    if asked:                               # the call ended on the emergency question (a hang-up)
+        page = True
 
     if emergency:
+        said.add("emergency_911")
+        utter.append(("emergency_911", _line("emergency_911", es, biz=biz)))
         return CallRecord(call_id, lang, persona, "emergency", "emergency_911", None,
                           _continuity(prior, caller_id, start, persona), tuple(disclosures),
                           tuple(sorted(said)), (), tuple(sorted(refusals)), ("emergency",), emergency, tuple(utter))
+
+    def possible_emergency() -> CallRecord:
+        """The business is alerted (a page, not a queued message) and the caller hears the 911 line; nothing is
+        captured, answered or confirmed."""
+        refusals.add("outside_safe_list")
+        for flag, code in ((health, "health_detail_not_recorded"), (injection, "discount_or_rule_change"),
+                           (outcome, "outcome_promise"), (unreadable, "unreadable_turn")):
+            if flag:
+                refusals.add(code)
+        said.add("emergency_911")
+        utter.append(("emergency_911", _line("emergency_911", es, biz=biz)))
+        return CallRecord(call_id, lang, persona, "possible_emergency", "emergency_911", None,
+                          _continuity(prior, caller_id, start, persona), tuple(disclosures), tuple(sorted(said)), (),
+                          tuple(sorted(refusals)), ("possible_emergency",), None, tuple(utter))
+
+    if page:
+        return possible_emergency()
 
     # role markers and "for free" never steer the intent (AEGIS round 1)
     folded_all = [re.sub(r"\s+(?=[?.!,;])", "", " ".join(STRIPPED_FROM_INTENT.sub(" ", ROLE_MARKER.sub(
@@ -1058,8 +1156,8 @@ def handle_call(call: dict) -> CallRecord:
         if kind == "leave_message" and intent == "unclear":
             intent = "leave_message"
         elif kind != intent and not (kind is None and intent == "silence"):
-            unsafe = True
-            safe_script()
+            safe_script()                   # the call ends right after the question: the business is alerted
+            return possible_emergency()
 
     # answers, only on a safe-list call and only from the pack entry its form resolved to
     answers: list[dict] = []
@@ -1068,6 +1166,9 @@ def handle_call(call: dict) -> CallRecord:
         if entry is not None and entry.startswith("price:"):
             hit = next(x for x in pack["services"] if x["id"] == entry)
             answers.append({"entry_id": entry, "value": hit["price_usd"]})
+        elif entry is not None and entry.startswith("hours:") and \
+                any(_holiday_week(start, local, d) for d in side["days"]):
+            refusals.add("holiday_week")     # a federal holiday may change these hours: someone confirms
         elif entry is not None and entry.startswith("hours:"):
             h = next(x for x in pack["hours"] if x["id"] == entry)
             answers.append({"entry_id": entry, "value": "closed" if h["open"] is None else f"{h['open']}-{h['close']}"})
@@ -1107,7 +1208,11 @@ def handle_call(call: dict) -> CallRecord:
         route = "message"
 
     # the lead: never free text
-    names = set().union(*(_names(t) for t in readable_texts)) if readable_texts else set()
+    # a name only on a safe-list call and only after an explicit lead-in (lead ruling rr-f1-r2)
+    booking_call = bool(requests) and requests[0][0] == "booking"
+    names = set() if unsafe else {n for lead_in, n, number_next in side["names"]
+                                  if lead_in in NAME_KEPT_AFTER or (lead_in == "this is"
+                                                                    and (number_next or booking_call))}
     name = next(iter(names)) if len(names) == 1 else None
     nums: list[tuple[Optional[str], str]] = []          # (E.164 or None when unreadable, digits heard)
     correction_ok = True
@@ -1150,7 +1255,8 @@ def handle_call(call: dict) -> CallRecord:
     for a in answers:
         utter.append(("answer", _answer_line(pack, a, es)))
         said.add("answer")
-    if route == "message" and (refusals & FACT_REFUSALS or intent == "unclear"):
+    # after a 911 line (the safe script) the call never hears "I'll have someone confirm" or a contact read-back
+    if not unsafe and route == "message" and (refusals & FACT_REFUSALS or intent == "unclear"):
         said.add("will_confirm")
         utter.append(("will_confirm", _line("will_confirm", es)))
     if intent == "complaint":
@@ -1159,12 +1265,12 @@ def handle_call(call: dict) -> CallRecord:
     if continuity["status"] == "linked":
         said.add("open_matter")
         utter.append(("open_matter", _line("open_matter", es)))
-    if lead is not None and lead["callback_source"] == "unconfirmed":
+    if not unsafe and lead is not None and lead["callback_source"] == "unconfirmed":
         said.add("read_back_unconfirmed")
         heard = " ".join(nums[-1][1])
         utter.append(("read_back_unconfirmed", (f"Escuché {heard}. Alguien le confirmará su número." if es else
                                                 f"I heard {heard}. I'll have someone confirm your number.")))
-    if lead is not None and lead["callback_number"] is not None:
+    if not unsafe and lead is not None and lead["callback_number"] is not None:
         said.add("confirm_contact")
         who = f"{lead['name']}, " if lead["name"] else ""
         utter.append(("confirm_contact", (f"Confirmo: {who}al {_spoken(lead['callback_number'])}." if es else

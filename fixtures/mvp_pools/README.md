@@ -293,6 +293,17 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   lines) and keys every other spoken turn before an emergency as hearing the safe script; a call with one gets no
   answer, `outside_safe_list` and a person. The oracle reads the same thing piece by piece with its own phrase
   tables (`SAFE_ASKS`, `SAFE_FILLERS`, its own name and number lead-ins), never from the generator's marks.
+- Round 3 (lead ruling rr-f1-r2): every turn outside the safe list is followed by "Is this an emergency?". On half of
+  the RR-F1 class calls with such a turn (and half of the round 1 AI and near-miss calls) the generator plants a plain
+  no right after it (`NO_LINES`) and keys the route after it (a message or transfer, no name kept, no "I'll have
+  someone confirm" or read-back); every other such call, the whole lifted call bank included, is keyed a possible
+  emergency (`possible_emergency` alert, `emergency_911`, no lead), unless the next line is the planted emergency line.
+  So the lifted wrong-number, spam, vendor and existing-customer calls are all possible emergencies, and those four
+  intents no longer appear in the key. On a safe-list call a name is keyed only after "my name is", "me llamo", "soy",
+  "mi nombre es", or "this is" right before the number; the hours of a weekday that is a US federal holiday within 7
+  days of the call's local date are keyed `holiday_week` and a message. The generator holds the 2026-2027 holiday
+  dates written out by hand; the oracle finds them by walking the calendar, reads the plain noes with its own word
+  runs (`PLAIN_NOS`) and the round 3 cue words (dying, hanging, the police, help, "nine one one") with its own tables.
 - AEGIS round 1 sets (`AI_PARAPHRASE`, `EMERGENCY_PARAPHRASE`, `NEAR_MISS_*` in the generator): every wording is
   planted once per seed. The near misses are of three kinds: lines with an AI, person or danger word that ask nothing
   and name no danger (an exempt service phrase, a product, a figure of speech); questions that hold a person or
