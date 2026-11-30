@@ -30,6 +30,7 @@ from . import (
     ci_watch,
     common,
     dm_responsiveness,
+    dollar_range,
     f3_transcripts,
     f7_briefs,
     fix_verify,
@@ -82,6 +83,7 @@ SETS = (
     ("seo_l3_businesses.jsonl", "seo_l3_answers.jsonl", ask_maps.generate),
     ("f6_booking_requests.jsonl", "f6_answers.jsonl", f6_bookings.generate),
     ("rr_p2_stores.jsonl", "rr_p2_answers.jsonl", rr_reconcile.generate),
+    ("rr_p3_requests.jsonl", "rr_p3_answers.jsonl", dollar_range.generate),
 )
 
 
