@@ -256,15 +256,21 @@ class NegativeControls(unittest.TestCase):
                                         url.split("/")[2] in (host, "book." + host, "www." + host)))
 
     def test_an_oracle_without_the_phone_link_or_handle_rule_disagrees(self):
-        for target in ("has_phone", "has_link", "has_handle"):
+        for target in ("has_phone", "has_link", "has_handle", "has_contact_class"):
             with self.subTest(target=target):
                 self.assertTrue(self._disagrees(target, lambda t: False))
 
     def test_an_oracle_without_the_hotel_or_regulated_rule_disagrees(self):
-        for name in ("hotel_offer", "regulated_goods", "regulated_vertical", "summary_too_long", "window_inverted"):
+        for name in ("hotel_offer", "hotel_deal", "regulated_goods", "regulated_vertical", "summary_too_long",
+                     "window_inverted", "contact_in_text", "date_in_text"):
             rules = tuple(r for r in gbp_posts_oracle.RULES if r[0] != name)
             with self.subTest(rule=name):
                 self.assertTrue(self._disagrees("RULES", rules))
+
+    def test_an_oracle_without_the_number_words_the_dates_or_the_deal_words_disagrees(self):
+        for target in ("FIGURES", "CALENDAR", "DEALS"):
+            with self.subTest(target=target):
+                self.assertTrue(self._disagrees(target, set()))
 
     def test_an_oracle_whose_cap_is_one_more_disagrees(self):
         self.assertTrue(self._disagrees("CAP", 1501))

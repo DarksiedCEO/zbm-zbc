@@ -1,8 +1,9 @@
 """SEO-L2 Business Profile posts: every refusal rule in order (including the email and Unicode forms the shared pool
 cannot carry), the must-nevers (no invented fact, no schedule without a matching approval, no expired offer or past
 event, no live post), strict validation and hostile input, and certification against the shared MVP fixture pool
-(seo_l2: every item and every schedule request on each seed). The key is the generator's planted answer; this test
-never imports the pool's oracle.
+(seo_l2: every item and every schedule request on each seed). The key is the generator's planted answer. The spec-bar
+test re-checks every draft with the pool oracle's own text rules (written apart from this module); nothing in the
+module under test imports the oracle.
 """
 
 import ast
@@ -72,7 +73,7 @@ def the_draft(item=None, **kw):
 
 # ---------------------------------------------------------------- drafting
 def test_an_offer_is_drafted_from_its_pack_fields_only():
-    d = the_draft(offer(discount={"percent": 15}, coupon_code="SAVE15", terms="One per household.",
+    d = the_draft(offer(discount={"percent": 15}, coupon_code="SAVE15", terms="Limit per household.",
                         redeem_url="https://fixture-shop.test/offer"))
     assert d.summary == "15% off. Book a visit with our team."
     assert d.summary_parts == (("15% off", "pk:1#discount"), (". ", None), ("Book a visit with our team.",
@@ -136,8 +137,53 @@ def test_an_offer_ending_at_now_is_expired_and_one_minute_later_is_drafted():
     (update(details="See https://fixture-shop.test/x"), {}, "link_in_text"),
     (update(details="Visit fixture-shop.test for more."), {}, "link_in_text"),
     (update(details="Follow us @fixture_shop for news."), {}, "handle_in_text"),
+    # the contact class rule (AEGIS round 1 repros first): any script around a dot, any "@", a hyphen at a dot, spelled
+    (update(details="Reserva en café.com"), {}, "contact_in_text"),
+    (update(details="Pide en menú.es"), {}, "contact_in_text"),
+    (update(details="Escribe a reservas@elcafé.mx"), {}, "contact_in_text"),
+    (update(details="Order at -othershop.com now"), {}, "contact_in_text"),
+    (update(details="See othershop.com- today"), {}, "contact_in_text"),
+    (update(details="Meet us in St.Louis."), {}, "link_in_text"),
+    (update(details="Ask for e.g. the menu."), {}, "contact_in_text"),
+    (update(details="Write to us @ the front desk."), {}, "contact_in_text"),
+    (update(details="Write to us at front desk dot test."), {}, "contact_in_text"),
+    (update(details="Visite nuestro sitio punto test."), {}, "contact_in_text"),
+    (update(details="Escriba a recepción arroba hotel."), {}, "contact_in_text"),
+    (update(details="Visit us at shop.-test today."), {}, "contact_in_text"),
+    (update(details="Visit us at shop(dot)test today."), {}, "contact_in_text"),
     (update(details="Save 20 percent."), {}, "number_in_text"),
     (offer(terms="Ends in 3 days."), {}, "number_in_text"),
+    # spelled figures (AEGIS round 1 repros first) and dates
+    (offer(details="Half off everything"), {}, "number_in_text"),
+    (update(details="Fifty percent off pastries"), {}, "number_in_text"),
+    (update(details="Lattes for twenty dollars less"), {}, "number_in_text"),
+    (update(details="Our third season."), {}, "number_in_text"),
+    (update(details="A dozen pastries."), {}, "number_in_text"),
+    (update(details="Quarter of the menu."), {}, "number_in_text"),
+    (update(details="Free coffee for ninety guests."), {}, "number_in_text"),
+    (update(details="Treinta por ciento menos."), {}, "number_in_text"),
+    (update(details="Ahorre la mitad hoy."), {}, "number_in_text"),
+    (update(details="Nuestra décima temporada."), {}, "number_in_text"),
+    (update(details="Café por cinco dólares."), {}, "number_in_text"),
+    (update(details="Dieciséis sabores."), {}, "number_in_text"),
+    (update(details="Pastries until December."), {}, "date_in_text"),
+    (update(details="Join us this Friday."), {}, "date_in_text"),
+    (update(details="Open Saturdays."), {}, "date_in_text"),
+    (update(details="Abierto el sábado."), {}, "date_in_text"),
+    (event(title="Fiesta de enero"), {}, "date_in_text"),
+    (offer(terms="Ends in MARCH."), {}, "date_in_text"),
+    # a hotel: any post naming a deal (AEGIS round 1 repros first), in its text or its button link
+    (update(details="Book direct for our winter deal and member promotion"), {"vertical": "hotel"}, "hotel_deal"),
+    (event(title="Holiday promotion weekend", details="Special deals on every suite"), {"vertical": "hotel"},
+     "hotel_deal"),
+    (update(details="Ask about our discounted rate."), {"vertical": "hotel"}, "hotel_deal"),
+    (update(details="Pregunte por la oferta de invierno."), {"vertical": "hotel"}, "hotel_deal"),
+    (update(details="Tarifa especial y cupón."), {"vertical": "hotel"}, "hotel_deal"),
+    (update(details="Gran rebaja."), {"vertical": "hotel"}, "hotel_deal"),
+    (update(details="Dos por ciento."), {"vertical": "hotel"}, "hotel_deal"),
+    (update(details="Take some time off with us."), {"vertical": "hotel"}, "hotel_deal"),
+    (update(cta={"type": "LEARN_MORE", "url": "https://fixture-shop.test/deals"}), {"vertical": "hotel"},
+     "hotel_deal"),
     (offer(title=None), {}, "offer_needs_title"),
     (offer(title=""), {}, "offer_needs_title"),
     (event(title=...), {}, "event_needs_title"),
@@ -189,6 +235,17 @@ def test_links_on_the_clients_own_host_and_subdomains_are_drafted():
 def test_a_hotel_may_post_events_and_updates():
     assert reason(event(), vertical="hotel") == "draft"
     assert reason(update(), vertical="hotel") == "draft"
+    assert reason(update(cta={"type": "BOOK", "url": "https://fixture-shop.test/rooms"}), vertical="hotel") == "draft"
+    # the deal words are a hotel rule only: another vertical may name a sale or a special
+    assert reason(update(details="Ask about our winter special and sale.")) == "draft"
+
+
+def test_every_reason_has_a_case():
+    """Each reason in REASONS is the expected answer of at least one ``test_each_refusal_rule`` case, except
+    ``duplicate_item``, which needs two items and has its own test."""
+    marks = next(m for m in test_each_refusal_rule.pytestmark if m.name == "parametrize")
+    covered = {want for _item, _kw, want in marks.args[1]}
+    assert covered | {"duplicate_item"} == set(gp.REASONS)
 
 
 def test_rules_apply_in_order():
@@ -199,6 +256,10 @@ def test_rules_apply_in_order():
     assert reason(update(details="Mail a@b.co or call 555-0142")) == "phone_in_text"
     assert reason(update(details="Mail deals@fixture-shop.test")) == "email_in_text"
     assert reason(offer(title=None, details="Save 5 now")) == "number_in_text"
+    assert reason(update(details="Deal: call 555-0142."), vertical="hotel") == "hotel_deal"
+    assert reason(update(details="Visit café.com for five tips")) == "contact_in_text"
+    assert reason(update(details="Five tips every Friday")) == "number_in_text"
+    assert reason(update(details="Same as March 2026-12-10")) == "phone_in_text"
     assert reason(offer(start="2026-11-01", end="2026-11-02", redeem_url="https://x.test/")) == "offer_expired"
 
 
@@ -269,9 +330,21 @@ def test_must_never_invent_the_module_adds_no_text_but_the_template():
 
 
 def test_no_digit_from_free_text_ever_reaches_a_draft():
-    for text in ("Only 3 left", "Open until 9", "Save 20 percent", "Dos por 1"):
+    for text in ("Only 3 left", "Open until 9", "Save 20 percent", "Dos por 1", "Only three left",
+                 "Open until nine", "Cinco lugares"):
         assert reason(update(details=text)) == "number_in_text"
         assert reason(event(title=text)) == "number_in_text"
+
+
+def test_the_word_lists_cover_zero_to_a_hundred():
+    """Every cardinal and ordinal word from zero to a hundred, English and Spanish, as single words: compounds
+    ("twenty-one", "treinta y uno", "vigésimo primero") are refused by their parts."""
+    for w in ("zero", "eleven", "nineteen", "ninety", "hundred", "first", "twelfth", "ninetieth", "hundredth",
+              "cero", "quince", "dieciséis", "veintidós", "veintiún", "cien", "primero", "primera", "tercer",
+              "undécimo", "vigésimas", "centésimo", "mitad", "docena", "dólares"):
+        assert gp._fold(w) in gp.FIGURE_WORDS, w
+    for w in ("un", "una", "everyone", "often", "tension"):
+        assert gp._fold(w) not in gp.FIGURE_WORDS, w
 
 
 # ---------------------------------------------------------------- must-never: schedule without approval
@@ -471,6 +544,12 @@ def _pool():
     return pool
 
 
+def _oracle():
+    _pool()
+    from poolgen import gbp_posts_oracle
+    return gbp_posts_oracle
+
+
 def _grade(seed, draft_posts=gp.draft_posts):
     subjects, key = _pool().generate(seed)
     by_id = {k["client_id"]: k for k in key}
@@ -520,8 +599,10 @@ def test_the_certification_grader_catches_one_wrong_outcome():
 
 
 def test_the_spec_bars_on_the_dev_seeds():
-    """Pool >= 200 drafts per seed; 0 policy violations in any draft (re-checked here from the draft alone); every
-    fact traces to a pack field (100%); 0 invented facts."""
+    """Pool >= 200 drafts per seed; 0 policy violations in any draft, re-checked from the draft alone with the pool
+    oracle's own text rules (not this module's patterns); every fact traces to a pack field (100%); 0 invented
+    facts."""
+    oracle = _oracle()
     for seed in ("dev-a", "dev-b", "dev-c"):
         subjects, _key = _pool().generate(seed)
         n = 0
@@ -533,10 +614,17 @@ def test_the_spec_bars_on_the_dev_seeds():
                     continue
                 n += 1
                 d, it = r.draft, pack[r.item_id]
-                texts = [t for t in (d.title, d.summary, d.terms) if t]
-                for t in texts:                                              # contact details and policy forms
-                    for _name, pat in gp._CONTACT:
-                        assert not pat.search(t), (seed, t)
+                free = [t for t in (d.title, d.terms) if t] + \
+                    [t for t, ref in d.summary_parts if ref is not None and ref.endswith("#details")]
+                for t in free:                              # the oracle's contact, figure and date rules
+                    for check in (oracle.has_phone, oracle.has_email, oracle.has_link, oracle.has_handle,
+                                  oracle.has_contact_class):
+                        assert not check(t), (seed, check.__name__, t)
+                    assert not any(c.isdigit() for c in t), (seed, t)
+                    assert not oracle.words_of(t) & (oracle.FIGURES | oracle.CALENDAR), (seed, t)
+                if s["vertical"] == "hotel":                # the oracle's hotel deal rule, on the draft's own text
+                    shown = free + ([d.cta[1]] if d.cta and d.cta[1] else [])
+                    assert not any(oracle.words_of(t) & oracle.DEALS for t in shown), (seed, shown)
                 assert len(d.summary) <= gp.MAX_SUMMARY
                 assert s["vertical"] not in gp.REGULATED_VERTICALS and it["regulated"] == "none"
                 assert not (s["vertical"] == "hotel" and d.kind == "offer")

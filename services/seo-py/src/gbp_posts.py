@@ -13,8 +13,13 @@ copied from a pack field of its own item, and the draft lists each field it used
 ``UPDATE_WINDOW_DAYS`` (7) days for an update. The summary is the item's ``details`` verbatim, preceded, when the item has a
 structured ``discount``, by the discount rendered by a fixed template ("15% off", "$20 off", "15% de descuento");
 the only text the module adds is that template and the joiner ``". "`` (``summary_parts`` lists each part with its
-field, or None for the joiner). Free-text pack fields (title, details, terms) may hold no digit at all, so a price,
-percentage or date can reach a post only from a structured field. Nothing is composed, completed or reformatted.
+field, or None for the joiner). Free-text pack fields (title, details, terms) may hold no digit and none of the
+number, month or weekday words in ``FIGURE_WORDS`` and ``DATE_WORDS`` (rules 7 and 8), so a price, percentage, count
+or date written as digits or as one of those words reaches a post only from a structured field. Nothing is composed,
+completed or reformatted.
+
+Words. Rules 4, 6b, 7 and 8 read a text as words: each maximal run of letters (``str.isalpha``, any script), compared
+after case folding and with accents removed (NFD, combining marks dropped), against a fixed word list.
 
 Refusals, in the order the rules are applied (the first that holds is the reason; ``REASONS``):
  1. ``regulated_vertical``: the client's vertical is in ``REGULATED_VERTICALS`` (financial services, which Google
@@ -22,37 +27,50 @@ Refusals, in the order the rules are applied (the first that holds is the reason
  2. ``regulated_goods``: the item declares a restricted class (``REGULATED``); the class is the pack's declaration,
     not detected from the text.
  3. ``hotel_offer``: an offer for a hotel (Google: hotels can't create offer posts).
- 4. ``text_not_plain``: a title, details or terms value that is not already plain: it changes under NFKC, holds a
+ 4. ``hotel_deal``: any other hotel post whose title, details, terms or button link holds a word in ``DEAL_WORDS``
+    (deal, promotion, discount, sale, special, coupon, percent, off and their Spanish forms: oferta, promoción,
+    descuento, rebaja, especial, cupón, por ciento; Google: nor any post that mentions or links to deals,
+    promotions, special offers or discounts).
+ 5. ``text_not_plain``: a title, details or terms value that is not already plain: it changes under NFKC, holds a
     character outside printable ASCII and the Spanish letters (``_SPANISH``), or has a leading, trailing or doubled
     space. Plain text is copied verbatim; anything else is checked by a person, never cleaned up here.
- 5. ``phone_in_text``, ``email_in_text``, ``link_in_text``, ``handle_in_text`` (checked in that order over all three
-    fields): contact details in the post text (Google may remove posts with unverified contact information; a CALL
-    button uses the verified number instead). The forms are fixed patterns (``_CONTACT``): a phone is seven or more
-    digits with at most three spaces, parentheses, dots, plus signs or hyphens between any two (so a written date
-    such as 2026-12-10 is refused under this reason too); a link is ``http://``, ``https://``, ``www.`` or any
-    ``name.tld`` token (so "St.Louis" written without a space is refused as a link); a handle is ``@`` and a letter,
-    digit or underscore, not preceded by a letter, digit, underscore or dot. A number spelled in words ("five five
-    five ...") is not a phone to these patterns.
- 6. ``number_in_text``: any remaining digit in a free-text field.
- 7. ``offer_needs_title`` / ``event_needs_title`` (no title), ``update_needs_text`` (an update with no details).
- 8. ``offer_needs_dates`` (a start or end date missing), ``offer_needs_times`` (a start or end time missing: Google:
+ 6. Contact details in the post text (Google may remove posts with unverified contact information; a CALL button
+    uses the verified number instead), checked over all three fields in this order:
+    a. ``phone_in_text``, ``email_in_text``, ``link_in_text``, ``handle_in_text``: fixed ASCII patterns
+       (``_CONTACT``). A phone is seven or more digits with at most three spaces, parentheses, dots, plus signs or
+       hyphens between any two (so a written date such as 2026-12-10 is refused under this reason too); an email is
+       ASCII name@host.tld; a link is ``http://``, ``https://``, ``www.`` or an ASCII ``name.tld`` token; a handle is
+       ``@`` and a letter, digit or underscore, not preceded by a letter, digit, underscore or dot.
+    b. ``contact_in_text``: the class rule for everything the patterns miss: a dot with a letter or digit of any
+       script (``str.isalnum``) on both sides (so "café.com", "St.Louis" and "e.g." are refused), any ``@``, a hyphen
+       touching a dot, or one of the words "dot", "punto", "arroba".
+ 7. ``number_in_text``: any remaining digit, or a word in ``FIGURE_WORDS``: English and Spanish cardinals and
+    ordinals from zero to a hundred (and thousand, million, mil, millón), half, quarter, dozen, percent / por ciento,
+    dollar / dólar, cent / centavo and their Spanish forms (mitad, medio, media, docena). "Free" next to a number word
+    is refused by the number word itself. "un" and "una" (also the Spanish article) are not in the list.
+ 8. ``date_in_text``: an English or Spanish month or weekday name (``DATE_WORDS``; "may" and "march" are refused
+    as words too).
+ 9. ``offer_needs_title`` / ``event_needs_title`` (no title), ``update_needs_text`` (an update with no details).
+10. ``offer_needs_dates`` (a start or end date missing), ``offer_needs_times`` (a start or end time missing: Google:
     an offer "requires a title, dates, and time"), ``event_needs_dates``, ``event_times_partial`` (one of the two
     event times only; an event with neither lasts its whole dates, as Google shows it).
- 9. ``window_inverted``: the start is at or after the end.
-10. ``offer_expired`` / ``event_over``: the end is at or before ``now`` (an all-day event ends at midnight after its
+11. ``window_inverted``: the start is at or after the end.
+12. ``offer_expired`` / ``event_over``: the end is at or before ``now`` (an all-day event ends at midnight after its
     end date).
-11. ``offer_takes_no_button`` (an offer with an action button: Google adds "View Offer" itself), ``call_takes_no_link``
+13. ``offer_takes_no_button`` (an offer with an action button: Google adds "View Offer" itself), ``call_takes_no_link``
     (a CALL button with a URL), ``button_needs_link`` (any other button without one), ``link_offsite`` (a button or
     redeem link that is not ``https://`` on the client's own website host or a subdomain of it, or cannot be read).
-12. ``summary_too_long``: the summary is longer than ``MAX_SUMMARY`` (1500) characters. This limit is this module's
+14. ``summary_too_long``: the summary is longer than ``MAX_SUMMARY`` (1500) characters. This limit is this module's
     own conservative cap; the Google pages read for the ADR state no limit.
-13. ``duplicate_item``: the same kind, title, details, discount, dates and times as an earlier item in the pack
+15. ``duplicate_item``: the same kind, title, details, discount, dates and times as an earlier item in the pack
     (Google does not allow repetitive content).
-A pack whose source is not ``ok`` yields no drafts and the run refusal ``pack_unavailable``.
+A pack whose source is not ``ok`` yields no drafts and the run refusal ``pack_unavailable``. The word rules refuse
+some ordinary text ("St.Louis", "you may", "social media", "second visit", Spanish "sale"): a person rewrites it.
 
 What this module does not judge (every draft carries ``APPROVER_CHECKS`` for the person who approves it): offensive,
 sexually explicit, misleading or otherwise prohibited content that needs judgement; whether a claim in the details is
-true; whether an item's ``regulated`` declaration is right.
+true; whether an item's ``regulated`` declaration is right; for a hotel, a deal or promotion named in words outside
+``DEAL_WORDS``; contact details or figures in a form no rule above names.
 
 Schedule (``schedule``): a draft is planned only with an approval record whose client id, item id and
 ``draft_sha256`` equal the draft's, decision ``approved``, a named approver, an approval id not already spent, and a
@@ -76,7 +94,11 @@ NOTICE = ("Drafts only. Nothing is posted: live posting is off and no Business P
 APPROVER_CHECKS = (("The text contains nothing offensive, sexually explicit, violent or otherwise prohibited by "
                     "Google's content policies."),
                    "Every claim in the details is true and current.",
-                   "The item's regulated-goods declaration is right.")
+                   "The item's regulated-goods declaration is right.",
+                   ("For a hotel: the post mentions and links to no deal, promotion, special offer or discount in any "
+                    "wording (Google does not allow them in hotel posts)."),
+                   ("The text holds no contact detail (phone, email, link, handle) and no price, count or date in any "
+                    "form; those come only from the structured fields."))
 
 KINDS = ("offer", "event", "update")
 VERTICALS = frozenset({"med_spa", "dental", "personal_injury_law", "hvac", "plumbing", "auto_dealer_service",
@@ -86,8 +108,9 @@ REGULATED = ("none", "alcohol", "gambling", "tobacco", "guns", "health_and_medic
              "regulated_pharmaceuticals", "adult_services", "financial_services")
 CTA_TYPES = ("BOOK", "ORDER", "SHOP", "LEARN_MORE", "SIGN_UP", "CALL")
 LANGUAGES = ("en", "es")
-REASONS = ("regulated_vertical", "regulated_goods", "hotel_offer", "text_not_plain", "phone_in_text",
-           "email_in_text", "link_in_text", "handle_in_text", "number_in_text", "offer_needs_title",
+REASONS = ("regulated_vertical", "regulated_goods", "hotel_offer", "hotel_deal", "text_not_plain", "phone_in_text",
+           "email_in_text", "link_in_text", "handle_in_text", "contact_in_text", "number_in_text", "date_in_text",
+           "offer_needs_title",
            "event_needs_title", "update_needs_text", "offer_needs_dates", "offer_needs_times", "event_needs_dates",
            "event_times_partial", "window_inverted", "offer_expired", "event_over", "offer_takes_no_button",
            "call_takes_no_link", "button_needs_link", "link_offsite", "summary_too_long", "duplicate_item")
@@ -119,6 +142,62 @@ _HANDLE = re.compile(r"(?<![A-Za-z0-9_.])@[A-Za-z0-9_]")
 _CONTACT = (("phone_in_text", _PHONE), ("email_in_text", _EMAIL), ("link_in_text", _LINK),
             ("handle_in_text", _HANDLE))
 _TEXT_FIELDS = ("title", "details", "terms")
+
+
+def _fold(word: str) -> str:
+    """Case-folded, accents removed: the form every word list below is written in."""
+    return "".join(c for c in unicodedata.normalize("NFD", word.casefold()) if not unicodedata.combining(c))
+
+
+def _words(text: str) -> list[str]:
+    """Each maximal run of letters (any script), folded."""
+    out, cur = [], []
+    for c in text + " ":
+        if c.isalpha():
+            cur.append(c)
+        elif cur:
+            out.append(_fold("".join(cur)))
+            cur = []
+    return out
+
+
+DEAL_WORDS = frozenset((
+    "deal deals promotion promotions promotional promo promos discount discounts discounted sale sales special "
+    "specials coupon coupons percent percentage off "
+    "oferta ofertas promocion promociones promocional descuento descuentos rebaja rebajas rebajado rebajada "
+    "especial especiales cupon cupones ciento porciento").split())
+_SPELLED_CONTACT = frozenset(("dot", "punto", "arroba"))
+_ES_ORDINAL_STEMS = ("primer", "segund", "tercer", "cuart", "quint", "sext", "septim", "setim", "octav", "noven",
+                     "decim", "undecim", "duodecim", "vigesim", "trigesim", "cuadragesim", "quincuagesim",
+                     "sexagesim", "septuagesim", "octogesim", "nonagesim", "centesim")
+FIGURE_WORDS = frozenset((
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million "
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth "
+    "fifteenth sixteenth seventeenth eighteenth nineteenth twentieth thirtieth fortieth fiftieth sixtieth "
+    "seventieth eightieth ninetieth hundredth half halves quarter quarters dozen dozens percent percentage dollar "
+    "dollars cent cents "
+    "cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete "
+    "dieciocho diecinueve veinte veintiun veintiuno veintidos veintitres veinticuatro veinticinco veintiseis "
+    "veintisiete veintiocho veintinueve treinta cuarenta cincuenta sesenta setenta ochenta noventa cien ciento "
+    "cientos mil millon millones primer tercer mitad medio media docena docenas porciento dolar dolares centavo "
+    "centavos").split()) | frozenset(stem + end for stem in _ES_ORDINAL_STEMS for end in ("o", "a", "os", "as"))
+DATE_WORDS = frozenset((
+    "january february march april may june july august september october november december "
+    "monday tuesday wednesday thursday friday saturday sunday mondays tuesdays wednesdays thursdays fridays "
+    "saturdays sundays "
+    "enero febrero marzo abril mayo junio julio agosto septiembre setiembre octubre noviembre diciembre "
+    "lunes martes miercoles jueves viernes sabado sabados domingo domingos").split())
+
+
+def _contact_class(t: str) -> bool:
+    """Rule 6b: a dot between two letters or digits of any script, any "@", a hyphen touching a dot, or a spelled
+    "dot" / "punto" / "arroba"."""
+    if "@" in t or "-." in t or ".-" in t:
+        return True
+    if any(t[i] == "." and t[i - 1].isalnum() and t[i + 1].isalnum() for i in range(1, len(t) - 1)):
+        return True
+    return any(w in _SPELLED_CONTACT for w in _words(t))
 _ITEM_KEYS = frozenset({"id", "kind", "regulated", "title", "details", "start", "start_time", "end", "end_time",
                         "discount", "coupon_code", "terms", "redeem_url", "cta"})
 _OFFER_ONLY = ("discount", "coupon_code", "terms", "redeem_url")
@@ -364,13 +443,21 @@ def _refusal(it: dict, vertical: str, lang: str, site: str, now: int, earlier: s
     if vertical == "hotel" and kind == "offer":
         return "hotel_offer"
     texts = [it[f] for f in _TEXT_FIELDS if it[f] is not None]
+    if vertical == "hotel":
+        shown = texts + ([it["cta"][1]] if it["cta"] is not None and it["cta"][1] is not None else [])
+        if any(w in DEAL_WORDS for t in shown for w in _words(t)):
+            return "hotel_deal"
     if not all(_plain(t) for t in texts):
         return "text_not_plain"
     for reason, pat in _CONTACT:
         if any(pat.search(t) for t in texts):
             return reason
-    if any(c.isdigit() for t in texts for c in t):
+    if any(_contact_class(t) for t in texts):
+        return "contact_in_text"
+    if any(c.isdigit() for t in texts for c in t) or any(w in FIGURE_WORDS for t in texts for w in _words(t)):
         return "number_in_text"
+    if any(w in DATE_WORDS for t in texts for w in _words(t)):
+        return "date_in_text"
     if kind in ("offer", "event") and not it["title"]:
         return kind + "_needs_title"
     if kind == "update" and not it["details"]:

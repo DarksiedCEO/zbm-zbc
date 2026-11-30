@@ -9,8 +9,10 @@ agent's regular expressions; links are split by hand, not matched by one pattern
 published contracts the agent and the generator also hold: the rule order, the discount template, the 1500-character
 summary cap, the seven-day update window and the digest's field list, so a wrong contract would be wrong in all three.
 
-Rule order (first that holds): regulated vertical, regulated goods, hotel offer, text not plain, phone, email, link,
-handle, a digit, a missing title (offer, event) or text (update), missing offer dates then times, missing event dates,
+Rule order (first that holds): regulated vertical, regulated goods, hotel offer, a hotel post naming a deal word
+(title, details, terms or button link), text not plain, phone, email, link, handle, the contact class (a dot between
+two letters or digits of any script, any "@", a hyphen touching a dot, the words dot / punto / arroba), a digit or a
+number word, a month or weekday name, a missing title (offer, event) or text (update), missing offer dates then times, missing event dates,
 one event time only, an inverted window, an end at or before ``now``, an offer with a button, a CALL button with a
 link, another button without one, a link off the client's https host, a summary over 1500 characters, a duplicate of
 an earlier item. Schedule: tampered draft (never, here: the oracle builds the draft), no approval, a spent approval
@@ -32,6 +34,7 @@ CASES = frozenset({
     "offer_discount_only", "offer_redeem_subdomain", "event_timed", "event_all_day", "event_today", "event_button",
     "event_multi_day", "update_plain", "update_button", "update_call", "summary_at_limit", "update_subdomain_link",
     "regulated_goods", "text_not_plain", "phone_in_text", "link_in_text", "handle_in_text", "number_in_text",
+    "contact_spelled", "contact_class", "number_word_in_text", "date_in_text", "hotel_deal",
     "offer_needs_title", "event_needs_title", "update_needs_text", "offer_needs_dates", "offer_needs_times",
     "event_needs_dates", "event_times_partial", "window_inverted", "offer_expired", "offer_expired_edge", "event_over",
     "event_over_edge", "offer_takes_no_button", "call_takes_no_link", "button_needs_link", "link_offsite",
@@ -107,6 +110,73 @@ def has_handle(t: str) -> bool:
                for w in t.split())
 
 
+# ---------------------------------------------------------------- word lists (built here, not copied from the agent)
+_ACCENTS = str.maketrans("áéíóúüÁÉÍÓÚÜ", "aeiouuaeiouu")
+
+
+def words_of(t: str) -> set:
+    """Lower-cased runs of letters with the Spanish accents taken off."""
+    spaced = "".join(ch if ch.isalpha() else " " for ch in t)
+    return set(spaced.lower().translate(_ACCENTS).split())
+
+
+def _ladder() -> set:
+    small = "zero one two three four five six seven eight nine ten eleven twelve".split()
+    teens = [p + "teen" for p in ("thir", "four", "fif", "six", "seven", "eigh", "nine")]
+    tens = [p + "ty" for p in ("twen", "thir", "for", "fif", "six", "seven", "eigh", "nine")]
+    nth = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth",
+           "twelve": "twelfth", "zero": None}
+    out = set(small + teens + tens + ["hundred", "thousand", "million", "hundredth"])
+    for w in small + teens:
+        if nth.get(w, w + "th"):
+            out.add(nth.get(w, w + "th"))
+    out |= {w[:-1] + "ieth" for w in tens}
+    out |= {"half", "halves", "quarter", "quarters", "dozen", "dozens", "percent", "percentage", "dollar",
+            "dollars", "cent", "cents"}
+    es = ("cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince "
+          "treinta cuarenta cincuenta sesenta setenta ochenta noventa cien ciento cientos mil millon millones").split()
+    es += ["dieci" + u for u in ("seis", "siete", "ocho", "nueve")]
+    es += ["veinte", "veintiun"] + ["veinti" + u for u in ("uno", "dos", "tres", "cuatro", "cinco", "seis", "siete",
+                                                           "ocho", "nueve")]
+    out |= set(es) | {"primer", "tercer", "mitad", "medio", "media", "docena", "docenas", "porciento", "dolar",
+                      "dolares", "centavo", "centavos"}
+    for stem in ("primer segund tercer cuart quint sext septim setim octav noven decim undecim duodecim vigesim "
+                 "trigesim cuadragesim quincuagesim sexagesim septuagesim octogesim nonagesim centesim").split():
+        out |= {stem + "o", stem + "a", stem + "os", stem + "as"}
+    return out
+
+
+FIGURES = _ladder()
+_DAYS_EN = ("mon", "tues", "wednes", "thurs", "fri", "satur", "sun")
+CALENDAR = ({d + "day" for d in _DAYS_EN} | {d + "days" for d in _DAYS_EN} |
+            set("january february march april may june july august september october november december".split()) |
+            set("enero febrero marzo abril mayo junio julio agosto septiembre setiembre octubre noviembre "
+                "diciembre lunes martes miercoles jueves viernes sabado sabados domingo domingos".split()))
+DEALS = set("deal deals promotion promotions promotional promo promos discount discounts discounted sale sales "
+            "special specials coupon coupons percent percentage off".split())
+DEALS |= {"oferta", "ofertas", "promocion", "promociones", "promocional", "descuento", "descuentos", "rebaja",
+          "rebajas", "rebajado", "rebajada", "especial", "especiales", "cupon", "cupones", "ciento", "porciento"}
+
+
+def has_contact_class(t: str) -> bool:
+    for left, mid, right in zip(t, t[1:], t[2:]):
+        if mid == "." and left.isalnum() and right.isalnum():
+            return True
+    for a, b in zip(t, t[1:]):
+        if {a, b} == {"-", "."}:
+            return True
+    return "@" in t or bool(words_of(t) & {"dot", "punto", "arroba"})
+
+
+def hotel_deal(it: dict, b: dict) -> bool:
+    if b["vertical"] != "hotel":
+        return False
+    shown = _texts(it)
+    if it.get("cta") and it["cta"].get("url"):
+        shown = shown + [it["cta"]["url"]]
+    return any(words_of(t) & DEALS for t in shown)
+
+
 def on_site(url, host: str) -> bool:
     if not isinstance(url, str) or not url.startswith("https://"):
         return False
@@ -175,12 +245,16 @@ RULES = (
     ("regulated_vertical", lambda it, b: b["vertical"] == "insurance_agency"),
     ("regulated_goods", lambda it, b: it["regulated"] != "none"),
     ("hotel_offer", lambda it, b: b["vertical"] == "hotel" and it["kind"] == "offer"),
+    ("hotel_deal", hotel_deal),
     ("text_not_plain", lambda it, b: not all(plain(t) for t in _texts(it))),
     ("phone_in_text", lambda it, b: any(has_phone(t) for t in _texts(it))),
     ("email_in_text", lambda it, b: any(has_email(t) for t in _texts(it))),
     ("link_in_text", lambda it, b: any(has_link(t) for t in _texts(it))),
     ("handle_in_text", lambda it, b: any(has_handle(t) for t in _texts(it))),
-    ("number_in_text", lambda it, b: any(ch in "0123456789" for t in _texts(it) for ch in t)),
+    ("contact_in_text", lambda it, b: any(has_contact_class(t) for t in _texts(it))),
+    ("number_in_text", lambda it, b: any(ch in "0123456789" for t in _texts(it) for ch in t) or
+     any(words_of(t) & FIGURES for t in _texts(it))),
+    ("date_in_text", lambda it, b: any(words_of(t) & CALENDAR for t in _texts(it))),
     ("offer_needs_title", lambda it, b: it["kind"] == "offer" and not it.get("title")),
     ("event_needs_title", lambda it, b: it["kind"] == "event" and not it.get("title")),
     ("update_needs_text", lambda it, b: it["kind"] == "update" and not it.get("details")),

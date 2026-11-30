@@ -16,8 +16,10 @@ way it built the item, never by reading text. ``gbp_posts_oracle.py`` re-derives
 alone and must agree row for row.
 
 Fixture-safety shaping: only printable ASCII and the Spanish letters are generated; phone numbers are in the fiction
-range 555-0100..0199; every host is under ``.test``; no email address is generated (the shared scan refuses any), so
-the ``email_in_text`` rule and the Unicode forms (NFKC changes, invisibles) are covered by the agent's unit tests.
+range 555-0100..0199; every host is under ``.test`` (the contact-class case writes one with a Spanish letter before the
+dot); no email address or "@" after a word is generated (the shared scan refuses any), so the ``email_in_text`` rule,
+the "@" of the contact class and the Unicode forms (NFKC changes, invisibles) are covered by the agent's unit tests.
+No clean text holds a number word, a month or weekday name, a dot between two letters or, for a hotel, a deal word.
 """
 
 from __future__ import annotations
@@ -43,13 +45,16 @@ DRAFT_CASES = ("offer_percent", "offer_amount", "offer_plain", "offer_extras", "
                "event_button", "event_multi_day", "update_plain", "update_button", "update_call",
                "summary_at_limit", "update_subdomain_link")
 REFUSAL_CASES = ("regulated_goods", "text_not_plain", "phone_in_text", "link_in_text", "handle_in_text",
-                 "number_in_text", "offer_needs_title", "event_needs_title", "update_needs_text", "offer_needs_dates",
+                 "number_in_text", "contact_spelled", "contact_class", "number_word_in_text", "date_in_text",
+                 "offer_needs_title", "event_needs_title", "update_needs_text", "offer_needs_dates",
                  "offer_needs_times", "event_needs_dates", "event_times_partial", "window_inverted", "offer_expired",
                  "offer_expired_edge", "event_over", "event_over_edge", "offer_takes_no_button",
                  "call_takes_no_link", "button_needs_link", "link_offsite", "link_lookalike", "link_not_https",
                  "summary_too_long", "duplicate_item")
-CLIENT_CASES = ("regulated_vertical", "hotel_offer")
-REASON = {"offer_expired_edge": "offer_expired", "event_over_edge": "event_over", "link_lookalike": "link_offsite",
+CLIENT_CASES = ("regulated_vertical", "hotel_offer", "hotel_deal")
+REASON = {"contact_spelled": "contact_in_text", "contact_class": "contact_in_text",
+          "number_word_in_text": "number_in_text", "hotel_deal": "hotel_deal",
+          "offer_expired_edge": "offer_expired", "event_over_edge": "event_over", "link_lookalike": "link_offsite",
           "link_not_https": "link_offsite", "regulated_vertical": "regulated_vertical", "hotel_offer": "hotel_offer"}
 SCHEDULE_CASES = ("sched_approved", "sched_missing", "sched_reused", "sched_wrong_digest", "sched_other_item",
                   "sched_rejected", "sched_unnamed", "sched_window_passed", "sched_window_after")
@@ -63,10 +68,10 @@ HOTEL_REFUSALS = ("event_needs_title", "update_needs_text", "event_over", "butto
 TITLES = {
     "offer": {"en": ("Fall tune-up special", "New client welcome offer", "Weekday savings", "Winter care package",
                      "Refer a friend reward", "Early booking bonus", "Loyalty thank-you deal",
-                     "Seasonal check-up offer", "Midweek special", "First visit offer"),
+                     "Seasonal check-up offer", "Midweek special", "Welcome visit offer"),
               "es": ("Especial de temporada", "Oferta de bienvenida", "Ahorro entre semana", "Paquete de invierno",
                      "Premio por recomendar", "Bono por reservar temprano", "Oferta de lealtad",
-                     "Revisión de temporada", "Especial de mitad de semana", "Oferta de primera visita")},
+                     "Revisión de temporada", "Especial de fin de semana", "Oferta para nuevos clientes")},
     "event": {"en": ("Open house", "Community safety night", "Customer appreciation day", "Neighborhood workshop",
                      "Questions and answers night", "Meet the team", "Holiday open house", "Charity drive",
                      "Ribbon cutting", "Neighborhood cleanup"),
@@ -88,7 +93,7 @@ DETAILS = {
            "Reserve su lugar en línea o visítenos en persona.", "Gracias por elegir un negocio local.",
            "Esperamos verle muy pronto.", "Habrá bocadillos ligeros.", "Toda la familia es bienvenida."),
 }
-TERMS = {"en": ("Valid for new customers only.", "One offer per household.", "Cannot be combined with other offers.",
+TERMS = {"en": ("Valid for new customers only.", "Limit per household.", "Cannot be combined with other offers.",
                 "Not valid on prior purchases."),
          "es": ("Válido solo para clientes nuevos.", "Una oferta por hogar.", "No se combina con otras ofertas.",
                 "No válido en compras anteriores.")}
@@ -100,6 +105,16 @@ PHONE_TEXTS = {"en": ("Call {p} to book.", "Text {p} for details."),
                "es": ("Llame al {p} para reservar.", "Escriba al {p} para más detalles.")}
 LINK_TEXTS = {"en": ("Details at www.{h}", "See https://{h}/offers for more.", "Visit {h} for details."),
               "es": ("Detalles en www.{h}", "Vea https://{h}/ofertas para más.", "Visite {h} para más detalles.")}
+SPELLED_TEXTS = {"en": ("Visit {n} dot test for details.", "Write to frontdesk at {n} dot test."),
+                 "es": ("Visite {n} punto test.", "Escriba a recepción arroba {n} punto test.")}
+CLASS_TEXTS = {"en": ("See {h}- today.", "Order at {u} now."), "es": ("Vea {h}- hoy.", "Pida en {u} ahora.")}
+NUMBER_WORD_TEXTS = {"en": ("Half off for members.", "Bring two friends.", "Our third season is here."),
+                     "es": ("Traiga dos amigos.", "Mitad de precio para socios.", "Nuestra tercera temporada.")}
+DATE_TEXTS = {"en": ("Open every Saturday.", "Join us this Friday.", "See you in January."),
+              "es": ("Abierto cada sábado.", "Le esperamos este viernes.", "Nos vemos en enero.")}
+HOTEL_DEAL_TEXTS = {"en": ("Ask about our winter deal.", "Members get a special rate.", "Holiday promotion for guests."),
+                    "es": ("Pregunte por nuestra promoción de invierno.", "Tarifa especial para socios.",
+                           "Oferta para huéspedes.")}
 HANDLE_TEXTS = {"en": "Follow us @{u} for news.", "es": "Síganos en @{u} para novedades."}
 APPROVERS = ("Fixture Owner", "Fixture Manager", "Fixture Partner")
 UNNAMED = ("", " ", "---", "?")
@@ -178,14 +193,15 @@ def _long_text(c: _Client, n: int) -> str:
     """Exactly ``n`` characters of plain text that starts with a sentence no other item of the client uses."""
     words = c.detail() + " " + " ".join(DETAILS[c.lang] * 6)
     words = words[:n]
-    return words[:-1] + "a" if words.endswith(" ") else words
+    return words[:-1] + "!" if words.endswith(" ") else words      # not "soon.a": a dot between letters
 
 
 KIND = {**{c: "offer" for c in DRAFT_CASES + REFUSAL_CASES if c.startswith("offer")},
         **{c: "event" for c in DRAFT_CASES + REFUSAL_CASES if c.startswith("event")},
         **{c: "update" for c in DRAFT_CASES + REFUSAL_CASES if c.startswith("update")},
         "summary_at_limit": "update", "link_not_https": "offer", "hotel_offer": "offer"}
-KIND_CHOICES = {"window_inverted": ("offer", "event"), "call_takes_no_link": ("event", "update"),
+KIND_CHOICES = {"hotel_deal": ("event", "update"), "window_inverted": ("offer", "event"),
+                "call_takes_no_link": ("event", "update"),
                 "button_needs_link": ("event", "update"), "link_offsite": ("event", "update"),
                 "link_lookalike": ("event", "update")}
 
@@ -252,6 +268,20 @@ def _plant(c: _Client, s: Stream, case: str) -> dict:
         it["details"] = it["details"] + " " + s.pick(LINK_TEXTS[c.lang]).format(h=c.host)
     elif case == "handle_in_text":
         it["details"] = it["details"] + " " + HANDLE_TEXTS[c.lang].format(u="fixture_" + c.host[8:16])
+    elif case == "contact_spelled":
+        it["details"] = it["details"] + " " + s.pick(SPELLED_TEXTS[c.lang]).format(n=c.host[:-len(".test")])
+    elif case == "contact_class":
+        unicode_host = c.host[:-len(".test")] + "ñ.test"       # a Spanish letter before the dot: no ASCII link
+        it["details"] = it["details"] + " " + s.pick(CLASS_TEXTS[c.lang]).format(h=c.host, u=unicode_host)
+    elif case == "number_word_in_text":
+        it["details"] = it["details"] + " " + s.pick(NUMBER_WORD_TEXTS[c.lang])
+    elif case == "date_in_text":
+        it["details"] = it["details"] + " " + s.pick(DATE_TEXTS[c.lang])
+    elif case == "hotel_deal":
+        if s.chance(1, 3):
+            it["cta"] = {"type": "LEARN_MORE", "url": c.url(s.pick(("deals", "promociones")))}
+        else:
+            it["details"] = it["details"] + " " + s.pick(HOTEL_DEAL_TEXTS[c.lang])
     elif case == "number_in_text":
         field = s.pick(("details", "terms")) if kind == "offer" else "details"
         it[field] = (it[field] + " " if it[field] else "") + s.pick(NUMBER_TEXTS[c.lang])
@@ -374,7 +404,7 @@ def _client(seed: str, i: int, s: Stream, lang: str, role: str, deck: list, sdec
     if role == "insurance":
         cases = ["regulated_vertical"] * 4
     elif role == "hotel":
-        cases = ["hotel_offer"] + [s.pick(HOTEL_DRAFTS) for _ in range(3)] + [s.pick(HOTEL_REFUSALS)]
+        cases = ["hotel_offer", "hotel_deal"] + [s.pick(HOTEL_DRAFTS) for _ in range(3)] + [s.pick(HOTEL_REFUSALS)]
     elif role == "down":
         cases = []
     else:
@@ -431,7 +461,7 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
     roles = root.child("roles").shuffled(roles)
     decks: dict = {}
     for lg in ("en", "es"):
-        idx = [i for i, (r, l) in enumerate(roles) if r == "normal" and l == lg]
+        idx = [i for i, (r, lang) in enumerate(roles) if r == "normal" and lang == lg]
         drafts = _cycle(root.child(f"drafts-{lg}"), DRAFT_CASES, 4 * len(idx))
         refusals = _cycle(root.child(f"refusals-{lg}"), REFUSAL_CASES, 2 * len(idx))
         for n, i in enumerate(idx):
