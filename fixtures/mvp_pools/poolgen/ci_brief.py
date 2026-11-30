@@ -34,12 +34,19 @@ price-rise lines each, so the 450-word cap must overflow):
   its reason withheld); a 250-character competitor on a price cut and a plan now listed (urgent and changes, printed); a
   600-character competitor and one that looks like a bare domain or a path, each on the same pair (the cut held and
   still urgent, the plan line held for a person);
+- multi-version weeks (a page changed in more than one version; one line per item, its NET change over the week):
+  a price back where it started (not urgent), three lower prices (one urgent line), up then down (urgent only when
+  it ends below the start), a plan, a lane feature on a plan and a lane changelog entry each listed and then not
+  (not urgent), a cut on a plan a later version delists (the plan's line, not urgent), a cut that a later
+  ``needs_review`` version moves back (held for a person, still urgent), and two versions that do not agree (held,
+  still urgent);
 - malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
   an event with an unknown kind, a registry entry with no competitor name (its change then has no page), a report
   whose change carries an extra field, and two events under one id with different amounts (both dropped).
 
 The key per bundle: urgent lines (class and source ids), every line (section and source ids, in briefing order),
-the urgent records alerted with no link (class and source id), dropped records (id and code), duplicate ids, and the
+the urgent records alerted with no link (class and source id; an item changed in several versions is one
+alert, keyed by its smallest source id), dropped records (id and code), duplicate ids, and the
 counts. It is written from what was planted, never from text.
 """
 
@@ -78,7 +85,8 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "p_competitor", "p_held", "andre_bare", "p_no_evidence", "held_name", "held_competitor", "two_pages", "noise",
          "review_proposal", "long_reason", "long_competitor", "overlong_competitor", "domain_competitor",
          "bad_proposal", "bad_event", "bad_page", "bad_report", "conflict_event", "held_plan", "held_feature",
-         "p_quote", "frag_link", "upper_link", "cred_link")
+         "p_quote", "frag_link", "upper_link", "cred_link", "week_revert", "week_cuts", "week_updown",
+         "week_plan_blip", "week_feature_blip", "week_entry_blip", "week_cut_delist", "week_review", "week_disagree")
 LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
               ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
                "hours. " * 3).strip())
@@ -125,6 +133,17 @@ class _Bundle:
         self.counts["baseline"] += 1
         self.report(pid, 1, "changed", changes, [], 0)
         return [f"{pid}/v1#{n}" for n in range(len(changes))]
+
+    def week(self, pid: str, versions: list) -> list:
+        """A baseline then one changed version per entry of ``versions`` (each compared to the one before); returns
+        the change ids per version."""
+        self.report(pid, 0, "baseline", [], [], None)
+        self.counts["baseline"] += 1
+        out = []
+        for v, changes in enumerate(versions, start=1):
+            self.report(pid, v, "changed", changes, [], v - 1)
+            out.append([f"{pid}/v{v}#{n}" for n in range(len(changes))])
+        return out
 
     def line(self, section: str, ids: list, urgent: object = None) -> None:
         self.lines.append({"section": section, "source_ids": sorted(ids), "urgent": urgent})
@@ -352,6 +371,46 @@ def _plant(b: _Bundle, kind: str) -> None:
         eid = b.event("funding", b.competitor())
         b.events.append({**b.events[-1], "amount_usd": b.events[-1]["amount_usd"] + 1_000_000})
         b.dropped += [{"source_id": eid, "code": "malformed"}] * 2
+    elif kind in ("week_revert", "week_cuts", "week_updown", "week_disagree", "week_cut_delist", "week_review"):
+        pid, _, _ = b.page()
+        plan, old = s.pick(PLANS), 109 + 10 * s.below(30)
+        step = 10 * s.between(1, 3)
+        def move(a, z):
+            return {"type": "price_change", "plan": plan, "from": a, "to": z}
+        if kind == "week_revert":                       # back where it started: one line, never urgent
+            ids = b.week(pid, [[move(old, old - step)], [move(old - step, old)]])
+            b.line("changes", ids[0] + ids[1])
+        elif kind == "week_cuts":                       # three lower prices: one urgent line on the net change
+            ids = b.week(pid, [[move(old - k * step, old - (k + 1) * step)] for k in range(3)])
+            b.line("urgent", ids[0] + ids[1] + ids[2], "price_cut")
+        elif kind == "week_updown":                     # up then down: urgent only when it ends below the start
+            down = s.chance(1, 2)
+            mid, end = (old + step, old - 10) if down else (old - step, old + 10)
+            ids = b.week(pid, [[move(old, mid)], [move(mid, end)]])
+            b.line("urgent" if down else "changes", ids[0] + ids[1], "price_cut" if down else None)
+        elif kind == "week_disagree":                   # the second version does not start where the first ended
+            ids = b.week(pid, [[move(old, old - step)], [move(old - step + 5, old - 2 * step)]])
+            b.line("urgent", ids[0] + ids[1], "price_cut")
+        elif kind == "week_cut_delist":                 # a cut on a plan the latest version no longer lists
+            ids = b.week(pid, [[move(old, old - step)], [{"type": "removed_plan", "plan": plan}]])
+            b.line("changes", ids[0] + ids[1])
+        else:                                           # a cut, then a version a person checks moves it back
+            ids = b.week(pid, [[move(old, old - step)]])
+            rid = b.report(pid, 2, "needs_review", [move(old - step, old)], [R_REST], 1)
+            b.line("urgent", ids[0], "price_cut")
+            b.line("person_checks", [rid])
+    elif kind in ("week_plan_blip", "week_feature_blip", "week_entry_blip"):
+        pid, _, _ = b.page("changelog" if kind == "week_entry_blip" else "pricing")
+        if kind == "week_plan_blip":
+            name = f"Plan {s.between(4, 9)}"
+            pair = [{"type": "new_plan", "plan": name}, {"type": "removed_plan", "plan": name}]
+        else:
+            where = {"plan": s.pick(PLANS)} if kind == "week_feature_blip" else {}
+            feature = s.pick(OURS)
+            pair = [{"type": "new_feature", **where, "feature": feature},
+                    {"type": "removed_feature", **where, "feature": feature}]
+        ids = b.week(pid, [[pair[0]], [pair[1]]])
+        b.line("changes", ids[0] + ids[1])                 # listed, then not: one line, never urgent
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)

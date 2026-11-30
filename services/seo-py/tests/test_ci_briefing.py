@@ -882,7 +882,7 @@ def test_no_template_states_an_outcome_the_records_do_not():
                    "CI-1 asks a person to check it", "is in the lane of", "CI-2 suggests:", "CI-2's reason:",
                    "suggested bar is withheld here", "reason is withheld here", "its id is withheld",
                    "raised $12,000,000 in funding", "announced a funding round", "acquired", "was acquired by",
-                   "link unusable, a person checks", "the names are too long for an alert", "Not shown here:",
+                   "link unusable, a person checks", "an item is too long for an alert", "Not shown here:",
                    "Dropped records by reason:", "Urgent alerts with no usable link:"):
         assert any(marker in t for t in rendered), marker
     for t in texts:
@@ -959,3 +959,224 @@ def test_the_proposal_bound_is_ci2s_maximum_and_still_a_bound():
     assert [a.urgent_class for a in out.alerts] == ["price_cut"] and out.duplicates == ("prop-1",)
     with pytest.raises(ValueError):
         cb.brief(bundle([rep(changes=[price(99, 79)])], proposals=[p] * (cb.MAX_PROPOSALS + 1)))
+
+
+# ---------------------------------------------------------------- AEGIS round 3 (lead ruling ci-3-r3)
+def _pricing_html(plans):
+    s = "".join(f'<section class="plan" data-plan="{n}"><h3>{n}</h3><span class="price">${p}/mo</span>'
+                f'<ul class="features">{"".join(f"<li>{x}</li>" for x in fs)}</ul></section>' for n, p, fs in plans)
+    return f'<html><head></head><body>{s}<p class="terms">Terms apply.</p></body></html>'
+
+
+def _changelog_html(entries):
+    s = "".join(f'<article class="entry" data-type="{t}"><time>2026-11-{d:02d}</time><p>'
+                f'{"Shipped" if t == "ship" else "Removed"}: {f}</p></article>' for t, d, f in entries)
+    return f'<html><head></head><body>{s}<p class="terms">Terms apply.</p></body></html>'
+
+
+def _chain(pid, url, htmls, comp="Podium", lane=None):
+    """Real CI-1 -> real CI-2 -> CI-3 over one page's versions."""
+    snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": pid, "url": url, "version": v, "html": h}
+             for v, h in enumerate(htmls)]
+    reports = cw.watch(snaps)
+    pages = {pid: {"competitor": comp, "url": url}}
+    props = ga.analyse(list(reports), pages)
+    b = bundle(reports, proposals=[dict(p.__dict__) for p in props], lane=lane)
+    b["pages"] = pages
+    return reports, props, cb.brief(b)
+
+
+def _prices(pid, *ps):
+    return [rep(pid, version=v, changes=[price(a, b)]) for v, (a, b) in enumerate(zip(ps, ps[1:]), start=1)]
+
+
+def test_aegis_r3_repro_a_price_back_where_it_started_is_one_line_not_urgent():
+    """rt-inquisitor stale_now.py: Pro $109 -> $79 -> $109 in one week. One line, the ruling's wording, no alert, and
+    CI-2's reason on the superseded v1 change (it says "now lists ... at $79/mo") is withheld."""
+    url = "https://rival-a.test/pricing"
+    reports, props, out = _chain("rival-a", url, [_pricing_html([("Pro", p, ["Call tracking"])]) for p in (109, 79, 109)])
+    assert [r.status for r in reports] == ["baseline", "changed", "changed"]
+    assert out.alerts == ()
+    changes = [x for x in out.lines if x.section == "changes"]
+    assert [(x.text, x.source_ids) for x in changes] == [
+        ('"Podium" listed the "Pro" plan at $79/mo during the week and now lists $109/mo again.',
+         ("rival-a/v1#0", "rival-a/v2#0"))]
+    assert "now lists the" not in out.text and "$79/mo, was" not in out.text
+    andre = [x for x in out.lines if x.section == "andre_decides"]
+    assert len(andre) == 1 and "CI-2's reason is withheld here" in andre[0].text and "$79" not in andre[0].text
+
+
+def test_up_down_up_states_the_latest_price_only_and_is_not_urgent():
+    out = cb.brief(bundle(_prices("page-1", 99, 119, 89, 129)))
+    assert out.alerts == () and [x.section for x in out.lines] == ["changes"]
+    assert out.lines[0].text == ('"Rival Oak" now lists the "Pro" plan at $129/mo, was $99/mo; in between it listed '
+                                 "$119/mo, then $89/mo.")
+    assert out.lines[0].source_ids == ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0")
+
+
+def test_down_up_down_to_below_the_start_is_one_urgent_line_with_the_latest_price():
+    out = cb.brief(bundle(_prices("page-1", 109, 79, 119, 99)))
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [
+        ("price_cut", ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0"))]
+    assert out.lines[0].text.startswith('"Rival Oak" now lists the "Pro" plan at $99/mo, was $109/mo;')
+
+
+def test_three_decreases_are_one_alert_on_the_net_change():
+    out = cb.brief(bundle(_prices("page-1", 109, 99, 89, 79)))
+    assert len(out.lines) == 1 and len(out.alerts) == 1
+    a = out.alerts[0]
+    assert a.urgent_class == "price_cut" and a.source_ids == ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0")
+    assert a.text == ('URGENT (lower listed price): "Rival Oak" now lists the "Pro" plan at $79/mo, was $109/mo; in '
+                      f"between it listed $99/mo, then $89/mo. Source: {URL}")
+
+
+def test_a_plan_that_appears_and_disappears_is_one_line_and_states_no_current_listing():
+    reports, _, out = _chain("rival-p", "https://rival-p.test/pricing", [
+        _pricing_html([("Pro", 99, ["Call tracking"])]),
+        _pricing_html([("Pro", 99, ["Call tracking"]), ("Max", 199, ["AI receptionist"])]),
+        _pricing_html([("Pro", 99, ["Call tracking"])])])
+    assert [c["type"] for r in reports for c in r.changes] == ["new_plan", "removed_plan"]
+    assert [(x.section, x.text) for x in out.lines if x.section != "andre_decides"] == [
+        ("changes", '"Podium" listed a plan "Max" during the week and no longer lists it.')]
+    assert out.alerts == ()
+    # and the other way round: delisted, then listed again
+    out = cb.brief(bundle([rep(changes=[{"type": "removed_plan", "plan": "Max"}]),
+                           rep(version=2, changes=[{"type": "new_plan", "plan": "Max"}])]))
+    assert [x.text for x in out.lines] == ['"Rival Oak" no longer listed the "Max" plan during the week and now lists it '
+                                           "again."]
+
+
+def test_a_cut_on_a_plan_later_delisted_joins_the_plan_line_and_never_alerts():
+    out = cb.brief(bundle([rep(changes=[price(109, 79)]), rep(version=2, changes=[{"type": "removed_plan", "plan": "Pro"}])]))
+    assert out.alerts == ()
+    assert [(x.section, x.text, x.source_ids) for x in out.lines] == [
+        ("changes", '"Rival Oak" no longer lists the "Pro" plan.', ("page-1/v1#0", "page-1/v2#0"))]
+    # delisted and listed again: CI-1's new_plan carries no price, so none is stated and a person checks
+    out = cb.brief(bundle([rep(changes=[price(109, 79)]), rep(version=2, changes=[{"type": "removed_plan", "plan": "Pro"}]),
+                           rep(version=3, changes=[{"type": "new_plan", "plan": "Pro"}])]))
+    assert out.alerts == () and "$" not in out.lines[0].text
+    assert [(x.section, x.source_ids) for x in out.lines] == [
+        ("person_checks", ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0"))]
+    assert "its price and features this week are not stated here" in out.lines[0].text
+
+
+def test_a_lane_feature_listed_then_removed_is_not_urgent():
+    add, drop = feat("AI receptionist", plan="Pro"), feat("AI receptionist", plan="Pro", kind="removed_feature")
+    out = cb.brief(bundle([rep(changes=[add]), rep(version=2, changes=[drop])]))
+    assert out.alerts == ()
+    assert [x.text for x in out.lines] == ['"Rival Oak" listed "AI receptionist" on its "Pro" plan during the week and '
+                                           "no longer lists it."]
+    out = cb.brief(bundle([rep(changes=[drop]), rep(version=2, changes=[add])]))
+    assert out.alerts == () and out.lines[0].text.endswith("during the week and now lists it again.")
+    # three versions ending listed: a net change, urgent once
+    out = cb.brief(bundle([rep(changes=[add]), rep(version=2, changes=[drop]), rep(version=3, changes=[add])]))
+    assert [(a.urgent_class, len(a.source_ids)) for a in out.alerts] == [("lane_feature", 3)]
+    assert out.lines[0].text == '"Rival Oak" now lists "AI receptionist" on its "Pro" plan.'
+
+
+def test_a_changelog_entry_shipped_then_removed_is_not_urgent():
+    url = "https://rival-c.test/changelog"
+    reports, _, out = _chain("rival-c", url, [_changelog_html([("ship", 1, "Call tracking")]),
+                                              _changelog_html([("ship", 1, "Call tracking"), ("ship", 2, "AI receptionist")]),
+                                              _changelog_html([("ship", 1, "Call tracking"), ("ship", 2, "AI receptionist"),
+                                                               ("remove", 3, "AI receptionist")])])
+    assert [r.status for r in reports] == ["baseline", "changed", "changed"]
+    assert out.alerts == ()
+    line = [x for x in out.lines if x.section == "changes"]
+    assert [x.text for x in line] == ['"Podium" lists "AI receptionist" as shipped on its changelog, then lists it as '
+                                      "removed on its changelog."]
+    assert all("CI-2's reason:" not in x.text and "CI-2 suggests:" not in x.text for x in out.lines)
+
+
+def test_terms_back_where_they_started_say_so():
+    t = [{"type": "terms_change", "from": "A b.", "to": "C d."}, {"type": "terms_change", "from": "C d.", "to": "A b."}]
+    out = cb.brief(bundle([rep(changes=[t[0]]), rep(version=2, changes=[t[1]])]))
+    assert [x.text for x in out.lines] == ['"Rival Oak" listed its terms as "C d." during the week and now lists "A b." '
+                                           "again."]
+
+
+def test_a_later_review_of_the_same_item_holds_the_line_and_the_cut_still_alerts():
+    review = rep(version=2, status="needs_review", changes=[price(79, 109)], reasons=[cw.R_REST], compared_to=1)
+    out = cb.brief(bundle([rep(changes=[price(109, 79)]), review],
+                          proposals=[proposal(decision="andre_decides", reason="Rival Oak now lists Pro at 79")]))
+    assert "$" not in out.text and "79" not in out.text
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("price_cut", ("page-1/v1#0",))]
+    held = [x for x in out.lines if x.section == "urgent"]
+    assert held[0].text == ("Page page-1 version 1: a version of this page that CI-1 asks a person to check changes the "
+                            "same item, so it is not stated; a person checks.")
+    assert "CI-2's reason is withheld here" in [x for x in out.lines if x.section == "andre_decides"][0].text
+
+
+def test_a_later_rewritten_changelog_holds_its_entries():
+    review = rep(version=2, status="needs_review", changes=[{"type": "changelog_rewritten"}],
+                 reasons=[cw.R_REWRITTEN], compared_to=1)
+    out = cb.brief(bundle([rep(changes=[feat("AI receptionist")]), review]))
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("lane_feature", ("page-1/v1#0",))]
+    assert "AI receptionist" not in out.text
+
+
+def test_versions_that_do_not_agree_are_held_never_netted():
+    out = cb.brief(bundle([rep(changes=[price(109, 79)]), rep(version=2, changes=[price(99, 89)])]))
+    assert "$" not in out.text and [a.urgent_class for a in out.alerts] == ["price_cut"]
+    assert out.lines[0].text.endswith("this week's versions of this page do not agree on one item, so it is not "
+                                      "stated; a person checks.")
+    assert out.alerts[0].source_ids == ("page-1/v1#0", "page-1/v2#0")
+    out = cb.brief(bundle([rep(changes=[{"type": "new_plan", "plan": "Max"}]),
+                           rep(version=2, changes=[{"type": "new_plan", "plan": "Max"}])]))
+    assert [x.section for x in out.lines] == ["person_checks"] and "Max" not in out.text
+
+
+def test_aegis_r3_repro_a_held_plan_is_never_printed_through_ci2s_reason():
+    """rt-inquisitor plan_via_reason.py: plans CI-3 holds ("Pro/Team", "Pro.v2") never reach the text via CI-2."""
+    for plan in ("Pro/Team", "Pro.v2"):
+        _, props, out = _chain("rival-a", "https://rival-a.test/pricing",
+                               [_pricing_html([(plan, p, ["Call tracking"])]) for p in (109, 79)])
+        assert props and plan not in out.text and "$79" not in out.text
+        assert "CI-2's reason is withheld here" in out.text
+        assert [a.urgent_class for a in out.alerts] == ["price_cut"]
+
+
+def test_a_ci2_text_naming_a_refused_plan_is_withheld_on_any_line():
+    """The plan rule applies to any quoted text naming that plan, even on another change's proposal line."""
+    b = bundle([rep(changes=[price(99, 119), {"type": "new_plan", "plan": "Pro/Team"}])],
+               proposals=[proposal(decision="andre_decides", reason="see the Pro/Team plan")])
+    out = cb.brief(b)
+    assert "Pro/Team" not in out.text and "CI-2's reason is withheld here" in out.text
+
+
+def test_aegis_r3_repro_a_page_id_equal_to_a_registered_name_is_printed_not_withheld():
+    """rt-inquisitor withheld_in_name.py: page id "Local Falcon" registered as competitor "Local Falcon". The id is
+    not a secret: it is printed (quoted), never said to be withheld, and CI-2's suggested bar holding the name prints."""
+    url = "https://localfalcon.test/changelog"
+    _, props, out = _chain("Local Falcon", url, [_changelog_html([("ship", 1, "Call tracking")]),
+                                                 _changelog_html([("ship", 1, "Call tracking"),
+                                                                  ("ship", 20, "Profile completeness audit")])],
+                           comp="Local Falcon")
+    assert props[0].decision == "propose" and "withheld" not in out.text
+    prop = [x for x in out.lines if x.section == "proposals"][0]
+    assert 'change #0 of page "Local Falcon" version 1' in prop.text
+    assert prop.text.endswith(f"CI-2 suggests: {cb.quoted(props[0].suggested_bar)}.")
+
+
+def test_a_page_id_named_only_by_another_registry_entry_or_by_ci2s_table_is_still_withheld_when_not_registered():
+    url = "https://rival-n.test/pricing"
+    b = bundle([rep("Local Falcon", changes=[price(99, 79)])], pages=[page("Local Falcon", "Rival Oak", url)])
+    out = cb.brief(b)
+    assert "Local Falcon" not in out.text and "(its id is withheld)" not in out.text      # the line names no id
+    b = bundle([rep("Local Falcon", version=2, status="needs_review", reasons=[cw.R_REST], compared_to=1)],
+               pages=[page("Local Falcon", "Rival Oak", url)])
+    out = cb.brief(b)
+    assert "Local Falcon" not in out.text and "(its id is withheld)" in out.text
+    b["pages"]["other"] = {"competitor": "Local Falcon", "url": url}           # now a registered name
+    out = cb.brief(b)
+    assert 'Page "Local Falcon" version 2' in out.text and "withheld" not in out.text
+
+
+def test_setting_names_aside_never_lets_a_host_or_path_through():
+    withheld = frozenset({"rival c"})
+    assert cb.printable_text("Podium now lists it", withheld, frozenset({"Podium"}))
+    assert not cb.printable_text("see Podium.com for it", frozenset(), frozenset({"Podium"}))
+    assert not cb.printable_text("see Podium/a/b", frozenset(), frozenset())
+    assert cb.printable_text("(CI-1 change Local Falcon/v1#0)", frozenset({"Local Falcon"}), frozenset({"Local Falcon"}))
+    assert not cb.printable_text("(CI-1 change Local Falcon/v1#0)", frozenset({"Local Falcon"}), frozenset())
+    assert not cb.printable_text("a rival c here", withheld, frozenset({"Podium"}))

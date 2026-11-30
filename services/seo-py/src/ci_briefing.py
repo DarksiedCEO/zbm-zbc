@@ -60,8 +60,9 @@ Must-nevers, enforced in code:
   unless its ``evidence_url`` is given and usable, its ``change_id`` names a change in this bundle, that change's page
   link equals the ``evidence_url`` exactly, and its ``competitor`` equals that page's competitor exactly (a ``None``
   competitor never does).
-- **an urgent change never vanishes over a link.** A change of an urgent class (on a ``changed`` report) or an event
-  whose link is missing or unusable is still dropped as a line, and is also an alert with no link: "URGENT (<class>):
+- **an urgent change never vanishes over a link.** An item of an urgent class (below: its net change, or a held
+  item's change of that class) or an event whose link is missing or unusable is still dropped as a line (each
+  source id), and is also one alert with no link: "URGENT (<class>):
   <competitor> — link unusable, a person checks", with no number, price, plan, feature or other field; the
   competitor is printed only when its name is printable (below) and holds no digit, else "a watched page" ("a news
   item" for an event). Their count is printed in the closing line.
@@ -76,45 +77,74 @@ Must-nevers, enforced in code:
   Names: a competitor or counterparty must be printable and either one of CI-2's parity-table competitors exactly
   (``Smith.ai``) or hold no ``/`` and no letter-dot-letter; a plan the same with no exemption; CI-2's agent and bar
   id printable with no double quote. A longer quoted text (a feature, terms, CI-2's reason or suggested bar) must be
-  printable, hold no withheld page id (below), and, once CI-2's parity competitor names are set aside, hold no host
-  shape (dotted labels ending in a label of two or more letters: ``rival.io``, ``schema.org``; not ``e.g.``) and no
+  printable, hold no withheld page id (below) outside a registered competitor name, and, once CI-2's parity
+  competitor names are set aside, hold no host shape (dotted labels ending in a label of two or more letters: ``rival.io``, ``schema.org``; not ``e.g.``) and no
   path shape (a ``/`` opening a word, or two ``/`` around one step: ``/pricing``, ``a/b/c``; not ``+/-1`` or
-  ``allow/block``). A change line with any field that fails becomes "a person checks" naming only the page id
-  (``held``, still urgent when its class is); so does a proposal whose competitor, agent or bar id fails. A CI-2
-  reason or suggested bar that fails is withheld alone ("... is withheld here; a person reads it with the bundle")
-  and the rest of its line printed. Bundle, proposal and event ids are ASCII letters, digits, ``_``, ``:`` and ``-``,
-  starting with a letter or digit. A page id is printed only in that same form (and a change id only as that form
-  plus ``/v<digits>#<digits>``, ``safe_id``), so a printed id can never spell ``://`` or ``www.``; any other page id
-  is withheld from the text ("a watched page (its id is withheld)", "a change on that page (its id is withheld)")
-  while its line keeps its link, its section and its alert, and any quoted text holding it is withheld.
+  ``allow/block``); for the shape checks each parity name is read as one letter, so ``Podium.com`` keeps its host
+  shape. A change line with any field that fails becomes "a person checks" naming only the page id (``held``, still
+  urgent when its class is); so does a proposal whose competitor, agent or bar id fails. A CI-2 reason or suggested
+  bar is withheld alone ("... is withheld here; a person reads it with the bundle") and the rest of its line printed
+  when it fails that rule, when it names a plan the plan rule refuses (any plan in the bundle's changes), or when its
+  change's line does not state that change alone and in full: the change is held, or another version of the bundle
+  changes the same item (CI-2 wrote the text from that one change, so its "now lists" may be stale). Bundle, proposal
+  and event ids are ASCII letters, digits, ``_``, ``:`` and ``-``, starting with a letter or digit. A page id is
+  printed bare only in that same form (and a change id only as that form plus ``/v<digits>#<digits>``,
+  ``safe_id``), so a printed id can never spell ``://`` or ``www.``. A page id that equals a registered competitor
+  name (a registry entry's competitor that passes the name rule) is not a secret: it is printed quoted ("Page
+  "Local Falcon" version 1", "change #0 of page "Local Falcon" version 1"), and the withheld-id check sets the
+  registered names aside before it looks. Any other page id is withheld from the text ("a watched page (its id is
+  withheld)", "a change on that page (its id is withheld)") while its line keeps its link, its section and its
+  alert, and any quoted text holding it outside a registered name is withheld.
 - **a needs_review report's changes are never stated.** Its line counts them; a CI-2 proposal (any decision) on one
   of its changes is held with it: counted on that line, its id among the line's sources, never printed.
 - **never send.** ``send`` returns a refusal and does nothing else.
 
+**No line states a page's current state that a later version in the same bundle contradicts.** The changes of
+``changed`` and ``needs_review`` reports are grouped by item, on their page: a plan's price, a plan, a feature on a
+plan, a changelog entry's feature, the terms. Each item with a change on a ``changed`` report is one line on its NET
+change over the bundle's versions, in version order, from the earliest change's "from" to the latest change's "to":
+"now lists" always states the latest version. A price back where it started reads "listed the "P" plan at $79/mo
+during the week and now lists $109/mo again" (every number a record's); a net price change reads "now lists the "P"
+plan at $b/mo, was $a/mo", plus "; in between it listed ..." when there were more versions. A plan, a feature on a
+plan or a changelog entry listed and then not (or the other way round) says so in one line ("listed a plan "P"
+during the week and no longer lists it", "lists "F" as shipped on its changelog, then lists it as removed on its
+changelog"); terms back where they started likewise. Such a line is never urgent. Held instead, naming only the page
+id ("a person checks"): an item that a ``needs_review`` version also changes (anywhere in the week; those changes are
+never stated), a changelog entry when a later version's changelog is rewritten, and an item whose versions do not
+agree (a change not starting where the one before it ended); a held item keeps each change's own urgent class, so
+an urgent change still alerts, with no names. A plan's price or feature item is not stated on its own when a version
+at or after the item's latest change lists or delists that plan (the latest version lists no such price, or one the
+records do not give: CI-1's new plan carries no price): it joins the plan's line, which is not urgent unless it is
+held; a plan delisted and listed again in the week goes to a person ("its price and features this week are not
+stated here").
+
 Lines, in this order of sections (within a section, by the smallest source id):
-1. Urgent: a ``price_change`` with ``to`` below ``from`` and a ``new_feature`` whose feature is in ``lane.ours``, both
-   only on ``changed`` reports; every event. Each urgent line is also an alert of at most 60 words (a fixed short
-   form, with no names, replaces any alert that would be longer). A held urgent line stays urgent and alerts with
-   its held text (no names). ``alerts`` lists the line alerts in line order, then the link-unusable alerts by
-   source id (``Alert.url`` None).
-2. Changes: every other change on a ``changed`` report (a price rise, a feature in ``lane.not_ours``, a feature or
-   plan no longer listed, a plan now listed, a terms change). Change lines say what the page now lists against the
-   version CI-1 compared it to ("now lists", "no longer lists", "was"), never that anything is new or was added;
-   "as shipped" and "as removed" are said only of a changelog entry, which itself reads "Shipped:" or "Removed:".
+1. Urgent: an item whose net change is a lower price; a feature in ``lane.ours`` on a plan that the latest version
+   lists and the earliest did not; a changelog entry in ``lane.ours`` whose first and latest entries this week both
+   read "Shipped:" (all only from ``changed`` reports); a held item with a change of either class; every event. Each urgent line is also one alert of at most 60 words (a fixed short form, "an
+   item is too long for an alert", with no names, replaces any alert that would be longer). A held urgent line
+   stays urgent and alerts with its held text (no names). ``alerts`` lists the line alerts in line order, then the
+   link-unusable alerts by source id (``Alert.url`` None; one per item and class, with every source id).
+2. Changes: every other net change (a price rise or a price back where it started, a feature in ``lane.not_ours``,
+   a feature or plan no longer listed, a plan now listed, a terms change, anything listed and then not). Change lines
+   say what the page now lists against the earliest version compared ("now lists", "no longer lists", "was"), never
+   that anything is new or was added; "as shipped" and "as removed" are said only of a changelog entry, which itself
+   reads "Shipped:" or "Removed:".
 3. Proposals (``propose``): CI-2's decision in neutral form, "Proposal <id>: <competitor> <change> is in the lane of
    <agent>'s bar <bar_id>; CI-2 suggests: <suggested bar>" (verbatim or withheld); CI-2's current bar is not printed.
 4. Andre decides (``andre_decides``): "Andre decides <id>: <competitor> <change>[, <agent>'s bar <bar_id>]; CI-2's
    reason: <reason>" (verbatim, attributed, or withheld). ``no_gap`` is only counted.
 5. A person checks: one line per ``needs_review`` report (the line says how many changes are held, how many are of an
-   urgent class and, when any, how many gap-analyst (CI-2) proposals are held with them); a new feature in neither lane list; held
-   lines.
+   urgent class and, when any, how many gap-analyst (CI-2) proposals are held with them); a feature now listed that is
+   in neither lane list; a plan delisted and listed again; held lines.
 ``baseline``, ``no_change`` and ``refused`` reports make no line and are counted.
 
 Duplicates: an identical report, proposal or event given twice is used once (its id in ``duplicates``); when one id
 carries different content, every record with that id is dropped as ``malformed`` (one entry each), and so are a
-proposal and an event that share an id (report and change ids hold ``/``, which the other ids cannot). Lines whose
-facts are the same (same change type, competitor, plan, feature and numbers; same event kind, competitor,
-counterparty and amount) merge into one line with every source id and the link of the smallest source id.
+proposal and an event that share an id (report and change ids hold ``/``, which the other ids cannot). Change lines
+with the same text in the same section (the same competitor and the same net change on two pages; held lines of one
+report and class) and event lines with the same facts (kind, competitor, counterparty, amount) merge into one line
+with every source id and the link of the smallest source id.
 
 The weekly text is capped at ``MAX_WORDS`` words (whitespace-separated tokens, links included): lines are shown in
 order while they fit; the first line that does not fit and every line after it are counted as not shown, and the
@@ -124,7 +154,9 @@ claim about a record. The drop counts are printed by reason, each only when it i
 ``no_page``, ``no_link``, ``link_unusable``), unknown change, link mismatch, competitor mismatch, malformed record;
 then the number of urgent alerts with no usable link.
 
-A malformed bundle raises ValueError and nothing else. The caller's input is never changed.
+A malformed bundle raises ValueError and nothing else. The caller's input is never changed. Reordering the input
+lists does not change the text, lines or alerts; a ``dropped`` entry for a record whose own id is bad names its
+input index (``reports[3]``), so that entry follows the order.
 """
 
 from __future__ import annotations
@@ -531,15 +563,37 @@ def printable_plan(name: str) -> bool:
     return printable(name) and not _domain_or_path(name)
 
 
-def printable_text(text: str, withheld: frozenset) -> bool:
-    """A longer quoted text (a feature, terms, CI-2's reason or suggested bar) the briefing prints: printable, holding
-    none of the withheld page ids, and, once CI-2's parity-table competitor names are set aside, no host shape and no
-    path shape (``_DOMAIN``, ``_PATH``)."""
-    if not printable(text) or any(pid in text for pid in withheld):
+def _longest_first(names) -> list:
+    return sorted(names, key=lambda x: (-len(x), x))                 # so no name is cut by a shorter one
+
+
+_PARITY_LONGEST_FIRST = _longest_first(PARITY_COMPETITORS)
+
+
+def _set_aside(text: str, ordered: list, mark: str) -> str:
+    for name in ordered:
+        text = text.replace(name, mark)
+    return text
+
+
+def printable_text(text: str, withheld: frozenset, names: frozenset = frozenset()) -> bool:
+    """A longer quoted text (a feature, terms, CI-2's reason or suggested bar) the briefing prints: printable; holding
+    none of the withheld page ids once the registered competitor names (``names``: the registry's printable names) are
+    set aside (such a name is printed anyway, so a withheld id inside one reveals nothing new); and, once CI-2's
+    parity-table competitor names are set aside, no host shape and no path shape
+    (``_DOMAIN``, ``_PATH``) in what is left, each parity name read as one letter ("Podium.com" keeps its host shape)."""
+    if not printable(text):
         return False
-    rest = text
-    for name in PARITY_COMPETITORS:
-        rest = rest.replace(name, " ")
+    hits = [pid for pid in withheld if pid in text]
+    if hits:
+        # only the names this text holds are set aside, longest first; a NUL mark (no printable text holds one) joins
+        # nothing into a withheld id
+        named = _set_aside(text, _longest_first(n for n in names if n in text), "\x00")
+        if any(pid in named for pid in hits):
+            return False
+    # a parity name becomes one letter, so a host or path built on it ("Podium.com", "Podium/a/b") still shows its
+    # shape, and a name followed by CI-2's citation tail ("Local Falcon/v1#0") reads as one word
+    rest = _set_aside(text, _PARITY_LONGEST_FIRST, "x")
     return _DOMAIN.search(rest) is None and _PATH.search(rest) is None
 
 
@@ -550,39 +604,141 @@ def safe_id(text: str) -> bool:
     return _SAFE_CHANGE_ID.fullmatch(text) is not None
 
 
-def _page_ref(pid: str, v: int) -> str:
-    return f"Page {pid} version {v}" if _ID.fullmatch(pid) else f"A watched page (its id is withheld), version {v}"
+def _page_ref(pid: str, v: int, named: frozenset = frozenset()) -> str:
+    """A page id in the record-id form is printed bare; one that equals a registered competitor name (``named``) is not
+    a secret and is printed quoted; any other is withheld."""
+    if _ID.fullmatch(pid):
+        return f"Page {pid} version {v}"
+    if pid in named:
+        return f"Page {quoted(pid)} version {v}"
+    return f"A watched page (its id is withheld), version {v}"
 
 
-def _change_ref(cid: str) -> str:
-    return f"change {cid}" if safe_id(cid) else "a change on that page (its id is withheld)"
+def _change_ref(pid: str, v: int, n: int, named: frozenset = frozenset()) -> str:
+    cid = change_id(pid, v, n)
+    if safe_id(cid):
+        return f"change {cid}"
+    if pid in named:
+        return f"change #{n} of page {quoted(pid)} version {v}"
+    return "a change on that page (its id is withheld)"
 
 
 def _money(n: int) -> str:
     return f"${n:,}"
 
 
-def _change_text(comp: str, c: dict) -> str:
-    """What the page now lists against the version CI-1 compared it to, in neutral words. CI-1 sees two versions, not
-    the competitor's history, so nothing is called new, added or launched; "as shipped" and "as removed" appear only for
-    a changelog entry, which itself reads "Shipped: ..." or "Removed: ..." (CI-1 builds a plan-less ``new_feature`` or
-    ``removed_feature`` only from such an entry)."""
-    t, q = c["type"], quoted
+def _item_key(c: dict):
+    """The item a change is about, on its page: a plan's price, a plan, a feature on a plan, a changelog entry's
+    feature, or the terms (None for a rewritten changelog, which touches every changelog entry of its page)."""
+    t = c["type"]
     if t == "price_change":
-        return f'{comp} now lists the {q(c["plan"])} plan at {_money(c["to"])}/mo, was {_money(c["from"])}/mo.'
-    if t == "new_plan":
-        return f'{comp} now lists a plan {q(c["plan"])}.'
-    if t == "removed_plan":
-        return f'{comp} no longer lists the {q(c["plan"])} plan.'
-    if t == "new_feature":
-        if "plan" in c:
-            return f'{comp} now lists {q(c["feature"])} on its {q(c["plan"])} plan.'
-        return f'{comp} lists {q(c["feature"])} as shipped on its changelog.'
-    if t == "removed_feature":
-        if "plan" in c:
-            return f'{comp} no longer lists {q(c["feature"])} on its {q(c["plan"])} plan.'
-        return f'{comp} lists {q(c["feature"])} as removed on its changelog.'
-    return f'{comp} now lists its terms as {q(c["to"])}, was {q(c["from"])}.'      # terms_change
+        return ("price", c["plan"])
+    if t in ("new_plan", "removed_plan"):
+        return ("plan", c["plan"])
+    if t in ("new_feature", "removed_feature"):
+        return ("feature", c["plan"], c["feature"]) if "plan" in c else ("entry", c["feature"])
+    if t == "terms_change":
+        return ("terms",)
+    return None
+
+
+def _states(changes: list, listed_type: str):
+    """Listed (True) or not, before the first change and after each one; None when a change does not start from the
+    state the change before it left (versions that do not agree)."""
+    states: list = []
+    for c in changes:
+        on = c["type"] == listed_type
+        if not states:
+            states.append(not on)
+        elif states[-1] == on:
+            return None
+        states.append(on)
+    return states
+
+
+def _chain(changes: list):
+    """The values of a price or terms item, the first change's ``from`` then each ``to``; None when a change's
+    ``from`` is not the value the change before it left."""
+    vals = [changes[0]["from"]]
+    for c in changes:
+        if c["from"] != vals[-1]:
+            return None
+        vals.append(c["to"])
+    return vals
+
+
+def _lane_line(text: str, feature: str, lane_ours: frozenset, lane_not: frozenset) -> tuple:
+    if _fold(feature) in lane_ours:
+        return ("urgent", text, "lane_feature")
+    if _fold(feature) in lane_not:
+        return ("changes", text, None)
+    return ("person_checks", text[:-1] + "; it is in neither lane list, so a person checks whether it is in our lane.",
+            None)
+
+
+def _net(key: tuple, changes: list, comp: str, lane_ours: frozenset, lane_not: frozenset, folded: bool):
+    """One item's NET change over this bundle's versions, in version order: (section, text, urgent class, the quoted
+    texts it prints), or None when the versions do not agree. "now lists" always states the latest version; an item
+    that ends where it started says so ("... during the week and now lists ... again") and is never urgent. CI-1
+    compares versions and cannot see a competitor's history, so nothing is called new, added or launched; "as shipped"
+    and "as removed" are said only of a changelog entry, which itself reads "Shipped: ..." or "Removed: ...".
+    ``comp`` is the competitor, already quoted."""
+    q, kind = quoted, key[0]
+    if kind == "price":
+        vals = _chain(changes)
+        if vals is None:
+            return None
+        plan, first, last = q(key[1]), vals[0], vals[-1]
+        mids = ", then ".join(f"{_money(x)}/mo" for x in vals[1:-1])
+        if len(vals) > 2 and last == first:
+            return ("changes", f"{comp} listed the {plan} plan at {mids} during the week and now lists "
+                    f"{_money(last)}/mo again.", None, [])
+        text = f"{comp} now lists the {plan} plan at {_money(last)}/mo, was {_money(first)}/mo" + \
+            (f"; in between it listed {mids}." if mids else ".")
+        return ("urgent", text, "price_cut", []) if last < first else ("changes", text, None, [])
+    if kind == "terms":
+        vals = _chain(changes)
+        if vals is None:
+            return None
+        if len(vals) > 2 and vals[-1] == vals[0]:
+            mids = ", then ".join(q(x) for x in vals[1:-1])
+            return ("changes", f"{comp} listed its terms as {mids} during the week and now lists {q(vals[0])} again.",
+                    None, vals)
+        return ("changes", f"{comp} now lists its terms as {q(vals[-1])}, was {q(vals[0])}.", None, [vals[0], vals[-1]])
+    if kind == "entry":
+        feat, on = q(key[1]), [c["type"] == "new_feature" for c in changes]
+        word = {True: "shipped", False: "removed"}
+        if on[0] != on[-1]:
+            return ("changes", f"{comp} lists {feat} as {word[on[0]]} on its changelog, then lists it as "
+                    f"{word[on[-1]]} on its changelog.", None, [key[1]])
+        if not on[-1]:
+            return ("changes", f"{comp} lists {feat} as removed on its changelog.", None, [key[1]])
+        return _lane_line(f"{comp} lists {feat} as shipped on its changelog.", key[1], lane_ours, lane_not) + ([key[1]],)
+    if kind == "plan":
+        st = _states(changes, "new_plan")
+        if st is None:
+            return None
+        plan = q(key[1])
+        if len(st) > 2 and st[0] == st[-1]:
+            text = (f"{comp} no longer listed the {plan} plan during the week and now lists it again." if st[0]
+                    else f"{comp} listed a plan {plan} during the week and no longer lists it.")
+        else:
+            text = f"{comp} now lists a plan {plan}." if st[-1] else f"{comp} no longer lists the {plan} plan."
+        if folded and st[-1]:
+            return ("person_checks", text[:-1] + "; its price and features this week are not stated here, so a person "
+                    "checks.", None, [])
+        return ("changes", text, None, [])
+    st = _states(changes, "new_feature")                        # a feature on a plan
+    if st is None:
+        return None
+    feat, plan = q(key[2]), q(key[1])
+    if len(st) > 2 and st[0] == st[-1]:
+        text = (f"{comp} no longer listed {feat} on its {plan} plan during the week and now lists it again." if st[0]
+                else f"{comp} listed {feat} on its {plan} plan during the week and no longer lists it.")
+        return ("changes", text, None, [key[2]])
+    if not st[-1]:
+        return ("changes", f"{comp} no longer lists {feat} on its {plan} plan.", None, [key[2]])
+    return _lane_line(f"{comp} now lists {feat} on its {plan} plan.", key[2], lane_ours, lane_not) + ([key[2]],)
 
 
 def _event_text(e: dict) -> str:
@@ -596,20 +752,20 @@ def _event_text(e: dict) -> str:
     return f'{comp} was acquired by {quoted(e["counterparty"])}{amount}.'
 
 
-def _proposal_text(sid: str, p: dict, withheld: frozenset) -> str:
+def _proposal_text(sid: str, p: dict, ref: str, shown) -> str:
     """CI-2's decision in neutral form: the bar the change is in the lane of, and CI-2's suggested bar verbatim (or
-    withheld), never that the change breaks, beats or fails anything."""
-    sug = (f"CI-2 suggests: {quoted(p['suggested_bar'])}." if printable_text(p["suggested_bar"], withheld)
+    withheld), never that the change breaks, beats or fails anything. ``shown`` decides whether a CI-2 text prints."""
+    sug = (f"CI-2 suggests: {quoted(p['suggested_bar'])}." if shown(p["suggested_bar"])
            else "CI-2's suggested bar is withheld here; a person reads it with the bundle.")
-    return (f"Proposal {sid}: {quoted(p['competitor'])} {_change_ref(p['change_id'])} is in the lane of "
+    return (f"Proposal {sid}: {quoted(p['competitor'])} {ref} is in the lane of "
             f"{p['agent']}'s bar {p['bar_id']}; {sug}")
 
 
-def _andre_text(sid: str, p: dict, withheld: frozenset) -> str:
+def _andre_text(sid: str, p: dict, ref: str, shown) -> str:
     bar = "" if p["agent"] is None or p["bar_id"] is None else f", {p['agent']}'s bar {p['bar_id']}"
-    why = (f"; CI-2's reason: {quoted(p['reason'])}." if printable_text(p["reason"], withheld)
+    why = (f"; CI-2's reason: {quoted(p['reason'])}." if shown(p["reason"])
            else "; CI-2's reason is withheld here; a person reads it with the bundle.")
-    return f"Andre decides {sid}: {quoted(p['competitor'])} {_change_ref(p['change_id'])}{bar}{why}"
+    return f"Andre decides {sid}: {quoted(p['competitor'])} {ref}{bar}{why}"
 
 
 def _urgent_class(st: str, c: dict, lane_ours: frozenset):
@@ -630,7 +786,7 @@ def _alert(line: Line) -> Alert:
     label = URGENT_LABELS[line.urgent_class]
     text = f"URGENT ({label}): {line.text} Source: {line.url}"
     if _words(text) > MAX_ALERT_WORDS:
-        text = f"URGENT ({label}): the names are too long for an alert; see this week's briefing. Source: {line.url}"
+        text = f"URGENT ({label}): an item is too long for an alert; see this week's briefing. Source: {line.url}"
     return Alert(text, line.urgent_class, line.url, line.source_ids)
 
 
@@ -638,7 +794,7 @@ UNLINKED_PAGE = "a watched page"
 UNLINKED_EVENT = "a news item"
 
 
-def _unlinked_alert(uc: str, name: Optional[str], fallback: str, sid: str) -> Alert:
+def _unlinked_alert(uc: str, name: Optional[str], fallback: str, sids: tuple) -> Alert:
     """An urgent record whose link is missing or unusable still alerts, with no link, no number and no other detail:
     only its class and the competitor's name (printed only when printable and digit-free, else the fallback)."""
     who = quoted(name) if name is not None and printable_name(name) and not any(c.isdigit() for c in name) \
@@ -646,7 +802,7 @@ def _unlinked_alert(uc: str, name: Optional[str], fallback: str, sid: str) -> Al
     text = f"URGENT ({URGENT_LABELS[uc]}): {who} — link unusable, a person checks"
     if _words(text) > MAX_ALERT_WORDS:
         text = f"URGENT ({URGENT_LABELS[uc]}): {fallback} — link unusable, a person checks"
-    return Alert(text, uc, None, (sid,))
+    return Alert(text, uc, None, tuple(sorted(sids)))
 
 
 # ---------------------------------------------------------------- the writer
@@ -698,28 +854,104 @@ def _brief(bundle: object) -> Briefing:
     raw: list = []          # (merge key, section, text, url, source id, urgent class)
     unlinked: list = []     # Alert: an urgent record whose link is missing or unusable
     counts = {"baseline": 0, "no_change": 0, "refused": 0, "no_gap": 0}
-    changes_by_id: dict = {}        # change id -> its report
+    change_at: dict = {}            # change id -> (its report, its place)
     held_proposals: dict = {}       # needs_review report id -> ids of the proposals held with it
-    # page ids the text never prints; a quoted field holding one is withheld
-    withheld = frozenset(pid for pid in list(pages) + [r["page_id"] for r in reports] if not _ID.fullmatch(pid))
+    quiet: set = set()              # change ids whose CI-2 texts are withheld: superseded, or their line is held
+    # a page id equal to a registered competitor name (one the briefing prints) is not a secret: it is printed, and a
+    # quoted text holding it only inside such a name is not withheld for it; any other page id outside the record-id
+    # form is never printed and a quoted field holding it is withheld
+    names = frozenset(pg["competitor"] for pg in pages.values() if printable_name(pg["competitor"]))
+    all_pids = list(pages) + [r["page_id"] for r in reports]
+    named = frozenset(pid for pid in all_pids if not _ID.fullmatch(pid) and pid in names)
+    withheld = frozenset(pid for pid in all_pids if not _ID.fullmatch(pid) and pid not in names)
 
-    def link_of(pid: str, sid: str, uc=None):
+    def link_of(pid: str, sids: list, parts=()):
+        """The page record when its link is usable; else every source id is dropped with its code and each urgent
+        part ((class, ids)) still alerts, with no link (an urgent change never vanishes over a link)."""
         page = pages.get(pid)
-        if page is None:
-            dropped.append((sid, D_NO_PAGE))
-        elif page["url"] is None:
-            dropped.append((sid, D_NO_LINK))
-        elif not usable_link(page["url"]):
-            dropped.append((sid, D_LINK))
-        else:
+        code = D_NO_PAGE if page is None else D_NO_LINK if page["url"] is None else \
+            None if usable_link(page["url"]) else D_LINK
+        if code is None:
             return page
-        if uc is not None:                      # an urgent change never vanishes over a link
-            unlinked.append(_unlinked_alert(uc, page["competitor"] if page else None, UNLINKED_PAGE, sid))
+        dropped.extend((sid, code) for sid in sids)
+        for uc, ids in parts:
+            if uc is not None:
+                unlinked.append(_unlinked_alert(uc, page["competitor"] if page else None, UNLINKED_PAGE, tuple(ids)))
         return None
 
+    # ---- items: every change of a changed or needs_review report, grouped by (page, item) in version order
+    members: dict = {}              # (page id, item key) -> [(version, place, status, change, change id, report id)]
+    rewrites: dict = {}             # page id -> versions whose changelog CI-1 found rewritten
+    bad_plans: set = set()          # plan names the plan rule refuses: a CI-2 text naming one is withheld
     for r in reports:
-        for n in range(len(r["changes"])):
-            changes_by_id[change_id(r["page_id"], r["version"], n)] = r
+        for n, c in enumerate(r["changes"]):
+            change_at[change_id(r["page_id"], r["version"], n)] = (r, n)
+            if "plan" in c and not printable_plan(c["plan"]):
+                bad_plans.add(c["plan"])
+            key = _item_key(c)
+            if key is None:
+                rewrites.setdefault(r["page_id"], []).append(r["version"])
+            else:
+                members.setdefault((r["page_id"], key), []).append(
+                    (r["version"], n, r["status"], c, change_id(r["page_id"], r["version"], n), r["id"]))
+    for ms in members.values():
+        ms.sort(key=lambda m: (m[0], m[1]))
+    # a plan's price or feature item whose plan is listed or delisted in the same or a later version is not stated on
+    # its own (the latest version lists no such price or feature, or lists one the records do not give): it joins the
+    # plan's line
+    folded: dict = {}
+    for (pid, key), ms in sorted(members.items(), key=lambda kv: kv[1][0][4]):
+        if key[0] in ("price", "feature"):
+            plan_ms = members.get((pid, ("plan", key[1])))
+            if plan_ms and plan_ms[-1][0] >= ms[-1][0]:
+                folded.setdefault((pid, ("plan", key[1])), []).extend(ms)
+                del members[(pid, key)]
+
+    for (pid, key), own in sorted(members.items(), key=lambda kv: kv[1][0][4]):
+        every = own + folded.get((pid, key), [])
+        live = sorted((m for m in every if m[2] == "changed"), key=lambda m: (m[0], m[1]))
+        if not live:
+            continue                                    # only review changes: the review line counts them
+        sids = [m[4] for m in live]
+        v, rid = live[-1][0], live[-1][5]
+        reviewed = any(m[2] != "changed" for m in every) or \
+            (key[0] == "entry" and any(x > live[0][0] for x in rewrites.get(pid, ())))
+        page = pages.get(pid)
+        comp = page["competitor"] if page is not None else None
+        net = None if reviewed else _net(key, [m[3] for m in own if m[2] == "changed"], quoted(comp or "x"),
+                                          lane_ours, lane_not, bool(folded.get((pid, key))))
+        if net is None:                                 # held for a person: each change keeps its own class
+            by_class: dict = {}
+            for m in live:
+                by_class.setdefault(_urgent_class("changed", m[3], lane_ours), []).append(m[4])
+            parts = sorted(by_class.items(), key=lambda kv: kv[1][0])
+        else:
+            parts = [(net[2], sids)]
+        if len(every) > 1 or net is None:
+            quiet.update(sids)
+        page = link_of(pid, sids, parts)
+        if page is None:
+            continue
+        if net is None:
+            why = ("a version of this page that CI-1 asks a person to check changes the same item" if reviewed
+                   else "this week's versions of this page do not agree on one item")
+            for uc, ids in parts:
+                for sid in ids:
+                    raw.append((("chain", rid, uc), "urgent" if uc else "person_checks",
+                                f"{_page_ref(pid, v, named)}: {why}, so it is not stated; a person checks.",
+                                page["url"], sid, uc))
+            continue
+        section, text, uc, texts = net
+        plan_ok = key[0] not in ("price", "plan", "feature") or printable_plan(key[1])
+        if not (printable_name(comp) and plan_ok and all(printable_text(x, withheld, names) for x in texts)):
+            quiet.update(sids)                          # held; an urgent class still alerts, with no names
+            for sid in sids:
+                raw.append((("held", rid, uc), "urgent" if uc else "person_checks",
+                            f"{_page_ref(pid, v, named)}: a change holds a name or text the briefing will not print; "
+                            "a person checks.", page["url"], sid, uc))
+            continue
+        for sid in sids:
+            raw.append((("line", text), section, text, page["url"], sid, uc))
 
     for p in sorted(proposals, key=lambda x: x["proposal_id"]):
         sid = p["proposal_id"]
@@ -729,10 +961,11 @@ def _brief(bundle: object) -> Briefing:
         if not usable_link(p["evidence_url"]):
             dropped.append((sid, D_LINK))
             continue
-        rec = changes_by_id.get(p["change_id"])
-        if rec is None:
+        at = change_at.get(p["change_id"])
+        if at is None:
             dropped.append((sid, D_P_CHANGE))
             continue
+        rec, place = at
         page = pages.get(rec["page_id"])
         if page is None or page["url"] != p["evidence_url"]:
             dropped.append((sid, D_P_LINK))
@@ -754,11 +987,19 @@ def _brief(bundle: object) -> Briefing:
                         f"Proposal {sid}: holds a name the briefing will not print; a person checks.",
                         p["evidence_url"], sid, None))
             continue
+        hush = p["change_id"] in quiet
+
+        def shown(t, hush=hush):
+            # CI-2's text prints only when its change's line states that change alone and in full (not superseded by
+            # another version of the same item, not held), it names no plan the plan rule refuses, and it passes the
+            # quoted-text rule
+            return (not hush and not any(pl in t for pl in bad_plans) and printable_text(t, withheld, names))
+        ref = _change_ref(rec["page_id"], rec["version"], place, named)
         if p["decision"] == "propose":
-            raw.append((("proposal", sid), "proposals", _proposal_text(sid, p, withheld), p["evidence_url"], sid,
+            raw.append((("proposal", sid), "proposals", _proposal_text(sid, p, ref, shown), p["evidence_url"], sid,
                         None))
         else:
-            raw.append((("andre", sid), "andre_decides", _andre_text(sid, p, withheld), p["evidence_url"], sid, None))
+            raw.append((("andre", sid), "andre_decides", _andre_text(sid, p, ref, shown), p["evidence_url"], sid, None))
 
     for r in sorted(reports, key=lambda x: x["id"]):
         pid, v, st = r["page_id"], r["version"], r["status"]
@@ -766,47 +1007,23 @@ def _brief(bundle: object) -> Briefing:
             counts[st] += 1
             continue
         if st == "needs_review":
-            page = link_of(pid, r["id"])
+            page = link_of(pid, [r["id"]])
             if page is None:
                 continue
             urgent = sum(_urgent_class("changed", c, lane_ours) is not None for c in r["changes"])
             held = held_proposals.get(r["id"], [])
-            text = (f"{_page_ref(pid, v)}: CI-1 asks a person to check it ({len(r['reasons'])} reason(s)); "
+            text = (f"{_page_ref(pid, v, named)}: CI-1 asks a person to check it ({len(r['reasons'])} reason(s)); "
                     f"{len(r['changes'])} change(s) held, {urgent} of an urgent class"
                     + (f"; {len(held)} gap-analyst proposal(s) on them held." if held else "."))
             for sid in [r["id"]] + held:
                 raw.append((("review", r["id"]), "person_checks", text, page["url"], sid, None))
-            continue
-        for n, c in enumerate(r["changes"]):                      # changed
-            sid = change_id(pid, v, n)
-            uc = _urgent_class(st, c, lane_ours)
-            page = link_of(pid, sid, uc)
-            if page is None:
-                continue
-            comp = page["competitor"]
-            texts = [c[k] for k in ("feature", "from", "to") if type(c.get(k)) is str]   # terms "from"/"to" only
-            if not (printable_name(comp) and ("plan" not in c or printable_plan(c["plan"]))
-                    and all(printable_text(x, withheld) for x in texts)):
-                # held; an urgent class still alerts, with no names
-                raw.append((("held", r["id"], uc), "urgent" if uc else "person_checks",
-                            f"{_page_ref(pid, v)}: a change holds a name or text the briefing will not print; "
-                            "a person checks.", page["url"], sid, uc))
-                continue
-            fact = (c["type"], comp, c.get("plan"), c.get("feature"), c.get("from"), c.get("to"))
-            if c["type"] == "new_feature" and _fold(c["feature"]) not in lane_ours | lane_not:
-                raw.append((("lane_unknown",) + fact, "person_checks",
-                            _change_text(quoted(comp), c)[:-1] + "; it is in neither lane list, so a person checks "
-                            "whether it is in our lane.", page["url"], sid, None))
-                continue
-            raw.append((("change",) + fact, "urgent" if uc else "changes", _change_text(quoted(comp), c), page["url"],
-                        sid, uc))
 
     for e in sorted(events, key=lambda x: x["event_id"]):
         sid = e["event_id"]
         uc = "funding" if e["kind"] == "funding" else "acquisition"
         if e["url"] is None or not usable_link(e["url"]):
             dropped.append((sid, D_NO_LINK if e["url"] is None else D_LINK))
-            unlinked.append(_unlinked_alert(uc, e["competitor"], UNLINKED_EVENT, sid))
+            unlinked.append(_unlinked_alert(uc, e["competitor"], UNLINKED_EVENT, (sid,)))
             continue
         names = [e["competitor"]] + ([e["counterparty"]] if e["counterparty"] is not None else [])
         if not all(printable_name(x) for x in names):

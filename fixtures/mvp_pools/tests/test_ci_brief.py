@@ -93,6 +93,28 @@ class Planted(unittest.TestCase):
                 lanes = [x for b in bundles for x in b["lane"]["ours"]]
                 self.assertTrue(any(x != x.lower() for x in lanes) and any(x == x.lower() for x in lanes))
 
+    def test_multi_version_weeks_are_one_line_per_item(self):
+        """Ruling ci-3-r3 item 1: an item changed in several versions is one line on its NET change; a price back
+        where it started is never urgent; a cut a later review moves back is held and still urgent."""
+        for seed, (bundles, key) in DATA.items():
+            with self.subTest(seed=seed):
+                def versions(ids):
+                    return {i.split("#")[0] for i in ids if "#" in i}
+                multi = [x for k in key for x in k["lines"] if len({v.rsplit("/v", 1)[0] for v in versions(x["source_ids"])}) == 1
+                         and len(versions(x["source_ids"])) > 1]
+                self.assertTrue(any(x["section"] == "urgent" for x in multi))
+                self.assertTrue(any(x["section"] == "changes" for x in multi))
+                rid_changes = {}
+                for b in bundles:
+                    for r in b["reports"]:
+                        rid_changes[f"{r['page_id']}/v{r['version']}"] = r
+                reverted = [x for x in multi if x["section"] == "changes" and all(
+                    c["type"] == "price_change" for v in versions(x["source_ids"]) for c in rid_changes[v]["changes"])]
+                self.assertTrue(reverted)
+                for x in reverted:
+                    cs = [rid_changes[v]["changes"][0] for v in sorted(versions(x["source_ids"]))]
+                    self.assertGreaterEqual(cs[-1]["to"], cs[0]["from"])
+
     def test_held_urgent_and_review_cuts(self):
         """A price cut whose competitor holds a quote mark is urgent; a cut on a review is never urgent."""
         bundles, key = DATA["dev-a"]
@@ -160,6 +182,11 @@ class NegativeControls(unittest.TestCase):
 
     def test_no_domain_or_long_name_rule(self):
         self.assertTrue(self._disagrees("clean_name", ci_brief_oracle.clean_chars))
+
+    def test_no_net_rule(self):
+        """Every change its own item (no netting over versions, no folding into a delisted plan) disagrees."""
+        real = ci_brief_oracle.item_of
+        self.assertTrue(self._disagrees("item_of", lambda c: None if real(c) is None else (*real(c), id(c))))
 
     def test_every_record_well_formed(self):
         for rule in ("report_ok", "proposal_ok", "event_ok"):

@@ -9,8 +9,20 @@ Rules, written out here on their own (the agent's module is never imported):
 1. Records: a report, proposal or event repeated with identical content is used once and its id is a duplicate; one id
    with two different contents drops every copy as ``malformed``, and so does a proposal id that is also an event id.
 2. Reports: baseline, no_change and refused are counted. A needs_review report is one "person_checks" line (its id
-   ``<page>/v<version>``) when its page has a usable link. A changed report gives one line per change (its id
-   ``<page>/v<version>#<n>``) when its page has a usable link.
+   ``<page>/v<version>``) when its page has a usable link. Changed reports give one line per item (rule 4a), its ids
+   ``<page>/v<version>#<n>``, when its page has a usable link.
+4a. Items: the changes of changed and needs_review reports of one page, grouped by what they are about (a plan's
+   price, a plan, a feature on a plan, a changelog feature, the terms) and taken in version order. A price or
+   feature-on-a-plan item whose plan is listed or delisted at or after its own last version joins that plan's item.
+   An item with no change on a changed report makes no line. An item touched by a needs_review change, a changelog
+   feature with a rewritten changelog after its first changed version, or one whose versions do not chain (a price or
+   terms "from" not the previous "to"; a plan or feature listed twice or delisted twice in a row) is held: one line
+   per (last changed report, class of each change), urgent when that class is set, else "person_checks".
+   Otherwise the item's net change decides (rule 5): a price ends lower than it started -> urgent; a price, terms,
+   plan or feature that ends where it started -> "changes"; a changelog feature decides by its first and last
+   entries (different, or both removals -> "changes"); a plan that ends listed after joining a price or feature item
+   -> "person_checks". Two items merge when competitor, item and what the line says match (the price values; the
+   terms printed; the plan or feature start, end and whether it returned; the changelog first and last entries).
 3. Links: no page record -> dropped ``no_page``; an address of None -> ``no_link``; an address the gap analyst (CI-2)
    would not take as an evidence link -> ``link_unusable``. Its rule, read here on its own: at most 2,048 characters,
    every one from "!" to "~" with no backslash and no "@"; a scheme of http or https in any case, then "://"; a host
@@ -19,15 +31,18 @@ Rules, written out here on their own (the agent's module is never imported):
    fragment (a fragment is allowed); and no credential-like key (CI-1's list, copied) in the query or fragment or as
    a ``name=`` / ``name:`` token in the percent-decoded, lower-cased address. An urgent change (rule 5) or an event
    whose link fails is also listed in ``unlinked_urgent`` (its class and id).
-4. A change whose competitor, plan, feature or terms text is not printable (printable ASCII with no "://", "www." or
+4. An item (rule 4a) whose competitor, plan, feature or printed terms text is not printable (printable ASCII with no "://", "www." or
    "source:", no edge or double spaces, at most 500 characters; a double quote is printed) is held: one line per
-   (report, urgent class); urgent when the class is set, else "person_checks". A competitor also may hold no "/" and
+   (last changed report, the item's net class); urgent when the class is set, else "person_checks". A competitor also may hold no "/" and
    no letter, dot, letter unless it is one of CI-2's parity competitors (copied); a plan neither, with no exemption; a
    feature or terms text no host shape (a dotted name whose last label is two or more letters) and no path shape (a
-   "/" opening a word, or two "/" around one step), once CI-2's competitor names are set aside, and no page id outside
-   the record-id form.
-5. Urgent classes, on changed reports only: a price that went down; a new feature whose folded name is in the lane's
-   own list. A new feature in neither lane list is "person_checks". Everything else is "changes".
+   "/" opening a word, or two "/" around one step), each of CI-2's competitor names read as the letter "x", and no
+   page id outside the record-id form unless that id is a registered competitor name, counted only outside such
+   names.
+5. Urgent classes, on changed reports only, from an item's net change: a price that ends lower; a feature that ends
+   listed on a plan where it started unlisted, or a changelog feature whose first and last entries ship it, when
+   its folded name is in the lane's own list (in neither lane list -> "person_checks"). Everything else is
+   "changes". An unlinked urgent item is listed once, under its smallest id.
 6. Events: link checks as in 3 (``no_link`` / ``link_unusable``); otherwise urgent (funding, or acquisition for both
    acquisition kinds). Proposals: no evidence link -> ``no_link``; an unusable one -> ``link_unusable``; a change
    id not in the bundle ->
@@ -37,8 +52,8 @@ Rules, written out here on their own (the agent's module is never imported):
    competitor is not printable (rule 4) or whose agent or bar id is not printable or holds a double quote is
    "person_checks" (a reason or suggested bar that cannot be printed is only withheld from its line), propose ->
    "proposals", andre_decides -> "andre_decides".
-7. Lines with the same facts in the same section merge (change: type, competitor, plan, feature, from, to; event:
-   kind, competitor, counterparty, amount). Order: section, then the smallest source id.
+7. Lines with the same facts in the same section merge (an item: rule 4a; event: kind, competitor, counterparty,
+   amount). Order: section, then the smallest source id.
 """
 
 from __future__ import annotations
@@ -163,11 +178,19 @@ def clean_plan(name: str) -> bool:
     return clean(name) and not dotted_or_slashed(name)
 
 
-def clean_text(text: str, hidden: set) -> bool:
-    if not clean(text) or any(h in text for h in hidden):
+def _blank(text: str, names, mark: str) -> str:
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, mark)
+    return text
+
+
+def clean_text(text: str, hidden: tuple) -> bool:
+    """``hidden`` is (page ids never printed, registered printable competitor names). A hidden id counts only outside
+    those names; the host and path shapes are read with each of CI-2's competitor names as a single letter."""
+    ids, names = hidden
+    if not clean(text) or any(h in _blank(text, names, "\0") for h in ids):
         return False
-    for name in PARITY_NAMES:
-        text = text.replace(name, " ")
+    text = _blank(text, PARITY_NAMES, "x")
     return not domain_shape(text) and not path_shape(text)
 
 
@@ -253,6 +276,72 @@ def fold(name: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
 
 
+def item_of(c: dict):
+    """What a change is about on its page (None for a rewritten changelog)."""
+    if c["type"] == "price_change":
+        return ("price", c["plan"])
+    if c["type"] in ("new_plan", "removed_plan"):
+        return ("plan", c["plan"])
+    if c["type"] in ("new_feature", "removed_feature"):
+        return ("feat", c.get("plan"), c["feature"])
+    if c["type"] == "terms_change":
+        return ("terms",)
+    return None
+
+
+def change_class(c: dict, ours: set):
+    if c["type"] == "price_change" and c["to"] < c["from"]:
+        return "price_cut"
+    if c["type"] == "new_feature" and fold(c["feature"]) in ours:
+        return "lane_feature"
+    return None
+
+
+def settle(it: tuple, changes: list, joined: bool, ours: set, known: set):
+    """(section, class, texts printed, what the line says) for one item's net change, or None when its versions do not
+    agree. Values chain from the first change's "from"; a presence item (a plan, a feature on a plan) alternates."""
+    kind = it[0]
+    if kind in ("price", "terms"):
+        values = [changes[0]["from"]]
+        for c in changes:
+            if c["from"] != values[-1]:
+                return None
+            values.append(c["to"])
+        back = len(changes) > 1 and values[-1] == values[0]
+        if kind == "terms":
+            shown = list(values) if back else [values[0], values[-1]]
+            return "changes", None, shown, tuple(shown)
+        if not back and values[-1] < values[0]:
+            return "urgent", "price_cut", [], tuple(values)
+        return "changes", None, [], tuple(values)
+    if kind == "feat" and it[1] is None:                       # a changelog entry: its latest entry decides
+        first, last = changes[0]["type"], changes[-1]["type"]
+        if first != last or last == "removed_feature":
+            return "changes", None, [it[2]], (first, last)
+        return lane(it[2], ours, known) + ([it[2]], (first, last))
+    listed = "new_plan" if kind == "plan" else "new_feature"
+    state = changes[0]["type"] != listed
+    start = state
+    for c in changes:
+        if (c["type"] == listed) == state:
+            return None
+        state = not state
+    back = len(changes) > 1 and state == start
+    if kind == "plan":
+        if joined and state:
+            return "person_checks", None, [], (start, state, back, "joined")
+        return "changes", None, [], (start, state, back)
+    if back or not state:
+        return "changes", None, [it[2]], (start, state, back)
+    return lane(it[2], ours, known) + ([it[2]], (start, state, back))
+
+
+def lane(feature: str, ours: set, known: set) -> tuple:
+    if fold(feature) in ours:
+        return "urgent", "lane_feature"
+    return ("changes", None) if fold(feature) in known else ("person_checks", None)
+
+
 def derive(bundle: dict) -> dict:
     dups, dropped = set(), []
 
@@ -300,7 +389,9 @@ def derive(bundle: dict) -> dict:
     known = ours | {fold(x) for x in bundle["lane"]["not_ours"]}
     counts = {"baseline": 0, "no_change": 0, "refused": 0, "no_gap": 0}
     groups, change_page, review_of, unlinked = {}, {}, {}, []
-    hidden = {pid for pid in list(pages) + [r["page_id"] for r in reports] if not ident(pid)}
+    registered = {p["competitor"] for p in pages.values() if clean_name(p["competitor"])}
+    hidden = ({pid for pid in list(pages) + [r["page_id"] for r in reports] if not ident(pid)} - registered,
+              registered)
 
     def add(section, fact, sid, cls=None):
         g = groups.setdefault((section, fact), {"section": section, "ids": [], "cls": cls})
@@ -326,31 +417,63 @@ def derive(bundle: dict) -> dict:
         elif r["status"] == "needs_review":
             if page_link(r["page_id"], rid):
                 add("person_checks", ("review", rid), rid)
+
+    # changed reports: one line per item's net change over the week (rules 4a-4d)
+    track, rewritten = {}, {}
+    for r in reports:
+        if r["status"] not in ("changed", "needs_review"):
+            continue
+        for n, c in enumerate(r["changes"]):
+            it = item_of(c)
+            if it is None:
+                rewritten.setdefault(r["page_id"], set()).add(r["version"])
+            else:
+                track.setdefault((r["page_id"], it), []).append((r["version"], n, r["status"], c))
+    joined = {}
+    for (pid, it), lst in list(track.items()):
+        if it[0] == "price" or (it[0] == "feat" and it[1] is not None):
+            plan_list = track.get((pid, ("plan", it[1])))
+            if plan_list and max(m[0] for m in plan_list) >= max(m[0] for m in lst):
+                joined.setdefault((pid, ("plan", it[1])), []).extend(lst)
+                del track[(pid, it)]
+    for (pid, it), own in track.items():
+        everything = own + joined.get((pid, it), [])
+        live = sorted((m[0], m[1], m[3]) for m in everything if m[2] == "changed")
+        if not live:
+            continue
+        ids = [f"{pid}/v{v}#{n}" for v, n, _ in live]
+        last_rid = f"{pid}/v{live[-1][0]}"
+        under_review = any(m[2] == "needs_review" for m in everything) or \
+            (it[0] == "feat" and it[1] is None and any(x > live[0][0] for x in rewritten.get(pid, ())))
+        mine = [c for v, n, c in sorted((m[0], m[1], m[3]) for m in own if m[2] == "changed")]
+        verdict = None if under_review else settle(it, mine, bool(joined.get((pid, it))), ours, known)
+        if verdict is None:
+            parts = {}
+            for sid, (_, _, c) in zip(ids, live):
+                parts.setdefault(change_class(c, ours), []).append(sid)
         else:
-            for n, c in enumerate(r["changes"]):
-                sid = f"{rid}#{n}"
-                cls = None
-                if c["type"] == "price_change" and c["to"] < c["from"]:
-                    cls = "price_cut"
-                elif c["type"] == "new_feature" and fold(c["feature"]) in ours:
-                    cls = "lane_feature"
-                p = page_link(r["page_id"], sid)
-                if not p:
-                    if cls:
-                        unlinked.append({"class": cls, "source_id": sid})
-                    continue
-                texts = [c["feature"]] if "feature" in c else []
-                if c["type"] == "terms_change":
-                    texts += [c["from"], c["to"]]
-                if not clean_name(p["competitor"]) or ("plan" in c and not clean_plan(c["plan"])) or \
-                        not all(clean_text(t, hidden) for t in texts):
-                    add("urgent" if cls else "person_checks", ("held", rid, cls), sid, cls)
-                    continue
-                fact = (c["type"], p["competitor"], c.get("plan"), c.get("feature"), c.get("from"), c.get("to"))
-                if c["type"] == "new_feature" and fold(c["feature"]) not in known:
-                    add("person_checks", ("unknown",) + fact, sid)
-                else:
-                    add("urgent" if cls else "changes", fact, sid, cls)
+            parts = {verdict[1]: ids}
+        p = pages.get(pid)
+        problem = "no_page" if p is None else "no_link" if p["url"] is None else None if usable(p["url"]) else \
+            "link_unusable"
+        if problem:
+            dropped.extend({"source_id": sid, "code": problem} for sid in ids)
+            unlinked.extend({"class": cls, "source_id": min(group)} for cls, group in parts.items() if cls)
+            continue
+        if verdict is None:
+            for cls, group in parts.items():
+                for sid in group:
+                    add("urgent" if cls else "person_checks", ("chain", last_rid, cls), sid, cls)
+            continue
+        section, cls, texts, fact = verdict
+        planned = it[0] in ("price", "plan") or (it[0] == "feat" and it[1] is not None)
+        if not clean_name(p["competitor"]) or (planned and not clean_plan(it[1])) or \
+                not all(clean_text(t, hidden) for t in texts):
+            for sid in ids:
+                add("urgent" if cls else "person_checks", ("held", last_rid, cls), sid, cls)
+            continue
+        for sid in ids:
+            add(section, ("net", p["competitor"], it, fact), sid, cls)
 
     for e in events:
         cls = "funding" if e["kind"] == "funding" else "acquisition"
