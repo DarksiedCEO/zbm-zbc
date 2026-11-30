@@ -129,6 +129,8 @@ class FixtureSafety(unittest.TestCase):
         # RR-P1 fix verifier: re-check, finding and consent ids, and SHA-256 hex digests (hash output, not data)
         "recheck_id": rf"rchk-{HEX16}", "finding_id": rf"fnd-{HEX16}", "consent_id": rf"cons-{HEX16}",
         "inputs_sha256": r"[0-9a-f]{64}", "evidence_sha256": r"[0-9a-f]{64}", "detector_code_sha256": r"[0-9a-f]{64}",
+        # SEO-L2 posts: the SHA-256 digest an approval names (hash output, not data)
+        "draft_sha256": r"[0-9a-f]{64}",
     }
     ID_FIELDS = frozenset(ID_SHAPES)
     DIRECTORY_PATH = re.compile(r"(/biz/)[0-9a-f]{8}$")      # the directory's listing id in a citation URL
