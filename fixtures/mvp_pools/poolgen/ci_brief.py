@@ -40,7 +40,7 @@ price-rise lines each, so the 450-word cap must overflow):
   urgent), a cut that a later ``needs_review`` version moves back (held for a person, still urgent), and two versions
   that do not agree (held, still urgent);
 - held whole (lead ruling ci-3-r4): a page whose v3 is compared with a v2 missing from the bundle (one person_checks
-  line, its cut alerted with no detail), a plan removed, listed again and then cut, a cut on a plan later delisted
+  line, its cut alerted with no detail, and one "incomplete" alert keyed by the page's report ids), a plan removed, listed again and then cut, a cut on a plan later delisted
   and a plan listed then removed (each held per plan, one person_checks line; a cut alerted with no detail), and a
   version where one plan is held by a review and another by disagreeing versions (two urgent lines, never merged);
 - malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
@@ -433,6 +433,7 @@ def _plant(b: _Bundle, kind: str) -> None:
             z = b.report(pid, 3, "changed", [{"type": "price_change", "plan": plan, "from": old - 10, "to": old}], [], 2)
             b.line("person_checks", [f"{a}#0", f"{z}#0"])
             b.alert("price_cut", [f"{a}#0"])
+            b.alert("incomplete", [f"{pid}/v0", a, z])          # the gap itself alerts, whatever the versions hold
         elif kind == "week_relist":                     # removed, listed again, then cut: held per plan, alerted
             ids = b.week(pid, [[{"type": "removed_plan", "plan": plan}], [{"type": "new_plan", "plan": plan}],
                                [{"type": "price_change", "plan": plan, "from": old, "to": old - 30}]])

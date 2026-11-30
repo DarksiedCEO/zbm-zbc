@@ -477,7 +477,7 @@ module), so it is byte-identical on every Python version and platform.
   every name, skipping the domain/length name rule, or accepting every report, proposal or event disagree with the key.
 - Round 4 (Nov 30 2026, lead ruling ci-3-r4): only provably simple chains are netted. Plants: a page whose v3 is
   compared with a v2 missing from the bundle (one `person_checks` line with every change id; its cut alerted with no
-  detail), a plan removed, listed again and then cut (held per plan; the cut alerted), a cut on a plan later
+  detail; and one `incomplete` alert keyed by the page's report ids, whatever they hold), a plan removed, listed again and then cut (held per plan; the cut alerted), a cut on a plan later
   delisted and a plan listed then removed (held per plan, replacing round 3's plan line), and a version where one
   plan is held by a review and another by disagreeing versions (two urgent lines, never merged). The key's `urgent`
   list now ends with the held pages' and plans' alerts (class and source ids; their line is in `person_checks`). The

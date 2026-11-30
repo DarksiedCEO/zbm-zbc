@@ -14,8 +14,9 @@ Rules, written out here on their own (the agent's module is never imported):
 4a. Chains: a page whose reports do not chain (``chain_complete``: each version read, not refused and not the
    unreadable form, compared with the one read just before it in the bundle; the first read a baseline or compared
    with a version absent from the bundle) states no item: one "person_checks" line with every change id of its
-   changed reports, and an alert per urgent class among those changes (``urgent`` lists these after the urgent
-   lines, by source ids). On a complete chain, the changes of changed and needs_review reports of one page are
+   changed reports, an alert per urgent class among those changes, and one "incomplete" alert keyed by the page's
+   report ids whatever they hold (``urgent`` lists these after the urgent lines, by source ids; with no usable link,
+   ``unlinked_urgent`` under the smallest report id). On a complete chain, the changes of changed and needs_review reports of one page are
    grouped by what they are about (a plan's price, a plan, a feature on a plan, a changelog feature, the terms) and
    taken in version order. A plan whose listing changes include a removal (``plan_held``; one removal alone with no
    price or feature change of the plan is stated) is held with every item of that plan: one "person_checks" line
@@ -506,7 +507,13 @@ def derive(bundle: dict) -> dict:
             return False
         return True
 
-    for pid in broken:
+    for pid in broken:                     # the gap itself alerts once, keyed by the page's report ids
+        rids = sorted(f"{pid}/v{r['version']}" for r in per_page[pid])
+        p = pages.get(pid)
+        if p is not None and p["url"] is not None and usable(p["url"]):
+            alerts.append({"class": "incomplete", "source_ids": rids})
+        else:
+            unlinked.append({"class": "incomplete", "source_id": rids[0]})
         live = [(r["version"], n, c) for r in per_page[pid] if r["status"] == "changed" for n, c in enumerate(r["changes"])]
         if live:
             held(pid, ("captures", pid), live)

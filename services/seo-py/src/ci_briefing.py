@@ -107,7 +107,11 @@ in this bundle, and the first one read is a baseline or is compared with a versi
 page ("this week's captures of this page are incomplete ...; a person checks"), and one alert per urgent class its
 ``changed`` versions carry, with the link and no number, price, plan or feature: "URGENT (<class>): <competitor> — a
 person checks this week's captures." (the competitor printed only when printable and digit-free, else "a watched
-page", as in a link-unusable alert); its ``needs_review`` reports keep their own lines.
+page", as in a link-unusable alert); its ``needs_review`` reports keep their own lines. Every incomplete page also
+alerts once, whatever its remaining versions hold (a change that lived only in a missing version is in no record
+here, but the gap is): "URGENT (incomplete captures): <competitor> — this week's captures are incomplete; a person
+checks. Source: <link>", class ``incomplete``, its source ids the page's report ids in the bundle (with no usable
+link: the link-unusable form, class ``incomplete``).
 
 On a complete chain the changes of ``changed`` and ``needs_review`` reports are grouped by item, on their page: a
 plan's price, a plan, a feature on a plan, a changelog entry's feature, the terms. A plan delisted or relisted in the
@@ -137,8 +141,8 @@ Lines, in this order of sections (within a section, by the smallest source id):
    field the briefing will not print) with a change of either class; every event. Each urgent line is also one
    alert of at most 60 words (a fixed short form, "an item is too long for an alert", with no names, replaces any
    alert that would be longer). A held urgent line stays urgent and alerts with its held text (no names).
-   ``alerts`` lists the line alerts in line order, then the numberless alerts of held pages and plans by source ids
-   (with the link; one per page or plan and class), then the link-unusable alerts by source id (``Alert.url``
+   ``alerts`` lists the line alerts in line order, then the numberless alerts of held pages and plans and the
+   incomplete-captures alerts, by source ids (with the link; one per page or plan and class), then the link-unusable alerts by source id (``Alert.url``
    None; one per item, page or plan and class, with every source id).
 2. Changes: every other net change (a price rise or a price back where it started, a feature in ``lane.not_ours``,
    a feature or plan no longer listed, a plan now listed, a terms change, anything listed and then not). Change lines
@@ -206,9 +210,10 @@ MAX_CHANGES = 50_000
 SECTIONS = ("urgent", "changes", "proposals", "andre_decides", "person_checks")
 HEADINGS = {"urgent": "Urgent", "changes": "Changes", "proposals": "Proposals for Andre to approve",
             "andre_decides": "Andre decides", "person_checks": "A person checks"}
-URGENT_CLASSES = ("price_cut", "lane_feature", "funding", "acquisition")
+URGENT_CLASSES = ("price_cut", "lane_feature", "funding", "acquisition", "incomplete")
 # the words an alert prints for its class: what the records show, never an outcome ("price_cut" is a code only)
-URGENT_LABELS = {"price_cut": "lower listed price", "lane_feature": "feature in our lane", "funding": "funding",
+URGENT_LABELS = {"incomplete": "incomplete captures", "price_cut": "lower listed price",
+                 "lane_feature": "feature in our lane", "funding": "funding",
                  "acquisition": "acquisition"}
 # CI-2's parity-table competitors: the only names the domain check lets through (``Smith.ai``)
 PARITY_COMPETITORS = frozenset(c for row in ga.PARITY_TABLE for c in row.competitors)
@@ -835,6 +840,7 @@ def _alert(line: Line) -> Alert:
 UNLINKED_PAGE = "a watched page"
 UNLINKED_EVENT = "a news item"
 CAPTURES = "a person checks this week's captures"
+INCOMPLETE = "this week's captures are incomplete; a person checks"
 PLANS_HELD = "a person checks this week's changes to one of its plans"
 PLAN_RELISTED = "was removed and listed again this week"
 PLAN_LISTED_REMOVED = "was listed and then removed this week"
@@ -998,6 +1004,16 @@ def _brief(bundle: object) -> Briefing:
             hold(pid, ("captures", pid), live,
                  f"{_page_name(pid, named)}: this week's captures of this page are incomplete (a version is compared "
                  "with one that is not in this bundle), so its changes are not stated; a person checks.", CAPTURES)
+
+    # every incomplete page also alerts once, whatever its remaining versions hold: a change that lived only in a
+    # missing version is in no record here, but the gap is (ruling ci-3-r4, coordinator follow-up)
+    for pid in incomplete:
+        rids = tuple(sorted(r["id"] for r in by_page[pid]))
+        page = pages.get(pid)
+        if page is not None and page["url"] is not None and usable_link(page["url"]):
+            held_alerts.append(_held_alert("incomplete", page["competitor"], INCOMPLETE, list(rids), page["url"]))
+        else:
+            unlinked.append(_unlinked_alert("incomplete", page["competitor"] if page else None, UNLINKED_PAGE, rids))
 
     # a plan delisted or relisted in the week: every item of that plan is held, per plan, with the true reason
     planned = {(pid, key[1]) for pid, key in members if key[0] in ("price", "feature")}

@@ -49,7 +49,8 @@ class Planted(unittest.TestCase):
     def test_every_kind_on_every_seed(self):
         for seed, (bundles, key) in DATA.items():
             with self.subTest(seed=seed):
-                self.assertEqual({u["class"] for k in key for u in k["urgent"]}, {"price_cut", "lane_feature", "funding", "acquisition"})
+                self.assertEqual({u["class"] for k in key for u in k["urgent"]},
+                                 {"price_cut", "lane_feature", "funding", "acquisition", "incomplete"})
                 self.assertEqual({d["code"] for k in key for d in k["dropped"]}, CODES)
                 self.assertEqual({x["section"] for k in key for x in k["lines"]}, set(ci_brief.SECTIONS))
                 dups = [d for k in key for d in k["duplicates"]]
@@ -142,10 +143,13 @@ class RoundFour(unittest.TestCase):
                 held_alerts = [u for k in key for u in k["urgent"] if not any(
                     u["source_ids"] == x["source_ids"] for x in k["lines"] if x["section"] == "urgent")]
                 self.assertTrue(held_alerts)
+                self.assertTrue(any(u["class"] == "incomplete" for u in held_alerts))
                 for k in key:
                     person = [x["source_ids"] for x in k["lines"] if x["section"] == "person_checks"]
                     for u in k["urgent"]:
-                        if u in held_alerts:
+                        if u in held_alerts and u["class"] == "incomplete":       # keyed by report ids
+                            self.assertTrue(all("#" not in i for i in u["source_ids"]))
+                        elif u in held_alerts:
                             self.assertTrue(any(set(u["source_ids"]) <= set(ids) for ids in person))
                 two = [k for k in key if any(
                     a["section"] == b["section"] == "urgent" and a is not b and

@@ -1243,7 +1243,9 @@ def test_aegis_r4_repro_a_gap_in_the_chain_states_nothing_about_the_page():
          "one that is not in this bundle), so its changes are not stated; a person checks; it holds a change of an "
          "urgent class, alerted without detail.", ("rival-a/v1#0", "rival-a/v3#0"))]
     assert [(a.text, a.source_ids) for a in out.alerts] == [
-        ("URGENT (lower listed price): \"Podium\" — a person checks this week's captures. Source: " + url,
+        ("URGENT (incomplete captures): \"Podium\" \u2014 this week's captures are incomplete; a person checks. "
+         "Source: " + url, ("rival-a/v0", "rival-a/v1", "rival-a/v3")),
+        ("URGENT (lower listed price): \"Podium\" \u2014 a person checks this week's captures. Source: " + url,
          ("rival-a/v3#0",))]
     assert "CI-2's reason is withheld here" in out.text
 
@@ -1323,7 +1325,9 @@ def test_an_incomplete_page_without_a_usable_link_still_alerts_with_no_link():
                                                               compared_to=2)], pages=[page(url=None)]))
     assert out.lines == ()
     assert [(a.urgent_class, a.url, a.source_ids) for a in out.alerts] == [
-        ("price_cut", None, ("page-1/v1#0",)), ("lane_feature", None, ("page-1/v3#0",))]
+        ("incomplete", None, ("page-1/v1", "page-1/v3")), ("price_cut", None, ("page-1/v1#0",)),
+        ("lane_feature", None, ("page-1/v3#0",))]
+    assert out.alerts[0].text == "URGENT (incomplete captures): \"Rival Oak\" \u2014 link unusable, a person checks"
 
 
 def test_a_held_alert_names_no_competitor_it_would_not_print_and_stays_short():
@@ -1331,9 +1335,11 @@ def test_a_held_alert_names_no_competitor_it_would_not_print_and_stays_short():
                       ("Rival " + "Oak " * 100, "a watched page"), ("Rival Oak", '"Rival Oak"')):
         out = cb.brief(bundle([rep(changes=[price(109, 99)]), rep(version=3, changes=[price(99, 89)], compared_to=2)],
                               pages=[page(competitor=comp.strip())]))
-        assert out.alerts[0].text == (f"URGENT (lower listed price): {who} — a person checks this week's captures."
-                                      f" Source: {URL}")
-        assert len(out.alerts[0].text.split()) <= cb.MAX_ALERT_WORDS
+        assert [a.text for a in out.alerts] == [
+            f"URGENT (incomplete captures): {who} \u2014 this week's captures are incomplete; a person checks. Source: "
+            f"{URL}",
+            f"URGENT (lower listed price): {who} \u2014 a person checks this week's captures. Source: {URL}"]
+        assert all(len(a.text.split()) <= cb.MAX_ALERT_WORDS for a in out.alerts)
 
 
 def test_no_was_is_printed_unless_it_is_the_earliest_from_of_a_complete_simple_chain():
@@ -1365,3 +1371,19 @@ def test_no_was_is_printed_unless_it_is_the_earliest_from_of_a_complete_simple_c
         for m in re.finditer(r"was \$([0-9,]+)/mo", out.text):
             assert chained and "removed_plan" not in plan_moves
             assert int(m.group(1).replace(",", "")) == prices[0]["from"]
+
+
+def test_every_incomplete_page_alerts_once_whatever_its_versions_hold():
+    """Coordinator follow-up to ruling ci-3-r4: a gap alone alerts (a cut that lived only in the missing version is in
+    no record CI-3 receives), with no number; a complete chain never gets this alert."""
+    out = cb.brief(bundle([rep(version=0, status="baseline"), rep(version=2, status="no_change", compared_to=1)]))
+    assert out.lines == ()
+    assert [(a.urgent_class, a.url, a.source_ids) for a in out.alerts] == [("incomplete", URL, ("page-1/v0", "page-1/v2"))]
+    assert _no_number_before_source(out.alerts[0])
+    out = cb.brief(bundle([rep(version=0, status="baseline"), rep(changes=[price(99, 119)]),
+                           rep(version=3, status="needs_review", changes=[price(129, 99)], reasons=[cw.R_REST],
+                               compared_to=2)]))
+    assert [a.urgent_class for a in out.alerts] == ["incomplete"]          # a review's cut is never alerted itself
+    out = cb.brief(bundle([rep(version=0, status="baseline"), rep(changes=[price(99, 119)]),
+                           rep(version=2, status="no_change")]))
+    assert out.alerts == ()
