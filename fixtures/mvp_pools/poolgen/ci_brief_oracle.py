@@ -2,7 +2,8 @@
 
 Rules, written out here on their own (the agent's module is never imported):
 0. Shape, one record at a time: a registry entry, report, proposal or event not in its producer's form (fields,
-   types, sizes: change texts 500 characters, other texts 10,000; ids letters, digits, ``_ : -``) is dropped as
+   types, sizes: change texts 500 characters, other texts 10,000; a page id any text of 1-200 characters, other ids
+   letters, digits, ``_ : -``) is dropped as
    ``malformed`` under its id (a report's ``<page>/v<version>``), or ``<list>[<n>]`` when the id itself is bad; the
    rest of the bundle is read as if it were absent.
 1. Records: a report, proposal or event repeated with identical content is used once and its id is a duplicate; one id
@@ -108,8 +109,13 @@ def ident(v) -> bool:
     return type(v) is str and 0 < len(v) <= 200 and v[0] not in "_:-" and all(c in IDCHARS for c in v)
 
 
+def page_name(v) -> bool:
+    """Any page id the change watcher accepts: text of 1-200 characters."""
+    return type(v) is str and 0 < len(v) <= 200
+
+
 def page_ok(pid, p) -> bool:
-    return (ident(pid) and type(p) is dict and set(p) == {"page_id", "competitor", "url"}
+    return (page_name(pid) and type(p) is dict and set(p) == {"page_id", "competitor", "url"}
             and _str(p["competitor"], 10_000) and (p["url"] is None or _str(p["url"], 10_000)))
 
 
@@ -127,7 +133,7 @@ def change_ok(c) -> bool:
 
 
 def report_ok(r) -> bool:
-    if not (ident(r["page_id"]) and _num(r["version"], 0, 1_000_000)):
+    if not (page_name(r["page_id"]) and _num(r["version"], 0, 1_000_000)):
         return False
     st, ch, rs, cmp = r["status"], r["changes"], r["reasons"], r["compared_to"]
     if not all(change_ok(c) for c in ch) or len(set(rs)) != len(rs) or not all(_str(x, 10_000) for x in rs):
@@ -197,7 +203,7 @@ def derive(bundle: dict) -> dict:
         return out
 
     def rid_of(r):
-        ok = isinstance(r, dict) and ident(r.get("page_id")) and _num(r.get("version"), 0, 1_000_000)
+        ok = isinstance(r, dict) and page_name(r.get("page_id")) and _num(r.get("version"), 0, 1_000_000)
         return f"{r['page_id']}/v{r['version']}" if ok else None
 
     reports = keep(bundle["reports"], "reports", report_ok, rid_of)
@@ -214,7 +220,7 @@ def derive(bundle: dict) -> dict:
         if page_ok(p.get("page_id"), p):
             pages[p["page_id"]] = p
         else:
-            dropped.append({"source_id": p["page_id"] if ident(p.get("page_id")) else f"pages[{n}]",
+            dropped.append({"source_id": p["page_id"] if page_name(p.get("page_id")) else f"pages[{n}]",
                             "code": "malformed"})
     ours = {fold(x) for x in bundle["lane"]["ours"]}
     known = ours | {fold(x) for x in bundle["lane"]["not_ours"]}

@@ -32,14 +32,19 @@ never cut and never a reason to refuse the bundle.
 **One bad record never costs the rest.** Each report, registry entry, proposal and event is validated on its own; one
 that fails (a missing or extra field, a wrong type, a size past its cap, an id outside the id form, an unknown CI-1
 status, reason or change shape) is dropped as ``malformed`` under its own id when that id is well-formed, else under
-its place (``reports[3]``, ``pages[0]``), and everything else is still read. ValueError is raised for the whole bundle
+its place (``reports[3]``, ``pages[0]``; a page id may itself read like that, so such a ``dropped`` label is a pointer
+into the input, not a unique key), and everything else is still read. ValueError is raised for the whole bundle
 only when the bundle's own shape is wrong: not a dict with exactly the fields above, a bad ``bundle_id``,
 ``week_of`` or ``lane``, a list or registry that is not one or is over its count bound.
 
-A change's id is CI-2's form, ``<page_id>/v<version>#<n>`` (n: its 0-based place in the report's ``changes``;
-``change_id``), a report's ``<page_id>/v<version>``. A proposal's ``change_id`` must equal the id of a change of this
-bundle exactly; any other text (another form, case, padding) is dropped (``proposal_unknown_change``), never parsed
-or guessed, and is never printed (only a matched id, which this module built, is).
+Page ids: any page id CI-1 accepts, non-empty text of at most 200 characters (CI-2 accepts a subset), whatever it
+holds (``.``, ``/``, ``#``, spaces). A change's id is CI-2's form, ``<page_id>/v<version>#<n>`` (n: its 0-based place in
+the report's ``changes``; ``change_id``), a report's ``<page_id>/v<version>``. These ids are built here, never parsed:
+a proposal's ``change_id`` must equal, as a whole string, one of the change ids this module built from the bundle's
+(page id, version, place) triples; any other text (another form, case, padding) is dropped
+(``proposal_unknown_change``) and never printed. No two triples build the same string, whatever the page id: the
+place is the digits after the last ``#`` and the version the digits after the last ``/v`` before it, so the string
+gives back its triple; for the same reason a report id (ending ``/v<digits>``) never equals a change id.
 
 Must-nevers, enforced in code:
 - **never state anything without a source link.** Every line carries exactly one link and is dropped otherwise (with
@@ -55,9 +60,11 @@ Must-nevers, enforced in code:
   ``source:`` (casefolded) is never printed; nor is a competitor or counterparty name holding ``/`` or a
   letter-dot-letter (a bare domain or a path). Such a line becomes "a person checks" naming only the page or record id
   (``held``), except that an ``andre_decides`` reason that is clean but too long is withheld and the rest of its line
-  printed. Input ids (bundle, page, proposal, event) are ASCII letters, digits, ``_``, ``:`` and ``-``, starting with
-  a letter or digit. With no ``/``, ``#`` or ``.`` in a page id, a built change or report id can never spell ``://``
-  or ``www.``, and no two (page, version, place) triples build the same id.
+  printed. Bundle, proposal and event ids are ASCII letters, digits, ``_``, ``:`` and ``-``, starting with a letter
+  or digit. A page id is printed only in that same form (and a change id only as that form plus ``/v<digits>#<digits>``,
+  ``safe_id``), so a printed id can never spell ``://`` or ``www.``; any other page id is withheld from the text ("a
+  watched page (its id is withheld)", "a change on that page (its id is withheld)") while its line keeps its link,
+  its section and its alert.
 - **a needs_review report's changes are never stated.** Its line counts them; a CI-2 proposal (any decision) on one
   of its changes is held with it: counted on that line, its id among the line's sources, never printed.
 - **never send.** ``send`` returns a refusal and does nothing else.
@@ -175,6 +182,7 @@ _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _LINK = re.compile(rf"https?://{_LABEL}(?:\.{_LABEL})+(?::\d{{1,5}})?(?:/[A-Za-z0-9._~%!$&'()*+,;=:/-]*)?"
                    r"(?:\?[A-Za-z0-9._~%!$&'()*+,;=:/?-]*)?", re.ASCII)
 _HELD_MARKS = ('"', "://", "www.", "source:")
+_SAFE_CHANGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{0,199}/v[0-9]{1,7}#[0-9]{1,6}", re.ASCII)
 _DOMAINISH = re.compile(r"[A-Za-z]\.[A-Za-z]", re.ASCII)
 
 
@@ -223,6 +231,13 @@ def send(*_args: object, **_kwargs: object) -> dict:
 
 
 # ---------------------------------------------------------------- validation
+def _page_id(v: object) -> str:
+    """Any page id CI-1 accepts (non-empty text of at most ``cw.MAX_ID`` characters, CI-2 a subset of these)."""
+    if type(v) is not str or not v or len(v) > cw.MAX_ID:
+        raise ValueError(f"page_id must be non-empty text of at most {cw.MAX_ID} characters")
+    return v
+
+
 def _ident(v: object, what: str) -> str:
     if type(v) is not str or not _ID.fullmatch(v):
         raise ValueError(f"{what} must be 1-{MAX_ID} characters: ASCII letters, digits, '_', ':' and '-', "
@@ -284,7 +299,7 @@ def _change(c: object) -> dict:
 def _report(r: object) -> dict:
     if type(r) is not cw.VersionReport:
         raise ValueError("each report must be a change_watcher.VersionReport")
-    pid = _ident(r.page_id, "page_id")
+    pid = _page_id(r.page_id)
     v = _int(r.version, "version", 0, cw.MAX_VERSION)
     if type(r.status) is not str or r.status not in cw.STATUSES:
         raise ValueError("report status must be one of CI-1's statuses")
@@ -350,7 +365,7 @@ def _event(e: object) -> dict:
 
 def _page(pid: object, rec: object) -> dict:
     rec = _dict(rec, PAGE_KEYS, "a page registry entry")
-    _ident(pid, "page_id")
+    _page_id(pid)
     return {"competitor": _text(rec["competitor"], "competitor", MAX_FIELD),
             "url": _url_or_none(rec["url"], "page url")}
 
@@ -413,7 +428,8 @@ def _id_or_none(v: object):
 
 
 def _report_key(r: object):
-    if type(r) is cw.VersionReport and _id_or_none(r.page_id) and type(r.version) is int and \
+    if type(r) is cw.VersionReport and type(r.page_id) is str and 0 < len(r.page_id) <= cw.MAX_ID and \
+            type(r.version) is int and \
             0 <= r.version <= cw.MAX_VERSION:
         return report_id(r.page_id, r.version)
     return None
@@ -446,6 +462,21 @@ def printable_name(name: str) -> bool:
     """A competitor or counterparty name the briefing prints: printable, with no "/" and no letter-dot-letter (so no
     bare domain such as ``rival.io`` and no path is ever printed as a name)."""
     return printable(name) and "/" not in name and _DOMAINISH.search(name) is None
+
+
+def safe_id(text: str) -> bool:
+    """A page or change id the briefing prints: the record-id form (ASCII letters, digits, ``_ : -``) for a page id,
+    plus CI-2's ``/v<version>#<n>`` tail for a change id. Any other page id (with ``.``, ``/``, ``#``, a space or
+    anything else) is withheld from the text; its line keeps its link and its alert."""
+    return _SAFE_CHANGE_ID.fullmatch(text) is not None
+
+
+def _page_ref(pid: str, v: int) -> str:
+    return f"Page {pid} version {v}" if _ID.fullmatch(pid) else f"A watched page (its id is withheld), version {v}"
+
+
+def _change_ref(cid: str) -> str:
+    return f"change {cid}" if safe_id(cid) else "a change on that page (its id is withheld)"
 
 
 def _money(n: int) -> str:
@@ -610,14 +641,14 @@ def _brief(bundle: object) -> Briefing:
                         p["evidence_url"], sid, None))
             continue
         if p["decision"] == "propose":
-            text = (f'Proposal {sid}: "{p["competitor"]}" change {p["change_id"]} breaks {p["agent"]} bar '
+            text = (f'Proposal {sid}: "{p["competitor"]}" {_change_ref(p["change_id"])} breaks {p["agent"]} bar '
                     f'{p["bar_id"]}; now "{p["current_bar"]}", suggested "{p["suggested_bar"]}".')
             raw.append((("proposal", sid), "proposals", text, p["evidence_url"], sid, None))
         else:
             bar = "" if p["agent"] is None or p["bar_id"] is None else f', {p["agent"]} bar {p["bar_id"]}'
             why = (f': "{p["reason"]}"' if printable(p["reason"])
                    else "; its reason is too long to print here, a person reads it with the bundle.")
-            text = f'Andre decides {sid}: "{p["competitor"]}" change {p["change_id"]}{bar}{why}'
+            text = f'Andre decides {sid}: "{p["competitor"]}" {_change_ref(p["change_id"])}{bar}{why}'
             raw.append((("andre", sid), "andre_decides", text, p["evidence_url"], sid, None))
 
     for r in sorted(reports, key=lambda x: x["id"]):
@@ -631,7 +662,7 @@ def _brief(bundle: object) -> Briefing:
                 continue
             urgent = sum(_urgent_class("changed", c, lane_ours) is not None for c in r["changes"])
             held = held_proposals.get(r["id"], [])
-            text = (f"Page {pid} version {v}: CI-1 asks a person to check it ({len(r['reasons'])} reason(s)); "
+            text = (f"{_page_ref(pid, v)}: CI-1 asks a person to check it ({len(r['reasons'])} reason(s)); "
                     f"{len(r['changes'])} change(s) held, {urgent} of an urgent class"
                     + (f"; {len(held)} gap-analyst proposal(s) on them held." if held else "."))
             for sid in [r["id"]] + held:
@@ -650,7 +681,7 @@ def _brief(bundle: object) -> Briefing:
             if not (printable_name(comp) and all(printable(x) for x in names)):
                 # held; an urgent class still alerts, with no names
                 raw.append((("held", r["id"], uc), "urgent" if uc else "person_checks",
-                            f"Page {pid} version {v}: a change holds a name or text the briefing will not print; "
+                            f"{_page_ref(pid, v)}: a change holds a name or text the briefing will not print; "
                             "a person checks.", page["url"], sid, uc))
                 continue
             fact = (c["type"], comp, c.get("plan"), c.get("feature"), c.get("from"), c.get("to"))

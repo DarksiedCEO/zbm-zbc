@@ -434,6 +434,48 @@ def test_change_lines_and_alerts_use_neutral_wording(change, want):
         assert "shipped" not in low or ("plan" not in change and change["type"] == "new_feature")
 
 
+ODD_PAGE_IDS = ["rival-f.pricing", "rival f", "rival/f", "rival#f", "rival-f/v1#0", "www.evil.test/x",
+                "https://evil.test", 'a "quoted" id', "rіval-f", "p" * 200]
+
+
+@pytest.mark.parametrize("pid", ODD_PAGE_IDS)
+def test_every_page_id_ci1_accepts_is_read_and_its_cut_alerted_with_the_id_withheld(pid):
+    url = "https://rival-f.test/pricing"
+    review = rep(pid, version=2, changes=[price(50, 40, plan="Elite")], status="needs_review", reasons=[cw.R_REST],
+                 compared_to=1)
+    b = bundle([rep(pid, changes=[price(109, 79), feat("Bad \"name\"", plan="Pro")]), review],
+               pages=[page(pid, "Podium", url)],
+               proposals=[proposal(change_id=f"{pid}/v1#0", evidence_url=url, competitor="Podium"),
+                          proposal(proposal_id="prop-2", change_id=f"{pid}/v1#0 ", evidence_url=url,
+                                   competitor="Podium")])
+    out = cb.brief(b)
+    assert [(a.urgent_class, a.source_ids, a.url) for a in out.alerts] == [("price_cut", (f"{pid}/v1#0",), url)]
+    assert out.dropped == (("prop-2", "proposal_unknown_change"),)
+    assert [x.section for x in out.lines] == ["urgent", "proposals", "person_checks", "person_checks"]
+    if pid == "p" * 200:
+        assert f"Page {pid} version 2" in out.text and f"change {pid}/v1#0" in out.text
+    else:
+        assert pid not in out.text and "(its id is withheld)" in out.text
+        assert all(x.url == url for x in out.lines)
+
+
+def test_built_ids_never_collide_for_any_page_ids():
+    """Ids are compared as whole strings; the triple is recoverable from the string, so no two triples share one."""
+    pids = ["a", "a/v1", "a/v1#0", "a#0", "a/v", "/v1#0", "a/v1#0/v2#3", "#", "/v"]
+    built = {}
+    for pid in pids:
+        for v in (0, 1, 2, 10):
+            assert built.setdefault(cb.report_id(pid, v), ("r", pid, v)) == ("r", pid, v)
+            for n in (0, 1, 3, 10):
+                assert built.setdefault(cb.change_id(pid, v, n), ("c", pid, v, n)) == ("c", pid, v, n)
+    reports = [rep(pid, changes=[price(99, 119)]) for pid in pids]
+    pages = [page(pid, f"Rival {i}", f"https://r{i}.test/p") for i, pid in enumerate(pids)]
+    props = [proposal(proposal_id=f"prop-{i}", change_id=f"{pid}/v1#0", evidence_url=f"https://r{i}.test/p",
+                      competitor=f"Rival {i}") for i, pid in enumerate(pids)]
+    out = cb.brief(bundle(reports, pages=pages, proposals=props))
+    assert out.dropped == () and sum(x.section == "proposals" for x in out.lines) == len(pids)
+
+
 def test_the_heading_claims_exactly_what_the_text_does():
     out = one([price(109, 79), price(10, 20, plan="Elite")])
     head, *rest = out.text.splitlines()
@@ -598,10 +640,8 @@ def _bad_records():
                             ("page-1", {"competitor": "", "url": URL}, "page-1"),
                             ("page-1", {"competitor": None, "url": URL}, "page-1"),
                             ("page-1", {"competitor": "X"}, "page-1"), (7, {"competitor": "X", "url": URL}, "pages[0]"),
-                            ("page 1", {"competitor": "X", "url": URL}, "pages[0]"),
-                            ("page/1", {"competitor": "X", "url": URL}, "pages[0]"),
-                            ("page#1", {"competitor": "X", "url": URL}, "pages[0]"),
-                            ("rival-f.pricing", {"competitor": "X", "url": URL}, "pages[0]"),
+                            ("", {"competitor": "X", "url": URL}, "pages[0]"),
+                            ("p" * 201, {"competitor": "X", "url": URL}, "pages[0]"),
                             ("page-1", {"competitor": "Rival Oak", S("url"): URL}, "page-1"),
                             (S("page-1"), {"competitor": "Rival Oak", "url": URL}, "pages[0]"),
                             ("page-1", {"competitor": "C" * (cb.MAX_FIELD + 1), "url": URL}, "page-1")):
@@ -621,7 +661,7 @@ def _bad_records():
                    (rep(changes=[feat("x" * 501)]), "page-1/v1"), (rep(changes=[{"type": 5}]), "page-1/v1"),
                    (rep(changes=["new_plan"]), "page-1/v1"), (rep(compared_to=5), "page-1/v1"),
                    (rep(compared_to=None), "page-1/v1"), (rep(status="baseline", version=0, compared_to=0), "page-1/v0"),
-                   (rep(page_id="page 1"), "reports[0]"), (rep(page_id="rival-f.pricing"), "reports[0]"),
+                   (rep(page_id=""), "reports[0]"), (rep(page_id="p" * 201), "reports[0]"), (rep(page_id=7), "reports[0]"),
                    (cw.VersionReport("page-1", 1, "changed", [price()], (), 0), "page-1/v1"),
                    (cw.VersionReport("page-1", 1, "changed", (price(),), [], 0), "page-1/v1"),
                    (rep(status="needs_review", reasons=[cw.R_REST, cw.R_REST], compared_to=0), "page-1/v1")):
