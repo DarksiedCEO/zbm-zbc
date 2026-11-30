@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from poolgen import (
     ai_crawlers,
     ai_crawlers_oracle,
+    ask_maps,
+    ask_maps_oracle,
     call_bank,
     ci_watch,
     ci_watch_oracle,
@@ -51,6 +53,7 @@ SETS = {
     "seo_l7": (*review_replies.generate(SEED), review_replies_oracle.check, set()),
     "seo_x4": (*redirects.generate(SEED), redirects_oracle.check, set()),
     "seo_c3": (*ai_crawlers.generate(SEED), ai_crawlers_oracle.check, set()),
+    "seo_l3": (*ask_maps.generate(SEED), ask_maps_oracle.check, set()),
 }
 
 
