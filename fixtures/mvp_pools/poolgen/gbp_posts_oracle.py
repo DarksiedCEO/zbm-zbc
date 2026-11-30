@@ -9,11 +9,19 @@ agent's regular expressions; links are split by hand, not matched by one pattern
 published contracts the agent and the generator also hold: the rule order, the discount template, the 1500-character
 summary cap, the seven-day update window and the digest's field list, so a wrong contract would be wrong in all three.
 
-How its text rules differ from the agent's (lead ruling seo-l2-r2, item 4):
+How its text rules differ from the agent's (lead rulings seo-l2-r2 item 4 and seo-l2-r3 item 4):
 - contact shape: a fixed whitelist string of characters (ASCII letters and digits, the Spanish letters, ¿ ¡, space and
-  ``, ! ? ' - .``) checked one by one, then the text split at every "." with each piece after a dot required to start
-  with a space (the last may be empty); the agent walks the text and tests ``str.isalpha`` / ``str.isdigit`` with a
-  look at the next character. The contact words are its own set, checked by intersection and ``endswith``.
+  ``, ! ? ' - .``) checked one by one, then the text split at every "." (``dots_ok``): the piece before each dot must
+  end in a letter or digit, and the piece after it must be empty at the end of the text or start with a space and a capital
+  (optionally after one ¿ or ¡); the agent walks the text and tests ``str.isalpha`` / ``str.isupper`` with a look at
+  the next characters.
+- contact words (lead ruling seo-l2-r3 item 4): built here, not copied. The top-level words come from an IANA-style
+  list written out by kind (legacy, commerce, new generic, country codes) less this file's own ``ORDINARY`` words,
+  with the commerce TLDs always kept; the spelled dots are named by language; the apps are a table of display names
+  and the spellings a post may use, made into one set by lower-casing and removing spaces. Joined spellings are found
+  by cutting the text's words, concatenated, at word boundaries over spans of one to three words (``names_app``); a
+  spelled dot inside a word by cutting two to six letters off its end (``spelled_dot_inside``); the handle phrases by
+  searching the space-joined words. The agent uses literal sets, a regular expression and pair / triple joins.
 - number words: no stems. ``_written_numbers`` writes out every number from 0 to 1000 in English and Spanish
   (masculine and feminine), every ordinal from 1st to 100th in both (Spanish compounds joined and spaced, both
   genders, both numbers), the Spanish partitives 11 to 20 (-avo, -ava and plurals), the plurals of the English
@@ -265,24 +273,86 @@ CALENDAR = ({d + "day" for d in _DAYS_EN} | {d + "days" for d in _DAYS_EN} | set
             set("today tonight tomorrow yesterday weekend weekends weekday weekdays year years christmas xmas eve "
                 "halloween thanksgiving easter hoy manana mananas ayer anoche semana semanas finde findes ano anos "
                 "navidad navidades nochebuena nochevieja pascua pascuas".split()))
-TLDS = {"com", "net", "org", "edu", "gov", "io", "mx", "info", "biz", "shop", "store", "app", "site", "online"}
-CONTACT_TALK = {"dot", "punto", "arroba", "www", "http", "https", "instagram", "insta", "ig", "facebook", "fb",
-                "tiktok", "twitter", "youtube", "whatsapp", "snapchat", "telegram", "linkedin", "pinterest"}
-JOINED = ("dotcom", "puntocom", "dotnet", "puntonet", "dotorg", "puntoorg")
+# Top-level domains, IANA-style, written out here by kind (lead ruling seo-l2-r3 item 4: not copied from the agent).
+# A TLD is a contact word when it stands alone, unless it is an ordinary English or Spanish word or abbreviation
+# (ORDINARY); the commerce TLDs always count, since "shop online" style text names a web shop.
+IANA_LEGACY = "com net org edu gov mil int info biz name pro aero coop museum mobi jobs travel tel cat asia post"
+IANA_COMMERCE = "shop store app site online"
+IANA_NEW = "xyz top club web blog cafe bar menu pizza restaurant salon dental clinic auto"
+IANA_COUNTRY = "us mx es co ar cl pe ve ec gt cr pa do pr uy py bo hn sv ni cu ca io tv me ai gg"
+ORDINARY = frozenset(("name pro coop museum jobs travel tel cat asia post top club web blog cafe bar menu pizza "
+                      "restaurant salon dental clinic auto mil us es co ve pa do pr ca tv me ai ni").split())
+TLDS = (set((IANA_LEGACY + " " + IANA_NEW + " " + IANA_COUNTRY).split()) - ORDINARY) | set(IANA_COMMERCE.split())
+SPELLED_DOT = ("dot", "dott", "punto", "pto", "ponto")        # English, Italian, Spanish, abbreviated, Portuguese
+CONTACT_TALK = set(SPELLED_DOT) | {"arroba", "www", "http", "https"}
+# Apps a handle lives on, by display name, with the spellings a post may use (spaces kept as written).
+APPS = {"Instagram": ("Instagram", "Insta", "IG"), "Facebook": ("Face Book", "FB", "Face"), "TikTok": ("Tik Tok",),
+        "Twitter": ("Twitter",), "YouTube": ("You Tube",), "WhatsApp": ("Whats App",),
+        "Snapchat": ("Snap Chat", "Snap"), "Telegram": ("Telegram",), "LinkedIn": ("Linked In",),
+        "Pinterest": ("Pinterest",), "Threads": ("Threads",), "Messenger": ("Messenger",), "Venmo": ("Venmo",),
+        "Cash App": ("Cash App",), "Zelle": ("Zelle",), "Discord": ("Discord",), "Reddit": ("Reddit",),
+        "OnlyFans": ("Only Fans",), "Linktree": ("Link Tree",), "Bitly": ("Bit Ly", "Bit", "Ly")}
+APP_NAMES = {sp.lower().replace(" ", "") for spellings in APPS.values() for sp in spellings}
+HANDLE_INTROS = (" follow us ", " find us on ", " add us on ")
+HANDLE_WORDS = {"siguenos", "siganos", "buscanos", "busquenos"}
 WHITELIST = frozenset("abcdefghijklmnopqrstuvwxyz" "ABCDEFGHIJKLMNOPQRSTUVWXYZ" "0123456789" "áéíóúñüÁÉÍÓÚÑÜ"
                       " ,!?'-.¿¡")
+LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZáéíóúñüÁÉÍÓÚÑÜ")
+CAPITALS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZÁÉÍÓÚÑÜ")
+
+
+def word_list(t: str) -> list:
+    """``words_of`` in text order, repeats kept."""
+    spaced = "".join(ch if ch.isalpha() else " " for ch in t)
+    return spaced.lower().translate(_ACCENTS).split()
+
+
+def dots_ok(t: str) -> bool:
+    """Every dot follows a letter or digit and either ends the text or starts a new sentence: a space, then a capital,
+    optionally after one inverted mark."""
+    pieces = t.split(".")
+    for k in range(len(pieces) - 1):
+        before, after = pieces[k], pieces[k + 1]
+        if not before or (before[-1] not in LETTERS and before[-1] not in "0123456789"):
+            return False
+        if k + 1 == len(pieces) - 1 and after == "":
+            continue
+        rest = after[1:]
+        if rest[:1] in ("¿", "¡"):
+            rest = rest[1:]
+        if not after.startswith(" ") or rest[:1] not in CAPITALS or rest == "":
+            return False
+    return True
+
+
+def names_app(ws: list) -> bool:
+    """An app name (or "www") spelled across one to three adjacent words, cut at word boundaries."""
+    joined, cuts = "".join(ws), [0]
+    for w in ws:
+        cuts.append(cuts[-1] + len(w))
+    for i in range(len(ws)):
+        for j in range(i + 1, min(i + 3, len(ws)) + 1):
+            if joined[cuts[i]:cuts[j]] in APP_NAMES or joined[cuts[i]:cuts[j]] == "www":
+                return True
+    return False
+
+
+def spelled_dot_inside(w: str) -> bool:
+    """A word that ends in a spelled dot plus two to six letters ("elcafepuntoes")."""
+    return any(w[:-k].endswith(SPELLED_DOT) for k in range(2, 7) if len(w) > k)
 
 
 def has_contact_class(t: str) -> bool:
-    """The allowed shape (whitelist, then a space after every dot but a final one) and the contact words."""
-    if not set(t) <= WHITELIST:
+    """The allowed shape (whitelist, then the dot rule) and the contact words, apps and handle phrases."""
+    if not set(t) <= WHITELIST or not dots_ok(t):
         return True
-    after = t.split(".")[1:]
-    if any(not piece.startswith(" ") for piece in after[:-1]) or (after and after[-1] and
-                                                                    not after[-1].startswith(" ")):
+    ws = word_list(t)
+    if set(ws) & (TLDS | CONTACT_TALK | APP_NAMES) or any(w[:3] == "www" or spelled_dot_inside(w) for w in ws):
         return True
-    w = words_of(t)
-    return bool(w & (TLDS | CONTACT_TALK)) or any(x.endswith(JOINED) for x in w)
+    if names_app(ws) or "X" in "".join(ch if ch.isalpha() else " " for ch in t).split():
+        return True
+    spoken = " " + " ".join(ws) + " "
+    return any(p in spoken for p in HANDLE_INTROS) or bool(set(ws) & HANDLE_WORDS)
 
 
 def on_site(url, host: str) -> bool:
@@ -405,6 +475,7 @@ def draft_of(b: dict, it: dict) -> dict:
                                       "redeem_url") if it.get(f) is not None}
     d["facts"] = sorted(facts)
     d["draft_sha256"] = sign(b, iid, d)
+    d["free_text_present"] = any(t != "" for t in _texts(it))
     return d
 
 

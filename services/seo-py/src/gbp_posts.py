@@ -40,12 +40,21 @@ Refusals, in the order the rules are applied (the first that holds is the reason
        ``www.`` or an ASCII ``name.tld`` token; a handle is ``@`` and a letter, digit or underscore, not preceded by
        a letter, digit, underscore or dot.
     b. ``contact_in_text``: an allowed shape, not a pattern list. Each character must be a letter, a digit (digits
-       are refused by rule 6), a space, one of ``, ! ? ' - ¿ ¡``, or a ``.`` followed by a space or ending the text;
-       any other character (``( ) [ ] { } / \\ @ # : ; _ = + * & % $ "`` and every other ``.``) is refused. Then
-       every word is checked against ``CONTACT_WORDS`` (the top-level-domain words com, net, org, edu, gov, io, mx,
-       info, biz, shop, store, app, site, online, but not "es", "us" or "co", which are ordinary words; the spelled dot, punto, arroba; www, http, https; and the names
-       of social and messaging apps a handle lives on), and a word ending in dotcom, puntocom, dotnet, puntonet,
-       dotorg or puntoorg is refused.
+       are refused by rule 6), a space, one of ``, ! ? ' - ¿ ¡``, or a ``.`` that directly follows a letter or digit and either
+       ends the text or is followed by one space and then an upper-case letter, optionally after one "¿" or "¡" (a new
+       sentence); any other character (``( ) [ ] { } / \\ @ # : ; _ = + * & % $ "``) and every other ``.`` (". co",
+       " . es", "e.g.") is refused. Then, over the folded words of each field (lead ruling seo-l2-r3):
+       - a word in ``TLD_WORDS`` (com, net, org, edu, gov, int, info, biz, aero, mobi, xyz, shop, store, app, site,
+         online, and the country codes io, mx, ar, cl, pe, ec, gt, cr, uy, py, bo, hn, sv, cu, gg; not "es", "us" or
+         "co", which are ordinary words) or in ``CONTACT_TALK`` (dot, dott, punto, pto, ponto, arroba, www, http,
+         https);
+       - a word that starts with "www", or that ends in dot, dott, punto, pto or ponto followed by two to six letters
+         (``DOT_ENDING``: "elcafepuntoes", "elcafedotco", "othershopdotcom");
+       - an app name (``APP_WORDS``) as one word, or as two or three adjacent words joined ("Tik Tok", "You Tube",
+         "Whats App"), "www" written as two or three adjacent words ("w w w"), or the letter "X" standing alone as a
+         capital (the app), a lower-case "x" is not refused;
+       - a phrase that introduces a handle (``HANDLE_PHRASES``: "follow us", "find us on", "add us on", and the words
+         siguenos, siganos, buscanos, busquenos).
  6. ``number_in_text``: any digit, or a number word (``is_number_word``): a word that is in ``NUMBER_WORDS``
     (English one to twelve except eight, which is a stem, and their plurals except "ones"; first, second, third,
     fourth, ninth, tenth, eleventh, twelfth and their plurals; couple, double, twice, thrice, triple, quadruple, pair
@@ -80,18 +89,23 @@ Refusals, in the order the rules are applied (the first that holds is the reason
 A pack whose source is not ``ok`` yields no drafts and the run refusal ``pack_unavailable``. Rules 5b, 6 and 7 refuse
 much ordinary text on purpose (a person writes those posts): "online", "shop", "once", "familia" (mil), "comfort"
 (fort), "weight" (eight), "ciencia" (cien), "cuarto" (a room), "e.g.", "St.Louis", "social media", "sun", "mar",
-"$", "%", "&", ":" and parentheses.
+"$", "%", "&", ":", parentheses, a lower-case word after ". ", "a bit", "face", "snap", "threads", "follow us",
+"anecdotes", "dotted", "symptoms", "pontoon" and "interruptores" (a dot word plus letters).
 
-What this module does not judge (every draft carries ``APPROVER_CHECKS`` for the person who approves it): offensive,
-sexually explicit, misleading or otherwise prohibited content that needs judgement; whether a claim in the details is
-true; whether an item's ``regulated`` declaration is right; contact details written only with letters, spaces and the
-allowed marks without any word above (a domain under a top-level word not in ``CONTACT_WORDS``, such as
-"othershop, pe", or a handle given as a bare name); figures or dates in words this module does not list.
+What this module does not judge (every draft carries ``APPROVER_CHECKS`` for the person who approves it, and
+``free_text_present`` is True on every draft that shows pack free text, so the approver knows the contact check
+applies): offensive, sexually explicit, misleading or otherwise prohibited content that needs judgement; whether a
+claim in the details is true; whether an item's ``regulated`` declaration is right; contact details written only with
+letters, spaces and the allowed marks in a form the rules above do not name (a domain under a top-level word not in
+``TLD_WORDS``, such as "othershop, la", a handle given as a bare name, an app not in ``APP_WORDS``, "period co");
+figures or dates in words this module does not list. Free-text contact detection cannot be proven complete: a person
+approves every draft before any schedule, and nothing is posted.
 
 Schedule (``schedule``): a draft is planned only with an approval record whose client id, item id and
 ``draft_sha256`` equal the draft's, decision ``approved``, a named approver, an approval id not already spent, and a
-``now`` before the draft's window end. The draft's own digest is recomputed, and its summary re-joined from its
-parts, first (``draft_tampered``). A named approver is plain text (rule 4's test) holding at least one letter or digit.
+``now`` before the draft's window end. The draft's own digest is recomputed, its summary re-joined from its
+parts and its ``free_text_present`` flag re-derived from its title, terms and details part, first
+(``draft_tampered``). A named approver is plain text (rule 4's test) holding at least one letter or digit.
 The schedule is a plan, never a post: ``posted`` is always False.
 """
 
@@ -111,8 +125,11 @@ APPROVER_CHECKS = (("The text contains nothing offensive, sexually explicit, vio
                     "Google's content policies."),
                    "Every claim in the details is true and current.",
                    "The item's regulated-goods declaration is right.",
-                   ("The text holds no contact detail (phone, email, link, handle) and no price, count or date in any "
-                    "form; those come only from the structured fields."))
+                   ("The text holds no contact detail in any form: no phone number, email address, web address or "
+                    "domain (also spelled out, split by spaces or dots, or joined into one word, such as \"elcafe "
+                    "punto es\" or \"elcafedotco\"), and no social or messaging handle or app name, however written. "
+                    "This module's contact checks cannot be complete."),
+                   "The text holds no price, count or date in any form; those come only from the structured fields.")
 
 KINDS = ("offer", "event", "update")
 VERTICALS = frozenset({"med_spa", "dental", "personal_injury_law", "hvac", "plumbing", "auto_dealer_service",
@@ -176,29 +193,70 @@ def _words(text: str) -> list[str]:
 
 
 # ---- rule 5b: the allowed shape of free text, and the contact words
-_MARKS = frozenset(" ,!?'-¿¡")              # with letters, digits and a "." before a space or the end
-CONTACT_WORDS = frozenset((
-    "com net org edu gov io mx info biz shop store app site online "          # top-level-domain words
-    "dot punto arroba www http https "
-    "instagram insta ig facebook fb tiktok twitter youtube whatsapp snapchat telegram linkedin pinterest").split())
-CONTACT_ENDINGS = ("dotcom", "puntocom", "dotnet", "puntonet", "dotorg", "puntoorg")
+_MARKS = frozenset(" ,!?'-¿¡")              # with letters, digits and a "." as rule 5b says
+TLD_WORDS = frozenset((
+    "com net org edu gov int info biz aero mobi xyz shop store app site online "
+    "io mx ar cl pe ec gt cr uy py bo hn sv cu gg").split())
+CONTACT_TALK = frozenset("dot dott punto pto ponto arroba www http https".split())
+CONTACT_WORDS = TLD_WORDS | CONTACT_TALK
+APP_WORDS = frozenset((
+    "instagram insta ig facebook fb face tiktok twitter youtube whatsapp snapchat snap telegram linkedin pinterest "
+    "threads messenger venmo cashapp zelle discord reddit onlyfans linktree bit ly bitly").split())
+DOT_ENDING = re.compile(r"(?:dot|dott|punto|pto|ponto)[a-z]{2,6}\Z")
+HANDLE_PHRASES = (("follow", "us"), ("find", "us", "on"), ("add", "us", "on"), ("siguenos",), ("siganos",),
+                  ("buscanos",), ("busquenos",))
+
+
+def _sentence_follows(t: str, j: int) -> bool:
+    """``t[j:]`` is one space, an optional "¿" or "¡", then an upper-case letter."""
+    if t[j:j + 1] != " ":
+        return False
+    k = j + 2 if t[j + 1:j + 2] in ("¿", "¡") else j + 1
+    return k < len(t) and t[k].isalpha() and t[k].isupper()
 
 
 def _shape_ok(t: str) -> bool:
-    """Rule 5b, characters: a letter, a digit, a space, one of ``, ! ? ' -``, or a dot followed by a space or ending
-    the text."""
+    """Rule 5b, characters: a letter, a digit, a space, one of ``, ! ? ' - ¿ ¡``, or a dot directly after a letter
+    or digit that ends the text or starts a new sentence (one space, then an upper-case letter, optionally after "¿" / "¡")."""
     last = len(t) - 1
     for i, c in enumerate(t):
         if c.isalpha() or c.isdigit() or c in _MARKS:
             continue
-        if c == "." and (i == last or t[i + 1] == " "):
+        if c == "." and i > 0 and (t[i - 1].isalpha() or t[i - 1].isdigit()) and (i == last or _sentence_follows(t, i + 1)):
             continue
         return False
     return True
 
 
 def _contact_word(w: str) -> bool:
-    return w in CONTACT_WORDS or w.endswith(CONTACT_ENDINGS)
+    return w in CONTACT_WORDS or w in APP_WORDS or w.startswith("www") or DOT_ENDING.search(w) is not None
+
+
+def _letter_runs(text: str) -> list[str]:
+    """Each maximal run of letters, as written (not folded)."""
+    out, cur = [], []
+    for c in text + " ":
+        if c.isalpha():
+            cur.append(c)
+        elif cur:
+            out.append("".join(cur))
+            cur = []
+    return out
+
+
+def _contact_in_words(text: str) -> bool:
+    """Rule 5b, words, for one field."""
+    ws = _words(text)
+    if any(_contact_word(w) for w in ws):
+        return True
+    for n in (2, 3):
+        for i in range(len(ws) - n + 1):
+            joined = "".join(ws[i:i + n])
+            if joined in APP_WORDS or joined == "www":
+                return True
+    if "X" in _letter_runs(text):
+        return True
+    return any(tuple(ws[i:i + len(p)]) == p for p in HANDLE_PHRASES for i in range(len(ws) - len(p) + 1))
 
 
 # ---- rule 6: number words, by stem
@@ -273,6 +331,7 @@ class Draft:
     window_end: str
     facts: tuple[str, ...]                                    # every pack field the draft shows, sorted
     draft_sha256: str
+    free_text_present: bool                                   # a title, details or terms from the pack is shown
     approver_checks: tuple[str, ...] = APPROVER_CHECKS
     approval_required: bool = True
 
@@ -495,7 +554,7 @@ def _refusal(it: dict, vertical: str, lang: str, site: str, now: int, earlier: s
         if any(pat.search(t) for t in texts):
             return reason
     words = [w for t in texts for w in _words(t)]
-    if not all(_shape_ok(t) for t in texts) or any(_contact_word(w) for w in words):
+    if not all(_shape_ok(t) for t in texts) or any(_contact_in_words(t) for t in texts):
         return "contact_in_text"
     if any(c.isdigit() for t in texts for c in t) or any(is_number_word(w) for w in words):
         return "number_in_text"
@@ -578,7 +637,7 @@ def _draft(cid: str, lang: str, it: dict, now: int) -> Draft:
     return Draft(cid, it["id"], it["kind"], lang, fields["title"], fields["summary"], parts, fields["start"],
                  fields["start_time"], fields["end"], fields["end_time"], it["cta"], fields["coupon_code"],
                  fields["terms"], fields["redeem_url"], fields["window_start"], fields["window_end"], tuple(facts),
-                 draft_digest(fields))
+                 draft_digest(fields), any(it[f] for f in _TEXT_FIELDS))
 
 
 # ---------------------------------------------------------------- entry points
@@ -678,7 +737,10 @@ def _schedule(draft: object, approval: object, now: object, spent: object) -> Sc
     def refuse(reason: str) -> ScheduleResult:
         return ScheduleResult(draft.client_id, draft.item_id, "refused", reason, None, None)
 
-    if _digest_of(draft) != draft.draft_sha256 or draft.summary != "".join(p for p, _r in draft.summary_parts):
+    free_text = bool(draft.title) or bool(draft.terms) or \
+        any(type(r) is str and r.endswith("#details") for _p, r in draft.summary_parts)
+    if _digest_of(draft) != draft.draft_sha256 or draft.summary != "".join(p for p, _r in draft.summary_parts) or \
+            draft.free_text_present is not free_text:
         return refuse("draft_tampered")
     if approval is None:
         return refuse("approval_missing")
@@ -717,6 +779,6 @@ def answer_rows(report: DraftReport) -> list[dict[str, Any]]:
             "end": d.end, "end_time": d.end_time,
             "cta": None if d.cta is None else {"type": d.cta[0], "url": d.cta[1]}, "coupon_code": d.coupon_code,
             "terms": d.terms, "redeem_url": d.redeem_url, "window_start": d.window_start, "window_end": d.window_end,
-            "facts": list(d.facts), "draft_sha256": d.draft_sha256}
+            "facts": list(d.facts), "draft_sha256": d.draft_sha256, "free_text_present": d.free_text_present}
         rows.append({"item_id": res.item_id, "outcome": res.outcome, "reason": res.reason, "draft": draft})
     return rows

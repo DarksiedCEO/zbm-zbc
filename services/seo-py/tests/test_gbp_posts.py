@@ -84,6 +84,20 @@ def test_an_offer_is_drafted_from_its_pack_fields_only():
                        "pk:1#redeem_url", "pk:1#start", "pk:1#start_time", "pk:1#terms", "pk:1#title")
     assert (d.window_start, d.window_end) == (NOW, "2026-12-20T18:00")
     assert d.approval_required and d.approver_checks == gp.APPROVER_CHECKS
+    assert d.free_text_present is True
+
+
+def test_every_draft_flags_its_free_text_and_the_approver_checks_name_contact_details_in_any_form():
+    """Lead ruling seo-l2-r3 item 3: contact detection in free text cannot be proven complete, so the approver is
+    told to check for contact details and handles in any form, and every draft that shows pack free text says so."""
+    contact = next(c for c in gp.APPROVER_CHECKS if "contact detail" in c)
+    for word in ("in any form", "phone", "email", "domain", "spelled out", "joined", "handle", "app name",
+                 "cannot be complete"):
+        assert word in contact, word
+    for item in (offer(), event(), update(), offer(details=None, discount={"percent": 10})):
+        d = the_draft(item)
+        assert d.free_text_present is True
+        assert gp.answer_rows(gp.draft_posts(run(item)))[0]["draft"]["free_text_present"] is True
 
 
 @pytest.mark.parametrize("disc, lang, want", [({"percent": 5}, "en", "5% off"), ({"amount_cents": 2000}, "en",
@@ -239,6 +253,21 @@ R2_CONTACT = ["Order online at othershop dotcom", "Pide en otratienda puntocom",
               "Write reservas\uff20elcafe.mx", "Write reservas\ufe6belcafe.mx", "Order at othershop\u2027com",
               "Order at othershop\u0701com", "Order at othershop\u06d4com", "Order at OTHERSHOP.COM",
               "Order at http//othershop", "Order at https:othershop"]
+# AEGIS round 3 (lead ruling seo-l2-r3): esusco_contact.py, app_handles.py and the explore.py strings the ruling closes
+R3_CONTACT = ["Order at elcafe. co", "Pide en menu. es", "Visit elcafe. us", "Visita elcafe . es",
+              "Pide en elcafepuntoes", "Order at elcafedotco", "Visit elcafedotus", "Order at elcafe . co",
+              "Visit elcafe. la", "Visit elcafe. me", "Visit elcafe. ca", "Pide en elcafe. pe", "Visit elcafe. cafe",
+              "Visit elcafe. menu", "Visit elcafe. bar", "menu dott co", "menu pto es", "menu ponto es",
+              "Pide en elcafepuntocompuntomx", "Order at elcafedotio", "Visit w w w elcafe co", "Visit wwwelcafe",
+              "Visit ww w elcafe", "Follow us on Tik Tok, elcafela", "Follow us on Tik-Tok elcafela",
+              "Follow us on X, elcafela", "Find us on Threads, elcafela", "Add us on Snap, elcafela",
+              "Message us on Messenger, elcafela", "Watch us on You Tube, elcafela", "Siguenos en Face, elcafela",
+              "Follow us on Bluesky, elcafela", "Join our Discord, elcafela", "Text us on Whats App",
+              "Pay us on Cash App, elcafela", "Venmo elcafela", "Zelle elcafela", "Find us on Reddit",
+              "Our Only Fans, elcafela", "Link Tree elcafela", "Bit ly slash elcafe", "Síguenos en Instagram",
+              "Búscanos como elcafela", "Síganos como elcafela", "Find us on Yelp", "Add us on Yelp",
+              "Our Linked In page", "Snap Chat elcafela", "Face Book elcafela", "Visit elcafe. Co. uk",
+              "Order at elcafe.  co", "Order at elcafe. ¿co"]
 R1_FIGURES = ["Half off every latte, fifty percent off pastries", "Sale ends December tenth",
               "Call five five five one two one two", "Half off everything",
               "Fifty percent off pastries until December tenth", "Lattes for twenty dollars off this Friday"]
@@ -267,7 +296,7 @@ R2_HOTEL_LINKS = ["https://fixture-shop.test/offers", "https://fixture-shop.test
                   "https://fixture-shop.test/winter_deal"]
 
 
-@pytest.mark.parametrize("text", R1_CONTACT + R2_CONTACT + R1_FIGURES + R2_FIGURES)
+@pytest.mark.parametrize("text", R1_CONTACT + R2_CONTACT + R3_CONTACT + R1_FIGURES + R2_FIGURES)
 def test_every_aegis_text_is_refused_in_any_vertical_but_a_hotel_and_in_either_language(text):
     for lang in gp.LANGUAGES:
         for item in (update(details=text), update(details="Celebra " + text), event(title=text)):
@@ -286,7 +315,7 @@ def test_every_hotel_item_is_written_by_a_person(text):
 
 def test_the_aegis_contact_texts_get_the_contact_reasons():
     """Each is refused under a contact reason (or as not plain text, for the look-alike dots), never later."""
-    for text in R1_CONTACT + R2_CONTACT:
+    for text in R1_CONTACT + R2_CONTACT + R3_CONTACT:
         assert reason(update(details=text)) in ("text_not_plain", "email_in_text", "link_in_text", "handle_in_text",
                                                  "contact_in_text"), text
 
@@ -491,6 +520,42 @@ def test_the_allowed_shape_and_the_false_refusals_it_accepts():
         assert reason(update(details=t)) == "draft", t
 
 
+def test_round_three_dot_rule_joined_endings_apps_and_handle_phrases():
+    """Lead ruling seo-l2-r3 items 1 and 2, each form on its own, and the ordinary text each still lets through."""
+    refused = ("Ven. pide ya", "Hola . Ven", "Visit elcafe. us", "Hola!. Ven", "elcafeptoes",
+               "elcafepontocom", "elcafedottes", "wwwelcafe", "W W W elcafe", "Tik tok", "you tube", "Whats app",
+               "what s app", "Cash app", "Only fans", "X", "On X", "Follow us", "Follow, us now", "Find us on",
+               "Add us on", "Síguenos", "SIGUENOS", "Búscanos", "Síganos", "Búsquenos", "Venmo", "Zelle", "Discord",
+               "Reddit", "Threads", "Messenger", "Snap", "Face", "Bit", "Ly", "Bitly", "Linktree", "Onlyfans",
+               "Pide en elcafe ar", "Order at elcafe xyz", "Order at elcafe int", "Visit elcafe gg")
+    for t in refused:
+        assert reason(update(details=t)) == "contact_in_text", t
+    drafted = ("Meet the team. It's fun.", "Ven. ¿Tienes hambre?", "Ven. ¡Hola!", "Hola. Ñandú.", "Visit us",
+               "Lattes on us", "Nuestro menú es nuevo", "Our co-op kitchen", "Mix and match", "x marks the spot",
+               "A box of tacos", "Follow the signs", "Find us downtown", "Una noche gratis", "Visit elcafe. Co",
+               "Pide en elcafe la", "Fin.", "Dots and puntos", "Tiktaalik tacos")
+    for t in drafted:
+        assert reason(update(details=t)) == "draft", t
+    # the accepted false refusals of round 3 (a person writes those posts)
+    for t in ("A bit of fun", "Face painting", "Snap peas", "Golden threads", "Follow us for news", "Anecdotes",
+              "Dotted lines", "Symptoms", "Pontoon rides", "Interruptores nuevos", "ver. nuevo"):
+        assert reason(update(details=t)) == "contact_in_text", t
+
+
+def test_the_oracle_s_contact_words_are_built_separately_and_agree():
+    """Lead ruling seo-l2-r3 item 4: the pool oracle derives its top-level words, spelled dots and apps on its own
+    (an IANA-style list less its own ordinary words; a table of app display names); the two must still agree."""
+    sys.path.insert(0, str(POOLS))
+    from poolgen import gbp_posts_oracle as o
+    assert o.TLDS == gp.TLD_WORDS and o.CONTACT_TALK == gp.CONTACT_TALK and o.APP_NAMES == gp.APP_WORDS
+    assert {"es", "us", "co"} & o.TLDS == set()
+    for t in R3_CONTACT + ["Meet the team. It's fun.", "Ven. ¿Tienes hambre?", "Lattes on us", "A bit of fun",
+                           "Follow the signs", "Visit elcafe. Co", "Hola . Ven", "Fin.", "Tik tok", "X"]:
+        if gp._plain(t) and not any(pat.search(t) for _r, pat in gp._CONTACT):
+            agent = not gp._shape_ok(t) or gp._contact_in_words(t)
+            assert agent == o.has_contact_class(t), t
+
+
 # ---------------------------------------------------------------- must-never: schedule without approval
 def test_a_matching_approval_plans_and_nothing_is_posted():
     d = the_draft()
@@ -540,6 +605,8 @@ def test_a_changed_draft_is_tampered_and_its_old_approval_does_not_carry_over():
         bad = dataclasses.replace(d, **{field: value})
         assert gp.schedule(bad, a, "2026-12-10T11:00").reason == "draft_tampered", field
     bad = dataclasses.replace(d, summary_parts=(("50% off", "pk:1#discount"),))
+    assert gp.schedule(bad, a, "2026-12-10T11:00").reason == "draft_tampered"
+    bad = dataclasses.replace(d, free_text_present=False)
     assert gp.schedule(bad, a, "2026-12-10T11:00").reason == "draft_tampered"
     # a draft rebuilt with a new digest is a different draft: the old approval no longer matches
     other = dataclasses.replace(d, title="Other")

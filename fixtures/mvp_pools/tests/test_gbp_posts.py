@@ -90,7 +90,7 @@ class Coverage(unittest.TestCase):
         self.assertNotIn("email_in_text", reasons)       # the shared scan refuses any email address
 
     def test_every_aegis_string_is_its_own_item_on_every_seed(self):
-        """Lead ruling seo-l2-r2 item 4: each AEGIS round 1 and round 2 string the fixture scan allows is planted
+        """Lead rulings seo-l2-r2 item 4 and seo-l2-r3 item 4: each AEGIS round 1, 2 and 3 string the fixture scan allows is planted
         alone in one item (so one the agent let through would be a drafted row and a bar failure), on every seed."""
         tables = {"aegis_contact": gbp_posts.AEGIS_CONTACT, "aegis_number": gbp_posts.AEGIS_NUMBER,
                   "aegis_date": gbp_posts.AEGIS_DATE, "hotel_aegis": gbp_posts.HOTEL_AEGIS}
@@ -296,10 +296,18 @@ class NegativeControls(unittest.TestCase):
                 self.assertTrue(self._disagrees("RULES", rules))
 
     def test_an_oracle_without_the_number_words_the_dates_or_the_contact_words_disagrees(self):
-        for target in ("FIGURES", "CALENDAR", "TLDS", "CONTACT_TALK"):
+        for target in ("FIGURES", "CALENDAR", "TLDS", "CONTACT_TALK", "APP_NAMES"):
             with self.subTest(target=target):
                 self.assertTrue(self._disagrees(target, set()))
-        self.assertTrue(self._disagrees("JOINED", ()))
+        self.assertTrue(self._disagrees("SPELLED_DOT", ()))
+
+    def test_an_oracle_without_a_round_three_rule_disagrees(self):
+        """Lead ruling seo-l2-r3: the dot-space rule, joined app spellings, and the handle phrases are each needed
+        to agree with the key (the AEGIS round 3 strings are planted on every seed)."""
+        self.assertTrue(self._disagrees("dots_ok", lambda t: True))
+        self.assertTrue(self._disagrees("names_app", lambda ws: False))
+        with mock.patch.object(gbp_posts_oracle, "HANDLE_WORDS", set()):
+            self.assertTrue(self._disagrees("HANDLE_INTROS", ()))
 
     def test_an_oracle_that_allows_any_printable_character_or_any_dot_disagrees(self):
         self.assertTrue(self._disagrees("WHITELIST", frozenset(chr(c) for c in range(32, 127)) |
@@ -307,8 +315,11 @@ class NegativeControls(unittest.TestCase):
         o = gbp_posts_oracle
 
         def loose(t):                                    # the whitelist and the words, but a dot allowed anywhere
-            return bool(o.words_of(t) & (o.TLDS | o.CONTACT_TALK)) or \
-                any(x.endswith(o.JOINED) for x in o.words_of(t)) or not set(t) <= o.WHITELIST
+            ws = o.word_list(t)
+            spoken = " " + " ".join(ws) + " "
+            return bool(set(ws) & (o.TLDS | o.CONTACT_TALK | o.APP_NAMES | o.HANDLE_WORDS)) or \
+                any(o.spelled_dot_inside(x) or x[:3] == "www" for x in ws) or o.names_app(ws) or \
+                any(p in spoken for p in o.HANDLE_INTROS) or not set(t) <= o.WHITELIST
         self.assertTrue(self._disagrees("has_contact_class", loose))
 
     def test_an_oracle_with_the_round_one_number_list_disagrees(self):

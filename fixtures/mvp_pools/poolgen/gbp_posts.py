@@ -22,8 +22,8 @@ the "@" of the contact class and the Unicode forms (NFKC changes, invisibles) ar
 No clean text holds a digit, a number word or stem, a date word, a contact word, or a character or dot outside the
 allowed shape. Every item of a hotel client is refused (``hotel_person_writes``): an offer, a deal in the text or the
 button link, a plain update or event, or one of the AEGIS hotel strings. The ``aegis_*`` cases plant the AEGIS round
-1 and round 2 adversarial strings that the fixture scan allows (no domain-shaped token, no "@"); the others are in
-the agent's unit tests.
+1, 2 and 3 adversarial strings that the fixture scan allows (no domain-shaped token, no "@"); the others are in
+the agent's unit tests. Every draft row carries ``free_text_present`` (a title, details or terms is shown).
 """
 
 from __future__ import annotations
@@ -129,9 +129,21 @@ AEGIS_CONTACT = {
            "Order at othershop DOT com", "Order at othershop (dot) com", "Write reservas at elcafe . mx",
            "Write reservas (at) elcafe [.] mx", "Order at othershop/menu", "Find us on Instagram as ourcafe_la",
            "IG ourcafe", "othershop_com", "Order at http//othershop", "Order at https:othershop",
-           "Email info at othershop dot com", "Write to reservas (at) elcafe (.) mx"),
+           "Email info at othershop dot com", "Write to reservas (at) elcafe (.) mx",
+           # AEGIS round 3 (lead ruling seo-l2-r3): dot-space, joined endings, spelled dots, www, apps, handle phrases
+           "Order at elcafe. co", "Pide en menu. es", "Visit elcafe. us", "Visita elcafe . es", "Order at elcafe . co",
+           "Visit elcafe. la", "Visit elcafe. cafe", "Pide en elcafepuntoes", "Order at elcafedotco",
+           "Visit elcafedotus", "Order at elcafedotio", "Pide en elcafepuntocompuntomx", "Menu dott co",
+           "Menu pto es", "Menu ponto es", "Visit w w w elcafe co", "Visit wwwelcafe",
+           "Follow us on Tik Tok, elcafela", "Follow us on Tik-Tok elcafela", "Follow us on X, elcafela",
+           "Find us on Threads, elcafela", "Add us on Snap, elcafela", "Message us on Messenger, elcafela",
+           "Watch us on You Tube, elcafela", "Siguenos en Face, elcafela", "Join our Discord, elcafela",
+           "Pay us on Cash App, elcafela", "Follow us on Bluesky, elcafela"),
     "es": ("Pide en otratienda puntocom", "Escribe a reservas arroba elcafe", "Pide en otratienda punto com",
-           "Escribe a reservas en elcafe . mx", "Pide en otratienda(.)es", "Pide en otratienda/menu")}
+           "Escribe a reservas en elcafe . mx", "Pide en otratienda(.)es", "Pide en otratienda/menu",
+           "Pide en menu. es", "Visita elcafe . es", "Visita elcafe. co", "Pide en elcafepuntoes",
+           "Pide en elcafepuntocompuntomx", "Menu pto es", "Siguenos en Face, elcafela",
+           "Búscanos en Tik Tok, elcafela", "Síguenos en You Tube, elcafela", "Escríbenos por Whats App, elcafela")}
 AEGIS_NUMBER = {
     "en": ("Our zeroth tasting menu returns", "Hundreds of guests", "Thousands of guests", "Millions served",
            "Twenty-one tastings", "A couple of new dishes", "Double points", "Twice the fun", "A billion thanks",
@@ -413,6 +425,7 @@ def _draft(c: _Client, item_id: str, it: dict) -> dict:
     shown = ("title", "start", "start_time", "end", "end_time", "cta", "coupon_code", "terms", "redeem_url")
     d["facts"] = sorted({r for _p, r in parts if r} | {f"{item_id}#{f}" for f in shown if it[f] is not None})
     d["draft_sha256"] = digest(c.cid, c.lang, item_id, d)
+    d["free_text_present"] = bool(it["title"] or it["details"] or it["terms"])
     return d
 
 
