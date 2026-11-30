@@ -118,7 +118,9 @@ class FixtureSafety(unittest.TestCase):
 
     HEX16 = r"[0-9a-f]{16}"
     ID_SHAPES = {
-        "business_id": rf"(?:svc|loc|sync|askm)-{HEX16}", "call_id": rf"call-{HEX16}", "case_id": rf"xfer-{HEX16}",
+        "business_id": rf"(?:svc|loc|sync|askm)-{HEX16}", "call_id": rf"call-{HEX16}",
+        "case_id": rf"xfer-{HEX16}|gapcase-{HEX16}",
+        "change_id": rf"page-{HEX16}/v\d#\d",
         "citation_id": rf"cit-{HEX16}", "client_id": rf"client-{HEX16}", "config_id": rf"aic-{HEX16}",
         "missed_call_id": rf"mc-{HEX16}",
         "page_id": rf"page-{HEX16}", "pair_id": rf"pair-{HEX16}", "request_id": rf"revreq-{HEX16}",
@@ -131,7 +133,7 @@ class FixtureSafety(unittest.TestCase):
         "inputs_sha256": r"[0-9a-f]{64}", "evidence_sha256": r"[0-9a-f]{64}", "detector_code_sha256": r"[0-9a-f]{64}",
         # CI-3 briefing bundles: bundle, proposal and event ids, CI-1 change and report ids, and the key's source ids
         "bundle_id": rf"cib-{HEX16}", "proposal_id": rf"prop-{HEX16}", "event_id": rf"evt-{HEX16}",
-        "change_id": rf"page-{HEX16}/v\d#\d", "source_id": rf"page-{HEX16}(?:/v\d(?:#\d)?)?|prop-{HEX16}|evt-{HEX16}",
+        "source_id": rf"page-{HEX16}(?:/v\d(?:#\d)?)?|prop-{HEX16}|evt-{HEX16}",
         "duplicates": rf"page-{HEX16}/v\d|prop-{HEX16}|evt-{HEX16}",
         "source_ids": rf"page-{HEX16}/v\d(?:#\d)?|prop-{HEX16}|evt-{HEX16}",
     }

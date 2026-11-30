@@ -22,6 +22,8 @@ from poolgen import (
     call_bank,
     ci_brief,
     ci_brief_oracle,
+    ci_gaps,
+    ci_gaps_oracle,
     ci_watch,
     ci_watch_oracle,
     f3_transcripts,
@@ -57,6 +59,7 @@ SETS = {
     "seo_c3": (*ai_crawlers.generate(SEED), ai_crawlers_oracle.check, set()),
     "seo_l3": (*ask_maps.generate(SEED), ask_maps_oracle.check, set()),
     "ci_brief": (*ci_brief.generate(SEED), ci_brief_oracle.check, set()),
+    "ci_gaps": (*ci_gaps.generate(SEED), ci_gaps_oracle.check, {"class"}),
 }
 
 
