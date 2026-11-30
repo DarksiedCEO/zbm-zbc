@@ -323,7 +323,7 @@ JOINER = ". "
 
 
 # ---------------------------------------------------------------- results
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)   # no instance __dict__: attribute reads cannot be steered (AEGIS round 7)
 class Draft:
     client_id: str
     item_id: str

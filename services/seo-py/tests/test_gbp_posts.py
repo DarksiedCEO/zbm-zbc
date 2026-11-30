@@ -1126,3 +1126,9 @@ def test_round6_dates_must_use_ascii_digits(bad):
 @pytest.mark.parametrize("bad", ["1٨:00", "１８:００"])
 def test_round6_times_must_use_ascii_digits(bad):
     assert gp._TIME.fullmatch(bad) is None
+
+
+def test_round7_a_draft_has_no_instance_dict_to_steer():
+    """AEGIS round 7: hash-colliding keys in an instance __dict__ could steer attribute reads; Draft has slots."""
+    assert not hasattr(object.__new__(gp.Draft), "__dict__")
+    assert "__dict__" not in gp.Draft.__dict__ and gp.Draft.__slots__
