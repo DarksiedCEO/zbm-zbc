@@ -15,6 +15,7 @@ only in the fictional 555-0100..0199 range, and web addresses use only `.test` o
 | F4 transfer router | RR-F4 | 200 cases: connect, second person connects, nobody on call, nobody answers, caller hangs up mid-transfer, outside hours | Connected or a fallback, never a dropped caller, within 30 s |
 | F5 consent keeper | RR-F5 | About 10,000 events: written consent, STOP variants, Spanish ALTO/BAJA, STOP typos, HELP, START (does not restore), new consent, reassigned number, carrier opt-out, and a STOP and a send in the same instant (file order shuffled) | allow / block and why |
 | CI watch corpus | CI-1 | 30 fictional competitor pages × 10 versions (20 pricing, 10 changelog). Every version carries noise (footer date, tracking parameters, A/B headline, cookie banner, nonce, testimonial order); about 3 in 10 also carry one real change: price, new feature, removed feature, new plan, terms | The exact meaningful changes per version, silence on noise-only versions |
+| CI gap corpus | CI-2 | 98 cases per seed (100 graded changes): CI-1 change records (`VersionReport` as JSON) with the page-registry entry (competitor, watched address) or none. Classes: in-lane ships by a competitor the bar's Beat line names (pricing and changelog shapes), in-lane ships by another known competitor, out-of-lane and unknown features, near-match traps (feature case, extra word; competitor case), in-lane removals, removed plans, price rises, cuts and negatives, new plans, terms changes, CI-1 review flags and rewritten changelogs, missing registry entries and unusable addresses (dependency failures), unknown competitors, null reports (baseline, no change, refused) and multi-change reports | Per change: decision (propose / no_gap / andre_decides), agent, bar id, competitor, evidence address. The labels are SYNTHETIC (this lane's reading of the spec's rules), not Andre's calls |
 | SEO local: citation network | SEO-L4 | 200 businesses, each with an owner-confirmed record and 15–40 listings across 40 fictional directories. Listings are correct, correct with formatting-only differences (St./Street, suite styles, phone punctuation, a toll-free number the owner also lists, case, http/https/www), or carry one fault: wrong name, wrong address, wrong phone, or marked closed. 1 business in 10 is all-correct | A verdict per listing |
 | SEO local: listing sync | SEO-L1 | 60 businesses × 5 platforms (GBP, Apple, Bing, Yelp, Facebook) against the client-approved record: in sync, drifted (edited by a platform, the public or an aggregator), hand-edited by the OWNER after the last sync, or the platform API failing mid-sync. Traps: the phone in national format (formatting only) and an owner edit made before the last sync (already reconciled) | Per platform: no action / update with approval / surface the conflict (never overwrite the owner) / report the platform error (never mark synced), and the fields involved |
 | SEO local: review requests | SEO-L6 | 300 scenarios: 120 clean sends and 180 that must be refused: no real transaction, SMS without SMS consent, opted out, review gating (an audience filter), an incentive, suggested review text, "contact us instead of posting", and 20 with two violations at once. Traps: "feel free to tell us" is not an incentive; no SMS consent does not block an email | send / refuse and every reason (FTC 16 CFR Part 465; Google's ban on selectively asking happy customers) |
@@ -525,3 +526,23 @@ module), so it is byte-identical on every Python version and platform.
   from all three would be missed in all three.
   Topic tagging is upstream: every claim arrives tagged with the topic it states; a mis-tagged claim is out of scope.
   Only the two seo_l3 files are pinned in `seeds/dev.json` (re-pinned for AEGIS rounds 1 to 5 and the lead ruling on service areas); no other set changed.
+
+## CI-2 gap corpus (Nov 29 2026): how the answers are proven
+- `poolgen/ci_gaps.py` plants each case by class and writes the graded call from the class it planted (which bar
+  the feature belongs to, whether the competitor is on that bar's Beat line, which dependency it broke). It never runs
+  a rule. Its parity world (`BARS`, `OUT_OF_LANE`) is the CI-2 parity table drafted from the MVP spec's Beat lines;
+  `services/seo-py/tests/test_gap_analyst.py` checks the agent's committed table equals it.
+- `poolgen/ci_gaps_oracle.py` re-derives every row from the case alone, with its own copy of the lanes (feature to
+  bar), its own address check (a strict pattern and a credential-key list of its own) and its own rule order. It
+  imports only `common`.
+- `tests/test_ci_gaps.py` checks: determinism; the class counts on the DEV seeds and a fresh seed; at least 50 graded
+  changes per seed; every decision and every CI-1 change type graded; fixture labels and fictional hosts; the key
+  proven on the DEV seeds and a fresh seed; a change to any row field, a missing or extra row and an unlabelled case
+  caught; the oracle and generator lanes equal; negative controls: corrupted cases, and oracles that ignore CI-1's
+  review flag, fold the case of a feature or a competitor, or accept any address all disagree with the key.
+- **Not generated** (the shared fixture scan allows printable ASCII and the Spanish letters only, and reads a
+  domain-shaped name as a real host): look-alike and invisible characters, and the competitor "Smith.ai". The
+  agent's printable-ASCII rule and that table entry are covered by `services/seo-py/tests/test_gap_analyst.py`.
+- **The labels are synthetic.** They encode this lane's reading of the spec, so 100% agreement here proves the agent
+  implements those rules, not that the rules match Andre's judgement. The real bar is agreement with Andre's own
+  calls, which needs his grading before live use.
