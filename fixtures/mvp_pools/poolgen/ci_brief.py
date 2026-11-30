@@ -36,15 +36,19 @@ price-rise lines each, so the 450-word cap must overflow):
   still urgent, the plan line held for a person);
 - multi-version weeks (a page changed in more than one version; one line per item, its NET change over the week):
   a price back where it started (not urgent), three lower prices (one urgent line), up then down (urgent only when
-  it ends below the start), a plan, a lane feature on a plan and a lane changelog entry each listed and then not
-  (not urgent), a cut on a plan a later version delists (the plan's line, not urgent), a cut that a later
-  ``needs_review`` version moves back (held for a person, still urgent), and two versions that do not agree (held,
-  still urgent);
+  it ends below the start), a lane feature on a plan and a lane changelog entry each listed and then not (not
+  urgent), a cut that a later ``needs_review`` version moves back (held for a person, still urgent), and two versions
+  that do not agree (held, still urgent);
+- held whole (lead ruling ci-3-r4): a page whose v3 is compared with a v2 missing from the bundle (one person_checks
+  line, its cut alerted with no detail), a plan removed, listed again and then cut, a cut on a plan later delisted
+  and a plan listed then removed (each held per plan, one person_checks line; a cut alerted with no detail), and a
+  version where one plan is held by a review and another by disagreeing versions (two urgent lines, never merged);
 - malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
   an event with an unknown kind, a registry entry with no competitor name (its change then has no page), a report
   whose change carries an extra field, and two events under one id with different amounts (both dropped).
 
-The key per bundle: urgent lines (class and source ids), every line (section and source ids, in briefing order),
+The key per bundle: urgent lines (class and source ids) then the held pages' and plans' alerts (class and source
+ids, by source ids), every line (section and source ids, in briefing order),
 the urgent records alerted with no link (class and source id; an item changed in several versions is one
 alert, keyed by its smallest source id), dropped records (id and code), duplicate ids, and the
 counts. It is written from what was planted, never from text.
@@ -86,7 +90,8 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "review_proposal", "long_reason", "long_competitor", "overlong_competitor", "domain_competitor",
          "bad_proposal", "bad_event", "bad_page", "bad_report", "conflict_event", "held_plan", "held_feature",
          "p_quote", "frag_link", "upper_link", "cred_link", "week_revert", "week_cuts", "week_updown",
-         "week_plan_blip", "week_feature_blip", "week_entry_blip", "week_cut_delist", "week_review", "week_disagree")
+         "week_plan_blip", "week_feature_blip", "week_entry_blip", "week_cut_delist", "week_review", "week_disagree",
+         "week_gap", "week_relist", "week_two_reasons")
 LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
               ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
                "hours. " * 3).strip())
@@ -96,7 +101,7 @@ class _Bundle:
     def __init__(self, seed: str, i: int, s: Stream) -> None:
         self.seed, self.i, self.s = seed, i, s
         self.pages, self.reports, self.proposals, self.events = [], [], [], []
-        self.lines, self.dropped, self.duplicates, self.unlinked = [], [], [], []
+        self.lines, self.dropped, self.duplicates, self.unlinked, self.alerts = [], [], [], [], []
         self.counts = {"baseline": 0, "no_change": 0, "refused": 0, "no_gap": 0}
         self.n = 0
         self.names = s.shuffled(NAMES)
@@ -147,6 +152,10 @@ class _Bundle:
 
     def line(self, section: str, ids: list, urgent: object = None) -> None:
         self.lines.append({"section": section, "source_ids": sorted(ids), "urgent": urgent})
+
+    def alert(self, urgent: str, ids: list) -> None:
+        """A held page or plan's alert with no detail (its line is in "person_checks")."""
+        self.alerts.append({"class": urgent, "source_ids": sorted(ids)})
 
     def proposal(self, cid: str, comp: str, url: str, decision: str, **over) -> str:
         pid = common.opaque_id("prop", self.seed, self.i, self._next())
@@ -391,9 +400,10 @@ def _plant(b: _Bundle, kind: str) -> None:
         elif kind == "week_disagree":                   # the second version does not start where the first ended
             ids = b.week(pid, [[move(old, old - step)], [move(old - step + 5, old - 2 * step)]])
             b.line("urgent", ids[0] + ids[1], "price_cut")
-        elif kind == "week_cut_delist":                 # a cut on a plan the latest version no longer lists
+        elif kind == "week_cut_delist":                 # a cut on a plan later delisted: held per plan, alerted
             ids = b.week(pid, [[move(old, old - step)], [{"type": "removed_plan", "plan": plan}]])
-            b.line("changes", ids[0] + ids[1])
+            b.line("person_checks", ids[0] + ids[1])
+            b.alert("price_cut", ids[0])
         else:                                           # a cut, then a version a person checks moves it back
             ids = b.week(pid, [[move(old, old - step)]])
             rid = b.report(pid, 2, "needs_review", [move(old - step, old)], [R_REST], 1)
@@ -410,7 +420,37 @@ def _plant(b: _Bundle, kind: str) -> None:
             pair = [{"type": "new_feature", **where, "feature": feature},
                     {"type": "removed_feature", **where, "feature": feature}]
         ids = b.week(pid, [[pair[0]], [pair[1]]])
-        b.line("changes", ids[0] + ids[1])                 # listed, then not: one line, never urgent
+        # listed, then not: one line, never urgent (a plan listed then removed is held per plan)
+        b.line("person_checks" if kind == "week_plan_blip" else "changes", ids[0] + ids[1])
+    elif kind in ("week_gap", "week_relist", "week_two_reasons"):
+        pid, _, _ = b.page()
+        plan, old = s.pick(PLANS), 109 + 10 * s.below(30)
+        other = PLANS[(PLANS.index(plan) + 1) % len(PLANS)]
+        if kind == "week_gap":                          # v2 is not in the bundle: the page's items are not stated
+            b.report(pid, 0, "baseline", [], [], None)
+            b.counts["baseline"] += 1
+            a = b.report(pid, 1, "changed", [{"type": "price_change", "plan": plan, "from": old, "to": old - 20}], [], 0)
+            z = b.report(pid, 3, "changed", [{"type": "price_change", "plan": plan, "from": old - 10, "to": old}], [], 2)
+            b.line("person_checks", [f"{a}#0", f"{z}#0"])
+            b.alert("price_cut", [f"{a}#0"])
+        elif kind == "week_relist":                     # removed, listed again, then cut: held per plan, alerted
+            ids = b.week(pid, [[{"type": "removed_plan", "plan": plan}], [{"type": "new_plan", "plan": plan}],
+                               [{"type": "price_change", "plan": plan, "from": old, "to": old - 30}]])
+            b.line("person_checks", ids[0] + ids[1] + ids[2])
+            b.alert("price_cut", ids[2])
+        else:                                           # a review on one plan, disagreeing versions on another
+            b.report(pid, 0, "baseline", [], [], None)
+            b.counts["baseline"] += 1
+            v1 = b.report(pid, 1, "changed", [{"type": "price_change", "plan": plan, "from": old, "to": old - 10},
+                                              {"type": "price_change", "plan": other, "from": old, "to": old - 20}], [], 0)
+            v2 = b.report(pid, 2, "needs_review", [{"type": "price_change", "plan": plan, "from": old - 10,
+                                                    "to": old - 15}], [R_REST], 1)
+            v3 = b.report(pid, 3, "changed", [{"type": "price_change", "plan": plan, "from": old - 15, "to": old - 25},
+                                              {"type": "price_change", "plan": other, "from": old - 15, "to": old - 30}],
+                          [], 2)
+            b.line("urgent", [f"{v1}#0", f"{v3}#0"], "price_cut")
+            b.line("urgent", [f"{v1}#1", f"{v3}#1"], "price_cut")
+            b.line("person_checks", [v2])
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)
@@ -433,7 +473,8 @@ def _key(b: _Bundle, bundle_id: str) -> dict:
     order = {sec: n for n, sec in enumerate(SECTIONS)}
     lines = sorted(b.lines, key=lambda x: (order[x["section"]], x["source_ids"][0]))
     return {"bundle_id": bundle_id,
-            "urgent": [{"class": x["urgent"], "source_ids": x["source_ids"]} for x in lines if x["urgent"]],
+            "urgent": [{"class": x["urgent"], "source_ids": x["source_ids"]} for x in lines if x["urgent"]] +
+            sorted(b.alerts, key=lambda a: a["source_ids"]),
             "lines": [{"section": x["section"], "source_ids": x["source_ids"]} for x in lines],
             "dropped": sorted(b.dropped, key=lambda d: (d["source_id"], d["code"])),
             "duplicates": sorted(b.duplicates), "counts": dict(b.counts),

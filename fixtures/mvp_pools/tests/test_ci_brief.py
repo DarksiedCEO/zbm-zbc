@@ -129,6 +129,37 @@ class Planted(unittest.TestCase):
                     self.assertIn(f"{rid}#0", urgent_ids)
 
 
+class RoundFour(unittest.TestCase):
+    def test_gaps_relists_and_two_hold_reasons_on_every_seed(self):
+        """Ruling ci-3-r4: a page with a version missing (one held line, alerted), a plan removed and listed again
+        (held per plan, alerted), a cut on a plan later delisted (held per plan, alerted) and two held reasons in one
+        version (two lines) are planted on every seed."""
+        for seed, (bundles, key) in DATA.items():
+            with self.subTest(seed=seed):
+                gaps = [r for b in bundles for r in b["reports"] if r["status"] == "changed" and
+                        r["compared_to"] not in {x["version"] for x in b["reports"] if x["page_id"] == r["page_id"]}]
+                self.assertTrue(gaps)
+                held_alerts = [u for k in key for u in k["urgent"] if not any(
+                    u["source_ids"] == x["source_ids"] for x in k["lines"] if x["section"] == "urgent")]
+                self.assertTrue(held_alerts)
+                for k in key:
+                    person = [x["source_ids"] for x in k["lines"] if x["section"] == "person_checks"]
+                    for u in k["urgent"]:
+                        if u in held_alerts:
+                            self.assertTrue(any(set(u["source_ids"]) <= set(ids) for ids in person))
+                two = [k for k in key if any(
+                    a["section"] == b["section"] == "urgent" and a is not b and
+                    {i.split("#")[0] for i in a["source_ids"]} == {i.split("#")[0] for i in b["source_ids"]}
+                    for a in k["lines"] for b in k["lines"])]
+                self.assertTrue(two)
+
+    def test_a_parity_name_followed_by_a_path_or_a_dot_and_letter_keeps_its_shape(self):
+        for text in ("Import from Smith.ai/pricing", "see Smith.ai.com", "Podium.com/x"):
+            self.assertFalse(ci_brief_oracle.clean_text(text, (set(), set())), text)
+        for text in ("Import from Smith.ai", "Smith.ai. Next", "Smith.ai, then Podium."):
+            self.assertTrue(ci_brief_oracle.clean_text(text, (set(), set())), text)
+
+
 class Proven(unittest.TestCase):
     def test_key_is_proven_on_every_seed(self):
         for seed, (bundles, key) in DATA.items():
@@ -187,6 +218,18 @@ class NegativeControls(unittest.TestCase):
         """Every change its own item (no netting over versions, no folding into a delisted plan) disagrees."""
         real = ci_brief_oracle.item_of
         self.assertTrue(self._disagrees("item_of", lambda c: None if real(c) is None else (*real(c), id(c))))
+
+    def test_no_chain_completeness_rule(self):
+        """Ruling ci-3-r4 item 1: an oracle that nets items across a gap in the chain disagrees with the key."""
+        self.assertTrue(self._disagrees("chain_complete", lambda rs: True))
+
+    def test_no_plan_hold_rule(self):
+        """Ruling ci-3-r4 item 1: an oracle that nets the items of a delisted or relisted plan disagrees."""
+        self.assertTrue(self._disagrees("plan_held", lambda moves, has_items: None))
+
+    def test_held_reasons_merged(self):
+        """Ruling ci-3-r4 item 2: an oracle that merges a review hold and a disagreement hold disagrees."""
+        self.assertTrue(self._disagrees("hold_reason", lambda under_review: "held"))
 
     def test_every_record_well_formed(self):
         for rule in ("report_ok", "proposal_ok", "event_ok"):

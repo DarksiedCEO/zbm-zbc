@@ -80,8 +80,8 @@ Must-nevers, enforced in code:
   printable, hold no withheld page id (below) outside a registered competitor name, and, once CI-2's parity
   competitor names are set aside, hold no host shape (dotted labels ending in a label of two or more letters: ``rival.io``, ``schema.org``; not ``e.g.``) and no
   path shape (a ``/`` opening a word, or two ``/`` around one step: ``/pricing``, ``a/b/c``; not ``+/-1`` or
-  ``allow/block``); for the shape checks each parity name is read as one letter, so ``Podium.com`` keeps its host
-  shape. A change line with any field that fails becomes "a person checks" naming only the page id (``held``, still
+  ``allow/block``); for the shape checks a parity name is read as one letter only where it is not followed by ``/``
+  or by ``.`` and a letter, so ``Podium.com`` and ``Smith.ai/pricing`` keep their host shape and are refused. A change line with any field that fails becomes "a person checks" naming only the page id (``held``, still
   urgent when its class is); so does a proposal whose competitor, agent or bar id fails. A CI-2 reason or suggested
   bar is withheld alone ("... is withheld here; a person reads it with the bundle") and the rest of its line printed
   when it fails that rule, when it names a plan the plan rule refuses (any plan in the bundle's changes), or when its
@@ -99,32 +99,47 @@ Must-nevers, enforced in code:
   of its changes is held with it: counted on that line, its id among the line's sources, never printed.
 - **never send.** ``send`` returns a refusal and does nothing else.
 
-**No line states a page's current state that a later version in the same bundle contradicts.** The changes of
-``changed`` and ``needs_review`` reports are grouped by item, on their page: a plan's price, a plan, a feature on a
-plan, a changelog entry's feature, the terms. Each item with a change on a ``changed`` report is one line on its NET
-change over the bundle's versions, in version order, from the earliest change's "from" to the latest change's "to":
-"now lists" always states the latest version. A price back where it started reads "listed the "P" plan at $79/mo
-during the week and now lists $109/mo again" (every number a record's); a net price change reads "now lists the "P"
-plan at $b/mo, was $a/mo", plus "; in between it listed ..." when there were more versions. A plan, a feature on a
-plan or a changelog entry listed and then not (or the other way round) says so in one line ("listed a plan "P"
-during the week and no longer lists it", "lists "F" as shipped on its changelog, then lists it as removed on its
+**Only what is provably simple is netted** (lead ruling ci-3-r4 item 1). A page's changes are read only when its
+versions in this bundle form one complete chain: every version CI-1 read (not ``refused``, and not the unreadable
+form: no compared version, CI-1's one unreadable reason, no changes) is compared with the version read just before it
+in this bundle, and the first one read is a baseline or is compared with a version that is not in the bundle at all
+(the week's starting point). On an incomplete chain nothing about the page's items is stated: one held line for the
+page ("this week's captures of this page are incomplete ...; a person checks"), and one alert per urgent class its
+``changed`` versions carry, with the link and no number, price, plan or feature: "URGENT (<class>): <competitor> — a
+person checks this week's captures." (the competitor printed only when printable and digit-free, else "a watched
+page", as in a link-unusable alert); its ``needs_review`` reports keep their own lines.
+
+On a complete chain the changes of ``changed`` and ``needs_review`` reports are grouped by item, on their page: a
+plan's price, a plan, a feature on a plan, a changelog entry's feature, the terms. A plan delisted or relisted in the
+week (its listing changes include a removal, unless that single removal is all the week says of the plan) is held
+per plan, with every item of that plan: one line naming the plan when the plan rule prints it ("its "P" plan was
+removed and listed again this week" / "was listed and then removed this week" / "was removed this week", "so the
+plan's price and features this week are not stated; a person checks"), and one alert per urgent class among its
+changes, numberless as above ("... a person checks this week's changes to one of its plans."). Every other item
+with a change on a ``changed`` report is one line on its NET change, in version order, from the earliest change's
+"from" to the latest change's "to": "now lists" always states the latest version and "was" only ever the earliest
+"from" of that complete chain. A price back where it started reads "listed the "P" plan at $79/mo during the week
+and now lists $109/mo again" (every number a record's); a net price change reads "now lists the "P" plan at $b/mo,
+was $a/mo", plus "; in between it listed ..." when there were more versions. A plan reaching this rule has one
+listing change ("now lists a plan "P"", "no longer lists the "P" plan"). A feature on a plan or a changelog entry
+listed and then not (or the other way round) says so in one line ("listed "F" on its "P" plan during
+the week and no longer lists it", "lists "F" as shipped on its changelog, then lists it as removed on its
 changelog"); terms back where they started likewise. Such a line is never urgent. Held instead, naming only the page
-id ("a person checks"): an item that a ``needs_review`` version also changes (anywhere in the week; those changes are
-never stated), a changelog entry when a later version's changelog is rewritten, and an item whose versions do not
-agree (a change not starting where the one before it ended); a held item keeps each change's own urgent class, so
-an urgent change still alerts, with no names. A plan's price or feature item is not stated on its own when a version
-at or after the item's latest change lists or delists that plan (the latest version lists no such price, or one the
-records do not give: CI-1's new plan carries no price): it joins the plan's line, which is not urgent unless it is
-held; a plan delisted and listed again in the week goes to a person ("its price and features this week are not
-stated here").
+id ("a person checks"), each reason its own line: an item that a ``needs_review`` version also changes (anywhere in
+the week; those changes are never stated), a changelog entry when a later version's changelog is rewritten, and an
+item whose versions do not agree (a change not starting where the one before it ended); such a held item keeps each
+change's own urgent class, so an urgent change still alerts, with no names.
 
 Lines, in this order of sections (within a section, by the smallest source id):
 1. Urgent: an item whose net change is a lower price; a feature in ``lane.ours`` on a plan that the latest version
    lists and the earliest did not; a changelog entry in ``lane.ours`` whose first and latest entries this week both
-   read "Shipped:" (all only from ``changed`` reports); a held item with a change of either class; every event. Each urgent line is also one alert of at most 60 words (a fixed short form, "an
-   item is too long for an alert", with no names, replaces any alert that would be longer). A held urgent line
-   stays urgent and alerts with its held text (no names). ``alerts`` lists the line alerts in line order, then the
-   link-unusable alerts by source id (``Alert.url`` None; one per item and class, with every source id).
+   read "Shipped:" (all only from ``changed`` reports); a held item (review, rewrite, disagreeing versions, or a
+   field the briefing will not print) with a change of either class; every event. Each urgent line is also one
+   alert of at most 60 words (a fixed short form, "an item is too long for an alert", with no names, replaces any
+   alert that would be longer). A held urgent line stays urgent and alerts with its held text (no names).
+   ``alerts`` lists the line alerts in line order, then the numberless alerts of held pages and plans by source ids
+   (with the link; one per page or plan and class), then the link-unusable alerts by source id (``Alert.url``
+   None; one per item, page or plan and class, with every source id).
 2. Changes: every other net change (a price rise or a price back where it started, a feature in ``lane.not_ours``,
    a feature or plan no longer listed, a plan now listed, a terms change, anything listed and then not). Change lines
    say what the page now lists against the earliest version compared ("now lists", "no longer lists", "was"), never
@@ -136,14 +151,15 @@ Lines, in this order of sections (within a section, by the smallest source id):
    reason: <reason>" (verbatim, attributed, or withheld). ``no_gap`` is only counted.
 5. A person checks: one line per ``needs_review`` report (the line says how many changes are held, how many are of an
    urgent class and, when any, how many gap-analyst (CI-2) proposals are held with them); a feature now listed that is
-   in neither lane list; a plan delisted and listed again; held lines.
+   in neither lane list; a page whose chain is incomplete and a plan delisted or relisted (each line ends "; it
+   holds a change of an urgent class, alerted without detail." when it does); held lines with no urgent class.
 ``baseline``, ``no_change`` and ``refused`` reports make no line and are counted.
 
 Duplicates: an identical report, proposal or event given twice is used once (its id in ``duplicates``); when one id
 carries different content, every record with that id is dropped as ``malformed`` (one entry each), and so are a
 proposal and an event that share an id (report and change ids hold ``/``, which the other ids cannot). Change lines
 with the same text in the same section (the same competitor and the same net change on two pages; held lines of one
-report and class) and event lines with the same facts (kind, competitor, counterparty, amount) merge into one line
+report, class and reason, never two reasons) and event lines with the same facts (kind, competitor, counterparty, amount) merge into one line
 with every source id and the link of the smallest source id.
 
 The weekly text is capped at ``MAX_WORDS`` words (whitespace-separated tokens, links included): lines are shown in
@@ -276,7 +292,7 @@ class Briefing:
     bundle_id: str
     text: str               # the weekly briefing, at most MAX_WORDS words
     words: int
-    alerts: tuple           # Alert, one per urgent line
+    alerts: tuple           # Alert: one per urgent line, then held pages' and plans' alerts, then unlinked ones
     lines: tuple            # every Line, in briefing order (the full list; shown ones first)
     shown: int              # how many of ``lines`` are in ``text``
     dropped: tuple          # (source id, code), sorted; code is a key of DROP_REASONS
@@ -580,8 +596,9 @@ def printable_text(text: str, withheld: frozenset, names: frozenset = frozenset(
     """A longer quoted text (a feature, terms, CI-2's reason or suggested bar) the briefing prints: printable; holding
     none of the withheld page ids once the registered competitor names (``names``: the registry's printable names) are
     set aside (such a name is printed anyway, so a withheld id inside one reveals nothing new); and, once CI-2's
-    parity-table competitor names are set aside, no host shape and no path shape
-    (``_DOMAIN``, ``_PATH``) in what is left, each parity name read as one letter ("Podium.com" keeps its host shape)."""
+    parity-table competitor names are set aside, no host shape and no path shape (``_DOMAIN``, ``_PATH``) in what is
+    left. A parity name is read as one letter only where it is not followed by "/" or by "." and a letter, so
+    "Podium.com" and "Smith.ai/pricing" keep their host shape and are refused."""
     if not printable(text):
         return False
     hits = [pid for pid in withheld if pid in text]
@@ -591,9 +608,11 @@ def printable_text(text: str, withheld: frozenset, names: frozenset = frozenset(
         named = _set_aside(text, _longest_first(n for n in names if n in text), "\x00")
         if any(pid in named for pid in hits):
             return False
-    # a parity name becomes one letter, so a host or path built on it ("Podium.com", "Podium/a/b") still shows its
-    # shape, and a name followed by CI-2's citation tail ("Local Falcon/v1#0") reads as one word
-    rest = _set_aside(text, _PARITY_LONGEST_FIRST, "x")
+    # a parity name reads as one letter only where it is not followed by "/" or by "." and a letter (ruling ci-3-r4
+    # item 3), so "Smith.ai/pricing" and "Podium.com" keep their address shape and are refused
+    rest = text
+    for name in _PARITY_LONGEST_FIRST:
+        rest = re.sub(re.escape(name) + r"(?!/|\.[A-Za-z])", "x", rest)
     return _DOMAIN.search(rest) is None and _PATH.search(rest) is None
 
 
@@ -621,6 +640,34 @@ def _change_ref(pid: str, v: int, n: int, named: frozenset = frozenset()) -> str
     if pid in named:
         return f"change #{n} of page {quoted(pid)} version {v}"
     return "a change on that page (its id is withheld)"
+
+
+def _page_name(pid: str, named: frozenset = frozenset()) -> str:
+    """A page with no version: its id bare in the record-id form, quoted when it is a registered name, else withheld."""
+    if _ID.fullmatch(pid):
+        return f"Page {pid}"
+    if pid in named:
+        return f"Page {quoted(pid)}"
+    return "A watched page (its id is withheld)"
+
+
+def _complete(rs: list) -> bool:
+    """A page's versions in this bundle form one complete chain: each version CI-1 read (not refused, not unreadable)
+    is compared with the version read just before it in this bundle; the first one read is a baseline or is compared
+    with a version that is not in the bundle at all (the week's starting point)."""
+    present = {r["version"] for r in rs}
+    prev = None
+    for r in sorted(rs, key=lambda r: r["version"]):
+        if r["status"] == "refused" or (r["compared_to"] is None and r["reasons"] == (cw.R_UNREADABLE,)
+                                        and not r["changes"]):
+            continue                                    # CI-1 did not read it, and never compares with it
+        if prev is None:
+            if r["compared_to"] is not None and r["compared_to"] in present:
+                return False
+        elif r["compared_to"] != prev:
+            return False
+        prev = r["version"]
+    return True
 
 
 def _money(n: int) -> str:
@@ -676,7 +723,7 @@ def _lane_line(text: str, feature: str, lane_ours: frozenset, lane_not: frozense
             None)
 
 
-def _net(key: tuple, changes: list, comp: str, lane_ours: frozenset, lane_not: frozenset, folded: bool):
+def _net(key: tuple, changes: list, comp: str, lane_ours: frozenset, lane_not: frozenset):
     """One item's NET change over this bundle's versions, in version order: (section, text, urgent class, the quoted
     texts it prints), or None when the versions do not agree. "now lists" always states the latest version; an item
     that ends where it started says so ("... during the week and now lists ... again") and is never urgent. CI-1
@@ -718,16 +765,11 @@ def _net(key: tuple, changes: list, comp: str, lane_ours: frozenset, lane_not: f
         st = _states(changes, "new_plan")
         if st is None:
             return None
+        if len(st) != 2:                    # more than one listing change: a removal among them holds the plan first
+            return None
         plan = q(key[1])
-        if len(st) > 2 and st[0] == st[-1]:
-            text = (f"{comp} no longer listed the {plan} plan during the week and now lists it again." if st[0]
-                    else f"{comp} listed a plan {plan} during the week and no longer lists it.")
-        else:
-            text = f"{comp} now lists a plan {plan}." if st[-1] else f"{comp} no longer lists the {plan} plan."
-        if folded and st[-1]:
-            return ("person_checks", text[:-1] + "; its price and features this week are not stated here, so a person "
-                    "checks.", None, [])
-        return ("changes", text, None, [])
+        return ("changes", f"{comp} now lists a plan {plan}." if st[-1] else f"{comp} no longer lists the {plan} plan.",
+                None, [])
     st = _states(changes, "new_feature")                        # a feature on a plan
     if st is None:
         return None
@@ -792,14 +834,35 @@ def _alert(line: Line) -> Alert:
 
 UNLINKED_PAGE = "a watched page"
 UNLINKED_EVENT = "a news item"
+CAPTURES = "a person checks this week's captures"
+PLANS_HELD = "a person checks this week's changes to one of its plans"
+PLAN_RELISTED = "was removed and listed again this week"
+PLAN_LISTED_REMOVED = "was listed and then removed this week"
+PLAN_REMOVED = "was removed this week"
+HELD_REVIEW = "a version of this page that CI-1 asks a person to check changes the same item"
+HELD_DISAGREE = "this week's versions of this page do not agree on one item"
+HELD_TEXT = "a change holds a name or text the briefing will not print"
+
+
+def _who(name: Optional[str], fallback: str) -> str:
+    """The competitor an alert with no detail names: quoted when printable and digit-free, else the fallback."""
+    return quoted(name) if name is not None and printable_name(name) and not any(c.isdigit() for c in name) \
+        else fallback
+
+
+def _held_alert(uc: str, name: Optional[str], what: str, sids: list, url: str) -> Alert:
+    """A held page or plan with a change of an urgent class: one alert with its link and no number, price, plan or
+    feature, "URGENT (<class>): <competitor> — <what>. Source: <link>" (ruling ci-3-r4 item 1)."""
+    text = f"URGENT ({URGENT_LABELS[uc]}): {_who(name, UNLINKED_PAGE)} — {what}. Source: {url}"
+    if _words(text) > MAX_ALERT_WORDS:
+        text = f"URGENT ({URGENT_LABELS[uc]}): {UNLINKED_PAGE} — {what}. Source: {url}"
+    return Alert(text, uc, url, tuple(sorted(sids)))
 
 
 def _unlinked_alert(uc: str, name: Optional[str], fallback: str, sids: tuple) -> Alert:
     """An urgent record whose link is missing or unusable still alerts, with no link, no number and no other detail:
     only its class and the competitor's name (printed only when printable and digit-free, else the fallback)."""
-    who = quoted(name) if name is not None and printable_name(name) and not any(c.isdigit() for c in name) \
-        else fallback
-    text = f"URGENT ({URGENT_LABELS[uc]}): {who} — link unusable, a person checks"
+    text = f"URGENT ({URGENT_LABELS[uc]}): {_who(name, fallback)} — link unusable, a person checks"
     if _words(text) > MAX_ALERT_WORDS:
         text = f"URGENT ({URGENT_LABELS[uc]}): {fallback} — link unusable, a person checks"
     return Alert(text, uc, None, tuple(sorted(sids)))
@@ -857,6 +920,7 @@ def _brief(bundle: object) -> Briefing:
     change_at: dict = {}            # change id -> (its report, its place)
     held_proposals: dict = {}       # needs_review report id -> ids of the proposals held with it
     quiet: set = set()              # change ids whose CI-2 texts are withheld: superseded, or their line is held
+    held_plans: set = set()         # (page id, plan) held because the plan was delisted or relisted in the week
     # a page id equal to a registered competitor name (one the briefing prints) is not a secret: it is printed, and a
     # quoted text holding it only inside such a name is not withheld for it; any other page id outside the record-id
     # form is never printed and a quoted field holding it is withheld
@@ -879,47 +943,96 @@ def _brief(bundle: object) -> Briefing:
                 unlinked.append(_unlinked_alert(uc, page["competitor"] if page else None, UNLINKED_PAGE, tuple(ids)))
         return None
 
+    # ---- pages: a page's changes are stated only when its versions in this bundle form one complete chain
+    by_page: dict = {}
+    for r in reports:
+        by_page.setdefault(r["page_id"], []).append(r)
+    incomplete = {pid for pid, rs in by_page.items() if not _complete(rs)}
+    held_alerts: list = []          # Alert: a held page or plan with a change of an urgent class (no detail)
+
+    def hold(pid: str, key: tuple, live: list, text: str, what: str) -> None:
+        """One held line (a person checks) for ``live`` (changed-report members) and one numberless alert per
+        urgent class among them; with no usable link, the ids are dropped and each class alerts with no link."""
+        sids = sorted(m[4] for m in live)
+        by_class: dict = {}
+        for m in sorted(live, key=lambda m: m[4]):
+            by_class.setdefault(_urgent_class("changed", m[3], lane_ours), []).append(m[4])
+        parts = sorted(by_class.items(), key=lambda kv: kv[1][0])
+        page = link_of(pid, sids, parts)
+        if page is None:
+            return
+        if any(uc is not None for uc, _ in parts):
+            text = text[:-1] + "; it holds a change of an urgent class, alerted without detail."
+        for sid in sids:
+            raw.append((key, "person_checks", text, page["url"], sid, None))
+        held_alerts.extend(_held_alert(uc, page["competitor"], what, ids, page["url"]) for uc, ids in parts
+                           if uc is not None)
+
     # ---- items: every change of a changed or needs_review report, grouped by (page, item) in version order
     members: dict = {}              # (page id, item key) -> [(version, place, status, change, change id, report id)]
     rewrites: dict = {}             # page id -> versions whose changelog CI-1 found rewritten
     bad_plans: set = set()          # plan names the plan rule refuses: a CI-2 text naming one is withheld
+    gaps: dict = {}                 # incomplete page id -> its members
     for r in reports:
         for n, c in enumerate(r["changes"]):
-            change_at[change_id(r["page_id"], r["version"], n)] = (r, n)
+            cid = change_id(r["page_id"], r["version"], n)
+            change_at[cid] = (r, n)
             if "plan" in c and not printable_plan(c["plan"]):
                 bad_plans.add(c["plan"])
+            m = (r["version"], n, r["status"], c, cid, r["id"])
             key = _item_key(c)
-            if key is None:
+            if r["page_id"] in incomplete:
+                gaps.setdefault(r["page_id"], []).append(m)
+            elif key is None:
                 rewrites.setdefault(r["page_id"], []).append(r["version"])
             else:
-                members.setdefault((r["page_id"], key), []).append(
-                    (r["version"], n, r["status"], c, change_id(r["page_id"], r["version"], n), r["id"]))
+                members.setdefault((r["page_id"], key), []).append(m)
     for ms in members.values():
         ms.sort(key=lambda m: (m[0], m[1]))
-    # a plan's price or feature item whose plan is listed or delisted in the same or a later version is not stated on
-    # its own (the latest version lists no such price or feature, or lists one the records do not give): it joins the
-    # plan's line
-    folded: dict = {}
+
+    # an incomplete chain: nothing about the page's items is stated (ruling ci-3-r4 item 1)
+    for pid, ms in gaps.items():
+        quiet.update(m[4] for m in ms)
+        live = [m for m in ms if m[2] == "changed"]
+        if live:
+            hold(pid, ("captures", pid), live,
+                 f"{_page_name(pid, named)}: this week's captures of this page are incomplete (a version is compared "
+                 "with one that is not in this bundle), so its changes are not stated; a person checks.", CAPTURES)
+
+    # a plan delisted or relisted in the week: every item of that plan is held, per plan, with the true reason
+    planned = {(pid, key[1]) for pid, key in members if key[0] in ("price", "feature")}
     for (pid, key), ms in sorted(members.items(), key=lambda kv: kv[1][0][4]):
-        if key[0] in ("price", "feature"):
-            plan_ms = members.get((pid, ("plan", key[1])))
-            if plan_ms and plan_ms[-1][0] >= ms[-1][0]:
-                folded.setdefault((pid, ("plan", key[1])), []).extend(ms)
-                del members[(pid, key)]
+        if key[0] != "plan":
+            continue
+        types = [m[3]["type"] for m in ms]
+        if "removed_plan" not in types or (len(types) == 1 and (pid, key[1]) not in planned):
+            continue                        # never delisted, or delisted once with nothing else said of the plan
+        why = (PLAN_RELISTED if types[0] == "removed_plan" and "new_plan" in types else
+               PLAN_LISTED_REMOVED if "new_plan" in types else PLAN_REMOVED)
+        group = [m for (p2, k2), ms2 in members.items() if p2 == pid and k2[0] in ("plan", "price", "feature")
+                 and k2[1] == key[1] for m in ms2]
+        quiet.update(m[4] for m in group)
+        live = [m for m in group if m[2] == "changed"]
+        held_plans.add((pid, key[1]))
+        if live:
+            ref = f"its {quoted(key[1])} plan" if printable_plan(key[1]) else "a plan on it"
+            hold(pid, ("plan", pid, key[1], why), live,
+                 f"{_page_ref(pid, max(m[0] for m in live), named)}: {ref} {why}, so the plan's price and features "
+                 "this week are not stated; a person checks.", PLANS_HELD)
+    for k in [k for k in members if k[1][0] in ("plan", "price", "feature") and (k[0], k[1][1]) in held_plans]:
+        del members[k]
 
     for (pid, key), own in sorted(members.items(), key=lambda kv: kv[1][0][4]):
-        every = own + folded.get((pid, key), [])
-        live = sorted((m for m in every if m[2] == "changed"), key=lambda m: (m[0], m[1]))
+        live = [m for m in own if m[2] == "changed"]
         if not live:
             continue                                    # only review changes: the review line counts them
         sids = [m[4] for m in live]
         v, rid = live[-1][0], live[-1][5]
-        reviewed = any(m[2] != "changed" for m in every) or \
+        reviewed = any(m[2] != "changed" for m in own) or \
             (key[0] == "entry" and any(x > live[0][0] for x in rewrites.get(pid, ())))
         page = pages.get(pid)
         comp = page["competitor"] if page is not None else None
-        net = None if reviewed else _net(key, [m[3] for m in own if m[2] == "changed"], quoted(comp or "x"),
-                                          lane_ours, lane_not, bool(folded.get((pid, key))))
+        net = None if reviewed else _net(key, [m[3] for m in live], quoted(comp or "x"), lane_ours, lane_not)
         if net is None:                                 # held for a person: each change keeps its own class
             by_class: dict = {}
             for m in live:
@@ -927,17 +1040,16 @@ def _brief(bundle: object) -> Briefing:
             parts = sorted(by_class.items(), key=lambda kv: kv[1][0])
         else:
             parts = [(net[2], sids)]
-        if len(every) > 1 or net is None:
+        if len(own) > 1 or net is None:
             quiet.update(sids)
         page = link_of(pid, sids, parts)
         if page is None:
             continue
         if net is None:
-            why = ("a version of this page that CI-1 asks a person to check changes the same item" if reviewed
-                   else "this week's versions of this page do not agree on one item")
+            why = HELD_REVIEW if reviewed else HELD_DISAGREE
             for uc, ids in parts:
                 for sid in ids:
-                    raw.append((("chain", rid, uc), "urgent" if uc else "person_checks",
+                    raw.append((("chain", rid, uc, why), "urgent" if uc else "person_checks",
                                 f"{_page_ref(pid, v, named)}: {why}, so it is not stated; a person checks.",
                                 page["url"], sid, uc))
             continue
@@ -946,9 +1058,8 @@ def _brief(bundle: object) -> Briefing:
         if not (printable_name(comp) and plan_ok and all(printable_text(x, withheld, names) for x in texts)):
             quiet.update(sids)                          # held; an urgent class still alerts, with no names
             for sid in sids:
-                raw.append((("held", rid, uc), "urgent" if uc else "person_checks",
-                            f"{_page_ref(pid, v, named)}: a change holds a name or text the briefing will not print; "
-                            "a person checks.", page["url"], sid, uc))
+                raw.append((("held", rid, uc, HELD_TEXT), "urgent" if uc else "person_checks",
+                            f"{_page_ref(pid, v, named)}: {HELD_TEXT}; a person checks.", page["url"], sid, uc))
             continue
         for sid in sids:
             raw.append((("line", text), section, text, page["url"], sid, uc))
@@ -1035,7 +1146,8 @@ def _brief(bundle: object) -> Briefing:
 
     lines = _merge(raw)
     unlinked.sort(key=lambda a: a.source_ids)
-    alerts = tuple(_alert(x) for x in lines if x.section == "urgent") + tuple(unlinked)
+    held_alerts.sort(key=lambda a: a.source_ids)
+    alerts = tuple(_alert(x) for x in lines if x.section == "urgent") + tuple(held_alerts) + tuple(unlinked)
     text, shown = _render(bundle_id, week, lines, dropped, len(duplicates), counts, len(unlinked))
     return Briefing(bundle_id, text, _words(text), alerts, lines, shown, tuple(sorted(dropped)),
                     tuple(sorted(duplicates)), dict(counts))

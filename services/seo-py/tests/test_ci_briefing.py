@@ -1030,34 +1030,46 @@ def test_three_decreases_are_one_alert_on_the_net_change():
                       f"between it listed $99/mo, then $89/mo. Source: {URL}")
 
 
-def test_a_plan_that_appears_and_disappears_is_one_line_and_states_no_current_listing():
+def test_a_plan_listed_then_removed_or_removed_then_listed_is_held_per_plan_with_the_true_reason():
+    """Ruling ci-3-r4 item 1: a plan delisted or relisted in the week is held per plan, with its true reason."""
     reports, _, out = _chain("rival-p", "https://rival-p.test/pricing", [
         _pricing_html([("Pro", 99, ["Call tracking"])]),
         _pricing_html([("Pro", 99, ["Call tracking"]), ("Max", 199, ["AI receptionist"])]),
         _pricing_html([("Pro", 99, ["Call tracking"])])])
     assert [c["type"] for r in reports for c in r.changes] == ["new_plan", "removed_plan"]
     assert [(x.section, x.text) for x in out.lines if x.section != "andre_decides"] == [
-        ("changes", '"Podium" listed a plan "Max" during the week and no longer lists it.')]
+        ("person_checks", 'Page rival-p version 2: its "Max" plan was listed and then removed this week, so the '
+         "plan's price and features this week are not stated; a person checks.")]
     assert out.alerts == ()
-    # and the other way round: delisted, then listed again
     out = cb.brief(bundle([rep(changes=[{"type": "removed_plan", "plan": "Max"}]),
                            rep(version=2, changes=[{"type": "new_plan", "plan": "Max"}])]))
-    assert [x.text for x in out.lines] == ['"Rival Oak" no longer listed the "Max" plan during the week and now lists it '
-                                           "again."]
+    assert [x.text for x in out.lines] == ['Page page-1 version 2: its "Max" plan was removed and listed again this '
+                                           "week, so the plan's price and features this week are not stated; a person "
+                                           "checks."]
 
 
-def test_a_cut_on_a_plan_later_delisted_joins_the_plan_line_and_never_alerts():
+def test_a_plan_removed_once_with_nothing_else_said_of_it_is_stated():
+    out = cb.brief(bundle([rep(changes=[{"type": "removed_plan", "plan": "Max"}])]))
+    assert [(x.section, x.text) for x in out.lines] == [("changes", '"Rival Oak" no longer lists the "Max" plan.')]
+
+
+def test_a_cut_on_a_plan_later_delisted_is_held_per_plan_and_alerts_without_numbers():
     out = cb.brief(bundle([rep(changes=[price(109, 79)]), rep(version=2, changes=[{"type": "removed_plan", "plan": "Pro"}])]))
-    assert out.alerts == ()
     assert [(x.section, x.text, x.source_ids) for x in out.lines] == [
-        ("changes", '"Rival Oak" no longer lists the "Pro" plan.', ("page-1/v1#0", "page-1/v2#0"))]
+        ("person_checks", 'Page page-1 version 2: its "Pro" plan was removed this week, so the plan\'s price and '
+         "features this week are not stated; a person checks; it holds a change of an urgent class, alerted without "
+         "detail.", ("page-1/v1#0", "page-1/v2#0"))]
+    assert [(a.text, a.url, a.source_ids) for a in out.alerts] == [
+        ('URGENT (lower listed price): "Rival Oak" \u2014 a person checks this week\'s changes to one of its plans. '
+         f"Source: {URL}", URL, ("page-1/v1#0",))]
     # delisted and listed again: CI-1's new_plan carries no price, so none is stated and a person checks
     out = cb.brief(bundle([rep(changes=[price(109, 79)]), rep(version=2, changes=[{"type": "removed_plan", "plan": "Pro"}]),
                            rep(version=3, changes=[{"type": "new_plan", "plan": "Pro"}])]))
-    assert out.alerts == () and "$" not in out.lines[0].text
-    assert [(x.section, x.source_ids) for x in out.lines] == [
+    assert "$" not in out.text and [(x.section, x.source_ids) for x in out.lines] == [
         ("person_checks", ("page-1/v1#0", "page-1/v2#0", "page-1/v3#0"))]
-    assert "its price and features this week are not stated here" in out.lines[0].text
+    assert 'its "Pro" plan was removed and listed again this week' in out.lines[0].text
+    assert [a.urgent_class for a in out.alerts] == ["price_cut"] and not re.search(r"\d", out.alerts[0].text.split(
+        " Source: ")[0])
 
 
 def test_a_lane_feature_listed_then_removed_is_not_urgent():
@@ -1180,3 +1192,176 @@ def test_setting_names_aside_never_lets_a_host_or_path_through():
     assert cb.printable_text("(CI-1 change Local Falcon/v1#0)", frozenset({"Local Falcon"}), frozenset({"Local Falcon"}))
     assert not cb.printable_text("(CI-1 change Local Falcon/v1#0)", frozenset({"Local Falcon"}), frozenset())
     assert not cb.printable_text("a rival c here", withheld, frozenset({"Podium"}))
+
+
+# ---------------------------------------------------------------- AEGIS round 4 (lead ruling ci-3-r4)
+def _real(pid, url, seq, keep=None, comp="Podium", extra=None):
+    """Real CI-1 over one pricing page's versions -> real CI-2 -> CI-3; ``keep`` the versions put in the bundle."""
+    snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": pid, "url": url, "version": v,
+              "html": _pricing_html(p).replace("<p class=", (extra or {}).get(v, "") + "<p class=")}
+             for v, p in enumerate(seq)]
+    reports = [r for r in cw.watch(snaps) if keep is None or r.version in keep]
+    pages = {pid: {"competitor": comp, "url": url}}
+    props = ga.analyse(list(reports), pages)
+    b = bundle(reports, proposals=[dict(p.__dict__) for p in props])
+    b["pages"] = pages
+    return reports, cb.brief(b)
+
+
+def _no_number_before_source(alert):
+    return not re.search(r"\d", alert.text.split(" Source: ")[0])
+
+
+def test_aegis_r4_repro_relist_is_held_with_its_true_reason_not_disagree():
+    """rt-inquisitor relist_disagree.py: Pro $39, $45, delisted, listed again at $79, $69, a complete chain. Held per
+    plan as removed and listed again (never "do not agree"); the v4 cut alerts with no number."""
+    url = "https://rival-a.test/pricing"
+    seq = [[("Pro", 39, []), ("Team", 50, [])], [("Pro", 45, []), ("Team", 50, [])], [("Team", 50, [])],
+           [("Pro", 79, []), ("Team", 50, [])], [("Pro", 69, []), ("Team", 50, [])]]
+    reports, out = _real("rival-a", url, seq)
+    assert all(r.compared_to == r.version - 1 for r in reports[1:])
+    assert "do not agree" not in out.text and "$" not in out.text
+    held = [x for x in out.lines if x.section == "person_checks"]
+    assert [x.text for x in held] == ['Page rival-a version 4: its "Pro" plan was removed and listed again this week, '
+                                      "so the plan's price and features this week are not stated; a person checks; it "
+                                      "holds a change of an urgent class, alerted without detail."]
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("price_cut", ("rival-a/v4#0",))]
+    assert all(_no_number_before_source(a) and a.url == url for a in out.alerts)
+    assert all("CI-2's reason:" not in x.text for x in out.lines)
+
+
+def test_aegis_r4_repro_a_gap_in_the_chain_states_nothing_about_the_page():
+    """rt-inquisitor gap_plan_stale.py: v2 missing from the bundle (v3 is compared with it). Nothing about the page's
+    items is stated: one held line for the page, one numberless alert for the urgent class its versions carry."""
+    url = "https://rival-a.test/pricing"
+    seq = [[("Pro", 79, ["Call tracking"]), ("Team", 50, [])], [("Team", 50, [])],
+           [("Pro", 79, ["Call tracking"]), ("Team", 50, [])], [("Pro", 69, ["Call tracking"]), ("Team", 50, [])]]
+    _, out = _real("rival-a", url, seq, keep={0, 1, 3})
+    assert "now lists" not in out.text and "no longer lists" not in out.text and "$" not in out.text
+    assert [(x.section, x.text, x.source_ids) for x in out.lines if x.section != "andre_decides"] == [
+        ("person_checks", "Page rival-a: this week's captures of this page are incomplete (a version is compared with "
+         "one that is not in this bundle), so its changes are not stated; a person checks; it holds a change of an "
+         "urgent class, alerted without detail.", ("rival-a/v1#0", "rival-a/v3#0"))]
+    assert [(a.text, a.source_ids) for a in out.alerts] == [
+        ("URGENT (lower listed price): \"Podium\" — a person checks this week's captures. Source: " + url,
+         ("rival-a/v3#0",))]
+    assert "CI-2's reason is withheld here" in out.text
+
+
+def test_aegis_r4_repro_relist_then_price_states_no_was_and_no_net_cut():
+    """rt-inquisitor relist_then_price.py: Pro $39, delisted, listed again at $79, $69. No "was $79" and no numbered
+    lower-price line; the plan is held per plan and its recorded $79 -> $69 change alerts with no number. (The repro's
+    marker counts any price-cut alert; this one is the ruling's numberless alert on a held plan.)"""
+    url = "https://rival-a.test/pricing"
+    seq = [[("Pro", 39, []), ("Team", 50, [])], [("Team", 50, [])], [("Pro", 79, []), ("Team", 50, [])],
+           [("Pro", 69, []), ("Team", 50, [])]]
+    _, out = _real("rival-a", url, seq)
+    assert "was $" not in out.text and not [x for x in out.lines if x.section in ("urgent", "changes")]
+    assert [x.section for x in out.lines if x.section != "andre_decides"] == ["person_checks"]
+    assert "removed and listed again" in out.text
+    assert all(_no_number_before_source(a) and a.url == url for a in out.alerts)
+
+
+def test_aegis_r4_repro_held_lines_of_different_reasons_never_merge():
+    """rt-inquisitor merged_hold_reason.py (ruling ci-3-r4 item 2): on a complete chain, Pro changed by a review and
+    Team's versions not agreeing, both last changed in v3 and both of the price class, are two held lines, each with
+    its own reason and only its own ids."""
+    review = rep(version=2, status="needs_review", changes=[price(90, 85)], reasons=[cw.R_REST], compared_to=1)
+    out = cb.brief(bundle([rep(changes=[price(100, 90), price(50, 40, plan="Team")]), review,
+                           rep(version=3, changes=[price(85, 80), price(45, 35, plan="Team")])]))
+    urgent = [(x.text.split(": ", 1)[1], x.source_ids) for x in out.lines if x.section == "urgent"]
+    assert urgent == [
+        ("a version of this page that CI-1 asks a person to check changes the same item, so it is not stated; a person "
+         "checks.", ("page-1/v1#0", "page-1/v3#0")),
+        ("this week's versions of this page do not agree on one item, so it is not stated; a person checks.",
+         ("page-1/v1#1", "page-1/v3#1"))]
+    # the real repro (v3 missing from the bundle) is an incomplete chain: the page is held whole
+    url = "https://rival-a.test/pricing"
+    promo = '<div class="promo">Holiday promo</div>'
+    seq = [[("Pro", 100, []), ("Team", 50, [])], [("Pro", 90, []), ("Team", 40, [])], [("Pro", 85, []), ("Team", 40, [])],
+           [("Pro", 85, []), ("Team", 45, [])], [("Pro", 80, []), ("Team", 35, [])]]
+    _, out = _real("rival-a", url, seq, keep={0, 1, 2, 4}, extra={2: promo, 3: promo, 4: promo})
+    assert "asks a person to check changes the same item" not in out.text
+    assert "this week's captures of this page are incomplete" in out.text
+
+
+def test_aegis_r4_repro_a_parity_name_followed_by_a_path_or_dot_is_refused():
+    """rt-inquisitor parity_path_link.py (ruling ci-3-r4 item 3): "Smith.ai/pricing" is link-like and never printed."""
+    url = "https://rival-s.test/changelog"
+    feature = "Import from Smith.ai/pricing"
+    reports, props, out = _chain("rival-s", url, [_changelog_html([("ship", 1, "Call tracking")]),
+                                                  _changelog_html([("ship", 1, "Call tracking"), ("ship", 2, feature)])])
+    assert props and "Smith.ai" not in out.text and "pricing" not in out.text.replace(url, "")
+    for text in ("Import from Smith.ai/pricing", "see Smith.ai.com", "Smith.ai/a", "Podium.com/x"):
+        assert not cb.printable_text(text, frozenset()), text
+    for text in ("Import from Smith.ai", "Smith.ai, then Podium.", "Smith.ai. Next", "Local Falcon/v1#0"):
+        assert cb.printable_text(text, frozenset()), text
+
+
+def test_a_complete_chain_skips_refused_and_unreadable_versions_and_may_start_outside_the_bundle():
+    refused = rep(version=2, status="refused", reasons=[cw.R_ROBOTS], compared_to=None)
+    unread = rep(version=3, status="needs_review", reasons=[cw.R_UNREADABLE], compared_to=None)
+    out = cb.brief(bundle([rep(changes=[price(109, 99)]), refused, unread,
+                           rep(version=4, changes=[price(99, 89)], compared_to=1)]))
+    assert [a.urgent_class for a in out.alerts] == ["price_cut"] and "was $109/mo" in out.text
+    # the week's first version compared with one outside the bundle: still one chain
+    out = cb.brief(bundle([rep(version=5, changes=[price(109, 99)], compared_to=2),
+                           rep(version=6, changes=[price(99, 89)])]))
+    assert "now lists the \"Pro\" plan at $89/mo, was $109/mo" in out.text
+    # a first version compared with a version in the bundle that CI-1 did not read, or a skipped version: incomplete
+    for reports in ([refused, rep(version=4, changes=[price(109, 99)], compared_to=2)],
+                    [rep(changes=[price(109, 99)]), rep(version=3, changes=[price(99, 89)], compared_to=2)],
+                    [rep(version=0, status="baseline", compared_to=None), rep(version=1, status="baseline",
+                                                                              compared_to=None),
+                     rep(version=2, changes=[price(109, 99)])]):
+        out = cb.brief(bundle(reports))
+        assert "captures of this page are incomplete" in out.text and "$" not in out.text
+
+
+def test_an_incomplete_page_without_a_usable_link_still_alerts_with_no_link():
+    out = cb.brief(bundle([rep(changes=[price(109, 99)]), rep(version=3, changes=[feat("AI receptionist", "Pro")],
+                                                              compared_to=2)], pages=[page(url=None)]))
+    assert out.lines == ()
+    assert [(a.urgent_class, a.url, a.source_ids) for a in out.alerts] == [
+        ("price_cut", None, ("page-1/v1#0",)), ("lane_feature", None, ("page-1/v3#0",))]
+
+
+def test_a_held_alert_names_no_competitor_it_would_not_print_and_stays_short():
+    for comp, who in (("Rival 2000", "a watched page"), ("rival.io", "a watched page"),
+                      ("Rival " + "Oak " * 100, "a watched page"), ("Rival Oak", '"Rival Oak"')):
+        out = cb.brief(bundle([rep(changes=[price(109, 99)]), rep(version=3, changes=[price(99, 89)], compared_to=2)],
+                              pages=[page(competitor=comp.strip())]))
+        assert out.alerts[0].text == (f"URGENT (lower listed price): {who} — a person checks this week's captures."
+                                      f" Source: {URL}")
+        assert len(out.alerts[0].text.split()) <= cb.MAX_ALERT_WORDS
+
+
+def test_no_was_is_printed_unless_it_is_the_earliest_from_of_a_complete_simple_chain():
+    """A property over generated multi-version weeks: every "was $A" is the first "from" of its plan's price changes,
+    on a page whose chain is complete and whose plan was never delisted or relisted in the week."""
+    import random
+    rng = random.Random(4)
+    for _ in range(300):
+        n = rng.randint(2, 5)
+        p, listed, reports = 100, True, []
+        for v in range(1, n + 1):
+            r = rng.random()
+            if r < 0.2:
+                c = {"type": "removed_plan" if listed else "new_plan", "plan": "Pro"}
+                listed = not listed
+            elif listed:
+                q = p + rng.choice([-20, -10, 10, 20])
+                c, p = price(p, q), q
+            else:
+                c = {"type": "new_plan", "plan": "Pro"}
+                listed = True
+            reports.append(rep(version=v, changes=[c]))
+        if rng.random() < 0.3 and len(reports) > 2:
+            reports.pop(rng.randrange(1, len(reports) - 1))
+        out = cb.brief(bundle(reports))
+        plan_moves = [c["type"] for r in reports for c in r.changes if c["type"] != "price_change"]
+        prices = [c for r in reports for c in r.changes if c["type"] == "price_change"]
+        chained = all(b.compared_to == a.version for a, b in zip(reports, reports[1:]))
+        for m in re.finditer(r"was \$([0-9,]+)/mo", out.text):
+            assert chained and "removed_plan" not in plan_moves
+            assert int(m.group(1).replace(",", "")) == prices[0]["from"]
