@@ -45,13 +45,38 @@ class Shape(unittest.TestCase):
         for s in SUBJECTS:
             self.assertEqual(s["fixture"], common.FIXTURE_LABEL)
             if s["page"]:
-                host = s["page"]["url"].split("/")[2].split("@")[-1].split("?")[0].split("\\")[0]
+                host = s["page"]["url"].split("/")[2].split("@")[-1].split("?")[0].split("\\")[0].split(":")[0]
                 self.assertTrue(common.is_fixture_domain(host), host)
 
     def test_every_bar_is_proposed_somewhere_across_the_dev_seeds(self):
         bars = {r["bar_id"] for seed in ("dev-a", "dev-b", "dev-c")
                 for r in _rows(ci_gaps.generate(seed)[1]) if r["decision"] == "propose"}
         self.assertGreaterEqual(len(bars), 8)
+
+    def test_only_changelog_ships_are_proposed_and_once_per_report(self):
+        for seed in ("dev-a", "dev-b", "dev-c", FRESH):
+            subjects, key = ci_gaps.generate(seed)
+            for s, k in zip(subjects, key):
+                changes = s["report"]["changes"]
+                seen = set()
+                for r in k["rows"]:
+                    if r["decision"] != "propose":
+                        continue
+                    c = changes[int(r["change_id"].rsplit("#", 1)[1])]
+                    self.assertEqual((c["type"], "plan" in c), ("new_feature", False), k["class"])
+                    self.assertNotIn(c["feature"], seen)
+                    seen.add(c["feature"])
+                    self.assertFalse(any(x["type"] == "removed_feature" and x["feature"] == c["feature"]
+                                         for x in changes))
+
+    def test_the_drafted_out_of_lane_list_never_yields_no_gap_for_a_new_feature(self):
+        for seed in ("dev-a", "dev-b", "dev-c"):
+            subjects, key = ci_gaps.generate(seed)
+            for s, k in zip(subjects, key):
+                for r in k["rows"]:
+                    c = s["report"]["changes"][int(r["change_id"].rsplit("#", 1)[1])]
+                    if c["type"] == "new_feature" and c["feature"] in ci_gaps.OUT_OF_LANE:
+                        self.assertEqual(r["decision"], "andre_decides")
 
     def test_a_propose_row_always_carries_its_evidence(self):
         for r in _rows(KEY):
@@ -98,7 +123,7 @@ class NegativeControls(unittest.TestCase):
         self.assertTrue(ci_gaps_oracle.check(bad, KEY), cls)
 
     def test_corrupted_cases_are_caught(self):
-        self._flip("in_lane_listed", lambda s: s["report"].update(status="needs_review", reasons=["r"]))
+        self._flip("in_lane_changelog", lambda s: s["report"].update(status="needs_review", reasons=["r"]))
         self._flip("price_rise", lambda s: s["report"]["changes"][0].update(to=1))
         self._flip("out_of_lane", lambda s: s["page"].update(url="https://fixture@x.test/"))
         self._flip("unknown_competitor", lambda s: s["page"].update(competitor="Yext"))
@@ -122,6 +147,31 @@ class NegativeControls(unittest.TestCase):
         known = ci_gaps_oracle._KNOWN | {c.lower() for c in ci_gaps_oracle._KNOWN} | \
             {c.upper() for c in ci_gaps_oracle._KNOWN}
         with mock.patch.object(ci_gaps_oracle, "_KNOWN", known):
+            self.assertTrue(ci_gaps_oracle.check(SUBJECTS, KEY))
+
+    def test_an_oracle_that_proposes_any_beat_ship_disagrees(self):
+        real = ci_gaps_oracle.call
+
+        def eager(report, page, i, change):        # drops the plan, move and repeat checks
+            if change["type"] == "new_feature":
+                change = {"type": "new_feature", "feature": change["feature"]}
+                report = dict(report, changes=[change])
+                i = 0
+            out = real(report, page, i, change)
+            return dict(out, change_id=f"{report['page_id']}/v{report['version']}#{i}")
+        with mock.patch.object(ci_gaps_oracle, "call", eager):
+            self.assertTrue(ci_gaps_oracle.check(SUBJECTS, KEY))
+
+    def test_an_oracle_that_trusts_the_out_of_lane_draft_disagrees(self):
+        real = ci_gaps_oracle.call
+
+        def trusting(report, page, i, change):
+            out = real(report, page, i, change)
+            if change["type"] == "new_feature" and change["feature"] in ci_gaps_oracle._OTHER and \
+                    out["evidence_url"] and out["competitor"] in ci_gaps_oracle._KNOWN:
+                out = dict(out, decision="no_gap")
+            return out
+        with mock.patch.object(ci_gaps_oracle, "call", trusting):
             self.assertTrue(ci_gaps_oracle.check(SUBJECTS, KEY))
 
     def test_an_oracle_that_accepts_any_address_disagrees(self):

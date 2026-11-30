@@ -39,7 +39,8 @@ def one(change, competitor="Semrush", url=URL, **kw):
     return out[0]
 
 
-SHIP_RANK = {"type": "new_feature", "plan": "Pro", "feature": "Rank tracking"}
+SHIP_RANK = {"type": "new_feature", "feature": "Rank tracking"}                 # a changelog ship
+ADD_RANK_PRO = {"type": "new_feature", "plan": "Pro", "feature": "Rank tracking"}   # an add on a pricing plan
 
 
 # ---------------------------------------------------------------- the rules
@@ -50,9 +51,73 @@ def test_an_in_lane_ship_by_a_listed_competitor_is_proposed_with_evidence_and_a_
     assert p.change_id == "page-1/v3#0" and p.evidence_url == URL and p.competitor == "Semrush"
     assert p.suggested_bar.startswith(row.current_bar) and "'Rank tracking'" in p.suggested_bar
     assert p.reason.startswith(ga.R_IN_LANE) and p.proposal_id.startswith("gap-")
+    assert "(CI-1 change page-1/v3#0)" in p.reason and "(CI-1 change page-1/v3#0)" in p.suggested_bar
 
 
-def test_a_changelog_ship_without_a_plan_is_read_the_same_way():
+def test_no_sentence_calls_a_capability_new_or_shipped_by_the_competitor():
+    for change in (SHIP_RANK, ADD_RANK_PRO, {"type": "removed_feature", "feature": "Rank tracking"}):
+        p = one(change)
+        for text in (p.reason, p.suggested_bar or ""):
+            assert not re.search(r"\bnew\b|shipped '|Semrush shipped", text, re.I), text
+    assert "Semrush now lists 'Rank tracking' as shipped on its changelog" in one(SHIP_RANK).reason
+    assert "Semrush now lists 'Rank tracking' on its 'Pro' plan" in one(ADD_RANK_PRO).reason
+
+
+def test_an_add_on_a_pricing_plan_goes_to_andre_because_the_report_hides_unchanged_plans():
+    p = one(ADD_RANK_PRO)
+    assert (p.decision, p.bar_id, p.suggested_bar) == ("andre_decides", "SEO-X2/position-match", None)
+    assert p.reason.startswith(ga.R_PLAN_UNSEEN + ": ")
+
+
+def _ci1(mode):
+    """CI-1's real reports for a page whose 'Pro' plan already lists 'Rank tracking' at baseline (AEGIS repro)."""
+    def page(basic, pro):
+        li = lambda fs: "".join(f"<li>{f}</li>" for f in fs)        # noqa: E731
+        return ("<html><head></head><body>"
+                f'<section class="plan" data-plan="Basic"><h3>Basic</h3><span class="price">$49/mo</span>'
+                f'<ul class="features">{li(basic)}</ul></section>'
+                f'<section class="plan" data-plan="Pro"><h3>Pro</h3><span class="price">$99/mo</span>'
+                f'<ul class="features">{li(pro)}</ul></section>'
+                '<p class="terms">Billed monthly.</p></body></html>')
+    v1 = page(["Web chat"], ["Web chat", "Rank tracking"])
+    v2 = page(["Web chat", "Rank tracking"], ["Web chat"] if mode == "moved" else ["Web chat", "Rank tracking"])
+    return cw.watch([{"page_id": "page-1", "url": URL, "version": v, "html": h, "fixture": cw.FIXTURE_LABEL}
+                     for v, h in ((1, v1), (2, v2))])
+
+
+def test_aegis_repro_a_capability_added_to_a_second_plan_is_not_proposed():
+    reports = _ci1("added")
+    assert reports[1].changes == ({"type": "new_feature", "plan": "Basic", "feature": "Rank tracking"},)
+    (p,) = ga.analyse(reports, reg())
+    assert (p.decision, p.bar_id) == ("andre_decides", "SEO-X2/position-match")
+    assert p.reason.startswith(ga.R_PLAN_UNSEEN)
+
+
+def test_aegis_repro_a_capability_moved_down_a_tier_is_not_proposed():
+    reports = _ci1("moved")
+    out = ga.analyse(reports, reg())
+    assert [(p.decision, p.reason.split(":")[0]) for p in out] == [
+        ("andre_decides", ga.R_MOVED), ("no_gap", ga.R_REMOVED_FEATURE)]
+
+
+def test_a_changelog_ship_the_same_report_also_removes_is_not_proposed():
+    out = ga.analyse([rep({"type": "removed_feature", "feature": "Rank tracking"}, SHIP_RANK)], reg())
+    assert [p.decision for p in out] == ["no_gap", "andre_decides"] and out[1].reason.startswith(ga.R_MOVED)
+
+
+def test_one_proposal_per_competitor_feature_and_bar_in_a_call():
+    out = ga.analyse([rep(SHIP_RANK, SHIP_RANK, page_id="a", version=2), rep(SHIP_RANK, page_id="b", version=4),
+                      rep(SHIP_RANK, page_id="c", version=1)],
+                     {"a": {"competitor": "Semrush", "url": URL}, "b": {"competitor": "Semrush", "url": URL},
+                      "c": {"competitor": "SE Ranking", "url": URL}})
+    assert [(p.change_id, p.decision) for p in out] == [
+        ("a/v2#0", "propose"), ("a/v2#1", "andre_decides"), ("b/v4#0", "andre_decides"), ("c/v1#0", "propose")]
+    assert out[1].reason.startswith(ga.R_ALREADY_PROPOSED) and out[1].suggested_bar is None
+    many = ga.analyse([rep(*[dict(ADD_RANK_PRO, plan=n) for n in ("A", "B", "C")])], reg())
+    assert [p.decision for p in many] == ["andre_decides"] * 3          # added to several plans at once
+
+
+def test_a_changelog_ship_without_a_plan_is_proposed():
     assert one({"type": "new_feature", "feature": "Listing sync"}, competitor="Yext").decision == "propose"
 
 
@@ -64,7 +129,8 @@ def test_an_in_lane_ship_by_a_competitor_the_bar_does_not_name_goes_to_andre_wit
 
 
 @pytest.mark.parametrize("change, decision, reason", [
-    ({"type": "new_feature", "feature": "Web chat"}, "no_gap", ga.R_OUT_OF_LANE),
+    ({"type": "new_feature", "feature": "Web chat"}, "andre_decides", ga.R_OUT_OF_LANE),
+    ({"type": "new_feature", "plan": "Pro", "feature": "Team inbox"}, "andre_decides", ga.R_OUT_OF_LANE),
     ({"type": "new_feature", "feature": "Loyalty points"}, "andre_decides", ga.R_UNKNOWN_FEATURE),
     ({"type": "removed_feature", "feature": "Rank tracking"}, "no_gap", ga.R_REMOVED_FEATURE),
     ({"type": "removed_feature", "plan": "Pro", "feature": "Loyalty points"}, "no_gap", ga.R_REMOVED_FEATURE),
@@ -86,6 +152,14 @@ def test_each_change_type(change, decision, reason):
 def test_a_rewritten_changelog_goes_to_andre():
     p = one({"type": "changelog_rewritten"}, status="needs_review")
     assert p.decision == "andre_decides" and p.reason.startswith(ga.R_CI1_REVIEW)
+
+
+def test_the_drafted_out_of_lane_list_is_kept_but_never_gives_no_gap():
+    assert {"Team inbox", "Web chat", "Two-way texting"} <= ga.OUT_OF_LANE
+    for competitor in ("Podium", "Birdeye"):
+        for feature in sorted(ga.OUT_OF_LANE):
+            p = one({"type": "new_feature", "feature": feature}, competitor=competitor)
+            assert p.decision == "andre_decides" and "not yet confirmed" in p.reason
 
 
 def test_a_removed_in_lane_feature_names_the_bar_but_is_no_gap():
@@ -150,11 +224,37 @@ def test_output_is_sorted_and_deterministic():
                                  "https://rival.test/p?a=1&token=x", "https://rival.test/p#access_token=x",
                                  "https://rival.test\\p", "ftp://rival.test/p", "javascript:alert(1)",
                                  "https://rival.test/p q", "https://rivаl.test/p", "//rival.test/p",
-                                 "https://rival.test/p?%74oken=x", "https://rival.test/p?a[token]=x"])
+                                 "https://rival.test/p?%74oken=x", "https://rival.test/p?a[token]=x",
+                                 "https://rival.test:99999/pricing", "https://rival.test:0/p", "http://0/",
+                                 "https://localhost/pricing", "https://app.localhost/p", "http://intranet/p",
+                                 "http://10.0.0.1/p", "http://127.1/p", "https://rival.test./p",
+                                 "https://rival.123/p"])
 def test_never_propose_without_a_usable_evidence_link(url):
     p = one(SHIP_RANK, url=url)
     assert (p.decision, p.evidence_url, p.reason.split(":")[0]) == ("andre_decides", None, ga.R_NO_EVIDENCE)
     assert p.competitor == "Semrush"
+
+
+@pytest.mark.parametrize("url", ["https://rival.test/p", "http://rival-1.example.com:8080/x?y=1",
+                                 "https://a.b.test:65535/", "https://rival.test:1/p"])
+def test_a_usable_public_address_is_kept_as_the_evidence_link(url):
+    p = one(SHIP_RANK, url=url)
+    assert (p.decision, p.evidence_url) == ("propose", url)
+
+
+def test_aegis_repro_an_unopenable_link_is_never_proposed():
+    from urllib.parse import urlsplit
+    for url in ("https://rival-podium.test:99999/pricing", "http://0/", "https://localhost/pricing"):
+        p = one(SHIP_RANK, competitor="Semrush", url=url)
+        assert (p.decision, p.evidence_url) == ("andre_decides", None)
+    with pytest.raises(ValueError):
+        urlsplit("https://rival-podium.test:99999/pricing").port
+
+
+def test_the_evidence_link_is_the_registry_address_and_the_report_holds_none_to_bind_it_to():
+    assert tuple(cw.VersionReport.__dataclass_fields__) == (
+        "page_id", "version", "status", "changes", "reasons", "compared_to")
+    assert one(SHIP_RANK, url="https://other.test/x").evidence_url == "https://other.test/x"
 
 
 def test_never_propose_for_a_page_missing_from_the_registry():
@@ -164,7 +264,7 @@ def test_never_propose_for_a_page_missing_from_the_registry():
 
 
 def test_the_record_guard_refuses_a_propose_without_evidence_even_if_the_rules_were_bypassed():
-    with mock.patch.object(ga, "_one", lambda pid, v, st, i, c, r: ga._record(
+    with mock.patch.object(ga, "_one", lambda pid, v, st, i, c, r, sib, done: ga._record(
             f"{pid}/v{v}#{i}", None, "Semrush", c, "propose", ga._BY_FEATURE["Rank tracking"], ga.R_IN_LANE)):
         p = ga.analyse([rep(SHIP_RANK)], reg())[0]
     assert (p.decision, p.suggested_bar, p.reason) == ("andre_decides", None, ga.R_NO_EVIDENCE)
@@ -175,7 +275,8 @@ def _numbers_ok(p, change):
     allowed = set()
     for v in list(change.values()) + [p.competitor or "", p.current_bar or ""]:
         allowed |= set(re.findall(r"\d+", str(v)))
-    return all(set(re.findall(r"\d+", s or "")) <= allowed for s in (p.reason, p.suggested_bar))
+    cite = f"(CI-1 change {p.change_id})"                     # the citation is exempt, nothing else
+    return all(set(re.findall(r"\d+", (s or "").replace(cite, ""))) <= allowed for s in (p.reason, p.suggested_bar))
 
 
 def test_reason_templates_hold_no_digits():
@@ -212,7 +313,7 @@ def test_the_module_has_no_io_and_no_apply_path():
         elif isinstance(node, (ast.FunctionDef, ast.Name)):
             name = node.name if isinstance(node, ast.FunctionDef) else node.id
             assert not re.search(r"apply|send|write|post|publish|commit", name, re.I), name
-    assert imported <= {"__future__", "hashlib", "re", "dataclasses", "typing", "change_watcher"}
+    assert imported <= {"__future__", "hashlib", "re", "dataclasses", "typing", "urllib.parse", "change_watcher"}
 
 
 def test_outputs_and_the_table_are_frozen_and_the_input_is_unchanged():
@@ -243,6 +344,9 @@ def test_the_table_cites_the_spec_and_is_consistent():
     assert all(r.bar_id.startswith(r.agent + "/") and r.competitors and r.lane_features for r in ga.PARITY_TABLE)
     for r in ga.PARITY_TABLE:
         assert all(" " <= c <= "~" for c in r.current_bar + "".join(r.competitors + r.lane_features))
+        assert r.bar_source and r.beat_source and all(" " <= c <= "~" for c in r.bar_source + r.beat_source)
+        assert ("MVP doc" in r.bar_source) or ("lane extract" in r.bar_source and "newer authority" in r.bar_source
+                                               or "states no" in r.bar_source)
     with pytest.raises(ValueError):
         ga._check_table(ga.PARITY_TABLE + (ga.PARITY_TABLE[0],))
 

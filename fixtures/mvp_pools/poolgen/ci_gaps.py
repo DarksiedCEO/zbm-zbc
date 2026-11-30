@@ -1,7 +1,7 @@
 """CI gap corpus for CI-2 (gap analyst): CI-1 change records with planted graded calls (test-set spec v0).
 
 Each case is one CI-1 ``VersionReport`` (as JSON: page_id, version, status, changes, reasons, compared_to) and the
-page-registry entry for its page (competitor name and the watched address), or no entry (a dependency failure). The
+page-registry entry for its page (competitor name and the registry address), or no entry (a dependency failure). The
 key holds the graded call for every change: decision (propose / no_gap / andre_decides), the agent and bar in
 question, the competitor and the evidence address.
 
@@ -10,7 +10,9 @@ Competitor names are the products named on the MVP spec's "Beat" lines; every pr
 fixture data and says nothing about those companies.
 
 Ground truth is planted per class (the generator never runs a rule); ``ci_gaps_oracle.py`` re-derives every row from
-the case alone with its own copy of the parity lanes.
+the case alone with its own copy of the parity lanes. A report lists only what changed, so an in-lane add on a pricing
+plan, or one the same report also removes, is planted as Andre's call; only a changelog ship by a Beat competitor is
+planted as a proposal, once per report. The out-of-lane list is unconfirmed, so a match there is Andre's call too.
 """
 
 from __future__ import annotations
@@ -50,12 +52,13 @@ REWRITTEN_REASON = "the changelog's earlier entries changed; a person checks"
 
 # class -> how many cases per seed
 CLASSES = (
-    ("in_lane_listed", 16), ("in_lane_changelog", 4), ("in_lane_other_competitor", 6), ("out_of_lane", 8),
+    ("in_lane_changelog", 14), ("in_lane_plan", 8), ("in_lane_moved", 4), ("in_lane_repeat", 3),
+    ("in_lane_other_competitor", 6), ("out_of_lane", 8),
     ("unknown_feature", 4), ("near_match_trap", 5), ("competitor_case_trap", 3),
     ("removed_in_lane", 6), ("removed_plan", 3),
     ("price_rise", 4), ("price_cut", 5), ("negative_price", 2), ("new_plan", 3), ("terms_change", 4),
-    ("ci1_review", 4), ("changelog_rewritten", 2), ("no_registry", 3), ("bad_url", 3), ("unknown_competitor", 3),
-    ("null", 6), ("multi", 4),
+    ("ci1_review", 4), ("changelog_rewritten", 2), ("no_registry", 3), ("bad_url", 5), ("unknown_competitor", 3),
+    ("null", 6), ("multi", 3), ("multi_changelog", 3),
 )
 
 
@@ -98,14 +101,17 @@ def _case(cls: str, s: Stream, page_id: str, host: str) -> tuple:
         return f"{page_id}/v{version}#{i}"
 
     page = {"competitor": competitor, "url": url}
-    if cls in ("in_lane_listed", "in_lane_changelog", "ci1_review", "no_registry", "bad_url", "unknown_competitor",
+    if cls in ("in_lane_changelog", "in_lane_plan", "ci1_review", "no_registry", "bad_url", "unknown_competitor",
                "competitor_case_trap"):
         bar_id, agent, comps, feat = _lane(s)
         competitor = s.pick(_named(comps))
         page["competitor"] = competitor
-        changes.append(_feature_change(s, feat, changelog=cls == "in_lane_changelog"))
+        # every class but in_lane_plan is a changelog ship, which would be proposed if nothing else applied
+        changes.append(_feature_change(s, feat, changelog=cls != "in_lane_plan"))
         row = _row(cid(0), "propose", agent, bar_id, competitor, url)
-        if cls == "ci1_review":
+        if cls == "in_lane_plan":                  # the report cannot show the plans it left unchanged
+            row.update(decision="andre_decides")
+        elif cls == "ci1_review":
             status, reasons = "needs_review", [s.pick(REVIEW_REASONS)]
             row.update(decision="andre_decides", agent=None, bar_id=None)
         elif cls == "no_registry":
@@ -113,7 +119,8 @@ def _case(cls: str, s: Stream, page_id: str, host: str) -> tuple:
             row.update(decision="andre_decides", agent=None, bar_id=None, competitor=None, evidence_url=None)
         elif cls == "bad_url":
             page["url"] = s.pick([f"https://{host}/pricing#access_token=fixture", f"https://{host}/pricing?session=fixture",
-                                  f"https://{host}\\pricing", f"ftp://{host}/pricing"])
+                                  f"https://{host}\\pricing", f"ftp://{host}/pricing", f"https://{host}:99999/pricing",
+                                  f"https://{host}:0/pricing", f"https://{host}:123456/pricing"])
             row.update(decision="andre_decides", agent=None, bar_id=None, evidence_url=None)
         elif cls == "unknown_competitor":
             page["competitor"] = s.pick(UNKNOWN_COMPETITORS)
@@ -122,15 +129,38 @@ def _case(cls: str, s: Stream, page_id: str, host: str) -> tuple:
             page["competitor"] = s.pick([competitor.lower(), competitor.upper()])
             row.update(decision="andre_decides", agent=None, bar_id=None, competitor=page["competitor"])
         rows.append(row)
+    elif cls == "in_lane_moved":                   # added here, removed there in the same report: not shown as new
+        bar_id, agent, comps, feat = _lane(s)
+        competitor = s.pick(_named(comps))
+        page["competitor"] = competitor
+        if s.chance(1, 2):                         # pricing: moved between two plans
+            to_plan, from_plan = s.shuffled(PLANS)[:2]
+            changes += [{"type": "new_feature", "plan": to_plan, "feature": feat},
+                        {"type": "removed_feature", "plan": from_plan, "feature": feat}]
+        else:                                      # changelog: a ship and a removal of the same name, either order
+            changes += s.shuffled([{"type": "new_feature", "feature": feat},
+                                   {"type": "removed_feature", "feature": feat}])
+        for i, c in enumerate(changes):
+            rows.append(_row(cid(i), "andre_decides" if c["type"] == "new_feature" else "no_gap", agent, bar_id,
+                             competitor, url))
+    elif cls == "in_lane_repeat":                  # the same changelog ship twice in one report: one proposal
+        bar_id, agent, comps, feat = _lane(s)
+        competitor = s.pick(_named(comps))
+        page["competitor"] = competitor
+        changes += [{"type": "new_feature", "feature": feat}, {"type": "new_feature", "feature": s.pick(OUT_OF_LANE)},
+                    {"type": "new_feature", "feature": feat}]
+        rows += [_row(cid(0), "propose", agent, bar_id, competitor, url),
+                 _row(cid(1), "andre_decides", None, None, competitor, url),
+                 _row(cid(2), "andre_decides", agent, bar_id, competitor, url)]
     elif cls == "in_lane_other_competitor":
         bar_id, agent, comps, feat = _lane(s)
         competitor = s.pick([c for c in _all_competitors() if c not in comps])
         page["competitor"] = competitor
         changes.append(_feature_change(s, feat, changelog=s.chance(1, 3)))
         rows.append(_row(cid(0), "andre_decides", agent, bar_id, competitor, url))
-    elif cls == "out_of_lane":
+    elif cls == "out_of_lane":                    # drafted list, not yet confirmed by Andre: his call
         changes.append(_feature_change(s, s.pick(OUT_OF_LANE), changelog=s.chance(1, 3)))
-        rows.append(_row(cid(0), "no_gap", None, None, competitor, url))
+        rows.append(_row(cid(0), "andre_decides", None, None, competitor, url))
     elif cls == "unknown_feature":
         changes.append(_feature_change(s, s.pick(UNKNOWN_FEATURES)))
         rows.append(_row(cid(0), "andre_decides", None, None, competitor, url))
@@ -138,7 +168,8 @@ def _case(cls: str, s: Stream, page_id: str, host: str) -> tuple:
         _b, _a, comps, feat = _lane(s)
         competitor = s.pick(_named(comps))
         page["competitor"] = competitor
-        changes.append(_feature_change(s, s.pick([feat.lower(), feat.upper(), feat + " Pro", "New " + feat])))
+        changes.append(_feature_change(s, s.pick([feat.lower(), feat.upper(), feat + " Pro", "New " + feat]),
+                                       changelog=True))
         rows.append(_row(cid(0), "andre_decides", None, None, competitor, url))
     elif cls == "removed_in_lane":                 # an in-lane name, but removed: not a gap
         bar_id, agent, comps, feat = _lane(s)
@@ -170,7 +201,7 @@ def _case(cls: str, s: Stream, page_id: str, host: str) -> tuple:
         status = s.pick(["baseline", "no_change", "refused"])
         if status == "refused":
             reasons = [REFUSED_REASON]
-    elif cls == "multi":                           # one in-lane ship, a price rise and an out-of-lane removal
+    elif cls == "multi":                           # pricing: an in-lane add, a price rise and an out-of-lane removal
         bar_id, agent, comps, feat = _lane(s)
         competitor = s.pick(_named(comps))
         page["competitor"] = competitor
@@ -179,9 +210,19 @@ def _case(cls: str, s: Stream, page_id: str, host: str) -> tuple:
         changes += [{"type": "new_feature", "plan": plan, "feature": feat},
                     {"type": "price_change", "plan": plan, "from": old, "to": old + 10},
                     {"type": "removed_feature", "plan": plan, "feature": s.pick(OUT_OF_LANE)}]
-        rows += [_row(cid(0), "propose", agent, bar_id, competitor, url),
+        rows += [_row(cid(0), "andre_decides", agent, bar_id, competitor, url),
                  _row(cid(1), "no_gap", None, None, competitor, url),
                  _row(cid(2), "no_gap", None, None, competitor, url)]
+    elif cls == "multi_changelog":                 # changelog: an in-lane ship, an out-of-lane ship, a terms change
+        bar_id, agent, comps, feat = _lane(s)
+        competitor = s.pick(_named(comps))
+        page["competitor"] = competitor
+        old, new = s.shuffled(TERMS)[:2]
+        changes += [{"type": "new_feature", "feature": s.pick(OUT_OF_LANE)}, {"type": "new_feature", "feature": feat},
+                    {"type": "terms_change", "from": old, "to": new}]
+        rows += [_row(cid(0), "andre_decides", None, None, competitor, url),
+                 _row(cid(1), "propose", agent, bar_id, competitor, url),
+                 _row(cid(2), "andre_decides", None, None, competitor, url)]
     else:  # pragma: no cover - CLASSES and this function are kept in step
         raise ValueError(cls)
     compared_to = None if status in ("baseline", "refused") else version - 1

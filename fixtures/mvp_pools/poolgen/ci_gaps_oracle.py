@@ -26,20 +26,28 @@ for _bar, _agent, _comps, _feats in (
     for _f in _feats.split("|"):
         _LANES[_f] = (_bar, _agent, frozenset(_comps.split("|")))
 _KNOWN = frozenset().union(*(c for _b, _a, c in _LANES.values()))
+# The drafted out-of-lane list: Andre has not confirmed it, so a match decides nothing (it stays andre_decides).
 _OTHER = frozenset("Payments by text|Zapier integration|Team inbox|Web chat|Two-way texting|Spanish support|"
                    "Reporting dashboard|Invoicing|Email marketing".split("|"))
 _CRED = frozenset({"token", "session", "sid", "auth", "password", "key", "api_key", "user", "login"})
-_ADDR = re.compile(r"https?://[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?(?:/[^?#]*)?(?:\?([^#]*))?", re.I)
+_ADDR = re.compile(r"https?://([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([0-9]{1,5}))?(?:/[^?#]*)?(?:\?([^#]*))?", re.I)
 
 
 def evidence(url):
-    """The address, if it is a plain http(s) address with no credentials; else None."""
+    """The address, if it is a plain http(s) address with no credentials, a port (if any) from 1 to 65535 and a
+    public-looking host (two or more labels, the last one starting with a letter, not localhost); else None."""
     if type(url) is not str or any(not ("!" <= ch <= "~") or ch in "@\\" for ch in url):
         return None
     m = _ADDR.fullmatch(url)
     if not m:
         return None
-    keys = {unquote(p.split("=")[0]).lower() for p in re.split("[&;]", m.group(1) or "") if p}
+    host, port, query = m.group(1).lower(), m.group(2), m.group(3)
+    if port is not None and not 0 < int(port) < 65536:
+        return None
+    if "." not in host or not host.rsplit(".", 1)[1][:1].isalpha() or host.split(".")[-1] == "localhost" \
+            or host == "localhost":
+        return None
+    keys = {unquote(p.split("=")[0]).lower() for p in re.split("[&;]", query or "") if p}
     return None if keys & _CRED else url
 
 
@@ -60,9 +68,14 @@ def call(report: dict, page, i: int, change: dict) -> dict:
     kind = change["type"]
     lane = _LANES.get(change.get("feature"))
     if kind == "new_feature" and lane:
-        out.update(agent=lane[1], bar_id=lane[0], decision="propose" if who in lane[2] else "andre_decides")
-    elif kind == "new_feature" and change["feature"] in _OTHER:
-        out["decision"] = "no_gap"
+        out.update(agent=lane[1], bar_id=lane[0])
+        moved = any(c["type"] == "removed_feature" and c.get("feature") == change["feature"]
+                    for c in report["changes"])
+        earlier = any(c["type"] == "new_feature" and "plan" not in c for c in report["changes"][:i]
+                      if c.get("feature") == change["feature"])
+        # propose only a changelog ship by a Beat competitor that the same report neither removes nor already shipped
+        if who in lane[2] and "plan" not in change and not moved and not earlier:
+            out["decision"] = "propose"
     elif kind == "removed_feature":
         out["decision"] = "no_gap"
         if lane:
