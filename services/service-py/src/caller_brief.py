@@ -21,7 +21,8 @@ No other field is read (a summary's free ``text`` and a contact's ``display_name
 type is accepted.
 
 Rules:
-- Every output line carries the id of every record it states a fact from; a line with no source is not produced.
+- Every output line carries the id of a record it states a fact from; a line with no source is not produced.
+  Known gap (AEGIS round 6): the identity line cites the earlier calls' summaries only, not the calls or contact.
   The ids are in the line's sources (and ``Brief.references``) only, for linking; the screen never prints one
   (``render`` prints a reference: "ref-" and 16 hex characters of sha256(client id + ":" + record id), always,
   then the record type and the record's date when it has one; AEGIS round 4, ruling 1, and round 5, ruling 3; two
