@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from poolgen import (
     ai_crawlers,
+    ask_maps,
     build,
     call_bank,
     ci_watch,
@@ -49,7 +50,8 @@ class HeldOutSecrecy(unittest.TestCase):
                               (f3_transcripts.generate, "transcript_id"), (ci_watch.generate, "page_id"),
                               (local_ops.generate_l1, "business_id"), (local_ops.generate_l6, "request_id"),
                               (review_replies.generate, "review_id"), (redirects.generate, "site_id"),
-                              (ai_crawlers.generate, "config_id"), (f1_voice.generate, "call_id")):
+                              (ai_crawlers.generate, "config_id"), (f1_voice.generate, "call_id"),
+                              (ask_maps.generate, "business_id")):
             dev_ids = {k[id_field] for k in gen("dev-a")[1]}
             fresh_ids = {k[id_field] for k in gen(FRESH)[1]}
             self.assertFalse(dev_ids & fresh_ids, id_field)
