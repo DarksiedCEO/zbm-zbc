@@ -465,11 +465,16 @@ module), so it is byte-identical on every Python version and platform.
   (`urllib.parse.urlsplit` plus a character set and a label check), its own printable-name rule and its own section
   rules, written out in its docstring. It imports only `common`.
 - `tests/test_ci_brief.py` checks determinism, the sizes, every planted kind on the DEV seeds and a fresh seed (all four
-  urgent classes, all six drop codes, every section, duplicates of reports and proposals, merged urgent and changes
-  lines, every count, both review shapes, a quote-marked competitor, an ftp address, both lane cases), that a held
+  urgent classes, all seven drop codes (malformed included), every section, duplicates of reports and proposals,
+  merged urgent and changes lines, every count, both review shapes, a quote-marked competitor, an ftp address, both lane cases), that a held
   cut stays urgent and a cut on a review never is, that the key is proven on every seed, that edits to any key field
-  are caught, and negative controls: oracles without lane case folding, treating every address as usable, or printing
-  every name disagree with the key.
+  are caught, and negative controls: oracles without lane case folding, treating every address as usable, printing
+  every name, skipping the domain/length name rule, or accepting every report, proposal or event disagree with the key.
+- Round 1 (Nov 30 2026) plants: a CI-2 andre_decides record on a `needs_review` cut (held on the review line), a
+  reason past 500 characters, 250-, 600-character and domain- or path-like competitors, and malformed records (an
+  unknown decision, an unknown event kind, a registry entry with no name, a report change with an extra field, one
+  event id with two amounts). The oracle checks each record's shape on its own (`report_ok`, `proposal_ok`,
+  `event_ok`, `page_ok`).
 - Ids are CI-2's form: a change `<page_id>/v<version>#<n>`, a report `<page_id>/v<version>`. The page registry is
   stored as a list of `{page_id, competitor, url}` records, because the fixture scan reads a dict key as plain text
   and would not apply the `page_id` exemption to it; the agent's test turns the list into CI-2's registry form

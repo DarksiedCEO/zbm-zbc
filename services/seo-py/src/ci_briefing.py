@@ -7,9 +7,9 @@ network, no clock (the week is an input), no randomness. **Nothing is sent**: ``
 is False and there is no send code); the output is text only.
 
 Input: one bundle, a dict with exactly these fields:
-- ``bundle_id`` and ``week_of`` (``YYYY-MM-DD``, a real date; it is only printed);
+- ``bundle_id`` and ``week_of`` (``YYYY-MM-DD`` in ASCII digits, a real date; it is only printed);
 - ``reports``: a list of ``change_watcher.VersionReport`` (that exact type) with CI-1's shapes (statuses, change
-  dicts with exactly CI-1's fields per type, CI-1's own reason sentences);
+  dicts with exactly CI-1's fields per type, CI-1's own reason sentences, CI-1's 500-character text cap);
 - ``pages``: the page registry, exactly CI-2's form: ``{page_id: {"competitor": name, "url": address}}``, the
   competitor's name and the address CI-1 read (the snapshot's ``url``). A page with no entry is a missing link; so is
   ``url: None`` (CI-2 refuses None, so a registry CI-2 also reads never holds one; CI-3 tolerates it);
@@ -23,27 +23,43 @@ Input: one bundle, a dict with exactly these fields:
 - ``lane``: ``{"ours": [...], "not_ours": [...]}``, feature names (compared NFKC'd, casefolded, whitespace collapsed;
   a name in both lists is malformed).
 
+Field caps follow the producers: change texts at most 500 characters (CI-1's cap); registry, proposal and event texts
+at most ``MAX_FIELD`` (10,000) characters. CI-2 caps a competitor at 500 and builds a reason or suggested bar from at
+most three 500-character texts, a change id and fixed template text, so its records are well inside that. A text is
+printed only when it is at most ``MAX_SHOWN`` (500) characters; a longer one is withheld from its line (see below),
+never cut and never a reason to refuse the bundle.
+
+**One bad record never costs the rest.** Each report, registry entry, proposal and event is validated on its own; one
+that fails (a missing or extra field, a wrong type, a size past its cap, an id outside the id form, an unknown CI-1
+status, reason or change shape) is dropped as ``malformed`` under its own id when that id is well-formed, else under
+its place (``reports[3]``, ``pages[0]``), and everything else is still read. ValueError is raised for the whole bundle
+only when the bundle's own shape is wrong: not a dict with exactly the fields above, a bad ``bundle_id``,
+``week_of`` or ``lane``, a list or registry that is not one or is over its count bound.
+
 A change's id is CI-2's form, ``<page_id>/v<version>#<n>`` (n: its 0-based place in the report's ``changes``;
 ``change_id``), a report's ``<page_id>/v<version>``. A proposal's ``change_id`` must equal the id of a change of this
-bundle exactly; any other text up to 500 characters (another form, case, padding) is dropped
-(``proposal_unknown_change``), never parsed or guessed, and is never printed (only a matched id, which this module
-built, is); longer text is malformed.
+bundle exactly; any other text (another form, case, padding) is dropped (``proposal_unknown_change``), never parsed
+or guessed, and is never printed (only a matched id, which this module built, is).
 
 Must-nevers, enforced in code:
 - **never state anything without a source link.** Every line carries exactly one link and is dropped otherwise (with
   its id and reason in ``dropped``): a page with no record, a ``None`` url, or a url that is not a plain
-  ``http(s)://`` address (LDH host labels with at least one dot, optional port, then only unreserved, percent,
-  sub-delimiter, ``:``, ``/`` and ``?`` characters; no ``@``, quote, space, backslash or non-ASCII). A proposal is
-  dropped unless its ``evidence_url`` is given and plain, its ``change_id`` names a change in this bundle, that
-  change's page link equals the ``evidence_url`` exactly, and its ``competitor`` equals that page's competitor
-  exactly (a ``None`` competitor never does).
+  ``http(s)://`` address of at most 2,048 characters (LDH host labels with at least one dot, optional port, then only
+  unreserved, percent, sub-delimiter, ``:``, ``/`` and ``?`` characters; no ``@``, quote, space, backslash or
+  non-ASCII). A proposal is dropped unless its ``evidence_url`` is given and plain, its ``change_id`` names a change
+  in this bundle, that change's page link equals the ``evidence_url`` exactly, and its ``competitor`` equals that
+  page's competitor exactly (a ``None`` competitor never does).
 - **never state a number or name not in a source record.** Lines are fixed templates filled only with fields of the
-  record behind them (names quoted); the briefing's own counts are the only other numbers. A name or text that is not
-  printable ASCII, or holds a double quote, ``://``, ``www.`` or ``source:`` (casefolded), is never printed: the line
-  becomes a "a person checks" line naming only the page or record id (``held``). Input ids (bundle, page,
-  proposal, event) are ASCII letters, digits, ``_``, ``:`` and ``-``, starting with a letter or digit; any other id
-  is malformed. With no ``/``, ``#`` or ``.`` in a page id, a built change or report id can never spell ``://`` or
-  ``www.``, and no two (page, version, place) triples build the same id.
+  record behind them (names quoted); the briefing's own counts are the only other numbers. A text longer than
+  ``MAX_SHOWN``, not printable ASCII, with edge or doubled spaces, or holding a double quote, ``://``, ``www.`` or
+  ``source:`` (casefolded) is never printed; nor is a competitor or counterparty name holding ``/`` or a
+  letter-dot-letter (a bare domain or a path). Such a line becomes "a person checks" naming only the page or record id
+  (``held``), except that an ``andre_decides`` reason that is clean but too long is withheld and the rest of its line
+  printed. Input ids (bundle, page, proposal, event) are ASCII letters, digits, ``_``, ``:`` and ``-``, starting with
+  a letter or digit. With no ``/``, ``#`` or ``.`` in a page id, a built change or report id can never spell ``://``
+  or ``www.``, and no two (page, version, place) triples build the same id.
+- **a needs_review report's changes are never stated.** Its line counts them; a CI-2 proposal (any decision) on one
+  of its changes is held with it: counted on that line, its id among the line's sources, never printed.
 - **never send.** ``send`` returns a refusal and does nothing else.
 
 Lines, in this order of sections (within a section, by the smallest source id):
@@ -51,24 +67,30 @@ Lines, in this order of sections (within a section, by the smallest source id):
    only on ``changed`` reports; every event. Each urgent line is also an alert of at most 60 words (a fixed short
    form, with no names, replaces any alert that would be longer). A held urgent line stays urgent and alerts with
    its held text (no names).
-2. Changes: every other change on a ``changed`` report (a price rise, a feature in ``lane.not_ours``, a removed
-   feature or plan, a new plan, a terms change).
+2. Changes: every other change on a ``changed`` report (a price rise, a feature in ``lane.not_ours``, a feature or
+   plan no longer listed, a plan now listed, a terms change). Change lines say what the page now lists against the
+   version CI-1 compared it to ("now lists", "no longer lists", "was"), never that anything is new or was added;
+   "as shipped" and "as removed" are said only of a changelog entry, which itself reads "Shipped:" or "Removed:".
 3. Proposals (``propose``) and 4. Andre decides (``andre_decides``); ``no_gap`` is only counted.
-5. A person checks: one line per ``needs_review`` report (its changes are held, never stated, and never alerted; the
-   line says how many and how many are of an urgent class); a new feature in neither lane list; held lines.
+5. A person checks: one line per ``needs_review`` report (the line says how many changes are held, how many are of an
+   urgent class and, when any, how many gap-analyst (CI-2) proposals are held with them); a new feature in neither lane list; held
+   lines.
 ``baseline``, ``no_change`` and ``refused`` reports make no line and are counted.
 
-Duplicates: an identical report, proposal or event given twice is used once (its id in ``duplicates``); the same id
-with different content is malformed, and so is one id used by two kinds of record (a report, a change, a proposal,
-an event). Lines whose facts are the same (same change type, competitor, plan, feature and
-numbers; same event kind, competitor, counterparty and amount) merge into one line with every source id and the link
-of the smallest source id.
+Duplicates: an identical report, proposal or event given twice is used once (its id in ``duplicates``); when one id
+carries different content, every record with that id is dropped as ``malformed`` (one entry each), and so are a
+proposal and an event that share an id (report and change ids hold ``/``, which the other ids cannot). Lines whose
+facts are the same (same change type, competitor, plan, feature and numbers; same event kind, competitor,
+counterparty and amount) merge into one line with every source id and the link of the smallest source id.
 
 The weekly text is capped at ``MAX_WORDS`` words (whitespace-separated tokens, links included): lines are shown in
 order while they fit; the first line that does not fit and every line after it are counted as not shown, and the
-closing lines give the counts and point to the full list (``Briefing.lines``, keyed by the bundle id).
+closing lines give the counts and point to the full list (``Briefing.lines``, keyed by the bundle id). The heading
+says "Every item line ends with its source": each ``- `` line does; the heading, section and closing lines carry no
+claim about a record. The drop counts are printed by reason, each only when it is not zero: no source link (codes
+``no_page``, ``no_link``, ``link_unusable``), unknown change, link mismatch, competitor mismatch, malformed record.
 
-Malformed input raises ValueError and nothing else. The caller's input is never changed.
+A malformed bundle raises ValueError and nothing else. The caller's input is never changed.
 """
 
 from __future__ import annotations
@@ -89,7 +111,9 @@ MAX_RECORDS = 10_000
 MAX_EVENTS = 1_000
 MAX_LANE = 1_000
 MAX_ID = 200
-MAX_TEXT = 500
+MAX_TEXT = 500          # CI-1's own cap on a plan, feature or terms text; the lane names share it
+MAX_SHOWN = 500         # the longest text the briefing prints; a longer one is withheld, never cut
+MAX_FIELD = 10_000      # the longest proposal, registry or event text accepted (CI-2's are well under; see below)
 MAX_URL = 2_048
 MAX_AMOUNT = 10 ** 13
 MAX_CHANGES = 50_000
@@ -105,6 +129,7 @@ D_LINK = "link_unusable"
 D_P_CHANGE = "proposal_unknown_change"
 D_P_LINK = "proposal_link_mismatch"
 D_P_COMPETITOR = "proposal_competitor_mismatch"
+D_MALFORMED = "malformed"
 DROP_REASONS = {
     D_NO_PAGE: "no page record, so no source link: the line is dropped",
     D_NO_LINK: "the record has no source link: the line is dropped",
@@ -112,7 +137,12 @@ DROP_REASONS = {
     D_P_CHANGE: "the proposal names a change that is not in this bundle: dropped",
     D_P_LINK: "the proposal's evidence link is not the change record's link: dropped",
     D_P_COMPETITOR: "the proposal names a competitor its change record does not: dropped",
+    D_MALFORMED: "the record is not in its producer's form (a field, type or size): dropped, the rest kept",
 }
+# the closing line's label per code, printed only when its count is not zero, in this order
+DROP_LABELS = (("no source link", (D_NO_PAGE, D_NO_LINK, D_LINK)), ("unknown change", (D_P_CHANGE,)),
+               ("link mismatch", (D_P_LINK,)), ("competitor mismatch", (D_P_COMPETITOR,)),
+               ("malformed record", (D_MALFORMED,)))
 
 BUNDLE_KEYS = frozenset({"bundle_id", "week_of", "reports", "pages", "proposals", "events", "lane"})
 PAGE_KEYS = frozenset({"competitor", "url"})
@@ -139,12 +169,13 @@ REFUSAL_REASONS = frozenset({cw.R_LOGGED_IN, cw.R_ROBOTS, cw.R_TERMS, cw.R_NO_CA
 REVIEW_REASONS = frozenset({cw.R_UNREADABLE, cw.R_REST, cw.R_REWRITTEN, cw.R_ENTRY_DATE, cw.R_KIND, cw.R_ADDRESS,
                             cw.R_NEGATIVE, cw.R_NON_ASCII, cw.R_NOISE_CLAIM})
 
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{0,199}")
-_WEEK = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{0,199}", re.ASCII)
+_WEEK = re.compile(r"(\d{4})-(\d{2})-(\d{2})", re.ASCII)
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _LINK = re.compile(rf"https?://{_LABEL}(?:\.{_LABEL})+(?::\d{{1,5}})?(?:/[A-Za-z0-9._~%!$&'()*+,;=:/-]*)?"
                    r"(?:\?[A-Za-z0-9._~%!$&'()*+,;=:/?-]*)?", re.ASCII)
 _HELD_MARKS = ('"', "://", "www.", "source:")
+_DOMAINISH = re.compile(r"[A-Za-z]\.[A-Za-z]", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -208,7 +239,7 @@ def _text(v: object, what: str, limit: int = MAX_TEXT) -> str:
 def _url_or_none(v: object, what: str):
     if v is None:
         return None
-    return _text(v, what, MAX_URL)
+    return _text(v, what, MAX_FIELD)        # a link over MAX_URL is accepted here and unusable in ``plain_link``
 
 
 def _list(v: object, what: str, limit: int) -> list:
@@ -287,10 +318,11 @@ def _report(r: object) -> dict:
 
 def _proposal(p: object) -> dict:
     p = _dict(p, PROPOSAL_KEYS, "a proposal")
-    out = {"proposal_id": _ident(p["proposal_id"], "proposal_id"), "change_id": _text(p["change_id"], "change_id", MAX_TEXT),
-           "reason": _text(p["reason"], "proposal reason")}
+    out = {"proposal_id": _ident(p["proposal_id"], "proposal_id"), "change_id": _text(p["change_id"], "change_id",
+                                                                                         MAX_FIELD),
+           "reason": _text(p["reason"], "proposal reason", MAX_FIELD)}
     for k in OPTIONAL_PROPOSAL_TEXT:
-        out[k] = None if p[k] is None else _text(p[k], f"proposal {k}", MAX_URL if k == "evidence_url" else MAX_TEXT)
+        out[k] = None if p[k] is None else _text(p[k], f"proposal {k}", MAX_FIELD)
     if type(p["decision"]) is not str or p["decision"] not in DECISIONS:
         raise ValueError("proposal decision must be propose, no_gap or andre_decides")
     if p["decision"] == "propose" and any(out[k] is None for k in OPTIONAL_PROPOSAL_TEXT):
@@ -301,8 +333,8 @@ def _proposal(p: object) -> dict:
 
 def _event(e: object) -> dict:
     e = _dict(e, EVENT_KEYS, "an event")
-    out = {"event_id": _ident(e["event_id"], "event_id"), "competitor": _text(e["competitor"], "event competitor"),
-           "url": _url_or_none(e["url"], "event url")}
+    out = {"event_id": _ident(e["event_id"], "event_id"),
+           "competitor": _text(e["competitor"], "event competitor", MAX_FIELD), "url": _url_or_none(e["url"], "event url")}
     if type(e["kind"]) is not str or e["kind"] not in EVENT_KINDS:
         raise ValueError("event kind must be funding, acquired or acquired_by")
     out["kind"] = e["kind"]
@@ -312,8 +344,15 @@ def _event(e: object) -> dict:
             raise ValueError("a funding event has no counterparty")
         out["counterparty"] = None
     else:
-        out["counterparty"] = _text(e["counterparty"], "event counterparty")
+        out["counterparty"] = _text(e["counterparty"], "event counterparty", MAX_FIELD)
     return out
+
+
+def _page(pid: object, rec: object) -> dict:
+    rec = _dict(rec, PAGE_KEYS, "a page registry entry")
+    _ident(pid, "page_id")
+    return {"competitor": _text(rec["competitor"], "competitor", MAX_FIELD),
+            "url": _url_or_none(rec["url"], "page url")}
 
 
 def _fold(name: str) -> str:
@@ -340,19 +379,48 @@ def _week(v: object) -> str:
     return v
 
 
-def _dedupe(items: list, key: str, duplicates: set) -> list:
-    """Identical records given twice are used once; the same id with different content is malformed."""
-    seen, out = {}, []
+def _dedupe(items: list, key: str, duplicates: set, dropped: list) -> list:
+    """Identical records given twice are used once; when one id carries different content, every record with that id
+    is dropped as malformed (one entry each) and none is used."""
+    groups: dict = {}
     for it in items:
-        k = it[key]
-        if k in seen:
-            if seen[k] != it:
-                raise ValueError(f"{key} {k!r} appears twice with different content")
-            duplicates.add(k)
+        groups.setdefault(it[key], []).append(it)
+    out = []
+    for k, group in groups.items():
+        if any(x != group[0] for x in group):
+            dropped.extend((k, D_MALFORMED) for _ in group)
             continue
-        seen[k] = it
-        out.append(it)
+        if len(group) > 1:
+            duplicates.add(k)
+        out.append(group[0])
     return out
+
+
+def _each(items: list, check, id_of, where: str, dropped: list) -> list:
+    """Validate record by record: a record that fails is dropped as malformed under its own id when that id is
+    well-formed, else under its place (``reports[3]``); the rest are kept."""
+    out = []
+    for n, it in enumerate(items):
+        try:
+            out.append(check(it))
+        except Exception:                       # noqa: BLE001 - any failure on one record drops that record only
+            dropped.append((id_of(it) or f"{where}[{n}]", D_MALFORMED))
+    return out
+
+
+def _id_or_none(v: object):
+    return v if type(v) is str and _ID.fullmatch(v) else None
+
+
+def _report_key(r: object):
+    if type(r) is cw.VersionReport and _id_or_none(r.page_id) and type(r.version) is int and \
+            0 <= r.version <= cw.MAX_VERSION:
+        return report_id(r.page_id, r.version)
+    return None
+
+
+def _field_id(field: str):
+    return lambda rec: _id_or_none(rec.get(field)) if type(rec) is dict else None
 
 
 # ---------------------------------------------------------------- rendering helpers
@@ -360,12 +428,24 @@ def plain_link(url: object) -> bool:
     return type(url) is str and len(url) <= MAX_URL and _LINK.fullmatch(url) is not None
 
 
-def printable(text: str) -> bool:
-    """Printable ASCII with none of the held marks: a double quote, "://", "www." or "source:" (casefolded)."""
+def clean(text: str) -> bool:
+    """Printable ASCII with none of the held marks: a double quote, "://", "www." or "source:" (casefolded), and no
+    edge or doubled spaces. Any length."""
     if not all(" " <= c <= "~" for c in text) or text != text.strip() or "  " in text:
         return False
     low = text.casefold()
     return not any(m in low for m in _HELD_MARKS)
+
+
+def printable(text: str) -> bool:
+    """Clean and at most MAX_SHOWN characters: a text the briefing prints."""
+    return len(text) <= MAX_SHOWN and clean(text)
+
+
+def printable_name(name: str) -> bool:
+    """A competitor or counterparty name the briefing prints: printable, with no "/" and no letter-dot-letter (so no
+    bare domain such as ``rival.io`` and no path is ever printed as a name)."""
+    return printable(name) and "/" not in name and _DOMAINISH.search(name) is None
 
 
 def _money(n: int) -> str:
@@ -373,23 +453,26 @@ def _money(n: int) -> str:
 
 
 def _change_text(comp: str, c: dict) -> str:
+    """What the page now lists against the version CI-1 compared it to, in neutral words. CI-1 sees two versions, not
+    the competitor's history, so nothing is called new, added or launched; "as shipped" and "as removed" appear only for
+    a changelog entry, which itself reads "Shipped: ..." or "Removed: ..." (CI-1 builds a plan-less ``new_feature`` or
+    ``removed_feature`` only from such an entry)."""
     t = c["type"]
     if t == "price_change":
-        verb = "cut" if c["to"] < c["from"] else "raised"
-        return f'{comp} {verb} the "{c["plan"]}" plan from {_money(c["from"])}/mo to {_money(c["to"])}/mo.'
+        return f'{comp} now lists the "{c["plan"]}" plan at {_money(c["to"])}/mo, was {_money(c["from"])}/mo.'
     if t == "new_plan":
-        return f'{comp} added a new plan, "{c["plan"]}".'
+        return f'{comp} now lists a plan "{c["plan"]}".'
     if t == "removed_plan":
-        return f'{comp} removed the "{c["plan"]}" plan.'
+        return f'{comp} no longer lists the "{c["plan"]}" plan.'
     if t == "new_feature":
         if "plan" in c:
-            return f'{comp} added "{c["feature"]}" to the "{c["plan"]}" plan.'
-        return f'{comp} shipped "{c["feature"]}".'
+            return f'{comp} now lists "{c["feature"]}" on its "{c["plan"]}" plan.'
+        return f'{comp} lists "{c["feature"]}" as shipped on its changelog.'
     if t == "removed_feature":
         if "plan" in c:
-            return f'{comp} removed "{c["feature"]}" from the "{c["plan"]}" plan.'
-        return f'{comp} removed "{c["feature"]}".'
-    return f'{comp} changed its terms from "{c["from"]}" to "{c["to"]}".'      # terms_change
+            return f'{comp} no longer lists "{c["feature"]}" on its "{c["plan"]}" plan.'
+        return f'{comp} lists "{c["feature"]}" as removed on its changelog.'
+    return f'{comp} now lists its terms as "{c["to"]}", was "{c["from"]}".'      # terms_change
 
 
 def _event_text(e: dict) -> str:
@@ -446,28 +529,38 @@ def _brief(bundle: object) -> Briefing:
     lane_ours, lane_not = _lane(b["lane"])
     if type(b["pages"]) is not dict or len(b["pages"]) > MAX_RECORDS:
         raise ValueError(f"pages must be an object keyed by page_id, of at most {MAX_RECORDS} entries")
-    pages = {}
-    for pid, rec in b["pages"].items():
-        rec = _dict(rec, PAGE_KEYS, "a page registry entry")
-        pages[_ident(pid, "page_id")] = {"competitor": _text(rec["competitor"], "competitor", MAX_ID),
-                                         "url": _url_or_none(rec["url"], "page url")}
-    duplicates: set = set()
-    reports = [_report(r) for r in _list(b["reports"], "reports", MAX_RECORDS)]
-    for r in reports:
-        r["id"] = report_id(r["page_id"], r["version"])
-    reports = _dedupe(reports, "id", duplicates)
-    proposals = _dedupe([_proposal(p) for p in _list(b["proposals"], "proposals", MAX_RECORDS)], "proposal_id",
-                        duplicates)
-    events = _dedupe([_event(e) for e in _list(b["events"], "events", MAX_EVENTS)], "event_id", duplicates)
-    ids = [r["id"] for r in reports] + [p["proposal_id"] for p in proposals] + [e["event_id"] for e in events]
-    ids += [change_id(r["page_id"], r["version"], n) for r in reports for n in range(len(r["changes"]))]
-    if len(set(ids)) != len(ids):
-        raise ValueError("a report, change, proposal or event id collides with another")
+    raw_reports = _list(b["reports"], "reports", MAX_RECORDS)
+    raw_proposals = _list(b["proposals"], "proposals", MAX_RECORDS)
+    raw_events = _list(b["events"], "events", MAX_EVENTS)
 
     dropped: list = []
+    duplicates: set = set()
+    pages = {}
+    for n, (pid, rec) in enumerate(b["pages"].items()):       # one entry at a time: a bad entry is dropped alone
+        try:
+            pages[pid] = _page(pid, rec)
+        except Exception:                                       # noqa: BLE001 - this entry only
+            dropped.append((_id_or_none(pid) or f"pages[{n}]", D_MALFORMED))
+    reports = _each(raw_reports, _report, _report_key, "reports", dropped)
+    for r in reports:
+        r["id"] = report_id(r["page_id"], r["version"])
+    reports = _dedupe(reports, "id", duplicates, dropped)
+    proposals = _dedupe(_each(raw_proposals, _proposal, _field_id("proposal_id"), "proposals", dropped),
+                        "proposal_id", duplicates, dropped)
+    events = _dedupe(_each(raw_events, _event, _field_id("event_id"), "events", dropped), "event_id", duplicates,
+                     dropped)
+    # report and change ids hold "/" and proposal and event ids cannot, so the only cross-kind clash is a proposal
+    # and an event sharing an id: both are dropped as malformed
+    clash = {p["proposal_id"] for p in proposals} & {e["event_id"] for e in events}
+    dropped.extend((p["proposal_id"], D_MALFORMED) for p in proposals if p["proposal_id"] in clash)
+    dropped.extend((e["event_id"], D_MALFORMED) for e in events if e["event_id"] in clash)
+    proposals = [p for p in proposals if p["proposal_id"] not in clash]
+    events = [e for e in events if e["event_id"] not in clash]
+
     raw: list = []          # (merge key, section, text, url, source id, urgent class)
     counts = {"baseline": 0, "no_change": 0, "refused": 0, "no_gap": 0}
-    changes_by_id: dict = {}
+    changes_by_id: dict = {}        # change id -> its report
+    held_proposals: dict = {}       # needs_review report id -> ids of the proposals held with it
 
     def link_of(pid: str, sid: str):
         page = pages.get(pid)
@@ -481,10 +574,54 @@ def _brief(bundle: object) -> Briefing:
             return page
         return None
 
+    for r in reports:
+        for n in range(len(r["changes"])):
+            changes_by_id[change_id(r["page_id"], r["version"], n)] = r
+
+    for p in sorted(proposals, key=lambda x: x["proposal_id"]):
+        sid = p["proposal_id"]
+        if p["evidence_url"] is None:
+            dropped.append((sid, D_NO_LINK))
+            continue
+        if not plain_link(p["evidence_url"]):
+            dropped.append((sid, D_LINK))
+            continue
+        rec = changes_by_id.get(p["change_id"])
+        if rec is None:
+            dropped.append((sid, D_P_CHANGE))
+            continue
+        page = pages.get(rec["page_id"])
+        if page is None or page["url"] != p["evidence_url"]:
+            dropped.append((sid, D_P_LINK))
+            continue
+        if page["competitor"] != p["competitor"]:
+            dropped.append((sid, D_P_COMPETITOR))
+            continue
+        if rec["status"] == "needs_review":           # the change is held, so is every proposal about it
+            held_proposals.setdefault(rec["id"], []).append(sid)
+            continue
+        if p["decision"] == "no_gap":
+            counts["no_gap"] += 1
+            continue
+        shown = [p[k] for k in ("agent", "bar_id", "current_bar", "suggested_bar") if p[k] is not None]
+        if not (printable_name(p["competitor"]) and all(printable(x) for x in shown) and clean(p["reason"])):
+            raw.append((("held", sid), "person_checks",
+                        f"Proposal {sid}: holds text the briefing will not print; a person checks.",
+                        p["evidence_url"], sid, None))
+            continue
+        if p["decision"] == "propose":
+            text = (f'Proposal {sid}: "{p["competitor"]}" change {p["change_id"]} breaks {p["agent"]} bar '
+                    f'{p["bar_id"]}; now "{p["current_bar"]}", suggested "{p["suggested_bar"]}".')
+            raw.append((("proposal", sid), "proposals", text, p["evidence_url"], sid, None))
+        else:
+            bar = "" if p["agent"] is None or p["bar_id"] is None else f', {p["agent"]} bar {p["bar_id"]}'
+            why = (f': "{p["reason"]}"' if printable(p["reason"])
+                   else "; its reason is too long to print here, a person reads it with the bundle.")
+            text = f'Andre decides {sid}: "{p["competitor"]}" change {p["change_id"]}{bar}{why}'
+            raw.append((("andre", sid), "andre_decides", text, p["evidence_url"], sid, None))
+
     for r in sorted(reports, key=lambda x: x["id"]):
         pid, v, st = r["page_id"], r["version"], r["status"]
-        for n, c in enumerate(r["changes"]):
-            changes_by_id[change_id(pid, v, n)] = pid
         if st in counts:
             counts[st] += 1
             continue
@@ -493,9 +630,12 @@ def _brief(bundle: object) -> Briefing:
             if page is None:
                 continue
             urgent = sum(_urgent_class("changed", c, lane_ours) is not None for c in r["changes"])
+            held = held_proposals.get(r["id"], [])
             text = (f"Page {pid} version {v}: CI-1 asks a person to check it ({len(r['reasons'])} reason(s)); "
-                    f"{len(r['changes'])} change(s) held, {urgent} of an urgent class.")
-            raw.append((("review", r["id"]), "person_checks", text, page["url"], r["id"], None))
+                    f"{len(r['changes'])} change(s) held, {urgent} of an urgent class"
+                    + (f"; {len(held)} gap-analyst proposal(s) on them held." if held else "."))
+            for sid in [r["id"]] + held:
+                raw.append((("review", r["id"]), "person_checks", text, page["url"], sid, None))
             continue
         for n, c in enumerate(r["changes"]):                      # changed
             sid = change_id(pid, v, n)
@@ -503,11 +643,12 @@ def _brief(bundle: object) -> Briefing:
             if page is None:
                 continue
             comp = page["competitor"]
-            names = [comp] + [c[k] for k in ("plan", "feature") if k in c]
+            names = [c[k] for k in ("plan", "feature") if k in c]
             if c["type"] == "terms_change":
                 names += [c["from"], c["to"]]
             uc = _urgent_class(st, c, lane_ours)
-            if not all(printable(x) for x in names):           # held; an urgent class still alerts, with no names
+            if not (printable_name(comp) and all(printable(x) for x in names)):
+                # held; an urgent class still alerts, with no names
                 raw.append((("held", r["id"], uc), "urgent" if uc else "person_checks",
                             f"Page {pid} version {v}: a change holds a name or text the briefing will not print; "
                             "a person checks.", page["url"], sid, uc))
@@ -531,53 +672,16 @@ def _brief(bundle: object) -> Briefing:
             continue
         names = [e["competitor"]] + ([e["counterparty"]] if e["counterparty"] is not None else [])
         uc = "funding" if e["kind"] == "funding" else "acquisition"
-        if not all(printable(x) for x in names):
+        if not all(printable_name(x) for x in names):
             raw.append((("held", sid), "urgent", f"Event {sid}: a name the briefing will not print; a person checks.",
                         e["url"], sid, uc))
             continue
         raw.append((("event", e["kind"], e["competitor"], e["counterparty"], e["amount_usd"]), "urgent",
                     _event_text(e), e["url"], sid, uc))
 
-    for p in sorted(proposals, key=lambda x: x["proposal_id"]):
-        sid = p["proposal_id"]
-        if p["evidence_url"] is None:
-            dropped.append((sid, D_NO_LINK))
-            continue
-        if not plain_link(p["evidence_url"]):
-            dropped.append((sid, D_LINK))
-            continue
-        pid = changes_by_id.get(p["change_id"])
-        if pid is None:
-            dropped.append((sid, D_P_CHANGE))
-            continue
-        page = pages.get(pid)
-        if page is None or page["url"] != p["evidence_url"]:
-            dropped.append((sid, D_P_LINK))
-            continue
-        if page["competitor"] != p["competitor"]:
-            dropped.append((sid, D_P_COMPETITOR))
-            continue
-        if p["decision"] == "no_gap":
-            counts["no_gap"] += 1
-            continue
-        texts = [p[k] for k in ("competitor", "agent", "bar_id", "current_bar", "suggested_bar", "reason")]
-        if not all(printable(x) for x in texts if x is not None):
-            raw.append((("held", sid), "person_checks",
-                        f"Proposal {sid}: holds text the briefing will not print; a person checks.",
-                        p["evidence_url"], sid, None))
-            continue
-        if p["decision"] == "propose":
-            text = (f'Proposal {sid}: "{p["competitor"]}" change {p["change_id"]} breaks {p["agent"]} bar '
-                    f'{p["bar_id"]}; now "{p["current_bar"]}", suggested "{p["suggested_bar"]}".')
-            raw.append((("proposal", sid), "proposals", text, p["evidence_url"], sid, None))
-        else:
-            bar = "" if p["agent"] is None or p["bar_id"] is None else f', {p["agent"]} bar {p["bar_id"]}'
-            text = f'Andre decides {sid}: "{p["competitor"]}" change {p["change_id"]}{bar}: "{p["reason"]}"'
-            raw.append((("andre", sid), "andre_decides", text, p["evidence_url"], sid, None))
-
     lines = _merge(raw)
     alerts = tuple(_alert(x) for x in lines if x.section == "urgent")
-    text, shown = _render(bundle_id, week, lines, len(dropped), len(duplicates), counts)
+    text, shown = _render(bundle_id, week, lines, dropped, len(duplicates), counts)
     return Briefing(bundle_id, text, _words(text), alerts, lines, shown, tuple(sorted(dropped)),
                     tuple(sorted(duplicates)), dict(counts))
 
@@ -599,11 +703,18 @@ def _merge(raw: list) -> tuple:
     return tuple(out)
 
 
-def _render(bundle_id: str, week: str, lines: tuple, n_dropped: int, n_dups: int, counts: dict) -> tuple:
-    head = f"Weekly competitor briefing, week of {week}. Every line ends with its source."
+def dropped_summary(dropped) -> str:
+    """The closing line's drop counts by reason, each label only when its count is not zero."""
+    codes = [c for _, c in dropped]
+    parts = [f"{label}: {n}" for label, group in DROP_LABELS if (n := sum(codes.count(c) for c in group))]
+    return "Dropped records by reason: " + ("; ".join(parts) if parts else "none") + "."
+
+
+def _render(bundle_id: str, week: str, lines: tuple, dropped: list, n_dups: int, counts: dict) -> tuple:
+    head = f"Weekly competitor briefing, week of {week}. Every item line ends with its source."
     def tail(not_shown: int) -> list:
         return [f"Not shown here: {not_shown} line(s). The full list is kept with bundle {bundle_id}.",
-                f"Dropped for want of a source link: {n_dropped}. Duplicates merged: {n_dups}. "
+                f"{dropped_summary(dropped)} Duplicates merged: {n_dups}. "
                 f"No-gap proposals: {counts['no_gap']}. CI-1 versions: {counts['refused']} refused, "
                 f"{counts['no_change']} no change, {counts['baseline']} baseline."]
     body, used, shown, section = [], _words(head), 0, None

@@ -20,7 +20,17 @@ price-rise lines each, so the 450-word cap must overflow):
 - proposals: propose, andre_decides (with and without an agent and bar, as CI-2 writes them), no_gap; one with no
   evidence link (CI-2's form for a page it could not link: dropped); one naming a change not in the bundle, one whose evidence link is not
   the change's link, one naming another competitor (each dropped); one holding a quote mark (held);
-- noise: baseline, no_change and refused versions, which make no line.
+- noise: baseline, no_change and refused versions, which make no line;
+- held with a review: a CI-2 andre_decides record on a ``needs_review`` price cut (its reason states the prices, as
+  CI-2 writes it; the pool leaves out CI-2's "(CI-1 change <id>)" tail, whose hex digits the fixture scan would read as
+  a phone number): it is held on the review line (its id among the line's sources), never its own line;
+- long and odd names: a CI-2 andre_decides reason past 500 characters on a terms change (still an Andre-decides line,
+  its reason withheld); a 250-character competitor on a price cut and a plan now listed (urgent and changes, printed); a
+  600-character competitor and one that looks like a bare domain or a path, each on the same pair (the cut held and
+  still urgent, the plan line held for a person);
+- malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
+  an event with an unknown kind, a registry entry with no competitor name (its change then has no page), a report
+  whose change carries an extra field, and two events under one id with different amounts (both dropped).
 
 The key per bundle: urgent lines (class and source ids), every line (section and source ids, in briefing order),
 dropped records (id and code), duplicate ids, and the counts. It is written from what was planted, never from text.
@@ -58,7 +68,12 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "new_plan", "removed_plan", "terms_trap", "multi", "review_cut", "review_unreadable", "funding",
          "funding_no_amount", "acquired", "acquired_by", "event_twice", "report_dup", "proposal_dup", "no_link",
          "no_page", "ftp_link", "event_no_link", "event_ftp", "propose", "andre", "no_gap", "p_unknown", "p_link",
-         "p_competitor", "p_held", "andre_bare", "p_no_evidence", "held_name", "held_competitor", "two_pages", "noise")
+         "p_competitor", "p_held", "andre_bare", "p_no_evidence", "held_name", "held_competitor", "two_pages", "noise",
+         "review_proposal", "long_reason", "long_competitor", "overlong_competitor", "domain_competitor",
+         "bad_proposal", "bad_event", "bad_page", "bad_report", "conflict_event")
+LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
+              ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
+               "hours. " * 3).strip())
 
 
 class _Bundle:
@@ -253,6 +268,56 @@ def _plant(b: _Bundle, kind: str) -> None:
             pid, _, _ = b.page(competitor=comp)
             ids += b.changed(pid, [dict(change)])
         b.line("changes", ids)
+    elif kind == "review_proposal":
+        pid, comp, url = b.page()
+        b.report(pid, 0, "baseline", [], [], None)
+        b.counts["baseline"] += 1
+        change = _price(s, False)
+        rid = b.report(pid, 1, "needs_review", [change], [R_REST], 0)
+        reason = (f"the change watcher flagged this version for a person to check: {comp} now lists its "
+                  f"'{change['plan']}' plan at ${change['to']}/mo, was ${change['from']}/mo")
+        prop = b.proposal(f"{rid}#0", comp, url, "andre_decides", agent=None, bar_id=None, current_bar=None,
+                          suggested_bar=None, reason=reason)
+        b.line("person_checks", [rid, prop])
+    elif kind == "long_reason":
+        pid, comp, url = b.page()
+        cid = b.changed(pid, [{"type": "terms_change", "from": LONG_TERMS[0], "to": LONG_TERMS[1]}])
+        b.line("changes", cid)
+        reason = (f"the change is not one the rules can place against a parity bar: {comp} now lists its terms as "
+                  f"'{LONG_TERMS[1]}', was '{LONG_TERMS[0]}'")
+        prop = b.proposal(cid[0], comp, url, "andre_decides", agent=None, bar_id=None, current_bar=None,
+                          suggested_bar=None, reason=reason)
+        b.line("andre_decides", [prop])
+    elif kind in ("long_competitor", "overlong_competitor", "domain_competitor"):
+        base = b.competitor()
+        comp = {"long_competitor": (base + " Group of Companies" * 20)[:250].strip(),
+                "overlong_competitor": base + " Group of Companies" * 40,
+                "domain_competitor": s.pick((base.lower().replace(" ", "-") + ".test", base + "/Labs"))}[kind]
+        pid, _, _ = b.page(competitor=comp)
+        cid = b.changed(pid, [_price(s, False), {"type": "new_plan", "plan": f"Plan {s.between(4, 9)}"}])
+        b.line("urgent", cid[:1], "price_cut")
+        b.line("changes" if kind == "long_competitor" else "person_checks", cid[1:])     # held when not printable
+    elif kind == "bad_proposal":
+        pid, comp, url = b.page()
+        cid = b.changed(pid, [_price(s, True)])
+        b.line("changes", cid)
+        b.dropped.append({"source_id": b.proposal(cid[0], comp, url, "maybe"), "code": "malformed"})
+    elif kind == "bad_event":
+        b.dropped.append({"source_id": b.event("ipo", b.competitor(), counterparty="none"), "code": "malformed"})
+        b.events[-1]["counterparty"] = None
+    elif kind == "bad_page":
+        pid, _, _ = b.page()
+        b.pages[-1]["competitor"] = None
+        cid = b.changed(pid, [_price(s, True)])
+        b.dropped += [{"source_id": pid, "code": "malformed"}, {"source_id": cid[0], "code": "no_page"}]
+    elif kind == "bad_report":
+        pid, _, _ = b.page()
+        b.changed(pid, [{**_price(s, True), "note": "extra"}])
+        b.dropped.append({"source_id": f"{pid}/v1", "code": "malformed"})
+    elif kind == "conflict_event":
+        eid = b.event("funding", b.competitor())
+        b.events.append({**b.events[-1], "amount_usd": b.events[-1]["amount_usd"] + 1_000_000})
+        b.dropped += [{"source_id": eid, "code": "malformed"}] * 2
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)

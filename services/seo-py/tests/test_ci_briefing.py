@@ -101,7 +101,8 @@ def _record_values(b, sid):
                 ours = {x.casefold() for x in b["lane"]["ours"]}
                 vals += [len(r["reasons"]), len(r["changes"]),
                          sum((c["type"] == "price_change" and c["to"] < c["from"]) or
-                             (c["type"] == "new_feature" and c["feature"].casefold() in ours) for c in r["changes"])]
+                             (c["type"] == "new_feature" and c["feature"].casefold() in ours) for c in r["changes"]),
+                         sum(p["change_id"].startswith(rid + "#") for p in b["proposals"])]   # held CI-2 records
     for x in b["proposals"] + b["events"]:
         if sid in (x.get("proposal_id"), x.get("event_id")):
             vals += [v for v in x.values() if v is not None]
@@ -294,11 +295,151 @@ def test_a_proposal_with_unprintable_text_is_held():
 
 def test_lines_state_exactly_the_records_numbers_and_names():
     out = one([price(1299, 999, plan="Pro Max")])
-    assert out.lines[0].text == '"Rival Oak" cut the "Pro Max" plan from $1,299/mo to $999/mo.'
+    assert out.lines[0].text == '"Rival Oak" now lists the "Pro Max" plan at $999/mo, was $1,299/mo.'
     out = cb.brief(bundle(events=[event(), event(event_id="evt-2", kind="acquired_by", counterparty="Holdco A",
                                                  amount_usd=None, url="https://news.test/b")]))
     assert [x.text for x in out.lines] == ['"Rival Oak" raised $12,000,000 in funding.',
                                            '"Rival Oak" was acquired by "Holdco A".']
+
+
+# ---------------------------------------------------------------- AEGIS round 1 (ruling ci-3-r1)
+def _ci2_terms_reason(t0, t1, comp="Birdeye", cid="rival-b/v1#0"):
+    """CI-2's andre_decides reason for a terms change, in CI-2's template (lane branch): two 500-char terms fit."""
+    return (f"the change is not one the rules can place against a parity bar: {comp} now lists its terms as "
+            f"'{t1}', was '{t0}' (CI-1 change {cid})")
+
+
+def test_aegis_repro_a_568_character_ci2_reason_keeps_the_price_cut_alert():
+    t0 = "Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3
+    t1 = "Plans renew monthly. " + "Support is by email and chat on business days and we answer within four hours. " * 3
+    reason = _ci2_terms_reason(t0, t1)
+    assert len(t0) <= 500 and len(t1) <= 500 and len(reason) > cb.MAX_SHOWN
+    reports = [rep("rival-a", changes=[price(109, 79)]),
+               rep("rival-b", changes=[{"type": "terms_change", "from": t0, "to": t1}])]
+    pages = [page("rival-a", "Podium", "https://rival-a.test/pricing"),
+             page("rival-b", "Birdeye", "https://rival-b.test/pricing")]
+    prop = proposal(change_id="rival-b/v1#0", evidence_url="https://rival-b.test/pricing", competitor="Birdeye",
+                    agent=None, bar_id=None, current_bar=None, suggested_bar=None, reason=reason,
+                    decision="andre_decides")
+    out = cb.brief(bundle(reports, pages=pages, proposals=[prop]))
+    assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("price_cut", ("rival-a/v1#0",))]
+    line = [x for x in out.lines if x.section == "andre_decides"][0]
+    assert line.text == ('Andre decides prop-1: "Birdeye" change rival-b/v1#0; its reason is too long to print here, '
+                         "a person reads it with the bundle.") and reason not in out.text and out.dropped == ()
+
+
+def test_ci2s_largest_texts_are_accepted():
+    """Three 500-character texts plus a change id and template text, CI-2's widest record, is read, not refused."""
+    big = " ".join(["word"] * 100)[:500]
+    reason = _ci2_terms_reason(big, big, comp="C" * 500, cid="p" * 200 + "/v1000000#99999")
+    p = proposal(reason=reason, suggested_bar=big + "; plus: " + big + big, decision="propose")
+    out = cb.brief(bundle([rep(changes=[price(99, 119)])], proposals=[p]))
+    assert out.dropped == () and out.lines[-1].section == "person_checks"     # held: the bar is past MAX_SHOWN
+    assert big not in out.text
+
+
+@pytest.mark.parametrize("n", [250, 500])
+def test_a_long_competitor_from_the_registry_is_read_and_alerted(n):
+    comp = ("Rival " + "Oak " * 200)[:n].strip()
+    out = one([price(109, 79)], pages=[page(competitor=comp)])
+    assert [a.urgent_class for a in out.alerts] == ["price_cut"] and f'"{comp}" now lists' in out.text
+
+
+def test_a_competitor_past_the_display_cap_is_held_and_still_alerts():
+    comp = "Rival " + "Oak " * 200
+    out = one([price(109, 79)], pages=[page(competitor=comp.strip())])
+    assert [(x.section, x.urgent_class) for x in out.lines] == [("urgent", "price_cut")]
+    assert "Oak" not in out.text and "Oak" not in out.alerts[0].text
+
+
+@pytest.mark.parametrize("decision", ["andre_decides", "propose", "no_gap"])
+def test_a_proposal_on_a_needs_review_change_is_held_never_stated(decision):
+    r = rep(changes=[price(109, 69, plan="Team")], status="needs_review", reasons=[cw.R_REST], compared_to=0)
+    p = proposal(decision=decision, reason="the change watcher flagged this version for a person to check: "
+                 "Rival Oak changed the price on plan 'Team' from $109/mo to $69/mo")
+    out = cb.brief(bundle([r, GOOD_CUT], pages=[page(), GOOD_PAGE], proposals=[p]))
+    review = [x for x in out.lines if x.section == "person_checks"]
+    assert [x.source_ids for x in review] == [("page-1/v1", "prop-1")] and len(out.lines) == 2
+    assert review[0].text.endswith("1 change(s) held, 1 of an urgent class; 1 gap-analyst proposal(s) on them held.")
+    assert "109" not in out.text and "69" not in out.text and "Team" not in out.text
+    assert out.counts["no_gap"] == 0 and [a.source_ids for a in out.alerts] == [("page-9/v1#0",)]
+
+
+def test_the_drop_counts_are_labelled_by_reason_and_only_when_not_zero():
+    url = "https://rival-d.test/pricing"
+    r = rep("rival-d", changes=[{"type": "new_plan", "plan": "Team"}])
+    props = [proposal(proposal_id="p1", change_id="rival-d/v1#7", evidence_url=url, competitor="Podium"),
+             proposal(proposal_id="p2", change_id="rival-d/v1#0", evidence_url=url, competitor="Birdeye"),
+             proposal(proposal_id="p3", change_id="rival-d/v1#0", evidence_url=url + "-old", competitor="Podium"),
+             proposal(proposal_id="p4", evidence_url=None, decision="andre_decides"), proposal(proposal_id="p5", decision="maybe")]
+    out = cb.brief(bundle([r], pages=[page("rival-d", "Podium", url)], proposals=props))
+    assert out.text.splitlines()[-1].startswith("Dropped records by reason: no source link: 1; unknown change: 1; "
+                                                "link mismatch: 1; competitor mismatch: 1; malformed record: 1. ")
+    assert "Dropped records by reason: unknown change: 1. " in cb.brief(bundle([r], pages=[page("rival-d", "Podium", url)],
+                                                                    proposals=props[:1])).text
+    assert one([price(99, 119)]).text.splitlines()[-1].startswith("Dropped records by reason: none. ")
+    assert cb.dropped_summary([("a", c) for c in cb.DROP_REASONS]) == (
+        "Dropped records by reason: no source link: 3; unknown change: 1; link mismatch: 1; competitor mismatch: 1; "
+        "malformed record: 1.")
+
+
+@pytest.mark.parametrize("week", ["\u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0663", "２０２６-11-23", "2026-1\u0661-23"])
+def test_week_digits_are_ascii_only(week):
+    with pytest.raises(ValueError):
+        cb.brief(bundle(week_of=week))
+
+
+def test_every_digit_pattern_is_ascii():
+    tree = ast.parse(SRC.read_text(encoding="utf-8"))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "compile" and "\\d" in ast.unparse(n.args[0]):
+            assert "re.ASCII" in ast.unparse(n), ast.unparse(n)
+
+
+@pytest.mark.parametrize("comp", ["rival.io", "Rival.Test", "podium.com/pricing", "Rival/Oak", "a.b Holdings"])
+def test_a_competitor_that_looks_like_a_domain_or_path_is_withheld(comp):
+    out = one([price(109, 79), price(10, 20, plan="Elite")], pages=[page(competitor=comp)])
+    assert comp not in out.text and len(out.alerts) == 1 and comp not in out.alerts[0].text
+    ev = cb.brief(bundle(events=[event(kind="acquired", counterparty=comp)]))
+    assert comp not in ev.text and "will not print" in ev.lines[0].text
+    p = proposal(competitor=comp, decision="andre_decides")
+    pr = cb.brief(bundle([rep(changes=[price(99, 119)])], pages=[page(competitor=comp)], proposals=[p]))
+    assert comp not in pr.text and pr.lines[-1].source_ids == ("prop-1",) and pr.lines[-1].section == "person_checks"
+
+
+@pytest.mark.parametrize("comp", ["Rival Oak", "Podium Inc.", "A. B. Smith Co", "Rival 2.0"])
+def test_an_ordinary_name_with_a_dot_is_still_printed(comp):
+    assert f'"{comp}" now lists' in one([price(109, 79)], pages=[page(competitor=comp)]).text
+
+
+@pytest.mark.parametrize("change,want", [
+    (price(99, 79), '"Rival Oak" now lists the "Pro" plan at $79/mo, was $99/mo.'),
+    (price(79, 99), '"Rival Oak" now lists the "Pro" plan at $99/mo, was $79/mo.'),
+    ({"type": "new_plan", "plan": "Team"}, '"Rival Oak" now lists a plan "Team".'),
+    ({"type": "removed_plan", "plan": "Team"}, '"Rival Oak" no longer lists the "Team" plan.'),
+    (feat("AI receptionist", plan="Pro"), '"Rival Oak" now lists "AI receptionist" on its "Pro" plan.'),
+    (feat("AI receptionist"), '"Rival Oak" lists "AI receptionist" as shipped on its changelog.'),
+    (feat("Web chat", plan="Pro", kind="removed_feature"), '"Rival Oak" no longer lists "Web chat" on its "Pro" plan.'),
+    (feat("Web chat", kind="removed_feature"), '"Rival Oak" lists "Web chat" as removed on its changelog.'),
+    ({"type": "terms_change", "from": "Monthly.", "to": "Yearly."},
+     '"Rival Oak" now lists its terms as "Yearly.", was "Monthly.".')])
+def test_change_lines_and_alerts_use_neutral_wording(change, want):
+    """CI-1 compares two versions; it cannot know a plan feature is new. Only a changelog entry says "shipped"."""
+    out = one([change])
+    assert out.lines[0].text == want
+    # the alert's class label ("price cut": the listed price went down) is the only comparison word
+    for t in [x.text for x in out.lines] + [re.sub(r"^URGENT \([a-z ]+\): ", "", a.text) for a in out.alerts]:
+        low = t.lower()
+        assert not re.search(r"\b(new|added|adds|launch\w*|introduc\w*|cut|raised)\b", low), t
+        assert "shipped" not in low or ("plan" not in change and change["type"] == "new_feature")
+
+
+def test_the_heading_claims_exactly_what_the_text_does():
+    out = one([price(109, 79), price(10, 20, plan="Elite")])
+    head, *rest = out.text.splitlines()
+    assert head.endswith("Every item line ends with its source.")
+    items = [x for x in rest if x.startswith("- ")]
+    assert items and all(re.search(r" Source: https?://\S+$", x) for x in items)
 
 
 # ---------------------------------------------------------------- must-never: never send
@@ -376,16 +517,23 @@ def test_a_line_too_long_for_the_cap_is_counted_not_cut():
 
 
 # ---------------------------------------------------------------- duplicates
-def test_identical_records_are_used_once_and_conflicting_ones_are_malformed():
+def test_identical_records_are_used_once_and_conflicting_ones_are_dropped_as_malformed():
     r = rep(changes=[price(99, 119)])
     out = cb.brief(bundle([r, r], proposals=[proposal(), proposal()], events=[event(), event()]))
     assert out.duplicates == ("evt-1", "page-1/v1", "prop-1") and len(out.lines) == 3
-    for b in (bundle([r, rep(changes=[price(99, 129)])]), bundle([r], proposals=[proposal(), proposal(bar_id="x")]),
-              bundle(events=[event(), event(amount_usd=5)]),
-              bundle([r], events=[event(event_id="page-1/v1#0")]),
-              bundle([r], proposals=[proposal(proposal_id="page-1/v1")])):
-        with pytest.raises(ValueError):
-            cb.brief(b)
+    cut = rep("page-9", changes=[price(99, 79)])
+    pages = [page(), page("page-9", "Rival Elm", "https://elm.test/p")]
+    for b, gone in ((bundle([r, rep(changes=[price(99, 129)]), cut], pages=pages), ["page-1/v1"] * 2),
+                    (bundle([r, cut], pages=pages, proposals=[proposal(), proposal(bar_id="x")]), ["prop-1"] * 2),
+                    (bundle([cut], pages=pages, events=[event(), event(amount_usd=5)]), ["evt-1"] * 2),
+                    (bundle([r, cut], pages=pages, proposals=[proposal(proposal_id="evt-1")], events=[event()]),
+                     ["evt-1", "evt-1"])):
+        out = cb.brief(b)
+        assert [s for s, c in out.dropped if c == "malformed"] == gone and out.duplicates == ()
+        assert [a.source_ids for a in out.alerts] == [("page-9/v1#0",)]        # the rest of the week is kept
+        assert all(g not in x.source_ids for x in out.lines for g in gone)
+    for b in (bundle([r], events=[event(event_id="page-1/v1#0")]), bundle([r], proposals=[proposal(proposal_id="p/1")])):
+        assert cb.brief(b).dropped[0][1] == "malformed"
 
 
 def test_the_same_fact_from_two_records_is_one_line_with_the_smaller_ids_link():
@@ -398,53 +546,100 @@ def test_the_same_fact_from_two_records_is_one_line_with_the_smaller_ids_link():
 
 
 # ---------------------------------------------------------------- validation and hostile input
+GOOD_CUT = rep("page-9", changes=[price(99, 79)])
+GOOD_PAGE = page("page-9", "Rival Elm", "https://elm.test/p")
+
+
 def _bad_bundles():
+    """A bundle whose own shape is wrong: the whole bundle is refused."""
     good = bundle([rep(changes=[price()])])
     yield None
     yield []
     yield {**good, "extra": 1}
     yield {k: v for k, v in good.items() if k != "lane"}
     for k, v in (("bundle_id", "has space"), ("bundle_id", "a.b"), ("bundle_id", ""), ("week_of", "2026-02-30"),
-                 ("week_of", "2026-2-3"), ("week_of", 20261123), ("reports", "x"), ("pages", []),
+                 ("week_of", "2026-2-3"), ("week_of", 20261123), ("week_of", "\u0662\u0660\u0662\u0666-11-23"),
+                 ("week_of", "\uff12\uff10\uff12\uff16-11-23"), ("reports", "x"), ("reports", (GOOD_CUT,)),
+                 ("pages", []), ("pages", [page()]), ("proposals", {}), ("events", None),
                  ("lane", {"ours": ["Web chat"], "not_ours": ["web  chat"]}), ("lane", {"ours": []}),
-                 ("lane", {"ours": "AI", "not_ours": []}), ("proposals", [{}]), ("events", [event(kind="ipo")]),
-                 ("events", [event(amount_usd=True)]), ("events", [event(amount_usd=0)]),
-                 ("events", [event(counterparty="X")]), ("events", [event(kind="acquired")]),
-                 ("proposals", [proposal(decision="maybe")]), ("proposals", [proposal(change_id="x" * 501)]),
-                 ("proposals", [proposal(reason=7)]), ("pages", registry([page(url=7)])),
-                 ("pages", registry([page(competitor="")])), ("pages", {"page-1": {"competitor": "X"}}),
-                 ("pages", {7: {"competitor": "X", "url": URL}}), ("pages", {"page 1": {"competitor": "X", "url": URL}}),
-                 ("pages", {"page/1": {"competitor": "X", "url": URL}}), ("pages", {"page#1": {"competitor": "X", "url": URL}}),
-                 ("pages", [page()]), ("proposals", [proposal(evidence_url=7)]),
-                 ("proposals", [proposal(agent=None)]), ("proposals", [proposal(suggested_bar=None)]),
-                 ("proposals", [proposal(reason=None)]), ("proposals", [proposal(change_id="")])):
+                 ("lane", {"ours": "AI", "not_ours": []})):
         yield {**good, k: v}
-    for r in (dict(page_id="page-1", version=1, status="changed", changes=(price(),), reasons=(), compared_to=0),
-              rep(version=True), rep(status="maybe"), rep(changes=[]), rep(status="baseline", changes=[price()]),
-              rep(changes=[price()], reasons=[cw.R_REST]), rep(status="refused", reasons=["made up"]),
-              rep(status="needs_review", reasons=[]), rep(status="needs_review", reasons=[cw.R_ROBOTS]),
-              rep(changes=[price(99, 99)]), rep(changes=[price(99.0, 79)]), rep(changes=[{"type": "price_change"}]),
-              rep(changes=[{**price(), "extra": 1}]), rep(changes=[{"type": "changelog_rewritten"}]),
-              rep(changes=[feat("")]), rep(changes=[feat("x" * 501)]), rep(changes=[{"type": 5}]),
-              rep(changes=["new_plan"]), rep(compared_to=5), rep(compared_to=None),
-              rep(status="baseline", version=0, compared_to=0), rep(page_id="page 1"),
-              cw.VersionReport("page-1", 1, "changed", [price()], (), 0),
-              cw.VersionReport("page-1", 1, "changed", (price(),), [], 0),
-              rep(status="needs_review", reasons=[cw.R_REST, cw.R_REST], compared_to=0)):
-        yield {**good, "reports": [r]}
 
     class S(str):
         pass
     yield {**good, "bundle_id": S("cib-1")}
-    yield {**good, "pages": {"page-1": {"competitor": "Rival Oak", S("url"): URL}}}
-    yield {**good, "pages": {S("page-1"): {"competitor": "Rival Oak", "url": URL}}}
     yield {**good, "lane": {"ours": [S("Web chat")], "not_ours": []}}
 
 
 @pytest.mark.parametrize("b", list(_bad_bundles()))
-def test_malformed_input_raises_value_error_only(b):
+def test_a_malformed_bundle_raises_value_error_only(b):
     with pytest.raises(ValueError):
         cb.brief(b)
+
+
+def _bad_records():
+    """(field, records, the dropped id): one bad record is dropped as malformed and the rest of the week is kept."""
+    for p, sid in (({}, "proposals[0]"), (proposal(decision="maybe"), "prop-1"), (proposal(reason=7), "prop-1"),
+                   (proposal(reason=""), "prop-1"), (proposal(reason="r" * (cb.MAX_FIELD + 1)), "prop-1"),
+                   (proposal(evidence_url=7), "prop-1"), (proposal(agent=None), "prop-1"),
+                   (proposal(suggested_bar=None), "prop-1"), (proposal(reason=None), "prop-1"),
+                   (proposal(change_id=""), "prop-1"), (proposal(proposal_id="prop 1"), "proposals[0]"),
+                   ({**proposal(), "extra": 1}, "prop-1"), ("prop-1", "proposals[0]")):
+        yield "proposals", [p], sid
+    for e, sid in ((event(kind="ipo"), "evt-1"), (event(amount_usd=True), "evt-1"), (event(amount_usd=0), "evt-1"),
+                   (event(counterparty="X"), "evt-1"), (event(kind="acquired"), "evt-1"),
+                   (event(competitor="C" * (cb.MAX_FIELD + 1)), "evt-1"), (event(event_id="evt/1"), "events[0]"),
+                   ({"event_id": "evt-1"}, "evt-1")):
+        yield "events", [e], sid
+
+    class S(str):
+        pass
+    for key, entry, sid in (("page-1", {"competitor": "X", "url": 7}, "page-1"),
+                            ("page-1", {"competitor": "", "url": URL}, "page-1"),
+                            ("page-1", {"competitor": None, "url": URL}, "page-1"),
+                            ("page-1", {"competitor": "X"}, "page-1"), (7, {"competitor": "X", "url": URL}, "pages[0]"),
+                            ("page 1", {"competitor": "X", "url": URL}, "pages[0]"),
+                            ("page/1", {"competitor": "X", "url": URL}, "pages[0]"),
+                            ("page#1", {"competitor": "X", "url": URL}, "pages[0]"),
+                            ("rival-f.pricing", {"competitor": "X", "url": URL}, "pages[0]"),
+                            ("page-1", {"competitor": "Rival Oak", S("url"): URL}, "page-1"),
+                            (S("page-1"), {"competitor": "Rival Oak", "url": URL}, "pages[0]"),
+                            ("page-1", {"competitor": "C" * (cb.MAX_FIELD + 1), "url": URL}, "page-1")):
+        yield "pages", {key: entry}, sid
+    for r, sid in ((dict(page_id="page-1", version=1, status="changed", changes=(price(),), reasons=(), compared_to=0),
+                    "reports[0]"),
+                   (rep(version=True), "reports[0]"), (rep(status="maybe"), "page-1/v1"), (rep(changes=[]), "page-1/v1"),
+                   (rep(status="baseline", changes=[price()]), "page-1/v1"),
+                   (rep(changes=[price()], reasons=[cw.R_REST]), "page-1/v1"),
+                   (rep(status="refused", reasons=["made up"]), "page-1/v1"),
+                   (rep(status="needs_review", reasons=[]), "page-1/v1"),
+                   (rep(status="needs_review", reasons=[cw.R_ROBOTS]), "page-1/v1"),
+                   (rep(changes=[price(99, 99)]), "page-1/v1"), (rep(changes=[price(99.0, 79)]), "page-1/v1"),
+                   (rep(changes=[{"type": "price_change"}]), "page-1/v1"),
+                   (rep(changes=[{**price(), "extra": 1}]), "page-1/v1"),
+                   (rep(changes=[{"type": "changelog_rewritten"}]), "page-1/v1"), (rep(changes=[feat("")]), "page-1/v1"),
+                   (rep(changes=[feat("x" * 501)]), "page-1/v1"), (rep(changes=[{"type": 5}]), "page-1/v1"),
+                   (rep(changes=["new_plan"]), "page-1/v1"), (rep(compared_to=5), "page-1/v1"),
+                   (rep(compared_to=None), "page-1/v1"), (rep(status="baseline", version=0, compared_to=0), "page-1/v0"),
+                   (rep(page_id="page 1"), "reports[0]"), (rep(page_id="rival-f.pricing"), "reports[0]"),
+                   (cw.VersionReport("page-1", 1, "changed", [price()], (), 0), "page-1/v1"),
+                   (cw.VersionReport("page-1", 1, "changed", (price(),), [], 0), "page-1/v1"),
+                   (rep(status="needs_review", reasons=[cw.R_REST, cw.R_REST], compared_to=0), "page-1/v1")):
+        yield "reports", [r], sid
+
+
+@pytest.mark.parametrize("field,records,sid", list(_bad_records()))
+def test_one_malformed_record_is_dropped_and_the_urgent_alert_survives(field, records, sid):
+    b = bundle([GOOD_CUT], pages=[GOOD_PAGE], proposals=[], events=[])
+    if field == "pages":
+        b["pages"] = {**records, "page-9": {"competitor": "Rival Elm", "url": "https://elm.test/p"}}
+    elif field == "reports":
+        b["reports"] = records + [GOOD_CUT]
+    else:
+        b[field] = records
+    out = cb.brief(b)
+    assert (sid, "malformed") in out.dropped and [a.source_ids for a in out.alerts] == [("page-9/v1#0",)]
+    assert "by reason: malformed record: 1. " in out.text.splitlines()[-1]
 
 
 def test_size_bounds():
@@ -474,6 +669,6 @@ def test_it_reads_ci1_output_exactly_as_ci1_returns_it():
     snaps = [{"fixture": cw.FIXTURE_LABEL, "page_id": "page-1", "url": URL, "version": v,
               "html": html.replace("$99", f"${p}")} for v, p in ((0, 99), (1, 79))]
     out = cb.brief(bundle(cw.watch(snaps)))
-    assert [(x.text, x.urgent_class) for x in out.lines] == [('"Rival Oak" cut the "Pro" plan from $99/mo to $79/mo.',
+    assert [(x.text, x.urgent_class) for x in out.lines] == [('"Rival Oak" now lists the "Pro" plan at $79/mo, was $99/mo.',
                                                               "price_cut")]
     assert out.counts["baseline"] == 1

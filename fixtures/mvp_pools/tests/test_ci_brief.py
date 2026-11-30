@@ -19,7 +19,7 @@ FRESH = secrets.token_hex(16)
 SEEDS = ("dev-a", "dev-b", "dev-c", FRESH)
 DATA = {s: ci_brief.generate(s) for s in SEEDS}
 CODES = {"no_page", "no_link", "link_unusable", "proposal_unknown_change", "proposal_link_mismatch",
-         "proposal_competitor_mismatch"}
+         "proposal_competitor_mismatch", "malformed"}
 
 
 class Shape(unittest.TestCase):
@@ -66,12 +66,24 @@ class Planted(unittest.TestCase):
                 self.assertTrue(any(r["status"] == "needs_review" and r["changes"] for r in reports))
                 self.assertTrue(any(r["status"] == "needs_review" and not r["changes"] for r in reports))
                 pages = [p for b in bundles for p in b["pages"]]
-                self.assertTrue(any('"' in p["competitor"] for p in pages))
+                self.assertTrue(any('"' in (p["competitor"] or "") for p in pages))
                 self.assertTrue(any(p["url"] and p["url"].startswith("ftp://") for p in pages))
                 props = [p for b in bundles for p in b["proposals"]]
                 self.assertTrue(any(p["agent"] is None and p["evidence_url"] for p in props))   # CI-2, no row
                 self.assertTrue(any(p["evidence_url"] is None for p in props))                  # CI-2, no link
                 self.assertTrue(all("/v" in p["change_id"] and "#" in p["change_id"] for p in props))
+                review_held = [x for k in key for x in k["lines"] if x["section"] == "person_checks"
+                               and any("/v" in i and "#" not in i for i in x["source_ids"])
+                               and any(i.startswith("prop-") for i in x["source_ids"])]
+                self.assertTrue(review_held)                            # a CI-2 record held with its review
+                self.assertTrue(any(len(p["reason"]) > 500 for p in props))
+                comps = [p["competitor"] for p in pages if isinstance(p["competitor"], str)]
+                self.assertTrue(any(200 < len(c) <= 500 for c in comps) and any(len(c) > 500 for c in comps))
+                self.assertTrue(any("/" in c or ".test" in c for c in comps))
+                self.assertTrue(any(p["competitor"] is None for p in pages))
+                self.assertTrue(any(p["decision"] not in ("propose", "no_gap", "andre_decides") for p in props))
+                events = [e for b in bundles for e in b["events"]]
+                self.assertTrue(any(e["kind"] not in ("funding", "acquired", "acquired_by") for e in events))
                 lanes = [x for b in bundles for x in b["lane"]["ours"]]
                 self.assertTrue(any(x != x.lower() for x in lanes) and any(x == x.lower() for x in lanes))
 
@@ -85,7 +97,7 @@ class Planted(unittest.TestCase):
                 rid = f"{r['page_id']}/v{r['version']}"
                 if r["status"] == "needs_review":
                     self.assertNotIn(rid, urgent_ids)
-                elif r["status"] == "changed" and '"' in pages.get(r["page_id"], {}).get("competitor", ""):
+                elif r["status"] == "changed" and '"' in (pages.get(r["page_id"], {}).get("competitor") or ""):
                     self.assertIn(f"{rid}#0", urgent_ids)
 
 
@@ -126,6 +138,14 @@ class NegativeControls(unittest.TestCase):
 
     def test_every_name_printable(self):
         self.assertTrue(self._disagrees("clean", lambda t: True))
+
+    def test_no_domain_or_long_name_rule(self):
+        self.assertTrue(self._disagrees("clean_name", ci_brief_oracle.clean_chars))
+
+    def test_every_record_well_formed(self):
+        for rule in ("report_ok", "proposal_ok", "event_ok"):
+            with self.subTest(rule=rule):
+                self.assertTrue(self._disagrees(rule, lambda r: True))
 
 
 if __name__ == "__main__":
