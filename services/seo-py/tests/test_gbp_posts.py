@@ -268,6 +268,15 @@ R3_CONTACT = ["Order at elcafe. co", "Pide en menu. es", "Visit elcafe. us", "Vi
               "Búscanos como elcafela", "Síganos como elcafela", "Find us on Yelp", "Add us on Yelp",
               "Our Linked In page", "Snap Chat elcafela", "Face Book elcafela", "Visit elcafe. Co. uk",
               "Order at elcafe.  co", "Order at elcafe. ¿co"]
+# AEGIS round 4 (lead ruling seo-l2-r4 items 2 and 3): contact_joined.py, handle_joined.py and the long endings of
+# review_forms.py
+R4_CONTACT = ["Visita elcafepunto es", "Order at elcafedot co", "Visit elcafedot us", "Pide en elcafepunto-es",
+              "Visita elcafepto es", "Escribe a ventasarrobaelcafe", "Escribe a ventasarrobagmail",
+              "Escribe a ventasarrobaelcafepunto es", "Escribe a ventas arrobaelcafe", "Followus elcafela",
+              "Sigue nos en elcafela", "Busca nos como elcafela", "Findus on elcafela", "Addus on elcafela",
+              "Visit elcafedotrestaurant", "Visita elcafepuntorestaurant", "Visit elcafedotcomputer",
+              "Find us at elcafe", "Encuéntranos en elcafela", "Agréganos como elcafela", "Agrega nos elcafela",
+              "Follow on us elcafela", "Fol low us elcafela", "Fin dus at elcafela", "Sigue a nos elcafela"]
 R1_FIGURES = ["Half off every latte, fifty percent off pastries", "Sale ends December tenth",
               "Call five five five one two one two", "Half off everything",
               "Fifty percent off pastries until December tenth", "Lattes for twenty dollars off this Friday"]
@@ -296,7 +305,7 @@ R2_HOTEL_LINKS = ["https://fixture-shop.test/offers", "https://fixture-shop.test
                   "https://fixture-shop.test/winter_deal"]
 
 
-@pytest.mark.parametrize("text", R1_CONTACT + R2_CONTACT + R3_CONTACT + R1_FIGURES + R2_FIGURES)
+@pytest.mark.parametrize("text", R1_CONTACT + R2_CONTACT + R3_CONTACT + R4_CONTACT + R1_FIGURES + R2_FIGURES)
 def test_every_aegis_text_is_refused_in_any_vertical_but_a_hotel_and_in_either_language(text):
     for lang in gp.LANGUAGES:
         for item in (update(details=text), update(details="Celebra " + text), event(title=text)):
@@ -315,7 +324,7 @@ def test_every_hotel_item_is_written_by_a_person(text):
 
 def test_the_aegis_contact_texts_get_the_contact_reasons():
     """Each is refused under a contact reason (or as not plain text, for the look-alike dots), never later."""
-    for text in R1_CONTACT + R2_CONTACT + R3_CONTACT:
+    for text in R1_CONTACT + R2_CONTACT + R3_CONTACT + R4_CONTACT:
         assert reason(update(details=text)) in ("text_not_plain", "email_in_text", "link_in_text", "handle_in_text",
                                                  "contact_in_text"), text
 
@@ -532,7 +541,7 @@ def test_round_three_dot_rule_joined_endings_apps_and_handle_phrases():
         assert reason(update(details=t)) == "contact_in_text", t
     drafted = ("Meet the team. It's fun.", "Ven. ¿Tienes hambre?", "Ven. ¡Hola!", "Hola. Ñandú.", "Visit us",
                "Lattes on us", "Nuestro menú es nuevo", "Our co-op kitchen", "Mix and match", "x marks the spot",
-               "A box of tacos", "Follow the signs", "Find us downtown", "Una noche gratis", "Visit elcafe. Co",
+               "A box of tacos", "Follow the signs", "Una noche gratis", "Visit elcafe. Co",
                "Pide en elcafe la", "Fin.", "Dots and puntos", "Tiktaalik tacos")
     for t in drafted:
         assert reason(update(details=t)) == "draft", t
@@ -542,6 +551,20 @@ def test_round_three_dot_rule_joined_endings_apps_and_handle_phrases():
         assert reason(update(details=t)) == "contact_in_text", t
 
 
+def test_round_four_joined_dots_arroba_and_handle_phrases():
+    """Lead ruling seo-l2-r4 items 2 and 3: a word containing "arroba"; a word ending in a spelled dot, or a spelled
+    dot plus two to twelve letters; handle phrases joined over one to three words, or follow / sigue / busca / agrega
+    with us / nos within the next two words. The ordinary text each still lets through, and the accepted refusals."""
+    for t in R4_CONTACT:
+        assert reason(update(details=t)) == "contact_in_text", t
+    for t in ("Dots and puntos", "Follow the signs", "Lattes on us", "Visit us", "Sigue abierto", "Busca la mesa",
+              "Agrega queso", "Una noche gratis", "Nos vemos pronto", "Find a seat", "Add cheese"):
+        assert reason(update(details=t)) == "draft", t
+    for t in ("Find us downtown", "Add us to your list", "Concepto nuevo", "Excepto domingo", "Apto para todos",
+              "Pontoon rides", "Restaurantdot"):
+        assert reason(update(details=t)) in ("contact_in_text", "date_in_text"), t
+
+
 def test_the_oracle_s_contact_words_are_built_separately_and_agree():
     """Lead ruling seo-l2-r3 item 4: the pool oracle derives its top-level words, spelled dots and apps on its own
     (an IANA-style list less its own ordinary words; a table of app display names); the two must still agree."""
@@ -549,7 +572,7 @@ def test_the_oracle_s_contact_words_are_built_separately_and_agree():
     from poolgen import gbp_posts_oracle as o
     assert o.TLDS == gp.TLD_WORDS and o.CONTACT_TALK == gp.CONTACT_TALK and o.APP_NAMES == gp.APP_WORDS
     assert {"es", "us", "co"} & o.TLDS == set()
-    for t in R3_CONTACT + ["Meet the team. It's fun.", "Ven. ¿Tienes hambre?", "Lattes on us", "A bit of fun",
+    for t in R3_CONTACT + R4_CONTACT + ["Meet the team. It's fun.", "Ven. ¿Tienes hambre?", "Lattes on us", "A bit of fun",
                            "Follow the signs", "Visit elcafe. Co", "Hola . Ven", "Fin.", "Tik tok", "X"]:
         if gp._plain(t) and not any(pat.search(t) for _r, pat in gp._CONTACT):
             agent = not gp._shape_ok(t) or gp._contact_in_words(t)
@@ -614,10 +637,70 @@ def test_a_changed_draft_is_tampered_and_its_old_approval_does_not_carry_over():
     assert gp.schedule(other, a, "2026-12-10T11:00").reason == "approval_mismatch"
 
 
+def _aegis_r4_forgeries(d):
+    """sched_flag.py (AEGIS round 4): fields outside the old digest changed, the approval naming the real digest."""
+    relabelled = dataclasses.replace(d, approver_checks=(), approval_required=False, free_text_present=False,
+                                     summary_parts=tuple((p, None) for p, _r in d.summary_parts))
+    return relabelled, dataclasses.replace(d, approver_checks=(), approval_required=False)
+
+
+def test_schedule_refuses_both_aegis_round_four_forgeries():
+    d = the_draft(update(details="Fresh pastries every morning"))
+    a = approval(d)
+    assert gp.schedule(d, a, "2026-12-10T11:00").status == "planned"
+    for bad in _aegis_r4_forgeries(d):
+        assert gp.schedule(bad, a, "2026-12-10T11:00").reason == "draft_tampered"
+        # re-signed, the forgery is a different draft, and still refused for its own content
+        resigned = dataclasses.replace(bad, draft_sha256=gp._digest_of(bad))
+        assert gp.schedule(resigned, approval(resigned), "2026-12-10T11:00").reason == "draft_tampered"
+
+
+@pytest.mark.parametrize("field, value", [
+    ("summary_parts", (("Fresh pastries every morning", None),)),
+    ("summary_parts", (("Fresh pastries every morning", "pk:2#details"),)),
+    ("summary_parts", (("Fresh pastries every morning", "pk:1#terms"),)),
+    ("summary_parts", (("15% off", "pk:1#discount"), (". ", None), ("Fresh pastries every morning", "pk:1#details"))),
+    ("summary_parts", [("Fresh pastries every morning", "pk:1#details")]),
+    ("summary_parts", (["Fresh pastries every morning", "pk:1#details"],)),
+    ("free_text_present", False),
+    ("free_text_present", 1),
+    ("approver_checks", ()),
+    ("approver_checks", gp.APPROVER_CHECKS[:-1]),
+    ("approver_checks", list(gp.APPROVER_CHECKS)),
+    ("approver_checks", gp.APPROVER_CHECKS[:-1] + ("Looks fine.",)),
+    ("approval_required", False),
+    ("approval_required", 1),
+    ("facts", ()),
+    ("facts", ("pk:1#details", "pk:1#title")),
+    ("language", "fr"),
+    ("kind", "poster"),
+])
+def test_a_mutation_of_each_relied_on_field_is_refused_signed_or_not(field, value):
+    d = the_draft(update(details="Fresh pastries every morning"))
+    bad = dataclasses.replace(d, **{field: value})
+    assert gp.schedule(bad, approval(d), "2026-12-10T11:00").reason == "draft_tampered"
+    try:
+        resigned = dataclasses.replace(bad, draft_sha256=gp._digest_of(bad))
+    except ValueError:
+        return
+    assert gp.schedule(resigned, approval(resigned), "2026-12-10T11:00").reason == "draft_tampered"
+
+
+def test_an_offer_s_discount_part_must_be_the_template():
+    d = the_draft(offer(discount={"percent": 15}))
+    assert gp.schedule(d, approval(d), "2026-12-10T11:00").status == "planned"
+    for text in ("Free coffee", "15% off forever", "15% de descuento"):
+        parts = ((text, "pk:1#discount"),) + d.summary_parts[1:]
+        bad = dataclasses.replace(d, summary_parts=parts, summary="".join(p for p, _r in parts))
+        bad = dataclasses.replace(bad, draft_sha256=gp._digest_of(bad))
+        assert gp.schedule(bad, approval(bad), "2026-12-10T11:00").reason == "draft_tampered", text
+
+
 def test_the_digest_covers_exactly_the_published_fields():
     d = the_draft(offer(discount={"percent": 15}))
     import hashlib
     import json
+    assert set(gp.DIGEST_FIELDS) == {f.name for f in dataclasses.fields(gp.Draft)} - {"draft_sha256"}
     body = {k: getattr(d, k) for k in gp.DIGEST_FIELDS}
     body["cta"] = None
     raw = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))

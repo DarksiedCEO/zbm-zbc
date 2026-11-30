@@ -572,6 +572,15 @@ module), so it is byte-identical on every Python version and platform.
   the dot rule, the joined app spellings, the handle phrases, the apps or the spelled dots disagree with the key. The
   round-3 repro and exploration strings the scan allows are planted in `aegis_contact` (English and Spanish), every
   draft row carries `free_text_present`, and the three seo_l2 DEV seeds were re-pinned.
+- **AEGIS round 4 (lead ruling seo-l2-r4, Nov 30 2026):** the digest covers every draft field but itself (summary
+  parts with their labels, facts, `free_text_present`, `approver_checks`, `approval_required`), and every draft row
+  carries `approver_checks` and `approval_required`; generator and oracle each hold their own copy of the check text.
+  A word ending in a spelled dot (alone or plus two to twelve letters), a word containing "arroba", handle phrases
+  joined over one to three words (followus, findus, addus, encuéntranos, agréganos ...) and follow / sigue / busca /
+  agrega with us / nos within two words are `contact_in_text`; the oracle finds them its own way. The round-4 strings
+  the scan allows are planted in `aegis_contact`; each normal client carries as many AEGIS items as needed for every
+  string to have its own slot (at least two). Oracles without each round-4 rule, the new signed fields or the check
+  text disagree with the key. The three seo_l2 DEV seeds were re-pinned.
 - **Not generated** (the shared scan): email addresses and any "@" (`email_in_text` and the "@" strings are covered
   by the agent's unit tests), domain-shaped tokens outside `.test` (the AEGIS "café.com" forms are unit tests), and
   any character outside printable ASCII and the Spanish letters (NFKC changes, invisibles and look-alikes are unit

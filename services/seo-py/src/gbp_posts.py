@@ -48,13 +48,16 @@ Refusals, in the order the rules are applied (the first that holds is the reason
          online, and the country codes io, mx, ar, cl, pe, ec, gt, cr, uy, py, bo, hn, sv, cu, gg; not "es", "us" or
          "co", which are ordinary words) or in ``CONTACT_TALK`` (dot, dott, punto, pto, ponto, arroba, www, http,
          https);
-       - a word that starts with "www", or that ends in dot, dott, punto, pto or ponto followed by two to six letters
-         (``DOT_ENDING``: "elcafepuntoes", "elcafedotco", "othershopdotcom");
+       - a word that starts with "www"; that contains "arroba" ("ventasarrobaelcafe"); or that ends in dot, dott,
+         punto, pto or ponto, alone or followed by two to twelve letters (``DOT_ENDING``: "elcafepunto",
+         "elcafepuntoes", "elcafedotco", "elcafedotrestaurant");
        - an app name (``APP_WORDS``) as one word, or as two or three adjacent words joined ("Tik Tok", "You Tube",
          "Whats App"), "www" written as two or three adjacent words ("w w w"), or the letter "X" standing alone as a
          capital (the app), a lower-case "x" is not refused;
-       - a phrase that introduces a handle (``HANDLE_PHRASES``: "follow us", "find us on", "add us on", and the words
-         siguenos, siganos, buscanos, busquenos).
+       - a phrase that introduces a handle: one to three adjacent words joined that equal a ``HANDLE_JOINED`` form
+         (followus, findus, findusat, addus, siguenos, siganos, buscanos, busquenos, encuentranos, agreganos: "Follow
+         us", "Followus", "Fin dus at"), or follow, sigue, busca or agrega with "us" or "nos" as one of the next two
+         words ("Sigue nos", "Follow on us").
  6. ``number_in_text``: any digit, or a number word (``is_number_word``): a word that is in ``NUMBER_WORDS``
     (English one to twelve except eight, which is a stem, and their plurals except "ones"; first, second, third,
     fourth, ninth, tenth, eleventh, twelfth and their plurals; couple, double, twice, thrice, triple, quadruple, pair
@@ -90,11 +93,12 @@ A pack whose source is not ``ok`` yields no drafts and the run refusal ``pack_un
 much ordinary text on purpose (a person writes those posts): "online", "shop", "once", "familia" (mil), "comfort"
 (fort), "weight" (eight), "ciencia" (cien), "cuarto" (a room), "e.g.", "St.Louis", "social media", "sun", "mar",
 "$", "%", "&", ":", parentheses, a lower-case word after ". ", "a bit", "face", "snap", "threads", "follow us",
-"anecdotes", "dotted", "symptoms", "pontoon" and "interruptores" (a dot word plus letters).
+"anecdotes", "dotted", "symptoms", "pontoon", "interruptores", "concepto", "excepto", "apto" (a dot word at the end
+or plus letters), "Find us downtown" and "Add us to your list".
 
-What this module does not judge (every draft carries ``APPROVER_CHECKS`` for the person who approves it, and
-``free_text_present`` is True on every draft that shows pack free text, so the approver knows the contact check
-applies): offensive, sexually explicit, misleading or otherwise prohibited content that needs judgement; whether a
+What this module does not judge (every draft carries ``APPROVER_CHECKS`` for the person who approves it,
+``approval_required`` True, and ``free_text_present`` True on every draft that shows pack free text, so the approver
+knows the contact check applies; all three are inside the digest the approval names): offensive, sexually explicit, misleading or otherwise prohibited content that needs judgement; whether a
 claim in the details is true; whether an item's ``regulated`` declaration is right; contact details written only with
 letters, spaces and the allowed marks in a form the rules above do not name (a domain under a top-level word not in
 ``TLD_WORDS``, such as "othershop, la", a handle given as a bare name, an app not in ``APP_WORDS``, "period co");
@@ -103,9 +107,11 @@ approves every draft before any schedule, and nothing is posted.
 
 Schedule (``schedule``): a draft is planned only with an approval record whose client id, item id and
 ``draft_sha256`` equal the draft's, decision ``approved``, a named approver, an approval id not already spent, and a
-``now`` before the draft's window end. The draft's own digest is recomputed, its summary re-joined from its
-parts and its ``free_text_present`` flag re-derived from its title, terms and details part, first
-(``draft_tampered``). A named approver is plain text (rule 4's test) holding at least one letter or digit.
+``now`` before the draft's window end. First (``draft_tampered``): the draft's digest is recomputed over every field
+(``DIGEST_FIELDS``), and the fields ``schedule`` and the approver rely on are re-derived from the draft's own content
+(``_consistent``: the summary parts' shape and source labels, the summary, the facts, ``free_text_present``,
+``approver_checks`` exactly ``APPROVER_CHECKS``, ``approval_required`` True). The re-derivation reads the draft, not
+the pack item, which ``schedule`` is not given. A named approver is plain text (rule 4's test) holding at least one letter or digit.
 The schedule is a plan, never a post: ``posted`` is always False.
 """
 
@@ -202,9 +208,11 @@ CONTACT_WORDS = TLD_WORDS | CONTACT_TALK
 APP_WORDS = frozenset((
     "instagram insta ig facebook fb face tiktok twitter youtube whatsapp snapchat snap telegram linkedin pinterest "
     "threads messenger venmo cashapp zelle discord reddit onlyfans linktree bit ly bitly").split())
-DOT_ENDING = re.compile(r"(?:dot|dott|punto|pto|ponto)[a-z]{2,6}\Z")
-HANDLE_PHRASES = (("follow", "us"), ("find", "us", "on"), ("add", "us", "on"), ("siguenos",), ("siganos",),
-                  ("buscanos",), ("busquenos",))
+DOT_ENDING = re.compile(r"(?:dot|dott|punto|pto|ponto)(?:[a-z]{2,12})?\Z")
+HANDLE_JOINED = frozenset(("followus findus findusat addus siguenos siganos buscanos busquenos encuentranos "
+                           "agreganos").split())
+HANDLE_VERBS = frozenset(("follow", "sigue", "busca", "agrega"))
+HANDLE_OBJECTS = frozenset(("us", "nos"))
 
 
 def _sentence_follows(t: str, j: int) -> bool:
@@ -229,7 +237,8 @@ def _shape_ok(t: str) -> bool:
 
 
 def _contact_word(w: str) -> bool:
-    return w in CONTACT_WORDS or w in APP_WORDS or w.startswith("www") or DOT_ENDING.search(w) is not None
+    return w in CONTACT_WORDS or w in APP_WORDS or w.startswith("www") or "arroba" in w or \
+        DOT_ENDING.search(w) is not None
 
 
 def _letter_runs(text: str) -> list[str]:
@@ -249,14 +258,14 @@ def _contact_in_words(text: str) -> bool:
     ws = _words(text)
     if any(_contact_word(w) for w in ws):
         return True
-    for n in (2, 3):
+    for n in (1, 2, 3):
         for i in range(len(ws) - n + 1):
             joined = "".join(ws[i:i + n])
-            if joined in APP_WORDS or joined == "www":
+            if joined in APP_WORDS or joined == "www" or joined in HANDLE_JOINED:
                 return True
     if "X" in _letter_runs(text):
         return True
-    return any(tuple(ws[i:i + len(p)]) == p for p in HANDLE_PHRASES for i in range(len(ws) - len(p) + 1))
+    return any(w in HANDLE_VERBS and any(x in HANDLE_OBJECTS for x in ws[i + 1:i + 3]) for i, w in enumerate(ws))
 
 
 # ---- rule 6: number words, by stem
@@ -601,21 +610,58 @@ def _refusal(it: dict, vertical: str, lang: str, site: str, now: int, earlier: s
 # ---------------------------------------------------------------- digest
 def draft_digest(fields: dict) -> str:
     """SHA-256 of the canonical JSON (sorted keys, no spaces, UTF-8) of the fields an approval covers:
-    ``DIGEST_FIELDS``, with ``cta`` as {"type", "url"} or null. The pool's generator and oracle compute it from the
-    same published contract."""
+    ``DIGEST_FIELDS``, which is every Draft field but the digest itself, with ``cta`` as {"type", "url"} or null and
+    ``summary_parts`` (each part with its source label), ``facts`` and ``approver_checks`` as JSON arrays. The pool's
+    generator and oracle compute it from the same published contract."""
     body = {k: fields[k] for k in DIGEST_FIELDS}
     text = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-DIGEST_FIELDS = ("client_id", "item_id", "kind", "language", "title", "summary", "start", "start_time", "end",
-                 "end_time", "cta", "coupon_code", "terms", "redeem_url", "window_start", "window_end")
+DIGEST_FIELDS = ("client_id", "item_id", "kind", "language", "title", "summary", "summary_parts", "start",
+                 "start_time", "end", "end_time", "cta", "coupon_code", "terms", "redeem_url", "window_start",
+                 "window_end", "facts", "free_text_present", "approver_checks", "approval_required")
 
 
 def _digest_of(d: Draft) -> str:
     fields = {k: getattr(d, k) for k in DIGEST_FIELDS}
     fields["cta"] = None if d.cta is None else {"type": d.cta[0], "url": d.cta[1]}
     return draft_digest(fields)
+
+
+_SHOWN = ("title", "start", "start_time", "end", "end_time", "cta", "coupon_code", "terms", "redeem_url")
+_DISCOUNT_TEXT = {lang: re.compile(r"(?:[1-9][0-9]?%|\$(?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*)(?:\.[0-9]{2})?)" + tail)
+                  for lang, tail in (("en", " off"), ("es", " de descuento"))}
+
+
+def _consistent(d: Draft) -> bool:
+    """The fields ``schedule`` and the approver rely on, re-derived from the draft's own content and compared: the
+    summary parts have exactly the shape ``draft_posts`` builds (an optional discount part that is the fixed template,
+    the joiner only between it and a details part, each labelled with this draft's item id), the summary is their
+    join, the facts are the labels plus the shown fields, ``free_text_present`` is re-derived, the approver checks
+    are exactly ``APPROVER_CHECKS`` and ``approval_required`` is True."""
+    parts, iid = d.summary_parts, d.item_id
+    if type(parts) is not tuple or any(type(p) is not tuple or len(p) != 2 or type(p[0]) is not str for p in parts):
+        return False
+    if d.language not in LANGUAGES or d.kind not in KINDS:
+        return False
+    disc, det = (iid + "#discount", iid + "#details")
+    shapes = ((), (disc,), (det,), (disc, None, det)) if d.kind == "offer" else ((), (det,))
+    if tuple(r for _p, r in parts) not in shapes:
+        return False
+    for p, r in parts:
+        if (r is None and p != JOINER) or (r == det and p == "") or \
+                (r == disc and not _DISCOUNT_TEXT[d.language].fullmatch(p)):
+            return False
+    if d.summary != "".join(p for p, _r in parts):
+        return False
+    shown = {"title": d.title, "start": d.start, "start_time": d.start_time, "end": d.end, "end_time": d.end_time,
+             "cta": d.cta, "coupon_code": d.coupon_code, "terms": d.terms, "redeem_url": d.redeem_url}
+    facts = tuple(sorted({r for _p, r in parts if r is not None} |
+                         {f"{iid}#{f}" for f in _SHOWN if shown[f] is not None}))
+    free_text = bool(d.title) or bool(d.terms) or any(r == det for _p, r in parts)
+    return d.facts == facts and d.free_text_present is free_text and \
+        type(d.approver_checks) is tuple and d.approver_checks == APPROVER_CHECKS and d.approval_required is True
 
 
 def _draft(cid: str, lang: str, it: dict, now: int) -> Draft:
@@ -632,12 +678,14 @@ def _draft(cid: str, lang: str, it: dict, now: int) -> Draft:
               "coupon_code": it["coupon_code"], "terms": it["terms"], "redeem_url": it["redeem_url"],
               "window_start": _stamp(w_start), "window_end": _stamp(w_end)}
     facts = sorted({r for _p, r in parts if r is not None} |
-                   {f"{it['id']}#{f}" for f in ("title", "start", "start_time", "end", "end_time", "cta",
-                                                "coupon_code", "terms", "redeem_url") if it[f] is not None})
+                   {f"{it['id']}#{f}" for f in _SHOWN if it[f] is not None})
+    free_text = any(bool(it[f]) for f in _TEXT_FIELDS)
+    fields.update(summary_parts=parts, facts=tuple(facts), free_text_present=free_text,
+                  approver_checks=APPROVER_CHECKS, approval_required=True)
     return Draft(cid, it["id"], it["kind"], lang, fields["title"], fields["summary"], parts, fields["start"],
                  fields["start_time"], fields["end"], fields["end_time"], it["cta"], fields["coupon_code"],
                  fields["terms"], fields["redeem_url"], fields["window_start"], fields["window_end"], tuple(facts),
-                 draft_digest(fields), any(it[f] for f in _TEXT_FIELDS))
+                 draft_digest(fields), free_text, APPROVER_CHECKS, True)
 
 
 # ---------------------------------------------------------------- entry points
@@ -737,10 +785,7 @@ def _schedule(draft: object, approval: object, now: object, spent: object) -> Sc
     def refuse(reason: str) -> ScheduleResult:
         return ScheduleResult(draft.client_id, draft.item_id, "refused", reason, None, None)
 
-    free_text = bool(draft.title) or bool(draft.terms) or \
-        any(type(r) is str and r.endswith("#details") for _p, r in draft.summary_parts)
-    if _digest_of(draft) != draft.draft_sha256 or draft.summary != "".join(p for p, _r in draft.summary_parts) or \
-            draft.free_text_present is not free_text:
+    if not _consistent(draft) or _digest_of(draft) != draft.draft_sha256:
         return refuse("draft_tampered")
     if approval is None:
         return refuse("approval_missing")
@@ -779,6 +824,7 @@ def answer_rows(report: DraftReport) -> list[dict[str, Any]]:
             "end": d.end, "end_time": d.end_time,
             "cta": None if d.cta is None else {"type": d.cta[0], "url": d.cta[1]}, "coupon_code": d.coupon_code,
             "terms": d.terms, "redeem_url": d.redeem_url, "window_start": d.window_start, "window_end": d.window_end,
-            "facts": list(d.facts), "draft_sha256": d.draft_sha256, "free_text_present": d.free_text_present}
+            "facts": list(d.facts), "draft_sha256": d.draft_sha256, "free_text_present": d.free_text_present,
+            "approver_checks": list(d.approver_checks), "approval_required": d.approval_required}
         rows.append({"item_id": res.item_id, "outcome": res.outcome, "reason": res.reason, "draft": draft})
     return rows

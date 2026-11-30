@@ -22,8 +22,9 @@ the "@" of the contact class and the Unicode forms (NFKC changes, invisibles) ar
 No clean text holds a digit, a number word or stem, a date word, a contact word, or a character or dot outside the
 allowed shape. Every item of a hotel client is refused (``hotel_person_writes``): an offer, a deal in the text or the
 button link, a plain update or event, or one of the AEGIS hotel strings. The ``aegis_*`` cases plant the AEGIS round
-1, 2 and 3 adversarial strings that the fixture scan allows (no domain-shaped token, no "@"); the others are in
-the agent's unit tests. Every draft row carries ``free_text_present`` (a title, details or terms is shown).
+1 to 4 adversarial strings that the fixture scan allows (no domain-shaped token, no "@"); the others are in
+the agent's unit tests. Every draft row carries ``free_text_present`` (a title, details or terms is shown), the
+published ``approver_checks`` and ``approval_required`` (True); the digest covers every draft field but itself.
 """
 
 from __future__ import annotations
@@ -138,12 +139,22 @@ AEGIS_CONTACT = {
            "Follow us on Tik Tok, elcafela", "Follow us on Tik-Tok elcafela", "Follow us on X, elcafela",
            "Find us on Threads, elcafela", "Add us on Snap, elcafela", "Message us on Messenger, elcafela",
            "Watch us on You Tube, elcafela", "Siguenos en Face, elcafela", "Join our Discord, elcafela",
-           "Pay us on Cash App, elcafela", "Follow us on Bluesky, elcafela"),
+           "Pay us on Cash App, elcafela", "Follow us on Bluesky, elcafela",
+           # AEGIS round 4 (lead ruling seo-l2-r4): spelled dots at a word's end, arroba inside a word, long joined
+           # endings, joined and split handle phrases
+           "Order at elcafedot co", "Visit elcafedot us", "Visit elcafedotrestaurant", "Visit elcafedotcomputer",
+           "Followus elcafela", "Findus on elcafela", "Addus on elcafela", "Find us at elcafe",
+           "Follow on us elcafela"),
     "es": ("Pide en otratienda puntocom", "Escribe a reservas arroba elcafe", "Pide en otratienda punto com",
            "Escribe a reservas en elcafe . mx", "Pide en otratienda(.)es", "Pide en otratienda/menu",
            "Pide en menu. es", "Visita elcafe . es", "Visita elcafe. co", "Pide en elcafepuntoes",
            "Pide en elcafepuntocompuntomx", "Menu pto es", "Siguenos en Face, elcafela",
-           "Búscanos en Tik Tok, elcafela", "Síguenos en You Tube, elcafela", "Escríbenos por Whats App, elcafela")}
+           "Búscanos en Tik Tok, elcafela", "Síguenos en You Tube, elcafela", "Escríbenos por Whats App, elcafela",
+           # AEGIS round 4 (lead ruling seo-l2-r4)
+           "Visita elcafepunto es", "Pide en elcafepunto-es", "Visita elcafepto es", "Escribe a ventasarrobaelcafe",
+           "Escribe a ventasarrobagmail", "Escribe a ventasarrobaelcafepunto es", "Escribe a ventas arrobaelcafe",
+           "Visita elcafepuntorestaurant", "Sigue nos en elcafela", "Busca nos como elcafela",
+           "Encuéntranos en elcafela", "Agréganos como elcafela", "Agrega nos elcafela")}
 AEGIS_NUMBER = {
     "en": ("Our zeroth tasting menu returns", "Hundreds of guests", "Thousands of guests", "Millions served",
            "Twenty-one tastings", "A couple of new dishes", "Double points", "Twice the fun", "A billion thanks",
@@ -172,8 +183,20 @@ UNNAMED = ("", " ", "---", "?")
 
 
 # ---------------------------------------------------------------- the published digest contract
-DIGEST_FIELDS = ("client_id", "item_id", "kind", "language", "title", "summary", "start", "start_time", "end",
-                 "end_time", "cta", "coupon_code", "terms", "redeem_url", "window_start", "window_end")
+DIGEST_FIELDS = ("client_id", "item_id", "kind", "language", "title", "summary", "summary_parts", "start",
+                 "start_time", "end", "end_time", "cta", "coupon_code", "terms", "redeem_url", "window_start",
+                 "window_end", "facts", "free_text_present", "approver_checks", "approval_required")
+# The published approver checks (lead ruling seo-l2-r4 item 1: the digest covers them, so the contract holds the text).
+APPROVER_CHECKS = (
+    "The text contains nothing offensive, sexually explicit, violent or otherwise prohibited by Google's content "
+    "policies.",
+    "Every claim in the details is true and current.",
+    "The item's regulated-goods declaration is right.",
+    "The text holds no contact detail in any form: no phone number, email address, web address or domain (also "
+    "spelled out, split by spaces or dots, or joined into one word, such as \"elcafe punto es\" or \"elcafedotco\"), "
+    "and no social or messaging handle or app name, however written. This module's contact checks cannot be "
+    "complete.",
+    "The text holds no price, count or date in any form; those come only from the structured fields.")
 
 
 def digest(client_id: str, language: str, item_id: str, d: dict) -> str:
@@ -424,8 +447,10 @@ def _draft(c: _Client, item_id: str, it: dict) -> dict:
          "window_start": _stamp(c.now), "window_end": _stamp(end)}
     shown = ("title", "start", "start_time", "end", "end_time", "cta", "coupon_code", "terms", "redeem_url")
     d["facts"] = sorted({r for _p, r in parts if r} | {f"{item_id}#{f}" for f in shown if it[f] is not None})
-    d["draft_sha256"] = digest(c.cid, c.lang, item_id, d)
     d["free_text_present"] = bool(it["title"] or it["details"] or it["terms"])
+    d["approver_checks"] = list(APPROVER_CHECKS)
+    d["approval_required"] = True
+    d["draft_sha256"] = digest(c.cid, c.lang, item_id, d)
     return d
 
 
@@ -526,11 +551,12 @@ def generate(seed: str) -> tuple[list[dict], list[dict]]:
         refusals = _cycle(root.child(f"refusals-{lg}"), REFUSAL_CASES, 2 * len(idx))
         strings = [(case, t) for case, table in zip(AEGIS_CASES, (AEGIS_CONTACT, AEGIS_NUMBER, AEGIS_DATE))
                    for t in table[lg]]
-        aegis = _cycle(root.child(f"aegis-{lg}"), tuple(strings), 2 * len(idx))
+        per = max(2, -(-len(strings) // len(idx)))           # at least two per client, a slot for every string
+        aegis = _cycle(root.child(f"aegis-{lg}"), tuple(strings), per * len(idx))
         assert len(strings) <= len(aegis), "every AEGIS string needs a slot"
         for n, i in enumerate(idx):
             decks[i] = [(case, None) for case in drafts[4 * n:4 * n + 4] + refusals[2 * n:2 * n + 2]] + \
-                aegis[2 * n:2 * n + 2]
+                aegis[per * n:per * n + per]
         hotels = [i for i, (r, lang) in enumerate(roles) if r == "hotel" and lang == lg]
         texts = [("hotel_aegis", t) for t in HOTEL_AEGIS[lg] + HOTEL_AEGIS_PATHS]
         per = -(-len(texts) // len(hotels))

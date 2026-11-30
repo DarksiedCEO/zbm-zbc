@@ -20,8 +20,10 @@ How its text rules differ from the agent's (lead rulings seo-l2-r2 item 4 and se
   with the commerce TLDs always kept; the spelled dots are named by language; the apps are a table of display names
   and the spellings a post may use, made into one set by lower-casing and removing spaces. Joined spellings are found
   by cutting the text's words, concatenated, at word boundaries over spans of one to three words (``names_app``); a
-  spelled dot inside a word by cutting two to six letters off its end (``spelled_dot_inside``); the handle phrases by
-  searching the space-joined words. The agent uses literal sets, a regular expression and pair / triple joins.
+  spelled dot at a word's end, or inside it, by cutting none or two to twelve letters off its end
+  (``spelled_dot_inside``); "arroba" anywhere in a word with ``str.find``; the handle phrases (lead ruling seo-l2-r4)
+  from a table of spoken phrases cut like the apps, and a follow verb with us / nos by searching the space-joined
+  words (``asks_to_be_followed``). The agent uses literal sets, a regular expression and joined windows.
 - number words: no stems. ``_written_numbers`` writes out every number from 0 to 1000 in English and Spanish
   (masculine and feminine), every ordinal from 1st to 100th in both (Spanish compounds joined and spaced, both
   genders, both numbers), the Spanish partitives 11 to 20 (-avo, -ava and plurals), the plurals of the English
@@ -69,8 +71,21 @@ FIELDS = ("title", "details", "start", "start_time", "end", "end_time", "discoun
 SPANISH_LETTERS = "áéíóúñüÁÉÍÓÚÑÜ¿¡"
 CAP = 1500
 UPDATE_DAYS = 7
-SIGNED = ["client_id", "item_id", "kind", "language", "title", "summary", "start", "start_time", "end", "end_time",
-          "cta", "coupon_code", "terms", "redeem_url", "window_start", "window_end"]
+SIGNED = ["client_id", "item_id", "kind", "language", "title", "summary", "summary_parts", "start", "start_time",
+          "end", "end_time", "cta", "coupon_code", "terms", "redeem_url", "window_start", "window_end", "facts",
+          "free_text_present", "approver_checks", "approval_required"]
+# The published approver checks, this file's own copy of the contract (lead ruling seo-l2-r4 item 1: signed).
+CHECKS = [
+    "The text contains nothing offensive, sexually explicit, violent or otherwise prohibited by Google's content "
+    "policies.",
+    "Every claim in the details is true and current.",
+    "The item's regulated-goods declaration is right.",
+    "The text holds no contact detail in any form: no phone number, email address, web address or domain (also "
+    "spelled out, split by spaces or dots, or joined into one word, such as \"elcafe punto es\" or \"elcafedotco\"), "
+    "and no social or messaging handle or app name, however written. This module's contact checks cannot be "
+    "complete.",
+    "The text holds no price, count or date in any form; those come only from the structured fields.",
+]
 
 
 # ---------------------------------------------------------------- text checks
@@ -293,8 +308,13 @@ APPS = {"Instagram": ("Instagram", "Insta", "IG"), "Facebook": ("Face Book", "FB
         "Cash App": ("Cash App",), "Zelle": ("Zelle",), "Discord": ("Discord",), "Reddit": ("Reddit",),
         "OnlyFans": ("Only Fans",), "Linktree": ("Link Tree",), "Bitly": ("Bit Ly", "Bit", "Ly")}
 APP_NAMES = {sp.lower().replace(" ", "") for spellings in APPS.values() for sp in spellings}
-HANDLE_INTROS = (" follow us ", " find us on ", " add us on ")
-HANDLE_WORDS = {"siguenos", "siganos", "buscanos", "busquenos"}
+# Handle phrases (lead ruling seo-l2-r4 item 3), as written, made into one set by lower-casing, taking the accents off
+# and removing spaces; found joined across one to three words like the apps. And a verb that asks to be followed,
+# with "us" / "nos" as one of the next two words, found by searching the space-joined words.
+HANDLE_SPOKEN = ("follow us", "find us", "find us at", "add us", "síguenos", "síganos", "búscanos", "búsquenos",
+                 "encuéntranos", "agréganos")
+HANDLE_NAMES = {h.lower().translate(_ACCENTS).replace(" ", "") for h in HANDLE_SPOKEN}
+HANDLE_VERBS = ("follow", "sigue", "busca", "agrega")
 WHITELIST = frozenset("abcdefghijklmnopqrstuvwxyz" "ABCDEFGHIJKLMNOPQRSTUVWXYZ" "0123456789" "áéíóúñüÁÉÍÓÚÑÜ"
                       " ,!?'-.¿¡")
 LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZáéíóúñüÁÉÍÓÚÑÜ")
@@ -325,21 +345,40 @@ def dots_ok(t: str) -> bool:
     return True
 
 
-def names_app(ws: list) -> bool:
-    """An app name (or "www") spelled across one to three adjacent words, cut at word boundaries."""
+def names_one_of(ws: list, names: set) -> bool:
+    """One of ``names`` spelled across one to three adjacent words, cut at word boundaries."""
     joined, cuts = "".join(ws), [0]
     for w in ws:
         cuts.append(cuts[-1] + len(w))
     for i in range(len(ws)):
         for j in range(i + 1, min(i + 3, len(ws)) + 1):
-            if joined[cuts[i]:cuts[j]] in APP_NAMES or joined[cuts[i]:cuts[j]] == "www":
+            if joined[cuts[i]:cuts[j]] in names:
                 return True
     return False
 
 
+def names_app(ws: list) -> bool:
+    """An app name (or "www") spelled across one to three adjacent words."""
+    return names_one_of(ws, APP_NAMES | {"www"})
+
+
 def spelled_dot_inside(w: str) -> bool:
-    """A word that ends in a spelled dot plus two to six letters ("elcafepuntoes")."""
-    return any(w[:-k].endswith(SPELLED_DOT) for k in range(2, 7) if len(w) > k)
+    """A word that ends in a spelled dot ("elcafepunto"), or in a spelled dot plus two to twelve letters
+    ("elcafepuntoes", "elcafedotrestaurant")."""
+    return w.endswith(SPELLED_DOT) or any(w[:-k].endswith(SPELLED_DOT) for k in range(2, 13) if len(w) > k)
+
+
+def asks_to_be_followed(ws: list) -> bool:
+    """Handle phrases joined or split (``HANDLE_NAMES``), or a ``HANDLE_VERBS`` verb with "us" or "nos" one or two
+    words later."""
+    if names_one_of(ws, HANDLE_NAMES):
+        return True
+    spoken = " " + " ".join(ws) + " "
+    for v in HANDLE_VERBS:
+        for o in ("us", "nos"):
+            if f" {v} {o} " in spoken or any(f" {v} {w} {o} " in spoken for w in set(ws)):
+                return True
+    return False
 
 
 def has_contact_class(t: str) -> bool:
@@ -347,12 +386,12 @@ def has_contact_class(t: str) -> bool:
     if not set(t) <= WHITELIST or not dots_ok(t):
         return True
     ws = word_list(t)
-    if set(ws) & (TLDS | CONTACT_TALK | APP_NAMES) or any(w[:3] == "www" or spelled_dot_inside(w) for w in ws):
+    if set(ws) & (TLDS | CONTACT_TALK | APP_NAMES) or \
+            any(w[:3] == "www" or spelled_dot_inside(w) or w.find("arroba") >= 0 for w in ws):
         return True
     if names_app(ws) or "X" in "".join(ch if ch.isalpha() else " " for ch in t).split():
         return True
-    spoken = " " + " ".join(ws) + " "
-    return any(p in spoken for p in HANDLE_INTROS) or bool(set(ws) & HANDLE_WORDS)
+    return asks_to_be_followed(ws)
 
 
 def on_site(url, host: str) -> bool:
@@ -474,8 +513,10 @@ def draft_of(b: dict, it: dict) -> dict:
     facts |= {iid + "#" + f for f in ("title", "start", "start_time", "end", "end_time", "cta", "coupon_code", "terms",
                                       "redeem_url") if it.get(f) is not None}
     d["facts"] = sorted(facts)
-    d["draft_sha256"] = sign(b, iid, d)
     d["free_text_present"] = any(t != "" for t in _texts(it))
+    d["approver_checks"] = list(CHECKS)
+    d["approval_required"] = True
+    d["draft_sha256"] = sign(b, iid, d)
     return d
 
 

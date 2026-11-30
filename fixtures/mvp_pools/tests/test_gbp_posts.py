@@ -296,7 +296,9 @@ class NegativeControls(unittest.TestCase):
                 self.assertTrue(self._disagrees("RULES", rules))
 
     def test_an_oracle_without_the_number_words_the_dates_or_the_contact_words_disagrees(self):
-        for target in ("FIGURES", "CALENDAR", "TLDS", "CONTACT_TALK", "APP_NAMES"):
+        # CONTACT_TALK is no longer a control of its own: since round 4 a word that is a spelled dot also ends in
+        # one, "arroba" is found inside any word and "www" by its prefix, so emptying it alone changes no answer.
+        for target in ("FIGURES", "CALENDAR", "TLDS", "APP_NAMES"):
             with self.subTest(target=target):
                 self.assertTrue(self._disagrees(target, set()))
         self.assertTrue(self._disagrees("SPELLED_DOT", ()))
@@ -306,8 +308,29 @@ class NegativeControls(unittest.TestCase):
         to agree with the key (the AEGIS round 3 strings are planted on every seed)."""
         self.assertTrue(self._disagrees("dots_ok", lambda t: True))
         self.assertTrue(self._disagrees("names_app", lambda ws: False))
-        with mock.patch.object(gbp_posts_oracle, "HANDLE_WORDS", set()):
-            self.assertTrue(self._disagrees("HANDLE_INTROS", ()))
+        self.assertTrue(self._disagrees("asks_to_be_followed", lambda ws: False))
+
+    def test_an_oracle_without_a_round_four_rule_disagrees(self):
+        """Lead ruling seo-l2-r4: a spelled dot at a word's end or before up to twelve letters, "arroba" inside a
+        word, the joined handle phrases and the split follow verbs are each needed (round-4 strings on every seed)."""
+        o = gbp_posts_oracle
+        self.assertTrue(self._disagrees("spelled_dot_inside",
+                                        lambda w: any(w[:-k].endswith(o.SPELLED_DOT) for k in range(2, 7)
+                                                      if len(w) > k)))
+        self.assertTrue(self._disagrees("HANDLE_NAMES", set()))
+        self.assertTrue(self._disagrees("HANDLE_VERBS", ()))
+        real = o.has_contact_class
+
+        def no_arroba(t):
+            return real(t.replace("arroba", "a"))
+        self.assertTrue(self._disagrees("has_contact_class", no_arroba))
+
+    def test_the_digest_covers_the_approver_checks_and_flags(self):
+        """Lead ruling seo-l2-r4 item 1: an oracle that signs the old field list, or other approver checks, disagrees."""
+        o = gbp_posts_oracle
+        self.assertTrue(self._disagrees("SIGNED", [f for f in o.SIGNED if f not in (
+            "summary_parts", "facts", "free_text_present", "approver_checks", "approval_required")]))
+        self.assertTrue(self._disagrees("CHECKS", o.CHECKS[:-1]))
 
     def test_an_oracle_that_allows_any_printable_character_or_any_dot_disagrees(self):
         self.assertTrue(self._disagrees("WHITELIST", frozenset(chr(c) for c in range(32, 127)) |
@@ -316,10 +339,9 @@ class NegativeControls(unittest.TestCase):
 
         def loose(t):                                    # the whitelist and the words, but a dot allowed anywhere
             ws = o.word_list(t)
-            spoken = " " + " ".join(ws) + " "
-            return bool(set(ws) & (o.TLDS | o.CONTACT_TALK | o.APP_NAMES | o.HANDLE_WORDS)) or \
-                any(o.spelled_dot_inside(x) or x[:3] == "www" for x in ws) or o.names_app(ws) or \
-                any(p in spoken for p in o.HANDLE_INTROS) or not set(t) <= o.WHITELIST
+            return bool(set(ws) & (o.TLDS | o.CONTACT_TALK | o.APP_NAMES)) or \
+                any(o.spelled_dot_inside(x) or x[:3] == "www" or "arroba" in x for x in ws) or o.names_app(ws) or \
+                o.asks_to_be_followed(ws) or not set(t) <= o.WHITELIST
         self.assertTrue(self._disagrees("has_contact_class", loose))
 
     def test_an_oracle_with_the_round_one_number_list_disagrees(self):
