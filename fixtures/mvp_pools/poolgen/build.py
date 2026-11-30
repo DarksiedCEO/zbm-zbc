@@ -26,10 +26,12 @@ from . import (
     ask_maps,
     after_hours,
     call_bank,
+    ci_gaps,
     ci_watch,
     common,
     f1_voice,
     dm_responsiveness,
+    dollar_range,
     f3_transcripts,
     f7_briefs,
     fix_verify,
@@ -38,6 +40,7 @@ from . import (
     fix_exec,
     f6_bookings,
     frontdesk_sets,
+    gbp_posts,
     local_ops,
     pool_b,
     rank_serps,
@@ -63,6 +66,7 @@ SETS = (
     ("seo_l4_citations.jsonl", "seo_l4_answers.jsonl", seo_local.generate_l4),
     ("seo_l5_listing_pairs.jsonl", "seo_l5_answers.jsonl", seo_local.generate_l5),
     ("ci_watch_snapshots.jsonl", "ci_watch_answers.jsonl", ci_watch.generate),
+    ("ci_gaps_cases.jsonl", "ci_gaps_answers.jsonl", ci_gaps.generate),
     ("seo_l1_listings.jsonl", "seo_l1_answers.jsonl", local_ops.generate_l1),
     ("seo_l6_review_requests.jsonl", "seo_l6_answers.jsonl", local_ops.generate_l6),
     ("seo_l7_reviews.jsonl", "seo_l7_answers.jsonl", review_replies.generate),
@@ -82,6 +86,8 @@ SETS = (
     ("seo_l3_businesses.jsonl", "seo_l3_answers.jsonl", ask_maps.generate),
     ("f6_booking_requests.jsonl", "f6_answers.jsonl", f6_bookings.generate),
     ("rr_p2_stores.jsonl", "rr_p2_answers.jsonl", rr_reconcile.generate),
+    ("seo_l2_packs.jsonl", "seo_l2_answers.jsonl", gbp_posts.generate),
+    ("rr_p3_requests.jsonl", "rr_p3_answers.jsonl", dollar_range.generate),
 )
 
 

@@ -14,6 +14,7 @@ from poolgen import (
     ask_maps,
     build,
     call_bank,
+    ci_gaps,
     ci_watch,
     f1_voice,
     f1_voice_oracle,
@@ -51,7 +52,7 @@ class HeldOutSecrecy(unittest.TestCase):
                               (local_ops.generate_l1, "business_id"), (local_ops.generate_l6, "request_id"),
                               (review_replies.generate, "review_id"), (redirects.generate, "site_id"),
                               (ai_crawlers.generate, "config_id"), (f1_voice.generate, "call_id"),
-                              (ask_maps.generate, "business_id")):
+                              (ask_maps.generate, "business_id"), (ci_gaps.generate, "case_id")):
             dev_ids = {k[id_field] for k in gen("dev-a")[1]}
             fresh_ids = {k[id_field] for k in gen(FRESH)[1]}
             self.assertFalse(dev_ids & fresh_ids, id_field)
