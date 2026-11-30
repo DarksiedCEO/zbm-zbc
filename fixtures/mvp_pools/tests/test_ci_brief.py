@@ -19,7 +19,7 @@ FRESH = secrets.token_hex(16)
 SEEDS = ("dev-a", "dev-b", "dev-c", FRESH)
 DATA = {s: ci_brief.generate(s) for s in SEEDS}
 CODES = {"no_page", "no_link", "link_unusable", "proposal_unknown_change", "proposal_link_mismatch",
-         "proposal_competitor_mismatch", "malformed"}
+         "proposal_competitor_mismatch", "malformed", "proposal_conflict"}
 
 
 class Shape(unittest.TestCase):

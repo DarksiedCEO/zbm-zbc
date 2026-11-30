@@ -7,7 +7,15 @@ library plus CI-1's and CI-2's own modules (``change_watcher``, ``gap_analyst``;
 network, no clock (the week is an input), no randomness. **Nothing is sent**: ``send`` always refuses (``SEND_ENABLED``
 is False and there is no send code); the output is text only.
 
-Input: one bundle, a dict with exactly these fields:
+**The door** (lead ruling ci-3-r9 item 1). Before anything else, the bundle is read ITERATIVELY (no recursion) into
+plain JSON values: any Mapping becomes a dict with str keys, a list or tuple a list, a str subclass a str; None,
+bool, int and float are kept only as those exact types (an int or float subclass, or any other type, is not read).
+Each record (a registry entry, a report's six fields, a proposal, an event) is read on its own, at most
+``MAX_DEPTH`` (32) levels deep and ``MAX_NODES`` values (``MAX_REPORT_NODES`` for a report), within a bundle-wide
+``MAX_TOTAL_NODES``; a record past any of them, or holding a key that is not text, is malformed (dropped alone),
+never the bundle. From then on every check sees only plain dicts, lists and strs.
+
+Input: one bundle, a Mapping with exactly these fields:
 - ``bundle_id`` and ``week_of`` (``YYYY-MM-DD`` in ASCII digits, a real date; it is only printed);
 - ``reports``: a list of ``change_watcher.VersionReport`` (that exact type) with CI-1's shapes (statuses, change
   dicts with exactly CI-1's fields per type, CI-1's own reason sentences, CI-1's 500-character text cap);
@@ -32,12 +40,15 @@ most three 500-character texts, a change id and fixed template text, so its reco
 printed only when it is at most ``MAX_SHOWN`` (500) characters; a longer one is withheld (see below), never cut and
 never a reason to refuse the bundle.
 
-**One bad record never costs the rest.** Each report, registry entry, proposal and event is validated on its own; one
+**One bad record never costs the rest.** Reports, proposals and events are grouped by id BEFORE they are checked
+(ruling ci-3-r9 item 2): copies of one id that differ in anything (an invalid or unreadable copy included) drop the
+id whole, each copy as ``malformed`` (as ``proposal_conflict`` for a proposal, counted under its own label);
+identical copies are one record. Each report, registry entry, proposal and event is then validated on its own; one
 that fails (a missing or extra field, a wrong type, a size past its cap, an id outside the id form, an unknown CI-1
 status, reason or change shape) is dropped as ``malformed`` under its own id when that id is well-formed, else under
 its place (``reports[3]``, ``pages[0]``; a page id may itself read like that, so such a ``dropped`` label is a pointer
 into the input, not a unique key), and everything else is still read. ValueError is raised for the whole bundle
-only when the bundle's own shape is wrong: not a dict with exactly the fields above, a bad ``bundle_id``,
+only when the bundle's own shape is wrong: not a Mapping with exactly the fields above, a bad ``bundle_id``,
 ``week_of`` or ``lane``, a list or registry that is not one or is over its count bound.
 
 Page ids: any page id CI-1 accepts, non-empty text of at most 200 characters (CI-2 accepts a subset), whatever it
@@ -101,9 +112,11 @@ Must-nevers, enforced in code:
   ci-3-r8 item 3): an id whose records are not all identical (types included, an invalid copy included) is dropped
   whole, every copy as ``malformed``; identical copies are one record; the survivors are then checked one by one. A
   record with no well-formed id is dropped under its place (``events[3]``; ruling ci-3-r8 item 4). Every event
-  record so dropped whose copies carry a known kind still alerts, under its id or place, once per class among them: "URGENT (<class>): <competitor or "a competitor"> — an event record could not be read; a person
-  checks", with ". Source: <link>" only when every copy carries the same usable link (``url`` None otherwise); the
-  competitor named only when every copy names the same printable, digit-free one.
+  record so dropped whose copies carry a known kind still alerts, under its id or place, once per class among them:
+  "URGENT (<class>): <competitor or "a competitor"> — an event record could not be read; a person checks", with ".
+  Source: <link>" only when every copy carries the same usable link (``url`` None otherwise); the competitor named
+  only when every copy names the same printable, digit-free one (a copy with none names none; ruling ci-3-r9 item 4).
+  A copy the door could not read is judged by its top level only.
 - **never send.** ``send`` returns a refusal and does nothing else.
 
 **Only what is provably simple is netted** (lead ruling ci-3-r4 item 1). A page's changes are read only when its
@@ -148,7 +161,10 @@ last listing changes both list it and both are on changed reports: new, renamed,
 also alerts once, always (ruling ci-3-r7 item 1): "URGENT (new plan listed): <competitor> — this page now lists a "P"
 plan it did not list at the start of the week; a person checks. Source: <link>" ("a plan" when the plan rule refuses
 the name; class ``new_plan``; its source ids every changed-report change id of the plan's items; with no usable
-link, the link-unusable form). A feature on a plan is listed or
+link, the link-unusable form). A plan newly listed on a changed report and later touched by a ``needs_review``
+version keeps that class: "URGENT (new plan listed): <competitor> — a plan on this page is changed by a version of
+this page that CI-1 asks a person to check; a person checks. Source: <link>" (no plan named, no listing claimed;
+ruling ci-3-r9 item 3). A feature on a plan is listed or
 not by its case variants together (ruling ci-3-r7 item 2): each exact text keeps its own state (before its first
 change, the opposite of that change), the item is listed after a version when any text is, and the line prints the
 text listed last (or the latest change's text when none is listed at the end); a feature listed at the start and at
@@ -195,8 +211,9 @@ Lines, in this order of sections (within a section, by the smallest source id):
 ``baseline``, ``no_change`` and ``refused`` reports make no line and are counted.
 
 Duplicates: an identical report, proposal or event given twice is used once (its id in ``duplicates``); when one id
-carries different content, every record with that id is dropped as ``malformed`` (one entry each), and so are a
-proposal and an event that share an id (report and change ids hold ``/``, which the other ids cannot). Change lines
+carries different content, every record with that id is dropped (one entry each, above), and so are a proposal and
+an event that share an id, compared against every id seen, dropped copies included (ruling ci-3-r9 item 4; report
+and change ids hold ``/``, which the other ids cannot). Change lines
 with the same text in the same section (the same competitor and the same net change on two pages; held lines of one
 report, class and reason, never two reasons) and event lines with the same facts (kind, competitor, counterparty, amount) merge into one line
 with every source id and the link of the smallest source id.
@@ -206,7 +223,8 @@ order while they fit; the first line that does not fit and every line after it a
 closing lines give the counts and point to the full list (``Briefing.lines``, keyed by the bundle id). The heading
 says "Every item line ends with its source": each ``- `` line does; the heading, section and closing lines carry no
 claim about a record. The drop counts are printed by reason, each only when it is not zero: no source link (codes
-``no_page``, ``no_link``, ``link_unusable``), unknown change, link mismatch, competitor mismatch, malformed record;
+``no_page``, ``no_link``, ``link_unusable``), unknown change, link mismatch, competitor mismatch, malformed record,
+conflicting proposal copies;
 then the number of urgent alerts with no usable link.
 
 A malformed bundle raises ValueError and nothing else. The caller's input is never changed. Reordering the input
@@ -216,8 +234,10 @@ index (``reports[3]``, ``events[3]``) in ``dropped`` and, for an event, in its a
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Optional
@@ -260,6 +280,7 @@ D_P_CHANGE = "proposal_unknown_change"
 D_P_LINK = "proposal_link_mismatch"
 D_P_COMPETITOR = "proposal_competitor_mismatch"
 D_MALFORMED = "malformed"
+D_P_CONFLICT = "proposal_conflict"
 DROP_REASONS = {
     D_NO_PAGE: "no page record, so no source link: the line is dropped",
     D_NO_LINK: "the record has no source link: the line is dropped",
@@ -268,11 +289,12 @@ DROP_REASONS = {
     D_P_LINK: "the proposal's evidence link is not the change record's link: dropped",
     D_P_COMPETITOR: "the proposal names a competitor its change record does not: dropped",
     D_MALFORMED: "the record is not in its producer's form (a field, type or size): dropped, the rest kept",
+    D_P_CONFLICT: "copies of one proposal id differ: every copy is dropped, none is used",
 }
 # the closing line's label per code, printed only when its count is not zero, in this order
 DROP_LABELS = (("no source link", (D_NO_PAGE, D_NO_LINK, D_LINK)), ("unknown change", (D_P_CHANGE,)),
                ("link mismatch", (D_P_LINK,)), ("competitor mismatch", (D_P_COMPETITOR,)),
-               ("malformed record", (D_MALFORMED,)))
+               ("malformed record", (D_MALFORMED,)), ("conflicting proposal copies", (D_P_CONFLICT,)))
 
 BUNDLE_KEYS = frozenset({"bundle_id", "week_of", "reports", "pages", "proposals", "events", "lane"})
 PAGE_KEYS = frozenset({"competitor", "url"})
@@ -421,38 +443,40 @@ def _change(c: object) -> dict:
 
 
 def _report(r: object) -> dict:
-    if type(r) is not cw.VersionReport:
-        raise ValueError("each report must be a change_watcher.VersionReport")
-    pid = _page_id(r.page_id)
-    v = _int(r.version, "version", 0, cw.MAX_VERSION)
-    if type(r.status) is not str or r.status not in cw.STATUSES:
+    """A report, already read at the door into a plain dict of CI-1's six fields (see ``_report_fields``)."""
+    r = _dict(r, REPORT_KEYS, "a report")
+    pid = _page_id(r["page_id"])
+    v = _int(r["version"], "version", 0, cw.MAX_VERSION)
+    if type(r["status"]) is not str or r["status"] not in cw.STATUSES:
         raise ValueError("report status must be one of CI-1's statuses")
-    if type(r.changes) is not tuple or len(r.changes) > MAX_CHANGES:
-        raise ValueError("report changes must be a tuple")
-    if type(r.reasons) is not tuple or any(type(x) is not str for x in r.reasons):
-        raise ValueError("report reasons must be a tuple of text")
-    if len(set(r.reasons)) != len(r.reasons):
+    if type(r["changes"]) is not list or len(r["changes"]) > MAX_CHANGES:
+        raise ValueError("report changes must be a sequence")
+    reasons = r["reasons"]
+    if type(reasons) is not list or any(type(x) is not str for x in reasons):
+        raise ValueError("report reasons must be a sequence of text")
+    if len(set(reasons)) != len(reasons):
         raise ValueError("a report reason appears twice")
-    changes = tuple(_change(c) for c in r.changes)
-    if r.compared_to is not None:
-        _int(r.compared_to, "compared_to", 0, cw.MAX_VERSION)
-        if r.compared_to >= v:
+    changes = tuple(_change(c) for c in r["changes"])
+    compared_to = r["compared_to"]
+    if compared_to is not None:
+        _int(compared_to, "compared_to", 0, cw.MAX_VERSION)
+        if compared_to >= v:
             raise ValueError("compared_to must be an earlier version")
-    st = r.status
+    st = r["status"]
     if st in ("baseline", "no_change", "refused") and changes:
         raise ValueError(f"a {st} report has no changes")
-    if st in ("baseline", "no_change", "changed") and r.reasons:
+    if st in ("baseline", "no_change", "changed") and reasons:
         raise ValueError(f"a {st} report has no reasons")
     if st == "changed" and (not changes or any(c["type"] == "changelog_rewritten" for c in changes)):
         raise ValueError("a changed report lists its changes, never a rewritten changelog")
-    if st == "refused" and (not r.reasons or not set(r.reasons) <= REFUSAL_REASONS):
+    if st == "refused" and (not reasons or not set(reasons) <= REFUSAL_REASONS):
         raise ValueError("a refused report gives CI-1's refusal reasons")
-    if st == "needs_review" and (not r.reasons or not set(r.reasons) <= REVIEW_REASONS):
+    if st == "needs_review" and (not reasons or not set(reasons) <= REVIEW_REASONS):
         raise ValueError("a needs_review report gives CI-1's review reasons")
-    if (st in ("no_change", "changed")) != (r.compared_to is not None) and st != "needs_review":
+    if (st in ("no_change", "changed")) != (compared_to is not None) and st != "needs_review":
         raise ValueError("compared_to is set exactly on no_change and changed reports (and some reviews)")
-    return {"page_id": pid, "version": v, "status": st, "changes": changes, "reasons": tuple(r.reasons),
-            "compared_to": r.compared_to}
+    return {"page_id": pid, "version": v, "status": st, "changes": changes, "reasons": tuple(reasons),
+            "compared_to": compared_to}
 
 
 def _proposal(p: object) -> dict:
@@ -518,44 +542,10 @@ def _week(v: object) -> str:
     return v
 
 
-def _dedupe(items: list, key: str, duplicates: set, dropped: list) -> list:
-    """Identical records given twice are used once; when one id carries different content, every record with that id
-    is dropped as malformed (one entry each) and none is used."""
-    groups: dict = {}
-    for it in items:
-        groups.setdefault(it[key], []).append(it)
-    out = []
-    for k, group in groups.items():
-        if any(x != group[0] for x in group):
-            dropped.extend((k, D_MALFORMED) for _ in group)
-            continue
-        if len(group) > 1:
-            duplicates.add(k)
-        out.append(group[0])
-    return out
 
 
-def _each(items: list, check, id_of, where: str, dropped: list) -> list:
-    """Validate record by record: a record that fails is dropped as malformed under its own id when that id is
-    well-formed, else under its place (``reports[3]``); the rest are kept."""
-    out = []
-    for n, it in enumerate(items):
-        try:
-            out.append(check(it))
-        except Exception:                       # noqa: BLE001 - any failure on one record drops that record only
-            dropped.append((id_of(it) or f"{where}[{n}]", D_MALFORMED))
-    return out
 
 
-def _identical(a: object, b: object) -> bool:
-    """The same record, exactly: the same types all the way down (so ``True`` is not ``1``) and equal values."""
-    if type(a) is not type(b):
-        return False
-    if type(a) is dict:
-        return a.keys() == b.keys() and all(_identical(a[k], b[k]) for k in a)
-    if type(a) in (list, tuple):
-        return len(a) == len(b) and all(_identical(x, y) for x, y in zip(a, b))
-    return a == b
 
 
 def _id_or_none(v: object):
@@ -563,15 +553,118 @@ def _id_or_none(v: object):
 
 
 def _report_key(r: object):
-    if type(r) is cw.VersionReport and type(r.page_id) is str and 0 < len(r.page_id) <= cw.MAX_ID and \
-            type(r.version) is int and \
-            0 <= r.version <= cw.MAX_VERSION:
-        return report_id(r.page_id, r.version)
+    """A report's id from its plain fields, or None when its page id or version is not well formed."""
+    if type(r) is dict and type(r.get("page_id")) is str and 0 < len(r["page_id"]) <= cw.MAX_ID and \
+            type(r.get("version")) is int and 0 <= r["version"] <= cw.MAX_VERSION:
+        return report_id(r["page_id"], r["version"])
     return None
 
 
-def _field_id(field: str):
-    return lambda rec: _id_or_none(rec.get(field)) if type(rec) is dict else None
+# ---------------------------------------------------------------- the door (ruling ci-3-r9 item 1)
+MAX_DEPTH = 32              # the deepest a record may nest (a report's change value sits at depth 4)
+MAX_NODES = 1_000           # values in one registry entry, proposal or event (CI-2's records hold about a dozen)
+MAX_REPORT_NODES = 8 * MAX_CHANGES + 1_000     # values in one report: up to MAX_CHANGES changes of a few fields
+MAX_TOTAL_NODES = 8_000_000                    # values read in one bundle; records past it are malformed
+REPORT_KEYS = frozenset({"page_id", "version", "status", "changes", "reasons", "compared_to"})
+
+
+class _Unreadable(Exception):
+    """A record the door will not read: too deep, too large, a key that is not text, or a value of no JSON type."""
+
+
+def _plain(value: object, max_nodes: int, budget: list) -> object:
+    """``value`` as plain JSON values, read ITERATIVELY (no recursion): any Mapping becomes a dict with str keys (a key
+    that is not text makes the record unreadable), a list or tuple a list, a str subclass a str; None, bool, int and
+    float are kept only as those exact types. At most ``MAX_DEPTH`` levels and ``max_nodes`` values per record, and
+    ``budget[0]`` values left for the bundle; past any of them the record is unreadable (``_Unreadable``)."""
+    root: list = [None]
+    stack = [(value, root, 0, 1)]
+    nodes = 0
+    while stack:
+        x, into, at, depth = stack.pop()
+        nodes += 1
+        budget[0] -= 1
+        if nodes > max_nodes or depth > MAX_DEPTH or budget[0] < 0:
+            raise _Unreadable("too deep or too large")
+        if x is None or type(x) in (bool, int, float):
+            into[at] = x
+        elif isinstance(x, str):
+            into[at] = str.__str__(x)
+        elif isinstance(x, Mapping):
+            out: dict = {}
+            into[at] = out
+            for k, v in list(x.items()):
+                if not isinstance(k, str):
+                    raise _Unreadable("a key that is not text")
+                k = str.__str__(k)
+                if k in out:
+                    raise _Unreadable("two keys read as one")
+                out[k] = None
+                stack.append((v, out, k, depth + 1))
+        elif isinstance(x, (list, tuple)):
+            seq: list = [None] * len(x)
+            into[at] = seq
+            stack.extend((v, seq, i, depth + 1) for i, v in enumerate(x))
+        else:
+            raise _Unreadable("a value of no JSON type")
+    return root[0]
+
+
+def _read(value: object, max_nodes: int, budget: list):
+    """``_plain`` for one record: the plain value, or None when the record is unreadable (it is then malformed)."""
+    try:
+        return _plain(value, max_nodes, budget)
+    except Exception:                               # noqa: BLE001 - this record only
+        return None
+
+
+def _report_fields(r: object, budget: list):
+    """A CI-1 report (that exact type) read into a plain dict of its six fields, or None."""
+    if type(r) is not cw.VersionReport:
+        return None
+    try:
+        fields = {k: getattr(r, k) for k in REPORT_KEYS}
+    except Exception:                               # noqa: BLE001 - this record only
+        return None
+    return _read(fields, MAX_REPORT_NODES, budget)
+
+
+def _same(a: object, b: object) -> bool:
+    """Two plain records are the same record: identical JSON with sorted keys (so True is not 1, nor 1.0 1)."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def _shallow_id(record: object, where: str):
+    """The id fields of a record the door could not read, from its top level only (text there, else None), so its
+    copies still group by id: a report's page id and version, a proposal's or an event's id."""
+    out: dict = {}
+    try:
+        if where == "reports" and type(record) is cw.VersionReport:
+            pid, v = record.page_id, record.version
+            out = {"page_id": str.__str__(pid) if isinstance(pid, str) else None, "version": v if type(v) is int else None}
+        elif isinstance(record, Mapping):
+            k = "proposal_id" if where == "proposals" else "event_id"
+            v = record.get(k)
+            out = {k: str.__str__(v) if isinstance(v, str) else None}
+    except Exception:                               # noqa: BLE001 - no id can be read
+        out = {}
+    return out
+
+
+def _shallow(record: object) -> dict:
+    """The kind, competitor and address of an event record the door could not read, from its top level only: each a
+    str when the record holds text there, else None."""
+    out = {"kind": None, "competitor": None, "url": None}
+    try:
+        if isinstance(record, Mapping):
+            for k in out:
+                v = record.get(k)
+                out[k] = str.__str__(v) if isinstance(v, str) else None
+    except Exception:                               # noqa: BLE001 - nothing more can be read
+        pass
+    return out
+
+
 
 
 # ---------------------------------------------------------------- rendering helpers
@@ -928,6 +1021,8 @@ EVENT_UNREAD = "an event record could not be read; a person checks"
 INCOMPLETE = "this page's captures this week are incomplete; a person checks"
 PLANS_HELD = "a person checks this week's changes to a plan on this page"
 PLAN_RELISTED = "was removed and listed again this week"
+NEW_PLAN_REVIEWED = "a plan on this page is changed by a version of this page that CI-1 asks a person to check; a " \
+    "person checks"
 PLAN_REVIEWED = "is changed by a version of this page that CI-1 asks a person to check"
 PLAN_LISTED_REMOVED = "was listed and then removed this week"
 PLAN_REMOVED = "was removed this week"
@@ -1011,72 +1106,119 @@ def brief(bundle: object) -> Briefing:
 
 
 def _brief(bundle: object) -> Briefing:
-    b = _dict(bundle, BUNDLE_KEYS, "the bundle")
-    bundle_id = _ident(b["bundle_id"], "bundle_id")
-    week = _week(b["week_of"])
-    lane_ours, lane_not = _lane(b["lane"])
-    if type(b["pages"]) is not dict or len(b["pages"]) > MAX_RECORDS:
+    # ---- the door (ruling ci-3-r9 item 1): the bundle's own fields are read into plain values first; each record is
+    # read on its own, and one that cannot be read is malformed alone, never the bundle
+    budget = [MAX_TOTAL_NODES]
+    if not isinstance(bundle, Mapping):
+        raise ValueError("the bundle must be an object")
+    top: dict = {}
+    for k, v in list(bundle.items()):
+        if not isinstance(k, str):
+            raise ValueError("the bundle's field names must be text")
+        top[str.__str__(k)] = v
+    b = _dict(top, BUNDLE_KEYS, "the bundle")
+    try:
+        bundle_id = _ident(_plain(b["bundle_id"], 1, budget), "bundle_id")
+        week = _week(_plain(b["week_of"], 1, budget))
+        lane_ours, lane_not = _lane(_plain(b["lane"], 4 * MAX_LANE + 8, budget))
+    except _Unreadable:
+        raise ValueError("the bundle's id, week or lane cannot be read") from None
+    if not isinstance(b["pages"], Mapping) or len(b["pages"]) > MAX_RECORDS:
         raise ValueError(f"pages must be an object keyed by page_id, of at most {MAX_RECORDS} entries")
-    raw_reports = _list(b["reports"], "reports", MAX_RECORDS)
-    raw_proposals = _list(b["proposals"], "proposals", MAX_PROPOSALS)
-    raw_events = _list(b["events"], "events", MAX_EVENTS)
+    seqs = {}
+    for k, limit in (("reports", MAX_RECORDS), ("proposals", MAX_PROPOSALS), ("events", MAX_EVENTS)):
+        if not isinstance(b[k], (list, tuple)) or len(b[k]) > limit:
+            raise ValueError(f"{k} must be a list of at most {limit} items")
+        seqs[k] = list(b[k])
 
     dropped: list = []
     duplicates: set = set()
     pages = {}
-    for n, (pid, rec) in enumerate(b["pages"].items()):       # one entry at a time: a bad entry is dropped alone
+    for n, (pid, rec) in enumerate(list(b["pages"].items())):  # one entry at a time: a bad entry is dropped alone
+        pid = str.__str__(pid) if isinstance(pid, str) else None
+        plain = _read(rec, MAX_NODES, budget) if pid is not None else None
         try:
-            pages[pid] = _page(pid, rec)
+            if pid is None or plain is None or pid in pages:
+                raise ValueError("unreadable entry")
+            pages[pid] = _page(pid, plain)
         except Exception:                                       # noqa: BLE001 - this entry only
             dropped.append((_id_or_none(pid) or f"pages[{n}]", D_MALFORMED))
-    start = len(dropped)
-    reports = _each(raw_reports, _report, _report_key, "reports", dropped)
+
+    def grouped(records: list, read, id_of, where: str) -> tuple:
+        """Every record of one kind, read at the door and grouped by id BEFORE any check (ruling ci-3-r9 item 2):
+        {id: [plain or None, ...]} in first-seen order, and the places of records with no well-formed id."""
+        groups: dict = {}
+        loose: list = []
+        for n, rec in enumerate(records):
+            plain = read(rec)
+            rid = id_of(plain) if plain is not None else id_of(_shallow_id(rec, where))
+            if rid is None:
+                loose.append((f"{where}[{n}]", rec, plain))
+            else:
+                groups.setdefault(rid, []).append((rec, plain))
+        return groups, loose
+
+    def settle_group(groups: dict, check, conflict_code: str):
+        """Identical copies are one record; copies that differ in anything (an unreadable one included) drop the id
+        whole, each copy under ``conflict_code``; a lone survivor is then checked. Returns (kept, ids dropped)."""
+        kept, lost = [], {}
+        for rid, copies in groups.items():
+            plains = [p for _, p in copies]
+            if len(copies) > 1 and (any(p is None for p in plains) or
+                                    any(not _same(p, plains[0]) for p in plains[1:])):
+                dropped.extend((rid, conflict_code) for _ in copies)
+                lost[rid] = copies
+                continue
+            if len(copies) > 1:
+                duplicates.add(rid)
+            try:
+                if plains[0] is None:
+                    raise ValueError("unreadable record")
+                kept.append(check(plains[0]))
+            except Exception:                                   # noqa: BLE001 - this record only
+                dropped.append((rid, D_MALFORMED))
+                lost[rid] = copies[:1]
+        return kept, lost
+
+    # reports: a report with a well-formed id dropped as malformed (a bad compared_to, copies that differ, anything
+    # else) leaves a hole in its page's chain: that page is read as incomplete (ruling ci-3-r5 item 3)
+    r_groups, r_loose = grouped(seqs["reports"], lambda r: _report_fields(r, budget), _report_key, "reports")
+    for place, _, _ in r_loose:
+        dropped.append((place, D_MALFORMED))
+    reports, r_lost = settle_group(r_groups, _report, D_MALFORMED)
     for r in reports:
         r["id"] = report_id(r["page_id"], r["version"])
-    reports = _dedupe(reports, "id", duplicates, dropped)
-    # a report with a well-formed id dropped as malformed (a bad compared_to, a differing duplicate, anything else)
-    # leaves a hole in its page's chain: that page is read as incomplete (ruling ci-3-r5 item 3)
-    key_page = {k: r.page_id for r in raw_reports if (k := _report_key(r)) is not None}
     bad_reports: dict = {}          # page id -> its report ids dropped as malformed
-    for sid, code in dropped[start:]:
-        if code == D_MALFORMED and sid in key_page:
-            bad_reports.setdefault(key_page[sid], set()).add(sid)
-    proposals = _dedupe(_each(raw_proposals, _proposal, _field_id("proposal_id"), "proposals", dropped),
-                        "proposal_id", duplicates, dropped)
-    # events are grouped by id BEFORE they are validated (ruling ci-3-r8 item 3): an id whose records are not all
-    # identical (an invalid copy included) is dropped whole; a record with no well-formed id is dropped under its
-    # place (item 4); the survivors are then validated one by one. Every record so dropped is kept to alert from.
-    unread: dict = {}               # source id -> the raw records behind an event that could not be read
-    groups: dict = {}
-    for n, e in enumerate(raw_events):
-        eid = _id_or_none(e.get("event_id")) if type(e) is dict else None
-        if eid is None:
-            dropped.append((f"events[{n}]", D_MALFORMED))
-            unread[f"events[{n}]"] = [e]
-        else:
-            groups.setdefault(eid, []).append(e)
-    events = []
-    for eid, copies in groups.items():
-        if any(not _identical(c, copies[0]) for c in copies[1:]):
-            dropped.extend((eid, D_MALFORMED) for _ in copies)
-            unread[eid] = copies
-            continue
-        if len(copies) > 1:
-            duplicates.add(eid)
-        try:
-            events.append(_event(copies[0]))
-        except Exception:                               # noqa: BLE001 - this record only
-            dropped.append((eid, D_MALFORMED))
-            unread[eid] = copies[:1]
-    # report and change ids hold "/" and proposal and event ids cannot, so the only cross-kind clash is a proposal
-    # and an event sharing an id: both are dropped as malformed
-    clash = {p["proposal_id"] for p in proposals} & {e["event_id"] for e in events}
+    for rid, copies in r_lost.items():
+        bad_reports.setdefault(rid.rsplit("/v", 1)[0], set()).add(rid)
+
+    # proposals: copies of one id that differ are dropped whole under their own code (ruling ci-3-r9 item 2)
+    p_groups, p_loose = grouped(seqs["proposals"], lambda p: _read(p, MAX_NODES, budget),
+                                lambda p: _id_or_none(p.get("proposal_id")) if type(p) is dict else None, "proposals")
+    for place, _, _ in p_loose:
+        dropped.append((place, D_MALFORMED))
+    proposals, _ = settle_group(p_groups, _proposal, D_P_CONFLICT)
+
+    # events: grouped by id before they are checked (rulings ci-3-r8 items 3-4, ci-3-r9 items 1-2); every record so
+    # dropped is kept to alert from
+    e_groups, e_loose = grouped(seqs["events"], lambda e: _read(e, MAX_NODES, budget),
+                                lambda e: _id_or_none(e.get("event_id")) if type(e) is dict else None, "events")
+    unread: dict = {}               # source id -> [(raw record, plain or None)] behind an event that could not be read
+    for place, rec, plain in e_loose:
+        dropped.append((place, D_MALFORMED))
+        unread[place] = [(rec, plain)]
+    events, e_lost = settle_group(e_groups, _event, D_MALFORMED)
+    unread.update(e_lost)
+    # a proposal and an event sharing an id are both dropped, the id compared against every id seen, dropped copies
+    # included (ruling ci-3-r9 item 4); report and change ids hold "/", which the other ids cannot
+    clash = set(p_groups) & set(e_groups)
     dropped.extend((p["proposal_id"], D_MALFORMED) for p in proposals if p["proposal_id"] in clash)
     dropped.extend((e["event_id"], D_MALFORMED) for e in events if e["event_id"] in clash)
+    for eid in clash:
+        if any(e["event_id"] == eid for e in events):
+            unread[eid] = e_groups[eid][:1]
     proposals = [p for p in proposals if p["proposal_id"] not in clash]
     events = [e for e in events if e["event_id"] not in clash]
-    for eid in clash:
-        unread[eid] = groups[eid][:1]
 
     raw: list = []          # (merge key, section, text, url, source id, urgent class)
     unlinked: list = []     # Alert: an urgent record whose link is missing or unusable
@@ -1188,14 +1330,20 @@ def _brief(bundle: object) -> Briefing:
     # only from changes on ``changed`` reports: the first and the last listing change of the plan both list it and both
     # are on changed reports, and the alert's sources are changed-report changes only (ruling ci-3-r8 item 2)
     for (pid, key), ms in sorted(members.items(), key=lambda kv: kv[1][0][4]):
-        if key[0] != "plan" or ms[0][3]["type"] != "new_plan" or ms[-1][3]["type"] != "new_plan" or \
-                ms[0][2] != "changed" or ms[-1][2] != "changed":
+        if key[0] != "plan" or ms[0][3]["type"] != "new_plan" or ms[0][2] != "changed":
             continue
-        ids = sorted(m[4] for (p2, k2), ms2 in members.items() if p2 == pid and k2[0] in ("plan", "price", "feature")
-                     and k2[1] == key[1] for m in ms2 if m[2] == "changed")
+        group = [m for (p2, k2), ms2 in members.items() if p2 == pid and k2[0] in ("plan", "price", "feature")
+                 and k2[1] == key[1] for m in ms2]
+        # newly listed on a changed report, then touched by a needs_review version: it keeps its class, alerted with
+        # no plan and no listing claim, as a price cut is (ruling ci-3-r9 item 3)
+        reviewed_later = any(m[2] != "changed" and m[0] > ms[0][0] for m in group)
+        if not reviewed_later and (ms[-1][3]["type"] != "new_plan" or ms[-1][2] != "changed"):
+            continue
+        ids = sorted(m[4] for m in group if m[2] == "changed")
         page = pages.get(pid)
         if page is not None and page["url"] is not None and usable_link(page["url"]):
-            held_alerts.append(_new_plan_alert(page["competitor"], key[1], ids, page["url"]))
+            held_alerts.append(_held_alert("new_plan", page["competitor"], NEW_PLAN_REVIEWED, ids, page["url"])
+                               if reviewed_later else _new_plan_alert(page["competitor"], key[1], ids, page["url"]))
         else:
             unlinked.append(_unlinked_alert("new_plan", page["competitor"] if page else None, UNLINKED_PAGE, tuple(ids)))
 
@@ -1362,15 +1510,17 @@ def _brief(bundle: object) -> Briefing:
     # an event record dropped as malformed whose copies carry a readable kind still alerts, numberless, once per class
     # among them (rulings ci-3-r7 item 3, ci-3-r8 items 3-4): named and linked only when every copy agrees
     for sid in sorted(unread):
-        copies = [e for e in unread[sid] if type(e) is dict and type(e.get("kind")) is str and e["kind"] in EVENT_KINDS]
-        if not copies:
+        # each copy as read at the door, or its top level when the door could not read it
+        infos = [p if type(p) is dict else _shallow(rec) for rec, p in unread[sid]]
+        kinds = {e.get("kind") for e in infos if type(e.get("kind")) is str and e["kind"] in EVENT_KINDS}
+        if not kinds:
             continue
-        comps = {e.get("competitor") for e in copies if type(e.get("competitor")) is str}
-        urls = {e.get("url") for e in copies if type(e.get("url")) is str}
-        name = next(iter(comps)) if len(comps) == 1 else None
-        url = next(iter(urls)) if len(urls) == 1 and len(copies) == sum(type(e.get("url")) is str for e in copies) \
-            else None
-        for uc in sorted({"funding" if e["kind"] == "funding" else "acquisition" for e in copies}):
+        # named (and linked) only when EVERY copy holds the same text there (ruling ci-3-r9 item 4)
+        comps = [e.get("competitor") for e in infos]
+        urls = [e.get("url") for e in infos]
+        name = comps[0] if all(type(c) is str for c in comps) and len(set(comps)) == 1 else None
+        url = urls[0] if all(type(u) is str for u in urls) and len(set(urls)) == 1 else None
+        for uc in sorted({"funding" if k == "funding" else "acquisition" for k in kinds}):
             alert = _event_alert(uc, name, url if url is not None and usable_link(url) else None, sid)
             (held_alerts if alert.url else unlinked).append(alert)
 

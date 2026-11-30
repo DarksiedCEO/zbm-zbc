@@ -58,6 +58,12 @@ price-rise lines each, so the 450-word cap must overflow):
   event id with a valid funding copy and an invalid acquisition copy (both dropped; one alert per kind). An event with
   no id (dropped and alerted under its place, ``events[n]``) is not planted: the fixture scan refuses that id shape
   in a key, so the agent's own tests cover it;
+- round 9 (lead ruling ci-3-r9): two differing copies of one proposal id (both dropped, code ``proposal_conflict``), a
+  valid and an invalid copy of one report (both dropped; the page held whole), a plan listed on a changed report and
+  then removed by a needs_review version (held per plan with no name; its numberless new-plan alert). A proposal id equal to
+  an event id is not planted (the fixture scan holds each id field to its own prefix). The door's
+  reading of OrderedDicts, str subclasses and deep values is not planted (JSON fixtures hold none); the agent's tests
+  cover it;
 - malformed records, each dropped alone while the rest of the bundle is read: a proposal with an unknown decision,
   an event with an unknown kind, a registry entry with no competitor name (its change then has no page), a report
   whose change carries an extra field, and two events under one id with different amounts (both dropped).
@@ -108,7 +114,7 @@ KINDS = ("price_cut", "price_raise", "lane_plan", "lane_changelog", "not_ours", 
          "week_plan_blip", "week_feature_blip", "week_entry_blip", "week_cut_delist", "week_review", "week_disagree",
          "week_gap", "week_relist", "week_two_reasons", "week_entry_return", "week_toggle3", "week_self_ref",
          "gap_no_change", "entry_case", "plan_rename", "feature_recase", "feature_recase_drop",
-         "review_new_plan", "event_copy_mix")
+         "review_new_plan", "event_copy_mix", "proposal_conflict", "report_conflict", "new_plan_then_review")
 LONG_TERMS = (("Plans renew monthly. " + "Support is by email on business days and we answer within one day. " * 3).strip(),
               ("Plans renew monthly. " + "Support is by email and chat on business days and we answer within four "
                "hours. " * 3).strip())
@@ -550,6 +556,30 @@ def _plant(b: _Bundle, kind: str) -> None:
         b.dropped += [{"source_id": eid, "code": "malformed"}] * 2
         b.alert("acquisition", [eid])
         b.alert("funding", [eid])
+    elif kind == "proposal_conflict":                   # two copies of one proposal id that differ: both dropped
+        pid, comp, url = b.page()
+        cid = b.changed(pid, [_price(s, True)])
+        b.line("changes", cid)
+        prop = b.proposal(cid[0], comp, url, "propose")
+        b.proposals.append({**b.proposals[-1], "decision": "no_gap", "reason": "no gap: outside every lane"})
+        b.dropped += [{"source_id": prop, "code": "proposal_conflict"}] * 2
+    elif kind == "report_conflict":                     # a valid and an invalid copy of one report: both dropped
+        pid, _, _ = b.page()
+        cid = b.changed(pid, [_price(s, False)])
+        b.reports.append({**b.reports[-1], "compared_to": 5})
+        b.dropped += [{"source_id": f"{pid}/v1", "code": "malformed"}] * 2
+        b.line("person_checks", [f"{pid}/v0"])               # the page is incomplete: its held line on its kept id
+        b.alert("incomplete", [f"{pid}/v0", f"{pid}/v1"])
+    elif kind == "new_plan_then_review":                # newly listed, then a review version removes it
+        pid, _, _ = b.page()
+        name = f"Plan {s.between(4, 9)}"
+        b.report(pid, 0, "baseline", [], [], None)
+        b.counts["baseline"] += 1
+        v1 = b.report(pid, 1, "changed", [{"type": "new_plan", "plan": name}], [], 0)
+        v2 = b.report(pid, 2, "needs_review", [{"type": "removed_plan", "plan": name}], [R_REST], 1)
+        b.line("person_checks", [f"{v1}#0"])                  # held per plan, no plan named
+        b.line("person_checks", [v2])
+        b.alert("new_plan", [f"{v1}#0"])                      # still alerted, with no claim
     elif kind == "noise":
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)

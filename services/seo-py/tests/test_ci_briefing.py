@@ -487,7 +487,7 @@ def test_the_drop_counts_are_labelled_by_reason_and_only_when_not_zero():
     assert one([price(99, 119)]).text.splitlines()[-1].startswith("Dropped records by reason: none. ")
     assert cb.dropped_summary([("a", c) for c in cb.DROP_REASONS]) == (
         "Dropped records by reason: no source link: 3; unknown change: 1; link mismatch: 1; competitor mismatch: 1; "
-        "malformed record: 1.")
+        "malformed record: 1; conflicting proposal copies: 1.")
 
 
 @pytest.mark.parametrize("week", ["\u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0663", "２０２６-11-23", "2026-1\u0661-23"])
@@ -604,7 +604,7 @@ def test_the_module_imports_nothing_that_could_send_or_read_the_clock():
     mods = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     mods |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert mods <= {"__future__", "re", "unicodedata", "dataclasses", "datetime", "typing", "change_watcher",
-                    "gap_analyst"}
+                    "gap_analyst", "json", "collections"}
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | \
         {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert not names & {"open", "now", "today", "time", "eval", "exec", "__import__", "socket", "urlopen"}
@@ -679,7 +679,7 @@ def test_identical_records_are_used_once_and_conflicting_ones_are_dropped_as_mal
                     (bundle([r, cut], pages=pages, proposals=[proposal(proposal_id="evt-1")], events=[event()]),
                      ["evt-1", "evt-1"])):
         out = cb.brief(b)
-        assert [s for s, c in out.dropped if c == "malformed"] == gone and out.duplicates == ()
+        assert [s for s, c in out.dropped if c in ("malformed", "proposal_conflict")] == gone and out.duplicates == ()
         assert [a.source_ids for a in out.alerts if a.urgent_class != "incomplete" and cb.EVENT_UNREAD not in a.text] \
             == [("page-9/v1#0",)]
         # an event id dropped as malformed still alerts, numberless (ruling ci-3-r7 item 3)
@@ -717,16 +717,10 @@ def _bad_bundles():
     yield {k: v for k, v in good.items() if k != "lane"}
     for k, v in (("bundle_id", "has space"), ("bundle_id", "a.b"), ("bundle_id", ""), ("week_of", "2026-02-30"),
                  ("week_of", "2026-2-3"), ("week_of", 20261123), ("week_of", "\u0662\u0660\u0662\u0666-11-23"),
-                 ("week_of", "\uff12\uff10\uff12\uff16-11-23"), ("reports", "x"), ("reports", (GOOD_CUT,)),
-                 ("pages", []), ("pages", [page()]), ("proposals", {}), ("events", None),
+                 ("week_of", "\uff12\uff10\uff12\uff16-11-23"), ("reports", "x"),                  ("pages", []), ("pages", [page()]), ("proposals", {}), ("events", None),
                  ("lane", {"ours": ["Web chat"], "not_ours": ["web  chat"]}), ("lane", {"ours": []}),
                  ("lane", {"ours": "AI", "not_ours": []})):
         yield {**good, k: v}
-
-    class S(str):
-        pass
-    yield {**good, "bundle_id": S("cib-1")}
-    yield {**good, "lane": {"ours": [S("Web chat")], "not_ours": []}}
 
 
 @pytest.mark.parametrize("b", list(_bad_bundles()))
@@ -758,8 +752,7 @@ def _bad_records():
                             ("page-1", {"competitor": "X"}, "page-1"), (7, {"competitor": "X", "url": URL}, "pages[0]"),
                             ("", {"competitor": "X", "url": URL}, "pages[0]"),
                             ("p" * 201, {"competitor": "X", "url": URL}, "pages[0]"),
-                            ("page-1", {"competitor": "Rival Oak", S("url"): URL}, "page-1"),
-                            (S("page-1"), {"competitor": "Rival Oak", "url": URL}, "pages[0]"),
+                            ("page-1", {"competitor": "Rival Oak", 7: URL}, "page-1"),
                             ("page-1", {"competitor": "C" * (cb.MAX_FIELD + 1), "url": URL}, "page-1")):
         yield "pages", {key: entry}, sid
     for r, sid in ((dict(page_id="page-1", version=1, status="changed", changes=(price(),), reasons=(), compared_to=0),
@@ -778,8 +771,6 @@ def _bad_records():
                    (rep(changes=["new_plan"]), "page-1/v1"), (rep(compared_to=5), "page-1/v1"),
                    (rep(compared_to=None), "page-1/v1"), (rep(status="baseline", version=0, compared_to=0), "page-1/v0"),
                    (rep(page_id=""), "reports[0]"), (rep(page_id="p" * 201), "reports[0]"), (rep(page_id=7), "reports[0]"),
-                   (cw.VersionReport("page-1", 1, "changed", [price()], (), 0), "page-1/v1"),
-                   (cw.VersionReport("page-1", 1, "changed", (price(),), [], 0), "page-1/v1"),
                    (rep(status="needs_review", reasons=[cw.R_REST, cw.R_REST], compared_to=0), "page-1/v1")):
         yield "reports", [r], sid
 
@@ -1747,3 +1738,120 @@ def test_aegis_r8_probe_an_unreadable_event_of_a_readable_kind_alerts_under_its_
     assert (sid, "malformed") in out.dropped
     assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("funding", (sid,))]
     assert cb.EVENT_UNREAD in out.alerts[0].text and _no_number_before_source(out.alerts[0])
+
+
+# ---------------------------------------------------------------- AEGIS round 9 (lead ruling ci-3-r9)
+class _S(str):
+    pass
+
+
+def test_the_door_reads_mappings_sequences_and_str_subclasses_as_plain_values():
+    """Ruling ci-3-r9 item 1: an OrderedDict, a tuple and str subclasses are read as plain JSON values at the door."""
+    import collections
+    good = bundle([rep(changes=[price(99, 79)])])
+    for b in ({**good, "reports": tuple(good["reports"])}, {**good, "bundle_id": _S("cib-1")},
+              {**good, "lane": {"ours": [_S("AI receptionist")], "not_ours": []}},
+              collections.OrderedDict(good),
+              {**good, "pages": collections.OrderedDict({_S("page-1"): collections.OrderedDict(
+                  {_S("competitor"): _S("Rival Oak"), "url": URL})})}):
+        out = cb.brief(b)
+        assert [a.urgent_class for a in out.alerts] == ["price_cut"] and out.dropped == ()
+    r = cw.VersionReport(_S("page-1"), 1, "changed", [collections.OrderedDict(price(99, 79))], [], 0)
+    assert [a.urgent_class for a in cb.brief(bundle([r])).alerts] == ["price_cut"]
+
+
+def test_aegis_r9_repro_an_ordered_dict_event_is_read_like_a_dict():
+    """rt-inquisitor r9_event_mapping_lost.py and r9_event_probes.py A/B."""
+    import collections
+    import json as _json
+    raw = '{"event_id": "e7", "competitor": "Podium", "kind": "funding", "url": "https://news.test/a", ' \
+          '"amount_usd": 5000000, "counterparty": null}'
+    out = cb.brief(bundle([], events=[_json.loads(raw, object_pairs_hook=collections.OrderedDict)]))
+    assert [a.text for a in out.alerts] == ['URGENT (funding): "Podium" raised $5,000,000 in funding. Source: '
+                                            "https://news.test/a"]
+    base = _json.loads(raw)
+    for second in (collections.OrderedDict(dict(base, amount_usd=90000000)), dict(base, event_id=_S("e7"),
+                                                                                 amount_usd=90000000)):
+        out = cb.brief(bundle([], events=[dict(base), second]))
+        assert ("e7", "malformed") in out.dropped and "$" not in "".join(a.text for a in out.alerts)
+        assert [(a.urgent_class, a.source_ids) for a in out.alerts] == [("funding", ("e7",))]
+    # identical copies, one an OrderedDict and one a str-subclass id: one record
+    out = cb.brief(bundle([], events=[dict(base), collections.OrderedDict(dict(base, event_id=_S("e7")))]))
+    assert out.duplicates == ("e7",) and "$5,000,000" in out.alerts[0].text
+
+
+def test_aegis_r9_repro_deep_records_are_dropped_alone_and_the_week_is_kept():
+    """rt-inquisitor r9_event_deep_copies.py and r9_event_probes.py D: a counterparty nested 500 or 600 deep, given
+    twice, is unreadable at the door: the event is dropped (alerted numberless) and the price cut still alerts."""
+    for depth in (cb.MAX_DEPTH, 500, 600, 5000):
+        d = "x"
+        for _ in range(depth):
+            d = [d]
+        ev = dict(event(event_id="e9", kind="acquired"), counterparty=d)
+        out = cb.brief(bundle([rep(changes=[price(109, 79)])], events=[ev, ev]))
+        assert [a.urgent_class for a in out.alerts] == ["price_cut", "acquisition"]
+        assert ("e9", "malformed") in out.dropped
+    wide = dict(event(event_id="e8"), counterparty=["x"] * (cb.MAX_NODES + 1))
+    out = cb.brief(bundle([rep(changes=[price(109, 79)])], events=[wide]))
+    assert ("e8", "malformed") in out.dropped and [a.urgent_class for a in out.alerts] == ["price_cut", "funding"]
+
+
+def test_a_record_with_a_key_that_is_not_text_is_malformed_alone():
+    out = cb.brief(bundle([rep(changes=[price(109, 79)])], events=[{**event(), 7: "x"}]))
+    assert ("evt-1", "malformed") in out.dropped and [a.urgent_class for a in out.alerts] == ["price_cut", "funding"]
+
+
+def test_aegis_r9_repro_differing_proposal_copies_drop_the_id_under_its_own_label():
+    """rt-inquisitor r9_proposal_copy_conflict.py (ruling ci-3-r9 item 2)."""
+    url = "https://rival-p.test/pricing"
+    reports, props, out = _chain("rival-p", url, [_pricing_html([("Pro", p, [])]) for p in (109, 79)])
+    p0 = dict(props[0].__dict__)
+    b = bundle(reports, proposals=[p0, dict(p0, reason="no gap", decision="no_gap", note="x")])
+    b["pages"] = {"rival-p": {"competitor": "Podium", "url": url}}
+    out = cb.brief(b)
+    assert [d for d in out.dropped if d[0] == p0["proposal_id"]] == [(p0["proposal_id"], "proposal_conflict")] * 2
+    assert all(p0["proposal_id"] not in x.text for x in out.lines)
+    assert "conflicting proposal copies: 2." in out.text and [a.urgent_class for a in out.alerts] == ["price_cut"]
+
+
+def test_differing_report_copies_drop_the_id_whole_even_when_one_is_invalid():
+    out = cb.brief(bundle([rep(changes=[price(109, 79)]), rep(changes=[price(109, 79)], compared_to=5)]))
+    assert out.dropped.count(("page-1/v1", "malformed")) == 2
+    assert [a.urgent_class for a in out.alerts] == ["incomplete"]
+
+
+@pytest.mark.parametrize("seq,promo_at", [
+    ([[("Pro", 109, [])], [("Pro", 109, []), ("Enterprise", 299, [])], [("Pro", 109, [])]], 2),
+    ([[("Pro", 109, [])], [("Pro", 109, []), ("Ent", 299, [])], [("Pro", 109, [])], [("Pro", 109, []), ("Ent", 199, [])]], 3),
+])
+def test_aegis_r9_repro_a_new_plan_later_touched_by_a_review_still_alerts_numberless(seq, promo_at):
+    """rt-inquisitor r9_new_plan_then_review.py and r9_misc.py (ruling ci-3-r9 item 3)."""
+    url = "https://rival-n.test/pricing"
+    promo = '<div class="promo">x</div>'
+    snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": "rival-n", "url": url, "version": v,
+              "html": _pricing_html(p).replace("<p class=", (promo if v == promo_at else "") + "<p class=")}
+             for v, p in enumerate(seq)]
+    reps = cw.watch(snaps)
+    assert reps[promo_at].status == "needs_review" and reps[1].status == "changed"
+    b = bundle(reps, proposals=[dict(p.__dict__) for p in ga.analyse(list(reps), {"rival-n": {"competitor": "Podium",
+                                                                                            "url": url}})])
+    b["pages"] = {"rival-n": {"competitor": "Podium", "url": url}}
+    out = cb.brief(b)
+    new = [a for a in out.alerts if a.urgent_class == "new_plan"]
+    assert [a.text for a in new] == ['URGENT (new plan listed): "Podium" \u2014 a plan on this page is changed by a '
+                                     "version of this page that CI-1 asks a person to check; a person checks. Source: "
+                                     + url]
+    assert "rival-n/v1#0" in new[0].source_ids
+    status = {cb.report_id(r.page_id, r.version): r.status for r in reps}
+    assert {status[s.rsplit("#", 1)[0]] for s in new[0].source_ids} == {"changed"}
+
+
+def test_aegis_r9_the_clash_counts_dropped_ids_and_an_unread_event_names_only_what_every_copy_names():
+    """rt-inquisitor r9_misc.py (1) and r9_event_probes.py C (ruling ci-3-r9 item 4)."""
+    r = rep(changes=[price(99, 119)])
+    out = cb.brief(bundle([r], proposals=[proposal(proposal_id="evt-1")], events=[event(), event(amount_usd=6)]))
+    assert all("evt-1" not in x.text for x in out.lines)
+    assert out.dropped.count(("evt-1", "malformed")) == 3
+    out = cb.brief(bundle([], events=[event(event_id="e8"), event(event_id="e8", competitor=None, amount_usd=7)]))
+    assert [a.text for a in out.alerts] == ["URGENT (funding): a competitor \u2014 an event record could not be read; "
+                                            "a person checks. Source: https://news.test/story"]
