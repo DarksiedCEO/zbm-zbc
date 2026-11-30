@@ -103,21 +103,25 @@ Must-nevers, enforced in code:
 versions in this bundle form one complete chain: every version CI-1 read (not ``refused``, and not the unreadable
 form: no compared version, CI-1's one unreadable reason, no changes) is compared with the version read just before it
 in this bundle, and the first one read is a baseline or is compared with a version that is not in the bundle at all
-(the week's starting point). On an incomplete chain nothing about the page's items is stated: one held line for the
+(the week's starting point); and no report of the page with a well-formed id was dropped as malformed (a bad
+``compared_to``, a differing duplicate or any other fault, anywhere in the chain; ruling ci-3-r5 item 3). On an
+incomplete chain nothing about the page's items is stated: one held line for the
 page ("this week's captures of this page are incomplete ...; a person checks"), and one alert per urgent class its
 ``changed`` versions carry, with the link and no number, price, plan or feature: "URGENT (<class>): <competitor> — a
 person checks this week's captures." (the competitor printed only when printable and digit-free, else "a watched
 page", as in a link-unusable alert); its ``needs_review`` reports keep their own lines. Every incomplete page also
 alerts once, whatever its remaining versions hold (a change that lived only in a missing version is in no record
 here, but the gap is): "URGENT (incomplete captures): <competitor> — this week's captures are incomplete; a person
-checks. Source: <link>", class ``incomplete``, its source ids the page's report ids in the bundle (with no usable
+checks. Source: <link>", class ``incomplete``, its source ids the page's report ids in the bundle, the ones dropped
+as malformed included (with no usable
 link: the link-unusable form, class ``incomplete``).
 
 On a complete chain the changes of ``changed`` and ``needs_review`` reports are grouped by item, on their page: a
 plan's price, a plan, a feature on a plan, a changelog entry's feature, the terms. A plan delisted or relisted in the
 week (its listing changes include a removal, unless that single removal is all the week says of the plan) is held
-per plan, with every item of that plan: one line naming the plan when the plan rule prints it ("its "P" plan was
-removed and listed again this week" / "was listed and then removed this week" / "was removed this week", "so the
+per plan, with every item of that plan: one line naming the plan when the plan rule prints it, its reason from the
+latest listing change (ruling ci-3-r5 item 1): "its "P" plan was removed and listed again this week" when that change
+lists it, else "was listed and then removed this week" when the week also listed it, else "was removed this week"; "so the
 plan's price and features this week are not stated; a person checks"), and one alert per urgent class among its
 changes, numberless as above ("... a person checks this week's changes to one of its plans."). Every other item
 with a change on a ``changed`` report is one line on its NET change, in version order, from the earliest change's
@@ -136,8 +140,8 @@ change's own urgent class, so an urgent change still alerts, with no names.
 
 Lines, in this order of sections (within a section, by the smallest source id):
 1. Urgent: an item whose net change is a lower price; a feature in ``lane.ours`` on a plan that the latest version
-   lists and the earliest did not; a changelog entry in ``lane.ours`` whose first and latest entries this week both
-   read "Shipped:" (all only from ``changed`` reports); a held item (review, rewrite, disagreeing versions, or a
+   lists and the earliest did not; a changelog entry in ``lane.ours`` whose latest entry this week reads "Shipped:",
+   whatever the entries before it (all only from ``changed`` reports; ruling ci-3-r5 item 2); a held item (review, rewrite, disagreeing versions, or a
    field the briefing will not print) with a change of either class; every event. Each urgent line is also one
    alert of at most 60 words (a fixed short form, "an item is too long for an alert", with no names, replaces any
    alert that would be longer). A held urgent line stays urgent and alerts with its held text (no names).
@@ -761,11 +765,14 @@ def _net(key: tuple, changes: list, comp: str, lane_ours: frozenset, lane_not: f
         feat, on = q(key[1]), [c["type"] == "new_feature" for c in changes]
         word = {True: "shipped", False: "removed"}
         if on[0] != on[-1]:
-            return ("changes", f"{comp} lists {feat} as {word[on[0]]} on its changelog, then lists it as "
-                    f"{word[on[-1]]} on its changelog.", None, [key[1]])
+            text = (f"{comp} lists {feat} as {word[on[0]]} on its changelog, then lists it as {word[on[-1]]} on its "
+                    "changelog.")
+        else:
+            text = f"{comp} lists {feat} as {word[on[-1]]} on its changelog."
         if not on[-1]:
-            return ("changes", f"{comp} lists {feat} as removed on its changelog.", None, [key[1]])
-        return _lane_line(f"{comp} lists {feat} as shipped on its changelog.", key[1], lane_ours, lane_not) + ([key[1]],)
+            return ("changes", text, None, [key[1]])
+        # the latest entry this week reads "Shipped:": its lane decides, in any order of entries (ruling ci-3-r5 item 2)
+        return _lane_line(text, key[1], lane_ours, lane_not) + ([key[1]],)
     if kind == "plan":
         st = _states(changes, "new_plan")
         if st is None:
@@ -904,10 +911,18 @@ def _brief(bundle: object) -> Briefing:
             pages[pid] = _page(pid, rec)
         except Exception:                                       # noqa: BLE001 - this entry only
             dropped.append((_id_or_none(pid) or f"pages[{n}]", D_MALFORMED))
+    start = len(dropped)
     reports = _each(raw_reports, _report, _report_key, "reports", dropped)
     for r in reports:
         r["id"] = report_id(r["page_id"], r["version"])
     reports = _dedupe(reports, "id", duplicates, dropped)
+    # a report with a well-formed id dropped as malformed (a bad compared_to, a differing duplicate, anything else)
+    # leaves a hole in its page's chain: that page is read as incomplete (ruling ci-3-r5 item 3)
+    key_page = {k: r.page_id for r in raw_reports if (k := _report_key(r)) is not None}
+    bad_reports: dict = {}          # page id -> its report ids dropped as malformed
+    for sid, code in dropped[start:]:
+        if code == D_MALFORMED and sid in key_page:
+            bad_reports.setdefault(key_page[sid], set()).add(sid)
     proposals = _dedupe(_each(raw_proposals, _proposal, _field_id("proposal_id"), "proposals", dropped),
                         "proposal_id", duplicates, dropped)
     events = _dedupe(_each(raw_events, _event, _field_id("event_id"), "events", dropped), "event_id", duplicates,
@@ -953,7 +968,7 @@ def _brief(bundle: object) -> Briefing:
     by_page: dict = {}
     for r in reports:
         by_page.setdefault(r["page_id"], []).append(r)
-    incomplete = {pid for pid, rs in by_page.items() if not _complete(rs)}
+    incomplete = {pid for pid, rs in by_page.items() if not _complete(rs)} | set(bad_reports)
     held_alerts: list = []          # Alert: a held page or plan with a change of an urgent class (no detail)
 
     def hold(pid: str, key: tuple, live: list, text: str, what: str) -> None:
@@ -1002,13 +1017,13 @@ def _brief(bundle: object) -> Briefing:
         live = [m for m in ms if m[2] == "changed"]
         if live:
             hold(pid, ("captures", pid), live,
-                 f"{_page_name(pid, named)}: this week's captures of this page are incomplete (a version is compared "
-                 "with one that is not in this bundle), so its changes are not stated; a person checks.", CAPTURES)
+                 f"{_page_name(pid, named)}: this week's captures of this page are incomplete (a version is not in "
+                 "this bundle, or one was dropped as malformed), so its changes are not stated; a person checks.", CAPTURES)
 
     # every incomplete page also alerts once, whatever its remaining versions hold: a change that lived only in a
     # missing version is in no record here, but the gap is (ruling ci-3-r4, coordinator follow-up)
     for pid in incomplete:
-        rids = tuple(sorted(r["id"] for r in by_page[pid]))
+        rids = tuple(sorted({r["id"] for r in by_page.get(pid, ())} | bad_reports.get(pid, set())))
         page = pages.get(pid)
         if page is not None and page["url"] is not None and usable_link(page["url"]):
             held_alerts.append(_held_alert("incomplete", page["competitor"], INCOMPLETE, list(rids), page["url"]))
@@ -1023,7 +1038,8 @@ def _brief(bundle: object) -> Briefing:
         types = [m[3]["type"] for m in ms]
         if "removed_plan" not in types or (len(types) == 1 and (pid, key[1]) not in planned):
             continue                        # never delisted, or delisted once with nothing else said of the plan
-        why = (PLAN_RELISTED if types[0] == "removed_plan" and "new_plan" in types else
+        # the reason follows the latest state (ruling ci-3-r5 item 1): listed at the end -> removed and listed again
+        why = (PLAN_RELISTED if types[-1] == "new_plan" else
                PLAN_LISTED_REMOVED if "new_plan" in types else PLAN_REMOVED)
         group = [m for (p2, k2), ms2 in members.items() if p2 == pid and k2[0] in ("plan", "price", "feature")
                  and k2[1] == key[1] for m in ms2]

@@ -680,8 +680,11 @@ def test_identical_records_are_used_once_and_conflicting_ones_are_dropped_as_mal
                      ["evt-1", "evt-1"])):
         out = cb.brief(b)
         assert [s for s, c in out.dropped if c == "malformed"] == gone and out.duplicates == ()
-        assert [a.source_ids for a in out.alerts] == [("page-9/v1#0",)]        # the rest of the week is kept
-        assert all(g not in x.source_ids for x in out.lines for g in gone)
+        assert [a.source_ids for a in out.alerts if a.urgent_class != "incomplete"] == [("page-9/v1#0",)]
+        assert all(g not in x.source_ids for x in out.lines for g in gone)        # the rest of the week is kept
+        # a report dropped as malformed leaves its page's chain incomplete (ruling ci-3-r5 item 3)
+        assert [a.source_ids for a in out.alerts if a.urgent_class == "incomplete"] == \
+            ([("page-1/v1",)] if gone[0] == "page-1/v1" else [])
     for b in (bundle([r], events=[event(event_id="page-1/v1#0")]), bundle([r], proposals=[proposal(proposal_id="p/1")])):
         assert cb.brief(b).dropped[0][1] == "malformed"
 
@@ -786,7 +789,13 @@ def test_one_malformed_record_is_dropped_and_the_urgent_alert_survives(field, re
     else:
         b[field] = records
     out = cb.brief(b)
-    assert (sid, "malformed") in out.dropped and [a.source_ids for a in out.alerts] == [("page-9/v1#0",)]
+    assert (sid, "malformed") in out.dropped
+    assert [a.source_ids for a in out.alerts if a.urgent_class != "incomplete"] == [("page-9/v1#0",)]
+    held = [a for a in out.alerts if a.urgent_class == "incomplete"]
+    if field == "reports" and "/v" in sid:                  # its page's chain is incomplete (ruling ci-3-r5 item 3)
+        assert [a.source_ids for a in held] == [(sid,)] and not re.search(r"\d", held[0].text.split(" Source: ")[0])
+    else:
+        assert held == []
     assert "by reason: malformed record: 1. " in out.text.splitlines()[-1]
 
 
@@ -1239,9 +1248,9 @@ def test_aegis_r4_repro_a_gap_in_the_chain_states_nothing_about_the_page():
     _, out = _real("rival-a", url, seq, keep={0, 1, 3})
     assert "now lists" not in out.text and "no longer lists" not in out.text and "$" not in out.text
     assert [(x.section, x.text, x.source_ids) for x in out.lines if x.section != "andre_decides"] == [
-        ("person_checks", "Page rival-a: this week's captures of this page are incomplete (a version is compared with "
-         "one that is not in this bundle), so its changes are not stated; a person checks; it holds a change of an "
-         "urgent class, alerted without detail.", ("rival-a/v1#0", "rival-a/v3#0"))]
+        ("person_checks", "Page rival-a: this week's captures of this page are incomplete (a version is not in this "
+         "bundle, or one was dropped as malformed), so its changes are not stated; a person checks; it holds a change "
+         "of an urgent class, alerted without detail.", ("rival-a/v1#0", "rival-a/v3#0"))]
     assert [(a.text, a.source_ids) for a in out.alerts] == [
         ("URGENT (incomplete captures): \"Podium\" \u2014 this week's captures are incomplete; a person checks. "
          "Source: " + url, ("rival-a/v0", "rival-a/v1", "rival-a/v3")),
@@ -1387,3 +1396,89 @@ def test_every_incomplete_page_alerts_once_whatever_its_versions_hold():
     out = cb.brief(bundle([rep(version=0, status="baseline"), rep(changes=[price(99, 119)]),
                            rep(version=2, status="no_change")]))
     assert out.alerts == ()
+
+
+# ---------------------------------------------------------------- AEGIS round 5 (lead ruling ci-3-r5)
+@pytest.mark.parametrize("seq,why", [
+    # absent -> listed -> removed -> listed: listed at the end
+    ([[("Team", 50, [])], [("Pro", 79, []), ("Team", 50, [])], [("Team", 50, [])], [("Pro", 69, []), ("Team", 50, [])]],
+     "was removed and listed again this week"),
+    # listed -> removed -> listed -> removed: not listed at the end
+    ([[("Pro", 79, []), ("Team", 50, [])], [("Team", 50, [])], [("Pro", 69, []), ("Team", 50, [])], [("Team", 50, [])]],
+     "was listed and then removed this week"),
+    # listed -> removed -> listed: listed at the end
+    ([[("Pro", 79, []), ("Team", 50, [])], [("Team", 50, [])], [("Pro", 69, []), ("Team", 50, [])]],
+     "was removed and listed again this week"),
+    # absent -> listed -> removed: not listed at the end
+    ([[("Team", 50, [])], [("Pro", 79, []), ("Team", 50, [])], [("Team", 50, [])]],
+     "was listed and then removed this week"),
+])
+def test_aegis_r5_repro_a_held_plans_reason_follows_its_latest_state(seq, why):
+    """rt-inquisitor relist_reason.py (ruling ci-3-r5 item 1): three toggles both ways, and two."""
+    _, out = _real("rival-a", "https://rival-a.test/pricing", seq)
+    held = [x.text for x in out.lines if '"Pro" plan' in x.text]
+    assert len(held) == 1 and f'its "Pro" plan {why},' in held[0]
+
+
+def test_a_single_removal_with_a_price_change_says_removed():
+    out = cb.brief(bundle([rep(changes=[price(109, 119)]), rep(version=2, changes=[{"type": "removed_plan", "plan": "Pro"}])]))
+    assert 'its "Pro" plan was removed this week,' in out.lines[0].text
+
+
+@pytest.mark.parametrize("entries,urgent", [
+    ([[("remove", 2, "AI receptionist")], [("remove", 2, "AI receptionist"), ("ship", 3, "AI receptionist")]], True),
+    ([[("ship", 2, "AI receptionist")], [("ship", 2, "AI receptionist"), ("remove", 3, "AI receptionist")],
+      [("ship", 2, "AI receptionist"), ("remove", 3, "AI receptionist"), ("ship", 4, "AI receptionist")]], True),
+    ([[("ship", 2, "AI receptionist")], [("ship", 2, "AI receptionist"), ("remove", 3, "AI receptionist")]], False),
+    ([[("remove", 2, "AI receptionist")], [("remove", 2, "AI receptionist"), ("ship", 3, "Web chat")]], False),
+])
+def test_aegis_r5_repro_a_lane_entry_alerts_when_its_latest_entry_is_shipped(entries, urgent):
+    """rt-inquisitor entry_removed_then_shipped.py (ruling ci-3-r5 item 2): in any order of the week's entries."""
+    base = [("ship", 1, "Call tracking")]
+    reports, _, out = _chain("rival-l", "https://rival-l.test/changelog",
+                             [_changelog_html(base)] + [_changelog_html(base + e) for e in entries], comp="Goodcall",
+                             lane={"ours": ["AI receptionist"], "not_ours": ["Web chat"]})
+    assert all(r.status in ("baseline", "changed") for r in reports)
+    lane = [a for a in out.alerts if a.urgent_class == "lane_feature"]
+    assert bool(lane) == urgent
+    if urgent:
+        assert lane[0].text.split(" Source: ")[0].endswith('as shipped on its changelog.')
+
+
+def _ext_reports():
+    url = "https://rival-a.test/pricing"
+    snaps = [{"fixture": cw.FIXTURE_LABEL, "pool": "ci-watch", "page_id": "rival-a", "url": url, "version": v,
+              "html": _pricing_html([("Pro", p, [])])} for v, p in enumerate((109, 99, 89, 79))]
+    return cw.watch(snaps), url
+
+
+@pytest.mark.parametrize("case", ["self-middle", "forward-middle", "self-last", "dup-differ-middle", "dup-differ-last"])
+def test_aegis_r5_a_dropped_report_leaves_its_page_incomplete(case):
+    """rt-inquisitor ext_cases.py (ruling ci-3-r5 item 3): a report of a well-formed id dropped as malformed, anywhere
+    in the chain, makes the page incomplete: no numbered line, one numberless incomplete-captures alert."""
+    import dataclasses
+    reps, url = _ext_reports()
+    R = dataclasses.replace
+    cut = ({"type": "price_change", "plan": "Pro", "from": 89, "to": 69},)
+    reports = {"self-middle": [reps[0], reps[1], R(reps[2], compared_to=2), reps[3]],
+               "forward-middle": [reps[0], reps[1], R(reps[2], compared_to=3), reps[3]],
+               "self-last": [reps[0], reps[1], reps[2], R(reps[3], compared_to=3)],
+               "dup-differ-middle": [reps[0], reps[1], R(reps[1], changes=({"type": "price_change", "plan": "Pro",
+                                                                            "from": 109, "to": 59},)), reps[2], reps[3]],
+               "dup-differ-last": [reps[0], reps[1], reps[2], reps[3], R(reps[3], changes=cut)]}[case]
+    b = bundle(reports)
+    b["pages"] = {"rival-a": {"competitor": "Podium", "url": url}}
+    out = cb.brief(b)
+    assert any(c == "malformed" for _, c in out.dropped)
+    assert "$" not in out.text and "now lists" not in out.text
+    inc = [a for a in out.alerts if a.urgent_class == "incomplete"]
+    assert len(inc) == 1 and _no_number_before_source(inc[0]) and inc[0].url == url
+    assert all(_no_number_before_source(a) for a in out.alerts)
+
+
+def test_an_identical_duplicate_report_keeps_the_chain_complete():
+    reps, url = _ext_reports()
+    b = bundle([reps[0], reps[1], reps[1], reps[2], reps[3]])
+    b["pages"] = {"rival-a": {"competitor": "Podium", "url": url}}
+    out = cb.brief(b)
+    assert [a.urgent_class for a in out.alerts] == ["price_cut"] and "was $109/mo" in out.text

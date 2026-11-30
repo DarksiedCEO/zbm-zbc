@@ -235,6 +235,20 @@ class NegativeControls(unittest.TestCase):
         """Ruling ci-3-r4 item 2: an oracle that merges a review hold and a disagreement hold disagrees."""
         self.assertTrue(self._disagrees("hold_reason", lambda under_review: "held"))
 
+    def test_no_hole_rule(self):
+        """Ruling ci-3-r5 item 3: an oracle that ignores reports dropped as malformed disagrees with the key."""
+        self.assertTrue(self._disagrees("holes", lambda ids, page_of: {}))
+
+    def test_first_and_last_shipped_entry_rule(self):
+        """Ruling ci-3-r5 item 2: the round-4 rule (first and last entries both "Shipped:") disagrees with the key."""
+        real = ci_brief_oracle.settle
+
+        def old(it, ch, ours, known):
+            if it[0] == "feat" and it[1] is None and ch[0]["type"] != ch[-1]["type"]:
+                return "changes", None, [it[2]], (ch[0]["type"], ch[-1]["type"])
+            return real(it, ch, ours, known)
+        self.assertTrue(self._disagrees("settle", old))
+
     def test_every_record_well_formed(self):
         for rule in ("report_ok", "proposal_ok", "event_ok"):
             with self.subTest(rule=rule):

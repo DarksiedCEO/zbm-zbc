@@ -15,7 +15,8 @@ Rules, written out here on their own (the agent's module is never imported):
    unreadable form, compared with the one read just before it in the bundle; the first read a baseline or compared
    with a version absent from the bundle) states no item: one "person_checks" line with every change id of its
    changed reports, an alert per urgent class among those changes, and one "incomplete" alert keyed by the page's
-   report ids whatever they hold (``urgent`` lists these after the urgent lines, by source ids; with no usable link,
+   report ids whatever they hold (a page with a report of a well-formed id dropped as malformed is broken too, and
+   those ids are among its alert's) (``urgent`` lists these after the urgent lines, by source ids; with no usable link,
    ``unlinked_urgent`` under the smallest report id). On a complete chain, the changes of changed and needs_review reports of one page are
    grouped by what they are about (a plan's price, a plan, a feature on a plan, a changelog feature, the terms) and
    taken in version order. A plan whose listing changes include a removal (``plan_held``; one removal alone with no
@@ -28,7 +29,7 @@ Rules, written out here on their own (the agent's module is never imported):
    else "person_checks".
    Otherwise the item's net change decides (rule 5): a price ends lower than it started -> urgent; a price, terms,
    plan or feature that ends where it started -> "changes"; a changelog feature decides by its first and last
-   entries (different, or both removals -> "changes"). Two items merge when competitor, item and what the line says match (the price values; the
+   entries (its latest entry a removal -> "changes"; a latest "Shipped:" -> its lane, whatever came before). Two items merge when competitor, item and what the line says match (the price values; the
    terms printed; the plan or feature start, end and whether it returned; the changelog first and last entries).
 3. Links: no page record -> dropped ``no_page``; an address of None -> ``no_link``; an address the gap analyst (CI-2)
    would not take as an evidence link -> ``link_unusable``. Its rule, read here on its own: at most 2,048 characters,
@@ -48,7 +49,7 @@ Rules, written out here on their own (the agent's module is never imported):
    page id outside the record-id form unless that id is a registered competitor name, counted only outside such
    names.
 5. Urgent classes, on changed reports only, from an item's net change: a price that ends lower; a feature that ends
-   listed on a plan where it started unlisted, or a changelog feature whose first and last entries ship it, when
+   listed on a plan where it started unlisted, or a changelog feature whose latest entry this week ships it (any order), when
    its folded name is in the lane's own list (in neither lane list -> "person_checks"). Everything else is
    "changes". An unlinked urgent item is listed once, under its smallest id.
 6. Events: link checks as in 3 (``no_link`` / ``link_unusable``); otherwise urgent (funding, or acquisition for both
@@ -344,7 +345,7 @@ def settle(it: tuple, changes: list, ours: set, known: set):
         return "changes", None, [], tuple(values)
     if kind == "feat" and it[1] is None:                       # a changelog entry: its latest entry decides
         first, last = changes[0]["type"], changes[-1]["type"]
-        if first != last or last == "removed_feature":
+        if last == "removed_feature":           # a latest "Shipped:" entry decides, in any order (ci-3-r5 item 2)
             return "changes", None, [it[2]], (first, last)
         return lane(it[2], ours, known) + ([it[2]], (first, last))
     listed = "new_plan" if kind == "plan" else "new_feature"
@@ -381,12 +382,21 @@ def chain_complete(reports: list) -> bool:
     return True
 
 
+def holes(dropped_ids: list, page_of: dict) -> dict:
+    """Page id -> its report ids dropped as malformed (only ids built from a well-formed page id and version)."""
+    out = {}
+    for sid in dropped_ids:
+        if sid in page_of:
+            out.setdefault(page_of[sid], set()).add(sid)
+    return out
+
+
 def plan_held(moves: list, has_items: bool) -> object:
     """The reason a plan's items are held, from its listing changes in version order, or None: never removed, or
     removed once with no price or feature change of it this week."""
     if "removed_plan" not in moves or (len(moves) == 1 and not has_items):
         return None
-    if moves[0] == "removed_plan" and "new_plan" in moves:
+    if moves[-1] == "new_plan":                 # the reason follows where the plan ends (ruling ci-3-r5 item 1)
         return "relisted"
     return "listed_removed" if "new_plan" in moves else "removed"
 
@@ -429,7 +439,11 @@ def derive(bundle: dict) -> dict:
         ok = isinstance(r, dict) and page_name(r.get("page_id")) and _num(r.get("version"), 0, 1_000_000)
         return f"{r['page_id']}/v{r['version']}" if ok else None
 
+    mark = len(dropped)
     reports = keep(bundle["reports"], "reports", report_ok, rid_of)
+    # a page with a report of a well-formed id dropped as malformed has a hole in its chain (ci-3-r5 item 3)
+    page_of = {rid_of(r): r["page_id"] for r in bundle["reports"] if rid_of(r)}
+    holed = holes([d["source_id"] for d in dropped[mark:]], page_of)
     proposals = keep(bundle["proposals"], "proposals", proposal_ok,
                      lambda p: p.get("proposal_id") if isinstance(p, dict) and ident(p.get("proposal_id")) else None)
     events = keep(bundle["events"], "events", event_ok,
@@ -482,7 +496,7 @@ def derive(bundle: dict) -> dict:
     per_page = {}
     for r in reports:
         per_page.setdefault(r["page_id"], []).append(r)
-    broken = {pid for pid, rs in per_page.items() if not chain_complete(rs)}
+    broken = {pid for pid, rs in per_page.items() if not chain_complete(rs)} | set(holed)
     alerts = []
 
     def held(pid, fact, live):
@@ -508,13 +522,13 @@ def derive(bundle: dict) -> dict:
         return True
 
     for pid in broken:                     # the gap itself alerts once, keyed by the page's report ids
-        rids = sorted(f"{pid}/v{r['version']}" for r in per_page[pid])
+        rids = sorted({f"{pid}/v{r['version']}" for r in per_page.get(pid, [])} | holed.get(pid, set()))
         p = pages.get(pid)
         if p is not None and p["url"] is not None and usable(p["url"]):
             alerts.append({"class": "incomplete", "source_ids": rids})
         else:
             unlinked.append({"class": "incomplete", "source_id": rids[0]})
-        live = [(r["version"], n, c) for r in per_page[pid] if r["status"] == "changed" for n, c in enumerate(r["changes"])]
+        live = [(r["version"], n, c) for r in per_page.get(pid, []) if r["status"] == "changed" for n, c in enumerate(r["changes"])]
         if live:
             held(pid, ("captures", pid), live)
 
