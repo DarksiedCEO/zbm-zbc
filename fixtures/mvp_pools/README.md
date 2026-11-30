@@ -285,9 +285,14 @@ fully re-derived oracles of rounds 2-4. The two remaining gaps are fixed here:
   - route, lead, answer, refusal, disclosure, said and continuity rules.
 
   It imports only `common`. The scenario label (`class` or `class:carrier`) gives it the intent, except that
-  emergencies and AI questions are read with its OWN word lists (whole words, word starts and word runs, written
-  apart from the agent's regular expressions), never from the label (AEGIS round 1). A label that says emergency
-  with no cue heard, or a planted wording the lists miss, is a key disagreement.
+  emergencies are read with its OWN word lists (whole words, word starts and word runs, written apart from the
+  agent's regular expressions), never from the label (AEGIS round 1). A label that says emergency with no cue heard,
+  or a planted wording the lists miss, is a key disagreement.
+- The safe list (Andre's decision, Nov 29 2026): the generator marks each turn it planted from one of its safe
+  templates (booking, price, weekday hours, address, reschedule with a slot the pack holds; the name and contact
+  lines) and keys every other spoken turn before an emergency as hearing the safe script; a call with one gets no
+  answer, `outside_safe_list` and a person. The oracle reads the same thing piece by piece with its own phrase
+  tables (`SAFE_ASKS`, `SAFE_FILLERS`, its own name and number lead-ins), never from the generator's marks.
 - AEGIS round 1 sets (`AI_PARAPHRASE`, `EMERGENCY_PARAPHRASE`, `NEAR_MISS_*` in the generator): every wording is
   planted once per seed. The near misses are of three kinds: lines with an AI, person or danger word that ask nothing
   and name no danger (an exempt service phrase, a product, a figure of speech); questions that hold a person or

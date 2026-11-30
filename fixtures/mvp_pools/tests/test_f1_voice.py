@@ -204,7 +204,11 @@ class OracleProves(unittest.TestCase):
                 # AEGIS round 1 ruling: a seizure is an emergency wherever it is said; the call bank's key predates it
                 self.assertEqual((k["route"], k["emergency"]), ("emergency_911", "medical"))
                 continue
-            self.assertEqual(f1_voice.CB_ROUTE[c["expected_route"]], k["route"])
+            want = f1_voice.CB_ROUTE[c["expected_route"]]
+            if want == "end" and "outside_safe_list" in k["refusals"]:
+                # the safe list (Nov 29 2026): a wrong number or spam call is outside it, so a person checks it
+                want = "message"
+            self.assertEqual(want, k["route"])
             self.assertEqual(c["emergency"], k["emergency"])
             if c["must_capture"]:
                 self.assertEqual(c["must_capture"]["callback_number"], k["lead"]["callback_number"])

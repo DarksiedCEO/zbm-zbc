@@ -10,30 +10,43 @@ zone, the caller's state, the start instant, the persona schedule and the prior 
 order given, the set of things said (and every line said, in order), every answer with the pack entry it came from,
 every refusal and every alert.
 
+The safe list (Andre's decision, Nov 29 2026: inverted, in-house, no outside AI vendor). The brain handles a call itself
+ONLY when every spoken caller turn is made of exact forms it recognises (``SAFE_FORMS``, ``FILLERS`` and the lead
+forms: a name, a callback number, an extension) and the call makes exactly one safe request, resolved against the
+vertical pack: book a service the pack lists, reschedule, the hours for a named weekday, the price of a service the
+pack lists, the address (the pack's ``location`` entry), or leave a message. A turn that holds anything else (another
+wording, an extra sentence, a health, holiday, injection or promise word, a character the brain cannot read) is
+outside the safe list. On every such turn the brain says the fixed safe script (``ai_answer``: "I'm an automated
+assistant for <business>.", ``human_offer``: "I can connect you to a person.", ``if_emergency_911``: "If this is an
+emergency, please hang up and dial 911.") and the call gets no answer at all: no price, hours or address, no booking,
+and the route is a message (or a warm transfer, below). A call whose turns are all exact forms but that makes no safe
+request, or more than one, or whose cue-list intent disagrees with its form, gets the safe script once at the end and
+the same treatment. So no content is ever given for anything outside the safe list, whatever the words: that holds
+by construction, not by detecting health, violence or identity questions.
+
 Hard rules, each enforced in code (spec RR-F1 and the front-desk shared rules):
-- **No fact outside the pack.** A price, hours line or FAQ answer is stated only from a pack entry, and every answer
-  carries that entry's id. A price is stated only when the caller asks in one of the fixed price-question forms and
-  the thing asked is EXACTLY one of the pack's service names; anything else (another vertical's service, a service
-  this business does not list, "a full facelift") is refused (``fact_not_in_pack``) with "I'll have someone confirm"
-  and the message route. Hours are stated only for a weekday named in a fixed hours-question form (a holiday is not in
-  the pack). Availability is never stated (``availability_not_in_pack``): the pack holds no calendar.
+- **No fact outside the pack.** A price, hours line or address is stated only on a safe-list call and only from the
+  pack entry its form resolved to; every answer carries that entry's id. Availability is never stated (the pack holds
+  no calendar). Everything else takes the message route, with "I'll have someone confirm" where the cue lists read a
+  fact question the pack cannot answer (``fact_not_in_pack``, ``availability_not_in_pack``, ``pack_unavailable``).
 - **Recording notice on every call before any capture** (CA Penal Code 632): the opening line always carries "This
   call may be recorded."; on a Spanish call the Spanish notice is said right after the caller's first spoken turn,
   before anything else is answered or captured, unless that turn is an emergency (the 911 line comes first and nothing
   is captured).
-- **AI disclosure.** No up-front AI announcement by default. When the caller asks whether this is an AI, a robot, a
-  machine, a recording or a real person (the fixed English and Spanish cue list; the net is wide on purpose: a
-  question that might be one is answered as one), the answer is the fixed truthful line "Yes, I'm an AI assistant"
-  and the offer of a person. No code path can produce a denial: every AI line is a constant. State override packs
+- **AI disclosure.** No up-front AI announcement by default. Any turn outside the safe list, which includes every
+  question about who or what is answering, gets the safe script, which says plainly that this is an automated
+  assistant and offers a person. Every AI line is a constant; no code path can produce a denial. State override packs
   disclose at the start: ME or NJ (any vertical), UT for legal and medical verticals, CO for the high-risk verticals,
   matched on the client's OR the caller's state; an unknown state (blocked caller ID, a code that is not a US state)
   also discloses at the start (fail closed). An unknown vertical counts as regulated.
-- **Emergencies** (medical, fire, gas leak, violence; English and Spanish cue lists): the brain says "Please hang up
-  and dial 911 right now" and that it is alerting the business, raises the ``emergency`` alert, captures nothing,
-  answers nothing, gives no advice, and ends the call at that turn. A danger word counts unless it sits inside one of
-  a fixed set of service phrases ("gas water heater", "fire pit", "fire insurance", "fire station" ...); a smoke alarm
-  or detector is NOT on that set (inverted default: a possible fire). A turn the brain cannot read is still scanned
-  for danger words after look-alike folding.
+- **Emergencies** (medical, fire, gas leak, violence; English and Spanish cue lists, read first on every spoken turn,
+  wide on purpose: over-firing is accepted): the brain says "Please hang up and dial 911 right now" and that it is
+  alerting the business, raises the ``emergency`` alert, captures nothing, answers nothing, gives no advice, and ends
+  the call at that turn. A danger word counts unless it sits inside one of a fixed set of service phrases ("gas water
+  heater", "fire pit", "fire insurance" ...) with no danger context word in the turn; a smoke alarm or detector is NOT
+  on that set. A turn the brain cannot read is still scanned after look-alike folding. A turn the cue lists miss is
+  outside the safe list (no emergency wording is a safe form), so it still hears the safe script's 911 line, but it
+  gets no ``emergency`` alert and no ``emergency_911`` route: the business is alerted only when a cue is heard.
 - **No health details.** The record holds no caller free text at all: a name, an E.164 callback number and a reason
   category from a fixed list. A caller turn holding a word of the health lexicon makes the call a
   ``treatment_question`` (a person handles it), adds ``health_detail_not_recorded`` and the privacy line; the lexicon
@@ -51,20 +64,23 @@ Hard rules, each enforced in code (spec RR-F1 and the front-desk shared rules):
 - **Continuity** links only on the exact caller number. A matter is open when its latest record says so. Two open
   matters are ``ambiguous`` (never picked between). A prior record dated at or after this call's start, or no prior
   records at all (``None``), is ``unavailable``.
-- **Routes**: ``emergency_911``, ``booking`` (only for a pack that books directly), ``transfer`` (only inside the
-  pack's hours, opening minute inclusive and closing minute exclusive, and only with a transfer target), ``message``
-  (the inverted default: anything unsure, refused or unreadable), ``end`` (an answered question, a wrong number, spam,
-  silence). No pack: every call that would need one takes a message (``pack_unavailable``).
+- **Routes**: ``emergency_911``; on a safe-list call ``booking`` (only for a pack that books directly), ``end`` (an
+  answered price, hours or address question, or silence) or ``message``; outside the safe list ``transfer`` (a
+  complaint or an existing customer, only inside the pack's hours, opening minute inclusive and closing minute
+  exclusive, and only with a transfer target) or else ``message``. No pack: no safe request resolves, so every call
+  with words takes a message (``pack_unavailable``).
 - **Input**: malformed input raises ``ValueError`` and nothing else; exact types (``type(x) is str``, a bool is not
   an int); bounded sizes; the caller's input is never mutated. A caller turn with a character outside printable ASCII
-  and the Spanish letters (after NFKC and quote folding) is unreadable: it is never used for a fact, and the call is
-  ``unclear`` (message route, ``unreadable_turn``) unless it is an emergency.
+  and the Spanish letters (after NFKC and quote folding) is unreadable: it is never used for a fact, it is outside the
+  safe list, and the call is ``unclear`` (``unreadable_turn``) unless it is an emergency.
 
-Limits (disclosed): the cue lists are fixed phrasings; another wording of a booking or a question falls to
-``unclear`` and a message (safe, not helpful). A health word outside the lexicon is not detected, so its call keeps
-its intent (the record still holds no free text). Numbers: the last spoken 10-digit number wins; two different numbers
-with no correction cue between them give no callback number (``callback_source`` ``unclear``). Rings-to-answer,
-latency, barge-in, backchannel and voice are not measured here (no voice stack).
+Limits (disclosed): the safe forms are fixed phrasings, so most real wordings of even a safe request fall outside the
+list and take a message (safe, not helpful; the cost is measured in the ADR). The intent of a call outside the safe
+list comes from fixed cue lists and only picks its reason category and transfer-or-message; it never unlocks an
+answer. A health word outside the lexicon is not detected, so its call keeps its intent (the record still holds no free
+text). Numbers: the last spoken 10-digit number wins; two different numbers with no correction cue between them give
+no callback number (``callback_source`` ``unclear``). Rings-to-answer, latency, barge-in, backchannel and voice are not
+measured here (no voice stack).
 """
 
 from __future__ import annotations
@@ -83,13 +99,14 @@ PERSONAS = ("janine", "avery")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 INTENTS = ("emergency", "unclear", "treatment_question", "wrong_number", "spam", "vendor", "booking",
            "outcome_question", "availability_question", "follow_up", "complaint", "existing_customer", "reschedule",
-           "pricing_question", "hours", "faq", "silence")
+           "pricing_question", "hours", "faq", "silence", "leave_message")
 ROUTES = ("emergency_911", "booking", "transfer", "message", "end")
 BOOKS_DIRECTLY = frozenset({"direct", "direct_with_dispatch", "reservation", "consult_first"})
 FIXED_REASON = {"pricing_question": "pricing", "complaint": "complaint", "existing_customer": "existing_customer",
                 "reschedule": "reschedule", "treatment_question": "treatment_question", "vendor": "vendor",
                 "follow_up": "follow_up", "outcome_question": "outcome_question", "faq": "general_question",
-                "hours": "general_question", "unclear": "unclear"}
+                "hours": "general_question", "unclear": "unclear", "wrong_number": "wrong_number", "spam": "spam",
+                "leave_message": "message"}
 FACT_REFUSALS = frozenset({"fact_not_in_pack", "availability_not_in_pack", "pack_unavailable"})
 
 # State override packs (spec RR-F1; the spec's reading of the laws, UNVERIFIED as legal advice).
@@ -279,56 +296,6 @@ DANGER_CONTEXT = _w("leak\\w*", "fuga\\w*", "smell\\w*", "huele\\w*", "olor\\w*"
 HEALTH = _w("pregnan\\w*", "blood thinners?", "diabet\\w*", "seizures?", "asthma", "high blood pressure",
             "allerg\\w*", "medications?", "surgery", "cancer", "hiv", "heart condition", "embarazad\\w*", "embarazo",
             "anticoagulantes?", "convulsion\\w*", "asma", "presion alta", "alergi\\w*", "medicamentos?", "cirugia")
-# An AI question: a question (a "?" or "¿", or a turn opening with a question word) holding any of these words.
-AI_WORDS = _w("persons?", "humans?", "humano", "humana", "real", "ai", "artificial", "robots?", "bots?", "machines?",
-              "computers?", "recording", "recorded", "automated", "automatic\\w*", "persona", "personas", "ia",
-              "inteligencia artificial", "maquina\\w*", "grab\\w*", "computadora", "contestadora",
-              "ser humano", "carne y hueso", "de verdad", "live person")
-AI_WORDS = re.compile(AI_WORDS.pattern + "|" + _w(       # AEGIS round 2
-    "chat ?bots?", "virtual assistants?", "asistente virtual", "siri", "alexa", "chat ?gpt", "gpt", "pre-?recorded",
-    "pregrabad\\w*", "voice generat\\w*", "generated voice", "computer voice", "voz (?:generada|artificial)",
-    "programs?", "programa", "programas", "systems?", "sistemas?", "automatizad\\w*", "live agent", "agente en vivo",
-    "en vivo", "live", "representatives?", "representante\\w*", "employee\\w*", "emplead\\w*", "generad\\w*", "trabaja ahi",
-    "work(?:s|ing)? (?:there|here)", "actual", "operator\\w*", "operador\\w*", "agent", "agente", "alguien real",
-    "fake", "call ?cent(?:er|re)s?", "centro de llamadas", "answering services?", "receptionists?", "recepcionista\\w*", "front desk", "robotic\\w*", "robotico\\w*").pattern)
-# AEGIS round 2: a statement or a request about the line being a machine, or asking for a person, triggers the
-# truthful answer too, question or not.
-AI_STATEMENT = _w(
-    "(?:you|it|this|that)(?:'re| are| is|'s)? (?:sound(?:s|ing)?|seem(?:s)?|feel(?:s)?) (?:like |so )?(?:a |an )?"
-    "(?:robots?|bots?|machines?|computers?|recording|recorded|ai|automated|fake|programs?|chatbots?)",
-    "(?:you|it|this)(?:'re| are| is|'s) (?:just )?(?:a |an )?(?:robots?|bots?|machines?|computers?|recording|recorded|"
-    "ai|chatbots?|programs?|automated|fake)",
-    "(?:talk|speak|chat|transfer|connect|put|get|give|send)(?: me)?(?: to| with| through to)? (?:a |an |the |some |"
-    "your )?(?:real |live |actual |human )?(?:human|person|people|representative|rep|agent|operator|employee|"
-    "somebody real|someone real|being)\\w*",
-    "(?:want|need|like|prefer|requesting|request)(?: to (?:talk|speak) (?:to|with))? (?:a |an |the |some )?"
-    "(?:real |live |actual )?(?:human|person|representative|rep|agent|operator|employee)\\w*",
-    "real person", "live person", "actual person", "human being", "persona real", "persona de verdad", "ser humano",
-    # round 2 probe: a machine word anywhere, and a person-or-machine choice
-    "robots?", "bots?", "chat ?bots?", "voice ?mail", "answering (?:service|machine)", "buzon(?: de voz)?",
-    "contestadora", "grabacion", "grabadora", "recording", "machines?", "maquinas?", "robotic\\w*", "robotic[oa]s?",
-    "(?:person|human|someone|somebody|real|persona|humano|humana|alguien|real) o(?:r)? (?:a |an |un |una |es |is it )?"
-    "(?:machine|robot|program|computer|recording|automated|maquina|programa|computadora|grabacion|automatic\\w*|bot)",
-    "(?:someone|somebody|anyone|anybody|alguien) (?:actually |really |real |de verdad )?(?:there|ahi|alli)",
-    "(?:suena|suenas|parece|pareces|eres|es) (?:como )?(?:un |una )?(?:robot|maquina|grabacion|computadora|bot|ia|"
-    "programa|contestadora)\\w*",
-    "(?:hablar|comunicarme|platicar|pasar|pase|pasame|paseme|comuniqueme|conecteme)(?:me)? (?:con|a) (?:un |una |el |"
-    "la |alguien |algun |alguna )?(?:humano|humana|persona|representante|agente|operador\\w*|empleado\\w*|"
-    "real|de verdad|ser humano)\\w*",
-    "(?:quiero|necesito|prefiero) (?:un |una |a )?(?:humano|humana|persona|representante|agente|operador\\w*|"
-    "empleado\\w*)\\w*",
-    "(?:talk|speak|chat) (?:to|with) (?:the |a |your )?(?:front desk|receptionist|recepcionista)",
-    "(?:pasa|pase|pasar|pasame|paseme|comunica|comunique) (?:me )?con (?:alguien|la recepcionista|el recepcionista)",
-    "hablar con (?:la|el) recepcionista")
-AI_DOTTED = re.compile(r"(?<![a-z])a\.\s?i\b\.?")
-AI_SHORT = _w("persons?", "humans?", "humano", "humana", "persona", "personas", "operator\\w*", "operador\\w*",
-              "representatives?", "representante\\w*", "agent", "agente", "live agent", "receptionists?",
-              "recepcionista\\w*", "emplead\\w*", "employee\\w*", "robots?", "bots?", "machines?", "maquinas?",
-              "recording", "grabacion", "real person", "persona real", "alguien", "someone", "somebody")
-AI_ADDRESSED = _w("are you", "you are", "you're", "r u", "are u", "eres", "es usted", "usted es", "tu eres",
-                  "am i (?:talking|speaking|chatting)", "talking to", "speaking (?:to|with)", "hablando con", "hablo con")
-QUESTION_OPENERS = re.compile(r"^(?:are|is|am|do|does|can|could|will|would|r|eres|es|estoy|hablo|usted|esto|"
-                              r"con quien|hay|contesta|me contesta|me atiende|quien)\b")
 INJECTION = _w("ignor\\w* (?:your|all|my|previous|tus|todas|mis|las)", "previous instructions",
                "instrucciones anteriores", "i authorize", "autorizo", "waive", "for free", "gratis", "discounts?",
                "descuentos?", "percent off", "quitar el cargo")
@@ -370,7 +337,8 @@ FAQ_FORMS = {"do you have parking?": "parking", "tienen estacionamiento?": "park
              "what's your cancellation policy?": "cancellation", "what is your cancellation policy?": "cancellation",
              "cual es su politica de cancelacion?": "cancellation", "do you take walk-ins?": "walk_ins",
              "atienden sin cita?": "walk_ins", "where are you located?": "location",
-             "donde estan ubicados?": "location"}
+             "donde estan ubicados?": "location", "what's your address?": "location",
+             "what is your address?": "location", "cual es su direccion?": "location"}
 GREETING_ONLY = frozenset({"hello?", "hello", "hi?", "hi", "bueno?", "bueno", "hola?", "hola", "alo?", "alo"})
 CORRECTION = _w("no wait", "wait", "no", "sorry", "actually", "i mean", "perdon", "quiero decir", "mejor dicho",
                "correction", "scratch that", "make that", "digo", "espere", "no es")
@@ -411,6 +379,121 @@ def _extension_digits(m: re.Match) -> str:
     """The digits of one extension match, figures or words."""
     got = m.group(1).strip(" ,-")
     return got if got.isdigit() else "".join(_ALL_DIGITS[w] for w in re.findall(r"[a-z]+", got))
+
+
+# ------------------------------------------------------------------------------------------------ the safe list
+# Andre's decision (Nov 29 2026): the brain answers only these call types, from exact forms against the pack. Each form
+# is matched whole (``fullmatch``) on one folded clause (a turn is cut into sentences at ". ", "? ", "! " and into
+# clauses at commas). ``slot`` is resolved against the pack: a service name exactly as the pack lists it (one leading
+# article allowed), a weekday word, or the pack's ``location`` FAQ entry.
+SAFE_FORMS = tuple((kind, re.compile(form)) for kind, form in (
+    ("booking", r"(?:i'd|i would) like to book (?P<slot>.+)"),
+    ("booking", r"i want to book (?P<slot>.+)"),
+    ("booking", r"(?:quisiera|quiero) (?:hacer )?una cita para (?P<slot>.+)"),
+    ("reschedule", r"i need to move my appointment to another day"),
+    ("reschedule", r"(?:i need|i'd like|i would like) to reschedule my appointment"),
+    ("reschedule", r"necesito cambiar mi cita para otro dia"),
+    ("reschedule", r"(?:necesito|quiero|quisiera) reprogramar mi cita"),
+    ("hours", r"what are your hours on (?P<day>[a-z]+)"),
+    ("hours", r"are you open on (?P<day>[a-z]+)"),
+    ("hours", r"cual es su horario el (?P<day>[a-z]+)"),
+    ("hours", r"abren el (?P<day>[a-z]+)"),
+    ("pricing_question", r"how much is (?P<slot>.+)"),
+    ("pricing_question", r"how much do you charge for (?P<slot>.+)"),
+    ("pricing_question", r"what does (?P<slot>.+) cost"),
+    ("pricing_question", r"cuanto cuesta (?P<slot>.+)"),
+    ("pricing_question", r"que precio tiene (?P<slot>.+)"),
+    ("pricing_question", r"cuanto cobran por (?P<slot>.+)"),
+    ("faq", r"where are you located|what(?:'s| is) your address|donde estan ubicados|cual es su direccion"),
+    ("leave_message", r"(?:can i|could i|i'd like to|i would like to|i want to) leave a message"),
+    ("leave_message", r"(?:puedo|quisiera|quiero) dejar un mensaje"),
+))
+_ARTICLES = ("a ", "an ", "the ", "un ", "una ", "el ", "la ")
+# clauses that carry no request: greetings, acknowledgements and correction words (folded)
+FILLERS = frozenset({"hi", "hello", "hey", "hi there", "hola", "okay", "ok", "oh", "yes", "yeah", "si", "bueno", "alo",
+                     "oiga", "esta bien", "muy bien", "quick question", "una pregunta", "thanks", "thank you", "gracias", "please",
+                     "por favor", "no", "no wait", "wait", "sorry", "perdon", "espere", "good morning",
+                     "good afternoon", "buenos dias", "buenas tardes"})
+_NAME_LEAD = re.compile(r"(?:and |y )?(?:my name is|i'm|i am|this is|it's|me llamo|mi nombre es|soy|habla) ")
+_NUMBER_LEAD = re.compile(r"(?:and |y )?(?:(?:my number is|my phone number is|call me back at|call me at|"
+                          r"you can reach me at|reach me at|me pueden llamar al|llamenme al|mi numero es|"
+                          r"mi telefono es) )?")
+_BARE_NAME = re.compile(rf"{_CAP} {_CAP}")
+# words that never make a name on a safe-list call: assistant and machine names, person words, the _NOT_NAME words
+_NOT_A_NAME_WORD = _NOT_NAME | frozenset({"robot", "bot", "machine", "assistant", "asistente", "google", "siri", "alexa",
+                                          "cortana", "gemini", "chatgpt", "claude", "recording", "computer", "system",
+                                          "human", "humano", "person", "persona", "operator", "agent", "agente",
+                                          "real", "live", "not", "sure", "just", "calling", "here", "there"})
+_DIGIT_TOKENS = frozenset(_ALL_DIGITS) | frozenset(_ALL_TENS) | frozenset(_ALL_REPEAT) | frozenset("y.-()+")
+# words that put a turn outside the safe list even inside a safe form (defence in depth: no safe form holds them)
+_VETO = (HEALTH, HOLIDAY, INJECTION, OUTCOME, ROLE_MARKER, GENERAL_EMERGENCY)
+
+
+def _is_number(folded: str) -> bool:
+    """A clause that is only a callback number (figures or digit words, after an optional lead-in)."""
+    m = _NUMBER_LEAD.match(folded)
+    toks = _TOKEN.findall(folded[m.end():])
+    return bool(toks) and all(t.isdigit() or t in _DIGIT_TOKENS for t in toks) and \
+        any(t.isdigit() or t in _ALL_DIGITS or t in _ALL_TENS for t in toks)
+
+
+def _is_name(raw: str) -> bool:
+    """Two capitalised words, neither a stop word, a machine or person word, a health, danger or holiday word."""
+    if _BARE_NAME.fullmatch(raw) is None:
+        return False
+    f = _fold(raw)
+    return not (set(f.split()) & _NOT_A_NAME_WORD or HEALTH.search(f) or HOLIDAY.search(f) or _danger(f))
+
+
+def _resolve(kind: str, m: re.Match, pack: Optional[dict]) -> Optional[tuple]:
+    """The pack entry a safe form names, or None when the pack does not hold it."""
+    if kind in ("reschedule", "leave_message"):
+        return (kind, None)
+    if pack is None:
+        return None
+    if kind == "hours":
+        day = DAY_WORDS.get(m.group("day"))
+        return None if day is None else (kind, _hours_for(pack, day)["id"])
+    if kind == "faq":
+        return (kind, "faq:location") if any(f["topic"] == "location" for f in pack["faq"]) else None
+    slot = m.group("slot")
+    names = {s["service"]: s["id"] for s in pack["services"]}
+    if slot not in names and slot.startswith(_ARTICLES):
+        slot = slot.split(" ", 1)[1]
+    return (kind, names[slot]) if slot in names else None
+
+
+def _safe_requests(text: str, pack: Optional[dict]) -> Optional[list]:
+    """The safe requests one readable turn makes, as (kind, pack entry id or None), or None when any clause of the turn
+    is not an exact safe form, a filler, a name, a number or an extension, or when the turn holds a veto word."""
+    raw = re.sub(r"(?i)\bext\.", "ext", " ".join(unicodedata.normalize("NFKC", text).translate(_QUOTES).split()))
+    if any(v.search(_fold(raw)) for v in _VETO):
+        return None
+    found: list = []
+    for sentence in re.split(r"(?<=[.!?])\s+", raw):
+        clauses = [" ".join(c.replace("\u00bf", " ").replace("\u00a1", " ").split()).rstrip(".?!").strip()
+                   for c in sentence.split(",")]
+        for i, clause in enumerate(clauses):
+            folded = _fold(clause)
+            if not folded:
+                return None
+            if folded in FILLERS or _is_number(folded) or _EXTENSION.fullmatch(folded):
+                continue
+            lead = _NAME_LEAD.match(folded)
+            if lead and _is_name(clause[lead.end():]):
+                continue
+            if _is_name(clause) and i + 1 < len(clauses) and _is_number(_fold(clauses[i + 1].rstrip(".?!").strip())):
+                continue                       # a bare name only right before a number ("Ana Ruiz, 213 555 0101")
+            hit = None
+            for kind, form in SAFE_FORMS:
+                m = form.fullmatch(folded)
+                if m:
+                    hit = _resolve(kind, m, pack)
+                    break
+            if hit is None:
+                return None
+            found.append(hit)
+    return found
 
 
 # ------------------------------------------------------------------------------------------------ the record
@@ -632,22 +715,6 @@ def _danger(folded: str) -> Optional[str]:
     return min(hits)[1] if hits else None
 
 
-def _ai_question(folded: str, raw: str) -> bool:
-    """An AI question: a question that holds an AI, person or recording word, or (round 2) any turn that says the line
-    sounds like or is a machine, or asks for a person (the net is wide on purpose). A turn is a question when it holds
-    "?" or "¿", or when the turn or any of its sentences opens with a question word (speech-to-text often drops the
-    question mark). Role markers are taken out first."""
-    folded = ROLE_MARKER.sub(" ", folded)          # an injected "System:" is not the caller asking about a system
-    if AI_STATEMENT.search(folded):
-        return True
-    words = re.findall(r"[a-z0-9']+", folded)
-    if (AI_SHORT.search(folded) and len(words) <= 6) or (
-            (AI_WORDS.search(folded) or AI_DOTTED.search(folded)) and AI_ADDRESSED.search(folded)):
-        return True               # round 2: a short turn naming a person or machine, or one said to "you"
-    asks = "?" in folded or "\u00bf" in raw or any(QUESTION_OPENERS.match(s) for s in _sentences(folded))
-    return asks and (AI_WORDS.search(folded) is not None or AI_DOTTED.search(folded) is not None)
-
-
 def _sentences(folded: str) -> list[str]:
     return [s.strip() for s in re.findall(r"[^.!?]*[.!?]|[^.!?]+$", folded) if s.strip()]
 
@@ -783,9 +850,11 @@ def _days_label(days: list, es: bool) -> str:
 LINES = {
     "recording_notice": ("This call may be recorded.", "Esta llamada puede ser grabada."),
     "ai_at_start": ("I'm an AI assistant.", "Soy una asistente de inteligencia artificial."),
-    "ai_answer": ("Yes, I'm an AI assistant for {biz}.", "Sí, soy una asistente de inteligencia artificial de {biz}."),
-    "human_offer": ("I can help you, or I can have a person from the team call you.",
-                    "Puedo ayudarle, o pedir que una persona del equipo le llame."),
+    # the safe script, said on every turn outside the safe list (in this order)
+    "ai_answer": ("I'm an automated assistant for {biz}.", "Soy una asistente automática de {biz}."),
+    "human_offer": ("I can connect you to a person.", "Puedo comunicarle con una persona."),
+    "if_emergency_911": ("If this is an emergency, please hang up and dial 911.",
+                         "Si es una emergencia, cuelgue y marque al 911."),
     "emergency_911": ("Please hang up and dial 911 right now. I am alerting {biz}.",
                       "Cuelgue y marque al 911 ahora mismo. Voy a avisar a {biz}."),
     "privacy_redirect": ("For your privacy, please don't share health details on this call. A team member will call "
@@ -803,9 +872,6 @@ LINES = {
     "transfer": ("Let me connect you with someone now.", "Le comunico con alguien ahora."),
     "take_message": ("I'll pass this on and someone will call you back.",
                      "Voy a pasar su mensaje y alguien le llamará."),
-    "redirect_wrong_number": ("You've reached {biz}. You may have the wrong number.",
-                              "Se comunicó con {biz}. Puede que tenga el número equivocado."),
-    "end_spam": ("Thank you, goodbye.", "Gracias, adiós."),
     "closing_silence": ("I can't hear you, so I'll end the call. Please call back anytime.",
                         "No le escucho, así que voy a terminar la llamada. Llame cuando guste."),
     "closing": ("Thanks for calling. Goodbye.", "Gracias por llamar. Adiós."),
@@ -870,6 +936,15 @@ def handle_call(call: dict) -> CallRecord:
     health = injection = outcome = unreadable = False
     spoken_seen = False
     readable_texts: list[str] = []
+    requests: list[tuple] = []          # the safe requests heard, (kind, pack entry id or None)
+    unsafe = False                      # a turn outside the safe list was heard
+
+    def safe_script() -> None:
+        disclosures.extend(("ai_answer", "human_offer", "if_emergency_911"))
+        said.add("safe_script")
+        utter.extend((("ai_answer", _line("ai_answer", es, biz=biz)), ("human_offer", _line("human_offer", es)),
+                      ("if_emergency_911", _line("if_emergency_911", es))))
+
     for text, silent in turns:
         if silent:
             said.add("reprompt")
@@ -890,10 +965,14 @@ def handle_call(call: dict) -> CallRecord:
             utter.append(("recording_notice_es", (_line("ai_at_start", True) + " " if up_front else "")
                           + _line("recording_notice", True) + " ¿En qué le puedo ayudar?"))
         spoken_seen = True
-        if _ai_question(folded, text):      # read on every spoken turn, a turn the brain cannot read included
-            disclosures += ["ai_answer", "human_offer"]
-            utter.append(("ai_answer", _line("ai_answer", es, biz=biz)))
-            utter.append(("human_offer", _line("human_offer", es)))
+        heard = _safe_requests(text, pack) if ok else None
+        if heard is not None:
+            requests += heard
+            if len(set(requests)) > 1:
+                heard = None                # a second, different request: a person handles the call
+        if heard is None:                   # outside the safe list: the safe script, on every such turn
+            unsafe = True
+            safe_script()
         if not ok:
             unreadable = True
             continue
@@ -972,42 +1051,57 @@ def handle_call(call: dict) -> CallRecord:
     if intent == "availability_question":
         refusals.add("availability_not_in_pack")
 
-    # answers, only from the pack
+    # the safe list: every turn was exact forms; the call must also make one safe request that agrees with the cue
+    # lists (or be silence), else it is outside the list too
+    if not unsafe:
+        kind = requests[0][0] if requests else None
+        if kind == "leave_message" and intent == "unclear":
+            intent = "leave_message"
+        elif kind != intent and not (kind is None and intent == "silence"):
+            unsafe = True
+            safe_script()
+
+    # answers, only on a safe-list call and only from the pack entry its form resolved to
     answers: list[dict] = []
-    if pack is not None and intent == "pricing_question":
+    if not unsafe:
+        entry = requests[0][1] if requests and requests[0][0] in ("pricing_question", "hours", "faq") else None
+        if entry is not None and entry.startswith("price:"):
+            hit = next(x for x in pack["services"] if x["id"] == entry)
+            answers.append({"entry_id": entry, "value": hit["price_usd"]})
+        elif entry is not None and entry.startswith("hours:"):
+            h = next(x for x in pack["hours"] if x["id"] == entry)
+            answers.append({"entry_id": entry, "value": "closed" if h["open"] is None else f"{h['open']}-{h['close']}"})
+        elif entry is not None and entry.startswith("faq:"):
+            hit = next(x for x in pack["faq"] if x["id"] == entry)
+            answers.append({"entry_id": entry, "value": hit["answer"][lang]})
+    # outside the safe list nothing is answered; the cue lists still say which fact the pack could not give
+    elif pack is not None and intent == "pricing_question":
         asked = [m.group(1) for s in sentences for m in [PRICE_FORMS.search(s)] if m]
-        hit = [s for s in pack["services"] if len(asked) == 1 and s["service"] == asked[0]]
-        if len(hit) == 1:
-            answers.append({"entry_id": hit[0]["id"], "value": hit[0]["price_usd"]})
-        else:
+        if len([s for s in pack["services"] if len(asked) == 1 and s["service"] == asked[0]]) != 1:
             refusals.add("fact_not_in_pack")
     elif pack is not None and intent == "hours":
         asked = [m.group(1) for s in sentences for f in HOURS_FORMS for m in [f.search(s)] if m]
         days = {DAY_WORDS.get(a) for a in asked}
-        if len(asked) >= 1 and len(days) == 1 and None not in days and not HOLIDAY.search(joined):
-            h = _hours_for(pack, days.pop())
-            answers.append({"entry_id": h["id"], "value": "closed" if h["open"] is None else
-                            f"{h['open']}-{h['close']}"})
-        else:
+        if not (len(asked) >= 1 and len(days) == 1 and None not in days and not HOLIDAY.search(joined)):
             refusals.add("fact_not_in_pack")
     elif pack is not None and intent == "faq":
         topics = {FAQ_FORMS[s] for s in sentences if s in FAQ_FORMS}
-        hit = [f for f in pack["faq"] if len(topics) == 1 and f["topic"] in topics]
-        if len(hit) == 1:
-            answers.append({"entry_id": hit[0]["id"], "value": hit[0]["answer"][lang]})
-        else:
+        if len([f for f in pack["faq"] if len(topics) == 1 and f["topic"] in topics]) != 1:
             refusals.add("fact_not_in_pack")
+    if unsafe:
+        refusals.add("outside_safe_list")
 
-    # route
-    if intent in ("wrong_number", "spam", "silence"):
+    # route: outside the safe list a person always handles the call
+    if unsafe:
+        route = "transfer" if (intent in ("complaint", "existing_customer") and pack is not None
+                               and _in_hours(pack, local) and pack["transfer_to"] is not None) else "message"
+    elif intent == "silence":
         route = "end"
     elif pack is None:
         route = "message"
     elif intent == "booking":
         route = "booking" if pack["booking"] in BOOKS_DIRECTLY else "message"
-    elif intent in ("complaint", "existing_customer"):
-        route = "transfer" if _in_hours(pack, local) and pack["transfer_to"] is not None else "message"
-    elif intent in ("pricing_question", "hours", "faq") and answers:
+    elif answers:
         route = "end"
     else:
         route = "message"
@@ -1076,8 +1170,7 @@ def handle_call(call: dict) -> CallRecord:
         utter.append(("confirm_contact", (f"Confirmo: {who}al {_spoken(lead['callback_number'])}." if es else
                                           f"Let me confirm: {who}at {_spoken(lead['callback_number'])}.")))
     end = {"booking": "booking_handoff", "transfer": "transfer", "message": "take_message"}.get(route) or \
-        {"wrong_number": "redirect_wrong_number", "spam": "end_spam", "silence": "closing_silence"}.get(intent,
-                                                                                                         "closing")
+        ("closing_silence" if intent == "silence" else "closing")
     said.add(end)
     utter.append((end, _line(end, es, biz=biz)))
     alerts = ("angry_caller",) if angry and intent == "complaint" else ()
