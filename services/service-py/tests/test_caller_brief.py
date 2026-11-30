@@ -15,6 +15,7 @@ import re
 import secrets
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -1550,6 +1551,210 @@ def test_the_input_is_never_changed():
         except ValueError:
             pass
         assert s == before
+
+
+# ------------------------------------------------------------------------- AEGIS round 6 repros (budget)
+def _r6_names():
+    """rt-inquisitor/budget6r.py: four-part Danish/Norwegian names of at most 32 characters with æ/ø (two folds), each
+    holding a 3-letter stem inside a word ("Kristian", "Kirsti", "Stine": shown by design)."""
+    import itertools
+    first = ["Kristian", "Kirsti", "Bettina", "Kristin", "Kristine", "Kjersti", "Stian", "Stine", "Sæbjørn", "Lærke",
+             "Mæja", "Ægir", "Bjørn", "Kåre", "Sølvi", "Æsa", "Hæge", "Kjærsti", "Steinar", "Christian"]
+    last = ["Kristensen", "Christensen", "Kjær", "Næss", "Bræk", "Dæhli", "Sæther", "Mæland", "Lægreid", "Træen",
+            "Sæbø", "Hæreid", "Rædal", "Bøe", "Kjærstad", "Østby", "Bertelsen", "Hægeland", "Kværne", "Lærum"]
+    names = [f"{a} {b} {c} {d}" for a, b, c, d in itertools.product(first, first, last, last)
+             if a != b and c != d and len(f"{a} {b} {c} {d}") <= cb.NAME_CHECKED_MAX]
+    random.Random(6).shuffle(names)
+    return list(dict.fromkeys(names))[:(cb.MAX_RECORDS - 1) // 2]
+
+
+def test_r6_the_whole_screen_at_the_bound_with_short_stems_inside_danish_names():
+    """rt-inquisitor/budget6r.py: build + render under 2 s CPU at the bound; most of the names are shown."""
+    names = _r6_names()
+    recs = [contact()]
+    for i, nm in enumerate(names):
+        recs += [dict(call(f"call-{i:05d}", f"2026-10-{1 + i % 28:02d}T10:{i % 60:02d}:00Z", f"tr-{i:05d}"),
+                      duration_seconds=60 + i), summ(f"tr-{i:05d}", name=nm, need="booking", callback=N,
+                                                     action=f"Call back at {N}.")]
+    elapsed, b, page = _screen(recs, name=None, now="2026-11-10T12:00:00Z")
+    assert len(b.lines) == len(names) + 1 and elapsed < 2, elapsed
+    assert sum(f'"{nm}"' in page for nm in names) > len(names) * 9 // 10
+
+
+def _tree_strings(tree):
+    out, stack = [], [(tree, "")]
+    while stack:
+        node, pre = stack.pop()
+        for k, v in node.items():
+            if k == "$":
+                out.append(pre)
+            else:
+                stack.append((v, pre + k))
+    return sorted(out)
+
+
+def _r6_texts(n, seed, ascii_only):
+    """Texts made around every string of the tree: cut, glued to letters before and after (inside a run), split
+    by separators and digits, with case changes and, unless ``ascii_only``, accented and look-alike letters."""
+    rnd = random.Random(seed)
+    strings = _tree_strings(cb._Health()._tree) + _stems()
+    seps = ["", " ", "  ", "-", ".", "'", "_", ":", "7", "42", "/", ", "]
+    odd = list("æøåßſKΣéíñšđłıİðþ") + ["é", "́", "ﬁ", "а", "о", "ǂ", "ʼ", "ǅ"]
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    texts = []
+    for _ in range(n):
+        parts = []
+        for _ in range(rnd.randrange(1, 5)):
+            w = rnd.choice(strings)
+            if rnd.random() < 0.4:
+                k = rnd.randrange(len(w) + 1)
+                w = w[:k] + rnd.choice(seps) + w[k:]
+            if rnd.random() < 0.35:
+                w = "".join(rnd.choice(letters) for _ in range(rnd.randrange(1, 3))) + w
+            if rnd.random() < 0.35:
+                w += "".join(rnd.choice(letters) for _ in range(rnd.randrange(1, 3)))
+            if not ascii_only and rnd.random() < 0.3:
+                k = rnd.randrange(len(w) + 1)
+                w = w[:k] + rnd.choice(odd) + w[k:]
+            w = w.upper() if rnd.random() < 0.2 else (w.title() if rnd.random() < 0.2 else w)
+            parts.append(w)
+        texts.append(rnd.choice(seps + [" ", " "]).join(parts))
+    return texts
+
+
+def test_r6_the_tree_regex_finds_what_the_walk_finds():
+    """``_tree_regex``: the search tree from every word start (``_walk``) and the stem tree from every position give
+    the same answers as the walks they replace, on 6,000 generated lower-case ASCII texts."""
+    h = cb._Health()
+
+    def stem_walk(v):
+        for i in range(len(v)):
+            node, j = h._stems, i
+            while j < len(v):
+                node = node.get(v[j])
+                if node is None:
+                    break
+                if "$" in node:
+                    return True
+                j += 1
+        return False
+    hits = [0, 0]
+    for t in _r6_texts(6000, 61, True):
+        v = t.lower()
+        walk = any(h._walk(v, m.start()) for m in cb._WORD_START.finditer(v))
+        assert (cb._tree_regex(h._tree, True).search(v) is not None) == walk, v
+        letters = "".join(c for c in v if "a" <= c <= "z")
+        assert (cb._tree_regex(h._stems, False).search(letters) is not None) == stem_walk(letters), v
+        hits[walk] += 1
+    assert min(hits) > 500                       # both answers are well represented
+    assert cb._tree_regex({}, True).search("anything") is None
+
+
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_r6_the_run_filter_gives_the_answers_of_the_full_check(ascii_only):
+    """``may_match`` (the run filter) skips a fold only when nothing can match: 6,000 generated texts (stems inside
+    runs, at their starts and ends, split, cased, accented) get the same answer, deep and not, with the shortcut on
+    and off; an ASCII text the full check matches passes the filter; the filter skips some folds."""
+    fast, slow = cb._Health(), cb._Health()
+    slow._quick = False
+    assert fast._quick
+    skipped = matched = 0
+    for t in _r6_texts(6000, 62 + ascii_only, ascii_only):
+        for deep in (False, True):
+            assert fast(t, deep) == slow(t, deep), (t, deep)
+        if slow(t, True):
+            matched += 1
+            assert not t.isascii() or fast.may_match(t.lower()), t     # an ASCII text is read only through its fold
+        skipped += sum(not fast.may_match(f) for f in cb._Health.folds(t) if f.isascii())
+    assert matched > 1000 and skipped > 500, (matched, skipped)
+
+
+@pytest.mark.parametrize("fold,may", [
+    ("kristian", False), ("stine kjaer", False), ("a sti", True), ("sti", True), ("xhiv", False), ("hivx", False),
+    ("hi v x", True), ("h i v", True), ("s ti x", True), ("xchemo", False), ("chemox", True), ("blo od thin ner", True),
+    ("a routine visit", False), ("Kristian", True), ("kjær", True)])
+def test_r6_the_run_filter_reads_where_runs_start_and_end(fold, may):
+    """A string must start where a run of letters starts; one that needs a boundary after it ("hiv", "sti") must end
+    where a run ends; one that needs none ("chemo") may end inside a run; a fold that is not lower-case ASCII is
+    always checked in full."""
+    assert cb._Health().may_match(fold) is may
+
+
+def test_r6_marks_are_removed_in_one_pass_as_one_character_at_a_time():
+    """``_strip_marks`` (one ``str.translate`` through ``_MARKS``) equals the per-character removal it replaced, on a
+    text of every code point (surrogates aside) and on short texts of marks after letters."""
+    every = "".join(chr(c) for c in range(0x110000) if not 0xD800 <= c < 0xE000)
+
+    def slow(text):
+        return text if text.isascii() else \
+            "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    assert cb._strip_marks(every) == slow(every)
+    for t in ("Depresión", "ẹ́x", "́", "Ǽ", "ﬁ", "Ⅸ", "Søren", "xͅ", "ab"):
+        assert cb._strip_marks(t) == slow(t), t
+
+
+def test_r6_an_ascii_head_cut_changes_no_fold():
+    """``_fold_bare`` lower-cases an ASCII head on its own, cut before a character of ``_SPLIT_AT``. Both facts its
+    argument rests on are checked over every code point (no such character is the second part of a canonical
+    decomposition, so none composes with what stands before it), and per character (none is case-ignorable: a
+    final sigma after it reads the same with or without the head); then cut and uncut folds are compared."""
+    for c in range(0x110000):
+        parts = unicodedata.decomposition(chr(c)).split()
+        if len(parts) == 2 and not parts[0].startswith("<"):
+            assert chr(int(parts[1], 16)) not in cb._SPLIT_AT, hex(c)
+    for table in (cb._LOOK, cb._LOOK_E):
+        for c in cb._SPLIT_AT:
+            for tail in ("Σ", "Σa", "ΣΣ", "́Σ", "ſΣ"):
+                assert table.fold_cased("AΑ" + c + tail) == table.fold_cased("AΑ") + table.fold_cased(c + tail)
+                assert table.fold_cased("Ab" + c + tail) == "ab" + table.fold_cased(c + tail), (c, tail)
+    rnd = random.Random(63)
+    pool = list("aZ9 _'.:-\"") + list("ΣσςſKİıßﬁæÆœðþØøÅ") + ["́", "ͅ", "ᄀ", "ᅡ", "ᆨ", "​",
+                                                             "­", "ǅ", "ǂ", "ʼ", "Ⅸ", "а", "і"]
+    for _ in range(20000):
+        t = "".join(rnd.choice(pool) for _ in range(rnd.randrange(1, 14)))
+        for e in (False, True):
+            assert cb._fold_bare(t, e) == (cb._LOOK_E if e else cb._LOOK).fold_cased(t), (t, e)
+    assert cb._fold_bare("Name on record: Kjær", True) == cb._LOOK_E.fold_cased("Name on record: Kjær") == \
+        "name on record: kjer"
+
+
+def test_r6_a_run_of_lower_case_letters_is_one_token():
+    """The ``name_tokens`` shortcut (every letter after the first lower case: one token) gives the tokens of the full
+    split rules, on 20,000 generated names (upper, lower, title-case and uncased letters)."""
+    def full(text):
+        runs, cur = [], ""
+        for c in text:
+            if c.isalpha():
+                cur += c
+            elif cur:
+                runs.append(cur)
+                cur = ""
+        if cur:
+            runs.append(cur)
+        out = []
+        for acronym in (True, False):
+            for run in runs:
+                start, n = 0, len(run)
+                for k in range(1, n):
+                    a, b = run[k - 1], run[k]
+                    nxt = run[k + 1] if k + 1 < n else ""
+                    head = run[start:k]
+                    if (a.islower() and b.isupper()) or \
+                            (acronym and a.isupper() and b.isupper() and nxt.islower()) or \
+                            (not acronym and b.islower() and 2 <= len(head) <= 4 and head.isupper()):
+                        if head not in out:
+                            out.append(head)
+                        start = k
+                if run[start:] not in out:
+                    out.append(run[start:])
+        return out
+    rnd = random.Random(64)
+    pool = list("abcxyzABCXYZ -'.") + list("ǂʼǅæÆøØßǈǋ")
+    for _ in range(20000):
+        t = "".join(rnd.choice(pool) for _ in range(rnd.randrange(1, 16)))
+        assert cb.name_tokens(t) == full(t), t
+    for t in ACRONYM_NAMES + ["Kristian Stine", "Kǂx", "Hiv Martinez", "OcdRef"]:
+        assert cb.name_tokens(t) == full(t), t
 
 
 # --------------------------------------------------------------------------------------------------- cost

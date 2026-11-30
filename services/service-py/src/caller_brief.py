@@ -96,13 +96,18 @@ Rules:
 - Cost: O(R log R) time and O(R) memory for R records (one validation pass with bounded field sizes, each record's
   copies held in a dictionary keyed by their projection, dictionary indexes, one sort per list, a binary search per
   promise); no step compares every record with every other. The health check is cached per distinct text (digit
-  runs read as one) for one brief and its screen; an ASCII text with no stem inside its letters-only form is
-  answered without its readings (``_Health._quick``); a lower-case ASCII reading is walked through a letter tree of
-  every string the patterns can match (``_trie``), at most the patterns' greatest width (22) per start, so a text
-  of n characters costs O(n) walks of at most 22 steps per reading; any other reading goes through the regular
-  expression. ``name_stem`` walks the stem tree from every letter of a name (at most 32 characters). Only a text holding one of the characters
-  the two look-alike tables fold differently (``_E_DIFFERS``: æ, œ and their capital and modifier forms) is folded
-  twice.
+  runs read as one) for one brief and its screen; an ASCII fold in which no string of the patterns can stand (its
+  letters starting where a run of letters starts and, for one that needs a boundary after it, ending where a run
+  ends: ``_Health.may_match``, AEGIS round 6) is answered without its readings (``_Health._quick``); a lower-case
+  ASCII reading is searched through a letter tree of every string the patterns can match (``_trie``), compiled to
+  one regular expression (``_tree_regex``) that matches exactly where a walk of the tree from a word start does, at
+  most the patterns' greatest width (22) per start, so a text of n characters costs O(n) steps of at most 22 per
+  reading; any other reading goes through the patterns' regular expression. ``name_stem`` searches the stem tree,
+  compiled the same way, from every letter of a name (at most 32 characters). Only a text holding one of the
+  characters the two look-alike tables fold differently (``_E_DIFFERS``: æ, œ and their capital and modifier forms)
+  is folded twice; combining marks are removed in one ``str.translate`` pass, and the ASCII head of a text is
+  lower-cased without the tables (``_fold_bare``). Every one of these changes the cost, never an answer: tests
+  compare each with the step it replaced.
 """
 
 from __future__ import annotations
@@ -325,9 +330,24 @@ _PLAIN_NAME = re.compile(r"[a-z '.\-]+")
 NAME_CHECKED_MAX = 32        # a longer name, as given or folded, is withheld without a check (AEGIS round 5, ruling 2)
 
 
+class _Marks(dict):
+    """{code point: None for a combining character (``unicodedata.combining`` non-zero), else the code point}, filled
+    as characters are met: ``str.translate`` with it removes exactly the characters the per-character test removed,
+    in one C-level pass (AEGIS round 6, budget)."""
+
+    def __missing__(self, code: int) -> Optional[int]:
+        got = self[code] = None if unicodedata.combining(chr(code)) else code
+        return got
+
+
+_MARKS = _Marks()
+
+
 def _strip_marks(text: str) -> str:
-    return text if text.isascii() else \
-        "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    if text.isascii():
+        return text
+    d = unicodedata.normalize("NFKD", text)
+    return d if d.isascii() else d.translate(_MARKS)
 
 
 def _fold(text: str, e_reading: bool = False) -> str:
@@ -335,7 +355,28 @@ def _fold(text: str, e_reading: bool = False) -> str:
     "depresion", "Điabetes" "diabetes", "Ɩnsulin" "insulin"."""
     if text.isascii() and _ASCII_FOLD_IS_LOWER:
         return text.lower()
-    return (_LOOK_E if e_reading else _LOOK).fold_cased(_strip_marks(text))
+    return _fold_bare(_strip_marks(text), e_reading)
+
+
+_SPLIT_AT = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ")
+
+
+def _fold_bare(bare: str, e_reading: bool = False) -> str:
+    """The fold of a text whose combining marks are already removed. An ASCII head is lower-cased on its own and
+    only the rest goes through the table (AEGIS round 6, budget: ``str.translate`` reads a text holding any
+    non-ASCII character one character at a time through the table): the text is cut before the last character of
+    ``_SPLIT_AT`` (an ASCII letter, digit or space) that precedes its first non-ASCII character. Every step of the
+    fold is per character except NFKC and ``lower()``: no character composes with a character before such a cut
+    (none of them is the second part of a canonical composition, and each is a starter that blocks what follows
+    it), and none of them is case-ignorable, so the final-sigma rule of ``lower()`` never looks across it. Tests
+    check both facts over every code point and compare the cut and uncut folds on generated texts."""
+    table = _LOOK_E if e_reading else _LOOK
+    if _ASCII_FOLD_IS_LOWER and not bare.isascii():
+        first = next(i for i, c in enumerate(bare) if c > "\x7f")
+        cut = next((i for i in range(first - 1, 0, -1) if bare[i] in _SPLIT_AT), 0)
+        if cut:
+            return bare[:cut].lower() + table.fold_cased(bare[cut:])
+    return table.fold_cased(bare)
 
 
 # the characters the two look-alike tables fold differently (as a single character): only these make the "e"
@@ -553,14 +594,112 @@ def _trie(pats: tuple, matcher: re.Pattern) -> Optional[dict]:
 
 
 SHORT_STEM_MAX = 3           # a stem this short matches a name only as a whole token (lead ruling, round 4)
+_NOT_AZ = re.compile(r"[^a-z]+")
+_TREE_RX: dict[tuple, tuple] = {}
+_STEMS: dict[tuple, tuple] = {}
+_MEMO_CAP = 64               # trees met (one per pattern set; tests swap patterns): the memos are cleared past this
+
+
+def _tree_regex(tree: dict, word_start: bool) -> re.Pattern:
+    r"""A regular expression that matches at a position exactly when a walk of ``tree`` from there (``_walk`` with no
+    ``ends``) finds a string of it (AEGIS round 6, budget: one C-level search in place of a Python walk from every
+    position). Each node becomes an alternation of its characters, each followed by its child; a node whose "$" is
+    1 matches there (the walk stops with True: nothing after it is needed, so its children are not written); a node
+    whose "$" is 2 also matches there when no word character follows (``(?!\w)``: the end, or a non-word character,
+    on the ASCII text the tree is walked on). ``word_start`` puts ``\b`` first: every string of a ``_trie`` starts
+    with a word character, so a match starts only at a word start (``_WORD_START``), as ``_search`` walks.
+    Memoised per tree object; tests compare it with the walk."""
+    key = (id(tree), word_start)
+    got = _TREE_RX.get(key)
+    if got is not None and got[0] is tree:
+        return got[1]
+
+    def source(node: dict) -> str:
+        end = node.get("$")
+        if end == 1:
+            return ""
+        alts = [re.escape(c) + source(v) for c, v in sorted(node.items()) if c != "$"]
+        if end == 2:
+            alts.append(r"(?!\w)")
+        if not alts:
+            return "(?!)"
+        return alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
+    rx = re.compile((r"\b" if word_start else "") + source(tree))
+    if len(_TREE_RX) > _MEMO_CAP:
+        _TREE_RX.clear()
+    _TREE_RX[key] = (tree, rx)
+    return rx
+
+
+_RUN_RX: dict[int, tuple] = {}
+
+
+def _run_regex(tree: dict) -> Optional[re.Pattern]:
+    r"""The run filter of ``tree`` (``_Health.may_match``, AEGIS round 6, budget), or None when it cannot be made (a
+    string of the tree with no letter a-z). Each string of the tree is read as its letters a-z only, with ``" ?"``
+    between two letters, after ``\b``; a string whose "$" is 2 and whose last character is a letter is followed by
+    ``(?![a-z])``. Searched on the runs of letters of a lower-case ASCII fold joined by single spaces, it matches
+    exactly when the letters of some string of the tree stand together in the fold's letters-only form, starting
+    where a run of letters starts and, for such a "$" 2 string, ending where a run ends. Memoised per tree object."""
+    got = _RUN_RX.get(id(tree))
+    if got is not None and got[0] is tree:
+        return got[1]
+    letters: dict = {}                      # a letter tree: "$" 1 = any end, 2 = only at the end of a run
+    ok, stack = True, [(tree, "")]
+    while stack and ok:
+        node, pre = stack.pop()
+        for k, v in node.items():
+            if k != "$":
+                stack.append((v, pre + k))
+                continue
+            word = "".join(c for c in pre if "a" <= c <= "z")
+            if not word:
+                ok = False
+                break
+            at = letters
+            for c in word:
+                at = at.setdefault(c, {})
+            at["$"] = min(at.get("$", 2), 2 if v == 2 and "a" <= pre[-1] <= "z" else 1)
+
+    def source(node: dict) -> str:
+        alts = []
+        for c, child in sorted(node.items()):
+            if c == "$":
+                continue
+            end = child.get("$")
+            if end == 1:
+                alts.append(c)                  # this string stands here: nothing after it is needed
+                continue
+            tail = ([r"(?![a-z])"] if end == 2 else []) + \
+                ([" ?" + source(child)] if any(k != "$" for k in child) else [])
+            alts.append(c + (tail[0] if len(tail) == 1 else "(?:" + "|".join(tail) + ")"))
+        if not alts:
+            return "(?!)"
+        return alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
+    rx = re.compile(r"\b" + source(letters)) if ok else None
+    if len(_RUN_RX) > _MEMO_CAP:
+        _RUN_RX.clear()
+    _RUN_RX[id(tree)] = (tree, rx)
+    return rx
 
 
 def _letter_stems(tree: Optional[dict], min_len: int = 1) -> Optional[dict]:
     """A letter tree of every string of ``tree`` (``_trie``) with every character other than a-z removed ("blood
     thinner" -> "bloodthinner", "i'm diagnos" -> "imdiagnos") and at least ``min_len`` letters left; a node's "$"
-    marks the end of one. None when ``tree`` is None or a string has no letter left."""
+    marks the end of one. None when ``tree`` is None or a string has no letter left. Memoised per tree object (one
+    stem tree for every ``_Health``, so its compiled form, ``_tree_regex``, is made once)."""
     if tree is None:
         return None
+    got = _STEMS.get((id(tree), min_len))
+    if got is not None and got[0] is tree:
+        return got[1]
+    if len(_STEMS) > _MEMO_CAP:
+        _STEMS.clear()
+    _STEMS[(id(tree), min_len)] = (tree, _letter_stems_of(tree, min_len))
+    return _STEMS[(id(tree), min_len)][1]
+
+
+def _letter_stems_of(tree: dict, min_len: int) -> Optional[dict]:
     root: dict = {}
     stack = [(tree, "")]
     while stack:
@@ -619,6 +758,11 @@ def name_tokens(text: str) -> list:
     for acronym in (True, False):           # the two readings of "HIVpos"-like runs; every token of both is kept
         for run in runs:
             start, n = 0, len(run)
+            if all(map(str.islower, run[1:])):
+                # every letter after the first is lower case ("Kristian"): no split rule below can apply (each
+                # needs an upper-case letter after the first, or a head of 2-4 letters with no lower-case one), so
+                # the run is one token in both readings (AEGIS round 6, budget; a test compares both answers)
+                n = 0
             for k in range(1, n):
                 a, b = run[k - 1], run[k]
                 nxt = run[k + 1] if k + 1 < n else ""
@@ -664,20 +808,40 @@ class _Health:
         # A shortcut for ASCII text (AEGIS round 4, budget): with the tree built and every pattern case-blind, every
         # reading of an ASCII text is lower-case ASCII and walks the tree, every match is a string of the tree, and
         # its letters stand together in the text's letters-only form (readings and deep windows only replace or
-        # remove characters that are not letters). So an ASCII text with no stem inside its letters-only form
-        # (``stem_inside``) matches nothing, and is answered without the readings. A test compares both answers.
+        # remove characters that are not letters), starting where a run of letters starts and, for a string that
+        # needs a boundary after it, ending where a run ends (``may_match``, AEGIS round 6: narrower than the round 4
+        # ``stem_inside``). So an ASCII text whose fold the run filter rules out matches nothing, and is answered
+        # without the readings. Tests compare both answers.
         self._quick = self._tree is not None and self._stems is not None and self._case_blind
 
     def __call__(self, text: str, deep: bool = True) -> bool:
         key = (_DIGITS.sub("0", text) if self._collapse else text, deep)
         hit = self._texts.get(key)
         if hit is None:
-            if self._quick and key[0].isascii() and not self.stem_inside(key[0]):
-                hit = False                       # no stem in its letters: no reading can match (see ``_quick``)
+            if self._quick and key[0].isascii() and not any(map(self.may_match, (key[0].lower(),) if
+                                                                _ASCII_FOLD_IS_LOWER else self.folds(key[0]))):
+                hit = False                       # no reading can match (see ``_quick`` and ``may_match``)
             else:
                 hit = self._check(key[0], deep)
             self._texts[key] = hit
         return hit
+
+    def may_match(self, fold: str) -> bool:
+        r"""False only when no reading of the ASCII fold ``fold`` and no deep window of it can match: the run filter
+        (AEGIS round 6, budget), a narrower form of ``stem_inside``. Every reading and deep window keeps each two
+        letters that stand together in ``fold`` together (they only replace or remove characters that are not
+        letters), so it makes no word start inside a run of letters and no word end before a letter. Every match
+        starts with a word character after ``\b`` (``_trie``), so the first letter of a match is the first letter of
+        a run of ``fold`` (a digit or "_" before it is not a letter), and a match whose "$" is 2 and whose last
+        character is a letter ends where a run ends (a letter after it is a word character, in every reading and in
+        a deep window). ``_run_regex`` is true exactly when some string of the tree stands so. True (check in full)
+        when the fold is not lower-case ASCII, the tree is off, or the filter cannot be made. Tests compare the
+        answers with the shortcut on and off."""
+        tree = self._tree
+        if tree is None or not fold.isascii() or fold != fold.lower():
+            return True
+        rx = _run_regex(tree)
+        return rx is None or rx.search(" ".join(_LETTERS.findall(fold))) is not None
 
     def stem_inside(self, text: str) -> bool:
         """True when a health stem (``_letter_stems``) occurs anywhere inside the letters-only form of a fold of
@@ -715,18 +879,8 @@ class _Health:
         stems = self._stems if stems is None else stems
         if stems is None:
             return True
-        for f in self.folds(text):
-            v = "".join(c for c in f if "a" <= c <= "z")
-            for i in range(len(v)):
-                node, j = stems, i
-                while j < len(v):
-                    node = node.get(v[j])
-                    if node is None:
-                        break
-                    if "$" in node:
-                        return True
-                    j += 1
-        return False
+        rx = _tree_regex(stems, False)               # a stem anywhere: the tree walked from every position
+        return any(rx.search(_NOT_AZ.sub("", f)) is not None for f in self.folds(text))
 
     def _walk(self, v: str, i: int, ends: Optional[set] = None) -> bool:
         """A match from ``v[i]`` in the tree. A trailing \\b holds at the end of ``v``, before a non-word character,
@@ -744,7 +898,7 @@ class _Health:
 
     def _search(self, v: str) -> bool:
         if self._tree is not None and v.isascii() and v == v.lower():
-            return any(self._walk(v, m.start()) for m in _WORD_START.finditer(v))
+            return _tree_regex(self._tree, True).search(v) is not None    # the tree walked from every word start
         span = self._span
         if span is None:
             return self._any.search(v) is not None
@@ -767,10 +921,10 @@ class _Health:
         if got is None:
             if text.isascii():
                 got = frozenset((_fold(text),))
-            elif _E_DIFFERS.isdisjoint(text) and _E_DIFFERS.isdisjoint(_strip_marks(text)):
-                got = frozenset((_fold(text),))
             else:
-                got = frozenset((_fold(text), _fold(text, True)))
+                bare = _strip_marks(text)                # made once for both tables (AEGIS round 6, budget)
+                got = frozenset((_fold_bare(bare),)) if _E_DIFFERS.isdisjoint(text) and \
+                    _E_DIFFERS.isdisjoint(bare) else frozenset((_fold_bare(bare), _fold_bare(bare, True)))
             if len(_FOLDS) > _FOLDS_CAP:
                 _FOLDS.clear()
             _FOLDS[text] = got
@@ -802,9 +956,9 @@ class _Health:
         folded = self.folds(text)
         if self._quick and not text.isascii():
             # the ASCII shortcut's argument, per fold (AEGIS round 5, budget): a fold that is ASCII is lower case, so
-            # every reading and deep window made from it walks the tree; with no stem inside its letters none of them
-            # can match, and only the other folds and the text as written are searched
-            folded = {f for f in folded if not (f.isascii() and not self._stem_inside(f))}
+            # every reading and deep window made from it walks the tree; when the run filter (``may_match``) rules it
+            # out none of them can match, and only the other folds and the text as written are searched
+            folded = {f for f in folded if not (f.isascii() and not self.may_match(f))}
         if any(self._search(v) for v in self.readings(text, folded)):
             return True
         if not deep:
