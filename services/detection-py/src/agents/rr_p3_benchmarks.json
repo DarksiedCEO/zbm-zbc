@@ -1,37 +1,38 @@
 {
   "table": "rr-p3-benchmarks",
-  "version": "2026-11-29",
-  "note": "RR-P3 dollar-range benchmark table. Primary sources only, each row read on the source page itself on the retrieved date; each low and high is a token in one of its quoted excerpts, as stated or one minus a stated percent. Rows that could not be verified are not here: see docs/adr/0001-amendments/2026-11-29-rr-p3.md.",
+  "version": "2026-11-30",
+  "note": "RR-P3 dollar-range benchmark table. Primary sources only, each row read on the source page itself on the retrieved date; each low and high equals a token that stands alone in one of its quoted excerpts, as stated. Rows that could not be verified are not here: see docs/adr/0001-amendments/2026-11-29-rr-p3.md.",
   "rows": [
     {
       "id": "callrail_missed_call_outcomes",
-      "metric": "share of callers lost when a business does not answer the phone",
+      "metric": "share of callers lost when a business does not answer the phone: a floor (those who say they immediately call another business)",
       "kind": "share",
       "low": "0.21",
-      "high": "0.58",
+      "high": "0.21",
       "low_from": {
         "token": "21%",
         "rule": "as_stated"
       },
       "high_from": {
-        "token": "42%",
-        "rule": "one_minus"
+        "token": "21%",
+        "rule": "as_stated"
       },
       "unit": "share of unanswered callers",
       "verticals": [
         "home_services",
         "other_service"
       ],
-      "population": "U.S. consumers surveyed by CallRail; what they say they do when a business does not answer (stated behaviour, not observed calls)",
+      "population": "U.S. consumers surveyed by CallRail; what they say they do when a business does not answer (stated behaviour, not observed calls). The page does not give the question wording or say whether more than one answer could be chosen, and its other answers (voicemail, online chat) do not say whether those callers are lost, so 21% is used as a floor at both ends",
       "title": "Why businesses can't afford to miss calls",
       "publisher": "CallRail",
       "author": "Danielle Wood",
       "url": "https://www.callrail.com/blog/missed-calls-cost-businesses-more-than-ever",
       "published": "2025-09-25",
-      "retrieved": "2026-11-29",
+      "retrieved": "2026-11-30",
       "excerpts": [
-        "Our survey found that when businesses don't answer:",
+        "Our survey found that when businesses don’t answer:",
         "42% of consumers leave a voicemail.",
+        "24% turn to online chat instead.",
         "21% immediately call another business."
       ],
       "data_basis": [
@@ -56,18 +57,21 @@
       "verticals": [
         "home_services"
       ],
-      "population": "an aggregated, de-identified sample of ServiceTitan customer accounts (trades); ServiceTitan says it is not representative of the entire trades industry",
+      "population": "an aggregated, de-identified sample of ServiceTitan customer accounts (trades); ServiceTitan says it is not representative of the entire trades industry. The page does not define booking rate (which calls count); its text ties it to booking calls",
       "title": "Trades Industry Trends: Call Booking, Close Rates & Off-Hours Calls",
       "publisher": "ServiceTitan",
       "author": null,
       "url": "https://www.servicetitan.com/toolbox/state-of-the-trades/trends/quarterly-industry-trends",
       "published": "2026-10-22",
-      "retrieved": "2026-11-29",
+      "retrieved": "2026-11-30",
       "excerpts": [
         "Regional median booking rates range from 28% in the Northeast to 38% in the Midwest.",
+        "In every region, the top 25% of trades businesses are booking calls significantly more than the median.",
+        "The largest shops book calls at nearly twice the rate of the smallest.",
         "Call booking and close rates are calculated based on the median of the sampled population"
       ],
       "data_basis": [
+        "Unless otherwise noted, the figures below reflect the most recent quarter, May through July 2026.",
         "Data in these materials (i) is based on an aggregated, de-identified sample of ServiceTitan customer accounts;",
         "unless otherwise noted, reflects fiscal Q2 FY26 through Q2 FY27 (May 1, 2025–July 31, 2026)",
         "should not be interpreted as representative of the entire trades industry"
@@ -75,7 +79,7 @@
     },
     {
       "id": "klaviyo_abandoned_cart_email_rpr",
-      "metric": "abandoned-cart email flow revenue per recipient, average brand to top 10% of brands",
+      "metric": "abandoned-cart email flow revenue per recipient (RPR): average RPR to the top-performing 10%",
       "kind": "usd",
       "low": "6.77",
       "high": "13.70",
@@ -91,19 +95,19 @@
       "verticals": [
         "ecommerce"
       ],
-      "population": "over 110,000 Klaviyo customers across industries; the page does not define revenue per recipient or state the data period",
+      "population": "Klaviyo customers: the page says Klaviyo analyzed over 110,000 Klaviyo customers across industries to gather data including revenue per recipient (RPR), and captions its RPR charts with Klaviyo’s 2026 Omnichannel Benchmark Report; it does not say how many customers the $6.77 and $13.70 figures cover, define RPR, or state the data period",
       "title": "The abandoned cart benchmarks report: 2026 data to inform your strategy",
       "publisher": "Klaviyo",
       "author": "Tiff Regaudie",
       "url": "https://www.klaviyo.com/marketing-resources/abandoned-cart-benchmarks",
       "published": "2026-10-02",
-      "retrieved": "2026-11-29",
+      "retrieved": "2026-11-30",
       "excerpts": [
         "abandoned cart flows drive the highest average RPR of all flows, for both email ($6.77) and text messaging ($4.48).",
         "Top-performing 10% abandoned cart email flow RPR: $13.70"
       ],
       "data_basis": [
-        "analyzed over 110,000 Klaviyo customers across industries to gather data on abandoned cart open rates",
+        "That’s what Klaviyo’s product analytics team discovered when they analyzed over 110,000 Klaviyo customers across industries to gather data on abandoned cart open rates, click rates, revenue per recipient (RPR), and more.",
         "Source: Klaviyo’s 2026 Omnichannel Benchmark Report"
       ]
     }

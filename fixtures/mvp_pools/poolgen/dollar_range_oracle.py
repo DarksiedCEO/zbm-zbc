@@ -32,7 +32,7 @@ KNOWN_CLASSES = frozenset({
 
 # Benchmark rows: id -> (low, high, verticals it applies to)
 ROWS = {
-    "callrail_missed_call_outcomes": (Decimal("0.21"), Decimal("0.58"), {"home_services", "other_service"}),
+    "callrail_missed_call_outcomes": (Decimal("0.21"), Decimal("0.21"), {"home_services", "other_service"}),
     "servicetitan_call_booking_rate": (Decimal("0.28"), Decimal("0.38"), {"home_services"}),
     "klaviyo_abandoned_cart_email_rpr": (Decimal("6.77"), Decimal("13.70"), {"ecommerce"}),
 }

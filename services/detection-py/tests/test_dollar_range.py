@@ -124,7 +124,7 @@ def test_agent_never_imports_the_oracle_or_reads_answers():
     tree = ast.parse(MODULE.read_text())
     mods = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | \
         {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    assert mods == {"__future__", "hashlib", "json", "re", "fractions", "pathlib"}
+    assert mods == {"__future__", "datetime", "hashlib", "json", "re", "fractions", "pathlib"}
     text = MODULE.read_text()
     for word in ("poolgen", "oracle", "true_loss", "planted", "answers"):
         assert word not in text
@@ -161,7 +161,7 @@ def test_table_rows_are_complete_and_their_values_are_quoted():
     assert len(doc["rows"]) == 3
     for row in doc["rows"]:
         assert row["url"].startswith("https://")
-        assert row["published"] <= row["retrieved"] == "2026-11-29"
+        assert row["published"] <= row["retrieved"] == "2026-11-30"
         for end in ("low", "high"):
             token = row[end + "_from"]["token"]
             assert any(token in e for e in row["excerpts"])
@@ -188,9 +188,9 @@ def _row(doc, rid):
 @pytest.mark.parametrize("edit", [
     lambda d: _row(d, "servicetitan_call_booking_rate").update(low="0.29"),                  # value != token
     lambda d: _row(d, "servicetitan_call_booking_rate").update(high="0.39"),
-    lambda d: _row(d, "callrail_missed_call_outcomes").update(high="0.42"),                  # one_minus not applied
-    lambda d: _row(d, "callrail_missed_call_outcomes")["high_from"].update(rule="as_stated"),
-    lambda d: _row(d, "klaviyo_abandoned_cart_email_rpr")["high_from"].update(rule="one_minus"),  # usd one_minus
+    lambda d: _row(d, "callrail_missed_call_outcomes").update(high="0.58"),                  # one minus 42%: no rule
+    lambda d: _row(d, "callrail_missed_call_outcomes")["high_from"].update(rule="one_minus"),
+    lambda d: _row(d, "klaviyo_abandoned_cart_email_rpr")["high_from"].update(rule="one_minus"),
     lambda d: _row(d, "klaviyo_abandoned_cart_email_rpr")["low_from"].update(token="$6.70"),  # not in an excerpt
     lambda d: _row(d, "klaviyo_abandoned_cart_email_rpr")["low_from"].update(token="6.77"),   # not a usd token
     lambda d: _row(d, "servicetitan_call_booking_rate").update(excerpts=["Regional median booking rates vary."]),
@@ -198,6 +198,10 @@ def _row(doc, rid):
     lambda d: _row(d, "servicetitan_call_booking_rate").update(url="http://www.servicetitan.com/x"),
     lambda d: _row(d, "servicetitan_call_booking_rate").update(published="2026-12-01"),
     lambda d: _row(d, "servicetitan_call_booking_rate").update(published="2026-10-32"),
+    lambda d: _row(d, "servicetitan_call_booking_rate").update(published="2026-02-31"),     # not a calendar date
+    lambda d: _row(d, "servicetitan_call_booking_rate").update(retrieved="2026-11-31"),
+    lambda d: _row(d, "servicetitan_call_booking_rate").update(published="2025-02-29"),     # not a leap year
+    lambda d: _row(d, "servicetitan_call_booking_rate").update(retrieved="2026-10-21"),     # before published
     lambda d: _row(d, "servicetitan_call_booking_rate").update(verticals=["plumbing"]),
     lambda d: _row(d, "servicetitan_call_booking_rate").update(verticals=[]),
     lambda d: _row(d, "servicetitan_call_booking_rate").update(title=""),
@@ -211,6 +215,46 @@ def _row(doc, rid):
 def test_a_malformed_table_is_refused(edit):
     with pytest.raises(ValueError):
         dr.load_table(_table_with(edit))
+
+
+# A token that is only the leading or trailing part of a longer number in the excerpts is not a standalone token.
+# Each case is caught by one guard of the pattern: "$1" in "$13.70" only by the no-digit-after lookahead, "$6" in
+# "$6.77" and "$1" in "$1,370" only by the no-separator-then-digit lookahead, "28%" in "1,28%" only by the
+# no-digit-comma lookbehind and "28%" in "128%" only by the no-digit lookbehind.
+@pytest.mark.parametrize("rid,end,value,token,excerpts", [
+    ("klaviyo_abandoned_cart_email_rpr", "low", "1", "$1", None),
+    ("klaviyo_abandoned_cart_email_rpr", "low", "6", "$6", None),
+    ("klaviyo_abandoned_cart_email_rpr", "low", "1", "$1", ["Flows earned $1,370 in a month."]),
+    ("servicetitan_call_booking_rate", "low", "0.28", "28%", ["rates of 1,28% and 38%"]),
+    ("servicetitan_call_booking_rate", "low", "0.28", "28%", ["rates of 128% and 38%"]),
+])
+def test_a_token_inside_a_longer_number_is_refused(rid, end, value, token, excerpts):
+    def edit(d):
+        row = _row(d, rid)
+        row.update({end: value, end + "_from": {"token": token, "rule": "as_stated"}})
+        if excerpts is not None:
+            row["excerpts"] = row["excerpts"] + excerpts if rid.startswith("klaviyo") else excerpts
+    with pytest.raises(ValueError):
+        dr.load_table(_table_with(edit))
+
+
+def test_a_standalone_token_next_to_punctuation_is_accepted():
+    """The committed tokens sit next to "(", ")", ":" and a sentence end; those are not parts of a longer number."""
+    def edit(d):
+        row = _row(d, "klaviyo_abandoned_cart_email_rpr")
+        row["excerpts"] = row["excerpts"] + ["Top flows earned $13.70, then $13.70. Then ($13.70)."]
+    assert dr.load_table(_table_with(edit)).keys() == dr.TABLE.keys()
+
+
+def test_load_table_and_price_raise_only_value_error(monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(dr, "_end", boom)
+    with pytest.raises(ValueError):
+        dr.load_table(RAW)
+    monkeypatch.setattr(dr, "_validate", boom)
+    with pytest.raises(ValueError):
+        dr.price(req())
 
 
 def test_table_parsing_refuses_json_numbers_duplicate_keys_and_bad_bytes():
@@ -241,6 +285,9 @@ def test_never_presents_a_benchmark_as_the_clients_own_data():
     assert kinds == {"missed_after_hours_calls_per_month": "client", "missed_call_lost_share": "benchmark",
                      "call_booking_rate": "benchmark", "average_job_value_usd": "client"}
     assert got["method"] == "benchmark"
+    lost = next(x for x in got["factors"] if x["name"] == "missed_call_lost_share")
+    assert (lost["low"], lost["high"]) == ("0.21", "0.21")                    # a documented floor at both ends
+    assert "floor" in dr.ASSUMPTIONS["benchmark:callrail_missed_call_outcomes"]
     for x in got["factors"]:
         assert x["source_id"].startswith("benchmark:" if x["source_kind"] == "benchmark" else "client:")
     # the client's own booking rate replaces the benchmark and is labelled the client's
@@ -380,10 +427,10 @@ def test_the_range_is_the_exact_product_rounded_outward():
     got = line(req(fnums={"missed_after_hours_calls_per_month": num("7")}, cnums={"average_job_value_usd":
                                                                                    num("333.33")}))
     lo = Fraction(7) * Fraction("0.21") * Fraction("0.28") * Fraction("333.33")
-    hi = Fraction(7) * Fraction("0.58") * Fraction("0.38") * Fraction("333.33")
+    hi = Fraction(7) * Fraction("0.21") * Fraction("0.38") * Fraction("333.33")
     assert Fraction(got["low_usd"]) <= lo < Fraction(got["low_usd"]) + Fraction(1, 100)
     assert Fraction(got["high_usd"]) - Fraction(1, 100) < hi <= Fraction(got["high_usd"])
-    assert (got["low_usd"], got["high_usd"]) == ("137.19", "514.27")
+    assert (got["low_usd"], got["high_usd"]) == ("137.19", "186.20")
 
 
 def test_a_point_everywhere_gives_low_equal_high():
@@ -488,6 +535,34 @@ def test_a_bad_usd_amount_is_refused(bad):
 def test_malformed_requests_are_refused(mutate):
     r = req()
     mutate(r)
+    with pytest.raises(ValueError):
+        dr.price(r)
+
+
+class Boom(str):
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize("keytype", [Str, Boom])
+@pytest.mark.parametrize("level", ["request", "client", "finding", "finding_numbers", "number"])
+def test_a_key_that_is_not_an_exact_str_is_refused(keytype, level):
+    r = req()
+    def rekey(d):
+        return {keytype(k): v for k, v in d.items()}
+    if level == "request":
+        r = rekey(r)
+    elif level == "client":
+        r["client"] = rekey(r["client"])
+    elif level == "finding":
+        r["findings"][0] = rekey(r["findings"][0])
+    elif level == "finding_numbers":
+        r["findings"][0]["numbers"] = rekey(r["findings"][0]["numbers"])
+    else:
+        n = r["findings"][0]["numbers"]
+        n["missed_after_hours_calls_per_month"] = rekey(n["missed_after_hours_calls_per_month"])
     with pytest.raises(ValueError):
         dr.price(r)
 

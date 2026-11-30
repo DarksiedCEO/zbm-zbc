@@ -39,7 +39,7 @@ UNIT = "USD per month"
 
 # The committed benchmark table's values (row id -> (low, high, kind, verticals)).
 BENCH = {
-    "callrail_missed_call_outcomes": ("0.21", "0.58", "share", ("home_services", "other_service")),
+    "callrail_missed_call_outcomes": ("0.21", "0.21", "share", ("home_services", "other_service")),
     "servicetitan_call_booking_rate": ("0.28", "0.38", "share", ("home_services",)),
     "klaviyo_abandoned_cart_email_rpr": ("6.77", "13.70", "usd", ("ecommerce",)),
 }
