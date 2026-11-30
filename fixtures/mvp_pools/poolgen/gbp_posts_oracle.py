@@ -10,15 +10,15 @@ published contracts the agent and the generator also hold: the rule order, the d
 summary cap, the seven-day update window and the digest's field list, so a wrong contract would be wrong in all three.
 
 How its text rules differ from the agent's (lead ruling seo-l2-r2, item 4):
-- contact shape: a fixed whitelist string of characters (ASCII letters and digits, the Spanish letters, space and
+- contact shape: a fixed whitelist string of characters (ASCII letters and digits, the Spanish letters, ¿ ¡, space and
   ``, ! ? ' - .``) checked one by one, then the text split at every "." with each piece after a dot required to start
   with a space (the last may be empty); the agent walks the text and tests ``str.isalpha`` / ``str.isdigit`` with a
   look at the next character. The contact words are its own set, checked by intersection and ``endswith``.
 - number words: no stems. ``_written_numbers`` writes out every number from 0 to 1000 in English and Spanish
   (masculine and feminine), every ordinal from 1st to 100th in both (Spanish compounds joined and spaced, both
   genders, both numbers), the Spanish partitives 11 to 20 (-avo, -ava and plurals), the plurals of the English
-  ordinals and of hundred and thousand, and a fixed list of fraction, multiplier and money words; a text is refused
-  when one of its words is in that set. The agent matches stems inside words instead,
+  ordinals and of hundred and thousand, and a fixed list of fraction, multiplier and money words, less "uno" and
+  "una" (also the articles); a text is refused when one of its words is in that set. The agent matches stems inside words instead,
   so it refuses more ("familia", "weight"); the oracle refuses only what it wrote out.
 - date words: month and weekday names built from parts (day stems plus "day", names cut to three letters for the
   abbreviations) plus fixed day, year and holiday words.
@@ -248,7 +248,7 @@ def _written_numbers() -> set:
               "millon", "millones", "billon", "billones", "milesimo", "milesima", "milesimos", "milesimas", "mitad",
               "mitades", "medio", "media", "docena", "docenas", "porciento", "dolar", "dolares", "centavo",
               "centavos", "doble", "dobles", "par", "pares"}
-    return words
+    return words - {"uno", "una"}                       # also the Spanish articles: not number words here
 
 
 FIGURES = _written_numbers()
@@ -265,13 +265,12 @@ CALENDAR = ({d + "day" for d in _DAYS_EN} | {d + "days" for d in _DAYS_EN} | set
             set("today tonight tomorrow yesterday weekend weekends weekday weekdays year years christmas xmas eve "
                 "halloween thanksgiving easter hoy manana mananas ayer anoche semana semanas finde findes ano anos "
                 "navidad navidades nochebuena nochevieja pascua pascuas".split()))
-TLDS = {"com", "net", "org", "edu", "gov", "io", "co", "mx", "es", "us", "info", "biz", "shop", "store", "app", "site",
-        "online"}
+TLDS = {"com", "net", "org", "edu", "gov", "io", "mx", "info", "biz", "shop", "store", "app", "site", "online"}
 CONTACT_TALK = {"dot", "punto", "arroba", "www", "http", "https", "instagram", "insta", "ig", "facebook", "fb",
                 "tiktok", "twitter", "youtube", "whatsapp", "snapchat", "telegram", "linkedin", "pinterest"}
 JOINED = ("dotcom", "puntocom", "dotnet", "puntonet", "dotorg", "puntoorg")
 WHITELIST = frozenset("abcdefghijklmnopqrstuvwxyz" "ABCDEFGHIJKLMNOPQRSTUVWXYZ" "0123456789" "áéíóúñüÁÉÍÓÚÑÜ"
-                      " ,!?'-.")
+                      " ,!?'-.¿¡")
 
 
 def has_contact_class(t: str) -> bool:

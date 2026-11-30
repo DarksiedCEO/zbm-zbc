@@ -246,7 +246,7 @@ R2_FIGURES = ["Veintiuna noches de cena con postre", "Celebramos nuestro decimoq
               "Tu vigesimoprimera visita lleva postre", "Our zeroth tasting menu returns", "hundreds of guests",
               "thousands of guests", "millions served", "veintiuna noches", "decimoquinto aniversario",
               "decimoprimera edición", "vigesimoprimera visita", "doscientos pesos menos", "quinientos pesos menos",
-              "our zeroth edition", "twenty-one", "veintiún", "un año", "una noche gratis", "treinta y una",
+              "our zeroth edition", "twenty-one", "veintiún", "un año", "treinta y una",
               "a couple of", "double points", "twice the fun", "trescientas", "billion", "dozen", "onceava", "doceavo",
               "milésimo", "thousandth", "Nochebuena", "Christmas Eve", "Navidad", "today only", "tomorrow", "hoy",
               "mañana", "Dec", "Sat and Sun", "Sept", "this weekend", "fin de semana", "New Year's Eve", "Año Nuevo",
@@ -450,10 +450,11 @@ def _es_nth(n):
 def test_every_number_from_zero_to_a_thousand_and_every_ordinal_is_refused():
     """Lead ruling seo-l2-r2 item 3: the numbers are written out here (this test's own generator), in English and
     Spanish (both genders), and every ordinal 1st to 100th in both languages (Spanish compounds spaced and joined,
-    both genders), as a whole post text and inside a sentence."""
+    both genders), as a whole post text and inside a sentence. The one exception, by the lead's correction: a
+    standalone Spanish one ("uno", "una") is also the article and is not refused (its compounds are)."""
     texts = []
     for n in range(1001):
-        texts += [_en(n), _es(n), _es(n, fem=True)]
+        texts += [_en(n)] + [t for t in (_es(n), _es(n, fem=True)) if t not in ("uno", "una")]
     for n in range(1, 101):
         texts.append(_en_nth(n))
         for w in _es_nth(n):
@@ -468,7 +469,7 @@ def test_number_stems_match_anywhere_and_whole_words_only_whole():
     for w in ("hundreds", "fortieth", "eighteen", "sixths", "ninths", "twelfths", "veintiún", "decimoquinta",
               "vigesimoprimera", "onceavo", "quinceavas", "milésima", "familia", "weight", "comfort", "ciencia"):
         assert gp.is_number_word(gp._fold(w)), w
-    for w in ("un", "everyone", "often", "money", "done", "todos", "entonces", "nuevos", "mention", "season",
+    for w in ("un", "uno", "una", "everyone", "often", "money", "done", "todos", "entonces", "nuevos", "mention", "season",
               "tension"):
         assert not gp.is_number_word(gp._fold(w)), w
 
@@ -481,12 +482,12 @@ def test_the_date_words_cover_names_abbreviations_days_and_holidays():
 
 def test_the_allowed_shape_and_the_false_refusals_it_accepts():
     """Rule 5b is an allowed shape: anything outside it goes to a person, ordinary text included."""
-    for t in ("Visit us soon.", "Nuestro menú es nuevo.", "Order online.", "Shop local.", "¿Tienes hambre?",
-              "¡Hola!", "Rock & roll night", "Tacos: the menu", "Lunch (and dinner)", "Fresh/local", "a; b",
+    for t in ("Order online.", "Shop local.", "Rock & roll night", "Tacos: the menu", "Lunch (and dinner)", "Fresh/local", "a; b",
               "Hello...", "Menú.Bar", "Tacos $", "Snack 50%"):
         assert reason(update(details=t)) == "contact_in_text", t
     for t in ("Meet the team.", "Fresh tacos, hot coffee!", "Who's hungry?", "A neighborhood-run kitchen",
-              "Meet the team. It's fun."):
+              "Meet the team. It's fun.", "Visit us soon.", "Nuestro menú es nuevo.", "¿Tienes hambre?", "¡Hola!",
+              "Lattes on us", "Pastries on us", "Una cena con amigos", "Un café para ti", "Our co-op kitchen"):
         assert reason(update(details=t)) == "draft", t
 
 

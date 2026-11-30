@@ -560,6 +560,9 @@ module), so it is byte-identical on every Python version and platform.
   item on every seed. Clean texts were reworded to hold no refused word ("Off-peak savings", "Join the fun this
   Friday", "Le damos la bienvenida a todos", "Límite por hogar"), and an exact-length summary never ends on a cut
   word or a dot followed by "!". The three seo_l2 DEV seeds were re-pinned.
+- **Lead correction after round 2:** "es", "us" and "co" are no longer contact words, "¿" and "¡" are allowed, and
+  "uno" / "una" are not number words (agent and oracle alike); "Una noche gratis" left the `aegis_number` strings
+  (it now drafts). The three seo_l2 DEV seeds were re-pinned.
 - **Not generated** (the shared scan): email addresses and any "@" (`email_in_text` and the "@" strings are covered
   by the agent's unit tests), domain-shaped tokens outside `.test` (the AEGIS "café.com" forms are unit tests), and
   any character outside printable ASCII and the Spanish letters (NFKC changes, invisibles and look-alikes are unit

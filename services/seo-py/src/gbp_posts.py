@@ -40,24 +40,24 @@ Refusals, in the order the rules are applied (the first that holds is the reason
        ``www.`` or an ASCII ``name.tld`` token; a handle is ``@`` and a letter, digit or underscore, not preceded by
        a letter, digit, underscore or dot.
     b. ``contact_in_text``: an allowed shape, not a pattern list. Each character must be a letter, a digit (digits
-       are refused by rule 6), a space, one of ``, ! ? ' -``, or a ``.`` followed by a space or ending the text; any
-       other character (``( ) [ ] { } / \\ @ # : ; _ = + * & % $ " ¿ ¡`` and every other ``.``) is refused. Then every
-       word is checked against ``CONTACT_WORDS`` (the top-level-domain words com, net, org, edu, gov, io, co, mx, es,
-       us, info, biz, shop, store, app, site, online; the spelled dot, punto, arroba; www, http, https; and the names
+       are refused by rule 6), a space, one of ``, ! ? ' - ¿ ¡``, or a ``.`` followed by a space or ending the text;
+       any other character (``( ) [ ] { } / \\ @ # : ; _ = + * & % $ "`` and every other ``.``) is refused. Then
+       every word is checked against ``CONTACT_WORDS`` (the top-level-domain words com, net, org, edu, gov, io, mx,
+       info, biz, shop, store, app, site, online, but not "es", "us" or "co", which are ordinary words; the spelled dot, punto, arroba; www, http, https; and the names
        of social and messaging apps a handle lives on), and a word ending in dotcom, puntocom, dotnet, puntonet,
        dotorg or puntoorg is refused.
  6. ``number_in_text``: any digit, or a number word (``is_number_word``): a word that is in ``NUMBER_WORDS``
     (English one to twelve except eight, which is a stem, and their plurals except "ones"; first, second, third,
     fourth, ninth, tenth, eleventh, twelfth and their plurals; couple, double, twice, thrice, triple, quadruple, pair
-    and their listed forms; cent, cents; Spanish uno, una, dos to quince, medio, media, doble, dobles, triples, par,
+    and their listed forms; cent, cents; Spanish dos to quince, medio, media, doble, dobles, triples, par,
     pares), or that contains one of ``NUMBER_STEMS`` anywhere in it (English zero, teen, twent, thirt, fort, fift,
     sixt, sevent, eight, ninet, hundred, thousand, million, billion, trillion, half, halv, quarter, dozen, percent,
     dollar; Spanish cero, dieci, veint, trein, cuarent, cincuent, sesent, setent, ochent, novent, cien, cient,
     doscient to novecient, quinient, mil, millon, billon, primer, segund, tercer, cuart, quint, sext, septim, setim,
     octav, noven, decim, gesim, centesim, mitad, docena, porciento, dolar, centavo), or that is a Spanish once to
     quince plus -avo, -ava, -avos or -avas ("onceava"). The English one-word ordinals are the listed words or carry a
-    stem ("fifth", "sixth", "seventh", "eighth", "thirteenth", "twentieth", "hundredth", "zeroth"). "un" (the Spanish
-    article) is not refused.
+    stem ("fifth", "sixth", "seventh", "eighth", "thirteenth", "twentieth", "hundredth", "zeroth"). "un", "uno" and
+    "una" (also the Spanish articles) are not refused, so a standalone Spanish one reaches the approver.
  7. ``date_in_text``: a word in ``DATE_WORDS``: English and Spanish month and weekday names and their common
     abbreviations (jan ... dec, sept, mon ... sun, tues, thur, thurs; ene, abr, ago, dic, lun, mie, jue, vie, sab,
     dom), day words (today, tonight, tomorrow, yesterday, weekend, weekday and plurals; hoy, manana, ayer, anoche,
@@ -78,9 +78,9 @@ Refusals, in the order the rules are applied (the first that holds is the reason
 14. ``duplicate_item``: the same kind, title, details, discount, dates and times as an earlier item in the pack
     (Google does not allow repetitive content).
 A pack whose source is not ``ok`` yields no drafts and the run refusal ``pack_unavailable``. Rules 5b, 6 and 7 refuse
-much ordinary text on purpose (a person writes those posts): "Visit us", Spanish "es" and "una", "online", "shop",
-"once", "familia" (mil), "comfort" (fort), "weight" (eight), "ciencia" (cien), "cuarto" (a room), "e.g.", "St.Louis",
-"social media", "sun", "mar", every "¿" and "¡", "$", "%", "&", ":" and parentheses.
+much ordinary text on purpose (a person writes those posts): "online", "shop", "once", "familia" (mil), "comfort"
+(fort), "weight" (eight), "ciencia" (cien), "cuarto" (a room), "e.g.", "St.Louis", "social media", "sun", "mar",
+"$", "%", "&", ":" and parentheses.
 
 What this module does not judge (every draft carries ``APPROVER_CHECKS`` for the person who approves it): offensive,
 sexually explicit, misleading or otherwise prohibited content that needs judgement; whether a claim in the details is
@@ -176,9 +176,9 @@ def _words(text: str) -> list[str]:
 
 
 # ---- rule 5b: the allowed shape of free text, and the contact words
-_MARKS = frozenset(" ,!?'-")                # with letters, digits and a "." before a space or the end
+_MARKS = frozenset(" ,!?'-¿¡")              # with letters, digits and a "." before a space or the end
 CONTACT_WORDS = frozenset((
-    "com net org edu gov io co mx es us info biz shop store app site online "          # top-level-domain words
+    "com net org edu gov io mx info biz shop store app site online "          # top-level-domain words
     "dot punto arroba www http https "
     "instagram insta ig facebook fb tiktok twitter youtube whatsapp snapchat telegram linkedin pinterest").split())
 CONTACT_ENDINGS = ("dotcom", "puntocom", "dotnet", "puntonet", "dotorg", "puntoorg")
@@ -217,7 +217,7 @@ NUMBER_WORDS = frozenset(_EN_SMALL) | frozenset(_ES_SMALL) | \
     frozenset((
         "first second third fourth ninth tenth eleventh twelfth couple couples double doubles doubled twice thrice "
         "triple triples tripled quadruple pair pairs cent cents "
-        "uno una medio media doble dobles triples par pares").split())
+        "medio media doble dobles triples par pares").split())
 _PARTITIVE_BASES = frozenset(("once", "doce", "trece", "catorce", "quince"))
 
 

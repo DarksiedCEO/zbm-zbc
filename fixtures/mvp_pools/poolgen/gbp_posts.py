@@ -141,7 +141,7 @@ AEGIS_NUMBER = {
            "Tu vigesimoprimera visita lleva postre", "Decimoprimera edición", "Doscientos pesos menos",
            "Quinientos pesos menos", "Veintiún sabores", "Treinta y una noches", "Trescientas plazas",
            "Onceava edición", "Doceavo aniversario", "Milésimo cliente", "Ochenta y ocho sabores",
-           "Cuarto aniversario", "Una noche gratis")}
+           "Cuarto aniversario")}
 AEGIS_DATE = {
     "en": ("Christmas Eve dinner", "Today only", "Open tomorrow", "Dec tastings", "Sat and Sun", "Sept menu",
            "This weekend", "New Year's Eve", "Halloween night"),
