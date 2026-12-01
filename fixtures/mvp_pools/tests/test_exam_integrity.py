@@ -17,6 +17,8 @@ from poolgen import (
     ci_brief,
     ci_gaps,
     ci_watch,
+    f1_voice,
+    f1_voice_oracle,
     f3_transcripts,
     frontdesk_oracle,
     frontdesk_sets,
@@ -50,7 +52,7 @@ class HeldOutSecrecy(unittest.TestCase):
                               (f3_transcripts.generate, "transcript_id"), (ci_watch.generate, "page_id"),
                               (local_ops.generate_l1, "business_id"), (local_ops.generate_l6, "request_id"),
                               (review_replies.generate, "review_id"), (redirects.generate, "site_id"),
-                              (ai_crawlers.generate, "config_id"),
+                              (ai_crawlers.generate, "config_id"), (f1_voice.generate, "call_id"),
                               (ask_maps.generate, "business_id"), (ci_brief.generate, "bundle_id"),
                               (ci_gaps.generate, "case_id")):
             dev_ids = {k[id_field] for k in gen("dev-a")[1]}
@@ -66,6 +68,7 @@ class HeldOutSecrecy(unittest.TestCase):
         self.assertLess(same_position_agreement(frontdesk_sets.generate_f4, "path"), 0.8)
         self.assertLess(same_position_agreement(frontdesk_sets.generate_f5, "episode"), 0.5)
         self.assertLess(same_position_agreement(pool_b.generate, "control"), 0.95)
+        self.assertLess(same_position_agreement(f1_voice.generate, "route"), 0.6)
 
     def test_fresh_seed_is_still_proven(self):
         w, k = pool_b.generate(FRESH)
@@ -73,6 +76,7 @@ class HeldOutSecrecy(unittest.TestCase):
         c, ck = call_bank.generate(FRESH)
         self.assertEqual(oracle.check_call_bank(c, ck), [])
         self.assertEqual(frontdesk_oracle.check_f5(*frontdesk_sets.generate_f5(FRESH)), [])
+        self.assertEqual(f1_voice_oracle.check(*f1_voice.generate(FRESH)), [])
 
 
 class NoAnswerInVisibleFields(unittest.TestCase):

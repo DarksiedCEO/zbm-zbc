@@ -128,6 +128,7 @@ class FixtureSafety(unittest.TestCase):
         "review_id": rf"rev-[0-9a-f]{{10}}|rev7-{HEX16}", "send_id": rf"send-client-{HEX16}",
         "transcript_id": rf"tr-{HEX16}", "lead_id": rf"svc-{HEX16}-L\d{{3}}", "lead_ids": rf"svc-{HEX16}-L\d{{3}}",
         "hidden_effect_lead_ids": rf"svc-{HEX16}-L\d{{3}}",
+        "matter_id": rf"matter-{HEX16}", "matter_ids": rf"matter-{HEX16}", "prior_call_ids": rf"call-{HEX16}",
         # RR-P1 fix verifier: re-check, finding and consent ids, and SHA-256 hex digests (hash output, not data)
         "recheck_id": rf"rchk-{HEX16}", "finding_id": rf"fnd-{HEX16}", "consent_id": rf"cons-{HEX16}",
         "inputs_sha256": r"[0-9a-f]{64}", "evidence_sha256": r"[0-9a-f]{64}", "detector_code_sha256": r"[0-9a-f]{64}",
@@ -136,6 +137,8 @@ class FixtureSafety(unittest.TestCase):
         "source_id": rf"page-{HEX16}(?:/v\d(?:#\d)?)?|prop-{HEX16}|evt-{HEX16}",
         "duplicates": rf"page-{HEX16}/v\d|prop-{HEX16}|evt-{HEX16}",
         "source_ids": rf"page-{HEX16}/v\d(?:#\d)?|prop-{HEX16}|evt-{HEX16}",
+        # SEO-L2 posts: the SHA-256 digest an approval names (hash output, not data)
+        "draft_sha256": r"[0-9a-f]{64}",
     }
     ID_FIELDS = frozenset(ID_SHAPES)
     DIRECTORY_PATH = re.compile(r"(/biz/)[0-9a-f]{8}$")      # the directory's listing id in a citation URL
