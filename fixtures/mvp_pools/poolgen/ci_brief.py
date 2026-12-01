@@ -555,7 +555,7 @@ def _plant(b: _Bundle, kind: str) -> None:
                             {"type": "removed_feature", "plan": plan, "feature": feature}],
                            [{"type": "removed_feature", "plan": plan, "feature": feature.upper()}]])
         b.line("changes", ids[0] + ids[1])
-    elif kind == "review_new_plan":                     # a plan listed only on a review: never stated or alerted
+    elif kind == "review_new_plan":                     # a plan listed only on a review: never stated; one "listing" alert
         pid, _, _ = b.page()
         b.report(pid, 0, "baseline", [], [], None)
         b.counts["baseline"] += 1

@@ -169,14 +169,13 @@ behind them is on a ``needs_review`` version, the plan gets ONE alert instead, a
 "URGENT (plan listing): <competitor> — this week's captures of this page disagree on whether the "P" plan is listed,
 and CI-1 asks a person to check some of them; a person checks" (class ``listing``; ruling ci-3-r11 item 2); the
 "removed and listed again" and "now lists" alerts below are said only when every listing change is on a changed
-report. A plan removed and
-later listed again (in any mix of statuses) also alerts once, always, because CI-1's ``new_plan`` carries no price or feature, so what they did
-is hidden (ruling ci-3-r6 item 1): "URGENT (plan relisted): <competitor> — this page's "P" plan was removed and listed
+report. A plan removed and later listed again, every listing change behind it on a changed report, also alerts once,
+because CI-1's ``new_plan`` carries no price or feature, so what they did is hidden (ruling ci-3-r6 item 1): "URGENT (plan relisted): <competitor> — this page's "P" plan was removed and listed
 again this week; a person checks. Source: <link>" (the plan named only when the plan rule prints it, else "a plan on
 this page"; class ``relisted``; with no usable
 link, the link-unusable form). Any plan the page's latest version lists and the week's start did not (its first and
-last listing changes both list it, whatever their reports' status: new, renamed, moved from another page, re-cased)
-also alerts once, always (ruling ci-3-r7 item 1): "URGENT (new plan listed): <competitor> — this page now lists a "P"
+last listing changes both list it, every listing change behind it on a changed report: new, renamed, moved from
+another page, re-cased) also alerts once (ruling ci-3-r7 item 1): "URGENT (new plan listed): <competitor> — this page now lists a "P"
 plan it did not list at the start of the week; a person checks. Source: <link>" ("a plan" when the plan rule refuses
 the name; class ``new_plan``; with no usable
 link, the link-unusable form). A plan newly listed on a changed report, later touched by a ``needs_review`` version
@@ -1415,7 +1414,8 @@ def _brief(bundle: object) -> Briefing:
             unlinked.append(_unlinked_alert("incomplete", page["competitor"] if page else None, UNLINKED_PAGE, rids))
 
     # a plan the latest version lists and the week's start did not (new, renamed, moved, re-cased): CI-1's new_plan
-    # carries no price or feature, so one numberless alert, always (ruling ci-3-r7 item 1)
+    # carries no price or feature, so one numberless alert (ruling ci-3-r7 item 1; "plan listing" when a listing change
+    # behind it is on a needs_review version, ruling ci-3-r11 item 2)
     # the plan's listing changes are read from EVERY version of the complete chain, changed or needs_review (ruling
     # ci-3-r10 item 1, replacing r8 item 2's changed-only scope for these numberless alerts); the numbered lines stay
     # built from changed reports only
@@ -1447,7 +1447,8 @@ def _brief(bundle: object) -> Briefing:
                 found.append(("new_plan", _new_plan_alert(comp, key[1], ids, page["url"]) if linked else None))
             if relisted:
                 # removed and listed again: CI-1's new_plan carries no price or feature, so whatever the plan's price and
-                # features did is hidden; one numberless alert always (ruling ci-3-r6 item 1)
+                # features did is hidden; one numberless alert (ruling ci-3-r6 item 1), every listing change on a
+                # changed report here
                 found.append(("relisted", _relist_alert(comp, key[1], ids, page["url"]) if linked else None))
             if reviewed_later:
                 found.append(("new_plan", _held_alert("new_plan", comp, NEW_PLAN_REVIEWED, ids, page["url"])
