@@ -26,6 +26,7 @@ from . import (
     ask_maps,
     after_hours,
     call_bank,
+    ci_brief,
     ci_gaps,
     ci_watch,
     common,
@@ -86,6 +87,7 @@ SETS = (
     ("seo_l3_businesses.jsonl", "seo_l3_answers.jsonl", ask_maps.generate),
     ("f6_booking_requests.jsonl", "f6_answers.jsonl", f6_bookings.generate),
     ("rr_p2_stores.jsonl", "rr_p2_answers.jsonl", rr_reconcile.generate),
+    ("ci_brief_bundles.jsonl", "ci_brief_answers.jsonl", ci_brief.generate),
     ("seo_l2_packs.jsonl", "seo_l2_answers.jsonl", gbp_posts.generate),
     ("rr_p3_requests.jsonl", "rr_p3_answers.jsonl", dollar_range.generate),
 )
