@@ -65,6 +65,9 @@ type w2Ledger struct {
 	failReadFrom int
 	// overrideBody: raw body for every GET /ledger/entries (malformed shapes).
 	overrideBody string
+	// hideDept: a caller-scoped read (ledger-rust F-4 read_departments without it): GET /ledger/entries leaves this
+	// department's events out, while /ledger/head and /ledger/verify still count the whole chain.
+	hideDept string
 }
 
 func newW2Ledger() *w2Ledger { return &w2Ledger{byEvent: map[string]int{}} }
@@ -234,6 +237,14 @@ func (l *w2Ledger) entriesRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sel := l.entries
+	if l.hideDept != "" {
+		sel = []map[string]any{}
+		for _, e := range l.entries {
+			if e["department"] != l.hideDept {
+				sel = append(sel, e)
+			}
+		}
+	}
 	if r.URL.RawQuery != "" {
 		after, hasAfter, limit, dept, etype, err := w2ParseQuery(r.URL.RawQuery)
 		if err != nil {
@@ -241,8 +252,9 @@ func (l *w2Ledger) entriesRead(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
 		}
+		all := sel
 		sel = []map[string]any{}
-		for _, e := range l.entries {
+		for _, e := range all {
 			if hasAfter && e["seq"].(int) <= after {
 				continue
 			}
@@ -312,14 +324,18 @@ type w2RecheckCall struct {
 	Body       map[string]any
 }
 
+type w2Plan struct{ client, finding, kind, state string }
+
 type w2Detection struct {
 	mu sync.Mutex
 	// snapshots: client -> snapshot id served by POST /stores/snapshot; absent = 409 NOT_CONNECTED.
 	snapshots map[string]string
-	// plans: plan id -> the client it belongs to and its finding (GET /revenue-recovery/fix-plans/{id}).
-	plans map[string][2]string
+	// plans: plan id -> its client, finding, kind and state (GET /revenue-recovery/fix-plans/{id}); applied and
+	// undone fix plans carry recheck_fix (Lane B _applied_view).
+	plans map[string]w2Plan
 	// findings: finding id -> the full finding as detection-py wrote it.
 	findings map[string]map[string]any
+	leaks    map[string][]string // client -> finding ids the broken-store-flows agent returns
 	reqs     []string
 	rechecks []w2RecheckCall
 	results  map[string]string // idempotency key -> stored result body
@@ -333,28 +349,45 @@ type w2Detection struct {
 	inFlight, maxInFlight int
 	// snapshotCalls counts POST /stores/snapshot per client.
 	snapshotCalls map[string]int
+	// recheckBytes: the total request body bytes the re-check route received.
+	recheckBytes int
+	// orders: how many orders /stores/snapshot serves. delay: how long each re-check takes to answer.
+	orders int
+	delay  time.Duration
 }
 
 func newW2Detection() *w2Detection {
-	return &w2Detection{snapshots: map[string]string{}, plans: map[string][2]string{},
-		findings: map[string]map[string]any{}, results: map[string]string{}, snapshotCalls: map[string]int{},
+	return &w2Detection{snapshots: map[string]string{}, plans: map[string]w2Plan{},
+		findings: map[string]map[string]any{}, leaks: map[string][]string{}, results: map[string]string{}, snapshotCalls: map[string]int{},
 		hangEnd: make(chan struct{})}
 }
 
-// addFix registers an applied fix plan the detection-py process holds (Lane B's view) and its finding.
-func (d *w2Detection) addFix(client, plan, fid string) {
+// leak registers a broken-store-flow leak the scan finds for client on menu item eid; returns its finding id.
+func (d *w2Detection) leak(client, eid string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.plans[plan] = [2]string{client, fid}
-	if _, ok := d.findings[fid]; !ok {
-		d.findings[fid] = w2Finding(client, fid)
-	}
+	f := w2Finding(client, eid)
+	fid := f["finding_id"].(string)
+	d.findings[fid] = f
+	d.leaks[client] = append(d.leaks[client], fid)
+	return fid
 }
 
-func w2Finding(client, fid string) map[string]any {
+// addFix registers a plan the detection-py process holds (Lane B's view): an applied fix plan by default.
+func (d *w2Detection) addFix(client, plan, fid string) { d.setPlan(plan, w2Plan{client, fid, "fix", "applied"}) }
+
+func (d *w2Detection) setPlan(plan string, p w2Plan) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.plans[plan] = p
+}
+
+// w2Finding is a broken-store-flows-v1 finding exactly as detection-py serializes one (derived id).
+func w2Finding(client, eid string) map[string]any {
+	const agent = "broken-store-flows-v1"
 	return map[string]any{
-		"finding_id": fid, "client_id": client, "agent_id": "broken-store-flows-v1",
-		"leak_category": "broken_store_flow", "entity_type": "menu_item", "entity_id": "m-" + fid[len(fid)-6:],
+		"finding_id": findingID(client, agent, "menu_item", eid, ""), "client_id": client, "agent_id": agent,
+		"leak_category": "broken_store_flow", "entity_type": "menu_item", "entity_id": eid,
 		"period_label": nil, "customer_id": "not-collected", "cause_certainty": "named",
 		"cause_description": "menu links to a draft product", "recoverable_value": nil, "evidence_class": "UNKNOWN",
 		"methodology_id": "bsf_v1", "methodology": "catalog link check", "detected_at": "2026-12-08T09:00:00Z",
@@ -387,8 +420,10 @@ func (d *w2Detection) server(t *testing.T) *httptest.Server {
 			d.recheck(w, r)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/revenue-recovery/fix-plans/"):
 			d.plan(w, r)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/revenue-recovery/findings/"):
-			d.finding(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/agents/broken-store-flows/detect":
+			d.bsf(w, r)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/agents/"):
+			_, _ = w.Write([]byte(`{"findings":[]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"detail":"Not Found"}`))
@@ -416,12 +451,20 @@ func (d *w2Detection) snapshot(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"detail":{"reason":"NOT_CONNECTED","message":"no store connection is registered"}}`))
 		return
 	}
+	d.mu.Lock()
+	n := d.orders
+	d.mu.Unlock()
+	orders := make([]map[string]any, n)
+	for i := range orders {
+		orders[i] = map[string]any{"order_id": fmt.Sprintf("shopify-order-%d", i), "customer_id": "not-collected",
+			"placed_at": "2026-12-01T00:00:00Z", "status": "paid", "line_items": []any{}, "discounts": []any{},
+			"affiliate": nil, "source_platform": "shopify", "recovery_attempted": false}
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"client_id": req.ClientID, "snapshot_id": snap, "data_source": "shopify", "orders": []any{},
-		"coverage": map[string]any{"data_source": "shopify", "taken_at": "2026-12-09T08:00:00Z",
+		"client_id": req.ClientID, "snapshot_id": snap, "data_source": "shopify", "orders": orders,
+		"coverage": map[string]any{"data_source": "shopify", "taken_at": "2026-12-09T08:00:00+00:00",
 			"agents": map[string]any{"broken-store-flows-v1": map[string]any{"covered": true, "why": "catalog"}}},
-		"catalog": map[string]any{"client_id": req.ClientID, "products": []any{}, "collections": []any{},
-			"menus": []any{}, "complete": map[string]bool{"products": true, "collections": true, "menus": true}},
+		"catalog": json.RawMessage(catalogJSON),
 	})
 }
 
@@ -431,31 +474,38 @@ func (d *w2Detection) plan(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	p, ok := d.plans[pid]
 	d.mu.Unlock()
-	if !ok || p[0] != client {
+	if !ok || p.client != client {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"detail":{"code":"PLAN_NOT_FOUND","message":"no such plan for this client"}}`))
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"plan": map[string]any{"plan_id": pid, "client_id": client, "finding_id": p[1], "kind": "fix"},
-		"state": "applied",
-		"recheck_fix": map[string]any{"fix_id": pid, "finding_id": p[1], "mode": "dry_run",
-			"plan_steps": []string{"publish the product"}, "applied_by_human": true, "applied_by": "op-7",
-			"applied_at": "2026-12-08T11:00:00Z"},
-	})
+	v := map[string]any{
+		"plan": map[string]any{"format": "zbm-rr-fix-plan/v1", "plan_id": pid, "client_id": client,
+			"finding_id": p.finding, "kind": p.kind, "case": "dead_link_inactive_product", "executes": false},
+		"state": p.state, "source_snapshot_id": "snap-000000000000000000000001", "approval": nil,
+		"approval_void": false, "voided_approvals": []any{}, "applied": nil, "audit": []any{},
+	}
+	if p.state == "applied" || p.state == "undone" {
+		v["recheck_fix"] = map[string]any{"fix_id": pid, "finding_id": p.finding, "mode": "dry_run",
+			"plan_steps": []string{"In the Shopify admin, set product status to ACTIVE."}, "applied_by_human": true,
+			"applied_by": "op-7", "applied_at": "2026-12-08T11:00:00+00:00"}
+	}
+	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (d *w2Detection) finding(w http.ResponseWriter, r *http.Request) {
-	fid := strings.TrimPrefix(r.URL.Path, "/revenue-recovery/findings/")
-	client := r.URL.Query().Get("client_id")
-	d.mu.Lock()
-	f, ok := d.findings[fid]
-	d.mu.Unlock()
-	if !ok || f["client_id"] != client {
-		w.WriteHeader(http.StatusNotFound)
-		return
+func (d *w2Detection) bsf(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ClientID string `json:"client_id"`
 	}
-	_ = json.NewEncoder(w).Encode(f)
+	raw, _ := io.ReadAll(r.Body)
+	_ = json.Unmarshal(raw, &req)
+	d.mu.Lock()
+	out := []map[string]any{}
+	for _, fid := range d.leaks[req.ClientID] {
+		out = append(out, d.findings[fid])
+	}
+	d.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{"findings": out})
 }
 
 func (d *w2Detection) recheck(w http.ResponseWriter, r *http.Request) {
@@ -478,13 +528,14 @@ func (d *w2Detection) recheck(w http.ResponseWriter, r *http.Request) {
 		call.SnapshotID, _ = s["snapshot_id"].(string)
 	}
 	d.mu.Lock()
+	d.recheckBytes += len(raw)
 	d.rechecks = append(d.rechecks, call)
 	n := len(d.rechecks)
 	d.inFlight++
 	if d.inFlight > d.maxInFlight {
 		d.maxInFlight = d.inFlight
 	}
-	status, hang := d.recheckStatus, d.hang
+	status, hang, delay := d.recheckStatus, d.hang, d.delay
 	if d.recheckFailFirst > 0 && n <= d.recheckFailFirst {
 		status = http.StatusServiceUnavailable
 	}
@@ -494,6 +545,9 @@ func (d *w2Detection) recheck(w http.ResponseWriter, r *http.Request) {
 		d.inFlight--
 		d.mu.Unlock()
 	}()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
 	if hang {
 		select {
 		case <-d.hangEnd:
@@ -512,9 +566,13 @@ func (d *w2Detection) recheck(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"detail":[{"type":"value_error","msg":"snapshot.catalog: invalid"}]}`))
 		return
-	default:
+	case http.StatusServiceUnavailable:
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"detail":{"code":"LEDGER_UNAVAILABLE","message":"injected"}}`))
+		return
+	default: // an unhandled server error: no closed code
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`Internal Server Error`))
 		return
 	}
 	if call.ClientID == "" || call.FindingID == "" || call.FixID == "" || call.SnapshotID == "" {
@@ -531,15 +589,19 @@ func (d *w2Detection) recheck(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	stored, replay := d.results[key]
 	if !replay {
+		none := func(c string) map[string]any {
+			return map[string]any{"evidence_class": c, "figure": nil, "reason": "no_input_for_this_class"}
+		}
 		res, _ := json.Marshal(map[string]any{
-			"client_id": call.ClientID, "finding_id": call.FindingID, "fix_id": call.FixID,
-			"snapshot_id": call.SnapshotID, "status": "fixed", "reason": "leak_absent_catalog_read_whole",
-			"dollars": []map[string]any{
-				{"evidence_class": "OBSERVED", "figure": nil, "reason": "no_record_ties_revenue_to_fix"},
-				{"evidence_class": "ESTIMATED", "figure": nil, "reason": "no_pricing_input"},
-				{"evidence_class": "MODELED", "figure": nil, "reason": "no_revenue_input"},
-				{"evidence_class": "UNKNOWN", "figure": nil, "classes_without_figure": []string{"OBSERVED"}},
-			},
+			"recheck_id": "rrc-" + w2Hash(key)[:32], "agent_id": "rr-recheck-v1", "client_id": call.ClientID,
+			"finding_id": call.FindingID, "fix_id": call.FixID, "snapshot_id": call.SnapshotID,
+			"detector_id": "broken-store-flows-v1", "leak_category": "broken_store_flow",
+			"status": "fixed", "reason": "leak_absent_catalog_read_whole", "recurred_after_snapshot_id": nil,
+			"recovered": map[string]any{"OBSERVED": none("OBSERVED"), "ESTIMATED": none("ESTIMATED"),
+				"MODELED": none("MODELED"), "UNKNOWN": map[string]any{"evidence_class": "UNKNOWN", "figure": nil,
+					"reason": "no_defensible_figure_in_these_classes",
+					"classes": []string{"OBSERVED", "ESTIMATED", "MODELED"}}},
+			"note": "Figures of different evidence classes are never added together; there is no total.",
 		})
 		stored = string(res)
 		d.results[key] = stored
@@ -548,6 +610,9 @@ func (d *w2Detection) recheck(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Idempotent-Replay", strconv.FormatBool(replay))
 	_, _ = w.Write([]byte(stored))
 }
+
+// w2Snap is a detection-py snapshot id ("snap-" + 24 hex).
+func w2Snap(n int) string { return fmt.Sprintf("snap-%024x", n) }
 
 // w2Q url-escapes one query value.
 func w2Q(v string) string { return url.QueryEscape(v) }
