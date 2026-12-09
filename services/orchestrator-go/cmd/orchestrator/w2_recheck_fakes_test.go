@@ -65,6 +65,14 @@ type w2Ledger struct {
 	failReadFrom int
 	// overrideBody: raw body for every GET /ledger/entries (malformed shapes).
 	overrideBody string
+	// failEventPrefix / failEventAfter: POST /ledger/events of an event id with this prefix answers 500 (nothing
+	// committed) once failEventAfter such events have been committed.
+	failEventPrefix string
+	failEventAfter  int
+	failEventSeen   int
+	// beforeRead, if set, runs (under the lock) before the next GET /ledger/entries is served, then is cleared: a
+	// writer appending between the caller's /ledger/verify and its entries read.
+	beforeRead func(l *w2Ledger)
 	// hideDept: a caller-scoped read (ledger-rust F-4 read_departments without it): GET /ledger/entries leaves this
 	// department's events out, while /ledger/head and /ledger/verify still count the whole chain.
 	hideDept string
@@ -219,6 +227,10 @@ func (l *w2Ledger) server(t *testing.T) *httptest.Server {
 }
 
 func (l *w2Ledger) entriesRead(w http.ResponseWriter, r *http.Request) {
+	if f := l.beforeRead; f != nil {
+		l.beforeRead = nil
+		f(l)
+	}
 	l.reads++
 	l.queries = append(l.queries, r.URL.RawQuery)
 	n := l.reads
@@ -296,6 +308,16 @@ func (l *w2Ledger) appendEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	l.writes = append(l.writes, body)
 	id := fmt.Sprint(body["event_id"])
+	if l.failEventPrefix != "" && strings.HasPrefix(id, l.failEventPrefix) {
+		if _, dup := l.byEvent[id]; !dup {
+			if l.failEventSeen >= l.failEventAfter {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"injected: not committed"}`))
+				return
+			}
+			l.failEventSeen++
+		}
+	}
 	if i, ok := l.byEvent[id]; ok {
 		prior := l.entries[i]
 		for _, k := range []string{"department", "event_type", "actor", "subject_id", "payload_sha256", "summary"} {

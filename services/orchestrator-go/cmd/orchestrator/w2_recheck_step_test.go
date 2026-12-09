@@ -80,6 +80,8 @@ type w2Item struct {
 	Code      string          `json:"code"`
 	Status    string          `json:"status"`
 	Result    json.RawMessage `json:"result"`
+	// AlreadyRecorded: round 2 (bb47cde) marks a fix an earlier run recorded on this snapshot.
+	AlreadyRecorded bool `json:"already_recorded"`
 }
 
 type w2Run struct {
