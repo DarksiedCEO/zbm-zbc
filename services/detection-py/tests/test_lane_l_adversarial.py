@@ -160,13 +160,17 @@ def test_a_use_at_as_of_counts_and_one_microsecond_later_does_not():
 
 
 def test_as_of_day_is_the_utc_day_even_when_as_of_carries_another_offset():
-    # 2026-10-24T20:00-05:00 is 2026-10-25T01:00Z: the newest block is 2026-10-19..25, so a surge on day 0 and -1
-    # (Oct 24 and 25 UTC) is in it.
+    # 2026-10-24T20:00-05:00 is 2026-10-25T01:00Z: the as-of day is Oct 25 (UTC), so the surge on day 0 and -1
+    # (Oct 24 and 25 UTC) counts whole: 20 uses. Were the local day (Oct 24) used, the 10 uses of Oct 25 UTC would
+    # fall after the last day and 10 uses could not break.
+    # Re-pinned by eng-leak-11 in review round 3 (Q-L4): the label was "2026-10-19" (the newest 7-day block's first
+    # day), which is the LL11-F1 moving label; after the F1 fix the label is the surge's onset day, Oct 24 UTC.
     as_of = (DAY0 + timedelta(days=1, hours=1)).astimezone(timezone(timedelta(hours=-5)))
     records = uses_by_day("ZONE", BASE5) + [use("ZONE", -1, hour=0) for _ in range(10)] + \
         [use("ZONE", 0, hour=3) for _ in range(10)]
     (f,) = detect(records, as_of=as_of)
-    assert f.period_label == "2026-10-19"
+    assert f.period_label == "2026-10-24"
+    assert "redeemed 20 times in the 2 days 2026-10-24 to 2026-10-25" in f.cause_description
 
 
 # ---- stacked and sole uses; the same order twice ----------------------------------------------------------------
