@@ -37,12 +37,28 @@ AGENT_TITLES = {
     "platform-integration-v1": "Platform integration gaps",
     "contract-pricing-term-drift-v1": "Contract pricing drift",
 }
+# Checks fed by the discount-code use records a snapshot carries only when the coupon-check switch is on
+# (docs/rr/coupon-leaks.md). Kept apart from AGENT_TITLES (the checks every store snapshot lists): this check appears
+# in a report only when the coverage note lists it.
+COUPON_AGENT_TITLES = {
+    "coupon-leaks-v1": "Discount codes used far above their usual rate",
+}
+# Checks whose figures are never projected to a year: a usage surge is an event in the window, not a rate over it,
+# so "x 365 / window days" would invent revenue.
+NO_PROJECTION_AGENTS = frozenset({"coupon-leaks-v1"})
+# What a finding's entity is called in the report, by entity type; anything not listed is an order.
+ENTITY_WORDS = {"discount_code": "code"}
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
 
 class ReportInputError(ValueError):
     pass
+
+
+def _title(agent_id: str) -> str:
+    """The client-facing name of a check."""
+    return AGENT_TITLES.get(agent_id) or COUPON_AGENT_TITLES.get(agent_id, agent_id)
 
 
 def _money(s: str) -> Decimal:
@@ -167,6 +183,7 @@ def build_report(scan: dict) -> dict:
             raise ReportInputError("evidence class and figure disagree")
         amount = _money(rv["amount_usd"]) if rv else None
         row = {"finding_id": f["finding_id"], "agent_id": f["agent_id"], "entity_id": f["entity_id"],
+               "entity_type": f.get("entity_type") or "order", "period_label": f.get("period_label"),
                "evidence_class": ev, "amount_usd": str(amount) if amount is not None else None,
                "classification": rv["classification"] if rv else None,
                "confidence": rv["confidence"] if rv else None, "cause": f["cause_description"],
@@ -181,7 +198,7 @@ def build_report(scan: dict) -> dict:
 
     agents = []
     projections = []
-    order = list(AGENT_TITLES)
+    order = list(AGENT_TITLES) + list(COUPON_AGENT_TITLES)
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -190,14 +207,14 @@ def build_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": AGENT_TITLES.get(agent_id, agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
                  "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
         agents.append(entry)
-        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS:
+        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
@@ -276,7 +293,9 @@ def render_markdown(rep: dict) -> str:
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        L += [f"### {AGENT_TITLES.get(r['agent_id'], r['agent_id'])} — order `{r['entity_id']}`", "",
+        word = ENTITY_WORDS.get(r.get("entity_type") or "order", "order")
+        since = f" (from {r['period_label']})" if word == "code" and r.get("period_label") else ""
+        L += [f"### {_title(r['agent_id'])} — {word} `{r['entity_id']}`{since}", "",
               f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
               + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
               + (" · quotable" if r["quotable"] else ""),
@@ -288,7 +307,7 @@ def render_markdown(rep: dict) -> str:
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
-            L += [f"- {AGENT_TITLES.get(p['agent_id'], p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
+            L += [f"- {_title(p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
                   f"year** ({p['basis']}). Assumes {p['assumption']}. Confidence: {p['confidence']}.", ""]
     L += ["## Your customers' data", "",
           f"- {rep['customer_data']}. Orders are identified by their Shopify order ID only.",

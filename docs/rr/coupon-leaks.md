@@ -1,0 +1,93 @@
+# Coupon-code leak tracker (Lane L, `coupon-leaks-v1`)
+
+Read-only. Uses only order fields the store connector already reads (`ORDERS_QUERY`: each order's `createdAt`,
+financial status, test/cancelled flags, `discountApplications` with each code, and the per-line
+`discountAllocations`). No new scope, no new query field (ADR 0020 sections 4 and 6). Switch:
+`RR_STORE_COUPON_CHECKS_ENABLED=1` on detection-py; default off, and off the snapshot is byte-for-byte what it was.
+Wiring: `docs/rr/wiring-lane-l.md`.
+
+## 1. What already exists, and what is new
+
+Read before building: `services/detection-py/src/agents/discount_misuse.py`,
+`services/detection-py/src/agents/affiliate_coupon_extension.py`, their tests, ADR 0001 ("Evidence class and
+methodology", the Oct 6 2026 fix-wave table rows for both agents), ADR 0020 sections 6 and 8 (H-1, S13-S18), and
+`store_connector/translate.py`.
+
+| Candidate | `discount-misuse-v1` | `affiliate-coupon-extension-v1` | What the connector's data allows | Built here? |
+|---|---|---|---|---|
+| Codes stacking where that should not be possible | **Already caught.** Flags every order with 2+ codes; figure = what the stack gave beyond the single best code (recorded per-code amounts when Shopify recorded them), ESTIMATED under an assumed one-code policy. | no | same order data | **No** — a second detector would duplicate it. |
+| A code leaked beyond its audience, shown by a **first-time-customer surge** | no (per order, no history) | no (affiliate click windows only; Shopify order data has no affiliate source, so it is NOT COVERED for stores) | **Not possible.** The connector never reads a customer (ADR 0020 S11 minimisation); every order's `customer_id` is `not-collected`. Telling first-time from repeat buyers needs customer data. | **No** — needs a data change outside this lane's rules. |
+| A code leaked beyond its audience, shown by a **usage-velocity break** | no: it looks at one order at a time and never counts a code across orders | no | Yes: every code application and its order's `createdAt` are already read. | **Yes** — the one genuinely new check. |
+| A code used **beyond its cap** | no | no | **Not possible.** A code's usage limit lives on the discount itself (`read_discounts` scope), which the connector does not have and may not ask for (ADR 0020 section 4). The velocity break above is the only cap-like signal in order data. | **No** |
+| An **expired-looking code still redeeming** | no | no | **Not possible to tell "expired".** Start/end dates live on the discount (`read_discounts`), not on the order. A code that is quiet and then busy again is visible, but that is also a returning seasonal code; without the end date it is not evidence of expiry. A revival with enough earlier use shows up as a velocity break; a revival with no earlier use is not flagged. | **No** (recorded as a limit, not built). |
+| **One code dominating** discount dollars | no | no | Computable (sum of recorded allocations per code). | **No** — a store running one promotion normally has one dominant code. Concentration alone carries no leak and no defensible dollar figure, so it would be noise in a client report. |
+
+Result: one new check, the usage-velocity break. Everything else in the candidate list is already caught
+(stacking) or cannot be told from the data the connector is allowed to read.
+
+## 2. The rule (velocity break per code)
+
+Input: one `CouponUse` record per (order, code) the snapshot carries (`zbm_schema/coupons.py`), the snapshot's
+`taken_at` as `as_of`, and the rule thresholds (`CouponLeakRules`, defaults below).
+
+- Codes are grouped case-insensitively (Shopify codes are case-insensitive): key = `code.strip().casefold()`.
+- Days are UTC calendar days. The day of `as_of` is the last day (partial).
+- For every block of `surge_window_days` consecutive days, the **baseline** is every day of that code's history
+  before the block, from the day of its first use in the read. A block is assessed only when the baseline is at
+  least `min_baseline_days` long and holds at least `min_baseline_uses` uses (a new code being launched has no
+  baseline and is never flagged).
+- With `k` uses in the block, `b` uses over `d` baseline days and window `W`: the block **breaks** when
+  `k >= min_surge_uses` and `k * d >= min_rate_multiple * b * W` (exact integer arithmetic: the block ran at least
+  that multiple of the code's own earlier daily rate).
+- At most one finding per code per scan: the breaking block with the most uses above the expected count
+  (`k - b*W/d`, exact fraction); ties go to the most recent block. `period_label` = the block's first day
+  (`YYYY-MM-DD`), so the same surge keeps the same finding id on the next scan.
+
+Defaults: `surge_window_days` 7, `min_baseline_days` 21, `min_baseline_uses` 5, `min_surge_uses` 20,
+`min_rate_multiple` 4. All are request fields with bounds (422 outside them).
+
+What counts as a use: a code application on an order that is not a test, not cancelled, and whose financial status
+is PAID, PARTIALLY_PAID, PARTIALLY_REFUNDED, REFUNDED, AUTHORIZED or PENDING (the code was accepted at checkout).
+VOIDED, EXPIRED and unknown statuses are left out and counted.
+
+## 3. The figure (ESTIMATED, never summed with another class)
+
+- Finding: entity `discount_code`, entity id = the normalised code upper-cased when it is plain ASCII that fits an id,
+  else `code-sha256-<24 hex>`; leak category `coupon_leak`; cause certainty **UNCERTAIN** always — a code posted on a
+  coupon site and a campaign the store sent itself look the same in order data, and the cause says so.
+- Dollar figure: the discount Shopify **recorded** for this code (sum of line `discountAllocations`) on the block's
+  uses that are **the only discount on a fully attributable order** (the orders `translate()` analyses: paid, not
+  refunded or edited, allocations add up to `totalDiscountsSet`), times the share of the block above the code's
+  earlier rate, `(k*d - b*W) / (k*d)`, rounded **down** to the cent. Exact `Decimal` / integer arithmetic.
+- Stacked orders count as uses but add nothing to the figure: their dollars are already in `discount-misuse-v1`'s
+  figure, and the two must never be added for the same dollars.
+- Labels: ESTIMATED, `attributed` / `low`. The assumption is stated in the finding: the uses above the earlier rate
+  came from outside the audience the code was meant for, and those buyers would otherwise have paid full price. The
+  data cannot confirm either half. Never OBSERVED, never quotable.
+- No use in the block has an exact recorded amount, or the figure rounds to $0.00: the finding stays, with evidence
+  UNKNOWN and no dollar figure (and no `$` in the text).
+- The report shows the figure in the ESTIMATED column only and **never projects it to a year**: a surge is an event,
+  not a rate.
+
+## 4. Snapshot records and coverage
+
+`store_connector/coupons.py` `translate_coupon_uses(nodes, orders)` builds the records from the same read, only when
+the switch is on. Coverage gains `coupon_uses` counts (`uses`, `codes`, `uses_with_exact_amount`, `left_out` by
+reason) and `coupon-leaks-v1` as covered. When the read holds more code uses than one detect request takes (1,000),
+no records are sent and the check is listed NOT COVERED with that reason: a cut history would invent surges.
+A truncated read (oldest orders not read) is fine: each code's baseline starts at its first use inside what was read.
+
+## 5. Known limits (not tested, or not testable here)
+
+- A store's own email or ad campaign looks like a leak. That is why the cause is UNCERTAIN and the figure LOW.
+- A code mostly used on stacked orders gets a small or no figure: deliberate, to avoid counting the same dollars
+  twice.
+- The partial first day of a code's history counts as a full baseline day (at most one day in 21 or more; the
+  4x multiple dwarfs it). Stated, not corrected.
+- Shopify field meanings are from ADR 0020 S12-S18 and Lane D's `sandbox_store/plan.py`; nothing new was read from
+  shopify.dev tonight (no web tools).
+- orchestrator-go does not call this route yet (`docs/rr/wiring-lane-l.md` lists the edits), and its ledger
+  allow-list does not know entity type `discount_code`.
+- `tests/test_dollar_range.py::test_class_names_are_the_detectors_own` requires the e-commerce agents' classes to
+  equal `LeakCategory` exactly, so the new `coupon_leak` category fails it. The test is not edited; the question is
+  in `/home/claude/briefs/coupon-questions.md`.

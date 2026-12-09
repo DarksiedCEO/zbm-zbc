@@ -264,6 +264,8 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane L, Dec 8 2026 (docs/rr/coupon-leaks.md): a code redeemed far above its own earlier rate
+    COUPON_LEAK = "coupon_leak"
 
 
 class EntityType(str, Enum):
@@ -273,6 +275,8 @@ class EntityType(str, Enum):
     SUBSCRIPTION = "subscription"
     CONTRACT_TERM = "contract_term"
     PLATFORM = "platform"
+    # Lane L (docs/rr/coupon-leaks.md): one discount code across a store's orders
+    DISCOUNT_CODE = "discount_code"
 
 
 class EvidenceClass(str, Enum):
