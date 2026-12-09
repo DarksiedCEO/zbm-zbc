@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import re
 import time
@@ -31,7 +32,7 @@ from typing import Any, Callable, Optional
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 import config as config_mod
@@ -84,6 +85,57 @@ def forbidden_keys(obj: Any, path: str = "", depth: int = 0) -> list[str]:
         for v in obj[:10_000]:
             out += forbidden_keys(v, path, depth + 1)
     return out
+
+
+# Python's own bound on the digits of an integer read from text (sys.int_info.str_digits_check_threshold's default)
+MAX_INT_DIGITS = 4300
+_REQUEST_ID = TypeAdapter(m.Id)
+
+
+def _parse_json(raw: bytes) -> tuple[Any, bool]:
+    """(the JSON value, damaged) for one request body, read as the framework reads it (UTF-8, -16 or -32), except
+    that a body with an invalid UTF-8 byte is read with U+FFFD in its place and an integer longer than
+    ``MAX_INT_DIGITS`` digits is read as text; either one makes the body ``damaged``. ``None`` for an empty body.
+    A body that is not JSON at all raises ``RequestValidationError`` (422)."""
+    if not raw:
+        return None, False
+    damaged = False
+
+    def bounded_int(digits: str):
+        nonlocal damaged
+        if len(digits.lstrip("-")) > MAX_INT_DIGITS:
+            damaged = True
+            return digits
+        return int(digits)
+
+    try:
+        try:
+            return json.loads(raw, parse_int=bounded_int), damaged
+        except UnicodeDecodeError:
+            return json.loads(raw.decode("utf-8", errors="replace"), parse_int=bounded_int), True
+    except json.JSONDecodeError as exc:
+        raise RequestValidationError([{"loc": ("body", exc.pos), "msg": "JSON decode error",
+                                       "type": "json_invalid"}]) from None
+
+
+def _voice_shaped(payload: Any) -> bool:
+    """The body is a voice-decision request at all: an object with a call object and a valid request id."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("call"), dict):
+        return False
+    try:
+        _REQUEST_ID.validate_python(payload.get("request_id"))
+    except ValidationError:
+        return False
+    return True
+
+
+def unreadable_voice_request(payload: dict) -> dict:
+    """What is kept of a voice-decision request that has a call object and a request id but is otherwise invalid:
+    the request id, the brand when it is one of ours, and the mark that nobody read the call. Nothing else of the
+    body (no forbidden value, no transcript line) is kept, logged or echoed."""
+    brand = payload.get("brand")
+    return {"request_id": payload["request_id"], "brand": brand if brand in ("zbm", "zbc") and type(brand) is str
+            else None, "unreadable": True}
 
 
 def route_limit(path: str) -> int:
@@ -347,6 +399,28 @@ def create_app(service: SupportService, settings: config_mod.Settings) -> FastAP
                 ) from None
         return parse
 
+    def voice_body(model: type[BaseModel]) -> Callable:
+        """The voice-decision route's body (AEGIS rt-gremlin R4; docs/rr/f1b-rebuild.md "Fail closed toward the
+        owner"): only a body that is not the request shape at all (not JSON, no call object, no valid request id) is
+        a 422, read with the usual strict checks. Any other invalid body (a forbidden key such as ``device``, ``ua`` or
+        ``ip`` anywhere in it, a bad brand, a transcript that is not an object, an invalid UTF-8 byte, an
+        over-long integer) is a call nobody read: it becomes ``unreadable_voice_request`` (no content, no forbidden
+        value) and the service pages Andre with VOICE_UNREADABLE_CALL. A refused emergency must never be silent."""
+        strict = body(model)
+
+        async def parse(request: Request) -> dict:
+            raw = await request.body()
+            payload, damaged = await run_in_threadpool(_parse_json, raw)
+            if not _voice_shaped(payload):
+                return strict(payload)
+            if damaged or forbidden_keys(payload):
+                return unreadable_voice_request(payload)
+            try:
+                return model.model_validate(payload).model_dump(mode="json")
+            except ValidationError:
+                return unreadable_voice_request(payload)
+        return parse
+
     def inbound_body(model: type[BaseModel]) -> Callable:
         """Sweep A (AEGIS M2): an inbound email / SMS from the gateway is read leniently (models._lenient_inbound) and
         has no forbidden-key scan: unknown fields are dropped before validation and never stored, so a gateway field
@@ -446,7 +520,7 @@ def create_app(service: SupportService, settings: config_mod.Settings) -> FastAP
         return svc.record_call(who, req)
 
     @app.post("/svc/v1/calls/voice-decision", dependencies=auth, status_code=201)
-    def voice_decision(req: dict = Depends(body(m.VoiceDecisionIn)),
+    def voice_decision(req: dict = Depends(voice_body(m.VoiceDecisionIn)),
                        who: str = Depends(caller("voice_gateway"))) -> dict:
         """RR-F1b: one answered call through the voice brain and the summarizer; pages and CHECK NOW alert Andre."""
         return svc.voice_decision(who, req)

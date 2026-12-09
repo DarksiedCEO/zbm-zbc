@@ -309,6 +309,15 @@ def _unmarked(text: str) -> str:
                    unicodedata.category(c) not in ("Pi", "Pf", "Cf", "So", "Sk")).strip()   # emoji too
 
 
+def _without_trailing_marks(text: str) -> str:
+    """The text with its trailing run of non-alphanumeric characters (what ``[\\W_]+$`` matched) removed, scanned
+    from the end: linear (rt-siphon: the anchored regex retried from every start and was quadratic)."""
+    end = len(text)
+    while end and not text[end - 1].isalnum():
+        end -= 1
+    return text[:end]
+
+
 def _said_911(agent_text: str, previous: Optional[str] = None) -> Optional[str]:
     """"urgent" when the receptionist told the caller to call 911: the whole trusted turn is exactly one of the
     instruction's fixed forms and the receptionist's turn before it ended a sentence. Anything said with it ("In an
@@ -324,7 +333,7 @@ def _said_911(agent_text: str, previous: Optional[str] = None) -> Optional[str]:
     # only a single "." or "!" (or "!!", which "‼" folds to) ends the turn; any other ending ("...", " —", ";", ":",
     # "!!!", none) may be a
     # cut-off or a sentence that goes on, so the fixed form then raises CHECK NOW (AEGIS rounds 13-14)
-    core = re.sub(r"[\W_]+$", "", text)
+    core = _without_trailing_marks(text)
     ended = re.fullmatch(r"(?:\.|!{1,2})", text[len(core):].strip()) is not None   # "‼" is "!!" once folded
     text = re.sub(r"\s+", " ", core.replace(",", " ")).strip() + "."
     if _SAID_911.fullmatch(text) is None:
@@ -565,8 +574,9 @@ def _warns(text: str) -> bool:
 
 def _closer_only(text: str) -> bool:
     """A caller turn that is only a plain no or a closer from the shared closed list ("No, I'm fine", "It's not an
-    emergency"): it answers the receptionist's question and describes nothing."""
-    return lex.closer_answer(lex.fold(text))
+    emergency"), said as a statement by a readable turn: it answers the receptionist's question and describes
+    nothing. The raw turn is given, so "¿No" is read as the question it is (rt-gremlin R2)."""
+    return lex.closer_answer(text)
 
 
 def _edges(text: str, keep: int = 160) -> str:
@@ -577,11 +587,13 @@ def _edges(text: str, keep: int = 160) -> str:
 def _possible_emergency(caller_texts: list[str], unknown_text: list[str]) -> bool:
     """The CHECK NOW net over every caller turn and every unreadable-speaker turn, then over every run of
     ``WINDOW_TURNS`` consecutive caller turns read together (hesitation-only turns skipped, long turns by their ends,
-    so the work stays linear in the transcript)."""
-    texts = [_fold(x) for x in caller_texts if not _closer_only(x)]
-    if any(_warns(x) for x in texts + [_fold(x) for x in unknown_text]):
+    so the work stays linear in the transcript). Every turn is read through ``lex.cue_fold``, the one normalization
+    the voice brain reads its cues through too (AEGIS rt-gremlin R5: a soft hyphen or a zero-width space inside
+    "gunshots" hid the only alert; mojibake is repaired the same way, R1)."""
+    texts = [lex.cue_fold(x) for x in caller_texts if not _closer_only(x)]
+    if any(_warns(x) for x in texts + [lex.cue_fold(x) for x in unknown_text]):
         return True
-    words = [x for x in texts if lex.without_hesitations(lex.fold(x))]
+    words = [x for x in texts if lex.without_hesitations(x)]
     return any(_warns(" ".join(_edges(x) for x in words[i:i + WINDOW_TURNS]))
                for i in range(max(0, len(words) - 1)))
 

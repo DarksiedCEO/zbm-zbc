@@ -1973,19 +1973,23 @@ class SupportService:
         the summary text is kept in the body store (the log and the ledger hold its hash only), and every alert the
         decision raises (a page, a CHECK NOW, an angry caller) is recorded and sent on the alert port. A call the
         brain or the summarizer refuses (too long, malformed, a transcript that disagrees with the call) pages Andre
-        with no content (``VOICE_UNREADABLE_CALL``, finding LE-4) and answers ``refused: true``. The response holds
-        ids and codes only: no name, number or line of the call. Idempotent on (caller, request_id)."""
+        with no content (``VOICE_UNREADABLE_CALL``, finding LE-4) and answers ``refused: true``; so does a body the
+        route could not validate (``body["unreadable"]``: a forbidden key, a bad brand, a damaged byte; AEGIS
+        rt-gremlin R4), of which only the request id and a known brand reach this method. The response holds ids and
+        codes only: no name, number or line of the call. Idempotent on (caller, request_id)."""
         with self.lock:
             self._gate()
-            target = f"{body['brand']}:voice"
+            target = f"{body['brand'] or 'unknown'}:voice"
             prev = self._idem(actor, "voice_decision", target, body)
             if prev is not None:
                 return prev
             cid = self._did("cal", actor, "voice_decision", target, body["request_id"])
-            try:
-                decision = voice_pipeline.decide(body["call"], body["transcript"])
-            except ValueError:
-                decision = None
+            decision = None
+            if not body.get("unreadable"):
+                try:
+                    decision = voice_pipeline.decide(body["call"], body["transcript"])
+                except ValueError:
+                    decision = None
             if decision is None:
                 code = voice_pipeline.UNREADABLE
                 effects = [self._alert_effect(code, cid, cid)]

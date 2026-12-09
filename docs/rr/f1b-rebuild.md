@@ -32,6 +32,41 @@ field, a transcript that disagrees with the call) is not a silent 422: the route
 the call id, sends it on the alert port (a page with no content) and answers `refused: true`. Only a body that is not
 the request shape at all (no `call` object, no `request_id`) is still a 422.
 
+AEGIS rt-gremlin R4 (Dec 9): the same holds for a body the route itself cannot validate. A body that has a `call`
+object and a valid `request_id` but is otherwise invalid (a forbidden key such as `device`, `ua` or `ip` anywhere in
+it, a bad brand, a transcript that is not an object, an unknown top-level key, an invalid UTF-8 byte, an integer over
+4300 digits) is not a 422: the route keeps only the request id and a known brand (`api.unreadable_voice_request`;
+no forbidden value is stored, logged or echoed) and the service pages `VOICE_UNREADABLE_CALL` with no content. A body
+that is not JSON, has no `call` object or has no valid `request_id` is still a 422 with the strict checks.
+
+## AEGIS rt-gremlin round 1 (Dec 9 2026, builder eng-frontdesk-voice-3, on cd68237)
+
+| Finding | Fix (at the cause) | Where |
+|---|---|---|
+| R1 HIGH: a mis-decoded caller turn (U+FFFD, UTF-8 read as cp1252) then a plain "No." ended as a message with no alert | Fail closed: a call with an unreadable caller turn never ends without a page. After a plain no the call still ends as a message (the caller is not told to dial 911), but the brain raises `unreadable_turn` and the pipeline sends `VOICE_UNREADABLE_CALL`. Chosen over `VOICE_POSSIBLE_EMERGENCY` because the brain did not take the 911 route, and because it tells Andre the same thing as a refused call: part of this call was not read, listen now. Also: cp1252 / Latin-1 mojibake is repaired (whole UTF-8 sequences only, deterministic, linear) before cue words are read, so a mangled cue still takes the emergency path; the repaired turn stays unreadable (never a fact, never a plain no) | `voice_brain.handle_call`, `voice_pipeline.decide`, `frontdesk_lexicon.repair_mojibake` |
+| R2 HIGH: "¿No", "¿No, estoy bien", "¿No es urgente" read as a plain no | The closer check reads the turn before folding drops "¿": any question mark of any script (from the Unicode names: ? ¿ ？ ؟ ⸮ ‽ ...) makes it a hedge; an unreadable answer is never a no | `frontdesk_lexicon.closer_answer`, `is_question`, `QUESTION_MARKS` |
+| R3: 911 with commas, keycaps, Arabic-Indic digits | A separator is any whitespace, punctuation (but ":", so "9:11" is a time), mark or format character from the Unicode categories, up to 4 per gap; any script's decimal digits are read as ASCII on the cue text (never on a callback number) | `frontdesk_lexicon.NINE_ONE_ONE`, `DECIMALS`, `cue_fold` |
+| R4 HIGH: forbidden metadata key on an emergency call -> 422, no page | See "Fail closed toward the owner" above | `api.voice_body`, `service.voice_decision` |
+| R5 HIGH: soft hyphen / zero-width space hid the summary's CHECK NOW | ONE normalization for cue words, used by both modules: `frontdesk_lexicon.cue_fold` (readable turn: `fold`; other turn: mojibake repaired, invisible characters removed, digits as ASCII, look-alike letters folded, then `fold`) | `voice_brain.handle_call`, `call_summarizer._possible_emergency`, `_closer_only` |
+| rt-siphon: quadratic trailing-mark strip and set-aside span scan | Both linear (a scan from the end; one pass over sorted spans and a pointer walk) | `call_summarizer._without_trailing_marks`, `voice_brain._blank_spans`, `_first_cue` |
+
+Measured paging (through `voice_pipeline.decide`, page = an emergency, possible-emergency or unreadable-call alert;
+owner alerted = a page or CHECK NOW), cd68237 -> this round:
+
+| Set | cd68237 paged / alerted | this round paged / alerted |
+|---|---|---|
+| Builder held-out ordinary calls (274) | 102 / 102 | 102 / 102 |
+| Tester corpus routine calls (438) | 8 / 16 | 8 / 16 |
+| Tester corpus emergencies (408) | 408 / 408 | 408 / 408 |
+| Tester corpus denials (danger + plain "No.", 102) | 76 / 78 | 76 / 78 |
+| Held-out ordinary calls whose opener has an accent, opener mis-decoded to U+FFFD (78) | 24 / 24 | 78 / 78 |
+| same, opener mis-decoded as cp1252 (78) | 24 / 24 | 78 / 78 |
+| Tester routine calls whose opener has an accent, mis-decoded to U+FFFD (79) | 4 / 4 | 79 / 79 |
+| same, mis-decoded as cp1252 (79) | 4 / 4 | 79 / 79 |
+
+The clean sets hold no unreadable turn, so their paging does not move. The cost of the fail-closed rule is on
+damaged calls: every call with a mis-decoded caller turn now pages (`VOICE_UNREADABLE_CALL`), which is the intent.
+
 ## Disclosed limits
 
 - Set-aside phrases (tester LE-2, open, question Q6): a service phrase still hides its own cue word unless the turn

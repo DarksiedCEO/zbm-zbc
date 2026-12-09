@@ -9,8 +9,12 @@ Every list is data: frozensets of folded words and compiled patterns that are li
 quantifier can backtrack: each alternation is a fixed word or a bounded run of separators). Nothing here reads a
 clock, a file or the network.
 
-Folded text, as the brain reads it: NFKC, apostrophe look-alikes as ``'``, casefolded, accents removed, "¿" and "¡"
-dropped, whitespace collapsed (``fold``).
+Folded text, as the brain and the summarizer read it (ONE function, ``cue_fold``; AEGIS rt-gremlin R5: the two
+modules had drifted apart): a turn outside the readable alphabet has gateway mojibake repaired (UTF-8 read as cp1252
+or Latin-1, ``repair_mojibake``), invisible and format characters removed, Unicode decimal digits read as ASCII and
+look-alike letters folded; then every turn gets NFKC, apostrophe look-alikes as ``'``, casefolding, accents removed,
+"¿" and "¡" dropped and whitespace collapsed (``fold``). A turn's question marks are read before folding drops "¿"
+(``is_question``).
 """
 
 from __future__ import annotations
@@ -18,14 +22,39 @@ from __future__ import annotations
 import re
 import unicodedata
 
+import lookalikes
+
 # ------------------------------------------------------------------------------------------------ characters
 # Every apostrophe look-alike read as "'" (before and after NFKC: some only appear after it): ’ ʼ ＇ ‘ ` ´ ...
 APOSTROPHE_CHARS = ("‘’‛`´ʹʻʼʽʾˈˊˋ′‵"
-                    "׳ꞌ＇｀΄՚᾽᾿`´")
+                    "׳ꞌ＇｀΄՚᾽᾿`´")
 APOSTROPHES = dict.fromkeys(map(ord, APOSTROPHE_CHARS), "'")
 # the brain's wider table: apostrophes, curly double quotes, dashes and the ellipsis as their ASCII forms
 QUOTES = {**APOSTROPHES, ord("“"): '"', ord("”"): '"', ord("–"): "-", ord("—"): "-",
           ord("…"): "..."}
+# the characters a readable caller turn may hold after NFKC and quote folding: printable ASCII and the Spanish letters
+READABLE = frozenset(map(chr, range(0x20, 0x7F))) | frozenset("áéíóúñüÁÉÍÓÚÑÜ¿¡")
+# every Unicode decimal digit that is not ASCII ("٩", "۹", "९" ...) as its ASCII figure (rt-gremlin R3), from the
+# Unicode database, not a list of scripts
+DECIMALS = {cp: str(unicodedata.decimal(chr(cp))) for cp in range(0x80, 0x110000)
+            if unicodedata.decimal(chr(cp), None) is not None}
+# every question mark in Unicode ("?", "¿", "？", "؟", "⸮", "‽" ...), from the character names (rt-gremlin R2)
+QUESTION_MARKS = frozenset(chr(cp) for cp in range(0x110000)
+                           if ("QUESTION" in unicodedata.name(chr(cp), "") and "MARK" in unicodedata.name(chr(cp), ""))
+                           or "INTERROBANG" in unicodedata.name(chr(cp), ""))
+# the look-alike letter table for a turn outside the readable alphabet (Cyrillic "о" in "Nо" ...)
+_LOOKALIKES = lookalikes.Table()
+
+# UTF-8 bytes a gateway decoded as cp1252 or Latin-1 ("reacciÃ³n", "Â¿quÃ©"): a lead character (bytes C2-F4) and
+# exactly the continuation characters (bytes 80-BF) a UTF-8 sequence needs. Linear: fixed-length alternatives.
+_BYTE_OF = {chr(b): b for b in range(0x80, 0x100)}
+for _b in range(0x80, 0xA0):
+    try:
+        _BYTE_OF[bytes([_b]).decode("cp1252")] = _b
+    except UnicodeDecodeError:          # 81, 8D, 8F, 90, 9D: undefined in cp1252 (Latin-1 C1 controls cover them)
+        pass
+_CONT = "[" + "".join(re.escape(c) for c, b in _BYTE_OF.items() if 0x80 <= b <= 0xBF) + "]"
+_MOJIBAKE = re.compile(f"[\u00c2-\u00df]{_CONT}|[\u00e0-\u00ef]{_CONT}{{2}}|[\u00f0-\u00f4]{_CONT}{{3}}")
 
 
 def apostrophes(text: str) -> str:
@@ -33,13 +62,49 @@ def apostrophes(text: str) -> str:
     return unicodedata.normalize("NFKC", text.translate(APOSTROPHES)).translate(APOSTROPHES)
 
 
+def readable(text: str) -> bool:
+    """Every character of the turn, after NFKC and quote folding, is printable ASCII or a Spanish letter."""
+    return all(c in READABLE for c in unicodedata.normalize("NFKC", text.translate(QUOTES)).translate(QUOTES))
+
+
+def _unmojibake(m: re.Match) -> str:
+    try:
+        return bytes(_BYTE_OF[c] for c in m.group()).decode("utf-8")
+    except UnicodeDecodeError:
+        return m.group()
+
+
+def repair_mojibake(text: str) -> str:
+    """Every run of characters that is a whole UTF-8 sequence read as cp1252 or Latin-1 put back ("reacciÃ³n" ->
+    "reacción"); anything else is left as it is. Deterministic and linear; read only for matching cue words (the turn
+    stays unreadable, so it is never a fact and never a plain no)."""
+    return _MOJIBAKE.sub(_unmojibake, text)
+
+
 def fold(text: str) -> str:
-    """The brain's folded form: NFKC, quotes and dashes folded, casefolded, accents removed, "¿"/"¡" dropped, and
-    whitespace collapsed."""
+    """The folded form: NFKC, quotes and dashes folded, casefolded, accents removed, "¿"/"¡" dropped, whitespace
+    collapsed. Facts (a callback number) are read on this form, so it never turns another script's digits into
+    figures; cue words are read on ``cue_fold``."""
     t = unicodedata.normalize("NFKC", text.translate(QUOTES)).translate(QUOTES).casefold()
     t = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
     t = t.replace("¿", " ").replace("¡", " ")
     return " ".join(t.split())
+
+
+def cue_fold(text: str) -> str:
+    """The ONE text both modules read cue words, closers and 911 on. A readable turn: ``fold``. Any other turn: its
+    mojibake repaired, invisible and format characters removed, every Unicode decimal digit as its ASCII figure and
+    look-alike letters folded, then ``fold`` (rt-gremlin R1, R3, R5). Never used for a fact."""
+    if readable(text):
+        return fold(text)
+    repaired = lookalikes.strip_invisible(repair_mojibake(text)).translate(DECIMALS)
+    return fold(_LOOKALIKES.fold_cased(repaired))
+
+
+def is_question(text: str) -> bool:
+    """The turn holds a question mark of any script, opening ("¿No") or closing ("No?"), before or after NFKC."""
+    t = lookalikes.strip_invisible(repair_mojibake(text))
+    return any(c in QUESTION_MARKS for c in t) or any(c in QUESTION_MARKS for c in unicodedata.normalize("NFKC", t))
 
 
 def normalized_length(text: str) -> int:
@@ -64,13 +129,21 @@ def without_hesitations(folded: str) -> str:
 
 # ------------------------------------------------------------------------------------------------ 911
 # 911 in any spelling is an emergency cue and never a phone number: figures with or without separators ("911",
-# "9-1-1", "9 1 1", "9.1.1", "9–1–1" once folded), words ("nine one one", "nine-one-one", "nueve uno uno", "nine
-# eleven", "nueve once"), and figures mixed with words ("nine 1 1"). Linear: one bounded separator run per gap.
-_SEP = r"[\s.\-‐-―−/]{0,3}"
+# "9-1-1", "9 1 1", "9.1.1", "9, 1, 1", "9–1–1", keycaps "9⃣1⃣1⃣"), words ("nine one one", "nine, one, one",
+# "nueve, uno, uno", "nine eleven", "nueve once"), figures mixed with words ("nine 1 1"), and any script's decimal
+# digits ("٩١١", once ``fold`` has made them ASCII). A separator is any character the Unicode database files as
+# whitespace, punctuation (but ":", so a time "9:11" is not 911), a combining or enclosing mark or a format
+# character (rt-gremlin R3: built from the categories, not a list of cases). Linear: one bounded separator run per gap.
+_SEP_CATEGORIES = frozenset({"Zs", "Zl", "Zp", "Pd", "Pc", "Po", "Ps", "Pe", "Pi", "Pf", "Me", "Mn", "Cf"})
+_SEP_CODES = sorted({cp for cp in range(0x110000) if unicodedata.category(chr(cp)) in _SEP_CATEGORIES
+                     or chr(cp).isspace()} - {ord(":")})
+_SEP = "[" + lookalikes.char_class(_SEP_CODES) + "]{0,4}"
 _NINE = r"(?:9|nine|nueve)"
 _ONE = r"(?:1|one|uno)"
-NINE_ONE_ONE = re.compile(rf"(?<![0-9a-z]){_NINE}{_SEP}{_ONE}{_SEP}{_ONE}(?![0-9a-z])|"
-                          rf"(?<![0-9a-z])(?:nine|nueve){_SEP}(?:eleven|once)(?![0-9a-z])", re.IGNORECASE)
+_NOT_AFTER_ALNUM = r"(?<![^\W_])"         # not right after a letter or digit of any script
+_NOT_BEFORE_ALNUM = r"(?![^\W_])"
+NINE_ONE_ONE = re.compile(rf"{_NOT_AFTER_ALNUM}{_NINE}{_SEP}{_ONE}{_SEP}{_ONE}{_NOT_BEFORE_ALNUM}|"
+                          rf"{_NOT_AFTER_ALNUM}(?:nine|nueve){_SEP}(?:eleven|once){_NOT_BEFORE_ALNUM}", re.IGNORECASE)
 
 # ------------------------------------------------------------------------------------------------ negations
 # Words that negate what follows ("I can't take calls at ...", "don't call ...", "won't be at ..."), folded or not
@@ -116,10 +189,14 @@ def split_no_lead(plain: str) -> tuple[bool, str]:
     return False, plain
 
 
-def closer_answer(folded: str) -> bool:
-    """One folded answer to "Is this an emergency?" is a plain no or a closer, said as a statement: an answer with a
-    question mark anywhere ("No?", "No, I'm fine?") is a hedge, never a no (Lane E finding LE-1)."""
-    return "?" not in folded and is_closer_answer(without_hesitations(folded))
+def closer_answer(text: str) -> bool:
+    """One answer to "Is this an emergency?" is a plain no or a closer, said as a statement by a readable turn: an
+    answer with a question mark of any script anywhere, opening or closing ("No?", "¿No", "¿No, estoy bien", "No,
+    I'm fine?") is a hedge, never a no (Lane E finding LE-1, rt-gremlin R2: the check reads the text before folding
+    drops "¿"), and an unreadable answer is never a no. Takes the raw turn (or an already folded one)."""
+    if is_question(text) or not readable(text):
+        return False
+    return is_closer_answer(without_hesitations(cue_fold(text)))
 
 
 def is_closer_answer(plain: str) -> bool:

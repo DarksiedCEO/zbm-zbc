@@ -8,14 +8,18 @@ Branch `claude/rr-frontdesk-voice-1-20261208` (builder eng-frontdesk-voice-1). D
 serve.py (uvicorn launcher, 127.0.0.1:8460)
   -> api.create_app (behind api._wrap: body limits, JSON only, forbidden-key scan)
      POST /svc/v1/calls/voice-decision            Bearer service token + X-SVC-Caller-Token = voice_gateway only
+       api.voice_body: not JSON / no call object / no valid request_id -> 422 (strict checks); any other invalid
+       body (forbidden key, bad brand, transcript not an object, bad byte) -> {request_id, brand, unreadable} only
        models.VoiceDecisionIn (strict: request_id, brand, call, transcript)
   -> service.SupportService.voice_decision         idempotent on (voice_gateway, voice_decision, <brand>:voice, request_id)
   -> voice_pipeline.decide (pure)
        -> voice_brain.handle_call(call)            the call's decision: intent, route, alerts (emergency / possible_emergency)
-       -> transcript caller turns == call turns    else ValueError -> 422 INVALID, nothing recorded
+       -> transcript caller turns == call turns    else ValueError -> VOICE_UNREADABLE_CALL page, no content (LE-4)
        -> call_summarizer.summarize(transcript)    the owner's summary: need, urgency, CHECK NOW, next action
-       -> alert codes: VOICE_EMERGENCY | VOICE_POSSIBLE_EMERGENCY | VOICE_CHECK_NOW (+ ESCALATION_COMPLAINT)
-       (both read frontdesk_lexicon: greetings, hesitations, apostrophes, 911 spellings, negations, closers)
+       -> alert codes: VOICE_EMERGENCY | VOICE_POSSIBLE_EMERGENCY | VOICE_UNREADABLE_CALL (an unreadable caller
+          turn, rt-gremlin R1) | VOICE_CHECK_NOW (+ ESCALATION_COMPLAINT)
+       (both read frontdesk_lexicon: greetings, hesitations, apostrophes, 911 spellings, negations, closers, and
+        cue words through the one function frontdesk_lexicon.cue_fold)
   -> storage (service._commit, fail closed at each step)
        body store: the summary text (by sha256; the log and ledger hold the hash only)
        ledger (ledger-rust contract): typed events (contact_new, ticket_new, call_new, alert_raised) + log anchor

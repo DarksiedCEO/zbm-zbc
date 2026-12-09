@@ -88,8 +88,11 @@ Hard rules, each enforced in code (spec RR-F1 and the front-desk shared rules):
 - **Input**: malformed input raises ``ValueError`` and nothing else; exact types (``type(x) is str``, a bool is not
   an int); bounded sizes; the caller's input is never mutated. A caller turn with a character outside printable ASCII
   and the Spanish letters (after NFKC and quote folding) is unreadable: it is never used for a fact, it is outside the
-  safe list, and a call that goes on after a plain no is ``unclear`` (``unreadable_turn``); an unreadable answer to
-  the emergency question is not a plain no.
+  safe list, and a call that goes on after a plain no is ``unclear`` (``unreadable_turn``) and raises the
+  ``unreadable_turn`` alert, a page (AEGIS rt-gremlin R1: a "No." cannot vouch for words nobody could read, so a call
+  with an unreadable caller turn never ends without a page); an unreadable answer to the emergency question is not a
+  plain no. Its cue words are still read (``frontdesk_lexicon.cue_fold``: mojibake repaired, invisible characters
+  removed, look-alike letters folded).
 
 Limits (disclosed): "today" and "tomorrow" are not safe forms (only a named weekday is), so they take the safe script.
 The safe forms are fixed phrasings, so most real wordings of even a safe request fall outside the list and take the
@@ -112,7 +115,6 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 import frontdesk_lexicon as lex
-import lookalikes
 
 AGENT_ID = "rr-f1-voice-brain-v1"
 LANGUAGES = ("en", "es")
@@ -154,11 +156,10 @@ _HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])", re.ASCII)
 _PRICE = re.compile(r"0|[1-9][0-9]{0,6}", re.ASCII)
 _STATE = re.compile(r"[A-Z]{2}", re.ASCII)
 
-# characters a readable caller turn may hold after NFKC and quote folding
-_ALLOWED = frozenset(map(chr, range(0x20, 0x7F))) | frozenset("áéíóúñüÁÉÍÓÚÑÜ¿¡")
+# characters a readable caller turn may hold after NFKC and quote folding (the shared alphabet)
+_ALLOWED = lex.READABLE
 # apostrophe look-alikes (’ ʼ ＇ ...), curly double quotes, dashes and the ellipsis: the shared table (RR-F1b)
 _QUOTES = lex.QUOTES
-_FOLD = lookalikes.Table()
 
 
 def _w(*phrases: str) -> re.Pattern:
@@ -568,7 +569,7 @@ def _answer(text: str, folded: str, pack: Optional[dict]) -> Optional[str]:
     ("No, it might be", "No, my husband is acting strange", "Yes", a bare request with no "No")."""
     plain = lex.without_hesitations(folded)
     has_no, rest = lex.split_no_lead(plain)
-    if lex.closer_answer(folded):
+    if lex.closer_answer(text):
         return "no" if _no_cue(plain) else None
     raw = unicodedata.normalize("NFKC", text.translate(_QUOTES)).translate(_QUOTES)
     lead = _NO_LEAD_RAW.match(raw)
@@ -779,7 +780,7 @@ def _turns(ts) -> list[tuple[str, bool]]:
 
 # ------------------------------------------------------------------------------------------------ text
 def _readable(text: str) -> bool:
-    return all(c in _ALLOWED for c in unicodedata.normalize("NFKC", text.translate(_QUOTES)).translate(_QUOTES))
+    return lex.readable(text)
 
 
 def _fold(text: str) -> str:
@@ -791,11 +792,27 @@ _SET_ASIDE = re.compile("|".join(rf"\b{re.escape(p)}\w*" for p in NOT_DANGER))
 
 
 def _first_cue(cue: re.Pattern, text: str, spans: list[tuple[int, int]]) -> Optional[int]:
-    """The start of the first match of ``cue`` that does not lie wholly inside a set-aside span, or None."""
+    """The start of the first match of ``cue`` that does not lie wholly inside a set-aside span, or None. ``spans``
+    are sorted and do not overlap (``finditer``) and the matches come in order of their start, so one pointer walks
+    the spans once: linear (rt-siphon: every match was checked against every span)."""
+    i = 0
     for m in cue.finditer(text):
-        if not any(a <= m.start() and m.end() <= b for a, b in spans):
+        while i < len(spans) and spans[i][1] <= m.start():
+            i += 1
+        if not (i < len(spans) and spans[i][0] <= m.start() and m.end() <= spans[i][1]):
             return m.start()
     return None
+
+
+def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """The text with every span replaced by spaces of its length; linear (rt-siphon: the old per-character scan of
+    every span was quadratic)."""
+    out, at = [], 0
+    for a, b in spans:
+        out += [text[at:a], " " * (b - a)]
+        at = b
+    out.append(text[at:])
+    return "".join(out)
 
 
 def _danger(folded: str) -> Optional[str]:
@@ -806,7 +823,7 @@ def _danger(folded: str) -> Optional[str]:
     dropping" and "will it hurt him" keep their cue words (RR-F1b)."""
     spans = [(m.start(), m.end()) for m in _SET_ASIDE.finditer(folded)]
     if spans:
-        outside = "".join(" " if any(a <= i < b for a, b in spans) else c for i, c in enumerate(folded))
+        outside = _blank_spans(folded, spans)
         if DANGER_CONTEXT.search(outside) or lex.ACUTE.search(folded):
             spans = []
     hits = [(at, kind) for kind, cue in EMERGENCY_CUES for at in [_first_cue(cue, folded, spans)] if at is not None]
@@ -1086,7 +1103,7 @@ def handle_call(call: dict) -> CallRecord:
             utter.append(("reprompt", _line("reprompt", es)))
             continue
         ok = _readable(text)
-        folded = _fold(text) if ok else _fold(_FOLD.fold_cased(lookalikes.strip_invisible(text)))
+        folded = lex.cue_fold(text)         # the ONE cue text the summarizer reads too (rt-gremlin R5)
         answer = _answer(text, folded, pack) if asked and ok else None
         if answer == "no":                  # a plain no or a closer (no danger cue in it): this turn carries nothing
             asked = False
@@ -1347,7 +1364,13 @@ def handle_call(call: dict) -> CallRecord:
         {"booking": "booking_handoff", "transfer": "transfer", "message": "take_message"}.get(route, "closing")
     said.add(end)
     utter.append((end, _line(end, es, biz=biz)))
-    alerts = ("angry_caller",) if angry and intent == "complaint" else ()
+    if unreadable:
+        # fail closed (AEGIS rt-gremlin R1): a caller turn nobody could read (a gateway's "reacci\ufffdn", "reacciÃ³n",
+        # a script outside the alphabet) cannot be vouched for by a later "No.": the call still ends as a message
+        # (the caller said no), but it never ends without a page. The pipeline sends it as VOICE_UNREADABLE_CALL.
+        alerts: tuple = ("unreadable_turn",)
+    else:
+        alerts = ("angry_caller",) if angry and intent == "complaint" else ()
     return CallRecord(call_id, lang, persona, intent, route, lead, continuity, tuple(disclosures),
                       tuple(sorted(said)), tuple(answers), tuple(sorted(refusals)), alerts, None, tuple(utter))
 

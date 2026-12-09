@@ -12,6 +12,13 @@ no clock, no network, no storage; ``service.SupportService.voice_decision`` stor
 4. The alerts for the owner, as reason codes (``reasons.CODES``), most urgent first:
    - ``VOICE_EMERGENCY``: the brain heard a danger cue (911 route, "emergency" alert);
    - ``VOICE_POSSIBLE_EMERGENCY``: the brain paged after the emergency question (``possible_emergency``);
+   - ``VOICE_UNREADABLE_CALL``: a caller turn could not be read (the brain's ``unreadable_turn`` alert: a gateway
+     mis-decode such as U+FFFD or UTF-8 read as cp1252, an emoji, another script) and the caller then said a plain
+     no (AEGIS rt-gremlin R1). This fails closed: a "No." answers a question about words nobody could read, so it
+     cannot release the call. It is a page, not a CHECK NOW, and it is the same code as a refused call because it
+     says the same thing to Andre: part of this call was not read, listen now. It is not
+     ``VOICE_POSSIBLE_EMERGENCY`` because the brain did not take the 911 route (the caller who said no is not told to
+     hang up and dial 911); the call still has its ticket and its summary;
    - ``VOICE_CHECK_NOW``: the brain did not page, but the summary is urgent or carries CHECK NOW (its broad net).
      This is defence in depth: a missed emergency is the kill condition, so the summarizer's net still reaches the
      owner even when the brain's cut let the call go on;
@@ -42,7 +49,7 @@ class VoiceDecision:
 
     @property
     def paged(self) -> bool:
-        """The brain paged the business (an emergency cue or a possible emergency)."""
+        """The owner is paged: an emergency cue, a possible emergency, or a call (or a turn of it) nobody could read."""
         return any(code in PAGE_CODES for code in self.alerts)
 
     @property
@@ -85,6 +92,8 @@ def decide(call: dict, transcript: dict) -> VoiceDecision:
         alerts.append("VOICE_EMERGENCY")
     elif "possible_emergency" in record.alerts:
         alerts.append("VOICE_POSSIBLE_EMERGENCY")
+    elif "unreadable_turn" in record.alerts:
+        alerts.append(UNREADABLE)
     elif summary.urgency == "emergency" or summary.possible_emergency:
         alerts.append("VOICE_CHECK_NOW")
     if "angry_caller" in record.alerts:
