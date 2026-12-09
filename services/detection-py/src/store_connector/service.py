@@ -20,8 +20,8 @@
 Coupon checks (docs/rr/coupon-leaks.md): only when the service was built with ``coupon_checks_enabled`` (environment
 ``RR_STORE_COUPON_CHECKS_ENABLED=1``; default off). No new scope and no new query field: the orders already read are
 also turned into discount-code use records (``store_connector.coupons``); the snapshot gains a ``coupon_uses`` list,
-the coverage note a ``coupon_uses`` count object and ``coupon-leaks-v1`` (covered, or not with the reason). Off, the
-snapshot is exactly as before.
+the coverage note a ``coupon_uses`` count object and ``coupon-leaks-v1`` (covered, or not with the reason), and the
+status a ``coupon_checks: true`` key. Off, the snapshot and the status are exactly as before.
 
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
@@ -181,8 +181,10 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
+        # integration X2: the key exists only when the coupon switch is on, so a switch-OFF status is main's
+        coupons = {"coupon_checks": True} if self._coupons_enabled else {}
         return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "coupon_checks": self._coupons_enabled,
+                "budget": conn.budget.model_dump(), **coupons,
                 "snapshot_id": snap.snapshot_id if snap else None,
                 "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
 

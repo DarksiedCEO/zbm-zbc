@@ -191,26 +191,51 @@ def _runs(starts: list[int], window: int) -> list[tuple[int, int]]:
     return runs
 
 
+def _hot(n: int, ref_uses: int, ref_days: int, rules: CouponLeakRules, slack: int = 1) -> bool:
+    """A day of ``n`` uses runs at surge pace: at least min_rate_multiple / ``slack`` times the reference daily rate
+    and at least min_surge_uses / surge_window_days uses (a lone use in a sparse history is never a surge day).
+    ``slack`` 2 is the looser test for a day this read cannot judge: its own reference is not in the read, so a
+    day that may have been hot against it counts."""
+    return (n * ref_days * slack >= rules.min_rate_multiple * ref_uses
+            and n * rules.surge_window_days >= rules.min_surge_uses)
+
+
 def _episodes(per_day: dict[int, list[CouponUse]], as_of_day: date, rules: CouponLeakRules) -> list[Episode]:
     """Every surge episode of one code, oldest first.
 
     The onset is the oldest "hot" day of the episode's oldest breaking block: a day whose own count is at least
-    ``min_rate_multiple`` times the daily rate before that block (one exists: the block averages that much). The
-    episode runs from the onset to the later of the onset's full window and its last hot day, capped at the as-of
-    day. Every block and rate it reads lies wholly before the newest block, so onset (and the finding id) does not
-    move on the next day's scan while the surge goes on; only the figure grows with it."""
+    ``min_rate_multiple`` times the daily rate before that block, at surge pace (``_hot``; one exists: the block
+    averages that much). The episode runs from the onset to the later of the onset's full window and its last hot
+    day, capped at the as-of day. Every block and rate it reads lies wholly before the newest block, so onset (and the finding id) does not
+    move on the next day's scan while the surge goes on; only the figure grows with it.
+
+    The read's start (LL11-F5): a store read covers only the last N days, so each day the oldest day leaves it and
+    the oldest blocks lose the baseline they are judged on. A block start is judged only with min_baseline_days and
+    min_baseline_uses before the block; the days older than every judged block's reach cannot show a breaking
+    block. If one of the ``surge_window_days`` days just before the onset is such a day and may itself be hot
+    (``_hot`` with slack 2: surge pace, and half the multiple against this episode's reference), the surge may
+    have begun before this read can judge it: the episode is not reported at all (never under a later onset day,
+    which would be a new finding id re-claiming the same uses' dollars). A day inside a surge has
+    surge-pace days right before it, so once the true onset rolls out of judgement the episode goes silent instead
+    of being re-labelled."""
     oldest = max(per_day)
     w = rules.surge_window_days
     counts = [len(per_day.get(i, ())) for i in range(oldest + 1)]
     suffix = [0] * (oldest + 2)
     for i in range(oldest, -1, -1):
         suffix[i] = suffix[i + 1] + counts[i]
+    judged = [s for s in range(oldest + 1) if oldest - (s + w) + 1 >= rules.min_baseline_days
+              and suffix[s + w] >= rules.min_baseline_uses]
+    reach = (max(judged) + w - 1) if judged else -1          # the oldest day any judged block covers
     out: list[Episode] = []
     for first, last in _runs(_breaking_starts(counts, suffix, rules), w):
         ref_days = oldest - (first + w) + 1
         ref_uses = suffix[first + w]
-        hot = [i for i in range(last, first + w) if counts[i] * ref_days >= rules.min_rate_multiple * ref_uses]
+        hot = [i for i in range(last, first + w) if _hot(counts[i], ref_uses, ref_days, rules)]
         onset = max(i for i in hot if i >= first)
+        if any(_hot(counts[j], ref_uses, ref_days, rules, slack=2)
+               for j in range(max(onset, reach) + 1, min(oldest, onset + w) + 1)):
+            continue                                          # the onset may be older than this read can judge
         end = max(0, min(min(hot), onset - w + 1))
         uses = tuple(u for i in range(end, onset + 1) for u in sorted(per_day.get(i, ()), key=lambda u: u.order_id))
         out.append(Episode(start=as_of_day - timedelta(days=onset), end=as_of_day - timedelta(days=end),

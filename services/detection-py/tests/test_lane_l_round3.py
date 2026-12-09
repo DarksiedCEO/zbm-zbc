@@ -12,8 +12,6 @@ from datetime import timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-import pytest
-
 from _store_fakes import NOW
 from agents import coupon_leaks as cl
 from test_lane_l_support import at, use
@@ -46,20 +44,16 @@ def _daily_read(records: list[CouponUse], shift: int) -> list:
     return detect(window, as_of=as_of)
 
 
-def test_a_long_surge_under_a_rolling_store_read_moves_its_onset():
-    # Pins the defect's shape (passes today): ids and dollars of the three findings one ledger would keep.
+def test_a_long_surge_under_a_rolling_store_read_goes_silent_instead_of_moving_its_onset():
+    # Was the defect's shape (eng-leak-36 re-pinned it after the LL11-F5 fix): scan 34 re-labelled the surge
+    # 2026-10-21 ($533.33) and scan 36 2026-10-23 ($384.76), re-claiming uses 2026-10-20 already held ($670.90).
     records = _long_running()
     assert [_brief(f) for f in _daily_read(records, 33)] == [
         ("2026-10-20", "72 times in the 12 days 2026-10-20 to 2026-10-31", "670.90")]
-    assert [_brief(f) for f in _daily_read(records, 34)] == [
-        ("2026-10-21", "60 times in the 10 days 2026-10-21 to 2026-10-30", "533.33")]
-    assert [_brief(f) for f in _daily_read(records, 36)] == [
-        ("2026-10-23", "48 times in the 8 days 2026-10-23 to 2026-10-30", "384.76")]
+    assert _daily_read(records, 34) == []
+    assert _daily_read(records, 36) == []
 
 
-@pytest.mark.xfail(strict=True, reason="LL11-F5: under the default rolling 60-day store read, a surge still in view "
-                                       "~34 days after onset gets a new onset label (new finding id) that re-claims "
-                                       "the same uses' dollars")
 def test_a_long_surge_keeps_one_finding_id_while_the_store_read_rolls_forward():
     records = _long_running()
     labels = {f.period_label for shift in range(38) for f in _daily_read(records, shift)}

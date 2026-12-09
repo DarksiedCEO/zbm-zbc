@@ -263,7 +263,7 @@ def test_switch_off_keeps_the_snapshot_byte_for_byte(tmp_path):
     snap = json.loads(off.snapshot("acme"))
     assert set(snap) == {"client_id", "snapshot_id", "data_source", "orders", "coverage"}
     assert "coupon_uses" not in snap["coverage"] and cl.AGENT_ID not in snap["coverage"]["agents"]
-    assert off.status("acme")["coupon_checks"] is False
+    assert "coupon_checks" not in off.status("acme")            # switch off: main's status keys (integration X2)
 
 
 def test_switch_on_adds_records_counts_coverage_and_a_ledger_count(tmp_path):

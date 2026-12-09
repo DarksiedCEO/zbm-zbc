@@ -54,8 +54,16 @@ Input: one `CouponUse` record per (order, code) the snapshot carries (`zbm_schem
     the previous breaking block belongs to the same episode. **An episode ends** once a full window of consecutive
     block start days (7 by default) passes with no breaking block; a later break starts a new episode.
   - **Onset** = the oldest *hot* day of the episode's oldest breaking block, where a day is hot when its own count
-    is at least `min_rate_multiple` times the daily rate before that block (`count * d0 >= multiple * b0`). One
-    always exists (the block averages that much).
+    is at least `min_rate_multiple` times the daily rate before that block (`count * d0 >= multiple * b0`) and at
+    least `min_surge_uses / surge_window_days` (surge pace: a lone use in a sparse history is never hot). One always
+    exists (the block averages that much on at least one day).
+  - **The read's start (LL11-F5).** A block is judged only with `min_baseline_days` and `min_baseline_uses` before
+    it in the read, so the days older than every judged block's reach cannot show a breaking block. If one of the
+    `surge_window_days` days just before the onset is such a day and may itself be hot (surge pace, and at least
+    half the multiple against the reference rate, since its own reference is not in the read), the surge may have
+    begun before the read can judge it and the episode is **not reported**: never re-labelled under a later day
+    (a new finding id re-claiming the same uses' dollars). Under the default rolling 60-day store read a long
+    surge's finding keeps its onset id until about 32 days after onset, then goes silent.
   - The episode runs from the onset to the later of (onset + `surge_window_days` - 1) and its last hot day,
     capped at the as-of day. `period_label` = the onset day (`YYYY-MM-DD`), so the finding id stays the same on
     every later scan while the surge goes on: everything the onset depends on lies wholly before the newest block.
@@ -110,10 +118,12 @@ A truncated read (oldest orders not read) is fine: each code's baseline starts a
 - A code mostly used on stacked orders gets a small or no figure: deliberate, to avoid counting the same dollars
   twice.
 - A store read whose window rolls forward (the oldest orders drop out of each day's read) moves each code's first
-  use in the read, so the baselines, and in rare cases an episode's onset, can change between scans. Not observed in
-  the tests; recorded as a limit.
-- A low earlier rate (under one use in four days with the default 4x) makes a single ordinary use a hot day, so an
-  onset can sit a few days before the visible burst. Stable, and conservative for the figure (more expected uses).
+  use in the read, so the baselines change between scans and the figure of one finding id moves with them. When
+  the onset rolls out of judgement the episode goes silent (above). Residual, measured (eng-leak-36, 300 random
+  single surges, daily 60-day reads over 80 days): 6 of 300 still show two ids over overlapping days (was 190),
+  all where a block's verdict sits on the rate threshold and the rolling whole-history baseline flips it, or where
+  an episode splits in two the same way; never more dollars than recorded (was 5 of 300). Removing it needs a
+  fixed-length reference before each block (Lane Q's rule), a change to this spec's baseline: open.
 - The partial first day of a code's history counts as a full baseline day (at most one day in 21 or more; the
   4x multiple dwarfs it). Stated, not corrected.
 - Shopify field meanings are from ADR 0020 S12-S18 and Lane D's `sandbox_store/plan.py`; nothing new was read from
