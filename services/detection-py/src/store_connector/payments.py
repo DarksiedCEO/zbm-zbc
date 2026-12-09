@@ -15,6 +15,9 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+from pydantic import ValidationError
+
+from zbm_schema.money import MAX_MONEY
 from zbm_schema.payments import AmountBasis, OrderPaymentState, PaymentState
 
 from . import shopify_models as m
@@ -82,6 +85,9 @@ def _merchandise_net(n: m.OrderNode) -> tuple[AmountBasis, Decimal | None]:
         if price is None:
             return AmountBasis.MONEY_FORMAT, None
         gross += price * li.quantity
+        if gross > MAX_MONEY:
+            # FP-T1: checked per line, so the sum never grows past what Decimal's 28 digits hold exactly
+            return AmountBasis.OUT_OF_RANGE, None
     if n.totalDiscountsSet is None:
         return AmountBasis.NO_DISCOUNT_TOTAL, None
     discounts = _usd(n.totalDiscountsSet.shopMoney)
@@ -91,6 +97,18 @@ def _merchandise_net(n: m.OrderNode) -> tuple[AmountBasis, Decimal | None]:
     if net <= 0:
         return AmountBasis.NOT_POSITIVE, None
     return AmountBasis.EXACT, net
+
+
+def _first_copies(nodes: list) -> list:
+    """Each order id once, its first copy in the read (as ``translate`` keeps it): FP-T2, an order read twice with
+    two statuses (paged reads are not a transaction) must not be both analysed as paid and reported as unpaid."""
+    seen: set[str] = set()
+    out = []
+    for n in nodes:
+        if n.legacyResourceId not in seen:
+            seen.add(n.legacyResourceId)
+            out.append(n)
+    return out
 
 
 def _paid_index(nodes: list) -> dict[Signature, list[datetime]]:
@@ -118,20 +136,19 @@ def _first_paid_after(index: dict[Signature, list[datetime]], n: m.OrderNode) ->
 
 def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
     """(one record per order in a checked payment state, aggregate counts for the coverage note)."""
-    index = _paid_index(nodes)
+    unique = _first_copies(nodes)
+    first = {id(n) for n in unique}
+    index = _paid_index(unique)
     records: list[OrderPaymentState] = []
     left_out: Counter = Counter()
     by_status: Counter = Counter()
-    seen: set[str] = set()
     for n in nodes:
         state = CHECKED_STATES.get(n.displayFinancialStatus or "")
         if state is None:
             continue
-        oid = f"shopify-order-{n.legacyResourceId}"
-        if oid in seen:
+        if id(n) not in first:
             left_out["duplicate_in_read"] += 1
             continue
-        seen.add(oid)
         if n.test:
             left_out["test_order"] += 1
             continue
@@ -142,9 +159,14 @@ def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
             left_out["money_format_or_currency"] += 1
             continue
         basis, net = _merchandise_net(n)
-        records.append(OrderPaymentState(order_id=oid, placed_at=n.createdAt, financial_status=state,
-                                         amount_basis=basis, merchandise_net_usd=net,
-                                         same_items_paid_at=_first_paid_after(index, n)))
+        try:
+            record = OrderPaymentState(order_id=f"shopify-order-{n.legacyResourceId}", placed_at=n.createdAt,
+                                       financial_status=state, amount_basis=basis, merchandise_net_usd=net,
+                                       same_items_paid_at=_first_paid_after(index, n))
+        except (ValidationError, ValueError):
+            left_out["schema_refused"] += 1      # one order the record cannot hold never fails the whole read
+            continue
+        records.append(record)
         by_status[state.value] += 1
     counts = {
         "orders_checked": len(records),

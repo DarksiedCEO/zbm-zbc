@@ -45,7 +45,9 @@ state (`zbm_schema/payments.py`, `OrderPaymentState`). Nothing about a person is
   checked order is in the same read even when the read was cut short.
 
 Left out of the records, and counted in `coverage.payments.left_out`: test orders, cancelled orders, non-USD orders,
-duplicate ids in one read. The coverage note lists `failed-payments-v1` as covered, with the counts per status.
+a second copy of an order id in one read (`duplicate_in_read`: the FIRST copy is the order, whatever its status, as in
+`translate`, so an order is never both analysed as paid and reported as unpaid; tester FP-T2), and an order the record
+model refuses (`schema_refused`: one bad order never fails the whole read). The coverage note lists `failed-payments-v1` as covered, with the counts per status.
 
 ## Rules (deterministic; `as_of` is the snapshot's `coverage.taken_at`)
 
@@ -89,6 +91,7 @@ null:
 | `money_format` | a price, the refund or the discount total is not USD, negative or has more than two decimals |
 | `no_discount_total` | `totalDiscountsSet` is absent |
 | `not_positive` | the result is zero or less |
+| `out_of_range` | the running sum passes $999,999,999,999,999.99 (`zbm_schema.money.MAX_MONEY`), which no money field holds (tester FP-T1: it used to fail the whole store read) |
 
 What the figure is: the merchandise amount after the discounts Shopify recorded, before tax and shipping (neither is
 fetched), so it is at most the authorized amount. `totalDiscountsSet` may include a shipping discount; subtracting it
