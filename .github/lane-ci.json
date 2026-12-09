@@ -1,0 +1,31 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "407559ea27e372886a28c50690f4fcc6ee0cb0ae",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/revenue_anomalies.py",
+   "src/zbm_schema/revenue.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_revenue_anomalies.py",
+   "tests/test_lane_m_adversarial.py",
+   "tests/test_lane_m_e2e.py",
+   "tests/test_lane_m_gremlin_r1.py",
+   "tests/test_lane_m_gremlin_r2.py",
+   "tests/test_lane_m_mutation_kills.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
