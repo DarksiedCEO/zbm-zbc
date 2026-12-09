@@ -1,0 +1,144 @@
+"""Broken store flows agent (Lane A; docs/rr/broken-store-flows.md).
+
+Single job: find paths a shopper can take on the Online Store that cannot end in a purchase, caused by the store's
+own catalog or navigation set-up, from a read-only catalog snapshot (``zbm_schema.catalog.StoreCatalog``). Four
+deterministic checks:
+
+  BSF-1 ``bsf_dead_menu_link``        a navigation link to a deleted product/collection, or to a product that is
+                                      draft, archived or not on the Online Store (only when the product and
+                                      collection lists were read to their end);
+  BSF-2 ``bsf_empty_collection`` a navigation link to a collection with exactly zero products;
+  BSF-3 ``bsf_unbuyable_product``     a live (or menu-linked UNLISTED) product none of whose variants is available
+                                      for sale (only when every variant was read);
+  BSF-4 ``bsf_zero_price_variant``    a variant available for sale at $0.00 on a product reachable by link.
+
+No dollar figure (evidence class UNKNOWN): the catalog shows the flow is broken, not how many shoppers hit it. The
+same catalog always gives the same findings, in the same order (menu items in read order, products, variants).
+Store text (titles, handles) only ever appears inside a finding's cause; renderers escape it.
+"""
+
+from __future__ import annotations
+
+from zbm_schema import CauseCertainty, EntityType, EvidenceClass, Finding, LeakCategory, new_finding
+from zbm_schema.catalog import CatalogMenuItem, CatalogProduct, StoreCatalog
+
+AGENT_ID = "broken-store-flows-v1"
+M_DEAD_LINK = "bsf_dead_menu_link"
+M_EMPTY_COLLECTION = "bsf_empty_collection"
+M_UNBUYABLE = "bsf_unbuyable_product"
+M_ZERO_PRICE = "bsf_zero_price_variant"
+METHODOLOGY_IDS = (M_DEAD_LINK, M_EMPTY_COLLECTION, M_UNBUYABLE, M_ZERO_PRICE)
+
+_NO_FIGURE = ("No dollar figure: the catalog shows the flow is broken, not how many shoppers reached it or what they "
+              "would have bought.")
+METHODOLOGY = {
+    M_DEAD_LINK: ("BSF-1: a PRODUCT or COLLECTION navigation link whose target is not among the store's products and "
+                  "collections (read to the end of both lists), or is a product that is draft, archived or not "
+                  "published to the Online Store. " + _NO_FIGURE),
+    M_EMPTY_COLLECTION: ("BSF-2: a COLLECTION navigation link whose collection has exactly zero products (Shopify "
+                         "productsCount, precision EXACT). " + _NO_FIGURE),
+    M_UNBUYABLE: ("BSF-3: an ACTIVE product published to the Online Store, or an UNLISTED one the store navigation "
+                  "links to, every variant read, none available for sale (Shopify availableForSale). " + _NO_FIGURE),
+    M_ZERO_PRICE: ("BSF-4: a variant available for sale at a price of exactly $0.00, on a product a link can open "
+                   "(ACTIVE or UNLISTED, published to the Online Store). " + _NO_FIGURE),
+}
+
+
+def _finding(client_id: str, entity_type: EntityType, entity_id: str, methodology_id: str, cause: str) -> Finding:
+    return new_finding(
+        client_id=client_id,
+        agent_id=AGENT_ID,
+        leak_category=LeakCategory.BROKEN_STORE_FLOW,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        customer_id=client_id,                  # a catalog has no customer; the store owner is the party affected
+        cause_certainty=CauseCertainty.NAMED,
+        cause_description=cause,
+        recoverable_value=None,
+        evidence_class=EvidenceClass.UNKNOWN,
+        methodology_id=methodology_id,
+        methodology=METHODOLOGY[methodology_id],
+    )
+
+
+def _where(item: CatalogMenuItem) -> str:
+    menu = item.menu_handle or "(unnamed menu)"
+    return f'The navigation link "{item.title}" (menu {menu}, level {item.depth})'
+
+
+def _product_label(p: CatalogProduct) -> str:
+    return f"product {p.handle or p.product_id}"
+
+
+def _link_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
+    """BSF-1 and BSF-2, one per menu item, in read order."""
+    products = {p.product_id: p for p in catalog.products}
+    collections = {c.collection_id: c for c in catalog.collections}
+    lists_complete = catalog.products_complete and catalog.collections_complete
+    out: list[Finding] = []
+    for item in catalog.menu_items:
+        target = item.target_id
+        if target is None or item.type not in ("PRODUCT", "COLLECTION"):
+            continue
+        is_product = target.startswith("shopify-product-")
+        if (item.type == "PRODUCT") != is_product:
+            continue                            # a type/target mismatch is not a shape the connector produces
+        if is_product:
+            p = products.get(target)
+            if p is None:
+                if lists_complete:
+                    out.append(_finding(client_id, EntityType.MENU_ITEM, item.menu_item_id, M_DEAD_LINK,
+                                        f"{_where(item)} points to product {target}, which is not in the store's "
+                                        f"product list: shoppers who click it get a page with nothing to buy."))
+            elif not p.reachable_by_link and lists_complete:
+                state = "not published to the Online Store" if p.status in ("ACTIVE", "UNLISTED") else p.status
+                out.append(_finding(client_id, EntityType.MENU_ITEM, item.menu_item_id, M_DEAD_LINK,
+                                    f"{_where(item)} points to {_product_label(p)}, which is {state}: shoppers "
+                                    f"who click it cannot reach the product page."))
+            continue
+        c = collections.get(target)
+        if c is None:
+            if lists_complete:
+                out.append(_finding(client_id, EntityType.MENU_ITEM, item.menu_item_id, M_DEAD_LINK,
+                                    f"{_where(item)} points to collection {target}, which is not in the store's "
+                                    f"collection list: shoppers who click it get a page with nothing to buy."))
+        elif c.products_count == 0 and c.products_count_exact:
+            out.append(_finding(client_id, EntityType.MENU_ITEM, item.menu_item_id, M_EMPTY_COLLECTION,
+                                f"{_where(item)} points to collection {c.handle or c.collection_id}, which has no "
+                                f"products: shoppers who click it find nothing to buy."))
+    return out
+
+
+def _product_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
+    """BSF-3 per product, then BSF-4 per variant, in read order. BSF-3 covers live products and (LA-03) UNLISTED
+    products the store's own navigation links to: both are pages shoppers are sent to."""
+    linked = {i.target_id for i in catalog.menu_items if i.type == "PRODUCT" and i.target_id}
+    unbuyable: list[Finding] = []
+    zero_price: list[Finding] = []
+    for p in catalog.products:
+        shown = p.live or (p.reachable_by_link and p.product_id in linked)
+        if shown and p.variants_complete and p.variants and not any(v.available_for_sale for v in p.variants):
+            why = ("every variant is sold out with continue-selling off"
+                   if all(v.inventory_policy == "DENY" for v in p.variants)
+                   else "no variant is available for sale")
+            where = "live on the Online Store" if p.live else "linked from the store navigation"
+            unbuyable.append(_finding(client_id, EntityType.PRODUCT, p.product_id, M_UNBUYABLE,
+                                      f"{_product_label(p).capitalize()} is {where} but cannot be "
+                                      f"added to a cart: {why} ({len(p.variants)} variant(s))."))
+        if not p.reachable_by_link:
+            continue
+        for v in p.variants:
+            if v.available_for_sale and v.price_usd == 0:
+                zero_price.append(_finding(client_id, EntityType.PRODUCT_VARIANT, v.variant_id, M_ZERO_PRICE,
+                                           f"Variant {v.variant_id} of {_product_label(p)} is available for sale "
+                                           f"at $0.00: every unit checked out is given away."))
+    return unbuyable + zero_price
+
+
+def detect(catalogs: list[StoreCatalog], *, client_id: str) -> list[Finding]:
+    """Findings for the scanned client's catalog. Takes a list for the route's per-item runner; a scan sends exactly
+    one catalog (the client's snapshot), and more than one is refused: links must resolve against one store."""
+    if len(catalogs) != 1:
+        raise ValueError("exactly one store catalog per request")
+    (catalog,) = catalogs
+    return _link_findings(catalog, client_id) + _product_findings(catalog, client_id)

@@ -96,11 +96,19 @@ FINDING_ID_PATTERN = r"^rrf1-[0-9a-f]{40}$"
 RATE_PERCENT_PATTERN = r"^(0|[1-9][0-9]{0,2})(\.[0-9]+)?$"
 RATE_PERCENT_MAX_CHARS = 34
 
+# A store resource handle (docs/rr/broken-store-flows.md): lowercase ASCII letters, digits and hyphens only.
+HANDLE_PATTERN = r"^[a-z0-9][a-z0-9-]*$"
+
+# Revenue Recovery re-check (Lane C, Dec 8 2026): a calendar date as ISO text and a plain decimal number as text
+# (digits, at most one point). Both admit only ASCII digits, "-" and ".".
+DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+PLAIN_DECIMAL_PATTERN = r"^[0-9]{1,8}(\.[0-9]{1,4})?$"
+
 # Patterns that admit only printable ASCII no JSON encoder escapes (Python's
 # json and Go's encoding/json alike): a string matching one is at most one
 # byte per character on the wire (request_limits.py).
 ASCII_SAFE_PATTERNS = frozenset({ID_PATTERN, CLIENT_ID_PATTERN, SLUG_PATTERN, AGENT_ID_PATTERN, FINDING_ID_PATTERN,
-                                 RATE_PERCENT_PATTERN})
+                                 RATE_PERCENT_PATTERN, HANDLE_PATTERN, DATE_PATTERN, PLAIN_DECIMAL_PATTERN})
 
 Id = Annotated[str, StringConstraints(min_length=1, max_length=ID_MAX_CHARS, pattern=ID_PATTERN)]
 ClientId = Annotated[str, StringConstraints(min_length=1, max_length=ID_MAX_CHARS, pattern=CLIENT_ID_PATTERN)]

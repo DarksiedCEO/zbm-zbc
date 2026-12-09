@@ -224,6 +224,23 @@ func (c *DetectionClient) DetectAbandonedCartCoverage(ctx context.Context, clien
 	return c.detectOrders(ctx, "/agents/abandoned-cart-coverage/detect", clientID, orders)
 }
 
+// brokenStoreFlowsRequest carries one store's whole catalog: a navigation
+// link is checked against the full product and collection lists, so it is
+// never batched (Lane A, docs/rr/broken-store-flows.md).
+type brokenStoreFlowsRequest struct {
+	ClientID string          `json:"client_id"`
+	Catalog  json.RawMessage `json:"catalog"`
+}
+
+// DetectBrokenStoreFlows runs the broken-store-flows agent on a store
+// snapshot's catalog, passed through unchanged (detection-py validates it).
+func (c *DetectionClient) DetectBrokenStoreFlows(ctx context.Context, clientID string, catalog json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/agents/broken-store-flows/detect",
+		brokenStoreFlowsRequest{ClientID: clientID, Catalog: catalog}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).

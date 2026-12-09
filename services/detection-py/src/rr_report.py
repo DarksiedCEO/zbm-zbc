@@ -37,12 +37,28 @@ AGENT_TITLES = {
     "platform-integration-v1": "Platform integration gaps",
     "contract-pricing-term-drift-v1": "Contract pricing drift",
 }
+# Checks fed by the store's catalog, not its orders (docs/rr/broken-store-flows.md). Kept apart from AGENT_TITLES,
+# which lists the order-data checks: a catalog check appears in a report only when the snapshot carried a catalog
+# (its coverage note lists it); it is never shown as NOT COVERED on a store whose catalog was not read, because it
+# did not run there at all.
+CATALOG_AGENT_TITLES = {
+    "broken-store-flows-v1": "Broken store flows",
+}
+# What a finding's entity is, for the heading of each finding (``order`` for every order-data check).
+ENTITY_LABELS = {"order": "order", "subscription": "subscription", "contract_term": "contract term",
+                 "platform": "platform", "product": "product", "product_variant": "product variant",
+                 "menu_item": "navigation link"}
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
 
 class ReportInputError(ValueError):
     pass
+
+
+def _title(agent_id: str) -> str:
+    """The client-facing name of a check."""
+    return AGENT_TITLES.get(agent_id) or CATALOG_AGENT_TITLES.get(agent_id, agent_id)
 
 
 def _money(s: str) -> Decimal:
@@ -147,7 +163,77 @@ def _projection(agent_id: str, ev_class: str, total: Decimal, window_days: int, 
             "basis": basis, "assumption": assumption}
 
 
-def build_report(scan: dict) -> dict:
+RECHECK_STATUSES = ("fixed", "not_fixed", "recurred", "inconclusive")
+RECHECK_CLASSES = ("OBSERVED", "ESTIMATED", "MODELED", "UNKNOWN")
+RECHECK_STATUS_TEXT = {
+    "fixed": "fixed — the leak was not found again on the later snapshot",
+    "not_fixed": "not fixed — the leak is still there on the later snapshot",
+    "recurred": "recurred — the leak came back after an earlier re-check found it fixed",
+    "inconclusive": "inconclusive — the later snapshot cannot show whether the leak is gone",
+}
+
+
+def _recheck_figure(entry: object, ev_class: str) -> dict:
+    """One evidence class of a re-check's ``recovered`` (rr_recheck): a figure in whole cents, or none with a
+    reason. UNKNOWN never carries a figure."""
+    if not isinstance(entry, dict) or entry.get("evidence_class") != ev_class:
+        raise ReportInputError("a re-check's recovered entry is missing or mislabelled")
+    fig = entry.get("figure")
+    out = {"evidence_class": ev_class, "reason": str(entry.get("reason") or ""), "figure": None,
+           "classes_without_figure": [str(c) for c in entry.get("classes") or []] if ev_class == "UNKNOWN" else []}
+    if fig is None:
+        return out
+    if ev_class == "UNKNOWN" or not isinstance(fig, dict):
+        raise ReportInputError("an UNKNOWN re-check entry carries a figure")
+    texts = (fig.get("low_usd"), fig.get("high_usd"))
+    if not all(isinstance(t, str) and re.fullmatch(r"[0-9]{1,15}\.[0-9]{2}", t) for t in texts):
+        raise ReportInputError("a re-check figure is not dollars in whole cents")
+    low, high = Decimal(texts[0]), Decimal(texts[1])
+    if high < low:
+        raise ReportInputError("a re-check figure is not a range of non-negative dollars")
+    out["figure"] = {"low_usd": str(low.quantize(CENT)), "high_usd": str(high.quantize(CENT)),
+                     "unit": str(fig.get("unit") or "")}
+    return out
+
+
+def build_rechecks(results: list, client_id: str) -> list[dict]:
+    """Rows for the re-check section from ``POST /revenue-recovery/recheck`` results (rr_recheck.evaluate). One row
+    per re-check, its recovered dollars per evidence class, never added together (there is no total field, and a
+    result that carries one is refused)."""
+    if not isinstance(results, list):
+        raise ReportInputError("re-checks must be a list of re-check results")
+    rows = []
+    for r in results:
+        if not isinstance(r, dict) or r.get("client_id") != client_id:
+            raise ReportInputError("a re-check belongs to another client")
+        if r.get("status") not in RECHECK_STATUSES:
+            raise ReportInputError("a re-check has an unknown status")
+        if any("total" in str(k).lower() for k in (r.get("recovered") or {})) or "total" in r:
+            raise ReportInputError("a re-check result carries a total; figures of different classes are never added")
+        fix = r.get("fix") or {}
+        if fix.get("mode") != "dry_run" or fix.get("applied_by_human") is not True:
+            raise ReportInputError("a re-check is not of a dry-run fix a person applied")
+        recovered = r.get("recovered") or {}
+        rows.append({"recheck_id": str(r.get("recheck_id")), "finding_id": str(r.get("finding_id")),
+                     "agent_id": str(r.get("detector_id")), "status": r["status"], "reason": str(r.get("reason")),
+                     "snapshot_id": str(r.get("snapshot_id")),
+                     "snapshot_taken_at": str((r.get("snapshot") or {}).get("taken_at")),
+                     "recurred_after_snapshot_id": r.get("recurred_after_snapshot_id"),
+                     "fix_id": str(r.get("fix_id")), "applied_by": str(fix.get("applied_by")),
+                     "applied_at": str(fix.get("applied_at")),
+                     "recovered": [_recheck_figure(recovered.get(c), c) for c in RECHECK_CLASSES]})
+    return rows
+
+
+def build_report(scan: dict, rechecks: list | None = None) -> dict:
+    """The client report for one scan; with ``rechecks`` (re-check results for this client), a re-check section."""
+    rep = _build_scan_report(scan)
+    if rechecks is not None:
+        rep["rechecks"] = build_rechecks(rechecks, rep["client_id"])
+    return rep
+
+
+def _build_scan_report(scan: dict) -> dict:
     src = scan.get("data_source") or ""
     cov = scan.get("store_coverage")
     if not src.startswith("shopify:") or not isinstance(cov, dict) or scan.get("non_live_data_source") is not False:
@@ -166,7 +252,11 @@ def build_report(scan: dict) -> dict:
         if (rv is None) != (ev == "UNKNOWN"):
             raise ReportInputError("evidence class and figure disagree")
         amount = _money(rv["amount_usd"]) if rv else None
+        entity_type = f.get("entity_type") or "order"
+        if entity_type not in ENTITY_LABELS:
+            raise ReportInputError("a finding names an unknown entity type")
         row = {"finding_id": f["finding_id"], "agent_id": f["agent_id"], "entity_id": f["entity_id"],
+               "entity_type": entity_type,
                "evidence_class": ev, "amount_usd": str(amount) if amount is not None else None,
                "classification": rv["classification"] if rv else None,
                "confidence": rv["confidence"] if rv else None, "cause": f["cause_description"],
@@ -181,7 +271,7 @@ def build_report(scan: dict) -> dict:
 
     agents = []
     projections = []
-    order = list(AGENT_TITLES)
+    order = list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES)
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -190,7 +280,7 @@ def build_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": AGENT_TITLES.get(agent_id, agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
@@ -210,6 +300,7 @@ def build_report(scan: dict) -> dict:
         "client_id": client, "shop": cov.get("shop"), "scan_id": scan["scan_id"], "as_of": scan["as_of"],
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
         "window": window, "window_days": window_days, "window_basis": window_basis, "counts": cov.get("counts") or {},
+        "catalog_counts": cov.get("catalog") if isinstance(cov.get("catalog"), dict) else None,
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -258,7 +349,8 @@ def render_markdown(rep: dict) -> str:
          *([f"- Orders found in the window are dated {w.get('oldest_order_read')} to {w.get('newest_order_read')}."]
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
-         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).", ""]
+         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
+         *_catalog_lines(rep.get("catalog_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -270,13 +362,15 @@ def render_markdown(rep: dict) -> str:
         obs = _fmt(Decimal(a["observed_usd_in_window"])) if a["observed_usd_in_window"] else "—"
         est = f"est. {_fmt(Decimal(a['estimated_usd_in_window']))}" if a["estimated_usd_in_window"] else "—"
         mod = f"est. {_fmt(Decimal(a['modeled_usd_in_window']))}" if a.get("modeled_usd_in_window") else "—"
-        L.append(f"| {a['title']} | {cov} | {a['findings'] if a['covered'] else '—'} | {obs} | {est} | {mod} |")
+        shown = a['findings'] if a['covered'] or a['findings'] else '—'     # LA-05: a partial check's findings count
+        L.append(f"| {a['title']} | {cov} | {shown} | {obs} | {est} | {mod} |")
     L += ["", "A check marked NOT COVERED had no data from this source: it found nothing because it could not look, "
           "not because there is nothing there.", "", "## Findings", ""]
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        L += [f"### {AGENT_TITLES.get(r['agent_id'], r['agent_id'])} — order `{r['entity_id']}`", "",
+        label = ENTITY_LABELS.get(r.get("entity_type") or "order", "order")
+        L += [f"### {_title(r['agent_id'])} — {label} `{r['entity_id']}`", "",
               f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
               + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
               + (" · quotable" if r["quotable"] else ""),
@@ -285,10 +379,11 @@ def render_markdown(rep: dict) -> str:
         if r["also_claimed_by_another_agent"]:
             L.append("- Also flagged by another check: do not add the two figures together.")
         L.append("")
+    L += _recheck_lines(rep.get("rechecks") or [])
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
-            L += [f"- {AGENT_TITLES.get(p['agent_id'], p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
+            L += [f"- {_title(p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
                   f"year** ({p['basis']}). Assumes {p['assumption']}. Confidence: {p['confidence']}.", ""]
     L += ["## Your customers' data", "",
           f"- {rep['customer_data']}. Orders are identified by their Shopify order ID only.",
@@ -300,8 +395,74 @@ def render_markdown(rep: dict) -> str:
     return "\n".join(L)
 
 
-def report_from_file(path: str) -> tuple[dict, str]:
+def _recheck_figure_text(entry: dict) -> str:
+    fig = entry["figure"]
+    if fig is None:
+        return "no figure"
+    rng = f"{_fmt(Decimal(fig['low_usd']))} to {_fmt(Decimal(fig['high_usd']))}"
+    text = rng if entry["evidence_class"] == "OBSERVED" else f"est. {rng}"
+    return f"{text} ({_md(fig['unit'])})" if fig["unit"] else text
+
+
+def _recheck_lines(rows: list[dict]) -> list[str]:
+    """The re-check section: one block per re-check, each evidence class on its own row, never a total."""
+    if not rows:
+        return []
+    L = ["## Re-checks after fixes", "",
+         "Each fix below is a dry-run change plan a person applied by hand in the store's admin; ZBM made no change "
+         "to the store. A re-check runs the same check again on a later store snapshot. Recovered dollars are shown "
+         "per evidence class and are never added together: there is no total.", ""]
+    for r in rows:
+        L += [f"### Re-check — {_title(r['agent_id'])} finding `{_md(r['finding_id'])}`", "",
+              f"- **{RECHECK_STATUS_TEXT[r['status']]}** (`{_md(r['reason'])}`), on store snapshot "
+              f"`{_md(r['snapshot_id'])}` taken {_md(r['snapshot_taken_at'])}.",
+              f"- Fix `{_md(r['fix_id'])}`: applied by hand by operator `{_md(r['applied_by'])}` at "
+              f"{_md(r['applied_at'])}."]
+        if r["recurred_after_snapshot_id"]:
+            L.append(f"- The earlier re-check that found it fixed was on snapshot "
+                     f"`{_md(str(r['recurred_after_snapshot_id']))}`.")
+        L += ["", "| Evidence class | Recovered | Why |", "|---|---|---|"]
+        for e in r["recovered"]:
+            why = _md(e["reason"])
+            if e["classes_without_figure"]:
+                why += f" (no figure from: {_md(', '.join(e['classes_without_figure']))})"
+            L.append(f"| {e['evidence_class']} | {_recheck_figure_text(e)} | {why} |")
+        L.append("")
+    return L
+
+
+def _catalog_lines(cc: dict | None) -> list[str]:
+    """What was read of the catalog (only when the snapshot carried one). Numbers only: no store text."""
+    if not cc:
+        return []
+
+    def n(key: str) -> int:
+        v = cc.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    line = (f"- Catalog read for the store-flow checks: {n('products_read')} products, {n('collections_read')} "
+            f"collections, {n('menu_items_read')} navigation links in {n('menus_read')} menus.")
+    gaps = []
+    if cc.get("products_truncated_by") or cc.get("collections_truncated_by"):
+        gaps.append("the product or collection list was not read to its end, so dead links were not checked")
+    if cc.get("menus_truncated_by") or cc.get("menu_items_capped") is True:
+        gaps.append("not every navigation link was read")
+    if n("products_variants_over_cap"):
+        gaps.append(f"{n('products_variants_over_cap')} products have more variants than were read and were not "
+                    "checked for being unbuyable")
+    if n("menu_items_unresolved"):
+        gaps.append(f"{n('menu_items_unresolved')} product/collection links name no target we could read and were "
+                    "not checked")
+    return [line] + ([f"- Not checked: {'; '.join(gaps)}."] if gaps else [])
+
+
+def report_from_file(path: str, rechecks_path: str | None = None) -> tuple[dict, str]:
+    """(report, Markdown) from a scan result file and, optionally, a file holding a JSON list of re-check results."""
     with open(path, "rb") as f:
         scan = json.loads(f.read())
-    rep = build_report(scan)
+    rechecks = None
+    if rechecks_path is not None:
+        with open(rechecks_path, "rb") as f:
+            rechecks = json.loads(f.read())
+    rep = build_report(scan, rechecks)
     return rep, render_markdown(rep)

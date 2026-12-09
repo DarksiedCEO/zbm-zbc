@@ -1,0 +1,187 @@
+{
+ "_fixture_note": "Hand-built clean store in Shopify Admin GraphQL 2026-10 node shapes. Every live product has a buyable, priced variant; every product/collection link resolves to a reachable product or a non-empty collection. Expected: zero findings.",
+ "expected": {},
+ "products": [
+  {
+   "legacyResourceId": "1001",
+   "handle": "classic-tee",
+   "status": "ACTIVE",
+   "onlineStoreUrl": "https://example.com/products/classic-tee",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2001",
+      "availableForSale": true,
+      "price": "25.00",
+      "inventoryPolicy": "DENY"
+     },
+     {
+      "legacyResourceId": "2002",
+      "availableForSale": false,
+      "price": "25.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1002",
+   "handle": "summer-hat",
+   "status": "ACTIVE",
+   "onlineStoreUrl": "https://example.com/products/summer-hat",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2003",
+      "availableForSale": true,
+      "price": "30.00",
+      "inventoryPolicy": "CONTINUE"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1005",
+   "handle": "sample-pack",
+   "status": "UNLISTED",
+   "onlineStoreUrl": "https://example.com/products/sample-pack",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2007",
+      "availableForSale": true,
+      "price": "12.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1006",
+   "handle": "archived-thing",
+   "status": "ARCHIVED",
+   "onlineStoreUrl": null,
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2008",
+      "availableForSale": false,
+      "price": "0.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1009",
+   "handle": "draft-idea",
+   "status": "DRAFT",
+   "onlineStoreUrl": null,
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2013",
+      "availableForSale": true,
+      "price": "0.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  }
+ ],
+ "collections": [
+  {
+   "legacyResourceId": "3001",
+   "handle": "all",
+   "productsCount": {
+    "count": 3,
+    "precision": "EXACT"
+   }
+  },
+  {
+   "legacyResourceId": "3005",
+   "handle": "hidden-empty",
+   "productsCount": {
+    "count": 0,
+    "precision": "EXACT"
+   }
+  }
+ ],
+ "menus": [
+  {
+   "handle": "main-menu",
+   "items": [
+    {
+     "id": "gid://shopify/MenuItem/4001",
+     "title": "Home",
+     "type": "FRONTPAGE",
+     "resourceId": null,
+     "items": []
+    },
+    {
+     "id": "gid://shopify/MenuItem/4002",
+     "title": "Shop",
+     "type": "COLLECTION",
+     "resourceId": "gid://shopify/Collection/3001",
+     "items": [
+      {
+       "id": "gid://shopify/MenuItem/4003",
+       "title": "Summer Hat",
+       "type": "PRODUCT",
+       "resourceId": "gid://shopify/Product/1002",
+       "items": []
+      },
+      {
+       "id": "gid://shopify/MenuItem/4007",
+       "title": "Samples",
+       "type": "PRODUCT",
+       "resourceId": "gid://shopify/Product/1005",
+       "items": []
+      }
+     ]
+    },
+    {
+     "id": "gid://shopify/MenuItem/4010",
+     "title": "Journal",
+     "type": "HTTP",
+     "resourceId": null,
+     "items": []
+    }
+   ]
+  },
+  {
+   "handle": "footer",
+   "items": [
+    {
+     "id": "gid://shopify/MenuItem/4011",
+     "title": "Search",
+     "type": "SEARCH",
+     "resourceId": null,
+     "items": []
+    },
+    {
+     "id": "gid://shopify/MenuItem/4012",
+     "title": "Refunds",
+     "type": "SHOP_POLICY",
+     "resourceId": null,
+     "items": []
+    }
+   ]
+  }
+ ]
+}
