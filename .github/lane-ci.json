@@ -1,0 +1,29 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "4c9d75a88e1b0594654ab9add4f4275c60b80ad2",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/broken_store_flows.py",
+   "src/store_connector/catalog.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_broken_store_flows.py",
+   "tests/test_bsf_gremlin_round1.py",
+   "tests/test_bsf_gremlin_round2.py",
+   "tests/test_store_catalog.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
