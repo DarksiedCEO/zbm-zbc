@@ -433,6 +433,28 @@ def changes_not_in_place(plan: dict, catalog: StoreCatalog) -> list[str]:
             if current_value(catalog, c) != c["proposed_value"]]
 
 
+def finding_entity(plan: dict) -> str:
+    """The store object id of the plan's finding: the first snapshot object (the menu item of a link case, the
+    product of an unbuyable or zero-price case: ``_menu_case``, ``_unbuyable_case``, ``_zero_price_case``)."""
+    return plan["snapshot"]["objects"][0]["object_id"]
+
+
+def with_change_values(catalog: StoreCatalog, plan: dict, which: str) -> StoreCatalog:
+    """The catalog with every field the plan changes set to each change's ``which`` value (``"proposed_value"``: the
+    store after the plan; ``"current_value"``: before it). Objects the catalog does not hold are left out (the
+    staleness checks refuse those plans). Pure: the catalog is not modified."""
+    if which not in ("proposed_value", "current_value"):
+        raise ValueError("which must be proposed_value or current_value")
+    data = catalog.model_dump(mode="json")
+    products = {p["product_id"]: p for p in data["products"]}
+    variants = {v["variant_id"]: v for p in data["products"] for v in p["variants"]}
+    for c in (c for s in change_steps(plan) for c in s["changes"]):
+        target = (variants if c["object_type"] == "product_variant" else products).get(c["object_id"])
+        if target is not None:
+            target[c["field"]] = c[which]
+    return StoreCatalog.model_validate_json(canonical(data))
+
+
 def human_steps(plan: dict) -> list[str]:
     """One line per change, for Lane C's ``FixRecord.plan_steps`` (each at most 500 characters)."""
     out = []

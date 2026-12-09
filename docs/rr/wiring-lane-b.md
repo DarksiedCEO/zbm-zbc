@@ -180,6 +180,46 @@ as `APPROVAL_CONFLICT`). A new plan whose `created` is refused after the previou
 event this build cannot read (another summary format, e.g. an `rrx1` event from f183714 or earlier), or one that
 contradicts the state, is 503 `LEDGER_STATE_INVALID` (fail closed; a dev ledger with `rrx1` events must be reset).
 
+### Ledger order is the only truth (AEGIS Revenant fix round 2, Dec 9 2026)
+
+ledger-rust has no conditional append: two processes can each catch up, check, and write, and their events land in
+either order. Round 2 found three races (F1 applied after another process voided and applied plan B: two applied
+records and a client stuck at 503; F2 a void after the applied record bypassed the applied guard; F3 an approval
+after a supersede revived on re-select). One rule closes all three:
+
+- The fold (`state.apply_event`) judges every event against the state produced by the events BEFORE it in seq order.
+  created (fix) makes the plan current unless its finding's current plan is applied and not undone; created (undo)
+  needs an applied, not undone parent; approved needs a `ready` plan; voided needs the plan's live approval and an
+  unapplied plan; reselected needs a superseded plan and an unlocked finding; applied needs an `approved` plan whose
+  step keys no other applied plan holds. A plan that stops being current loses its live approval even without a
+  `voided` event (a racing supersede), so an approval never comes back with a re-selection.
+- An event invalid at its position is INERT: recorded, listed in the plan's `inert_events` (event id, step, seq,
+  reason code) and in the audit trail (`inert_reason`), and without any effect. It never makes the client 503.
+- After every write the writer reads the ledger back up to and including its own event and answers from the fold. If
+  its event is inert, the action answers 409 with the fold's reason (`APPROVAL_VOID`, `PLAN_STATE`,
+  `FINDING_HAS_APPLIED_PLAN`, `STEP_ALREADY_APPLIED`, ...) and `detail.ledger_event`; the person is never told
+  "applied" (or "approved") for an event the ledger holds as inert.
+- Consequence: with two processes, the applied record the person sees confirmed is exactly the one the ledger fold
+  accepts; every process and every restart folds the same events in the same order and agrees.
+- New approval and re-selection numbers follow every such event on the ledger, inert ones included, so a new event
+  never reuses an event id.
+
+Lane C's round-2 fix (`claude/rr-recheck-3-20261208` a8135761) follows the same rule (bindings only from ledger
+order); `store_connector/ledger.py` and `tests/_ledger_standin.py` are byte-identical to Lane C's.
+
+An rr_fix entry this build cannot read blocks only the client it names (503 `LEDGER_STATE_INVALID` for that client);
+an entry that names no well-formed client and seq still fails closed for every client.
+
+### Undo re-checks the whole store
+
+Approving an undo plan, and recording it applied, runs the whole broken-store-flow detector on the live held snapshot
+as the store is without the undo and as it would be with it (when the snapshot already shows the undo, "without" is
+simulated). A finding only the undone store has, other than the fix's own finding, is 409 `UNDO_WOULD_BREAK`, listed
+in `detail.would_break` (finding kind and store object id), e.g. a menu item added after the fix that links to the
+product the fix made live. "Did not exist before" is judged against the store as it is now: a second link that was
+dead before the fix too and that the fix incidentally repaired is also listed (conservative: repair or remove it,
+then undo).
+
 A record the ledger refuses is 503 `LEDGER_UNAVAILABLE` and nothing changes. Each record is also appended to the
 client's audit chain (`seq`, event, plan id, time, ledger event id, payload SHA-256, `prev_sha256`,
 `entry_sha256`), returned by `GET`. No store text (titles, handles) and no token goes into a payload, a summary or an
@@ -211,6 +251,11 @@ yet (orchestrator-go has no fix step).
 - `services/detection-py/tests/test_rr_fix_revenant.py`: AEGIS Revenant round 1 regressions through the real routes
   over a ledger-rust-contract fake (stale option at approve and applied, store moved, restart guards, lost answers,
   racing writes, refused plan after a void, unreadable ledger, unreadable or contradicting events).
+- `services/detection-py/tests/test_rr_fix_ledger_order.py`: round 2 in one process (a second FixPlanService is the
+  other process; the fake's `before_record` hook orders the writes): F1-F3, approval ending on a racing supersede,
+  every fold agrees, undo would-break at approval and at applied, unreadable entries scoped to their client.
+- `services/detection-py/tests/test_rr_fix_races.py`: F1-F3 and the racing-supersede case with two LIVE app processes
+  (`_rr_fix_child.py` `touch`/`wait` ops) and the stand-in holding one write (a subclass; the stand-in is unchanged).
 - `services/detection-py/tests/test_rr_fix_restart.py`: the same guards across REAL process restarts
   (`tests/_rr_fix_child.py` imports `api` with FIXER from the environment) over Lane C's ledger-rust stand-in
   (`tests/_ledger_standin.py`, copied unchanged from 7e4cfc5).
@@ -236,3 +281,10 @@ yet (orchestrator-go has no fix step).
 - The per-client state map holds only clients whose held snapshot was read (F-B1, round 1); it has no cap of its own
   beyond the store connector's registered clients.
 - Partial application (a person applied some changes of a step) cannot be recorded: the record is all step keys.
+- rr_fix event ids are predictable (`rrx.<plan id>.<step>`): another department's caller with ledger write access could
+  claim one first. Ops: scope `LEDGER_CALLERS` so only the detection caller writes department rr_fix (not done in
+  code; production config).
+- A write that the ledger recorded but whose read-back fails answers 503 `LEDGER_UNAVAILABLE`; the event is on the
+  ledger and a retry reads it back (the same request replays).
+- The undo simulation sets only the fields the undo changes; Shopify-computed fields (e.g. `availableForSale` after an
+  inventory-policy change) are not recomputed, so an undo of `allow_backorder` can under-report a new finding.

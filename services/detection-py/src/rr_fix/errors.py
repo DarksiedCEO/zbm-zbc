@@ -1,7 +1,9 @@
 """Closed reason codes for the Revenue Recovery fixer (Lane B). Each code has one HTTP status and one fixed message.
 
 Messages never carry store text, request text, a token or a path: only the code's own words. A caller branches on
-``code``; ``message`` is for a person reading the answer.
+``code``; ``message`` is for a person reading the answer. Two answers add ids next to them (``EXTRA_KEYS``): an
+action whose own ledger event turned out inert (``ledger_event``: the event id, its seq and the reason) and an undo
+that would break the store (``would_break``: finding kind and store object id of each new finding).
 """
 
 from __future__ import annotations
@@ -40,23 +42,34 @@ REASONS: dict[str, tuple[int, str]] = {
     "STEP_KEY_CONFLICT": (409, "a step idempotency key is already recorded with a different body"),
     "LEDGER_UNAVAILABLE": (503, "the evidence ledger did not record the event, or could not be read: nothing was "
                                 "stored"),
-    "LEDGER_STATE_INVALID": (503, "the evidence ledger holds an rr_fix event this build cannot read, or one that "
-                                  "contradicts the plans it names: nothing was stored"),
+    "LEDGER_STATE_INVALID": (503, "the evidence ledger holds an rr_fix event of this client that this build cannot "
+                                  "read, or that contradicts itself or the plan content it names: nothing was "
+                                  "stored"),
     "PLAN_NOT_STORED_APPROVAL_VOIDED": (503, "the earlier plan's approval was voided (recorded on the ledger), then "
                                              "the ledger did not record the new plan: the new plan was not stored; "
                                              "retry it"),
     "FIX_STORE_FULL": (503, "the fix-plan store is full for this client or this process"),
+    "UNDO_WOULD_BREAK": (409, "undoing this fix would create broken-store-flow findings the store does not have now "
+                              "(listed in would_break): repair or remove those first, sync, then approve or record "
+                              "the undo again"),
 }
+
+# Extra fields an answer's ``detail`` may carry next to the code and message. Their values are ids and reason codes
+# built by the fixer, never store text or request text.
+EXTRA_KEYS = frozenset({"ledger_event", "would_break"})
 
 
 class FixError(Exception):
     """A refused fixer action, with a closed reason code (``REASONS``)."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, extra: dict | None = None) -> None:
         if code not in REASONS:
             raise ValueError(f"unknown fixer reason code {code!r}")
+        if extra and not set(extra) <= EXTRA_KEYS:
+            raise ValueError("unknown fixer answer field")
         super().__init__(code)
         self.code = code
+        self.extra = dict(extra or {})
 
     @property
     def http_status(self) -> int:
@@ -64,5 +77,5 @@ class FixError(Exception):
         return REASONS[self.code][0]
 
     def detail(self) -> dict:
-        """The answer body's ``detail``: the code and its fixed message."""
-        return {"code": self.code, "message": REASONS[self.code][1]}
+        """The answer body's ``detail``: the code, its fixed message, and any ``EXTRA_KEYS`` fields."""
+        return {"code": self.code, "message": REASONS[self.code][1], **self.extra}
