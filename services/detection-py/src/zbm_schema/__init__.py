@@ -264,6 +264,8 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane A, Dec 8 2026 (docs/rr/broken-store-flows.md): read-only catalog/navigation checks
+    BROKEN_STORE_FLOW = "broken_store_flow"
 
 
 class EntityType(str, Enum):
@@ -273,6 +275,10 @@ class EntityType(str, Enum):
     SUBSCRIPTION = "subscription"
     CONTRACT_TERM = "contract_term"
     PLATFORM = "platform"
+    # Broken store flows (docs/rr/broken-store-flows.md). orchestrator-go's entityTypes must list the same values.
+    PRODUCT = "product"
+    PRODUCT_VARIANT = "product_variant"
+    MENU_ITEM = "menu_item"
 
 
 class EvidenceClass(str, Enum):
