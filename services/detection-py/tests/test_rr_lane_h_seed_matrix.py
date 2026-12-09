@@ -78,3 +78,15 @@ def test_findings_match_the_manifest_and_each_repair_rechecks_fixed(tmp_path, ri
         again = rig.read(CLIENT_A, SHOP_A, load_store(planted), at(n, 1))
         r = rig.recheck(finding, {**fix, "fix_id": f"fix-m-{n}-b"}, body_of(again))
         assert (r.json()["status"], r.json()["reason"]) == ("not_fixed", "leak_present_after_fix"), e
+
+
+def test_a_repaired_store_passes_lane_ds_regeneration_check(tmp_path):
+    """Lane D's plan accepts only what the generator produces (a98b9ab); a repaired store records its repairs in the
+    manifest config, and regeneration passes them back, so the plan still accepts it (Lane H merge of Lane D)."""
+    repaired = generate(tmp_path / "repaired", SEED, [], "L003")
+    assert json.loads((repaired / "manifest.json").read_text())["config"]["repairs"] == ["L003"]
+    done = cli("devtools/sandbox_store.py", "plan", "--store", str(repaired), "--shop",
+               "ra4p-patbtc-gs.myshopify.com", "--out", str(tmp_path / "plan.json"))
+    assert done.returncode == 0, done.stderr
+    planted = generate(tmp_path / "planted", SEED, [])
+    assert "repairs" not in json.loads((planted / "manifest.json").read_text())["config"]

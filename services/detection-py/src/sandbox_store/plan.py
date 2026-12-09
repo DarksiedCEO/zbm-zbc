@@ -5,8 +5,12 @@ sends nothing. A separate, human-approved step may apply the plan later; until t
 
 Only one target is accepted: ``ra4p-patbtc-gs.myshopify.com`` (the founder-approved free sandbox PreviewStore).
 Any other shop domain, a handle without the domain, a different case, whitespace or a non-string is refused
-(``PlanRefused``). Only generator fake data is accepted as input: every product must be titled ``FAKE ...`` and
-tagged ``zbm-fake``, and the shop's host must be under example.com.
+(``PlanRefused``). Only data the generator itself produced is accepted: every file is validated by its model
+(``store.json``, ``history.json`` and ``manifest.json`` are all required), the manifest's hashes and seed must
+match, the cross-file references must hold (order SKUs are variants, manifest entities exist, manifest counts are
+the real counts), and finally the store is REGENERATED from the manifest's seed and config: ``store.json``,
+``history.json`` and ``manifest.json`` must equal the generator's output byte for byte. The manifest's sha256 is
+not a key (anyone can recompute it); regeneration is the proof, so no hand-edited text reaches a plan step.
 
 Operations (Admin GraphQL API 2026-10; names and argument types checked against shopify.dev on 2026-12-08):
 ``locations``, ``publications`` (lookups), ``collectionCreate(collection: CollectionCreateInput)``,
@@ -23,13 +27,14 @@ filter that must match exactly one node). ``validate_plan`` checks that every re
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
+from pydantic import BaseModel, ValidationError
 from store_connector.shop_domain import ShopDomainError, shop_handle
 
 from . import canonical
+from . import generator
 from . import models as sm
 
 ALLOWED_SHOP = "ra4p-patbtc-gs.myshopify.com"
@@ -318,30 +323,117 @@ def _read(path: Path) -> bytes:
     return path.read_bytes()
 
 
+_Model = TypeVar("_Model", bound=BaseModel)
+
+
+def _parse(path: Path, model: type[_Model]) -> tuple[_Model, bytes]:
+    """Read ``path`` and validate it with ``model``. Any shape error (not JSON, not an object, a wrong field) is
+    a PlanRefused that names the file and the first problem, never a traceback."""
+    data = _read(path)
+    try:
+        return model.model_validate_json(data), data
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {"loc": (), "msg": str(exc)}
+        where = ".".join(str(part) for part in first.get("loc", ())) or "$"
+        raise PlanRefused(f"input refused: {path.name} is not a valid {model.__name__} ({where}: "
+                          f"{first.get('msg', 'invalid')}; {exc.error_count()} problem(s))") from None
+
+
+def _cross_check(store: sm.StoreSnapshot, history: sm.StoreHistory, manifest: sm.Manifest) -> None:
+    """References between the files: every order SKU is a variant (of the store or of a deleted product), every
+    manifest entity exists, and the manifest's counts are the store's real counts."""
+    everything = [*store.products, *history.deletedProducts]
+    skus = {v.sku for p in everything for v in p.variants}
+    for order in store.orders:
+        for line in order.lineItems.nodes:
+            if line.sku not in skus:
+                raise PlanRefused(f"input refused: order {order.legacyResourceId} sells {line.sku}, "
+                                  "which no variant has")
+
+    def menu_ids(items: list[sm.MenuItem]) -> set[str]:
+        return {i.id for i in items} | {c for i in items for c in menu_ids(i.items)}
+
+    known = ({p.id for p in everything} | {v.id for p in everything for v in p.variants}
+             | {c.id for c in store.collections} | {i for m in store.menus for i in menu_ids(m.items)})
+    records = [*manifest.leaks, *manifest.controls]
+    refs = [e for r in records for e in r.entities] + [e for leak in manifest.leaks for e in leak.linked_from]
+    for ref in refs:
+        if ref.id not in known:
+            raise PlanRefused(f"input refused: manifest.json names {ref.type} {ref.id}, which the store does not have")
+    store_dict = store.model_dump(mode="json", by_alias=True)
+    history_dict = history.model_dump(mode="json", by_alias=True)
+    leaks = [leak.model_dump(mode="json") for leak in manifest.leaks]
+    controls = [c.model_dump(mode="json") for c in manifest.controls]
+    if manifest.counts != generator.store_counts(store_dict, history_dict, leaks, controls):
+        raise PlanRefused("input refused: manifest.json counts do not match the store")
+
+
+def _regenerate(manifest: sm.Manifest, files: dict[str, bytes]) -> None:
+    """Regenerate from the manifest's seed and config; every given file must equal the generator's bytes."""
+    cfg = manifest.config
+    config = generator.GeneratorConfig(seed=manifest.seed, clean_products=cfg.clean_products, orders=cfg.orders,
+                                       leaks=cfg.leaks.model_dump(), controls=cfg.controls,
+                                       repairs=tuple(cfg.repairs or ()))
+    try:
+        fresh = generator.generate(config)
+    except generator.ConfigError as exc:
+        raise PlanRefused(f"input refused: manifest.json config cannot be generated ({exc})") from None
+    expected = {"store.json": fresh.store_json, "history.json": fresh.history_json,
+                "manifest.json": fresh.manifest_json}
+    for name, data in files.items():
+        if data != expected[name]:
+            raise PlanRefused(f"input refused: {name} is not what the generator produces for seed {manifest.seed} "
+                              "and the manifest's config (hand-edited or from another generator version)")
+
+
 def load_inputs(store_dir: Path) -> tuple[sm.StoreSnapshot, sm.StoreHistory, dict]:
-    """Read and validate ``store.json`` and ``history.json`` from ``store_dir``. When ``manifest.json`` is there,
-    its recorded hashes must match both files (a hand-edited store is refused)."""
-    store_bytes, history_bytes = _read(store_dir / "store.json"), _read(store_dir / "history.json")
-    store = sm.StoreSnapshot.model_validate_json(store_bytes)
-    history = sm.StoreHistory.model_validate_json(history_bytes)
+    """Read ``store.json``, ``history.json`` and ``manifest.json`` from ``store_dir`` and accept them only if the
+    generator itself produced them. Order of checks (each refusal is a PlanRefused with a reason): each file's model;
+    when the manifest is there, its recorded hashes and seed; the fake-data gate (titles, tags, shop host); the
+    manifest must exist; cross-file references and counts; and last, regeneration from the manifest's seed and
+    config, which must reproduce all three files byte for byte (the hashes alone prove nothing: they are unkeyed)."""
+    store, store_bytes = _parse(store_dir / "store.json", sm.StoreSnapshot)
+    history, history_bytes = _parse(store_dir / "history.json", sm.StoreHistory)
     sources = {"store_sha256": canonical.sha256_hex(store_bytes),
                "history_sha256": canonical.sha256_hex(history_bytes)}
     manifest_path = store_dir / "manifest.json"
-    if manifest_path.exists():
-        manifest = json.loads(_read(manifest_path))
-        if (manifest.get("store_sha256"), manifest.get("history_sha256")) != (sources["store_sha256"],
-                                                                                sources["history_sha256"]):
+    manifest = manifest_bytes = None
+    if manifest_path.is_file():
+        manifest, manifest_bytes = _parse(manifest_path, sm.Manifest)
+        if (manifest.store_sha256, manifest.history_sha256) != (sources["store_sha256"], sources["history_sha256"]):
             raise PlanRefused("input refused: store.json or history.json does not match manifest.json")
+        if manifest.seed != store.seed:
+            raise PlanRefused("input refused: manifest.json and store.json come from different seeds")
+    _require_fake(store, history)
+    if manifest is None or manifest_bytes is None:
+        raise PlanRefused("input refused: manifest.json is missing (the plan needs it to prove the store is "
+                          "unedited generator output)")
+    _cross_check(store, history, manifest)
+    _regenerate(manifest, {"store.json": store_bytes, "history.json": history_bytes,
+                           "manifest.json": manifest_bytes})
     return store, history, sources
+
+
+def _check_output(store_dir: Path, out_path: Path) -> None:
+    """Refuse an output that is empty, a directory, one of the generator's input files, or named like any
+    generator file (store.json, history.json, manifest.json, orders.json) anywhere, directly or via a symlink."""
+    if not str(out_path).strip() or out_path == Path("."):
+        raise PlanRefused("output refused: --out is empty")
+    if out_path.is_dir():
+        raise PlanRefused(f"output refused: {out_path} is a directory")
+    inputs = {(store_dir / name).resolve() for name in INPUT_FILES}
+    resolved = out_path.resolve()
+    if resolved in inputs:
+        raise PlanRefused(f"output refused: {out_path} is one of the generator's files")
+    if out_path.name.lower() in INPUT_FILES or resolved.name.lower() in INPUT_FILES:
+        raise PlanRefused(f"output refused: a plan is never written over a file named {resolved.name}")
 
 
 def write_plan(store_dir: Path, target_shop: object, out_path: Path) -> dict:
     """Build the plan for the store in ``store_dir`` and write it to ``out_path``. The target is checked before
     any input is read. Returns the plan."""
     check_target(target_shop)
-    inputs = {(store_dir / name).resolve() for name in INPUT_FILES}
-    if out_path.resolve() in inputs:
-        raise PlanRefused(f"output refused: {out_path} is one of the generator's files")
+    _check_output(store_dir, out_path)
     store, history, sources = load_inputs(store_dir)
     plan = build_plan(store, history, target_shop, sources)
     out_path.parent.mkdir(parents=True, exist_ok=True)

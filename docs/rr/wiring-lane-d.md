@@ -35,8 +35,19 @@ python3 devtools/sandbox_store.py generate --seed 4242 --out /path/store
 python3 devtools/sandbox_store.py plan --store /path/store --shop ra4p-patbtc-gs.myshopify.com --out /path/plan.json
 ```
 
-Exit 0 on success, 2 when refused or invalid (message on stderr starting `refused:`). By default one leak of each
-subtype is planted (9 leaks) plus 8 controls. `--leak dead_link=6` plants six dead links, rotating the subtypes.
+Exit 0 on success, 2 when refused or invalid (one line on stderr starting `refused:`, never a traceback). By default
+one leak of each subtype is planted (9 leaks) plus 8 controls. `--leak dead_link=6` plants six dead links, rotating
+the subtypes.
+
+Limits (one source of truth: `generator.py` and `models.py`; the CLI and the models use the same constants):
+`--seed` 0..2^32-1, `--products` 0..500, `--orders` 0..1000, each `--leak` count 0..50. Numbers are ASCII digits
+only (no sign, space, `_`, or other-script digits). The menu-linked leaks plus the three base collection links must
+fit one menu (`MAX_MENU_ITEMS` = 50): `--leak all=50` needs 116 items and is refused with that reason; decorative
+links for clean products are added only while the main menu has room. Each `zero_or_missing_price` leak needs one
+order (its earlier sale), so `--orders` must be at least that leak count. `--out ""` is refused.
+
+Orders are capped at 1000, the detection API's batch size (`api.MAX_BATCH_ITEMS`): a consumer can send a generated
+store's orders in one batch and never has to split them. (Chosen over documenting batching.)
 
 ## Generated files
 
@@ -57,8 +68,14 @@ options, same bytes. Money is a string with two decimals (`"24.99"`), computed i
     `publishedOnPublication(publicationId: <Online Store publication>)`; `productOptions` mirrors
     `ProductCreateInput.productOptions`.
   - `orders` are exactly the store connector's `OrderNode` shape (`store_connector/shopify_models.py`); the
-    generator validates every order with that model, and `translate()` analyses all of them (paid, USD, no
-    discounts). Order line prices are each SKU's price before any planted fault.
+    store model types them as `OrderNode` (so no customer field can appear) and every line's SKU must be a
+    generator `FAKE-` SKU; `translate()` analyses all of them (paid, USD, no discounts). Order line prices are each
+    SKU's price before any planted fault.
+  - The store model also checks: each variant's `selectedOptions` name exactly the product's options in order and
+    use only listed values; no two variants share an option combination, id or SKU; a collection lists only products
+    of the store (no ghost members); an HTTP menu item has an `http(s)://` url on example.com (or a subdomain) and
+    no `resourceId`; other menu items have a `resourceId` and no url. Emails are exactly `@example.com` or
+    `@<sub>.example.com`.
 - `history.json` (`zbm-sandbox-history/v1`): products that were linked from a menu and then deleted. The plan needs
   them to reproduce the dead link. **A detector must not read this file**: a real store read cannot see them.
 - `orders.json`: the same orders in the shared fixture pool format (`fixtures/orders.json`, `zbm_schema.Order`,
@@ -78,7 +95,7 @@ after a shuffle, so neither reveals what was planted.
 | Kind | Subtype | What is in the store |
 |---|---|---|
 | `no_purchasable_variant` | `single_variant_sold_out`, `all_variants_sold_out` | ACTIVE, published, linked (collection; the second also a menu item) product; every variant tracked, quantity 0, policy DENY |
-| `zero_or_missing_price` | `only_variant_zero_price`, `one_of_many_variants_zero_price` | ACTIVE, published, linked product with a variant at `0.00` that sold for more before. Shopify's `ProductVariant.price` is non-null, so "missing" reads as `0.00` |
+| `zero_or_missing_price` | `only_variant_zero_price`, `one_of_many_variants_zero_price` | ACTIVE, published, linked product with a variant at `0.00` that sold for more before. The generator guarantees at least one order carries that SKU at its earlier, non-zero price (that is what tells the fault from an item that is free on purpose), and the manifest `why` is written from those orders ("N earlier order(s) in this store bought SKU X at P"). Shopify's `ProductVariant.price` is non-null, so "missing" reads as `0.00` |
 | `dead_link` | `menu_item_to_deleted_product` | main-menu PRODUCT item whose `resourceId` names a product that is not in the store (it is in `history.json`) |
 | `dead_link` | `menu_item_to_draft_product` | main-menu PRODUCT item to a DRAFT, unpublished product |
 | `dead_link` | `menu_item_to_unpublished_collection` | main-menu COLLECTION item to a collection not published to the Online Store |
@@ -95,9 +112,22 @@ Controls (must not be flagged): `draft_product_unlinked`, `archived_product_unli
   including the bare handle, other case, surrounding whitespace, a trailing dot, a scheme, a path, a port, other
   shops, look-alike characters and non-strings. `validate_plan` refuses a plan for any other shop as well.
 - Inputs must be generator fake data (products titled `FAKE ...` and tagged `zbm-fake`, shop host under
-  example.com). When `manifest.json` is present, its hashes must match `store.json` and `history.json`.
-- `--out` may not be one of the generator's files in `--store` (`store.json`, `history.json`, `manifest.json`,
-  `orders.json`); that is refused.
+  example.com). `store.json`, `history.json` and `manifest.json` are all required and each is validated by its model
+  before use (a file that is not JSON, not an object, or has a wrong field is refused, exit 2). The manifest's hashes
+  and seed must match `store.json` and `history.json`; every order line's SKU must be a variant (of the store or a
+  deleted product), every manifest entity must exist, and the manifest's counts must be the store's real counts.
+- The manifest's sha256 fields are not a key (anyone can recompute them), so they prove nothing on their own. The
+  proof is regeneration: `plan` regenerates the store from the manifest's `seed` and `config` (typed
+  `ManifestConfig`) and requires `store.json`, `history.json` and `manifest.json` to equal the generator's output
+  byte for byte. Any hand edit (a vendor, a SKU, a tag, a title, a menu handle, a price, a manifest line) is refused,
+  so only generator text can reach a plan step. Cost: one generation, under 2 s at the largest allowed config.
+  A store written by a different generator version is refused the same way; regenerate it with the current one.
+- The store model also refuses order lines priced in another currency than their order or below zero, and two
+  collections with one id.
+- `--out` may not be one of the generator's files in `--store`, nor any file named `store.json`, `history.json`,
+  `manifest.json` or `orders.json` anywhere (directly or through a symlink), nor a directory, nor empty; all are
+  refused. Files are written through a fresh random temporary name opened with `O_CREAT|O_EXCL|O_NOFOLLOW` and then
+  renamed, so a planted `.partial` symlink is never followed and a failed write leaves no temporary file.
 - Orders are NOT in the plan. Broken store flows are catalog faults (products, variants, collections, menus), so the
   sandbox needs no orders to show them. After an approved apply the sandbox has no orders, so the manifest's
   `orders_with_affected_skus` and `historic_revenue_usd` stay fixture-only context and cannot be read back from the
@@ -156,7 +186,7 @@ CLI devtools/sandbox_store.py generate
 
 CLI devtools/sandbox_store.py plan --shop ra4p-patbtc-gs.myshopify.com
   -> sandbox_store.plan.check_target (store_connector.shop_domain.shop_handle + exact match)
-  -> sandbox_store.plan.load_inputs (models + manifest hash check) -> build_plan -> validate_plan
+  -> sandbox_store.plan.load_inputs (models, manifest hash, cross-checks, regeneration) -> build_plan -> validate_plan
   -> file: plan.json (local disk only)
   -> next: a founder-approved apply step (NOT BUILT; out of Lane D's scope tonight) would send each step to the
      sandbox's Admin API, substitute $ref values from captures, stop on any userErrors, and record each

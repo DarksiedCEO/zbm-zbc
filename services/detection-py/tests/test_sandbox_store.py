@@ -470,3 +470,354 @@ def test_plan_never_overwrites_a_generator_file(tmp_path, name, capsys):
     assert gen_cli("plan", "--store", str(tmp_path / "s"), "--shop", SHOP, "--out", str(target)) == 2
     assert "output refused" in capsys.readouterr().err
     assert (tmp_path / "s" / name).read_bytes() == before
+
+
+# ---- AEGIS fix round 1 (Gremlin, bd19bc0): every loaded file is validated; planted evidence exists ----------------
+
+def _copy_store(src: Path, dst: Path, names=("store.json", "history.json", "manifest.json")) -> Path:
+    dst.mkdir(parents=True)
+    for name in names:
+        (dst / name).write_bytes((src / name).read_bytes())
+    return dst
+
+
+def _rewrite(work: Path, store: dict | None = None, history: dict | None = None) -> None:
+    """Write an edited store/history and re-record their hashes, so only the models can catch the edit."""
+    manifest = json.loads((work / "manifest.json").read_text())
+    if store is not None:
+        (work / "store.json").write_bytes(canonical.dumps(store))
+        manifest["store_sha256"] = canonical.sha256_hex((work / "store.json").read_bytes())
+    if history is not None:
+        (work / "history.json").write_bytes(canonical.dumps(history))
+        manifest["history_sha256"] = canonical.sha256_hex((work / "history.json").read_bytes())
+    (work / "manifest.json").write_bytes(canonical.dumps(manifest))
+
+
+@pytest.mark.parametrize("body", [b"[]", b"null", b"7", b'"x"', b"{", b'{"format": "zbm-sandbox-manifest/v1"}',
+                                  b"\xff\xfe"])
+def test_plan_refuses_a_manifest_that_is_not_a_manifest(store_dir, tmp_path, body, capsys):
+    work = _copy_store(store_dir, tmp_path / "w")
+    (work / "manifest.json").write_bytes(body)
+    assert gen_cli("plan", "--store", str(work), "--shop", SHOP, "--out", str(tmp_path / "p.json")) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("refused:") and "manifest.json" in err and "Traceback" not in err
+    assert not (tmp_path / "p.json").exists()
+
+
+def test_plan_requires_the_manifest(store_dir, tmp_path, capsys):
+    work = _copy_store(store_dir, tmp_path / "w", names=("store.json", "history.json"))
+    assert gen_cli("plan", "--store", str(work), "--shop", SHOP, "--out", str(tmp_path / "p.json")) == 2
+    assert "manifest.json is missing" in capsys.readouterr().err and not (tmp_path / "p.json").exists()
+
+
+def _http_item(store: dict) -> dict:
+    return next(i for menu in store["menus"] for i in menu["items"] if i["type"] == "HTTP")
+
+
+def _edit_js_url(store: dict) -> None:
+    _http_item(store)["url"] = "javascript:alert(1)"
+
+
+def _edit_offsite_url(store: dict) -> None:
+    _http_item(store)["url"] = "https://www.example.com.evil.net/x"
+
+
+def _edit_order_pii(store: dict) -> None:
+    store["orders"][0]["email"] = "jane@example.com"
+
+
+def _edit_order_dict(store: dict) -> None:
+    store["orders"].append({"customer_email": "jane@example.com", "card": "4111 1111 1111 1111"})
+
+
+def _edit_order_sku(store: dict) -> None:
+    store["orders"][0]["lineItems"]["nodes"][0]["sku"] = "REAL-SKU-1"
+
+
+def _edit_client_email(store: dict) -> None:
+    store["client"]["email"] = "ceo@notexample.com"
+
+
+def _edit_option_value(store: dict) -> None:
+    store["products"][0]["variants"][0]["selectedOptions"][0]["value"] = "Not An Option"
+
+
+def _edit_duplicate_combo(store: dict) -> None:
+    product = next(p for p in store["products"] if len(p["variants"]) >= 2)
+    product["variants"][1]["selectedOptions"] = json.loads(json.dumps(product["variants"][0]["selectedOptions"]))
+
+
+def _edit_ghost_member(store: dict) -> None:
+    store["collections"][0]["products"]["nodes"].append({"id": "gid://shopify/Product/1"})
+
+
+def _edit_http_with_resource(store: dict) -> None:
+    _http_item(store)["resourceId"] = store["products"][0]["id"]
+
+
+@pytest.mark.parametrize("edit", [_edit_js_url, _edit_offsite_url, _edit_order_pii, _edit_order_dict, _edit_order_sku,
+                                  _edit_client_email, _edit_option_value, _edit_duplicate_combo, _edit_ghost_member,
+                                  _edit_http_with_resource])
+def test_plan_refuses_an_edited_store_even_with_matching_hashes(store_dir, tmp_path, edit, capsys):
+    work = _copy_store(store_dir, tmp_path / "w")
+    store = json.loads((work / "store.json").read_text())
+    edit(store)
+    _rewrite(work, store=store)
+    assert gen_cli("plan", "--store", str(work), "--shop", SHOP, "--out", str(tmp_path / "p.json")) == 2
+    err = capsys.readouterr().err
+    assert "store.json is not a valid StoreSnapshot" in err and "Traceback" not in err
+    assert not (tmp_path / "p.json").exists()
+
+
+@pytest.mark.parametrize("email,ok", [
+    ("a@example.com", True), ("owner@fake-store-1.example.com", True), ("a@x.y.example.com", True),
+    ("ceo@notexample.com", False), ("b@counterexample.com", False), ("x@myexample.com", False),
+    ("a@example.com.evil.net", False), ("a@.example.com", False), ("a@example.co", False),
+])
+def test_fake_email_pattern_is_example_com_or_a_subdomain(email, ok):
+    from pydantic import ValidationError
+    from sandbox_store import models as sm
+    if ok:
+        sm.FakeClient(client_id="fake-client-1", owner_name="n", email=email, phone="+1-202-555-0101")
+    else:
+        with pytest.raises(ValidationError):
+            sm.FakeClient(client_id="fake-client-1", owner_name="n", email=email, phone="+1-202-555-0101")
+
+
+def _zero_price_claims(why: str) -> tuple[int, str, list[str]]:
+    found = re.fullmatch(r"variant priced 0\.00 on an ACTIVE, published, linked product; ([0-9]+) earlier orders? "
+                         r"in this store bought SKU (\S+) at ([0-9., ]+)", why)
+    assert found, why
+    return int(found.group(1)), found.group(2), found.group(3).split(", ")
+
+
+@pytest.mark.parametrize("seeds", [range(0, 100), range(100, 210)])
+def test_every_planted_zero_price_has_an_earlier_sale_and_its_why_matches_the_orders(seeds):
+    for seed in seeds:
+        g = gen.generate(gen.GeneratorConfig(seed=seed))
+        store, manifest = json.loads(g.store_json), json.loads(g.manifest_json)
+        for leak in (x for x in manifest["leaks"] if x["kind"] == "zero_or_missing_price"):
+            (sku,) = leak["affected_skus"]
+            lines = [(o["legacyResourceId"], li["originalUnitPriceSet"]["shopMoney"]["amount"])
+                     for o in store["orders"] for li in o["lineItems"]["nodes"] if li["sku"] == sku]
+            assert lines and leak["orders_with_affected_skus"] >= 1, (seed, leak["leak_id"])
+            hits, named, prices = _zero_price_claims(leak["why"])
+            assert hits == len({order for order, _ in lines}) == leak["orders_with_affected_skus"], seed
+            assert named == sku and sorted(prices) == sorted({p for _, p in lines}), seed
+            assert all(Decimal(p) > 0 for p in prices), seed
+
+
+def test_zero_price_leaks_without_enough_orders_are_refused(capsys, tmp_path):
+    with pytest.raises(gen.ConfigError, match="zero_or_missing_price"):
+        gen.generate(gen.GeneratorConfig(seed=1, orders=1))
+    with pytest.raises(gen.ConfigError, match="zero_or_missing_price"):
+        gen.generate(gen.GeneratorConfig(seed=1, orders=0))
+    gen.generate(gen.GeneratorConfig(seed=1, orders=0, leaks={"zero_or_missing_price": 0}))
+    assert gen_cli("generate", "--seed", "1", "--orders", "1", "--out", str(tmp_path / "o")) == 2
+    assert "refused" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["--seed", "١٠"], ["--seed", "1_0"], ["--seed", " 10 "], ["--seed", "+5"],
+                                  ["--leak", "dead_link=١"], ["--leak", "all=50"], ["--orders", "1001"],
+                                  ["--products", "٣"], ["--out", ""], ["--out", "   "]])
+def test_cli_generate_limits(tmp_path, argv, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    args = {"--seed": "1", "--out": str(tmp_path / "o")}
+    extra: list[str] = []
+    for key, value in zip(argv[::2], argv[1::2]):
+        if key in args:
+            args[key] = value
+        else:
+            extra += [key, value]
+    assert gen_cli("generate", *[x for kv in args.items() for x in kv], *extra) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("refused:") and "Traceback" not in err
+    assert not list(tmp_path.rglob("*.json"))
+
+
+def test_every_config_the_cli_accepts_at_the_limits_generates_and_plans(tmp_path):
+    fits = {"dead_link": 50, "zero_or_missing_price": 50, "no_purchasable_variant": 12, "unaddable_to_cart": 1}
+    assert gen.planted_menu_items(fits) <= 50
+    assert gen_cli("generate", "--seed", str(gen.MAX_SEED), "--products", str(gen.MAX_CLEAN_PRODUCTS), "--orders",
+                   str(gen.MAX_ORDERS), *[x for k, v in fits.items() for x in ("--leak", f"{k}={v}")],
+                   "--out", str(tmp_path / "s")) == 0
+    assert gen_cli("plan", "--store", str(tmp_path / "s"), "--shop", SHOP, "--out", str(tmp_path / "p.json")) == 0
+    store = json.loads((tmp_path / "s" / "store.json").read_text())
+    assert all(len(menu["items"]) <= 50 for menu in store["menus"])
+    for products in (300, 400, 500):
+        gen.generate(gen.GeneratorConfig(seed=products, clean_products=products))
+
+
+def test_orders_are_capped_at_one_detection_batch():
+    tree = ast.parse((SERVICE / "src" / "api.py").read_text())
+    batch = [n.value.value for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+             and any(isinstance(t, ast.Name) and t.id == "MAX_BATCH_ITEMS" for t in n.targets)]
+    assert batch == [1000] and gen.MAX_ORDERS == batch[0]
+    with pytest.raises(gen.ConfigError):
+        gen.generate(gen.GeneratorConfig(seed=1, orders=1001))
+
+
+def test_plan_out_to_a_directory_leaves_nothing_behind(store_dir, tmp_path, capsys):
+    target = tmp_path / "dir"
+    target.mkdir()
+    assert gen_cli("plan", "--store", str(store_dir), "--shop", SHOP, "--out", str(target)) == 2
+    assert "directory" in capsys.readouterr().err
+    assert not [p for p in tmp_path.rglob("*") if p.name.endswith(".partial")]
+    with pytest.raises(IsADirectoryError):
+        canonical.write_atomic(target, b"x")
+    assert not [p for p in tmp_path.rglob("*") if p.name.endswith(".partial")]
+
+
+def test_plan_never_overwrites_any_manifest(store_dir, tmp_path, capsys):
+    other = tmp_path / "other"
+    assert gen_cli("generate", "--seed", "8", "--out", str(other)) == 0
+    before = (other / "manifest.json").read_bytes()
+    assert gen_cli("plan", "--store", str(store_dir), "--shop", SHOP, "--out", str(other / "manifest.json")) == 2
+    assert "output refused" in capsys.readouterr().err and (other / "manifest.json").read_bytes() == before
+    link = tmp_path / "innocent.json"
+    link.symlink_to(other / "manifest.json")
+    assert gen_cli("plan", "--store", str(store_dir), "--shop", SHOP, "--out", str(link)) == 2
+    assert (other / "manifest.json").read_bytes() == before
+
+
+def test_write_atomic_never_follows_a_planted_partial_symlink(tmp_path):
+    victim = tmp_path / "victim.txt"
+    target = tmp_path / "out.json"
+    (tmp_path / ".out.json.partial").symlink_to(victim)
+    canonical.write_atomic(target, b"data\n")
+    assert target.read_bytes() == b"data\n" and not target.is_symlink()
+    assert not victim.exists()
+    assert (tmp_path / ".out.json.partial").is_symlink()
+
+
+# ---- AEGIS fix round 2 (Gremlin, 8c9e661): plan accepts only what the generator itself produces --------------------
+
+def _unsold_variant(store: dict) -> dict:
+    sold = {li["sku"] for o in store["orders"] for li in o["lineItems"]["nodes"]}
+    return next(v for p in store["products"] for v in p["variants"] if v["sku"] not in sold)
+
+
+def _r2_vendor(store: dict) -> None:
+    store["products"][0]["vendor"] = "Jane Doe, 1600 Main St, Los Angeles CA, +1 310 867 5309"
+
+
+def _r2_unsold_sku_email(store: dict) -> None:
+    _unsold_variant(store)["sku"] = "jane.doe@gmail.com"
+
+
+def _r2_unsold_sku_card(store: dict) -> None:
+    _unsold_variant(store)["sku"] = "4111111111111111"
+
+
+def _r2_tag_email(store: dict) -> None:
+    store["products"][0]["tags"].append("jane@gmail.com")
+
+
+def _r2_title_phone(store: dict) -> None:
+    store["products"][0]["title"] = "FAKE call +1 310 867 5309"
+
+
+def _r2_title_bidi_nul(store: dict) -> None:
+    store["products"][0]["title"] = "FAKE ‮cod\u0000"
+
+
+def _r2_owner(store: dict) -> None:
+    store["client"]["owner_name"] = "Jane Real Person"
+
+
+def _r2_menu_handle(store: dict) -> None:
+    store["menus"][0]["handle"] = "main-menu"
+
+
+def _r2_price(store: dict) -> None:
+    store["products"][0]["variants"][0]["price"] = "1.00"
+
+
+@pytest.mark.parametrize("edit", [_r2_vendor, _r2_unsold_sku_email, _r2_unsold_sku_card, _r2_tag_email,
+                                  _r2_title_phone, _r2_title_bidi_nul, _r2_owner, _r2_menu_handle, _r2_price])
+def test_plan_refuses_any_store_the_generator_did_not_produce(store_dir, tmp_path, edit, capsys):
+    work = _copy_store(store_dir, tmp_path / "w")
+    store = json.loads((work / "store.json").read_text())
+    edit(store)
+    _rewrite(work, store=store)
+    assert gen_cli("plan", "--store", str(work), "--shop", SHOP, "--out", str(tmp_path / "p.json")) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("refused: input refused:") and "Traceback" not in err, err
+    assert not (tmp_path / "p.json").exists()
+
+
+def test_regeneration_is_what_refuses_a_rehashed_vendor_edit(store_dir, tmp_path):
+    work = _copy_store(store_dir, tmp_path / "w")
+    store = json.loads((work / "store.json").read_text())
+    _r2_vendor(store)
+    _rewrite(work, store=store)
+    with pytest.raises(pl.PlanRefused, match="store.json is not what the generator produces"):
+        pl.write_plan(work, SHOP, tmp_path / "p.json")
+
+
+def _r2_line_currency(store: dict) -> None:
+    store["orders"][0]["lineItems"]["nodes"][0]["originalUnitPriceSet"]["shopMoney"]["currencyCode"] = "EUR"
+
+
+def _r2_line_negative(store: dict) -> None:
+    store["orders"][0]["lineItems"]["nodes"][0]["originalUnitPriceSet"]["shopMoney"]["amount"] = "-5.00"
+
+
+def _r2_duplicate_collection_id(store: dict) -> None:
+    store["collections"].append(dict(store["collections"][0], handle="dup-collection"))
+
+
+@pytest.mark.parametrize("edit", [_r2_line_currency, _r2_line_negative, _r2_duplicate_collection_id])
+def test_store_model_refuses_bad_order_lines_and_duplicate_collections(store_dir, edit):
+    from pydantic import ValidationError
+    from sandbox_store import models as sm
+    store = json.loads((store_dir / "store.json").read_text())
+    edit(store)
+    with pytest.raises(ValidationError):
+        sm.StoreSnapshot.model_validate_json(json.dumps(store))
+
+
+def test_plan_refuses_an_order_line_for_a_sku_no_variant_has(store_dir, tmp_path):
+    work = _copy_store(store_dir, tmp_path / "w")
+    store = json.loads((work / "store.json").read_text())
+    catalog = {v["sku"] for p in store["products"] for v in p["variants"]}
+    store["orders"][0]["lineItems"]["nodes"][0]["sku"] = next(
+        f"FAKE-{n:04d}-9" for n in range(9999, 0, -1) if f"FAKE-{n:04d}-9" not in catalog)
+    _rewrite(work, store=store)
+    with pytest.raises(pl.PlanRefused, match="which no variant has"):
+        pl.write_plan(work, SHOP, tmp_path / "p.json")
+
+
+def _manifest_ghost_entity(manifest: dict) -> None:
+    manifest["leaks"].append(dict(manifest["leaks"][0], leak_id="L999", entities=[
+        {"type": "Product", "id": "gid://shopify/Product/9101999999", "handle": None, "sku": None}]))
+
+
+def _manifest_count_lie(manifest: dict) -> None:
+    manifest["counts"]["products"] *= 1000
+
+
+def _manifest_config_lie(manifest: dict) -> None:
+    manifest["config"]["orders"] += 1
+
+
+def _manifest_why_lie(manifest: dict) -> None:
+    manifest["leaks"][0]["why"] = "made up"
+
+
+@pytest.mark.parametrize("edit,reason", [(_manifest_ghost_entity, "which the store does not have"),
+                                         (_manifest_count_lie, "counts do not match"),
+                                         (_manifest_config_lie, "json is not what the generator produces"),
+                                         (_manifest_why_lie, "manifest.json is not what the generator produces")])
+def test_plan_refuses_a_manifest_that_lies_about_the_store(store_dir, tmp_path, edit, reason):
+    work = _copy_store(store_dir, tmp_path / "w")
+    manifest = json.loads((work / "manifest.json").read_text())
+    edit(manifest)
+    (work / "manifest.json").write_bytes(canonical.dumps(manifest))
+    with pytest.raises(pl.PlanRefused, match=reason):
+        pl.write_plan(work, SHOP, tmp_path / "p.json")
+
+
+def test_plan_out_name_check_ignores_case(store_dir, tmp_path, capsys):
+    assert gen_cli("plan", "--store", str(store_dir), "--shop", SHOP, "--out", str(tmp_path / "Manifest.JSON")) == 2
+    assert "output refused" in capsys.readouterr().err
