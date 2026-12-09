@@ -1,0 +1,32 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own",
+   "tests/test_failed_payments.py::test_same_items_paid_at_is_the_earliest_later_completed_order",
+   "tests/test_failed_payments.py::test_switch_off_keeps_the_snapshot_exactly_as_before",
+   "tests/test_failed_payments.py::test_switch_on_adds_records_counts_and_coverage",
+   "tests/test_failed_payments.py::test_planted_store_end_to_end_finds_every_planted_case_with_evidence"
+  ],
+  "lane_head": "09284a8833745db91ce34d87ee3e85d3ef101fa6",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/failed_payments.py",
+   "src/store_connector/payments.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_failed_payments.py",
+   "tests/test_failed_payments_aegis_r1.py",
+   "tests/test_failed_payments_aegis_r2.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
