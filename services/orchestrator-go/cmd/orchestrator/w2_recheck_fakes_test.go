@@ -374,7 +374,9 @@ func (d *w2Detection) leak(client, eid string) string {
 }
 
 // addFix registers a plan the detection-py process holds (Lane B's view): an applied fix plan by default.
-func (d *w2Detection) addFix(client, plan, fid string) { d.setPlan(plan, w2Plan{client, fid, "fix", "applied"}) }
+func (d *w2Detection) addFix(client, plan, fid string) {
+	d.setPlan(plan, w2Plan{client, fid, "fix", "applied"})
+}
 
 func (d *w2Detection) setPlan(plan string, p w2Plan) {
 	d.mu.Lock()
@@ -599,7 +601,7 @@ func (d *w2Detection) recheck(w http.ResponseWriter, r *http.Request) {
 			"status": "fixed", "reason": "leak_absent_catalog_read_whole", "recurred_after_snapshot_id": nil,
 			"recovered": map[string]any{"OBSERVED": none("OBSERVED"), "ESTIMATED": none("ESTIMATED"),
 				"MODELED": none("MODELED"), "UNKNOWN": map[string]any{"evidence_class": "UNKNOWN", "figure": nil,
-					"reason": "no_defensible_figure_in_these_classes",
+					"reason":  "no_defensible_figure_in_these_classes",
 					"classes": []string{"OBSERVED", "ESTIMATED", "MODELED"}}},
 			"note": "Figures of different evidence classes are never added together; there is no total.",
 		})
