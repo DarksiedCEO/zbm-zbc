@@ -68,7 +68,7 @@ def test_f1_applied_after_a_racing_supersede_and_apply_is_inert_and_answered_409
     other, seen = _other(world), {}
 
     def race(event_id: str) -> None:
-        assert event_id.endswith(a["plan_id"] + ".applied")
+        assert event_id.endswith(a["plan_id"] + ".applied.1")
         b = other.create_plan("acme", fid, OPT_B)[0]["plan"]
         other.approve("acme", b["plan_id"], b["plan_sha256"], "op-other", APPROVAL)
         seen["b"] = other.record_applied("acme", b["plan_id"], b["plan_sha256"], _keys(b), "op-other", world.now,
@@ -78,7 +78,7 @@ def test_f1_applied_after_a_racing_supersede_and_apply_is_inert_and_answered_409
     r = world.applied(a)
     assert r.status_code == 409 and _code(r) == "APPROVAL_VOID"
     ev = r.json()["detail"]["ledger_event"]
-    assert ev["ledger_event_id"] == f"rrx.{a['plan_id']}.applied" and ev["reason"] == "APPROVAL_VOID"
+    assert ev["ledger_event_id"] == f"rrx.{a['plan_id']}.applied.1" and ev["reason"] == "APPROVAL_VOID"
     assert ev["effect"] == "none" and isinstance(ev["seq"], int)
     assert "recheck_fix" not in r.json()
     b = seen["b"]["plan"]

@@ -75,8 +75,9 @@ class Replay:
     def reselected(self, plan: str, n: int) -> str:
         return self._put(f"rrx.{plan}.reselected.{n}", S.EV_RESELECTED, f"rrx2 reselected n={n}")
 
-    def applied(self, plan: str, keys: list[str], by: str = "op-damon") -> str:
-        return self._put(f"rrx.{plan}.applied", S.EV_APPLIED, f"rrx2 applied by={by} at={AT} sk={','.join(keys)}")
+    def applied(self, plan: str, keys: list[str], by: str = "op-damon", *, n: int = 1, ap: int = 1) -> str:
+        return self._put(f"rrx.{plan}.applied.{n}", S.EV_APPLIED,
+                         f"rrx2 applied n={n} ap={ap} by={by} at={AT} sk={','.join(keys)}")
 
     def fold(self) -> S.Client:
         st = S.Client()
@@ -104,21 +105,21 @@ def _inert(st: S.Client) -> dict[str, str]:
 
 def _applied_summary(by_len: int) -> str:
     keys = ",".join(key(str(i)) for i in range(6))
-    return f"rrx2 applied by={'o' * by_len} at={AT} sk={keys}"
+    return f"rrx2 applied n=1 ap=1 by={'o' * by_len} at={AT} sk={keys}"
 
 
 def test_a_summary_of_exactly_280_chars_is_read() -> None:
-    summary = _applied_summary(39)
+    summary = _applied_summary(30)
     assert len(summary) == S.SUMMARY_MAX == 280
-    ev = S.parse(f"rrx.{pid('a')}.applied", S.EV_APPLIED, "acme", summary, "a" * 64, AT)
-    assert ev.step == "applied" and ev.fields[0] == "o" * 39 and len(ev.fields[2].split(",")) == 6
+    ev = S.parse(f"rrx.{pid('a')}.applied.1", S.EV_APPLIED, "acme", summary, "a" * 64, AT)
+    assert ev.step == "applied" and ev.fields[2] == "o" * 30 and len(ev.fields[4].split(",")) == 6
 
 
 def test_a_summary_of_281_chars_is_refused_even_when_its_format_matches() -> None:
-    summary = _applied_summary(40)
+    summary = _applied_summary(31)
     assert len(summary) == 281 and S._SUMMARIES["applied"].fullmatch(summary)       # only the length is wrong
     with pytest.raises(S.LedgerStateError, match="not in a format this build reads"):
-        S.parse(f"rrx.{pid('a')}.applied", S.EV_APPLIED, "acme", summary, "a" * 64, AT)
+        S.parse(f"rrx.{pid('a')}.applied.1", S.EV_APPLIED, "acme", summary, "a" * 64, AT)
 
 
 @pytest.mark.parametrize("sha", ["A" * 64, "a" * 63, "a" * 65, "", "g" * 64])

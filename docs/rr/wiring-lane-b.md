@@ -136,9 +136,10 @@ taken after the fix (the fields at their post-fix values), else `PLAN_STALE`. Re
 ## Audit trail (record-first)
 
 Department `rr_fix`, actor `detection_py`, subject the client id. Event ids are deterministic
-(`rrx.<plan_id>.created`, `.approved.<n>`, `.voided.<n>`, `.reselected.<n>`, `.applied`; `<n>` counts that plan's
-approvals or re-selections), so a retried append is the ledger's identical 200 and a second approval of a re-selected
-plan never collides with the first.
+(`rrx.<plan_id>.created`, `.approved.<n>`, `.voided.<n>`, `.reselected.<n>`, `.applied.<n>`; `<n>` counts that
+plan's approvals, re-selections or applied claims, inert ones included), so a retried append is the ledger's identical
+200, a second approval of a re-selected plan never collides with the first, and an inert applied claim never holds
+the id a later valid claim needs.
 
 | Event type | When | Payload (the ledger stores only its SHA-256 and the summary) |
 |---|---|---|
@@ -159,7 +160,7 @@ rrx2 created k=<fix|undo> f=<finding_id> o=<option|-> par=<parent plan id|-> ik=
 rrx2 approved n=<n> by=<approver> at=<YYYY-MM-DDTHH:MM:SSZ>
 rrx2 voided n=<n of the voided approval> by=<superseding plan id>
 rrx2 reselected n=<n>
-rrx2 applied by=<applied_by> at=<YYYY-MM-DDTHH:MM:SSZ> sk=<step key>[,...]
+rrx2 applied n=<n> ap=<n of the approval it was made under> by=<applied_by> at=<YYYY-MM-DDTHH:MM:SSZ> sk=<step key>[,...]
 ```
 
 Before every action, under the client's lock, the service reads the rr_fix events it has not seen
@@ -179,6 +180,17 @@ as `APPROVAL_CONFLICT`). A new plan whose `created` is refused after the previou
 `PLAN_NOT_STORED_APPROVAL_VOIDED` (the void is real and recorded; the old plan needs a fresh approval). An rr_fix
 event this build cannot read (another summary format, e.g. an `rrx1` event from f183714 or earlier), or one that
 contradicts the state, is 503 `LEDGER_STATE_INVALID` (fail closed; a dev ledger with `rrx1` events must be reset).
+
+### An applied claim binds its approval (AEGIS Revenant round 3, fix round 5, Dec 9 2026)
+
+An applied event names the approval it was made under (`ap=<n>`; its payload carries that approval's id) and is
+numbered (`.applied.<n>`). The fold accepts it only when that approval is the plan's LIVE approval at the event's
+ledger position. A claim made under approval #1 that lands after #1 was voided and the plan re-approved (#2) by
+another process is inert `APPROVAL_VOID`: the writer answers 409 with `ledger_event`, the plan stays `approved` under
+#2 and usable (before: accepted, then `verify` rebuilt the payload from #2, hash mismatch, permanent 503
+`LEDGER_STATE_INVALID`). A later claim gets the next number, so it is never refused because an inert claim holds the
+id. A ledger holding un-numbered `rrx.<plan>.applied` events (written by 23b8f31 or earlier) is unreadable for that
+client (503 `LEDGER_STATE_INVALID`, fail closed): a dev ledger with such events must be reset, as for `rrx1`.
 
 ### Ledger order is the only truth (AEGIS Revenant fix round 2, Dec 9 2026)
 
@@ -231,7 +243,9 @@ deployment the detection caller must also be scoped to `rr_fix` in `LEDGER_CALLE
 ## Next department: Lane C re-check
 
 `applied` answers `recheck_fix` in Lane C's `FixRecord` shape: `fix_id` (= `plan_id`, 46 chars, within Lane C's
-64-char `Ref`), `finding_id`, `mode: "dry_run"`, `plan_steps` (one line per change, at most 500 chars, at most 32),
+64-char `Ref`), `finding_id`, `mode: "dry_run"`, `plan_steps` (one line per product change and one line per product for its variants' changes, with the variant
+count: at most 500 chars each, at most two lines per change step, so always within Lane C's 32 whatever the variant
+count; AEGIS Inquisitor r3 seam fix, Dec 9 2026),
 `applied_by_human: true`, `applied_by`, `applied_at`. After a later `/stores/sync`, the caller posts it with the
 finding and the new snapshot to `POST /revenue-recovery/recheck`. Open on Lane C's side: `REDETECTORS` has no entry
 for `broken-store-flows-v1` yet, and its `RecheckSnapshot` carries orders, not a catalog, so a broken-store-flow fix

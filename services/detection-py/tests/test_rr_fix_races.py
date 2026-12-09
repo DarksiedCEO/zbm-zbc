@@ -137,7 +137,7 @@ def test_f1_an_applied_record_landing_after_another_process_superseded_and_appli
                                          {"op": "approve", "plan": "b"}, {"op": "applied", "plan": "b"}])
     wait_for(r1)
     wait_for(r2)
-    arrived, release = led.hold(f"{one['plans']['a']['plan_id']}.applied")
+    arrived, release = led.hold(f"{one['plans']['a']['plan_id']}.applied.1")
     go(go1)
     assert arrived.wait(60), "P1's applied write never arrived"
     go(go2)
@@ -146,7 +146,7 @@ def test_f1_an_applied_record_landing_after_another_process_superseded_and_appli
     first = finish(p1)                                          # then P1's applied record for A lands
     plans = {**one["plans"], **two["plans"]}
     assert order(led, plans) == ["created(a)", "approved.1(a)", "voided.1(a)", "created(b)", "approved.1(b)",
-                                 "applied(b)", "applied(a)"]
+                                 "applied.1(b)", "applied.1(a)"]
     assert [r[:2] for r in two["results"]] == [[201, "ready"], [201, "approved"], [201, "applied"]]
     assert [r[:2] for r in first["results"]] == [[409, "APPROVAL_VOID"], [200, "superseded"]]
     for _ in range(2):                                          # every fresh process agrees, and none is stuck
@@ -174,7 +174,7 @@ def test_f2_a_void_landing_after_the_applied_record_is_inert_and_the_guard_holds
     two = finish(p2)                                            # then P2's void of A's approval
     assert [r[:2] for r in first["results"]] == [[201, "applied"]]
     assert [r[:2] for r in two["results"]] == [[409, "FINDING_HAS_APPLIED_PLAN"]]
-    assert order(led, one["plans"]) == ["created(a)", "approved.1(a)", "applied(a)", "voided.1(a)"]
+    assert order(led, one["plans"]) == ["created(a)", "approved.1(a)", "applied.1(a)", "voided.1(a)"]
     for _ in range(2):
         fresh = lifetime(led, tmp_path, pre, [{"op": "get", "plan": "a"},
                                               {"op": "plan", "as": "b", "entity": DEAD, "choices": B}], one["plans"])

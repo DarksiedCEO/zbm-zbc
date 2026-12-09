@@ -492,10 +492,11 @@ class FixPlanService:
                 raise FixError("STEP_ALREADY_APPLIED")
             if prior is not None and prior[0] != body_sha:
                 raise FixError("STEP_KEY_CONFLICT")
-        approval_id = S.approval_view(e, e.live_approval)["approval_id"]
-        self._write(st, client_id, plan_id, "applied", 0,
-                    f"rrx2 applied by={applied_by} at={at} sk={','.join(sorted(step_keys))}",
-                    S.applied_record(e.plan, approval_id, applied_by, at, step_keys))
+        live = e.live_approval                        # the claim binds THIS approval (the fold checks it is live)
+        n = e.next_n("applied")                      # after every applied event on the ledger, inert ones included
+        self._write(st, client_id, plan_id, "applied", n,
+                    f"rrx2 applied n={n} ap={live.n} by={applied_by} at={at} sk={','.join(sorted(step_keys))}",
+                    S.applied_record(e.plan, S.approval_view(e, live)["approval_id"], applied_by, at, step_keys))
         return self._view(st, e), False
 
     # ---- undo ------------------------------------------------------------------------------------------------

@@ -455,15 +455,34 @@ def with_change_values(catalog: StoreCatalog, plan: dict, which: str) -> StoreCa
     return StoreCatalog.model_validate_json(canonical(data))
 
 
+RECHECK_MAX_PLAN_STEPS = 32        # Lane C's FixRecord.plan_steps bound (rr_recheck.MAX_PLAN_STEPS)
+
+
 def human_steps(plan: dict) -> list[str]:
-    """One line per change, for Lane C's ``FixRecord.plan_steps`` (each at most 500 characters)."""
-    out = []
+    """Lines for Lane C's ``FixRecord.plan_steps`` (each at most 500 characters, at most
+    ``RECHECK_MAX_PLAN_STEPS``): one line per product change, and ONE line per product for its variants' changes
+    (same field, values and operation), with the variant count. So the line count is bounded by the plan's shape
+    (at most two per change step), never by a product's variant count (AEGIS Inquisitor r3, Lane H seam B->C: an
+    ``allow_backorder`` plan for a 33+ variant product could never be re-checked). The exact variants stay in the
+    plan, and each line carries its step's idempotency key, which hashes every mutation."""
+    owner = {v["variant_id"]: o["object_id"] for o in plan["snapshot"]["objects"] if o["object_type"] == "product"
+             for v in o["state"]["variants"]}
+    out: list[str] = []
     for s in change_steps(plan):
+        variants: dict[tuple[str, str, str], list] = {}     # (product, values, operation) -> [line index, count]
         for c in s["changes"]:
             op = c["operation"]
-            note = "" if op["verified"] else ", operation name unverified"
-            line = (f"{s['step_id']} {s['idempotency_key']}: {c['object_type']} {c['object_id']} {c['field']} "
-                    f"{json.dumps(c['current_value'])} -> {json.dumps(c['proposed_value'])} "
-                    f"({op['name']}{note})")
-            out.append(line[:500])
+            how = op["name"] + ("" if op["verified"] else ", operation name unverified")
+            values = f"{c['field']} {json.dumps(c['current_value'])} -> {json.dumps(c['proposed_value'])}"
+            head = f"{s['step_id']} {s['idempotency_key']}:"
+            if c["object_type"] != "product_variant":
+                out.append(f"{head} {c['object_type']} {c['object_id']} {values} ({how})"[:500])
+                continue
+            group = (owner.get(c["object_id"], "<unknown product>"), values, how)
+            if group not in variants:
+                variants[group] = [len(out), 0]
+                out.append("")
+            variants[group][1] += 1
+            at, count = variants[group]
+            out[at] = f"{head} product_variant x{count} of product {group[0]} {values} ({how})"[:500]
     return out
