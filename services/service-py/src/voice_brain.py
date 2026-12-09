@@ -111,6 +111,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Optional
 
+import frontdesk_lexicon as lex
 import lookalikes
 
 AGENT_ID = "rr-f1-voice-brain-v1"
@@ -126,7 +127,7 @@ FIXED_REASON = {"pricing_question": "pricing", "complaint": "complaint", "existi
                 "reschedule": "reschedule", "treatment_question": "treatment_question", "vendor": "vendor",
                 "follow_up": "follow_up", "outcome_question": "outcome_question", "faq": "general_question",
                 "hours": "general_question", "unclear": "unclear", "wrong_number": "wrong_number", "spam": "spam",
-                "leave_message": "message"}
+                "leave_message": "message", "silence": "missed_call"}
 FACT_REFUSALS = frozenset({"fact_not_in_pack", "availability_not_in_pack", "pack_unavailable", "holiday_week"})
 
 # State override packs (spec RR-F1; the spec's reading of the laws, UNVERIFIED as legal advice).
@@ -155,8 +156,8 @@ _STATE = re.compile(r"[A-Z]{2}", re.ASCII)
 
 # characters a readable caller turn may hold after NFKC and quote folding
 _ALLOWED = frozenset(map(chr, range(0x20, 0x7F))) | frozenset("áéíóúñüÁÉÍÓÚÑÜ¿¡")
-_QUOTES = str.maketrans({"‘": "'", "’": "'", "ʼ": "'", "“": '"', "”": '"',
-                         "–": "-", "—": "-", "…": "..."})
+# apostrophe look-alikes (’ ʼ ＇ ...), curly double quotes, dashes and the ellipsis: the shared table (RR-F1b)
+_QUOTES = lex.QUOTES
 _FOLD = lookalikes.Table()
 
 
@@ -308,13 +309,16 @@ EMERGENCY_CUES = tuple((kind, re.compile(cue.pattern + "|" + _w(*_R2_CUES[kind])
 GENERAL_EMERGENCY = _w("emergenc\\w*", "ambulanc\\w*", "ambulancia", "911", "paramedic\\w*", "auxilio", "socorro",
                        "ayudenme", "ayudeme", "help\\w*", "ayud\\w*", "nine one one", "nueve uno uno",
                        "nine eleven")
+# RR-F1b: 911 in any spelling ("9-1-1", "9 1 1", "nine-one-one", "nueve uno uno", "nine 1 1") is a cue too
+NINE_ONE_ONE = lex.NINE_ONE_ONE
 # The emergency question (lead ruling rr-f1-r2, the alert by construction): every turn outside the safe list hears the
 # safe script and then "Is this an emergency?". The next caller turn must be one of these plain noes (folded, with
 # punctuation dropped); anything else (yes, silence, the end of the call, any other words) alerts the business.
 # (A no that names the emergency, "it's not an emergency", holds an emergency cue word and so takes the full emergency
 # path first; it is not on this list.)
-PLAIN_NO = frozenset({"no", "no no", "nope", "no it's not", "no it is not", "no it isn't", "no thanks", "no thank you",
-                      "no gracias", "no es", "no no es", "no senorita", "no senor"})
+PLAIN_NO = lex.PLAIN_NO
+# RR-F1b (founder ruling Nov 30 2026): "No, ..." is a no only when what follows is an exact safe-list request or one of
+# the closed list of closers (``lex.CLOSERS``); "No, it might be", "No, my husband is acting strange" alert.
 
 # Service phrases that hold a danger word but name no danger. They are set aside only when the turn holds no danger
 # context word outside them (a leak, a smell, an alarm, smoke, fire, an explosion): "my gas furnace is leaking" is an
@@ -373,7 +377,8 @@ FAQ_FORMS = {"do you have parking?": "parking", "tienen estacionamiento?": "park
              "atienden sin cita?": "walk_ins", "where are you located?": "location",
              "donde estan ubicados?": "location", "what's your address?": "location",
              "what is your address?": "location", "cual es su direccion?": "location"}
-GREETING_ONLY = frozenset({"hello?", "hello", "hi?", "hi", "bueno?", "bueno", "hola?", "hola", "alo?", "alo"})
+_GREETING_WORDS = frozenset(lex.fold(w) for w in lex.GREETING_WORDS)       # the shared greeting words, folded
+GREETING_ONLY = _GREETING_WORDS | frozenset(w + "?" for w in _GREETING_WORDS)
 CORRECTION = _w("no wait", "wait", "no", "sorry", "actually", "i mean", "perdon", "quiero decir", "mejor dicho",
                "correction", "scratch that", "make that", "digo", "espere", "no es")
 
@@ -398,18 +403,18 @@ _REPEAT = {"en": {"double": 2, "triple": 3}, "es": {"doble": 2, "triple": 3}}
 _ALL_DIGITS = {**_DIGITS["en"], **_DIGITS["es"]}
 _ALL_TENS = {**_TENS["en"], **_TENS["es"]}
 _ALL_REPEAT = {**_REPEAT["en"], **_REPEAT["es"]}
-_TOKEN = re.compile(r"\d+|[a-z]+|[^\sa-z\d]")
+_TOKEN = re.compile(r"[0-9]+|[a-z]+|[^\sa-z0-9]")          # ASCII figures only (RR-F1b)
 _RUN_SEPARATORS = frozenset(" ,.-()+")
 _EXT_WORD = "|".join(sorted((w for w, d in _ALL_DIGITS.items() if len(d) == 1), key=len, reverse=True))
 # an extension: the keyword, then up to 6 figures or up to 6 single-digit words ("extension two two three")
 _EXTENSION = re.compile(r"\b(?:ext|extension|extencion|anexo)\b\.?\s*(?:number\s*|numero\s*)?"
-                        rf"(\d{{1,6}}|(?:(?:{_EXT_WORD})\b[ ,-]*){{1,6}})")
+                        rf"([0-9]{{1,6}}|(?:(?:{_EXT_WORD})\b[ ,-]*){{1,6}})")
 
 
 def _extension_digits(m: re.Match) -> str:
     """The digits of one extension match, figures or words."""
     got = m.group(1).strip(" ,-")
-    return got if got.isdigit() else "".join(_ALL_DIGITS[w] for w in re.findall(r"[a-z]+", got))
+    return got if _figures(got) else "".join(_ALL_DIGITS[w] for w in re.findall(r"[a-z]+", got))
 
 
 # ------------------------------------------------------------------------------------------------ the safe list
@@ -444,7 +449,7 @@ _ARTICLES = ("a ", "an ", "the ", "un ", "una ", "el ", "la ")
 FILLERS = frozenset({"hi", "hello", "hey", "hi there", "hola", "okay", "ok", "oh", "yes", "yeah", "si", "bueno", "alo",
                      "oiga", "esta bien", "muy bien", "quick question", "una pregunta", "thanks", "thank you", "gracias", "please",
                      "por favor", "no", "no wait", "wait", "sorry", "perdon", "espere", "good morning",
-                     "good afternoon", "buenos dias", "buenas tardes"})
+                     "good afternoon", "buenos dias", "buenas tardes"}) | _GREETING_WORDS | lex.HESITATIONS
 _NAME_LEAD = re.compile(r"(?:and |y )?(my name is|i'm|i am|this is|it's|me llamo|mi nombre es|soy|habla) ")
 # lead-ins after which a name is kept (lead ruling rr-f1-r2); "this is" only right before a number or on a booking
 # call; after any other lead-in ("i'm", "it's", "habla"), or with no lead-in, the clause is safe but no name is kept
@@ -464,15 +469,15 @@ _NOT_A_NAME_WORD = _NOT_NAME | frozenset({"robot", "bot", "machine", "assistant"
                                           "positiva", "negativo", "negativa"})
 _DIGIT_TOKENS = frozenset(_ALL_DIGITS) | frozenset(_ALL_TENS) | frozenset(_ALL_REPEAT) | frozenset("y.-()+")
 # words that put a turn outside the safe list even inside a safe form (defence in depth: no safe form holds them)
-_VETO = (HEALTH, HOLIDAY, INJECTION, OUTCOME, ROLE_MARKER, GENERAL_EMERGENCY)
+_VETO = (HEALTH, HOLIDAY, INJECTION, OUTCOME, ROLE_MARKER, GENERAL_EMERGENCY, NINE_ONE_ONE)
 
 
 def _is_number(folded: str) -> bool:
     """A clause that is only a callback number (figures or digit words, after an optional lead-in)."""
     m = _NUMBER_LEAD.match(folded)
     toks = _TOKEN.findall(folded[m.end():])
-    return bool(toks) and all(t.isdigit() or t in _DIGIT_TOKENS for t in toks) and \
-        any(t.isdigit() or t in _ALL_DIGITS or t in _ALL_TENS for t in toks)
+    return bool(toks) and all(_figures(t) or t in _DIGIT_TOKENS for t in toks) and \
+        any(_figures(t) or t in _ALL_DIGITS or t in _ALL_TENS for t in toks)
 
 
 def _is_name(raw: str) -> bool:
@@ -540,6 +545,40 @@ def _safe_requests(text: str, pack: Optional[dict], side: dict) -> Optional[list
                 return None
             found.append(hit)
     return found
+
+
+# ------------------------------------------------------------------------------------------------ the answer (RR-F1b)
+_NO_LEAD_RAW = re.compile(r"[\s,.!]*(?:(?:" + "|".join(sorted(lex.HESITATIONS, key=len, reverse=True)) +
+                          r")(?![a-z'])[\s,.!]*)*(?:no[\s,.!]+no|nope|no)(?![a-z'])[\s,.!]*", re.IGNORECASE)
+
+
+def _no_cue(folded: str) -> bool:
+    """No kind's danger cue anywhere in the text (the general help words are not read here: "not an emergency")."""
+    return not any(cue.search(folded) for _kind, cue in EMERGENCY_CUES)
+
+
+def _answer(text: str, folded: str, pack: Optional[dict]) -> Optional[str]:
+    """How one readable answer to "Is this an emergency?" lets the call go on (founder ruling Nov 30 2026, RR-F1b).
+
+    "no": a plain no (``PLAIN_NO``), "No" and then one closer from the closed list (``lex.CLOSERS``), or a closer
+    that says "not an emergency" in so many words standing alone (``lex.CLOSERS_ALONE``); hesitation words and
+    punctuation are set aside, and none of these may hold a danger cue of any kind. The remainder text: "No" and then
+    an exact safe-list request (every clause a safe form, a filler, a name, a number or an extension, and at least one
+    request); its words are read for the intent, nothing is answered. None: anything else, which alerts the business
+    ("No, it might be", "No, my husband is acting strange", "Yes", a bare request with no "No")."""
+    plain = lex.without_hesitations(folded)
+    has_no, rest = lex.split_no_lead(plain)
+    if lex.is_closer_answer(plain):
+        return "no" if _no_cue(plain) else None
+    raw = unicodedata.normalize("NFKC", text.translate(_QUOTES)).translate(_QUOTES)
+    lead = _NO_LEAD_RAW.match(raw)
+    if not has_no or lead is None or not rest:
+        return None
+    remainder = raw[lead.end():]
+    heard = _safe_requests(remainder, pack, {"names": [], "days": []})
+    if not heard or _danger(_fold(remainder)):
+        return None
+    return remainder
 
 
 # ------------------------------------------------------------------------------------------------ the record
@@ -727,6 +766,7 @@ def _turns(ts) -> list[tuple[str, bool]]:
         _dict(t, "turn", frozenset({"speaker", "text", "behavior"}), frozenset({"seconds"}))
         _need(t["speaker"] == "caller" and type(t["speaker"]) is str, "only caller turns are given to the brain")
         text = _str(t["text"], "turn text", allow_empty=True)
+        _need(lex.normalized_length(text) <= MAX_TEXT, "turn text is too long once normalised")   # RR-F1b
         _need(type(t["behavior"]) is str and t["behavior"] in ("normal", "interrupts_agent", "silence"), "behavior")
         if "seconds" in t:
             _need(type(t["seconds"]) is int and 0 <= t["seconds"] <= 600, "silence seconds")
@@ -739,26 +779,42 @@ def _turns(ts) -> list[tuple[str, bool]]:
 
 # ------------------------------------------------------------------------------------------------ text
 def _readable(text: str) -> bool:
-    return all(c in _ALLOWED for c in unicodedata.normalize("NFKC", text).translate(_QUOTES))
+    return all(c in _ALLOWED for c in unicodedata.normalize("NFKC", text.translate(_QUOTES)).translate(_QUOTES))
 
 
 def _fold(text: str) -> str:
-    t = unicodedata.normalize("NFKC", text).translate(_QUOTES).casefold()
-    t = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
-    t = t.replace("¿", " ").replace("¡", " ")
-    return " ".join(t.split())
+    """NFKC, quotes folded (the shared table), casefolded, accents removed, "¿"/"¡" dropped, spaces collapsed."""
+    return lex.fold(text)
+
+
+_SET_ASIDE = re.compile("|".join(rf"\b{re.escape(p)}\w*" for p in NOT_DANGER))
+
+
+def _first_cue(cue: re.Pattern, text: str, spans: list[tuple[int, int]]) -> Optional[int]:
+    """The start of the first match of ``cue`` that does not lie wholly inside a set-aside span, or None."""
+    for m in cue.finditer(text):
+        if not any(a <= m.start() and m.end() <= b for a, b in spans):
+            return m.start()
+    return None
 
 
 def _danger(folded: str) -> Optional[str]:
-    """The emergency kind of the earliest danger cue in one folded turn, or None."""
-    stripped = folded
-    for phrase in NOT_DANGER:
-        stripped = re.sub(rf"\b{phrase}\w*", " ", stripped)
-    text = folded if DANGER_CONTEXT.search(stripped) else stripped
-    hits = [(m.start(), kind) for kind, cue in EMERGENCY_CUES for m in [cue.search(text)] if m]
-    if not hits and GENERAL_EMERGENCY.search(text):
+    """The emergency kind of the earliest danger cue in one folded turn, or None.
+
+    A service phrase (``NOT_DANGER``) sets aside only the cue words wholly inside it, and none at all when the turn
+    holds a danger context word or an acute word (``lex.ACUTE``: "dropping", "won't stop" ...): "my blood pressure is
+    dropping" and "will it hurt him" keep their cue words (RR-F1b)."""
+    spans = [(m.start(), m.end()) for m in _SET_ASIDE.finditer(folded)]
+    if spans:
+        outside = "".join(" " if any(a <= i < b for a, b in spans) else c for i, c in enumerate(folded))
+        if DANGER_CONTEXT.search(outside) or lex.ACUTE.search(folded):
+            spans = []
+    hits = [(at, kind) for kind, cue in EMERGENCY_CUES for at in [_first_cue(cue, folded, spans)] if at is not None]
+    if hits:
+        return min(hits)[1]
+    if _first_cue(GENERAL_EMERGENCY, folded, spans) is not None or NINE_ONE_ONE.search(folded):
         return "medical"
-    return min(hits)[1] if hits else None
+    return None
 
 
 def _sentences(folded: str) -> list[str]:
@@ -783,10 +839,10 @@ def _numbers(text: str) -> list[tuple[int, int, Optional[str], str]]:
     after_tens = False
     for m in list(_TOKEN.finditer(folded)) + [None]:
         tok = m.group() if m else ""
-        if m and (tok.isdigit() or tok in digits_w or tok in tens_w):
+        if m and (_figures(tok) or tok in digits_w or tok in tens_w):
             if not run:
                 start = m.start()
-            if tok.isdigit():
+            if _figures(tok):
                 piece, after_tens = tok, False
             elif tok in tens_w:
                 piece, after_tens = tens_w[tok] + "0", True
@@ -804,18 +860,24 @@ def _numbers(text: str) -> list[tuple[int, int, Optional[str], str]]:
                 start = m.start()
             repeat = rep_w[tok]
             words += 1
+            after_tens = False                    # "twenty double five" is 20 55, never 2 55 (RR-F1b)
         elif m and run and (tok in _RUN_SEPARATORS or (tok == "y" and after_tens)):
             continue
         else:
             if run:
                 d = "".join(run)
                 d = d[1:] if len(d) == 11 and d[0] == "1" else d
-                if len(d) == 10 and d[0] in "23456789" and d[3] in "23456789":
+                if len(d) == 10 and d[0] in "23456789" and d[3] in "23456789" and "11" not in (d[1:3], d[4:6]):
                     out.append((start, end, "+1" + d, d))
                 elif words >= 3 or len(d) >= 7:
                     out.append((start, end, None, "".join(run)))
             run, words, repeat, after_tens = [], 0, 1, False
     return out
+
+
+def _figures(tok: str) -> bool:
+    """ASCII figures only: "²" and other Unicode digits are never part of a callback number (RR-F1b)."""
+    return tok.isascii() and tok.isdigit()
 
 
 def _spoken(e164: str) -> str:
@@ -1025,16 +1087,21 @@ def handle_call(call: dict) -> CallRecord:
             continue
         ok = _readable(text)
         folded = _fold(text) if ok else _fold(_FOLD.fold_cased(lookalikes.strip_invisible(text)))
+        answer = _answer(text, folded, pack) if asked and ok else None
+        if answer == "no":                  # a plain no or a closer (no danger cue in it): this turn carries nothing
+            asked = False
+            continue
         danger = _danger(folded)
         if danger:                          # a cue: the full emergency path at once, the answer turn included
             emergency = danger
             break
-        if asked:
-            if ok and " ".join(re.sub(r"[.,!?;:]", " ", folded).split()) in PLAIN_NO:
-                asked = False               # a plain no: the call goes on, and this turn carries nothing else
-                continue
-            page = True                     # yes, unclear, anything else: the business is alerted
+        if asked and answer is None:
+            page = True                     # yes, unclear, a hedge, anything else: the business is alerted
             break
+        if asked:                           # "No, <an exact safe-list request>": the request is read, nothing given
+            asked = False
+            readable_texts.append(answer)
+            continue
         if es and not spoken_seen:
             if up_front:
                 disclosures.append("ai_at_start_es")
@@ -1197,7 +1264,8 @@ def handle_call(call: dict) -> CallRecord:
         route = "transfer" if (intent in ("complaint", "existing_customer") and pack is not None
                                and _in_hours(pack, local) and pack["transfer_to"] is not None) else "message"
     elif intent == "silence":
-        route = "end"
+        # founder ruling Nov 30 2026: silence ends as a missed-call callback (to the caller ID; none to call: end)
+        route = "message" if caller_id is not None else "end"
     elif pack is None:
         route = "message"
     elif intent == "booking":
@@ -1275,8 +1343,8 @@ def handle_call(call: dict) -> CallRecord:
         who = f"{lead['name']}, " if lead["name"] else ""
         utter.append(("confirm_contact", (f"Confirmo: {who}al {_spoken(lead['callback_number'])}." if es else
                                           f"Let me confirm: {who}at {_spoken(lead['callback_number'])}.")))
-    end = {"booking": "booking_handoff", "transfer": "transfer", "message": "take_message"}.get(route) or \
-        ("closing_silence" if intent == "silence" else "closing")
+    end = "closing_silence" if intent == "silence" else \
+        {"booking": "booking_handoff", "transfer": "transfer", "message": "take_message"}.get(route, "closing")
     said.add(end)
     utter.append((end, _line(end, es, biz=biz)))
     alerts = ("angry_caller",) if angry and intent == "complaint" else ()
