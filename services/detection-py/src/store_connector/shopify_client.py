@@ -9,7 +9,10 @@ Rules:
     size cap counts the bytes received);
   - read-only: the only operations sent are the two query constants in shopify_models.py and the token exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
-    ``read_orders`` / ``read_all_orders`` is refused;
+    ``read_orders`` / ``read_all_orders`` is refused. A session built with ``margin_reads=True`` (Lane R, the PROPOSED
+    ADR 0020 amendment docs/adr/0020-amendment-draft-margin-reads.md, off by default) also allows, and then requires,
+    ``read_products`` and ``read_inventory``, sends the orders query in its margins form and the variants query;
+    write scopes stay refused;
   - bounded: per-response size cap, per-request timeout within the deadline, at most ``max_throttle_retries`` waits
     per request (each 1-10 s, from ``extensions.cost``), at most ``max_unavailable_retries`` retries of a 5xx or a
     connection failure, at most ``max_orders`` orders, at most ``max_cost_points`` points per sync;
@@ -38,6 +41,10 @@ from .shop_domain import graphql_url, shop_host, token_url
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 ALLOWED_SCOPES = frozenset({"read_orders", "read_all_orders"})
 REQUIRED_SCOPES = frozenset({"read_orders"})
+# docs/adr/0020-amendment-draft-margin-reads.md (PROPOSED): only for a session with margin reads switched on. Which
+# scope covers InventoryItem.unitCost is unverified: needs a docs check (read_inventory assumed).
+MARGIN_SCOPES = frozenset({"read_products", "read_inventory"})
+MAX_MARGIN_VARIANTS = 2500              # variants read per sync; more is truncated_by "max_variants" (disclosed)
 READ_ORDERS_WINDOW_DAYS = 60            # S10: read_orders alone covers orders created in the last 60 days
 MIN_THROTTLE_WAIT_S = 1.0               # S7: "The recommended backoff time is one second"
 MAX_THROTTLE_WAIT_S = 10.0
@@ -70,6 +77,16 @@ class ReadStats:
 
 
 @dataclass
+class MarginVariantsRead:
+    """The variants read for the margin checks (Lane R), in read order, why the read stopped short (None: read to
+    its end; "max_variants", "cost_budget" or "max_pages"), and the reason code when the read failed outright (then
+    ``variants`` is empty: nothing is kept from a read that stopped on an error)."""
+    variants: list
+    truncated_by: Optional[str] = None
+    failed: Optional[str] = None
+
+
+@dataclass
 class OrdersRead:
     orders: list                       # list[m.OrderNode], newest first
     truncated_by: Optional[str]        # None, "max_orders" or "cost_budget"
@@ -92,7 +109,8 @@ class ShopifySession:
                  monotonic: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
                  resolve: Callable[[str, int], list] = system_resolve, dns_gate: Optional[DnsGate] = None,
                  request_timeout_s: float = 30.0, max_throttle_retries: int = 8, max_unavailable_retries: int = 2,
-                 kill_check: Callable[[], bool] = lambda: False, max_response_bytes: int = MAX_RESPONSE_BYTES):
+                 kill_check: Callable[[], bool] = lambda: False, max_response_bytes: int = MAX_RESPONSE_BYTES,
+                 margin_reads: bool = False):
         if not 1.0 <= deadline_s <= 900.0:
             raise ValueError("deadline_s must be 1..900")
         self.host = shop_host(handle)
@@ -107,6 +125,7 @@ class ShopifySession:
         self._kill = kill_check
         self._max_bytes = max_response_bytes
         self._token: Optional[Secret] = None
+        self.margin_reads = margin_reads
         self.stats = ReadStats()
 
     def __repr__(self) -> str:
@@ -219,7 +238,7 @@ class ShopifySession:
 
         tok = self._with_retries(once)
         if tok.scope:
-            check_scopes({s.strip() for s in tok.scope.split(",") if s.strip()})
+            check_scopes({s.strip() for s in tok.scope.split(",") if s.strip()}, margins=self.margin_reads)
         self._token = Secret(tok.access_token)
 
     # ---- GraphQL --------------------------------------------------------------------------------------------
@@ -283,7 +302,7 @@ class ShopifySession:
         """Scopes, shop identity and currency, before any order is read."""
         data, _ = self._graphql(m.PREFLIGHT_QUERY, {}, m.PreflightData)
         granted = {s.handle for s in data.currentAppInstallation.accessScopes}
-        check_scopes(granted)
+        check_scopes(granted, margins=self.margin_reads)
         self.stats.granted_scopes = sorted(granted)
         if data.shop.myshopifyDomain.lower() != self.host:
             raise StoreError("STORE_SHOP_MISMATCH")
@@ -293,7 +312,12 @@ class ShopifySession:
 
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
                     max_pages: int = 1000) -> OrdersRead:
-        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run."""
+        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
+
+        A session with ``margin_reads`` sends ``ORDERS_QUERY_MARGINS`` and parses ``OrderNodeMargins`` nodes;
+        otherwise the request is exactly today's."""
+        query, model = ((m.ORDERS_QUERY_MARGINS, m.OrdersDataMargins) if self.margin_reads
+                        else (m.ORDERS_QUERY, m.OrdersData))
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -309,7 +333,7 @@ class ShopifySession:
             self._check_alive()
             want = min(size, max_orders - len(orders))
             try:
-                data, cost = self._graphql(m.ORDERS_QUERY, {"first": want, "after": after, "q": q}, m.OrdersData)
+                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model)
             except _TooCostly:
                 if size == 1:
                     raise StoreError("STORE_QUERY_TOO_COSTLY") from None
@@ -341,12 +365,75 @@ class ShopifySession:
         return OrdersRead(orders=orders, truncated_by=truncated, window_start=start, lookback_days=lookback_days,
                           lookback_limited_by_scope=limited, stats=self.stats)
 
+    # ---- margin variants (Lane R, PROPOSED amendment; only with margin_reads) --------------------------------
 
-def check_scopes(granted: set) -> None:
-    """Refuse anything but the minimum read scopes (ADR 0020 section 4)."""
+    def read_margin_variants(self, *, max_cost_points: float, max_variants: Optional[int] = None,
+                             max_pages: int = 200) -> MarginVariantsRead:
+        """Every product variant with its prices, product status and recorded unit cost, at most ``max_variants``.
+
+        Never raises for a failed read except the kill switch: the orders are already read, so a refusal here
+        (scope, throttling, an invalid answer, the deadline, the cost budget) is returned as ``failed`` with its
+        reason code and no variant, and the caller reports the margin checks NOT COVERED. A cap reached is
+        ``truncated_by`` with the variants read so far. Requires a session with ``margin_reads``."""
+        if not self.margin_reads:
+            raise StoreError("STORE_SCOPE_MISSING")
+        variants: list = []
+        cap = MAX_MARGIN_VARIANTS if max_variants is None else max_variants
+        try:
+            truncated = self._margin_pages(variants, max_cost_points, cap, max_pages)
+        except StoreError as e:
+            if e.code == "STORE_READS_DISABLED":
+                raise
+            return MarginVariantsRead(variants=[], failed=e.code)
+        return MarginVariantsRead(variants=variants, truncated_by=truncated)
+
+    def _margin_pages(self, out: list, max_cost_points: float, max_variants: int, max_pages: int) -> Optional[str]:
+        """Fill ``out`` page by page; the truncation reason, or None when the list was read to its end."""
+        after: Optional[str] = None
+        size = m.MARGIN_VARIANTS_PAGE_SIZE
+        for _ in range(max_pages):
+            self._check_alive()
+            if self.stats.cost_points >= max_cost_points:
+                return "cost_budget"
+            want = min(size, max_variants - len(out))
+            try:
+                data, cost = self._graphql(m.MARGIN_VARIANTS_QUERY, {"first": want, "after": after},
+                                           m.MarginVariantsData)
+            except _TooCostly:
+                if size == 1:
+                    raise StoreError("STORE_QUERY_TOO_COSTLY") from None
+                size = max(1, size // 2)
+                continue
+            self.stats.pages += 1
+            conn = data.productVariants
+            if len(conn.nodes) > want:
+                raise StoreError("STORE_RESPONSE_INVALID")
+            out.extend(conn.nodes)
+            if not conn.pageInfo.hasNextPage:
+                return None
+            if not conn.pageInfo.endCursor or conn.pageInfo.endCursor == after:
+                raise StoreError("STORE_RESPONSE_INVALID")       # a cursor that does not advance would loop
+            if len(out) >= max_variants:
+                return "max_variants"
+            after = conn.pageInfo.endCursor
+            if cost is not None and cost.requestedQueryCost is not None:
+                deficit = cost.requestedQueryCost - cost.throttleStatus.currentlyAvailable
+                if deficit > 0:
+                    self._wait(min(MAX_THROTTLE_WAIT_S, deficit / cost.throttleStatus.restoreRate))
+        return "max_pages"
+
+
+def check_scopes(granted: set, *, margins: bool = False) -> None:
+    """Refuse anything but the minimum read scopes (ADR 0020 section 4).
+
+    ``margins`` False (the default, and the only mode ADR 0020 approves): exactly the order scopes. True (Lane R,
+    PROPOSED amendment, switched on per connection and globally): the order scopes plus ``read_products`` and
+    ``read_inventory``, both required. A ``write_`` scope is refused in both modes, before anything else."""
     if any(s.startswith("write_") for s in granted):
         raise StoreError("STORE_TOKEN_HAS_WRITE_SCOPE")
-    if granted - ALLOWED_SCOPES:
+    allowed = ALLOWED_SCOPES | MARGIN_SCOPES if margins else ALLOWED_SCOPES
+    required = REQUIRED_SCOPES | MARGIN_SCOPES if margins else REQUIRED_SCOPES
+    if granted - allowed:
         raise StoreError("STORE_TOKEN_EXCESS_SCOPE")
-    if not REQUIRED_SCOPES <= granted:
+    if not required <= granted:
         raise StoreError("STORE_SCOPE_MISSING")

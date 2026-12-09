@@ -23,7 +23,7 @@ from typing import Callable, TypeVar
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from agents import (
@@ -32,6 +32,7 @@ from agents import (
     contract_pricing_term_drift,
     cross_channel_attribution,
     discount_misuse,
+    margin_leaks,
     platform_integration,
     renewal_never_triggered,
     server_side_attribution,
@@ -48,6 +49,7 @@ from fixtures_loader import (
 )
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.limits import ClientId
+from zbm_schema.margins import MarginInput
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
@@ -414,6 +416,15 @@ class FindingsResponse(BaseModel):
     findings: list[Finding]
 
 
+# Lane R (docs/rr/margin-leaks.md): one snapshot's margin records in one request, the variant records and the
+# below-cost order lines together (each list at most MAX_BATCH_ITEMS). Unknown fields are refused.
+class MarginLeaksRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: ClientId
+    margins: MarginInput
+
+
 # ADR 0020: a store sync or snapshot read names only the tenant.
 class StoreRequest(BaseModel):
     client_id: ClientId
@@ -431,6 +442,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
     "/agents/contract-pricing-term-drift/detect": ContractTermsRequest,
+    "/agents/margin-leaks/detect": MarginLeaksRequest,
     "/correlation/overlaps": FindingsRequest,
 }
 # Body routes deliberately NOT in the table: they take only {"client_id"} (ADR 0020 /stores routes), so the
@@ -629,6 +641,17 @@ def detect_platform_integration(req: PlatformConnectionsRequest = Depends(wire_b
 @app.post("/agents/contract-pricing-term-drift/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_contract_pricing_term_drift(req: ContractTermsRequest = Depends(wire_body(ContractTermsRequest))) -> Response:
     return _findings_json(_run_agent(functools.partial(contract_pricing_term_drift.detect, client_id=req.client_id), req.terms, "terms"))
+
+
+@app.post("/agents/margin-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_margin_leaks(req: MarginLeaksRequest = Depends(wire_body(MarginLeaksRequest))) -> Response:
+    """docs/rr/margin-leaks.md: MR-1/MR-2 on each variant record (one finding per variant), then MR-3 on the order
+    lines (one finding per order: the agent sees all of an order's lines at once)."""
+    variants = _run_agent(functools.partial(margin_leaks.detect_variants, client_id=req.client_id),
+                          req.margins.variants, "margins.variants")
+    lines = _run_agent(functools.partial(margin_leaks.detect_order_lines, client_id=req.client_id),
+                       req.margins.order_lines, "margins.order_lines", group_by=lambda li: li.order_id)
+    return _findings_json(variants + lines)
 
 
 # --- correlation (Decision 3 / Failure Mode #2 safeguard) -------------------

@@ -21,6 +21,12 @@ type StoreSnapshot struct {
 	DataSource string          `json:"data_source"`
 	Orders     []Order         `json:"orders"`
 	Coverage   json.RawMessage `json:"coverage"`
+	// Margins are the store's margin records (Lane R, docs/rr/margin-leaks.md),
+	// present only when detection-py runs with RR_STORE_MARGIN_CHECKS_ENABLED=1
+	// and the connection has margin_reads. The orchestrator does not interpret
+	// them: they go, unchanged, to /agents/margin-leaks/detect, which validates
+	// them.
+	Margins json.RawMessage `json:"margins,omitempty"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -104,6 +110,11 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 		return nil, fmt.Errorf("%w: %d orders", ErrBadSnapshot, len(snap.Orders))
 	case len(snap.Coverage) == 0 || snap.Coverage[0] != '{':
 		return nil, fmt.Errorf("%w: coverage missing", ErrBadSnapshot)
+	case len(snap.Margins) > 0 && string(snap.Margins) != "null" && snap.Margins[0] != '{':
+		return nil, fmt.Errorf("%w: margins is not an object", ErrBadSnapshot)
+	}
+	if string(snap.Margins) == "null" {
+		snap.Margins = nil
 	}
 	var cov struct {
 		Agents map[string]struct {

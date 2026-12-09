@@ -100,7 +100,11 @@ var (
 	scanIDRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	rateRE     = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.[0-9]+)?$`)
 
-	entityTypes    = map[string]bool{"order": true, "subscription": true, "contract_term": true, "platform": true}
+	// product_variant: margin leaks (Lane R, docs/rr/margin-leaks.md); Lane A
+	// (broken store flows) adds the same value. detection-py
+	// zbm_schema.EntityType has the same values.
+	entityTypes = map[string]bool{"order": true, "subscription": true, "contract_term": true, "platform": true,
+		"product_variant": true}
 	evidenceValues = map[string]bool{"OBSERVED": true, "ESTIMATED": true, "MODELED": true, "UNKNOWN": true}
 )
 

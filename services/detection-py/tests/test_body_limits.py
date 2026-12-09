@@ -140,6 +140,23 @@ def worst_item(field: str) -> dict:
     raise AssertionError(field)
 
 
+def worst_margins() -> dict:
+    """Lane R (Dec 9 2026): the largest legal MarginInput (zbm_schema.margins) for /agents/margin-leaks/detect. One
+    object per request (its two lists each at their cap), not a batch of MAX_BATCH_ITEMS. Ids are unique (the model
+    refuses duplicates); every line keeps its totals inside the money range, as the model requires."""
+    from zbm_schema import margins as R
+    big, top = 10 ** 19, "999999999999999.99"
+    return {
+        "variants": [{"variant_id": f"shopify-variant-{big + i}", "product_id": f"shopify-product-{big + i}",
+                      "available_for_sale": False, "price_usd": top, "compare_at_price_usd": top,
+                      "unit_cost_usd": top} for i in range(R.MAX_VARIANT_RECORDS)],
+        "order_lines": [{"order_id": f"shopify-order-{big + i}", "line_position": R.MAX_LINE_ITEMS_PER_ORDER - 1,
+                         "variant_id": f"shopify-variant-{big + i}", "units": 1, "unit_price_usd": top,
+                         "line_discount_usd": top, "unit_cost_usd": top, "order_discount_not_counted": False}
+                        for i in range(R.MAX_LINE_RECORDS)],
+    }
+
+
 FIELD_OF = {model: next(f for f in model.model_fields if f not in ("client_id", "as_of"))
             for model in set(ROUTE_REQUEST_MODELS.values())}
 _BODY_CACHE: dict[str, bytes] = {}
@@ -150,6 +167,9 @@ def worst_body(field: str) -> bytes:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
         if field == "subscriptions":
             head["as_of"] = DT
+        if field == "margins":                         # one object, not a batch (Lane R)
+            _BODY_CACHE[field] = compact({**head, field: worst_margins()})
+            return _BODY_CACHE[field]
         _BODY_CACHE[field] = compact({**head, field: [worst_item(field)] * MAX_BATCH_ITEMS})
     return _BODY_CACHE[field]
 

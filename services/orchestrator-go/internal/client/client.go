@@ -224,6 +224,23 @@ func (c *DetectionClient) DetectAbandonedCartCoverage(ctx context.Context, clien
 	return c.detectOrders(ctx, "/agents/abandoned-cart-coverage/detect", clientID, orders)
 }
 
+// marginLeaksRequest carries a store snapshot's margin records unchanged
+// (Lane R, docs/rr/margin-leaks.md): the variant records and the order lines
+// below cost, in one request (each list at most 1,000; detection-py caps them).
+type marginLeaksRequest struct {
+	ClientID string          `json:"client_id"`
+	Margins  json.RawMessage `json:"margins"`
+}
+
+// DetectMarginLeaks runs the margin-leaks agent on a snapshot's margin
+// records, passed through unchanged (detection-py validates them).
+func (c *DetectionClient) DetectMarginLeaks(ctx context.Context, clientID string, margins json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/agents/margin-leaks/detect",
+		marginLeaksRequest{ClientID: clientID, Margins: margins}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).

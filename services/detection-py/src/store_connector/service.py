@@ -17,6 +17,16 @@
   client's current registration names another shop, credential reference or approval than the snapshot was read
   under (``status`` drops it the same way).
 
+Margin checks (Lane R, docs/rr/margin-leaks.md): only when the service was built with ``margin_checks_enabled``
+(environment ``RR_STORE_MARGIN_CHECKS_ENABLED=1``; default off) AND the client's connection entry says
+``"margin_reads": true`` (the second switch). Then the token must also hold ``read_products`` and ``read_inventory``,
+the orders are read with ``ORDERS_QUERY_MARGINS`` and the variants with ``MARGIN_VARIANTS_QUERY`` (PROPOSED ADR 0020
+amendment), and the snapshot gains ``margins`` (the rule-selected records), the coverage note ``margins`` (counts)
+and the agent's row; the ledger's completion record gains ``margins`` (counts). A failed variant read keeps the
+orders and marks the margin check NOT COVERED. With the environment switch on, the connection's flag is part of the
+registration a snapshot is read under (changing it drops the snapshot). With either switch off, the query, snapshot,
+status and ledger payload are exactly as before.
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
@@ -40,8 +50,13 @@ from zbm_schema import Order
 
 from . import shopify_models as m
 from .compliance import NotConfiguredCompliance, compliance_from_env
-from .config import ClientCredentialsRef, Connection, StaticTokenRef, load_connections, read_secret_file
+from .config import (ClientCredentialsRef, Connection, StaticTokenRef, load_connections, margin_checks_enabled,
+                     read_secret_file)
 from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
+from .margins import AGENT_ID as MARGIN_AGENT_ID
+from .margins import build_margins
+from .margins import coverage_entry as margin_coverage
+from .margins import ledger_counts as margin_ledger_counts
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .shopify_client import ShopifySession
@@ -65,14 +80,20 @@ class Snapshot:
     shop: str
     credential: object          # the StaticTokenRef / ClientCredentialsRef (file references, never a secret)
     approval_ref: str
+    # Lane R: the connection's margin_reads flag the snapshot was read under, when the environment switch was on
+    # (None otherwise: the flag is then not part of the registration).
+    margin_reads: Optional[bool] = None
 
 
-def _registration(conn: Connection) -> tuple:
-    return (conn.shop, conn.credential, conn.approval.approval_ref)
+def _registration(conn: Connection, with_margin_flag: bool = False) -> tuple:
+    base = (conn.shop, conn.credential, conn.approval.approval_ref)
+    return base + (conn.margin_reads,) if with_margin_flag else base
 
 
 def _same_registration(snap: Snapshot, conn: Connection) -> bool:
-    return (snap.shop, snap.credential, snap.approval_ref) == _registration(conn)
+    if (snap.shop, snap.credential, snap.approval_ref) != _registration(conn):
+        return False
+    return snap.margin_reads is None or snap.margin_reads == conn.margin_reads
 
 
 def _canonical(obj) -> bytes:
@@ -87,7 +108,8 @@ class StoreService:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  resolve: Callable[[str, int], list] = system_resolve, dns_gate: Optional[DnsGate] = None,
                  sync_deadline_s: float = DEFAULT_SYNC_DEADLINE_S, new_sync_id: Callable[[], str] = None,
-                 max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None):
+                 max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
+                 margin_checks_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -109,6 +131,8 @@ class StoreService:
         self._syncs_today: dict[tuple[str, str], int] = {}
         # ADR 0024: Compliance's current ALLOW before every sync and every snapshot read; unset = refuse every client
         self._compliance = compliance if compliance is not None else NotConfiguredCompliance()
+        # Lane R (docs/rr/margin-leaks.md): margin queries and records (default off)
+        self._margins_enabled = margin_checks_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -128,7 +152,8 @@ class StoreService:
                    connections_file=(env.get("RR_STORE_CONNECTIONS_FILE") or "").strip() or None,
                    kill_file=(env.get("RR_STORE_KILL_SWITCH_FILE") or "").strip() or None,
                    disabled=(env.get("RR_STORE_READS_DISABLED") or "").strip() == "1",
-                   ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0))
+                   ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0),
+                   margin_checks_enabled=margin_checks_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -161,9 +186,12 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
-        return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "snapshot_id": snap.snapshot_id if snap else None,
-                "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        st = {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
+              "budget": conn.budget.model_dump(), "snapshot_id": snap.snapshot_id if snap else None,
+              "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        if self._margins_on(conn):           # either switch off: the same keys and bytes as main
+            st["margin_checks"] = True
+        return st
 
     def snapshot(self, client_id: str) -> bytes:
         if self.killed():
@@ -194,7 +222,8 @@ class StoreService:
             now = load_connections(self._connections_file).get(conn.client_id)
         except StoreError:
             return False
-        return now is not None and _registration(now) == _registration(conn)
+        with_flag = self._margins_enabled
+        return now is not None and _registration(now, with_flag) == _registration(conn, with_flag)
 
     # ---- the sync --------------------------------------------------------------------------------------------
 
@@ -245,7 +274,8 @@ class StoreService:
 
         session = ShopifySession(conn.shop, deadline_s=self._deadline, transport=self._transport,
                                  monotonic=self._mono, sleep=self._sleep, resolve=self._resolve,
-                                 dns_gate=self._dns_gate, kill_check=self.killed)
+                                 dns_gate=self._dns_gate, kill_check=self.killed,
+                                 margin_reads=self._margins_on(conn))
         try:
             if isinstance(cred, StaticTokenRef):
                 session.use_static_token(secrets_held[0])
@@ -256,7 +286,8 @@ class StoreService:
                                        max_orders=conn.budget.max_orders,
                                        max_cost_points=conn.budget.max_cost_points)
             orders, counts = translate(read.orders)
-            snap = self._build(conn, now, orders, counts, read)
+            margins = self._read_margins(session, conn, read.orders) if session.margin_reads else None
+            snap = self._build(conn, now, orders, counts, read, margins)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
             raise
@@ -273,6 +304,8 @@ class StoreService:
                 "requests": st.requests, "pages": st.pages, "cost_points": round(st.cost_points, 2),
                 "throttle_waits": st.throttle_waits, "granted_scopes": st.granted_scopes,
                 "truncated_by": read.truncated_by}
+        if margins is not None:
+            done["margins"] = margin_ledger_counts(margins[1])
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -295,6 +328,16 @@ class StoreService:
                 "orders_excluded": counts["orders_excluded"], "truncated_by": read.truncated_by,
                 "pages": st.pages, "cost_points": round(st.cost_points, 2), "throttle_waits": st.throttle_waits}
 
+    def _margins_on(self, conn: Connection) -> bool:
+        """Both switches: the environment, and the connection's own ``margin_reads`` flag."""
+        return self._margins_enabled and conn.margin_reads
+
+    @staticmethod
+    def _read_margins(session: ShopifySession, conn: Connection, nodes: list) -> tuple[dict, dict]:
+        """(records, counts) for the margin checks, from the orders read and every variant's price and cost."""
+        variants = session.read_margin_variants(max_cost_points=conn.budget.max_cost_points)
+        return build_margins(nodes, variants)
+
     def _record_failed(self, sync_id: str, conn: Connection, code: str, session: ShopifySession) -> None:
         payload = {"sync_id": sync_id, "client_id": conn.client_id, "reason": code,
                    "requests": session.stats.requests, "pages": session.stats.pages}
@@ -305,7 +348,8 @@ class StoreService:
         except Exception:  # noqa: BLE001, S110 - best effort: the sync already failed; its requested record stands
             pass
 
-    def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read) -> Snapshot:
+    def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read,
+               margins: Optional[tuple[dict, dict]] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -320,15 +364,20 @@ class StoreService:
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agent_coverage(),
                     "customer_data": "none collected: no customer, name, email, phone, address or IP was requested"}
-        order_json = [o.model_dump(mode="json") for o in orders]
-        digest = hashlib.sha256(_canonical({"client_id": conn.client_id, "orders": order_json,
-                                            "coverage": coverage})).hexdigest()
+        hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
+                  "coverage": coverage}
+        if margins is not None:
+            records, margin_counts = margins
+            coverage["agents"][MARGIN_AGENT_ID] = margin_coverage(margin_counts)
+            coverage["margins"] = margin_counts
+            hashed["margins"] = records
+        digest = hashlib.sha256(_canonical(hashed)).hexdigest()
         snapshot_id = f"snap-{digest[:24]}"
-        body = _canonical({"client_id": conn.client_id, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE,
-                           "orders": order_json, "coverage": coverage})
+        body = _canonical({**hashed, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE})
         if len(body) > MAX_SNAPSHOT_BYTES:
             raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
-                        credential=conn.credential, approval_ref=conn.approval.approval_ref)
+                        credential=conn.credential, approval_ref=conn.approval.approval_ref,
+                        margin_reads=conn.margin_reads if self._margins_enabled else None)
 
 

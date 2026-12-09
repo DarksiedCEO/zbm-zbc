@@ -433,6 +433,19 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 		}},
 	}
 
+	// Lane R (docs/rr/margin-leaks.md): a store snapshot that carries margin
+	// records (detection-py's RR_STORE_MARGIN_CHECKS_ENABLED plus the
+	// connection's margin_reads, both off by default) also runs the
+	// margin-leaks agent on them, as one request. Without them the agent does
+	// not run, so fixture scans and other store scans run the same agents as
+	// before.
+	if snap != nil && len(snap.Margins) > 0 {
+		margins := snap.Margins
+		agents = append(agents, agentCall{"margin-leaks-v1", func(ctx context.Context) ([]client.Finding, error) {
+			return d.DetectMarginLeaks(ctx, tenant, margins)
+		}})
+	}
+
 	all := []client.Finding{} // never nil: a clean store is [] on the wire (E-1)
 	agentsRun := []string{}
 	// agentsRecorded (AEGIS golive-rr L5): the agents the started event

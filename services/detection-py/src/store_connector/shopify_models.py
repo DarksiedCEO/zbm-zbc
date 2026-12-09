@@ -45,6 +45,28 @@ ORDERS_QUERY = (
     "discountApplication { index } } } } } } }"
 )
 
+# ---- margin reads (Lane R, docs/rr/margin-leaks.md; PROPOSED docs/adr/0020-amendment-draft-margin-reads.md) ------
+# Sent only when detection-py runs with RR_STORE_MARGIN_CHECKS_ENABLED=1 AND the connection says
+# "margin_reads": true. ORDERS_QUERY_MARGINS is ORDERS_QUERY with one more selection per line item (the variant's
+# id, to join the line to the variant's recorded cost); ORDERS_QUERY itself is unchanged (a test pins its SHA-256).
+# Field names unverified: needs a docs check (no web access on Dec 9 2026); a wrong one fails closed (the read is
+# refused, the check is NOT COVERED, the orders still sync).
+_LINE_NODE_HEAD = "nodes { sku quantity "
+if ORDERS_QUERY.count(_LINE_NODE_HEAD) != 1:
+    raise RuntimeError("ORDERS_QUERY no longer has exactly one line item node selection")
+ORDERS_QUERY_MARGINS = ORDERS_QUERY.replace(_LINE_NODE_HEAD, _LINE_NODE_HEAD + "variant { legacyResourceId } ", 1)
+
+# Every variant with its price, compare-at price, product status and Online Store publication, and the unit cost
+# recorded on its inventory item. Flat ``productVariants`` pagination: no per-product variant cap. Variables only.
+MARGIN_VARIANTS_PAGE_SIZE = 50
+MARGIN_VARIANTS_QUERY = (
+    "query RrMarginVariants($first: Int!, $after: String) { "
+    "productVariants(first: $first, after: $after) { pageInfo { hasNextPage endCursor } "
+    "nodes { legacyResourceId availableForSale price compareAtPrice "
+    "inventoryItem { unitCost { amount currencyCode } } "
+    "product { legacyResourceId status onlineStoreUrl } } } }"
+)
+
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
 FORBIDDEN_FIELDS = ("email", "phone", "customer", "billingAddress", "shippingAddress", "displayAddress", "firstName",
                     "lastName", "note", "clientIp", "customAttributes", "name")
@@ -161,6 +183,74 @@ class OrdersConnection(_Node):
 
 class OrdersData(_Node):
     orders: OrdersConnection
+
+
+# ---- margin models (Lane R; field names and types unverified: needs a docs check) ---------------------------------
+
+_LEGACY_ID = r"^[0-9]{1,20}$"
+_ENUM_TEXT = r"^[A-Z][A-Z_]{0,63}$"
+
+
+class LineVariantRef(_Node):
+    legacyResourceId: str = Field(pattern=_LEGACY_ID)
+
+
+class LineItemNodeMargins(LineItemNode):
+    """A line read with ORDERS_QUERY_MARGINS: today's fields plus the variant's id (null: a custom item, or a
+    variant deleted since the order)."""
+    variant: Optional[LineVariantRef] = None
+
+
+class LineItemsMargins(_Node):
+    pageInfo: HasNext
+    nodes: list[LineItemNodeMargins] = Field(max_length=LINE_ITEMS_PER_ORDER)
+
+
+class OrderNodeMargins(OrderNode):
+    """An order read with ORDERS_QUERY_MARGINS: today's fields, its lines carrying the variant id."""
+    lineItems: LineItemsMargins
+
+
+class OrdersConnectionMargins(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[OrderNodeMargins] = Field(max_length=250)
+
+
+class OrdersDataMargins(_Node):
+    """The answer to ORDERS_QUERY_MARGINS."""
+    orders: OrdersConnectionMargins
+
+
+class InventoryItemCost(_Node):
+    """``InventoryItem.unitCost`` (MoneyV2, null when the merchant recorded no cost). Amount kept as text: one that
+    is not exact two-decimal USD makes the variant's cost unusable (counted), never the whole read invalid."""
+    unitCost: Optional[MoneyV2] = None
+
+
+class MarginProductRef(_Node):
+    """The variant's product. ``status`` is kept as text: an unknown value means "not on sale online"."""
+    legacyResourceId: str = Field(pattern=_LEGACY_ID)
+    status: str = Field(pattern=_ENUM_TEXT)
+    onlineStoreUrl: Optional[str] = Field(default=None, max_length=4096)
+
+
+class MarginVariantNode(_Node):
+    legacyResourceId: str = Field(pattern=_LEGACY_ID)
+    availableForSale: bool
+    price: str = Field(pattern=_DECIMAL, max_length=24)              # Money scalar: a decimal string, shop currency
+    compareAtPrice: Optional[str] = Field(default=None, pattern=_DECIMAL, max_length=24)
+    inventoryItem: InventoryItemCost
+    product: MarginProductRef
+
+
+class MarginVariantsConnection(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[MarginVariantNode] = Field(max_length=250)
+
+
+class MarginVariantsData(_Node):
+    """The answer to MARGIN_VARIANTS_QUERY."""
+    productVariants: MarginVariantsConnection
 
 
 class AccessScope(_Node):
