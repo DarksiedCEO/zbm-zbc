@@ -264,6 +264,8 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane I, Dec 8 2026 (docs/rr/failed-payments.md): orders whose payment never completed
+    FAILED_PAYMENT = "failed_payment"
 
 
 class EntityType(str, Enum):

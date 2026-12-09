@@ -37,12 +37,26 @@ AGENT_TITLES = {
     "platform-integration-v1": "Platform integration gaps",
     "contract-pricing-term-drift-v1": "Contract pricing drift",
 }
+# Checks fed by the payment-state records a snapshot carries only when the payment-check switch is on
+# (docs/rr/failed-payments.md). Kept apart from AGENT_TITLES (the checks every store snapshot lists): this check
+# appears in a report only when the coverage note lists it.
+PAYMENT_AGENT_TITLES = {
+    "failed-payments-v1": "Failed and unpaid payments",
+}
+# Checks whose figures are never projected to a year: an uncaptured authorization is a state at the store read, not
+# a rate over the window, so "x 365 / window days" would invent revenue.
+NO_PROJECTION_AGENTS = frozenset({"failed-payments-v1"})
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
 
 class ReportInputError(ValueError):
     pass
+
+
+def _title(agent_id: str) -> str:
+    """The client-facing name of a check."""
+    return AGENT_TITLES.get(agent_id) or PAYMENT_AGENT_TITLES.get(agent_id, agent_id)
 
 
 def _money(s: str) -> Decimal:
@@ -181,7 +195,7 @@ def build_report(scan: dict) -> dict:
 
     agents = []
     projections = []
-    order = list(AGENT_TITLES)
+    order = list(AGENT_TITLES) + list(PAYMENT_AGENT_TITLES)
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -190,14 +204,14 @@ def build_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": AGENT_TITLES.get(agent_id, agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
                  "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
         agents.append(entry)
-        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS:
+        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
@@ -210,6 +224,7 @@ def build_report(scan: dict) -> dict:
         "client_id": client, "shop": cov.get("shop"), "scan_id": scan["scan_id"], "as_of": scan["as_of"],
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
         "window": window, "window_days": window_days, "window_basis": window_basis, "counts": cov.get("counts") or {},
+        "payment_counts": cov.get("payments") if isinstance(cov.get("payments"), dict) else None,
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -258,7 +273,8 @@ def render_markdown(rep: dict) -> str:
          *([f"- Orders found in the window are dated {w.get('oldest_order_read')} to {w.get('newest_order_read')}."]
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
-         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).", ""]
+         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
+         *_payment_lines(rep.get("payment_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -276,7 +292,7 @@ def render_markdown(rep: dict) -> str:
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        L += [f"### {AGENT_TITLES.get(r['agent_id'], r['agent_id'])} — order `{r['entity_id']}`", "",
+        L += [f"### {_title(r['agent_id'])} — order `{r['entity_id']}`", "",
               f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
               + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
               + (" · quotable" if r["quotable"] else ""),
@@ -288,7 +304,7 @@ def render_markdown(rep: dict) -> str:
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
-            L += [f"- {AGENT_TITLES.get(p['agent_id'], p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
+            L += [f"- {_title(p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
                   f"year** ({p['basis']}). Assumes {p['assumption']}. Confidence: {p['confidence']}.", ""]
     L += ["## Your customers' data", "",
           f"- {rep['customer_data']}. Orders are identified by their Shopify order ID only.",
@@ -298,6 +314,23 @@ def render_markdown(rep: dict) -> str:
           f"tied to the store read by snapshot `{rep['snapshot_id']}`.",
           ""]
     return "\n".join(L)
+
+
+def _payment_lines(pc: dict | None) -> list[str]:
+    """What the failed-payment check read (only when the snapshot carried payment records). Numbers only."""
+    if not pc:
+        return []
+
+    def n(v: object) -> int:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    by_status = pc.get("by_status") if isinstance(pc.get("by_status"), dict) else {}
+    parts = ", ".join(f"{n(v)} {str(k).replace('_', ' ')}" for k, v in sorted(by_status.items()) if n(v))
+    line = (f"- The failed-payment check read {n(pc.get('orders_checked'))} orders whose payment had not completed"
+            f"{' (' + _md(parts) + ')' if parts else ''}.")
+    if n(pc.get("without_exact_amount")):
+        line += f" {n(pc.get('without_exact_amount'))} of them have no exact amount and get no dollar figure."
+    return [line]
 
 
 def report_from_file(path: str) -> tuple[dict, str]:

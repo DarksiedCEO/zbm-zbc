@@ -32,6 +32,7 @@ from agents import (
     contract_pricing_term_drift,
     cross_channel_attribution,
     discount_misuse,
+    failed_payments,
     platform_integration,
     renewal_never_triggered,
     server_side_attribution,
@@ -48,6 +49,7 @@ from fixtures_loader import (
 )
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.limits import ClientId
+from zbm_schema.payments import FailedPaymentRules, OrderPaymentState
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
@@ -386,6 +388,27 @@ class SubscriptionsRequest(BaseModel):
         return value
 
 
+class FailedPaymentsRequest(BaseModel):
+    """docs/rr/failed-payments.md: a store snapshot's ``payments`` records, the snapshot's taken_at as ``as_of`` (the
+    payment states are as of the read), and the rule thresholds (defaults when absent)."""
+    client_id: ClientId
+    as_of: AwareDatetime
+    payments: list[OrderPaymentState] = Field(max_length=MAX_BATCH_ITEMS)
+    rules: FailedPaymentRules = FailedPaymentRules()
+
+    @field_validator("as_of")
+    @classmethod
+    def _as_of_not_in_the_future(cls, value: datetime) -> datetime:
+        now = datetime.now(timezone.utc)
+        if value > now + AS_OF_CLOCK_SKEW:
+            raise ValueError(
+                f"as_of is in the future ({value.isoformat()} > now {now.isoformat(timespec='seconds')} "
+                f"+ {int(AS_OF_CLOCK_SKEW.total_seconds())} s clock-skew tolerance): an order not yet old enough "
+                f"would be reported as a failed payment"
+            )
+        return value
+
+
 class ServerSideEventsRequest(BaseModel):
     client_id: ClientId
     events: list[ServerSideAttributionEvent] = Field(max_length=MAX_BATCH_ITEMS)
@@ -427,6 +450,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/discount-misuse/detect": OrdersRequest,
     "/agents/abandoned-cart-coverage/detect": OrdersRequest,
     "/agents/renewal-never-triggered/detect": SubscriptionsRequest,
+    "/agents/failed-payments/detect": FailedPaymentsRequest,
     "/agents/server-side-attribution/detect": ServerSideEventsRequest,
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
@@ -605,6 +629,13 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
     return _findings_json(_run_agent(
         functools.partial(renewal_never_triggered.detect, client_id=req.client_id, as_of=req.as_of),
         req.subscriptions, "subscriptions"))
+
+
+@app.post("/agents/failed-payments/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_failed_payments(req: FailedPaymentsRequest = Depends(wire_body(FailedPaymentsRequest))) -> Response:
+    """docs/rr/failed-payments.md: orders whose payment never completed, from a snapshot's ``payments`` records."""
+    detect = functools.partial(failed_payments.detect, client_id=req.client_id, as_of=req.as_of, rules=req.rules)
+    return _findings_json(_run_agent(detect, req.payments, "payments"))
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

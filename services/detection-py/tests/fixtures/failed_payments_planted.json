@@ -1,0 +1,1079 @@
+{
+ "as_of": "2026-10-24T12:00:00+00:00",
+ "expected_findings": {
+  "shopify-order-5101": {
+   "amount_usd": "90.00",
+   "evidence_class": "OBSERVED",
+   "methodology_id": "fp_auth_uncaptured"
+  },
+  "shopify-order-5102": {
+   "amount_usd": null,
+   "evidence_class": "UNKNOWN",
+   "methodology_id": "fp_auth_no_exact_amount"
+  },
+  "shopify-order-5103": {
+   "amount_usd": null,
+   "evidence_class": "UNKNOWN",
+   "methodology_id": "fp_pending_unpaid"
+  },
+  "shopify-order-5104": {
+   "amount_usd": null,
+   "evidence_class": "UNKNOWN",
+   "methodology_id": "fp_partial_balance"
+  },
+  "shopify-order-5105": {
+   "amount_usd": null,
+   "evidence_class": "UNKNOWN",
+   "methodology_id": "fp_auth_expired"
+  },
+  "shopify-order-5106": {
+   "amount_usd": null,
+   "evidence_class": "UNKNOWN",
+   "methodology_id": "fp_auth_voided"
+  },
+  "shopify-order-5107": {
+   "amount_usd": "60.00",
+   "evidence_class": "OBSERVED",
+   "methodology_id": "fp_auth_uncaptured"
+  }
+ },
+ "note": "Lane I fixture (docs/rr/failed-payments.md): fake Shopify order nodes in the shape ORDERS_QUERY returns; no customer data exists in this shape. Times are relative to tests/_store_fakes.NOW (2026-10-24T12:00Z).",
+ "orders": [
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-19T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "AUTHORIZED",
+   "edited": false,
+   "legacyResourceId": "5101",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 2,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "50.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 2,
+      "sku": "FP-SKU-A"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "10.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-20T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "AUTHORIZED",
+   "edited": true,
+   "legacyResourceId": "5102",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "24.99",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-B"
+     },
+     {
+      "currentQuantity": 3,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "5.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 3,
+      "sku": "FP-SKU-C"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-14T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PENDING",
+   "edited": false,
+   "legacyResourceId": "5103",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "80.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-D"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-15T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PARTIALLY_PAID",
+   "edited": false,
+   "legacyResourceId": "5104",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "24.99",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-B"
+     },
+     {
+      "currentQuantity": 3,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "5.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 3,
+      "sku": "FP-SKU-C"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-12T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "EXPIRED",
+   "edited": false,
+   "legacyResourceId": "5105",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "40.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-E"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-09T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "VOIDED",
+   "edited": false,
+   "legacyResourceId": "5106",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 2,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "12.50",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 2,
+      "sku": "FP-SKU-F"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-04T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "AUTHORIZED",
+   "edited": false,
+   "legacyResourceId": "5107",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "60.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-G"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-23T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "AUTHORIZED",
+   "edited": false,
+   "legacyResourceId": "5201",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 2,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "50.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 2,
+      "sku": "FP-SKU-A"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-21T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PENDING",
+   "edited": false,
+   "legacyResourceId": "5202",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "80.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-D"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-14T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "EXPIRED",
+   "edited": false,
+   "legacyResourceId": "5203",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "30.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-H"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-19T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "AUTHORIZED",
+   "edited": false,
+   "legacyResourceId": "5204",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 2,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "50.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 2,
+      "sku": "FP-SKU-A"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": true,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": "2026-10-24T11:00:00+00:00",
+   "createdAt": "2026-09-24T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PENDING",
+   "edited": false,
+   "legacyResourceId": "5205",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "80.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-D"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-21T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "VOIDED",
+   "edited": false,
+   "legacyResourceId": "5206",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "80.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-D"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-16T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PARTIALLY_PAID",
+   "edited": false,
+   "legacyResourceId": "5207",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 4,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "9.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 4,
+      "sku": "FP-SKU-J"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-19T12:00:00Z",
+   "currencyCode": "EUR",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "AUTHORIZED",
+   "edited": false,
+   "legacyResourceId": "5208",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 2,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "50.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 2,
+      "sku": "FP-SKU-A"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-13T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PAID",
+   "edited": false,
+   "legacyResourceId": "5301",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "40.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-E2"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-16T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PAID",
+   "edited": false,
+   "legacyResourceId": "5302",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "30.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-H"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-17T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PAID",
+   "edited": false,
+   "legacyResourceId": "5303",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 4,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "9.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 4,
+      "sku": "FP-SKU-J"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-14T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PAID",
+   "edited": false,
+   "legacyResourceId": "5304",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "60.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-G"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-18T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "REFUNDED",
+   "edited": false,
+   "legacyResourceId": "5305",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 2,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "50.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 2,
+      "sku": "FP-SKU-A"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "100.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-10-22T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PAID",
+   "edited": false,
+   "legacyResourceId": "5306",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "19.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-L"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  },
+  {
+   "cancelledAt": null,
+   "createdAt": "2026-09-29T12:00:00Z",
+   "currencyCode": "USD",
+   "discountApplications": {
+    "nodes": [],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "displayFinancialStatus": "PAID",
+   "edited": false,
+   "legacyResourceId": "5307",
+   "lineItems": {
+    "nodes": [
+     {
+      "currentQuantity": 1,
+      "discountAllocations": [],
+      "originalUnitPriceSet": {
+       "shopMoney": {
+        "amount": "80.00",
+        "currencyCode": "USD"
+       }
+      },
+      "quantity": 1,
+      "sku": "FP-SKU-D"
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false
+    }
+   },
+   "test": false,
+   "totalDiscountsSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   },
+   "totalRefundedSet": {
+    "shopMoney": {
+     "amount": "0.00",
+     "currencyCode": "USD"
+    }
+   }
+  }
+ ]
+}
