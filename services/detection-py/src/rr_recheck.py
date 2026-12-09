@@ -80,8 +80,8 @@ at ``MAX_RECORDS_PER_CLIENT`` per client and ``MAX_RECORDS`` in all for NEW re-c
 would break idempotency): a full client gets 503 ``RECHECK_STORE_FULL`` (also after a restart, since the index is read
 back), other clients are unaffected until the global cap (void results count toward it). A void marker is best
 effort: if the losing process stops before it is recorded, the next request of this build that reads the void record
-records it (at most ``VOID_MARKS_PER_REQUEST`` per request); every reader of this build derives the void from ledger
-order with or without it. A replay after a code change that changes a result's bytes is ``RECHECK_RESULT_CONFLICT``.
+records it (at most ``VOID_MARKS_PER_REQUEST`` per request), whether that request is new, a replay or refused;
+every reader of this build derives the void from ledger order with or without it. A replay after a code change that changes a result's bytes is ``RECHECK_RESULT_CONFLICT``.
 A snapshot taken at or before the fix was applied is not refused: it is ``inconclusive`` ``snapshot_not_after_fix``
 (rule 1). Times later than now + 60 s (``CLOCK_SKEW``) are refused at
 parsing (the one clock read, in the request models; ``evaluate`` itself reads none). RR-P1
@@ -739,10 +739,24 @@ class RecheckService:
     _reserved: dict = field(default_factory=dict, repr=False)       # (client, snapshot id) -> [content, requests]
 
     def run(self, req: RecheckRequest) -> tuple[dict, bool]:
-        """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it."""
+        """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it.
+
+        Every request that read the ledger records the void markers it found missing before it answers, whatever
+        the answer (a new result, a replay, a refusal): a reader that does not derive void from ledger order (an
+        older build sharing the ledger) learns it only from the marker. Each marker is read back (``_learn``)."""
         _check_references(req)
         ids = _Ids.of(req)
         self._sync()
+        try:
+            out = self._run_read(req, ids)
+        except RecheckError:
+            self._mark_voids()
+            raise
+        self._mark_voids()
+        return out
+
+    def _run_read(self, req: RecheckRequest, ids: _Ids) -> tuple[dict, bool]:
+        """``run`` once the ledger is read: replay, refusal or a new re-check."""
         with self._lock:
             rec = self._index.records.get(ids.key40)
             if rec is not None:
@@ -929,8 +943,8 @@ class RecheckService:
             try:
                 self.ledger.record(event_id, rl.EVENT_VOIDED, f.subject_id, payload, summary)
                 self._learn(event_id, rl.EVENT_VOIDED, f.subject_id, payload, summary)
-            except (LedgerNotRecorded, RecheckError):
-                return
+            except (LedgerNotRecorded, LedgerConflict, RecheckError):
+                return              # a marker id already held is read (and judged) by the next sync
 
     def _replay(self, req: RecheckRequest, ids: _Ids) -> dict:
         """The stored result of this exact request, recomputed and checked against the ledger: the payload hash of
