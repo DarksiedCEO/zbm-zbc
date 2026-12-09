@@ -17,6 +17,13 @@ Merged, in order, unchanged except where noted below:
 | A | `claude/rr-leak-16-20261209` @ `7d3687d` | AEGIS fix: one catalog gap list (`CATALOG_GAPS`), canonical ids, strict detect route |
 | C | `claude/rr-recheck-3-20261208` @ `a813576` | final AEGIS fix: bindings from ledger order only, read-back after every write, losing results void (`rr_recheck_voided`) |
 | B | `claude/rr-fix-3-20261208` @ `c5c08c0` | final AEGIS fix: ledger-order fold with inert events, read-back writer, `UNDO_WOULD_BREAK` |
+| A | `claude/rr-leak-16-20261209` @ `4c9d75a` | final AEGIS fix: gap registry `CATALOG_GAP_SPECS` (each gap declares the checks it skips), `is_blank`, wrong-kind refusals |
+| D | `claude/rr-sandbox-1-20261208` @ `a98b9ab` | final AEGIS fix: plan accepts only what the generator produces; zero-price leaks get evidence orders (bytes per seed changed at 8c9e661) |
+
+Final-merge notes: `rr_recheck_catalog` is classified against `CATALOG_GAP_SPECS` and applies a per-entity gap only
+to the checks it skips. Lane D's conflicts (generator validation, CLI) kept both sides; Lane D's strict manifest
+model gained an optional `config.repairs` so a repaired store (Lane H `--repair`) validates and regenerates byte for
+byte. The seed-matrix E2E derives every expectation from the manifest, so the changed generator bytes changed none.
 
 Merge conflicts: `services/detection-py/src/zbm_schema/limits.py` (A's `HANDLE_PATTERN` and C's `DATE_PATTERN` /
 `PLAIN_DECIMAL_PATTERN`): both kept, all three in `ASCII_SAFE_PATTERNS`; `services/detection-py/src/api.py` (C's
