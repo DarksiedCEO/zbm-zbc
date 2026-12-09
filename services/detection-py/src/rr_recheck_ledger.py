@@ -25,8 +25,21 @@ Supersession event (``rr_recheck_superseded``, id ``rrc.<key40>.v<n>``, n >= 2):
 an earlier-dated ``fixed`` re-check, recorded later, changes. Summary ``rrc2s <status> n=<n> r=<code> a=<after>``.
 The original event is never rewritten; the latest version is the re-check's current result.
 
-An rr_recheck entry this build cannot read (another format, a gap in versions, the same event id with other content)
-stops the reader: ``LedgerStateError``. The caller fails closed.
+Void marker (``rr_recheck_voided``, id ``rrc.<key40>.void``, summary ``rrc2v <fix|snapshot> s=<snapshot_id>``): names
+a result event that lost its binding (below) and the voided re-check's snapshot id. It changes nothing a reader
+derives; it makes the loss explicit on the ledger for any reader that does not derive it.
+
+Bindings come from ledger order only. Entries are applied in seq order, and the index learns a record ONLY by applying
+its ledger entry (a process's own writes too: read back, or, for a ledger client that cannot read, applied through
+the same ``apply_entry`` in the order written). The first valid result event of a fix key binds that fix id's content;
+the first valid result event of a (client, snapshot id) binds that snapshot's content. A later result event that
+contradicts either (two processes racing on one new id can both be recorded) is VOID: it binds nothing, is in no
+history, is never replayed and never carries a figure. Validity is decided when the entry is applied, from the entries
+before it, so every process and every restart derives the same answer.
+
+An rr_recheck entry this build cannot read (another format, a gap in versions, the same event id with other content,
+a void marker on a record that is not void for that binding) stops the reader: ``LedgerStateError``. The caller fails
+closed.
 """
 
 from __future__ import annotations
@@ -40,6 +53,8 @@ from typing import Optional, Union
 
 EVENT_RESULT = "rr_recheck_recorded"
 EVENT_SUPERSEDED = "rr_recheck_superseded"
+EVENT_VOIDED = "rr_recheck_voided"
+VOID_BINDINGS = ("fix", "snapshot")        # the binding a void result lost
 SUMMARY_MAX = 280
 PRESENT_STATUSES = ("not_fixed", "recurred")
 REASON_OF_CODE = {"U": "leak_present_time_unknown", "M": "leak_missed_by_earlier_recheck",
@@ -55,6 +70,8 @@ _RESULT_SUMMARY = re.compile(
 _SUPERSEDE_SUMMARY = re.compile(r"rrc2s (not_fixed|recurred) n=([1-9][0-9]{0,5}) r=([UMB]) a=(-|[0-9a-f]{12})")
 _RESULT_ID = re.compile(r"rrc\.([0-9a-f]{40})\.result")
 _VERSION_ID = re.compile(r"rrc\.([0-9a-f]{40})\.v([1-9][0-9]{0,5})")
+_VOID_ID = re.compile(r"rrc\.([0-9a-f]{40})\.void")
+_VOID_SUMMARY = re.compile(rf"rrc2v (fix|snapshot) s=({_SID})")
 _SHA = re.compile(r"[0-9a-f]{64}")
 
 
@@ -151,9 +168,13 @@ class Facts:
 
 @dataclass
 class Record:
-    """One re-check on the ledger: its fixed facts and its versions, oldest first."""
+    """One re-check on the ledger: its fixed facts and its versions, oldest first. ``void`` names the binding it lost
+    in ledger order (``fix`` / ``snapshot``), None for a valid record; ``void_marked``: its void marker is on the
+    ledger."""
     facts: Facts
     versions: list = field(default_factory=list)
+    void: Optional[str] = None
+    void_marked: bool = False
 
     @property
     def current(self) -> Version:
@@ -186,6 +207,28 @@ def result_event_id(key40: str) -> str:
 def version_event_id(key40: str, n: int) -> str:
     """The id of version ``n`` (>= 2) of a re-check."""
     return f"rrc.{key40}.v{n}"
+
+
+def void_event_id(key40: str) -> str:
+    """The id of a re-check's void marker."""
+    return f"rrc.{key40}.void"
+
+
+def void_summary(binding: str, snapshot_id: str) -> str:
+    """The void marker's summary: the binding the result lost and the voided re-check's snapshot id."""
+    text = f"rrc2v {binding} s={snapshot_id}"
+    if not _VOID_SUMMARY.fullmatch(text):
+        raise LedgerStateError("a void summary does not fit its contract")
+    return text
+
+
+def parse_void(event_id: str, summary: str, payload_sha256: str) -> tuple[str, str, str]:
+    """(key40, binding, snapshot id) of a void marker, or LedgerStateError."""
+    m_id = _VOID_ID.fullmatch(event_id)
+    m = _VOID_SUMMARY.fullmatch(summary)
+    if m_id is None or m is None or not _SHA.fullmatch(payload_sha256):
+        raise LedgerStateError("an rr_recheck void marker is not in a format this build reads")
+    return m_id.group(1), m.group(1), m.group(2)
 
 
 def _consistent(status: str, code: str, after: str, evidence: str) -> bool:
@@ -224,16 +267,17 @@ def parse_supersede(event_id: str, summary: str, payload_sha256: str) -> tuple[s
 
 @dataclass
 class Index:
-    """Every rr_recheck record read from the ledger (or written by this process), by key and by pair.
+    """Every rr_recheck record, learnt only from ledger entries applied in seq order, by key and by pair.
 
     Not thread-safe: the caller holds its lock around every call."""
     cursor: Optional[int] = None                               # seq of the last ledger entry applied
     records: dict = field(default_factory=dict)                # key40 -> Record
-    pairs: dict = field(default_factory=dict)                  # fix_key -> [key40]
+    pairs: dict = field(default_factory=dict)                  # fix_key -> [key40] (valid records only)
     fix_content: dict = field(default_factory=dict)           # fix_key -> fix content hash
     snapshots: dict = field(default_factory=dict)              # (client, snapshot_id) -> snapshot content hash
     per_client: dict = field(default_factory=dict)             # client -> records
     seen: dict = field(default_factory=dict)                   # event_id -> (summary, payload_sha256)
+    unmarked: dict = field(default_factory=dict)               # key40 -> void record with no marker yet
 
     def apply_entry(self, entry: object) -> None:
         """Apply one ``GET /ledger/entries`` entry of department rr_recheck, or raise LedgerStateError."""
@@ -251,6 +295,9 @@ class Index:
         elif event_type == EVENT_SUPERSEDED:
             key40, n, version = parse_supersede(event_id, summary, payload_sha)
             self.add_version(key40, n, version, summary=summary)
+        elif event_type == EVENT_VOIDED:
+            self.add_void_marker(*parse_void(event_id, summary, payload_sha), event_id=event_id, summary=summary,
+                                 payload_sha=payload_sha)
         else:
             raise LedgerStateError("an rr_recheck ledger entry has an event type this build does not read")
         self.cursor = seq
@@ -269,15 +316,43 @@ class Index:
             return
         if facts.key40 in self.records:
             raise LedgerStateError("two rr_recheck result events for one re-check")
-        # The first binding in ledger order stands. One process refuses a contradicting one before it writes
-        # (rr_recheck.RecheckService._admit); two processes racing on one id can both write: the later record is
-        # kept as recorded (it is on the ledger) and every later request is judged against the first binding.
-        self.fix_content.setdefault(facts.fix_key, facts.fix_content)
-        self.snapshots.setdefault((facts.client, facts.snapshot_id), facts.snapshot_content)
-        self.records[facts.key40] = Record(facts, [version])
-        self.pairs.setdefault(facts.fix_key, []).append(facts.key40)
+        # The first binding in ledger order stands (module docstring). One process refuses a contradicting request
+        # before it writes (rr_recheck.RecheckService._admit); two processes racing on one new id can both write:
+        # the one later in ledger order is void, decided here from the entries before it, so every reader agrees.
+        lost = self.lost_binding(facts)
+        rec = Record(facts, [version], void=lost)
+        self.records[facts.key40] = rec
+        if lost is None:
+            self.fix_content.setdefault(facts.fix_key, facts.fix_content)
+            self.snapshots.setdefault((facts.client, facts.snapshot_id), facts.snapshot_content)
+            self.pairs.setdefault(facts.fix_key, []).append(facts.key40)
+        else:
+            self.unmarked[facts.key40] = rec
         self.per_client[facts.client] = self.per_client.get(facts.client, 0) + 1
         self.seen[version.event_id] = (summary, version.payload_sha256)
+
+    def lost_binding(self, facts: Facts) -> Optional[str]:
+        """The binding a result with these facts would lose against the records applied so far (``fix`` first,
+        then ``snapshot``), or None."""
+        bound = self.fix_content.get(facts.fix_key)
+        if bound is not None and bound != facts.fix_content:
+            return "fix"
+        seen = self.snapshots.get((facts.client, facts.snapshot_id))
+        if seen is not None and seen != facts.snapshot_content:
+            return "snapshot"
+        return None
+
+    def add_void_marker(self, key40: str, binding: str, snapshot_id: str, *, event_id: str, summary: str,
+                        payload_sha: str) -> None:
+        """Note a void marker; it must name a record this index derived void for that same binding."""
+        if self._known(event_id, summary, payload_sha):
+            return
+        rec = self.records.get(key40)
+        if rec is None or rec.void != binding or rec.facts.snapshot_id != snapshot_id:
+            raise LedgerStateError("an rr_recheck void marker names a record that is not void for that binding")
+        rec.void_marked = True
+        self.unmarked.pop(key40, None)
+        self.seen[event_id] = (summary, payload_sha)
 
     def add_version(self, key40: str, n: int, version: Version, *, summary: str) -> None:
         """Add a supersession (idempotent for the same event and content); it must be the next version."""
@@ -290,6 +365,6 @@ class Index:
         self.seen[version.event_id] = (summary, version.payload_sha256)
 
     def pair_records(self, fix_key: str) -> list:
-        """The records of one (finding, fix), ordered by snapshot time."""
+        """The valid records of one (finding, fix), ordered by snapshot time (a void record is in no history)."""
         recs = [self.records[k] for k in self.pairs.get(fix_key, ())]
         return sorted(recs, key=lambda r: (r.facts.taken_at, r.facts.snapshot_id))

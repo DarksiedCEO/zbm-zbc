@@ -15,6 +15,12 @@ Branch `claude/rr-recheck-1-20261208`. Chain analysis: [recheck-chain.md](rechec
   event: its payload hash, or the decision of its latest supersession). Times are compared as UTC instants.
 - Bindings (AEGIS fix round 1, Dec 9): a fix id is bound to its finding AND its content (mode, plan steps, applied by,
   applied at); a snapshot id to its content. Both are read back from the ledger, so they hold across restarts.
+- Ledger order binds (AEGIS fix round 2, Dec 9): the service learns every record, its own writes included, only by
+  applying ledger entries in seq order (after each write it reads the ledger back before it answers). Two processes
+  racing on one new fix id or snapshot id with different content can both be recorded: the first in ledger order
+  binds, the later one is void (409 `FIX_ID_CONFLICT` / `SNAPSHOT_ID_CONFLICT` to its caller and on every replay,
+  never a figure, in no history) and a marker event `rr_recheck_voided` (id `rrc.<key>.void`, summary
+  `rrc2v <fix|snapshot> s=<snapshot_id>`) names it. Every process and every restart derives the same answer.
 
 Request:
 
@@ -30,7 +36,7 @@ Request:
 Answers: 200 result; 401; 409 `RECHECK_KEY_CONFLICT` / `FIX_ID_CONFLICT` / `SNAPSHOT_ID_CONFLICT` /
 `RECHECK_IN_PROGRESS` / `RECHECK_RESULT_CONFLICT` (the ledger holds another result for this key); 413; 415; 422
 (schema, `FINDING_OF_ANOTHER_CLIENT`, `FIX_OF_ANOTHER_FINDING`, `RECHECK_INPUT_REFUSED`); 503 `LEDGER_UNAVAILABLE`
-(the ledger could not be read or did not record) / `LEDGER_STATE_UNREADABLE` (an rr_recheck entry this build cannot
+(the ledger could not be read, or did not confirm a write: the write may be recorded, retry the same request) / `LEDGER_STATE_UNREADABLE` (an rr_recheck entry this build cannot
 read) / `RECHECK_STORE_FULL`. A snapshot taken at or before the fix is not refused: 200 `inconclusive`
 `snapshot_not_after_fix`.
 
@@ -66,9 +72,11 @@ POST /revenue-recovery/recheck                       (api.py: require_auth -> wi
         -> rr_recheck_ledger.Index                    (bindings, history, versions, from each event's summary)
      -> store_connector.ledger.HttpLedger.record      (existing client, department rr_recheck,
                                                        event rr_recheck_recorded, id rrc.<key>.result;
-                                                       supersessions: rr_recheck_superseded, id rrc.<key>.v<n>)
+                                                       supersessions: rr_recheck_superseded, id rrc.<key>.v<n>;
+                                                       void markers: rr_recheck_voided, id rrc.<key>.void)
         -> ledger-rust POST /ledger/events            (idempotent on event_id: 201 new, 200 identical, 409 conflict)
-     -> in-memory index and result cache              (only after the ledger recorded it; rebuilt from the ledger)
+     -> read back (GET /ledger/entries) after every write, applied in seq order: the binding is decided there
+     -> in-memory index and result cache              (only from ledger entries in seq order; rebuilt from the ledger)
   -> next department: orchestrator-go / the client report (rr_report) reads the result; not wired yet
 ```
 

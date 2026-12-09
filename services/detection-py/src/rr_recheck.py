@@ -60,10 +60,20 @@ summary that carries every fact a later re-check needs (the bindings, the reques
 evidence time, the decision). Before each re-check the service reads the rr_recheck entries it has not read yet
 (``GET /ledger/entries``), so the guards, the recurrence history and replays survive a restart and see other
 processes' writes. A ledger that cannot be read, or an entry this build cannot read, is 503 (``LEDGER_UNAVAILABLE``,
-``LEDGER_STATE_UNREADABLE``) and nothing is computed or stored. An unrecorded result is ``LEDGER_UNAVAILABLE`` (503)
-and nothing is stored. A replay is recomputed and checked against the ledger; when the ledger answers 409 for this
-re-check's event (a write whose answer was lost, another process), the stored event is read back: if it is this
-request's result, that is the replay; otherwise ``RECHECK_RESULT_CONFLICT`` (409), never a 503.
+``LEDGER_STATE_UNREADABLE``) and nothing is computed or stored. A write the ledger did not confirm is
+``LEDGER_UNAVAILABLE`` (503) and no result is given; it may still be recorded (an answer lost on the way back), so
+the message says to retry the same request, which returns the recorded result or records it once. A replay is
+recomputed and checked against the ledger; when the ledger answers 409 for this re-check's event (a write whose
+answer was lost, another process), the stored event is read back: if it is this request's result, that is the
+replay; otherwise ``RECHECK_RESULT_CONFLICT`` (409), never a 503.
+
+Bindings come from ledger order only (``rr_recheck_ledger``). The index learns every record, this process's own
+writes included, by applying ledger entries in seq order: after each write the service reads the ledger back before
+it answers. Two processes racing on one new fix id or snapshot id with different content can both be recorded; the
+first in ledger order binds, and the later one is VOID: its caller gets ``FIX_ID_CONFLICT`` / ``SNAPSHOT_ID_CONFLICT``
+(409), never its figures; it is in no history and every replay of it is the same 409; a void marker
+(``rr_recheck_voided``, id ``rrc.<key>.void``) is recorded for it. Every process and every restart derives the same
+bindings, because they are decided from the entries before each one.
 
 Ordering rule (one rule, whatever order snapshots arrive in): a status is computed against the full history of the
 finding and fix, every other stored re-check of it. A stored leak-present result (``not_fixed``, ``recurred``) that an
@@ -75,9 +85,10 @@ rewritten. A replay answers the current version, with a ``supersession`` block n
 Disclosed limits: process memory holds an index of the ledger's rr_recheck records (and a cache of results), capped
 at ``MAX_RECORDS_PER_CLIENT`` per client and ``MAX_RECORDS`` in all for NEW re-checks, with no eviction (evicting
 would break idempotency): a full client gets 503 ``RECHECK_STORE_FULL`` (also after a restart, since the index is read
-back), other clients are unaffected until the global cap. Two processes racing on one new fix id or snapshot id with
-different content can both be recorded (the ledger has no binding event of its own); the first in ledger order then
-binds every later request. A replay after a code change that changes a result's bytes is ``RECHECK_RESULT_CONFLICT``.
+back), other clients are unaffected until the global cap (void results count toward it). A void marker is best
+effort: if the losing process stops before it is recorded, the next request of this build that reads the void record
+records it (at most ``VOID_MARKS_PER_REQUEST`` per request); every reader of this build derives the void from ledger
+order with or without it. A replay after a code change that changes a result's bytes is ``RECHECK_RESULT_CONFLICT``.
 A snapshot taken at or before the fix was applied is not refused: it is ``inconclusive`` ``snapshot_not_after_fix``
 (rule 1). Times later than now + 60 s (``CLOCK_SKEW``) are refused at
 parsing (the one clock read, in the request models; ``evaluate`` itself reads none). RR-P1
@@ -351,6 +362,16 @@ class RecheckRequest(_Strict):
             raise ValueError("a snapshot with a catalog must name its client (snapshot.client_id)")
         if self.snapshot.client_id is not None and self.snapshot.client_id != self.client_id:
             raise ValueError("the snapshot is of another client's store")
+        return self
+
+    @model_validator(mode="after")
+    def _times_have_a_utc_instant(self) -> "RecheckRequest":
+        """Every time must have a UTC instant in years 1-9999 (``0001-01-01T00:30:00+01:00`` has none): every hash
+        and every ledger time is taken from the UTC instant, so such a time is refused here (422)."""
+        try:
+            _utc_plain(self.model_dump(mode="python"))
+        except OverflowError:
+            raise ValueError("a time has no UTC instant in years 1-9999") from None
         return self
 
 
@@ -823,7 +844,10 @@ def _still_held(req: RecheckRequest, held: Optional[HeldStore]) -> Optional[Call
 
 # ------------------------------------------------------------------ the service (idempotency + ledger)
 READ_PAGE = 1000
+VOID_MARKS_PER_REQUEST = 16
 SUPERSEDE_EVENT_TYPE = rl.EVENT_SUPERSEDED
+VOID_RULE = ("A re-check result recorded under a fix id or snapshot id whose first record in ledger order has other "
+             "content is void: it binds nothing, is in no history, is never replayed and carries no figure.")
 SUPERSEDE_RULE = ("A re-check's status is computed against the full ordered history of its finding and fix. A stored "
                   "result that an earlier-dated fixed re-check, recorded later, changes is superseded by this event; "
                   "the original event stays on the ledger unchanged.")
@@ -891,11 +915,17 @@ class RecheckService:
         with self._lock:
             rec = self._index.records.get(ids.key40)
             if rec is not None:
-                cached = self._cached_replay(rec, ids)
-                if cached is not None:
-                    return cached, True
-            self._admit(ids, new=rec is None)
-            history = self._history(ids.fix_key, ids.key40)
+                _same_request(rec, ids)
+                if rec.void is None:
+                    cached = self._cached_replay(rec, ids)
+                    if cached is not None:
+                        return cached, True
+            if rec is None or rec.void is None:
+                self._admit(ids, new=rec is None)
+                history = self._history(ids.fix_key, ids.key40)
+        if rec is not None and rec.void is not None:
+            self._mark_voids()
+            raise _void_error(rec.void)
         try:
             if rec is not None:
                 return self._replay(req, ids), True
@@ -906,9 +936,6 @@ class RecheckService:
 
     # -------------------------------------------------------------- admission (under the lock)
     def _cached_replay(self, rec: rl.Record, ids: _Ids) -> Optional[dict]:
-        if rec.facts.request != ids.request:
-            raise RecheckError(409, "RECHECK_KEY_CONFLICT", "this finding, fix and snapshot were already re-checked "
-                               "with a different request")
         hit = self._cache.get(ids.key40)
         if hit is None or hit[0] != rec.current.event_id or self._pending(ids.fix_key):
             return None
@@ -964,12 +991,15 @@ class RecheckService:
         return out
 
     # -------------------------------------------------------------- the ledger
-    def _sync(self) -> None:
-        """Read every rr_recheck ledger entry not read yet. Fails closed: a ledger that cannot be read, or an entry
-        this build cannot read, refuses the re-check (503) before anything is computed or stored."""
+    def _sync(self, after_write: bool = False) -> None:
+        """Read every rr_recheck ledger entry not read yet, in seq order. Fails closed: a ledger that cannot be read,
+        or an entry this build cannot read, refuses the re-check (503). Before a write nothing was stored; after one
+        (``after_write``) the write may be recorded, and the message says so."""
         read = getattr(self.ledger, "read_events", None)
         if read is None:
-            return                  # a ledger client that cannot read (tests' memory ledger): process memory only
+            return                  # a ledger client that cannot read (tests' memory ledger): see _learn
+        tail = ("the re-check may be recorded; no result is given, retry the same request" if after_write
+                else "nothing was stored")
         with self._sync_lock:
             while True:
                 with self._lock:
@@ -977,15 +1007,15 @@ class RecheckService:
                 try:
                     page = read(after, READ_PAGE)
                 except (LedgerUnreadable, LedgerNotRecorded):
-                    raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger could not be read; nothing "
-                                       "was stored") from None
+                    raise RecheckError(503, "LEDGER_UNAVAILABLE",
+                                       f"the evidence ledger could not be read; {tail}") from None
                 with self._lock:
                     for entry in page:
                         try:
                             self._index.apply_entry(entry)
                         except rl.LedgerStateError:
                             raise RecheckError(503, "LEDGER_STATE_UNREADABLE", "the evidence ledger holds a "
-                                               "re-check record this build cannot read; nothing was stored") from None
+                                               f"re-check record this build cannot read; {tail}") from None
                 if len(page) < READ_PAGE:
                     return
 
@@ -1004,27 +1034,77 @@ class RecheckService:
             self.ledger.record(event_id, EVENT_TYPE, req.finding.finding_id, result, summary)
         except LedgerConflict:
             # The ledger already holds a result for this re-check: another process, or our own earlier write whose
-            # answer was lost. Read it; if it is this request's result, this is a replay.
+            # answer was lost. Read it; if it is this request's valid result, this is a replay.
             self._sync()
-            with self._lock:
-                rec = self._index.records.get(ids.key40)
-                if rec is not None and rec.facts.request != ids.request:
-                    raise RecheckError(409, "RECHECK_KEY_CONFLICT", "this finding, fix and snapshot were already "
-                                       "re-checked with a different request") from None
+            rec = self._recorded(ids)
             if rec is None:
                 raise _result_conflict() from None
             return self._replay(req, ids), True
         except LedgerNotRecorded:
-            raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger did not record the re-check; nothing "
-                               "was stored") from None
+            raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger did not confirm the re-check; it may "
+                               "be recorded. No result is given: retry the same request, which returns the recorded "
+                               "result or records it once") from None
+        # The binding is decided by ledger order, never by our own copy: read our write back in seq order first.
+        self._learn(event_id, EVENT_TYPE, req.finding.finding_id, result, summary)
+        rec = self._recorded(ids)
+        if rec is None or rec.versions[0].payload_sha256 != payload_sha256(result):
+            raise RecheckError(503, "LEDGER_UNAVAILABLE", "the re-check was sent to the evidence ledger but was not "
+                               "read back as recorded; no result is given, retry the same request")
         with self._lock:
-            self._index.add_result(facts, rl.Version(event_id, payload_sha256(result), status, code, after),
-                                   summary=summary)
             self._cache[ids.key40] = (event_id, _canonical(result))
+        self._mark_voids()
         self._reconcile(ids.fix_key, strict=False)
         if still_held is not None:
             still_held("after")
         return result, False
+
+    def _recorded(self, ids: _Ids) -> Optional[rl.Record]:
+        """This re-check's record as the ledger order decides it: None if absent; 409 for another request's record
+        or a void one (its void marker recorded first, best effort)."""
+        with self._lock:
+            rec = self._index.records.get(ids.key40)
+            if rec is not None:
+                _same_request(rec, ids)
+        if rec is not None and rec.void is not None:
+            self._mark_voids()
+            raise _void_error(rec.void)
+        return rec
+
+    def _learn(self, event_id: str, event_type: str, subject_id: str, payload: dict, summary: str) -> None:
+        """After a recorded write, the index learns it the one way it learns anything: by applying ledger entries in
+        seq order. A client that can read reads the ledger back; one that cannot (tests' memory ledger, one
+        process) applies the entry it wrote, in the order written, through the same ``apply_entry``."""
+        if getattr(self.ledger, "read_events", None) is not None:
+            self._sync(after_write=True)
+            return
+        entry = {"kind": "event", "department": DEPARTMENT, "event_id": event_id, "event_type": event_type,
+                 "subject_id": subject_id, "summary": summary, "payload_sha256": payload_sha256(payload)}
+        with self._lock:
+            cursor = self._index.cursor
+            entry["seq"] = 0 if cursor is None else cursor + 1
+            try:
+                self._index.apply_entry(entry)
+            except rl.LedgerStateError:
+                raise RecheckError(503, "LEDGER_STATE_UNREADABLE", "a re-check record contradicts what was already "
+                                   "recorded; no result is given") from None
+
+    def _mark_voids(self) -> None:
+        """Best effort: record the void marker of void results that have none yet (at most VOID_MARKS_PER_REQUEST).
+        A failure changes no answer: every reader of this build derives void from ledger order; a later request
+        retries."""
+        with self._lock:
+            todo = list(self._index.unmarked.values())[:VOID_MARKS_PER_REQUEST]
+        for rec in todo:
+            f, first = rec.facts, rec.versions[0]
+            payload = {"agent_id": AGENT_ID, "recheck_id": "rrc-" + f.key40[:32], "finding_id": f.subject_id,
+                       "snapshot_id": f.snapshot_id, "voided_event_id": first.event_id,
+                       "voided_payload_sha256": first.payload_sha256, "lost_binding": rec.void, "rule": VOID_RULE}
+            event_id, summary = rl.void_event_id(f.key40), rl.void_summary(rec.void, f.snapshot_id)
+            try:
+                self.ledger.record(event_id, rl.EVENT_VOIDED, f.subject_id, payload, summary)
+                self._learn(event_id, rl.EVENT_VOIDED, f.subject_id, payload, summary)
+            except (LedgerNotRecorded, RecheckError):
+                return
 
     def _replay(self, req: RecheckRequest, ids: _Ids) -> dict:
         """The stored result of this exact request, recomputed and checked against the ledger: the payload hash of
@@ -1066,8 +1146,12 @@ class RecheckService:
                     raise _result_conflict() from None
             except LedgerNotRecorded:
                 if strict:
-                    raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger did not record a "
+                    raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger did not confirm a "
                                        "supersession this re-check needs; retry") from None
+                return
+            except RecheckError:
+                if strict:          # the supersession was sent but could not be read back
+                    raise
                 return
 
     def _supersede(self, rec: rl.Record, status: str, code: str, after: Optional[str]) -> None:
@@ -1081,9 +1165,22 @@ class RecheckService:
                    "rule": SUPERSEDE_RULE}
         summary = rl.supersede_summary(n, status, code, rl.after_hash(after))
         self.ledger.record(event_id, SUPERSEDE_EVENT_TYPE, f.subject_id, payload, summary)
-        with self._lock:
-            self._index.add_version(f.key40, n, rl.Version(event_id, payload_sha256(payload), status, code,
-                                                           rl.after_hash(after)), summary=summary)
+        self._learn(event_id, SUPERSEDE_EVENT_TYPE, f.subject_id, payload, summary)
+
+
+def _same_request(rec: rl.Record, ids: _Ids) -> None:
+    if rec.facts.request != ids.request:
+        raise RecheckError(409, "RECHECK_KEY_CONFLICT", "this finding, fix and snapshot were already re-checked "
+                           "with a different request")
+
+
+def _void_error(binding: str) -> RecheckError:
+    if binding == "fix":
+        return RecheckError(409, "FIX_ID_CONFLICT", "this fix id was first recorded on the evidence ledger for "
+                            "another finding or with other content; this re-check is recorded as void and carries "
+                            "no figure")
+    return RecheckError(409, "SNAPSHOT_ID_CONFLICT", "this snapshot id was first recorded on the evidence ledger with "
+                        "other content; this re-check is recorded as void and carries no figure")
 
 
 def _result_conflict() -> RecheckError:
