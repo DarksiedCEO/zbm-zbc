@@ -152,8 +152,9 @@ def revenue_facts(records: list[RevenueOrder], *, as_of: datetime, complete_from
         why = (f"only {judged['complete_days']} complete store days were read{stop}; a day is judged only after "
                f"{judged['min_history_days']} days of history, so no day was judged")
     else:
-        why = (f"the store's median day has {judged['median_orders_per_day']} counted orders, fewer than "
-               f"{judged['min_median_orders']}: below every rule's volume threshold, so no day was judged")
+        why = (f"no store day had a baseline busy enough to judge (at least {judged['min_median_orders']} counted "
+               f"orders on a median day; this store's median day over the read: {judged['median_orders_per_day']}), "
+               f"so no day was judged")
     return {**facts, "covered": False, "why": why}
 
 

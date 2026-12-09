@@ -131,8 +131,8 @@ correlation check never mistakes two of this check's findings for a double count
 
 | Field | Default | Range | Why this default |
 |---|---|---|---|
-| `baseline_days` | 28 | 7-90 | four whole weeks: every weekday appears four times (the same-weekday check needs at least two) |
-| `min_baseline_days` | 14 | 7-90, <= `baseline_days` | two whole weeks; a median of fewer days is one week's pattern |
+| `baseline_days` | 28 | 14-90 | four whole weeks: every weekday appears four times (the same-weekday check needs at least two, so under 14 is refused: tester LM-5) |
+| `min_baseline_days` | 14 | 14-90, <= `baseline_days` | two whole weeks; a median of fewer days is one week's pattern, and the same-weekday check needs two of each weekday |
 | `z_threshold_tenths` | 35 (3.5) | 20-100 | the cut-off Iglewicz and Hoaglin recommend for the MAD-based modified z-score (recalled, not re-checked tonight: **unverified, needs a docs check**); about 1 in 4,000 days one-sided for normal data |
 | `drop_min_percent` | 30 | 5-95 | a smaller drop is routine day-to-day for small stores (assumption from the fixture's own 15-30% swings; tune per client) |
 | `min_baseline_median_orders` | 5 | 1-100,000 | below about 5 orders a day chance alone moves a day by 30% or more (Poisson with mean 5: 3 or fewer orders about 27% of days) |
@@ -156,7 +156,7 @@ Unknown fields, out-of-range values and `min_baseline_days > baseline_days` are 
 | A sustained level change (the store got smaller) | fires for the first days, then stops once half the baseline is at the new level (about two weeks): one episode, not a daily alarm forever. |
 | Orders left out of the read (test, cancelled, voided, expired, non-USD) | not counted; an all-cancelled day can show as zero orders: RA-4's text gives how many orders were placed but not counted. |
 | Read cut short at the order cap | only days after the oldest order read are judged (`complete_from`); older days are not read, never "zero". |
-| A read that lets no day be judged (tester LM-2) | fewer complete days than `min_baseline_days` + 1, or a median day under `min_baseline_median_orders` orders: the coverage note marks the check NOT COVERED with the reason (`coverage.revenue.reason_not_judged` = `too_few_complete_days` / `low_volume`, `days_judged` 0), and the report says it judged no store day. Never a clean zero. |
+| A read that lets no day be judged (tester LM-2, LM-4) | `days_judged` counts the days the rules' own rolling guards let through (history, and the baseline median orders each rule needs: RA-4 on an empty day, the others otherwise), so the note always agrees with the findings. Fewer complete days than `min_baseline_days` + 1 (`too_few_complete_days`) or no day with a busy enough baseline (`low_volume`): the check is NOT COVERED with the reason, and the report says it judged no store day. Never a clean zero. |
 | Partial days (first day of the window, today) | never judged. |
 | Wrong or missing registered time zone | days are UTC (said in the report and in every finding); a wrong zone shifts orders across days and can make an evening look like a drop: register the zone. |
 | Daylight-saving days | one day each (23 or 25 hours), not scaled. |
@@ -165,7 +165,8 @@ Unknown fields, out-of-range values and `min_baseline_days > baseline_days` are 
 ## Coverage note (what the report states)
 
 At sync, with the default rules, the connector records in `coverage.revenue`: `complete_from`, `store_timezone`,
-`timezone_source`, `timezone_resolved`, `complete_days`, `days_judged`, `median_orders_per_day`, `min_history_days`,
+`timezone_source`, `timezone_resolved`, `complete_days`, `days_judged` (days the rules' own guards can judge, LM-4),
+`median_orders_per_day` (over the whole read, for the reader), `min_history_days`,
 `min_median_orders`, `reason_not_judged` (null, `too_few_complete_days`, `low_volume` or `timezone_unresolved`) plus
 the record counts. The check is listed as covered only when the zone resolves and at least one store day can be
 judged; otherwise NOT COVERED with a reason in plain words. The report's line says how many store days were judged

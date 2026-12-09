@@ -299,19 +299,35 @@ def _discount(d: DayStats, prior: list[DayStats], om: Decimal, rules: RevenueAno
     return Hit(Rule.DISCOUNT_SPIKE, True, d, d.share, base, om, len(prior), wd[0], wd[1])
 
 
+def _run_free(prior: list[DayStats]) -> list[DayStats]:
+    """The baseline without the empty days just before the judged day (the same outage)."""
+    run_free = list(prior)
+    while run_free and run_free[-1].orders == 0:
+        run_free.pop()
+    return run_free
+
+
+def _judgeable(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules) -> bool:
+    """LM-4: whether any rule can judge ``d`` at all, by the same volume and history guards the rules use (RA-4 on an
+    empty day, RA-1/2/3/5 otherwise). The coverage note counts these days, so it agrees with the findings."""
+    if d.orders == 0:
+        run_free = _run_free(prior)
+        return (len(run_free) >= rules.min_baseline_days
+                and _median([Decimal(b.orders) for b in run_free]) >= rules.zero_min_baseline_median_orders)
+    return _median([Decimal(b.orders) for b in prior]) >= rules.min_baseline_median_orders
+
+
 def _zero(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules) -> Hit | None:
     """RA-4 on a day with no counted orders. The empty days just before it (the same outage) are not its baseline;
     the store must have had orders on every earlier same weekday of the baseline (a store closed on Sundays is never
     flagged on a Sunday) and a median day busy enough that an empty day is very unlikely by chance."""
-    run_free = list(prior)
-    while run_free and run_free[-1].orders == 0:
-        run_free.pop()
-    if len(run_free) < rules.min_baseline_days:
+    if not _judgeable(d, prior, rules):
         return None
+    run_free = _run_free(prior)
     counts = [Decimal(b.orders) for b in run_free]
     om = _median(counts)
     same = _same_weekday(d, run_free, _orders)
-    if om < rules.zero_min_baseline_median_orders or not same or any(v == 0 for v in same):
+    if not same or any(v == 0 for v in same):
         return None
     return Hit(Rule.ZERO_ORDERS, False, d, ZERO, _baseline(counts, log=False), om, len(run_free), _median(same),
                len(same))
@@ -322,9 +338,9 @@ def _hits_for_day(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules
     if d.orders == 0:
         zero = _zero(d, prior, rules)
         return [zero] if zero else []   # no orders: no average or share exists, and a drop would restate RA-4
+    if not _judgeable(d, prior, rules):
+        return []      # a low-volume baseline: chance alone moves its days by more than any threshold here
     om = _median([Decimal(b.orders) for b in prior])
-    if om < rules.min_baseline_median_orders:
-        return []      # a low-volume store: chance alone moves its days by more than any threshold here
     hits = [_drop(Rule.ORDERS_DROP, d, prior, _orders, om, rules)]
     if (d.orders - d.exact_orders) <= MAX_INEXACT_SHARE * d.orders:
         hits.append(_drop(Rule.REVENUE_DROP, d, prior, _net, om, rules))
@@ -450,7 +466,9 @@ def judgement_facts(orders: list[RevenueOrder], *, as_of: datetime, complete_fro
                     rules: RevenueAnomalyRules = DEFAULT_RULES) -> dict:
     """LM-2: what a read lets this check judge, for the coverage note (a check that judged nothing must never look like
     a clean result). ``reason_not_judged`` is None, ``too_few_complete_days`` (fewer complete store days than the
-    history the first judged day needs) or ``low_volume`` (the median day is below every rule's order minimum)."""
+    history the first judged day needs) or ``low_volume`` (no day's baseline reaches the order minimum of the rules
+    that would judge it). ``days_judged`` counts the days the rules' own guards let through (LM-4), so a finding
+    never sits under a check the note calls NOT COVERED."""
     tz = resolve_timezone(store_timezone)
     if tz is None:
         raise ValueError("store_timezone is not a time zone this service can resolve")
@@ -458,13 +476,14 @@ def judgement_facts(orders: list[RevenueOrder], *, as_of: datetime, complete_fro
         ctx.prec = 50
         days = build_days(_unique(orders), as_of=as_of, complete_from=complete_from, tz=tz)
         median = _median([Decimal(d.orders) for d in days]) if days else ZERO
-    judged = max(0, len(days) - rules.min_baseline_days)
+        judged = sum(1 for i in range(rules.min_baseline_days, len(days))
+                     if _judgeable(days[i], days[max(0, i - rules.baseline_days):i], rules))
     reason = None
-    if judged == 0:
+    if len(days) <= rules.min_baseline_days:
         reason = "too_few_complete_days"
-    elif median < rules.min_baseline_median_orders:
+    elif judged == 0:
         reason = "low_volume"
-    return {"complete_days": len(days), "days_judged": judged if reason is None else 0,
+    return {"complete_days": len(days), "days_judged": judged,
             "median_orders_per_day": _num(median), "min_history_days": rules.min_baseline_days,
             "min_median_orders": rules.min_baseline_median_orders, "reason_not_judged": reason}
 
