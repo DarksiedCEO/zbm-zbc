@@ -45,6 +45,40 @@ ORDERS_QUERY = (
     "discountApplication { index } } } } } } }"
 )
 
+# ---- catalog and navigation (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED; off unless switched on) ----
+# Read only for a connection with catalog reads switched on (config.catalog_reads_enabled). Needs read_products
+# (products, variants, collections) and read_online_store_navigation (menus). Nothing a caller supplies is
+# interpolated: page sizes are constants, cursors are variables. MenuItem.url is deliberately NOT requested (an
+# HTTP item's URL can be anything; the checks need only the type and the resource id).
+PRODUCTS_PAGE_SIZE = 10
+VARIANTS_PER_PRODUCT = 50
+COLLECTIONS_PAGE_SIZE = 50
+MENUS_PAGE_SIZE = 10
+
+PRODUCTS_QUERY = (
+    "query RrProducts($first: Int!, $after: String) { "
+    "products(first: $first, after: $after) { pageInfo { hasNextPage endCursor } "
+    "nodes { legacyResourceId handle status onlineStoreUrl "
+    f"variants(first: {VARIANTS_PER_PRODUCT}) {{ pageInfo {{ hasNextPage }} "
+    "nodes { legacyResourceId availableForSale price inventoryPolicy } } } } }"
+)
+
+COLLECTIONS_QUERY = (
+    "query RrCollections($first: Int!, $after: String) { "
+    "collections(first: $first, after: $after) { pageInfo { hasNextPage endCursor } "
+    "nodes { legacyResourceId handle productsCount { count precision } } } }"
+)
+
+_MENU_ITEM_FIELDS = "id title type resourceId"
+MENUS_QUERY = (
+    "query RrMenus($first: Int!, $after: String) { "
+    "menus(first: $first, after: $after) { pageInfo { hasNextPage endCursor } "
+    f"nodes {{ handle items {{ {_MENU_ITEM_FIELDS} items {{ {_MENU_ITEM_FIELDS} "
+    f"items {{ {_MENU_ITEM_FIELDS} }} }} }} }} }} }}"
+)
+
+CATALOG_QUERIES = (PRODUCTS_QUERY, COLLECTIONS_QUERY, MENUS_QUERY)
+
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
 FORBIDDEN_FIELDS = ("email", "phone", "customer", "billingAddress", "shippingAddress", "displayAddress", "firstName",
                     "lastName", "note", "clientIp", "customAttributes", "name")
@@ -225,3 +259,91 @@ class TokenResponse(BaseModel):
     scope: str = Field(default="", max_length=4096, pattern=r"^[a-z_, ]*$")
     expires_in: int = Field(ge=60, le=10**7)
 
+
+
+# ---- catalog and navigation models ------------------------------------------------------------------------------
+
+_LEGACY_ID = r"^[0-9]{1,20}$"
+
+
+class VariantNode(_Node):
+    legacyResourceId: str = Field(pattern=_LEGACY_ID)
+    availableForSale: bool
+    price: str = Field(pattern=_DECIMAL, max_length=24)          # Money scalar: a decimal string in shop currency
+    inventoryPolicy: Literal["CONTINUE", "DENY"]
+
+
+class Variants(_Node):
+    pageInfo: HasNext
+    nodes: list[VariantNode] = Field(max_length=VARIANTS_PER_PRODUCT)
+
+
+class ProductNode(_Node):
+    legacyResourceId: str = Field(pattern=_LEGACY_ID)
+    handle: str = Field(max_length=1024)
+    status: Literal["ACTIVE", "ARCHIVED", "DRAFT", "UNLISTED"]
+    onlineStoreUrl: Optional[str] = Field(default=None, max_length=4096)
+    variants: Variants
+
+
+class ProductsConnection(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[ProductNode] = Field(max_length=250)
+
+
+class ProductsData(_Node):
+    products: ProductsConnection
+
+
+class CountNode(_Node):
+    count: int = Field(ge=0, le=10**9)
+    precision: Literal["AT_LEAST", "EXACT"]
+
+
+class CollectionNode(_Node):
+    legacyResourceId: str = Field(pattern=_LEGACY_ID)
+    handle: str = Field(max_length=1024)
+    productsCount: Optional[CountNode] = None
+
+
+class CollectionsConnection(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[CollectionNode] = Field(max_length=250)
+
+
+class CollectionsData(_Node):
+    collections: CollectionsConnection
+
+
+MenuItemTypeName = Literal["ARTICLE", "BLOG", "CATALOG", "COLLECTION", "COLLECTIONS", "CUSTOMER_ACCOUNT_PAGE",
+                           "FRONTPAGE", "HTTP", "METAOBJECT", "PAGE", "PRODUCT", "SEARCH", "SHOP_POLICY"]
+
+
+class MenuItemLeaf(_Node):
+    """Third (deepest) level: Shopify nests menu items at most 3 levels deep."""
+    id: str = Field(max_length=255)
+    title: str = Field(max_length=1024)
+    type: MenuItemTypeName
+    resourceId: Optional[str] = Field(default=None, max_length=255)
+
+
+class MenuItemMid(MenuItemLeaf):
+    items: list[MenuItemLeaf] = Field(max_length=250)
+
+
+class MenuItemTop(MenuItemLeaf):
+    items: list[MenuItemMid] = Field(max_length=250)
+
+
+class MenuNode(_Node):
+    handle: str = Field(max_length=1024)
+    items: list[MenuItemTop] = Field(max_length=250)
+
+
+class MenusConnection(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[MenuNode] = Field(max_length=250)
+
+
+class MenusData(_Node):
+    menus: MenusConnection

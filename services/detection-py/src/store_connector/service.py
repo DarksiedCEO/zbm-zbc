@@ -17,6 +17,13 @@
   client's current registration names another shop, credential reference or approval than the snapshot was read
   under (``status`` drops it the same way).
 
+Catalog reads (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED): only when the service was built with
+``catalog_reads_enabled`` (environment ``RR_STORE_CATALOG_READS_ENABLED=1``) AND the connection says
+``catalog_reads: true``. Then the same session, after the orders, reads products, collections and menus within the
+same deadline and cost budget; the snapshot gains a ``catalog`` object and the coverage note lists
+``broken-store-flows-v1`` as covered. Otherwise nothing changes: no catalog query is sent, the token must hold only
+the order scopes, and the snapshot has no ``catalog``.
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
@@ -40,7 +47,11 @@ from zbm_schema import Order
 
 from . import shopify_models as m
 from .compliance import NotConfiguredCompliance, compliance_from_env
-from .config import ClientCredentialsRef, Connection, StaticTokenRef, load_connections, read_secret_file
+from zbm_schema.catalog import MAX_CATALOG_COLLECTIONS, MAX_CATALOG_MENUS, MAX_CATALOG_PRODUCTS, StoreCatalog
+
+from .catalog import translate_catalog
+from .config import (ClientCredentialsRef, Connection, StaticTokenRef, catalog_reads_enabled, load_connections,
+                     read_secret_file)
 from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
@@ -52,6 +63,7 @@ MAX_SNAPSHOT_BYTES = 7 * 1024 * 1024
 DEFAULT_SYNC_DEADLINE_S = 120.0
 DATA_SOURCE = "shopify"
 DEFAULT_MAX_CONCURRENT_SYNCS = 2
+CATALOG_AGENT_ID = "broken-store-flows-v1"
 
 
 @dataclass(frozen=True)
@@ -65,14 +77,15 @@ class Snapshot:
     shop: str
     credential: object          # the StaticTokenRef / ClientCredentialsRef (file references, never a secret)
     approval_ref: str
+    catalog_reads: bool = False  # the connection's catalog_reads flag it was read under (part of the registration)
 
 
 def _registration(conn: Connection) -> tuple:
-    return (conn.shop, conn.credential, conn.approval.approval_ref)
+    return (conn.shop, conn.credential, conn.approval.approval_ref, conn.catalog_reads)
 
 
 def _same_registration(snap: Snapshot, conn: Connection) -> bool:
-    return (snap.shop, snap.credential, snap.approval_ref) == _registration(conn)
+    return (snap.shop, snap.credential, snap.approval_ref, snap.catalog_reads) == _registration(conn)
 
 
 def _canonical(obj) -> bytes:
@@ -87,7 +100,8 @@ class StoreService:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  resolve: Callable[[str, int], list] = system_resolve, dns_gate: Optional[DnsGate] = None,
                  sync_deadline_s: float = DEFAULT_SYNC_DEADLINE_S, new_sync_id: Callable[[], str] = None,
-                 max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None):
+                 max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
+                 catalog_reads_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -109,6 +123,8 @@ class StoreService:
         self._syncs_today: dict[tuple[str, str], int] = {}
         # ADR 0024: Compliance's current ALLOW before every sync and every snapshot read; unset = refuse every client
         self._compliance = compliance if compliance is not None else NotConfiguredCompliance()
+        # PROPOSED ADR 0020 amendment: the global switch for catalog reads (default off)
+        self._catalog_enabled = catalog_reads_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -128,7 +144,8 @@ class StoreService:
                    connections_file=(env.get("RR_STORE_CONNECTIONS_FILE") or "").strip() or None,
                    kill_file=(env.get("RR_STORE_KILL_SWITCH_FILE") or "").strip() or None,
                    disabled=(env.get("RR_STORE_READS_DISABLED") or "").strip() == "1",
-                   ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0))
+                   ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0),
+                   catalog_reads_enabled=catalog_reads_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -162,7 +179,8 @@ class StoreService:
         with self._state:
             snap = self._current(client_id, conn)
         return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "snapshot_id": snap.snapshot_id if snap else None,
+                "budget": conn.budget.model_dump(), "catalog_reads": self._reads_catalog(conn),
+                "snapshot_id": snap.snapshot_id if snap else None,
                 "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
 
     def snapshot(self, client_id: str) -> bytes:
@@ -188,6 +206,10 @@ class StoreService:
             self._snapshots.pop(client_id, None)
             return None
         return snap
+
+    def _reads_catalog(self, conn: Connection) -> bool:
+        """Catalog reads happen only with the global switch AND the connection's own flag (both default off)."""
+        return self._catalog_enabled and conn.catalog_reads
 
     def _registration_unchanged(self, conn: Connection) -> bool:
         try:
@@ -243,9 +265,10 @@ class StoreService:
             for k in [k for k in self._syncs_today if k[1] != day[1]]:
                 del self._syncs_today[k]
 
+        with_catalog = self._reads_catalog(conn)
         session = ShopifySession(conn.shop, deadline_s=self._deadline, transport=self._transport,
                                  monotonic=self._mono, sleep=self._sleep, resolve=self._resolve,
-                                 dns_gate=self._dns_gate, kill_check=self.killed)
+                                 dns_gate=self._dns_gate, kill_check=self.killed, catalog_reads=with_catalog)
         try:
             if isinstance(cred, StaticTokenRef):
                 session.use_static_token(secrets_held[0])
@@ -256,7 +279,12 @@ class StoreService:
                                        max_orders=conn.budget.max_orders,
                                        max_cost_points=conn.budget.max_cost_points)
             orders, counts = translate(read.orders)
-            snap = self._build(conn, now, orders, counts, read)
+            catalog = catalog_counts = None
+            if with_catalog:
+                cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
+                                             max_menus=MAX_CATALOG_MENUS, max_cost_points=conn.budget.max_cost_points)
+                catalog, catalog_counts = translate_catalog(cread)
+            snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
             raise
@@ -273,6 +301,8 @@ class StoreService:
                 "requests": st.requests, "pages": st.pages, "cost_points": round(st.cost_points, 2),
                 "throttle_waits": st.throttle_waits, "granted_scopes": st.granted_scopes,
                 "truncated_by": read.truncated_by}
+        if catalog_counts is not None:
+            done["catalog"] = catalog_counts
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -293,7 +323,8 @@ class StoreService:
         return {"client_id": conn.client_id, "sync_id": sync_id, "snapshot_id": snap.snapshot_id,
                 "orders_read": counts["orders_read"], "orders_analysed": counts["orders_analysed"],
                 "orders_excluded": counts["orders_excluded"], "truncated_by": read.truncated_by,
-                "pages": st.pages, "cost_points": round(st.cost_points, 2), "throttle_waits": st.throttle_waits}
+                "pages": st.pages, "cost_points": round(st.cost_points, 2), "throttle_waits": st.throttle_waits,
+                **({"catalog": catalog_counts} if catalog_counts is not None else {})}
 
     def _record_failed(self, sync_id: str, conn: Connection, code: str, session: ShopifySession) -> None:
         payload = {"sync_id": sync_id, "client_id": conn.client_id, "reason": code,
@@ -305,7 +336,8 @@ class StoreService:
         except Exception:  # noqa: BLE001, S110 - best effort: the sync already failed; its requested record stands
             pass
 
-    def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read) -> Snapshot:
+    def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read,
+               catalog: Optional[StoreCatalog] = None, catalog_counts: Optional[dict] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -317,18 +349,34 @@ class StoreService:
             "oldest_order_analysed": min(created).isoformat() if created else None,
             "newest_order_analysed": max(created).isoformat() if created else None,
         }
+        agents = agent_coverage()
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
-                    "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agent_coverage(),
+                    "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agents,
                     "customer_data": "none collected: no customer, name, email, phone, address or IP was requested"}
-        order_json = [o.model_dump(mode="json") for o in orders]
-        digest = hashlib.sha256(_canonical({"client_id": conn.client_id, "orders": order_json,
-                                            "coverage": coverage})).hexdigest()
+        hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
+                  "coverage": coverage}
+        if catalog is not None:
+            agents[CATALOG_AGENT_ID] = {"covered": True, "why": _catalog_why(catalog)}
+            coverage["catalog"] = catalog_counts
+            hashed["catalog"] = catalog.model_dump(mode="json")
+        digest = hashlib.sha256(_canonical(hashed)).hexdigest()
         snapshot_id = f"snap-{digest[:24]}"
-        body = _canonical({"client_id": conn.client_id, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE,
-                           "orders": order_json, "coverage": coverage})
+        body = _canonical({**hashed, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE})
         if len(body) > MAX_SNAPSHOT_BYTES:
             raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
-                        credential=conn.credential, approval_ref=conn.approval.approval_ref)
+                        credential=conn.credential, approval_ref=conn.approval.approval_ref,
+                        catalog_reads=conn.catalog_reads)
+
+
+def _catalog_why(catalog: StoreCatalog) -> str:
+    """The coverage reason for broken-store-flows-v1: what was read, and which check could not run."""
+    why = "products, variants, collections and navigation menus are read from the store"
+    if not (catalog.products_complete and catalog.collections_complete):
+        why += ("; the product or collection list was not read to its end, so dead navigation links are not "
+                "checked")
+    if not catalog.menus_complete:
+        why += "; not every menu item was read, so links in the unread items are not checked"
+    return why
 
 

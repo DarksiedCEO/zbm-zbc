@@ -148,7 +148,7 @@ class FakeShopify:
     before the default behaviour; each entry is an httpx.Response or a function(request) -> httpx.Response."""
 
     def __init__(self, shops: dict | None = None, *, scopes=("read_orders",), currency="USD", orders=None,
-                 tokens=None, version=m.API_VERSION, script=None, cc_scope="read_orders"):
+                 tokens=None, version=m.API_VERSION, script=None, cc_scope="read_orders", catalogs=None):
         self.shops = shops or {"acme-store": orders if orders is not None else []}
         self.scopes = list(scopes)
         self.currency = currency
@@ -158,6 +158,9 @@ class FakeShopify:
         self.cc_scope = cc_scope
         self.requests: list[httpx.Request] = []
         self.graphql_bodies: list[dict] = []
+        # shop handle -> {"products": [...], "collections": [...], "menus": [...]} (Shopify node shapes); a shop
+        # with no entry answers every catalog query with an empty connection
+        self.catalogs = catalogs or {}
 
     @property
     def transport(self) -> httpx.MockTransport:
@@ -196,6 +199,10 @@ class FakeShopify:
                                        "currentAppInstallation": {"accessScopes":
                                                                   [{"handle": s} for s in self.scopes]}},
                               "extensions": cost(requested=2, actual=2)})
+        catalog_field = {m.PRODUCTS_QUERY: "products", m.COLLECTIONS_QUERY: "collections",
+                         m.MENUS_QUERY: "menus"}.get(body["query"])
+        if catalog_field is not None:
+            return self._page(catalog_field, self.catalogs.get(handle, {}).get(catalog_field, []), body["variables"])
         assert body["query"] == m.ORDERS_QUERY
         nodes = self.shops[handle]
         v = body["variables"]
@@ -206,6 +213,26 @@ class FakeShopify:
                                                            "endCursor": f"c:{nxt}" if page else None},
                                               "nodes": page}},
                           "extensions": cost()})
+
+    def _page(self, field: str, nodes: list, v: dict) -> httpx.Response:
+        start = int(v["after"].split(":")[1]) if v["after"] else 0
+        page = nodes[start:start + v["first"]]
+        nxt = start + len(page)
+        return self.json({"data": {field: {"pageInfo": {"hasNextPage": nxt < len(nodes),
+                                                        "endCursor": f"c:{nxt}" if page else None},
+                                           "nodes": page}},
+                          "extensions": cost()})
+
+
+CATALOG_SCOPES = ("read_orders", "read_products", "read_online_store_navigation")
+FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
+def load_catalog_fixture(name: str) -> dict:
+    """A hand-built catalog fixture (tests/fixtures/catalog_<name>.json): Shopify node lists plus the expected
+    findings per methodology id. Not a real store."""
+    with open(os.path.join(FIXTURES_DIR, f"catalog_{name}.json")) as f:
+        return json.load(f)
 
 
 def write_secret(dirpath, name: str, value: str, mode: int = 0o600) -> str:
