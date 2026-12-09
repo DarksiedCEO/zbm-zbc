@@ -120,7 +120,7 @@ install stable`, which floats with the stable channel (scout C3-12; a new stable
 | `audit-rust` | `cargo install cargo-audit --locked --version 0.22.2` → `cargo audit` | no RustSec advisory against `Cargo.lock` (70 crates). |
 | `audit-node` | `npm audit --audit-level=high` | no high or critical advisory against `package-lock.json`. |
 | `secret-scan` | gitleaks 8.30.1 release binary (sha256 `551f6fc8…` verified before use) → `gitleaks git --no-banner --redact --exit-code 1 --config .gitleaks.toml .` over the full history | no secret in any commit. `.gitleaks.toml` allowlists exact strings only: four (two fake `AKIA…` shapes, one fake token, one fake cued password) that onboarding-py's redaction tests use as inputs, two fake Stripe test-key shapes used by finance-py's simulated Stripe, the retired test-only PII hash key still in sales-py's history (`tests/helpers.py`, replaced in 6072160), and the fake tax id still in bizdev-py's history (`tests/test_aegis_r1.py` in 22fe413, built from parts since); it exempts no file and no path. |
-| `hygiene-static` | Python 3.13 (setup-python) + `pip install pytest==9.1.1` (the services' pin; the self-test drives a planted pytest suite through the plugin) → `python -B -m unittest devtools/test_hygiene_check.py` (and `devtools/test_ci_docker_args.py`, `devtools/test_deploy_config.py` — the Railway Dockerfiles, lock, entrypoint, IaC, CI job and `docs/deploy/railway.md` agree, including every environment variable the deployed code reads —, `devtools/test_ci_annotate.py`; `-B`: no `devtools/__pycache__/` left in a developer's checkout, F-11) → `python devtools/hygiene_check.py lint --strict-allowlist` → `python devtools/hygiene_check.py counts --check` | the checker's self-test (each rule fails on a planted violation in a throwaway repository, the clean probe passes), then the static hygiene rules over the whole tree (below), then one well-formed row per suite in `docs/test-counts.md` (a format check: the counts there are an informational snapshot, ADR 0054); always runs. |
+| `hygiene-static` | Python 3.13 (setup-python) + `pip install pytest==9.1.1` (the services' pin; the self-test drives a planted pytest suite through the plugin) → `python -B -m unittest devtools/test_hygiene_check.py` (and `devtools/test_ci_docker_args.py`, `devtools/test_deploy_config.py` — the Railway Dockerfiles, lock, entrypoint, IaC, CI job and `docs/deploy/railway.md` agree, including every environment variable the deployed code reads —, `devtools/test_ci_annotate.py`; `-B`: no `devtools/__pycache__/` left in a developer's checkout, F-11) → `python devtools/hygiene_check.py lint --strict-allowlist` → `python devtools/hygiene_check.py counts --check` | the checker's self-test (each rule fails on a planted violation in a throwaway repository, the clean probe passes), then the static hygiene rules over the whole tree (below), then one well-formed row per suite in `docs/test-counts.md` (a format check: the counts there are an informational snapshot, ADR 0054); then the 2026 code harness (`devtools/test_modern_code_check.py`, then `devtools/modern_code_check.py check --base <the hygiene base> --strict-allowlist`, section below); always runs. |
 | `warroom` | Python 3.13 + the pinned requirements of service-py, sales-py, verification-py, clipper-network-py, onboarding-py, seo-py and ooh-py → `python -B -m unittest devtools/test_warroom.py` → `python devtools/warroom/run.py --all --seed 1 --out $RUNNER_TEMP/warroom` under the hygiene check (`--kind none`) | the war room launch gate (ADR 0018): every seeded public-facing department, driven through its own in-process harness in a sealed sandbox with its scenario library, seeded chaos variants and the replay library, holds every MUST invariant (a triaged known failure in `devtools/warroom/findings.md` excepted) and no case ERRORs; the engine's own self-test passes first. Runs when the Python cluster or a shared path changed. |
 | `required` | reads the result of every job above | one green check for branch protection; red if any job failed or was cancelled; a job skipped by the path filter is fine. |
 
@@ -255,6 +255,27 @@ The job keeps the directory in `LIVE_WORK_DIR=$RUNNER_TEMP/live-work`, outside t
 outside `/tmp`, and a following step (`if: always()`) lists what it holds into the log and removes it (fix wave 25,
 E-C). R3 is not relaxed: anything else the run leaves in its TMPDIR or `/tmp` still fails the job; a local run
 without the variable leaves nothing.
+
+## 2026 code harness (Lane G, Dec 8 2026)
+
+`devtools/modern_code_check.py` (standard library only; Python read with `ast`, Go and `go.mod` line by line, TOML
+with `tomllib`) blocks outdated or unsafe-by-modern-standards code. Rules, each with its reason in the file's `RULES`
+table: M1 naive-UTC `utcnow()`/`utcfromtimestamp()`, M2 `asyncio.get_event_loop()` outside a coroutine, M3 modules
+removed in Python 3.12/3.13 or setuptools 82 (`distutils`, `imp`, PEP 594's, `pkg_resources`), M4 `random` feeding a
+token/id/secret-named value, M5 MD5/SHA-1 without `usedforsecurity=False`, M6 `yaml.load` without a safe loader, M7
+TLS verification off, M8 a network call without an explicit timeout, M9 shell execution, M10 `eval`/`exec`, M11
+unpickling, M12 `tempfile.mktemp`, M20 `go.mod` below 1.22, M21 `io/ioutil`, M22 `math/rand` for a
+security-named value, M30 a Rust edition below 2021 (2021 is info), M40 a Python dependency not pinned with `==` (or
+a 40-hex git commit), M41 a pinned release older than `release_date_floor` (2020-01-01) where `uv.lock` records the
+date. M13 legacy `typing` aliases and M14 float money are warnings: printed for changed lines, never failing.
+
+`check --base <rev>` fails a finding on any line changed since the base (untracked files included) unless an
+allowlist entry with `approved_by` covers it, and any finding the allowlist (`devtools/modern_code_allowlist.json`)
+does not cover; `--strict-allowlist` also fails an entry that covers more than exists and an entry grown since the
+base without `approved_by`. `report` prints the debt with counts per rule and per service; `report
+--write-allowlist` regenerates the file, keeping reasons and approvals. No rule repeats L1-L5. What it cannot see is
+listed in the module docstring (untyped receivers such as a `requests.Session()` object, `**kwargs` timeouts, name
+heuristics for M4/M22/M14). Known-vulnerability lookups stay in `audit-python`, `audit-rust` and `audit-node`.
 
 ## Known behaviours worth knowing before you debug a red run
 

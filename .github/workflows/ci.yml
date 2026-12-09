@@ -1105,6 +1105,31 @@ jobs:
           exit "$code"
       - name: docs/test-counts.md is present and well-formed
         run: python devtools/hygiene_check.py counts --check
+      - name: The 2026 code harness's own self-test (each M rule found when planted, not on the modern form)
+        shell: bash
+        run: |
+          set +e
+          python -B -m unittest devtools/test_modern_code_check.py -v 2>&1 | tee "$RUNNER_TEMP/test-modern-code.log"
+          code=${PIPESTATUS[0]}
+          python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test-modern-code.log" --code "$code" \
+            --suite "devtools:test_modern_code_check"
+          exit "$code"
+      - name: 2026 code harness (M rules; code changed since the base must be clean, recorded debt only shrinks)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set +e
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          if [ -z "$sha" ]; then echo "no base commit resolved; failing closed"; exit 2; fi
+          python3 -I devtools/modern_code_check.py check --base "$sha" --strict-allowlist 2>&1 | tee "$RUNNER_TEMP/modern-code.log"
+          code=${PIPESTATUS[0]}
+          python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/modern-code.log" --code "$code" --suite "harness:modern"
+          python3 -I devtools/modern_code_check.py report --summary-only
+          exit "$code"
 
   # ---------------------------------------------------------------------------------------------------------------
   # The one check branch protection requires. A skipped upstream job (path filter said its inputs did not change)
