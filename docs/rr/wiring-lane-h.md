@@ -143,3 +143,8 @@ Shopify transport, in-memory ledgers, Compliance ALLOW.
 6. **Delivery**: nothing sends the report anywhere.
 7. **The sandbox apply step** (Lane D plan -> `ra4p-patbtc-gs.myshopify.com`) is not built and needs approval; the
    grader is ready for a real sandbox read once it exists.
+8. **The re-check trusts the finding it is given.** The route checks the finding's id derivation and tenant, not that
+   the finding is on the ledger. For a broken-store-flow finding whose object is gone from a whole catalog the answer
+   is `fixed` (removing a dead link IS a fix), so a fabricated finding about an object that never existed would also
+   read `fixed`. The caller is service-authenticated; checking the finding against the scan's ledger events is a
+   follow-up (Lane C's design, unchanged here).
