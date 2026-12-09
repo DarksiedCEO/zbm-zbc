@@ -57,8 +57,6 @@ ENTITY_LABELS = {"order": "order", "subscription": "subscription", "contract_ter
 REFUND_AGENT_TITLES = {
     "refund-anomalies-v1": "Refund anomalies",
 }
-# Checks whose figures are never projected to a year. Refund anomalies: an outlier rate in one window is not a
-# rate the store keeps, and the projection's stated assumption (same codes, same stacking) does not describe it.
 # What a finding's entity is called in its heading. Orders keep the heading every report has always had.
 ENTITY_NOUNS = {"order": "order", "sku": "SKU", "discount_code": "discount code"}
 # Checks fed by the discount-code use records a snapshot carries only when the coupon-check switch is on
@@ -67,13 +65,22 @@ ENTITY_NOUNS = {"order": "order", "sku": "SKU", "discount_code": "discount code"
 COUPON_AGENT_TITLES = {
     "coupon-leaks-v1": "Discount codes used far above their usual rate",
 }
-# Checks whose figures are never projected to a year: a usage surge is an event in the window, not a rate over it,
-# so "x 365 / window days" would invent revenue.
+# Checks whose figures are never projected to a year. Refund anomalies: an outlier rate in one window is not a
+# rate the store keeps, and the projection's stated assumption (same codes, same stacking) does not describe it.
+# Coupon leaks: a usage surge is an event in the window, not a rate over it, so "x 365 / window days" would
+# invent revenue. (Revenue anomalies carry no figure, so nothing of them is ever projected.)
 NO_PROJECTION_AGENTS = frozenset({"refund-anomalies-v1", "coupon-leaks-v1"})
 # What a finding's entity is called in the report, by entity type; anything not listed is an order.
 # Integration: Lane L's words apply to Lane L's own findings (coupon-leaks-v1); Lane J's refund findings on a
 # discount code keep Lane J's heading ("discount code", ENTITY_LABELS), so each lane's report text is its own.
 ENTITY_WORDS = {"discount_code": "code"}
+# Checks fed by the per-order revenue records a snapshot carries only when the revenue-anomaly switch is on
+# (docs/rr/revenue-anomalies.md). Kept apart from AGENT_TITLES (the checks every store snapshot lists): this check
+# appears in a report only when the coverage note lists it. Its findings carry no dollar figure, so nothing of it is
+# ever projected.
+REVENUE_AGENT_TITLES = {
+    "revenue-anomalies-v1": "Revenue and order-volume anomalies",
+}
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
@@ -85,7 +92,15 @@ class ReportInputError(ValueError):
 def _title(agent_id: str) -> str:
     """The client-facing name of a check."""
     return (AGENT_TITLES.get(agent_id) or CATALOG_AGENT_TITLES.get(agent_id)
-            or REFUND_AGENT_TITLES.get(agent_id) or COUPON_AGENT_TITLES.get(agent_id, agent_id))
+            or REFUND_AGENT_TITLES.get(agent_id) or COUPON_AGENT_TITLES.get(agent_id)
+            or REVENUE_AGENT_TITLES.get(agent_id, agent_id))
+
+
+def _entity_text(r: dict) -> str:
+    """What a finding is about: an order, or, for the revenue-anomaly check, store days from its period label."""
+    if r["agent_id"] in REVENUE_AGENT_TITLES:
+        return f"store days from {_md(str(r.get('period_label')))} (`{r['entity_id']}`)"
+    return f"order `{r['entity_id']}`"
 
 
 def _money(s: str) -> Decimal:
@@ -324,6 +339,10 @@ def _build_scan_report(scan: dict) -> dict:
         ev = f["evidence_class"]
         if (rv is None) != (ev == "UNKNOWN"):
             raise ReportInputError("evidence class and figure disagree")
+        if f.get("agent_id") in REVENUE_AGENT_TITLES and (rv is not None or ev != "UNKNOWN"):
+            # gremlin report_figure: an anomaly is never a measured loss (docs/rr/revenue-anomalies.md); a figure on
+            # one is refused here too, so it can never be shown, summed or projected
+            raise ReportInputError("a revenue-anomaly finding carries a dollar figure; it never has one")
         amount = _money(rv["amount_usd"]) if rv else None
         entity_type = f.get("entity_type") or "order"
         if entity_type not in ENTITY_LABELS:
@@ -345,7 +364,7 @@ def _build_scan_report(scan: dict) -> dict:
     agents = []
     projections = []
     order = (list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES) + list(REFUND_AGENT_TITLES)
-             + list(COUPON_AGENT_TITLES))
+             + list(COUPON_AGENT_TITLES) + list(REVENUE_AGENT_TITLES))
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -381,6 +400,7 @@ def _build_scan_report(scan: dict) -> dict:
         "window": window, "window_days": window_days, "window_basis": window_basis, "counts": cov.get("counts") or {},
         "catalog_counts": cov.get("catalog") if isinstance(cov.get("catalog"), dict) else None,
         "refund_counts": cov.get("refunds") if isinstance(cov.get("refunds"), dict) else None,
+        "revenue_counts": cov.get("revenue") if isinstance(cov.get("revenue"), dict) else None,
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -430,7 +450,8 @@ def render_markdown(rep: dict) -> str:
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
          f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
-         *_catalog_lines(rep.get("catalog_counts")), *_refund_lines(rep.get("refund_counts")), ""]
+         *_catalog_lines(rep.get("catalog_counts")), *_refund_lines(rep.get("refund_counts")),
+         *_revenue_lines(rep.get("revenue_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -449,12 +470,15 @@ def render_markdown(rep: dict) -> str:
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        if r["agent_id"] in COUPON_AGENT_TITLES:
+        if r["agent_id"] in REVENUE_AGENT_TITLES:
+            heading = _entity_text(r)
+        elif r["agent_id"] in COUPON_AGENT_TITLES:
             word = ENTITY_WORDS.get(r.get("entity_type") or "order", "order")
             since = f" (from {r['period_label']})" if word == "code" and r.get("period_label") else ""
+            heading = f"{word} `{r['entity_id']}`{since}"
         else:
-            word, since = ENTITY_LABELS.get(r.get("entity_type") or "order", "order"), ""
-        L += [f"### {_title(r['agent_id'])} — {word} `{r['entity_id']}`{since}", "",
+            heading = f"{ENTITY_LABELS.get(r.get('entity_type') or 'order', 'order')} `{r['entity_id']}`"
+        L += [f"### {_title(r['agent_id'])} — {heading}", "",
               f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
               + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
               + (" · quotable" if r["quotable"] else ""),
@@ -550,6 +574,30 @@ def _refund_lines(rc: dict | None) -> list[str]:
     if parts:
         line += f" Left out of it: {_md(parts)}."
     return [line]
+
+
+def _revenue_lines(rc: dict | None) -> list[str]:
+    """What the revenue-anomaly check read (only when the snapshot carried revenue records). Numbers and the time
+    zone name only; anything else from the coverage note is not echoed."""
+    if not rc:
+        return []
+
+    def n(v: object) -> int:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    by_status = rc.get("by_status") if isinstance(rc.get("by_status"), dict) else {}
+    tz = rc.get("store_timezone") if isinstance(rc.get("store_timezone"), str) else "UTC"
+    basis = "registered for the store" if rc.get("timezone_source") == "registration" else "none registered: UTC"
+    read = (f"- The revenue-anomaly check read {n(rc.get('orders_recorded'))} orders "
+            f"({n(by_status.get('counted'))} counted toward sales), store days in time zone {_md(tz)} ({basis}). ")
+    judged = n(rc.get("days_judged"))
+    if not judged:
+        # LM-2: never "judged" when nothing was; the check's row above says why it is not covered
+        return [read + "It judged no store day (see its row under Checks run)."]
+    median = rc.get("median_orders_per_day")
+    median_text = f", median {_md(median)} counted orders a day" if isinstance(median, str) else ""
+    return [read + f"It judged {judged} whole store days{median_text}. Its findings are changes against the store's "
+            f"own recent days, not measured losses, and carry no dollar figure."]
 
 
 def report_from_file(path: str, rechecks_path: str | None = None) -> tuple[dict, str]:

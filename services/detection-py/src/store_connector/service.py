@@ -37,6 +37,14 @@ also turned into discount-code use records (``store_connector.coupons``); the sn
 the coverage note a ``coupon_uses`` count object and ``coupon-leaks-v1`` (covered, or not with the reason). Off, the
 snapshot is exactly as before.
 
+Revenue-anomaly check (docs/rr/revenue-anomalies.md): only when the service was built with
+``revenue_anomaly_checks_enabled`` (environment ``RR_STORE_REVENUE_ANOMALY_CHECKS_ENABLED=1``; default off). No new
+scope and no new query field: the orders already read are also turned into per-order revenue records
+(``store_connector.revenue``); the snapshot gains a ``revenue_orders`` list, the coverage note a ``revenue`` object
+(counts, ``complete_from``, the store time zone, how many store days the read lets the check judge) and
+``revenue-anomalies-v1`` (NOT covered, with the reason, when the registered time zone cannot be resolved or no store
+day can be judged). Off, the snapshot is exactly as before.
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
@@ -77,6 +85,8 @@ from .refunds import AGENT_ID as REFUNDS_AGENT_ID
 from .refunds import COVERAGE_WHY as REFUNDS_COVERAGE_WHY
 from .refunds import TOO_LARGE_WHY as REFUNDS_TOO_LARGE_WHY
 from .refunds import translate_refunds
+from .revenue import AGENT_ID as REVENUE_AGENT_ID
+from .revenue import complete_from, revenue_facts, translate_revenue, unusable_facts
 from .shopify_client import ShopifySession
 from .translate import agent_coverage, translate
 
@@ -100,6 +110,14 @@ COUPON_CHECKS_ENV = "RR_STORE_COUPON_CHECKS_ENABLED"
 def coupon_checks_enabled(env) -> bool:
     """The switch for the coupon-leak check's snapshot records. Anything but exactly "1" (spaces aside) is off."""
     return (env.get(COUPON_CHECKS_ENV) or "").strip() == "1"
+
+
+REVENUE_CHECKS_ENV = "RR_STORE_REVENUE_ANOMALY_CHECKS_ENABLED"
+
+
+def revenue_anomaly_checks_enabled(env) -> bool:
+    """The switch for the revenue-anomaly check's snapshot records. Anything but exactly "1" is off."""
+    return (env.get(REVENUE_CHECKS_ENV) or "").strip() == "1"
 
 
 @dataclass(frozen=True)
@@ -140,7 +158,7 @@ class StoreService:
                  sync_deadline_s: float = DEFAULT_SYNC_DEADLINE_S, new_sync_id: Callable[[], str] = None,
                  max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
                  catalog_reads_enabled: bool = False, refund_checks_enabled: bool = False,
-                 coupon_checks_enabled: bool = False):
+                 coupon_checks_enabled: bool = False, revenue_anomaly_checks_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -168,6 +186,8 @@ class StoreService:
         self._refunds_enabled = refund_checks_enabled
         # docs/rr/coupon-leaks.md: discount-code use records in the snapshot (default off)
         self._coupons_enabled = coupon_checks_enabled
+        # docs/rr/revenue-anomalies.md: per-order revenue records in the snapshot (default off)
+        self._revenue_enabled = revenue_anomaly_checks_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -190,7 +210,8 @@ class StoreService:
                    ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0),
                    catalog_reads_enabled=catalog_reads_enabled(env),
                    refund_checks_enabled=refund_checks_enabled(env),
-                   coupon_checks_enabled=coupon_checks_enabled(env))
+                   coupon_checks_enabled=coupon_checks_enabled(env),
+                   revenue_anomaly_checks_enabled=revenue_anomaly_checks_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -223,9 +244,12 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
+        # gremlin off_bytes (Lane M): the key exists only when the revenue switch is on, so a switch-OFF status is
+        # main's
+        revenue = {"revenue_anomaly_checks": True} if self._revenue_enabled else {}
         result = {**out, "connected": True, "reason": None, "shop": conn.shop,
                   "credential_kind": conn.credential.kind, "budget": conn.budget.model_dump(),
-                  "catalog_reads": self._reads_catalog(conn), "coupon_checks": self._coupons_enabled,
+                  "catalog_reads": self._reads_catalog(conn), "coupon_checks": self._coupons_enabled, **revenue,
                   "snapshot_id": snap.snapshot_id if snap else None,
                   "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
         if self._refunds_enabled:
@@ -353,7 +377,9 @@ class StoreService:
                 catalog, catalog_counts = translate_catalog(cread)
             refunds = translate_refunds(read.orders) if self._refunds_enabled else None
             coupons = translate_coupon_uses(read.orders, orders) if self._coupons_enabled else None
-            snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons)
+            revenue = self._revenue(conn, now, read) if self._revenue_enabled else None
+            snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
+                               revenue)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
             raise
@@ -376,6 +402,8 @@ class StoreService:
             done["refunds"] = snap.refund_counts
         if coupons is not None:
             done["coupon_uses"] = coupons[1]
+        if revenue is not None:
+            done["revenue"] = revenue[1]
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -409,10 +437,27 @@ class StoreService:
         except Exception:  # noqa: BLE001, S110 - best effort: the sync already failed; its requested record stands
             pass
 
+    @staticmethod
+    def _revenue(conn: Connection, now: datetime, read) -> tuple[list, dict, dict]:
+        """(revenue records, their counts for the ledger and the coverage note, the check's coverage facts with
+        ``covered`` and ``why``). Gremlin sync_probe: an optional check never takes the other checks' snapshot away,
+        so anything that fails here marks only revenue-anomalies-v1 NOT COVERED, with the reason, and the snapshot
+        carries no revenue records."""
+        try:
+            records, counts = translate_revenue(read.orders)
+            facts = revenue_facts(records, as_of=now, complete_from=complete_from(read),
+                                  registered=conn.store_timezone, truncated_by=read.truncated_by)
+        except Exception as e:  # noqa: BLE001 - fail closed for this one check only; the class name is the reason
+            error = type(e).__name__
+            return [], {"orders_recorded": 0, "error": error}, unusable_facts(registered=conn.store_timezone,
+                                                                              error=error)
+        return records, counts, facts
+
     def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read,
                catalog: Optional[StoreCatalog] = None, catalog_counts: Optional[dict] = None,
                refunds: Optional[tuple[list, dict]] = None,
-               coupons: Optional[tuple[list, dict]] = None) -> Snapshot:
+               coupons: Optional[tuple[list, dict]] = None,
+               revenue: Optional[tuple[list, dict, dict]] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -441,6 +486,12 @@ class StoreService:
                                                    "why": COUPON_COVERAGE_WHY_OVER_CAP if over else COUPON_COVERAGE_WHY}
             coverage["coupon_uses"] = coupon_counts
             hashed_extra["coupon_uses"] = [] if over else [r.model_dump(mode="json") for r in records]
+        if revenue is not None:
+            records, revenue_counts, facts = revenue
+            facts = dict(facts)
+            coverage["agents"][REVENUE_AGENT_ID] = {"covered": facts.pop("covered"), "why": facts.pop("why")}
+            coverage["revenue"] = {**revenue_counts, **facts}
+            hashed_extra["revenue_orders"] = [r.model_dump(mode="json") for r in records]
         order_json = [o.model_dump(mode="json") for o in orders]
         refund_counts = None
         snapshot_id, body = self._encode(conn, coverage, order_json, hashed_extra)

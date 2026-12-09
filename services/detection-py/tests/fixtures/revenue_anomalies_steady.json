@@ -1,0 +1,10 @@
+{
+  "_about": "FAKE store plan for the revenue-anomaly check (docs/rr/revenue-anomalies.md). No real store, order or person. tests/test_revenue_anomalies.py expands it into fake Shopify order nodes: every store day from first_day to last_day gets orders + weekly[i % 7] + five_day[i % 5] orders (i = days since first_day + 1), placed from 06:00 store time at even gaps over 16 hours; order j of day i buys quantity 1 (2 when (i + j) % 4 == 0) of one item priced prices[(7i + 3j) % 3]; every discount_every-th order (by (i + j)) carries a discount_percent% code. overrides replace any of orders / qty / price / pct for one day, and add cancelled orders.",
+  "store_timezone": "America/Los_Angeles",
+  "first_day": "2026-08-25",
+  "last_day": "2026-10-24",
+  "base": {"orders": 14, "weekly": [0, 2, -1, 3, -2, 1, -3], "five_day": [0, 1, 0, -1, 0],
+           "prices": ["40.00", "50.00", "60.00"], "discount_every": 5, "discount_percent": 10},
+  "overrides": {},
+  "expected_findings": []
+}

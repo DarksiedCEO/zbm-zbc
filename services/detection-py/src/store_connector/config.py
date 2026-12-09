@@ -31,6 +31,7 @@ from typing import Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from zbm_schema.limits import CLIENT_ID_PATTERN
+from zbm_schema.revenue import MALFORMED_TIMEZONE, timezone_well_formed
 
 from .reasons import StoreError
 from .shop_domain import ShopDomainError, shop_handle
@@ -133,6 +134,18 @@ class Connection(_Strict):
     budget: Budget = Budget()
     # PROPOSED ADR 0020 amendment: read products/collections/menus too. Effective only with the environment switch.
     catalog_reads: bool = False
+    # The store's IANA time zone, for the revenue-anomaly check's day boundaries (docs/rr/revenue-anomalies.md).
+    # Optional; unset means UTC days. Gremlin cfg_tz_probe: checked per client and never fatal. A value that is not a
+    # well-formed name is held as MALFORMED_TIMEZONE and a well-formed name the tz database cannot resolve as written;
+    # either turns only this client's revenue check off (NOT COVERED, with the reason), never the connections file.
+    store_timezone: Optional[str] = None
+
+    @field_validator("store_timezone", mode="before")
+    @classmethod
+    def _store_timezone(cls, v: object) -> Optional[str]:
+        if v is None:
+            return None
+        return v if timezone_well_formed(v) else MALFORMED_TIMEZONE
 
     @field_validator("shop")
     @classmethod

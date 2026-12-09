@@ -270,6 +270,8 @@ class LeakCategory(str, Enum):
     REFUND_ANOMALY = "refund_anomaly"
     # Lane L, Dec 8 2026 (docs/rr/coupon-leaks.md): a code redeemed far above its own earlier rate
     COUPON_LEAK = "coupon_leak"
+    # Lane M, Dec 8 2026 (docs/rr/revenue-anomalies.md): a store day far from the store's own recent days
+    REVENUE_ANOMALY = "revenue_anomaly"
 
 
 class EntityType(str, Enum):

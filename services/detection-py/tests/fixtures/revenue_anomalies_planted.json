@@ -1,0 +1,25 @@
+{
+  "_about": "FAKE store plan: the steady store (revenue_anomalies_steady.json, same expansion rules) with anomalies planted on chosen store days. No real store, order or person. 2026-09-30: no orders (2 cancelled ones). 2026-10-07 and 2026-10-08: 3 orders a day. 2026-10-14: every order buys 4 units (baskets jump). 2026-10-17: every item priced 9.00 (a pricing error). 2026-10-21: every order carries a 50% code (a leaked code).",
+  "store_timezone": "America/Los_Angeles",
+  "first_day": "2026-08-25",
+  "last_day": "2026-10-24",
+  "base": {"orders": 14, "weekly": [0, 2, -1, 3, -2, 1, -3], "five_day": [0, 1, 0, -1, 0],
+           "prices": ["40.00", "50.00", "60.00"], "discount_every": 5, "discount_percent": 10},
+  "overrides": {
+    "2026-09-30": {"orders": 0, "cancelled": 2},
+    "2026-10-07": {"orders": 3},
+    "2026-10-08": {"orders": 3},
+    "2026-10-14": {"qty": 4},
+    "2026-10-17": {"price": "9.00"},
+    "2026-10-21": {"pct": 50}
+  },
+  "expected_findings": [
+    {"entity_id": "store-zero-order-day", "period_label": "2026-09-30", "methodology_id": "ra_zero_orders"},
+    {"entity_id": "store-daily-orders", "period_label": "2026-10-07", "methodology_id": "ra_orders_drop"},
+    {"entity_id": "store-daily-net-sales", "period_label": "2026-10-07", "methodology_id": "ra_net_sales_drop"},
+    {"entity_id": "store-average-order-value", "period_label": "2026-10-14", "methodology_id": "ra_aov_shift"},
+    {"entity_id": "store-average-order-value", "period_label": "2026-10-17", "methodology_id": "ra_aov_shift"},
+    {"entity_id": "store-daily-net-sales", "period_label": "2026-10-17", "methodology_id": "ra_net_sales_drop"},
+    {"entity_id": "store-discount-share", "period_label": "2026-10-21", "methodology_id": "ra_discount_share"}
+  ]
+}
