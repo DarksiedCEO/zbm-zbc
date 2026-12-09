@@ -15,7 +15,9 @@ Rules (fail closed):
   log at send time (never a copy); a text-back that fails stays owed and the next tick retries it: one that raised
   (nothing on file) is asked for again, and one the provider failed (``send_failed`` on file) is attempted again,
   each attempt under its own record id with consent read afresh, at most FALLBACK_MAX_SENDS sends with a doubling
-  backoff from FALLBACK_RETRY_BASE_SECONDS. A transfer request whose outcome is on file is answered from the record;
+  backoff from FALLBACK_RETRY_BASE_SECONDS. The bound and the backoff are checked again under the text-back's own
+  lock, against what is on file, right before the attempt: a tick's "owed" list is only a candidate list, so
+  overlapping ticks cannot spend more than the budget or skip a backoff. A transfer request whose outcome is on file is answered from the record;
   a text-back that could not be asked for then is reported in ``text_back_error`` and left owed.
 - A reported outcome is final; a second report, or a report after the tick ended the transfer, returns the outcome
   on file (idempotent).
@@ -266,7 +268,8 @@ class CallDesk:
         sent = []
         for case_id in owed:
             try:
-                self._fallback_textback(case_id, retry=True)
+                if self._fallback_textback(case_id, retry=True) is None:
+                    continue          # another tick spent the attempt (or its backoff restarted): nothing sent
             except FrontDeskError as exc:
                 errors.append({"case_id": case_id, "step": "text_back", "code": exc.code})
                 continue
@@ -290,20 +293,31 @@ class CallDesk:
         self._append("transfer_outcome", case_id, data, at=epoch(now_dt))
         return o.text_back_requested
 
-    def _fallback_textback(self, case_id: str, retry: bool = False) -> dict:
+    def _fallback_textback(self, case_id: str, retry: bool = False) -> dict | None:
         """Ask for the fallback's text-back (idempotent on the transfer: ``xfer-<case_id>``). Never called with the
         front-desk lock held: the text-back takes its own lock and the number's first. A failure raises and leaves
         the text-back owed, so the next tick tries it again. With ``retry`` (the tick, once the backoff is over) a
-        text-back whose last attempt the provider failed is attempted again under the next attempt number."""
+        text-back whose last attempt the provider failed is attempted again under the next attempt number.
+
+        The retry decision (budget left? backoff over?) and the attempt are one step under the text-back's lock,
+        which every attempt for this missed_call_id takes: the tick's owed list was read earlier and may be stale,
+        so the record on file decides. Returns None when, on file, no attempt is due now (the budget is spent or the
+        backoff after the latest failure has not run out)."""
         mcid = f"{XFER_PREFIX}{case_id}"
-        with self.fd._lock:
-            opened = self._transfers[case_id]
-            cfg = self._routing.get(opened["client_id"])
-            held = self.fd._textbacks.get(mcid)
-        body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=mcid)
-        if retry and held is not None and held["action"] == "send_failed":
-            return self.fd.textback_retry(body, cfg, held["attempt"] + 1)
-        return self.fd.textback_request(body, cfg)
+        with self.fd.textback_lock(mcid):
+            with self.fd._lock:
+                opened = self._transfers[case_id]
+                cfg = self._routing.get(opened["client_id"])
+                held = self.fd._textbacks.get(mcid)
+                failures = self._fallback_failures.get(case_id, 0)
+                due_at = self._fallback_retry_at.get(case_id)
+                now_s = epoch(self.fd.clock.now())
+            body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=mcid)
+            if retry and held is not None and held["action"] == "send_failed":
+                if failures >= FALLBACK_MAX_SENDS or due_at is None or now_s < due_at:
+                    return None
+                return self.fd.textback_retry(body, cfg, held["attempt"] + 1)
+            return self.fd.textback_request(body, cfg)
 
     def _view(self, case_id: str, duplicate: bool, text_back_error: Optional[str] = None) -> dict:
         with self.fd._lock:
