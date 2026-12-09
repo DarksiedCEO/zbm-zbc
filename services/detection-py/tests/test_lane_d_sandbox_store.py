@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import textwrap
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -526,3 +527,31 @@ def test_lane_d_negative_and_huge_seeds_are_deterministic_or_refused(tmp_path):
         assert a.returncode == b.returncode
         if a.returncode == 0:
             assert tree_digest(tmp_path / f"a{seed}") == tree_digest(tmp_path / f"b{seed}")
+
+
+def test_lane_d_fixture_orders_match_the_store_orders(store42, monkeypatch):
+    """Round 2 (D-1): the fixture-pool orders carry the same SKUs, quantities and prices as the store's orders."""
+    import fixtures_loader
+
+    monkeypatch.setattr(fixtures_loader, "_FIXTURES_DIR", store42)
+    pool = fixtures_loader.load_orders()
+    want = sorted((li["sku"], li["quantity"], Decimal(li["originalUnitPriceSet"]["shopMoney"]["amount"]))
+                  for o in _read(store42, STORE_NAME)["orders"] for li in o["lineItems"]["nodes"])
+    got = sorted((li.sku, li.quantity, li.unit_price_usd) for o in pool for li in o.line_items)
+    assert got == want
+
+
+@pytest.mark.parametrize("name", [STORE_NAME, HISTORY_NAME, MANIFEST_NAME, "orders.json"])
+def test_lane_d_plan_refuses_to_overwrite_its_inputs(name, tmp_path, store42):
+    """Round 2 (D-2): --out naming a generator file (directly or through a symlink) is refused, input untouched."""
+    import shutil
+
+    data = tmp_path / "s"
+    shutil.copytree(store42, data)
+    before = tree_digest(data)
+    link = tmp_path / "link"
+    link.symlink_to(data / name)
+    for out in (data / name, link):
+        proc = run_cli(plan_argv(data, SANDBOX_SHOP, out), tmp_path)
+        assert proc.returncode != 0, out
+    assert tree_digest(data) == before
