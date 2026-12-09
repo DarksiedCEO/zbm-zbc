@@ -13,10 +13,10 @@ from __future__ import annotations
 import copy
 import json
 import socket
+from datetime import timedelta
 from typing import Any
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 
 import api
@@ -77,7 +77,7 @@ class LBWorld:
                                 catalogs={SHOPS[c]: catalogs[c] for c in catalogs})
         conns = []
         for client, tok in (("acme", TOKEN), ("beta", TOKEN_B)):
-            c = conn(client, SHOPS[client], write_secret(tmp_path, f"{client}.token", tok))
+            c = conn(client, SHOPS[client], write_secret(tmp_path, f"{client}.token", tok), syncs_per_day=24)
             c["catalog_reads"] = True
             conns.append(c)
         self.now = NOW
@@ -94,6 +94,8 @@ class LBWorld:
 
     # ---- the real routes --------------------------------------------------------------------------------------
     def sync(self, client: str = "acme") -> None:
+        """Sync one store. The clock moves one hour first, so a long test never hits the daily sync budget."""
+        self.now += timedelta(hours=1)
         r = self.http.post("/stores/sync", json={"client_id": client}, headers=AUTH)
         assert r.status_code == 200, r.text
 
@@ -154,7 +156,8 @@ def _legacy(object_id: str) -> str:
     return object_id.rsplit("-", 1)[1]
 
 
-def _set_node_field(cat: dict, was_available: dict[str, bool], object_type: str, object_id: str, field: str, current: Any, proposed: Any) -> None:
+def _set_node_field(cat: dict, was_available: dict[str, bool], object_type: str, object_id: str, field: str,
+                    current: Any, proposed: Any) -> None:
     """Edit one field in the fake Shopify nodes. Only fields a broken-store-flow fix may touch are known here; any
     other object type or field fails the test (a plan reaching outside its finding's objects)."""
     if object_type == "product":
@@ -234,9 +237,8 @@ class NetworkTripwire:
         monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse("httpx.HTTPTransport"))
 
 
-@pytest.fixture
-def lbworld(tmp_path, monkeypatch) -> LBWorld:
-    """Both tenants synced from Lane A's planted catalog."""
+def synced_world(tmp_path, monkeypatch) -> LBWorld:
+    """Both tenants synced from Lane A's planted catalog (each test file wraps this in its ``lbworld`` fixture)."""
     w = LBWorld(tmp_path, monkeypatch)
     w.sync("acme")
     w.sync("beta")

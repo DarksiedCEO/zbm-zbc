@@ -12,8 +12,14 @@ import copy
 
 import pytest
 
-from test_lane_b_world import (SHOPS, LBWorld, canonical, change_keys, lbworld, model_apply,  # noqa: F401
+from test_lane_b_world import (synced_world, SHOPS, LBWorld, canonical, model_apply,
                                snapshot_states)
+
+
+@pytest.fixture
+def lbworld(tmp_path, monkeypatch) -> LBWorld:
+    """Both tenants synced from Lane A's planted catalog."""
+    return synced_world(tmp_path, monkeypatch)
 
 
 def _audit_events(w: LBWorld, *plan_ids: str) -> list[dict]:
@@ -158,3 +164,28 @@ def test_applied_answers_a_recheck_record_for_lane_c(lbworld):
     rec = lbworld.applied(fix).json()["recheck_fix"]
     assert rec["fix_id"] == fix["plan_id"] and rec["finding_id"] == finding["finding_id"]
     assert rec["mode"] == "dry_run" and rec["applied_by"] == "op-admin-2"
+
+
+def test_full_chain_publish_product_for_a_link_to_an_unpublished_product(tmp_path, monkeypatch):
+    from test_lane_b_world import planted_catalog
+    cat = planted_catalog()
+    socks = next(p for p in cat["products"] if p["legacyResourceId"] == "1008")
+    socks["onlineStoreUrl"] = None                       # ACTIVE but not on the Online Store; menu item 4014 links it
+    w = LBWorld(tmp_path, monkeypatch, catalogs={"acme": cat, "beta": planted_catalog()})
+    w.sync()
+    finding = w.findings()["shopify-menu-item-4014"]
+    decision = w.plan(finding["finding_id"]).json()["plan"]
+    assert decision["case"] == "dead_link_unpublished_product"
+    assert ("s1", "publish_product") in _automatable(decision)
+    _run_full_chain(w, finding["finding_id"], {"s1": "publish_product"})
+
+
+def test_zero_price_variant_never_gets_a_proposed_price(lbworld):
+    finding = lbworld.findings()["shopify-variant-2005"]
+    plan = lbworld.plan(finding["finding_id"]).json()["plan"]
+    assert plan["case"] == "zero_price_variant" and plan["approvable"] is False
+    assert not _automatable(plan)
+    for s in plan["steps"]:
+        for o in s["options"]:
+            assert not o.get("changes"), o
+    assert "proposed_value" not in canonical(plan)
