@@ -140,6 +140,18 @@ def test_unconfigured_approval_gate_denies_by_default(tmp_path, monkeypatch):
     assert r.status_code == 503 and _code(r) == "APPROVAL_NOT_CONFIGURED"
 
 
+def test_approval_token_equal_to_the_service_token_is_never_accepted(tmp_path, monkeypatch):
+    """Whoever holds API access must not be able to approve: an approval secret equal to the service token is
+    treated as not configured (added after hand mutant M4 survived)."""
+    service = AUTH["Authorization"].removeprefix("Bearer ")
+    w = LBWorld(tmp_path, monkeypatch, approval_token=service)
+    w.sync()
+    plan = _ready(w)
+    r = w.approve(plan, headers={**AUTH, APPROVAL_HEADER: service})
+    assert r.status_code == 503 and _code(r) == "APPROVAL_NOT_CONFIGURED"
+    assert w.get(plan["plan_id"]).json()["approval"] is None
+
+
 @pytest.mark.parametrize("route", ["", "/approve", "/applied", "/undo"])
 def test_every_fix_route_needs_service_auth(lbworld, route):
     r = lbworld.http.post(f"/revenue-recovery/fix-plans{route}", json={"client_id": "acme"})
@@ -521,3 +533,19 @@ def test_store_granted_a_write_scope_is_refused_so_nothing_can_be_planned(tmp_pa
 
 def test_service_wiring_in_api_is_the_held_snapshot_source():
     assert isinstance(api.FIXER._store, api._HeldSnapshots)
+
+
+def test_going_back_to_a_superseded_choice_gives_an_approvable_plan_and_voids_the_other(lbworld):
+    """A -> B -> A again: the reviewer must be able to approve A (afresh), and B must then be dead. Today the third
+    request replays A as 'superseded' with a void approval: option A can never be approved for this finding until
+    the store itself changes (finding F-B2)."""
+    finding = lbworld.findings()["shopify-menu-item-4005"]
+    a = lbworld.plan(finding["finding_id"], {"s1": "set_status_active"}).json()["plan"]
+    assert lbworld.approve(a).status_code == 201
+    b = lbworld.plan(finding["finding_id"], {"s1": "set_status_unlisted"}).json()["plan"]
+    again = lbworld.plan(finding["finding_id"], {"s1": "set_status_active"})
+    assert again.status_code in (200, 201)
+    assert again.json()["state"] == "ready", again.json()["state"]
+    a2 = again.json()["plan"]
+    assert lbworld.approve(a2).status_code in (200, 201)
+    assert lbworld.approve(b).status_code == 409                 # B was superseded by the return to A
