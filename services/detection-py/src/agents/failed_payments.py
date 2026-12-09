@@ -294,8 +294,9 @@ def _cause(p: OrderPaymentState, age_days: int, amount: str | None, *, lapsed: b
             "amount is claimed.")
 
 
-def _value(pick: _Pick) -> tuple[EvidenceClass, LabeledValue | None, tuple[str, str]]:
-    """(evidence class, labelled value, methodology) of an intent's finding."""
+def _value(pick: _Pick) -> tuple[EvidenceClass, LabeledValue | None, tuple[str, str] | None]:
+    """(evidence class, labelled value, methodology) of an intent's finding; no value: the methodology is the
+    no-figure one of the attempt's own state, chosen by the caller."""
     p = pick.rep
     if pick.figure and (pick.completed or pick.same_cart_as is not None):
         method = METHOD_AUTH_MAYBE_PAID if pick.completed else METHOD_AUTH_SAME_CART
@@ -306,14 +307,14 @@ def _value(pick: _Pick) -> tuple[EvidenceClass, LabeledValue | None, tuple[str, 
         return EvidenceClass.OBSERVED, LabeledValue(amount_usd=p.merchandise_net_usd,
                                                     classification=ValueClassification.OBSERVED,
                                                     confidence=DecisionConfidence.MEDIUM), METHOD_AUTH_NET
-    return EvidenceClass.UNKNOWN, None, ()
+    return EvidenceClass.UNKNOWN, None, None
 
 
 def _finding(pick: _Pick, *, client_id: str, as_of: datetime, rules: FailedPaymentRules) -> Finding:
     p = pick.rep
     lapsed = p.financial_status == PaymentState.AUTHORIZED and not _observed_window_open(p, as_of, rules)
     evidence, value, method = _value(pick)
-    if value is None:
+    if method is None:
         if p.financial_status == PaymentState.AUTHORIZED:
             method = METHOD_AUTH_LAPSED if lapsed else METHOD_AUTH_NO_FIGURE
         else:
