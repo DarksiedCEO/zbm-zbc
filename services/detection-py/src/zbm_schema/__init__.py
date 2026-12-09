@@ -264,6 +264,8 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane S, Dec 9 2026 (docs/rr/inventory-leaks.md): stock-outs and overselling, detect-only, no dollar figure
+    INVENTORY_LEAK = "inventory_leak"
 
 
 class EntityType(str, Enum):
@@ -273,6 +275,10 @@ class EntityType(str, Enum):
     SUBSCRIPTION = "subscription"
     CONTRACT_TERM = "contract_term"
     PLATFORM = "platform"
+    # Lane S (docs/rr/inventory-leaks.md). Lanes A and R add the same value with the same meaning
+    # ("shopify-variant-<id>"), so a variant several lanes name is one correlation entity. orchestrator-go's
+    # entityTypes must list it too.
+    PRODUCT_VARIANT = "product_variant"
 
 
 class EvidenceClass(str, Enum):

@@ -21,6 +21,12 @@ type StoreSnapshot struct {
 	DataSource string          `json:"data_source"`
 	Orders     []Order         `json:"orders"`
 	Coverage   json.RawMessage `json:"coverage"`
+	// Inventory is the store's inventory records (Lane S,
+	// docs/rr/inventory-leaks.md), present only when detection-py runs with
+	// RR_STORE_INVENTORY_CHECKS_ENABLED=1 and the connection has
+	// inventory_reads. The orchestrator does not interpret them: they go,
+	// unchanged, to /agents/inventory-leaks/detect, which validates them.
+	Inventory json.RawMessage `json:"inventory,omitempty"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -104,6 +110,11 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 		return nil, fmt.Errorf("%w: %d orders", ErrBadSnapshot, len(snap.Orders))
 	case len(snap.Coverage) == 0 || snap.Coverage[0] != '{':
 		return nil, fmt.Errorf("%w: coverage missing", ErrBadSnapshot)
+	case len(snap.Inventory) > 0 && string(snap.Inventory) != "null" && snap.Inventory[0] != '{':
+		return nil, fmt.Errorf("%w: inventory is not an object", ErrBadSnapshot)
+	}
+	if string(snap.Inventory) == "null" {
+		snap.Inventory = nil
 	}
 	var cov struct {
 		Agents map[string]struct {

@@ -224,6 +224,24 @@ func (c *DetectionClient) DetectAbandonedCartCoverage(ctx context.Context, clien
 	return c.detectOrders(ctx, "/agents/abandoned-cart-coverage/detect", clientID, orders)
 }
 
+// inventoryLeaksRequest carries a store snapshot's inventory records
+// unchanged (Lane S, docs/rr/inventory-leaks.md), in one request (at most
+// 1,000 variant records; detection-py caps them).
+type inventoryLeaksRequest struct {
+	ClientID  string          `json:"client_id"`
+	Inventory json.RawMessage `json:"inventory"`
+}
+
+// DetectInventoryLeaks runs the inventory-leaks agent on a snapshot's
+// inventory records, passed through unchanged (detection-py validates them).
+// Detect-only: its findings never carry a dollar figure.
+func (c *DetectionClient) DetectInventoryLeaks(ctx context.Context, clientID string, inventory json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/agents/inventory-leaks/detect",
+		inventoryLeaksRequest{ClientID: clientID, Inventory: inventory}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).

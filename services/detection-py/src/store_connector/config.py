@@ -10,6 +10,11 @@ their own service tokens), so the pattern is the repo's ``*_FILE`` secret rule (
   0400, at most 4 KiB. It is read at use time, not at start, so a rotated secret takes effect on the next sync.
 - ``Secret`` holds a credential in memory; its ``repr``/``str`` never show it, and it is never serialised.
 
+Inventory reads (Lane S; docs/adr/0020-amendment-draft-inventory-reads.md, PROPOSED, needs Andre's approval): OFF
+unless BOTH the environment switch ``RR_STORE_INVENTORY_CHECKS_ENABLED=1`` is set AND the connection says
+``"inventory_reads": true``. Off, a connection's token must hold exactly the order scopes, as before; on, it must also
+hold ``read_products`` and ``read_inventory``. Write scopes are refused either way.
+
 Kill switches, checked before every sync and between pages: ``RR_STORE_READS_DISABLED=1`` (environment, read when
 the service builds its store service) and the file named by ``RR_STORE_KILL_SWITCH_FILE`` (if that file exists, all
 store reads stop at once, without a restart).
@@ -20,6 +25,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+from collections.abc import Mapping
 from datetime import date
 from typing import Literal, Optional, Union
 
@@ -126,6 +132,9 @@ class Connection(_Strict):
     credential: Union[StaticTokenRef, ClientCredentialsRef] = Field(discriminator="kind")
     approval: Approval
     budget: Budget = Budget()
+    # Lane S (PROPOSED ADR 0020 amendment): read variants' stock, selling policy and stock on the way too. Effective
+    # only with the environment switch.
+    inventory_reads: bool = False
 
     @field_validator("shop")
     @classmethod
@@ -159,6 +168,14 @@ class ConnectionsFile(_Strict):
             seen_clients.add(c.client_id)
             seen_shops.add(c.shop)
         return self
+
+
+INVENTORY_CHECKS_ENV = "RR_STORE_INVENTORY_CHECKS_ENABLED"
+
+
+def inventory_checks_enabled(env: Mapping[str, str]) -> bool:
+    """The global switch for the PROPOSED inventory-read amendment (Lane S). Anything but exactly "1" is off."""
+    return (env.get(INVENTORY_CHECKS_ENV) or "").strip() == "1"
 
 
 def load_connections(path: Optional[str]) -> dict[str, Connection]:

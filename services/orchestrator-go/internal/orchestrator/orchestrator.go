@@ -433,6 +433,19 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 		}},
 	}
 
+	// Lane S (docs/rr/inventory-leaks.md): a store snapshot that carries
+	// inventory records (detection-py's RR_STORE_INVENTORY_CHECKS_ENABLED plus
+	// the connection's inventory_reads, both off by default) also runs the
+	// inventory-leaks agent on them, as one request. Without them the agent
+	// does not run, so fixture scans and other store scans run the same agents
+	// as before.
+	if snap != nil && len(snap.Inventory) > 0 {
+		inventory := snap.Inventory
+		agents = append(agents, agentCall{"inventory-leaks-v1", func(ctx context.Context) ([]client.Finding, error) {
+			return d.DetectInventoryLeaks(ctx, tenant, inventory)
+		}})
+	}
+
 	all := []client.Finding{} // never nil: a clean store is [] on the wire (E-1)
 	agentsRun := []string{}
 	// agentsRecorded (AEGIS golive-rr L5): the agents the started event

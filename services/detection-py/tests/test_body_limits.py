@@ -140,6 +140,21 @@ def worst_item(field: str) -> dict:
     raise AssertionError(field)
 
 
+def worst_inventory() -> dict:
+    """Lane S (Dec 9 2026): the largest legal InventoryInput (zbm_schema.inventory) for /agents/inventory-leaks/detect.
+    One object per request (its list at its cap), not a batch of MAX_BATCH_ITEMS. Variant ids are unique (the model
+    refuses duplicates); every record names its ten orders, each at the longest id."""
+    from zbm_schema import inventory as S
+    big = 10 ** 19
+    return {"variants": [
+        {"variant_id": f"shopify-variant-{big + i}", "product_id": f"shopify-product-{big + i}",
+         "on_sale_online": False, "available_for_sale": False, "policy": "CONTINUE", "available": -S.MAX_STOCK,
+         "incoming": S.MAX_STOCK, "in_collection": False, "orders_in_window": S.MAX_ORDERS_IN_WINDOW,
+         "units_in_window": S.MAX_UNITS_IN_WINDOW,
+         "order_ids": [f"shopify-order-{big + k}" for k in range(S.MAX_ORDERS_NAMED)]}
+        for i in range(S.MAX_INVENTORY_RECORDS)]}
+
+
 FIELD_OF = {model: next(f for f in model.model_fields if f not in ("client_id", "as_of"))
             for model in set(ROUTE_REQUEST_MODELS.values())}
 _BODY_CACHE: dict[str, bytes] = {}
@@ -150,6 +165,9 @@ def worst_body(field: str) -> bytes:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
         if field == "subscriptions":
             head["as_of"] = DT
+        if field == "inventory":                       # one object, not a batch (Lane S)
+            _BODY_CACHE[field] = compact({**head, field: worst_inventory()})
+            return _BODY_CACHE[field]
         _BODY_CACHE[field] = compact({**head, field: [worst_item(field)] * MAX_BATCH_ITEMS})
     return _BODY_CACHE[field]
 

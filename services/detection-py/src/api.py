@@ -23,7 +23,7 @@ from typing import Callable, TypeVar
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from agents import (
@@ -32,6 +32,7 @@ from agents import (
     contract_pricing_term_drift,
     cross_channel_attribution,
     discount_misuse,
+    inventory_leaks,
     platform_integration,
     renewal_never_triggered,
     server_side_attribution,
@@ -47,6 +48,7 @@ from fixtures_loader import (
     load_subscriptions,
 )
 from zbm_schema import Finding, Order, Subscription
+from zbm_schema.inventory import InventoryInput
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.reasons import StoreError
@@ -414,6 +416,15 @@ class FindingsResponse(BaseModel):
     findings: list[Finding]
 
 
+# Lane S (docs/rr/inventory-leaks.md): one snapshot's inventory records in one request (at most 1,000 variant
+# records). Unknown fields are refused.
+class InventoryLeaksRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: ClientId
+    inventory: InventoryInput
+
+
 # ADR 0020: a store sync or snapshot read names only the tenant.
 class StoreRequest(BaseModel):
     client_id: ClientId
@@ -431,6 +442,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
     "/agents/contract-pricing-term-drift/detect": ContractTermsRequest,
+    "/agents/inventory-leaks/detect": InventoryLeaksRequest,
     "/correlation/overlaps": FindingsRequest,
 }
 # Body routes deliberately NOT in the table: they take only {"client_id"} (ADR 0020 /stores routes), so the
@@ -629,6 +641,14 @@ def detect_platform_integration(req: PlatformConnectionsRequest = Depends(wire_b
 @app.post("/agents/contract-pricing-term-drift/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_contract_pricing_term_drift(req: ContractTermsRequest = Depends(wire_body(ContractTermsRequest))) -> Response:
     return _findings_json(_run_agent(functools.partial(contract_pricing_term_drift.detect, client_id=req.client_id), req.terms, "terms"))
+
+
+@app.post("/agents/inventory-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_inventory_leaks(req: InventoryLeaksRequest = Depends(wire_body(InventoryLeaksRequest))) -> Response:
+    """docs/rr/inventory-leaks.md: INV-1 / INV-2 / INV-3 on each variant record (one finding per variant, no dollar
+    figure). Detect-only: nothing here writes to a store."""
+    return _findings_json(_run_agent(functools.partial(inventory_leaks.detect, client_id=req.client_id),
+                                     req.inventory.variants, "inventory.variants"))
 
 
 # --- correlation (Decision 3 / Failure Mode #2 safeguard) -------------------

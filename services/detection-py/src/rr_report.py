@@ -27,6 +27,8 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+from zbm_schema.inventory import VARIANT_PREFIX, InventoryCountsError, inventory_gaps
+
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
     "affiliate-coupon-extension-v1": "Affiliate commission on coupon-driven orders",
@@ -37,12 +39,34 @@ AGENT_TITLES = {
     "platform-integration-v1": "Platform integration gaps",
     "contract-pricing-term-drift-v1": "Contract pricing drift",
 }
+# Checks fed by the inventory records a snapshot carries only when the inventory switch is on (Lane S,
+# docs/rr/inventory-leaks.md). Kept apart from AGENT_TITLES (the checks every store snapshot lists): it appears only
+# when the coverage note lists it.
+INVENTORY_AGENT_TITLES = {
+    "inventory-leaks-v1": "Stock-outs and overselling",
+}
+# Checks whose figures are never projected to a year. Inventory leaks carry no figure at all; listed so that a figure,
+# if one ever reached the report, is not grown into a yearly number.
+NO_PROJECTION_AGENTS = frozenset({"inventory-leaks-v1"})
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
 
 class ReportInputError(ValueError):
     pass
+
+
+def _title(agent_id: str) -> str:
+    """The client-facing name of a check."""
+    return AGENT_TITLES.get(agent_id) or INVENTORY_AGENT_TITLES.get(agent_id, agent_id)
+
+
+def _entity_label(r: dict) -> str:
+    """What a finding's entity is, for its heading: a product variant for the inventory check's findings, an order
+    otherwise (every other check in this report names orders)."""
+    if r["agent_id"] in INVENTORY_AGENT_TITLES and r["entity_id"].startswith(VARIANT_PREFIX):
+        return "product variant"
+    return "order"
 
 
 def _money(s: str) -> Decimal:
@@ -165,6 +189,8 @@ def build_report(scan: dict) -> dict:
         ev = f["evidence_class"]
         if (rv is None) != (ev == "UNKNOWN"):
             raise ReportInputError("evidence class and figure disagree")
+        if f["agent_id"] in INVENTORY_AGENT_TITLES and rv is not None:
+            raise ReportInputError("an inventory finding carries a dollar figure; that check never has one")
         amount = _money(rv["amount_usd"]) if rv else None
         row = {"finding_id": f["finding_id"], "agent_id": f["agent_id"], "entity_id": f["entity_id"],
                "evidence_class": ev, "amount_usd": str(amount) if amount is not None else None,
@@ -181,7 +207,7 @@ def build_report(scan: dict) -> dict:
 
     agents = []
     projections = []
-    order = list(AGENT_TITLES)
+    order = list(AGENT_TITLES) + list(INVENTORY_AGENT_TITLES)
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -190,14 +216,14 @@ def build_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": AGENT_TITLES.get(agent_id, agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
                  "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
         agents.append(entry)
-        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS:
+        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
@@ -205,7 +231,10 @@ def build_report(scan: dict) -> dict:
     unknown_agents = sorted(set(by_agent) - {a["agent_id"] for a in agents})
     if unknown_agents:
         raise ReportInputError("findings from an agent the coverage note does not list")
-    return {
+    extra = {}
+    if "inventory" in cov:
+        extra["inventory_counts"] = _inventory_counts(cov["inventory"])
+    return {**extra,
         "report_version": "rr-client-report-1",
         "client_id": client, "shop": cov.get("shop"), "scan_id": scan["scan_id"], "as_of": scan["as_of"],
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
@@ -218,6 +247,39 @@ def build_report(scan: dict) -> dict:
         "ledger": {"scan_events": scan.get("ledger_events_created", 0) + scan.get("ledger_events_already_present", 0),
                    "verified": True},
     }
+
+
+def _inventory_counts(ic: object) -> dict:
+    """The coverage note's inventory counts, checked: a value of the wrong kind refuses the report (fail closed), so a
+    gap can never be read as "no gap"."""
+    if not isinstance(ic, dict):
+        raise ReportInputError("inventory counts are not an object")
+    try:
+        inventory_gaps(ic)
+    except InventoryCountsError:
+        raise ReportInputError("inventory counts with a value of the wrong kind") from None
+    return ic
+
+
+def _inventory_lines(ic: dict | None) -> list[str]:
+    """What the inventory check read (only when the snapshot carried inventory records). Numbers only: no store text.
+    The "Not checked" line is built from zbm_schema.inventory.inventory_gaps, the one list of gap counters."""
+    if ic is None:
+        return []
+
+    def n(key: str) -> int:
+        v = ic.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    lines = [f"- Stock read for the inventory check: {n('variants_read')} variants "
+             f"({n('variants_offered_online')} on sale online, {n('variants_tracked')} with tracked stock, "
+             f"{n('variants_judged')} judged; {n('variants_untracked')} without tracked stock are out of scope); "
+             f"{n('orders_read')} orders and {n('lines_read')} order lines read for the window's sales. Menu links "
+             "are not read. No inventory finding carries a dollar figure."]
+    gaps = inventory_gaps(ic)
+    if gaps:
+        lines.append(f"- Not checked (inventory check): {'; '.join(gaps)}.")
+    return lines
 
 
 def _amount_text(r: dict) -> str:
@@ -258,7 +320,8 @@ def render_markdown(rep: dict) -> str:
          *([f"- Orders found in the window are dated {w.get('oldest_order_read')} to {w.get('newest_order_read')}."]
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
-         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).", ""]
+         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
+         *_inventory_lines(rep.get("inventory_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -276,7 +339,7 @@ def render_markdown(rep: dict) -> str:
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        L += [f"### {AGENT_TITLES.get(r['agent_id'], r['agent_id'])} — order `{r['entity_id']}`", "",
+        L += [f"### {_title(r['agent_id'])} — {_entity_label(r)} `{r['entity_id']}`", "",
               f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
               + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
               + (" · quotable" if r["quotable"] else ""),
@@ -288,7 +351,7 @@ def render_markdown(rep: dict) -> str:
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
-            L += [f"- {AGENT_TITLES.get(p['agent_id'], p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
+            L += [f"- {_title(p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
                   f"year** ({p['basis']}). Assumes {p['assumption']}. Confidence: {p['confidence']}.", ""]
     L += ["## Your customers' data", "",
           f"- {rep['customer_data']}. Orders are identified by their Shopify order ID only.",
