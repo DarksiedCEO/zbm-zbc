@@ -28,16 +28,42 @@ def _planted(tmp_path, monkeypatch, client):
     return S.run_pipeline(client)
 
 
-def test_every_planted_leak_is_found_with_evidence(tmp_path, monkeypatch, client):
+_LA01 = pytest.mark.xfail(strict=True, reason="LA-01: rules doc BSF-1 does not check collection publication")
+
+
+@pytest.mark.parametrize("leak", [pytest.param(k, marks=_LA01) if k == "menu_link_to_unpublished_collection" else k
+                                  for k in S.PLANTED])
+def test_each_planted_leak_is_found_with_evidence(tmp_path, monkeypatch, client, leak):
     _snap, findings, _rep, _md = _planted(tmp_path, monkeypatch, client)
-    missing = [k for k, ids in S.PLANTED.items() if not S.findings_mentioning(findings, ids)]
-    assert missing == [], f"planted leaks not found: {missing}; findings: {json.dumps(findings)[:2000]}"
+    hits = S.findings_mentioning(findings, S.PLANTED[leak])
+    assert hits, f"planted leak {leak} not found; findings: {json.dumps(findings)[:2000]}"
+
+
+def test_findings_carry_their_evidence(tmp_path, monkeypatch, client):
+    _snap, findings, _rep, _md = _planted(tmp_path, monkeypatch, client)
+    assert findings
     for f in findings:
         assert f["agent_id"] == S.AGENT_ID
         assert f["client_id"] == S.CLIENT
         assert f["cause_description"].strip() and f["methodology"].strip() and f["methodology_id"]
         assert f["evidence_class"] in {"OBSERVED", "ESTIMATED", "MODELED", "UNKNOWN"}
         assert (f["recoverable_value"] is None) == (f["evidence_class"] == "UNKNOWN")
+
+
+def test_missing_price_is_a_loud_refusal(tmp_path, monkeypatch, client):
+    """Brief: a sellable variant with a missing price is a leak. Rules doc: it cannot occur and the connector refuses
+    it (LA-02). Either way it must never come out as 'covered, zero findings'."""
+    cat = S.clean_catalog()
+    cat["products"].append(S.product(S.MISSING_PRICE_PRODUCT, [S.variant(S.MISSING_PRICE_VARIANT, price=None)]))
+    S.install(tmp_path, monkeypatch, S.CatalogShopify(cat, scopes=S.CATALOG_SCOPES))
+    r = client.post("/stores/sync", json={"client_id": S.CLIENT}, headers=S.AUTH)
+    if r.status_code == 200:
+        snap = client.post("/stores/snapshot", json={"client_id": S.CLIENT}, headers=S.AUTH).json()
+        assert S.findings_mentioning(S.detect(client, snap), {S.MISSING_PRICE_VARIANT, S.MISSING_PRICE_PRODUCT})
+    else:
+        assert r.status_code == 502 and r.json()["detail"]["reason"] == "STORE_RESPONSE_INVALID", r.text
+        snap = client.post("/stores/snapshot", json={"client_id": S.CLIENT}, headers=S.AUTH)
+        assert snap.status_code == 409, snap.text
 
 
 def test_clean_entities_are_never_flagged(tmp_path, monkeypatch, client):

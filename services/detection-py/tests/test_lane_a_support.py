@@ -110,7 +110,6 @@ def planted_catalog() -> dict:
     cat["products"] += [
         product(NO_BUYABLE_PRODUCT, [variant(v, available=False) for v in NO_BUYABLE_VARIANTS]),
         product(ZERO_PRICE_PRODUCT, [variant(ZERO_PRICE_VARIANT, price="0.00")]),
-        product(MISSING_PRICE_PRODUCT, [variant(MISSING_PRICE_VARIANT, price=None)]),
     ]
     cat["collections"] += [collection(UNPUBLISHED_COLLECTION, published=False)]
     cat["menus"][0]["items"] += [
@@ -121,11 +120,13 @@ def planted_catalog() -> dict:
     return cat
 
 
+# A null price cannot sit in the same catalog: per docs/rr/broken-store-flows.md it refuses the whole read (LA-02),
+# so it has its own test (test_lane_a_e2e.test_missing_price_is_a_loud_refusal).
+#
 # planted leak -> the ids, any one of which must appear in the JSON of at least one finding
 PLANTED = {
     "published_product_without_purchasable_variant": {NO_BUYABLE_PRODUCT},
     "sellable_variant_zero_price": {ZERO_PRICE_VARIANT, ZERO_PRICE_PRODUCT},
-    "sellable_variant_missing_price": {MISSING_PRICE_VARIANT, MISSING_PRICE_PRODUCT},
     "menu_link_to_deleted_product": {DELETED_PRODUCT, LINK_TO_DELETED},
     "menu_link_to_unpublished_collection": {UNPUBLISHED_COLLECTION, LINK_TO_UNPUBLISHED_COLLECTION},
     "menu_link_to_unpublished_product": {LINK_TO_DRAFT_PRODUCT},
@@ -173,27 +174,109 @@ def assert_no_float_money(obj: Any) -> None:
 
 # ---- 2. adapter (bound to the builder's interface; see module docstring) ----------------------------------------
 
+# Keys present only in the neutral spec fixtures (the builder's queries do not ask for them; a strict parser would
+# rightly refuse them, so the adapter drops them). Anything else, hostile junk included, is passed through as is.
+_NEUTRAL_ONLY = {"product": ("id", "title", "publishedOnCurrentPublication"), "variant": ("id", "sku", "title"),
+                 "collection": ("id", "title", "publishedOnCurrentPublication"), "menu": ("id", "title"),
+                 "item": ("url",)}
+
+
+def _strip(node: Any, kind: str) -> Any:
+    if not isinstance(node, dict):
+        return node
+    return {k: v for k, v in node.items() if k not in _NEUTRAL_ONLY[kind]}
+
+
+def _to_product(p: Any) -> Any:
+    if not isinstance(p, dict):
+        return p
+    out = _strip(p, "product")
+    if "publishedOnCurrentPublication" in p:      # published <=> onlineStoreUrl non-null (rules doc, assumption 1)
+        out["onlineStoreUrl"] = (f"https://{SHOP}.example.com/products/{p.get('handle')}"
+                                 if p["publishedOnCurrentPublication"] is True else
+                                 (None if p["publishedOnCurrentPublication"] is False
+                                  else p["publishedOnCurrentPublication"]))
+    v = out.get("variants")
+    if isinstance(v, dict) and isinstance(v.get("nodes"), list):
+        out["variants"] = {**v, "nodes": [{"inventoryPolicy": "DENY", **_strip(x, "variant")}
+                                          if isinstance(x, dict) else x for x in v["nodes"]]}
+    return out
+
+
+def _to_collection(c: Any) -> Any:
+    if not isinstance(c, dict):
+        return c
+    out = _strip(c, "collection")
+    out.setdefault("productsCount", {"count": 3, "precision": "EXACT"})
+    return out
+
+
+def _to_item(it: Any, depth: int) -> Any:
+    if not isinstance(it, dict):
+        return it
+    out = _strip(it, "item")
+    kids = out.get("items")
+    if isinstance(kids, list):
+        if depth >= 3 and not kids:
+            out.pop("items")                      # the builder's query asks for no items below level 3
+        else:
+            out["items"] = [_to_item(k, depth + 1) for k in kids]
+    return out
+
+
+def _to_menu(mn: Any) -> Any:
+    if not isinstance(mn, dict):
+        return mn
+    out = _strip(mn, "menu")
+    if isinstance(out.get("items"), list):
+        out["items"] = [_to_item(i, 1) for i in out["items"]]
+    return out
+
+
+def to_shopify_nodes(catalog: dict) -> dict:
+    """Neutral spec fixture -> the node shapes the builder's RrProducts / RrCollections / RrMenus queries read."""
+    out = {}
+    for key, fn in (("products", _to_product), ("collections", _to_collection), ("menus", _to_menu)):
+        if key not in catalog:
+            continue
+        val = catalog[key]
+        out[key] = [fn(x) for x in val] if isinstance(val, list) else val
+    return out
+
+
 class CatalogShopify(FakeShopify):
-    """FakeShopify that also serves catalog / navigation data from a spec fixture. ADAPTER: bound later."""
+    """FakeShopify (builder's tests/_store_fakes.py, which serves ``catalogs``) fed from a neutral spec fixture."""
 
     def __init__(self, catalog: dict, *, scopes: tuple = ("read_orders",), **kw: Any):
-        super().__init__(shops={SHOP: []}, scopes=scopes, **kw)
-        self.catalog = copy.deepcopy(catalog)
+        super().__init__(shops={SHOP: []}, scopes=scopes, catalogs={SHOP: to_shopify_nodes(copy.deepcopy(catalog))},
+                         **kw)
 
 
-CATALOG_SCOPES: tuple = ()           # ADAPTER: the read scopes the builder's catalog read needs
-DETECT_ROUTE = ""                     # ADAPTER: the broken-store-flows detect route
-AGENT_ID = ""                         # ADAPTER: the detector's agent id
+CATALOG_SCOPES: tuple = ("read_orders", "read_products", "read_online_store_navigation")
+DETECT_ROUTE = "/agents/broken-store-flows/detect"
+AGENT_ID = "broken-store-flows-v1"
 
 
 def install(tmp_path, monkeypatch, fake: FakeShopify, catalog_enabled: bool = True) -> StoreService:
-    """Swap the real app's StoreService for one wired to the fakes. ADAPTER: how the catalog read is enabled."""
-    raise NotImplementedError("bind to the builder's interface (catalog config gate)")
+    """Swap the real app's StoreService for one wired to the fakes. Catalog reads need BOTH switches (amendment
+    draft section 3): the service flag (env RR_STORE_CATALOG_READS_ENABLED=1) and the connection's catalog_reads."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    c = conn(CLIENT, SHOP, write_secret(tmp_path, "t", TOKEN))
+    if catalog_enabled:
+        c["catalog_reads"] = True
+    svc = StoreService.from_env({"RR_STORE_CONNECTIONS_FILE": write_connections(tmp_path, [c]),
+                                 **({"RR_STORE_CATALOG_READS_ENABLED": "1"} if catalog_enabled else {})})
+    svc._transport, svc._ledger, svc._compliance = fake.transport, MemoryLedger(), AllowCompliance()
+    clock = Clock()
+    svc._mono, svc._sleep, svc._now = clock.monotonic, clock.sleep, (lambda: NOW)
+    monkeypatch.setattr(api, "STORE", svc)
+    svc.fake = fake
+    return svc
 
 
 def detect_body(snapshot: dict) -> dict:
-    """The detect route's request body built from a /stores/snapshot answer. ADAPTER."""
-    raise NotImplementedError("bind to the builder's interface (detect route body)")
+    """The detect route's request body built from a /stores/snapshot answer."""
+    return {"client_id": snapshot["client_id"], "catalog": snapshot["catalog"]}
 
 
 def default_service(tmp_path, fake: FakeShopify, **kw: Any) -> StoreService:
