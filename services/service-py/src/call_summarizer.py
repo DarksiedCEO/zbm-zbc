@@ -62,8 +62,12 @@ from fractions import Fraction
 from dataclasses import dataclass, field
 from typing import Optional
 
-_APOSTROPHES = dict.fromkeys(map(ord, "\u2018\u2019\u201b\u0060\u00b4\u02b9\u02bb\u02bc\u02bd\u02be\u02c8\u02ca\u02cb"
-                                      "\u2032\u2035\u05f3\ua78c\uff07\uff40\u0384\u055a\u1fbd\u1fbf\u1fef\u1ffd"), "'")
+import frontdesk_lexicon as lex
+
+_APOSTROPHES = lex.APOSTROPHES          # the shared apostrophe look-alikes (RR-F1b: one table for the front desk)
+# bounds, checked on the text AFTER NFKC (one character can expand to 18; RR-F1b)
+MAX_TURNS, MAX_TURN_TEXT = 400, 2000
+WINDOW_TURNS = 3                         # caller turns read together for a danger phrase split across turns
 LOW_CONFIDENCE = Fraction(3, 5)      # 0.6, kept exact: this service has no float literals (guardrail test)
 # Pack categories that may be spoken in the summary text as written (every category the shipped packs use); any other
 # pack category is spoken as "appointment request" (AEGIS F3 round 3: a pack could name a procedure).
@@ -74,7 +78,8 @@ KNOWN_PACK_LABELS = frozenset({"billing", "book_appointment", "book_consult", "c
 FIXED_NEEDS = ("emergency", "complaint", "existing_customer", "reschedule", "hours", "vendor", "wrong_number",
                "spam_call", "long_silence", "pricing", "pricing_question", "treatment_question", "unclear")
 
-_NUM = re.compile(r"(?<!\d)\(?([2-9]\d{2})\)?[ .\-]?([2-9]\d{2})[ .\-]?(\d{4})(?!\d)")
+# ASCII figures only, and never an N11 area code or exchange: 911 is never read as part of a phone number (RR-F1b)
+_NUM = re.compile(r"(?<![0-9])\(?([2-9](?!11)[0-9]{2})\)?[ .\-]?([2-9](?!11)[0-9]{2})[ .\-]?([0-9]{4})(?![0-9])")
 _REJECTED_NUMBER = re.compile(
     r"(?:\bnot|\bno es el|\bno al|\bisn'?t|\b(?:don'?t|do not|never)\b[^.!?\d]{0,40}\b(?:call|use|text|dial|try)|"
     r"\bno (?:me )?(?:llame|llames|llamen|use|uses|marque|marques)(?:n)?\b[^.!?\d]{0,20}|\bnunca (?:al|llame)|"
@@ -82,7 +87,9 @@ _REJECTED_NUMBER = re.compile(
     r"\s*(?:me\s+)?(?:at|on|the|al|el)?\s*$", re.IGNORECASE)
 # any negation earlier in the number's own sentence ("Don't call my work number, 602 ...", "Never call this number:")
 # rejects it (AEGIS round 9: the inverted default; the phrase list above kept missing wordings)
-_NEG_BEFORE = re.compile(r"\b(?:don'?t|do not|never|not|no|nunca|ya no)\b", re.IGNORECASE)
+# RR-F1b: the shared negation words, "can't" and "won't" included ("I can't take calls at 602 555 0101."), read over
+# a bounded lookback (``lex.NEGATION_LOOKBACK`` characters of the number's own sentence, hesitation words set aside)
+_NEG_BEFORE = lex.NEGATIONS
 # a rejection right after the number ("602 555 0101 is not my number anymore", "... that's disconnected")
 _REJECTED_AFTER = re.compile(r"^\W{0,3}(?:(?:which|that|it|this one|that one)(?:'s| is| was)?\s+|is\s+|was\s+)?"
                              r"(?:not (?:my|mine|the|a good|working|in service)|isn'?t (?:mine|my|working)|no longer|"
@@ -142,7 +149,7 @@ _NOT_NAME_WORD = {
     "buenas", "feliz",
 }
 # hello-type words only: "Yes." / "Okay." / "Sí." answer a question, so the caller was there (AEGIS round 6)
-_GREETINGS = frozenset({"hello", "hi", "hey", "hola", "bueno", "alo", "aló", "oiga"})
+_GREETINGS = lex.GREETING_WORDS
 
 
 def _is_greeting(text: str) -> bool:
@@ -224,18 +231,20 @@ def _health_need(text: str) -> bool:
 
 
 _RULES = (   # (label, pattern) in precedence order; the first that matches a trusted caller turn wins
-    ("spam_call", r"congratulations|qualif(y|ies) for|free government grant|press one|felicidades|califica para|"
-                  r"beca del gobierno|marque uno"),
-    ("wrong_number", r"\bis this the\b|¿?\bes (la|el) (farmacia|banco|hospital|escuela)|wrong number|"
-                     r"n[uú]mero equivocado|refill a prescription|surtir una receta"),
-    ("vendor", r"\bsupplier\b|\bvendor\b|\bproveedor\b|purchasing|\bcompras\b"),
-    ("complaint", r"last visit|not good|third time|nobody calls me back|\bmanager\b|complain|"
-                  r"última visita|no fue buena|tercera vez|nadie me regresa|\bgerente\b|queja"),
-    ("reschedule", r"move my appointment|reschedule|change my appointment|cambiar mi cita|mover mi cita"),
-    ("existing_customer", r"already a customer|about my account|ya soy cliente|sobre mi cuenta"),
-    ("price", r"how much|\bprice\b|\bcost\b|\bcharge\b|cu[aá]nto|cobran|cuesta|precio"),
-    ("hours", r"your hours|what time do you|are you open|horario|a qu[eé] hora abren"),
-    ("booking", r"\bbook\b|appointment|reservation|\bschedule\b|\bcita\b|reservar|discount|percent off|descuento"),
+    # every alternative starts at a word boundary (RR-F1b: "disappointment" is not an appointment)
+    ("spam_call", r"\bcongratulations|\bqualif(y|ies) for|\bfree government grant|\bpress one|\bfelicidades|"
+                  r"\bcalifica para|\bbeca del gobierno|\bmarque uno"),
+    ("wrong_number", r"\bis this the\b|¿?\bes (la|el) (farmacia|banco|hospital|escuela)|\bwrong number|"
+                     r"\bn[uú]mero equivocado|\brefill a prescription|\bsurtir una receta"),
+    ("vendor", r"\bsupplier\b|\bvendor\b|\bproveedor\b|\bpurchasing|\bcompras\b"),
+    ("complaint", r"\blast visit|\bnot good|\bthird time|\bnobody calls me back|\bmanager\b|\bcomplain|"
+                  r"\búltima visita|\bno fue buena|\btercera vez|\bnadie me regresa|\bgerente\b|\bqueja"),
+    ("reschedule", r"\bmove my appointment|\breschedule|\bchange my appointment|\bcambiar mi cita|\bmover mi cita"),
+    ("existing_customer", r"\balready a customer|\babout my account|\bya soy cliente|\bsobre mi cuenta"),
+    ("price", r"\bhow much|\bprice\b|\bcost\b|\bcharge\b|\bcu[aá]nto|\bcobran|\bcuesta|\bprecio"),
+    ("hours", r"\byour hours|\bwhat time do you|\bare you open|\bhorario|\ba qu[eé] hora abren"),
+    ("booking", r"\bbook\b|\bappointment|\breservation|\bschedule\b|\bcita\b|\breservar|\bdiscount|\bpercent off|"
+                r"\bdescuento"),
 )
 
 
@@ -256,7 +265,7 @@ class Summary:
 
 def _fold(text: str) -> str:
     """NFKC, then every apostrophe look-alike as "'" (before and after NFKC: some only appear after it)."""
-    return unicodedata.normalize("NFKC", text.translate(_APOSTROPHES)).translate(_APOSTROPHES)
+    return lex.apostrophes(text)
 
 
 # a need word right after a negation ("No complaints", "not calling to reschedule", "I'm not a vendor") is not the need
@@ -343,6 +352,13 @@ def _confidence(raw: object) -> Fraction:
     return value if 0 <= value <= 1 else Fraction(0)
 
 
+def _lookback(sentence: str) -> str:
+    """The last ``lex.NEGATION_LOOKBACK`` characters of a sentence once hesitation words are set aside, so filler
+    padding ("Don't, um, um, um ... call 602 ...") cannot push a negation out of reach (RR-F1b)."""
+    words = [w for w in sentence.split() if w.strip(",;:").casefold() not in lex.HESITATIONS]
+    return " ".join(words)[-lex.NEGATION_LOOKBACK:]
+
+
 def _callback(trusted: list[str], notes: list[str], rejected_out: Optional[set] = None) -> tuple[Optional[str], bool]:
     """(the callback number, whether a correction picked it); ``rejected_out`` collects every number rejected."""
     found = []                         # (number, text before it since the previous accepted number)
@@ -351,8 +367,9 @@ def _callback(trusted: list[str], notes: list[str], rejected_out: Optional[set] 
     last_end = 0
     for m in _NUM.finditer(joined):
         before = joined[last_end:m.start()]
-        # the number's own sentence since the previous number, a correction cue set aside ("..., no wait, sorry, 602 ...")
-        sentence = re.split(r"[.!?\n]", joined[max(last_end, m.start() - 80):m.start()])[-1]
+        # the number's own sentence since the previous number, hesitation words set aside and then cut to the bounded
+        # lookback, a correction cue set aside ("..., no wait, sorry, 602 ..."; RR-F1b: "can't" / "won't" negate too)
+        sentence = _lookback(re.split(r"[.!?\n]", joined[last_end:m.start()])[-1])
         sentence = _CORRECTION.sub(" ", re.sub(r"\bno\b(?=[\s,]*(?:wait|sorry|perd[oó]n|actually|i mean|espera|mejor))", " ",
                                               sentence, flags=re.IGNORECASE))
         if _REJECTED_NUMBER.search(joined[max(0, m.start() - 60):m.start()]) or _NEG_BEFORE.search(sentence) or \
@@ -388,7 +405,7 @@ def _callback(trusted: list[str], notes: list[str], rejected_out: Optional[set] 
 # the turn ("Let me confirm: Ana Reyes, at ...", "Confirmo: Ana Reyes, al ..."). Anything else ("I can't confirm
 # anything for Ana Reyes", "Let me confirm: your landlord Ana Reyes") confirms nothing (AEGIS round 7)
 _CUE = r"(?:let me confirm|just to confirm|to confirm|so to confirm|confirmo|para confirmar)"
-_NUM_TEXT = r"\(?[2-9]\d{2}\)?[ .\-]?[2-9]\d{2}[ .\-]?\d{4}"
+_NUM_TEXT = r"\(?[2-9](?!11)[0-9]{2}\)?[ .\-]?[2-9](?!11)[0-9]{2}[ .\-]?[0-9]{4}"
 # the fixed confirmation, the whole turn and nothing else (AEGIS round 11: "Let me confirm: you can't take calls at
 # ..." passed a start-only check): "Let me confirm: Ana Reyes.", "Let me confirm: Ana Reyes, at 602 555 0101.",
 # "Confirmo: Ana Reyes, al 602 555 0101."; a number-only line ("Let me confirm: at 602 555 0101.") confirms no name
@@ -473,7 +490,8 @@ def _affirmed(ordered: list, i: int) -> bool:
 # what may come before a strong lead-in in its sentence: greetings and fillers only (AEGIS round 11: "A lady goes I'm
 # Ana Reyes", "He was like I'm Mark Diaz" passed a list of reporting verbs; the inverted default allows only these)
 _OPENS_SENTENCE = re.compile(r"\s*(?:(?:hi|hello|hey|yes|yeah|okay|ok|and|so|well|oh|um|uh|hola|s[ií]|bueno|muy bien|"
-                             r"buenos d[ií]as|buenas tardes|good morning|good afternoon|thanks|gracias)[\s,]*)*",
+                             r"buenos d[ií]as|buenas tardes|good morning|good afternoon|thanks|gracias|" +
+                             "|".join(sorted(lex.HESITATIONS, key=len, reverse=True)) + r")\b[\s,]*)*",
                              re.IGNORECASE)
 
 
@@ -540,6 +558,34 @@ def _names(trusted: list[str], confirmations: Optional[list[str]] = None) -> lis
     return names
 
 
+def _warns(text: str) -> bool:
+    """Any wording that might describe an emergency (the deliberately broad net), 911 in any spelling included."""
+    return bool(_EMERGENCY.search(text) or _EMERGENCY_WORDS.search(text) or lex.NINE_ONE_ONE.search(text))
+
+
+def _closer_only(text: str) -> bool:
+    """A caller turn that is only a plain no or a closer from the shared closed list ("No, I'm fine", "It's not an
+    emergency"): it answers the receptionist's question and describes nothing."""
+    return lex.is_closer_answer(lex.without_hesitations(lex.fold(text)))
+
+
+def _edges(text: str, keep: int = 160) -> str:
+    """A long turn's two ends (a phrase that crosses into the next turn sits at an end)."""
+    return text if len(text) <= 2 * keep else text[:keep] + " | " + text[-keep:]
+
+
+def _possible_emergency(caller_texts: list[str], unknown_text: list[str]) -> bool:
+    """The CHECK NOW net over every caller turn and every unreadable-speaker turn, then over every run of
+    ``WINDOW_TURNS`` consecutive caller turns read together (hesitation-only turns skipped, long turns by their ends,
+    so the work stays linear in the transcript)."""
+    texts = [_fold(x) for x in caller_texts if not _closer_only(x)]
+    if any(_warns(x) for x in texts + [_fold(x) for x in unknown_text]):
+        return True
+    words = [x for x in texts if lex.without_hesitations(lex.fold(x))]
+    return any(_warns(" ".join(_edges(x) for x in words[i:i + WINDOW_TURNS]))
+               for i in range(max(0, len(words) - 1)))
+
+
 def summarize(transcript: dict, pack: Optional[dict] = None) -> Summary:
     if not isinstance(transcript, dict):
         raise ValueError("a transcript must be an object")
@@ -549,6 +595,8 @@ def summarize(transcript: dict, pack: Optional[dict] = None) -> Summary:
     turns = transcript.get("turns")
     if not isinstance(turns, list):
         raise ValueError("turns must be a list")
+    if len(turns) > MAX_TURNS:
+        raise ValueError("too many turns")
     pack = pack if isinstance(pack, dict) else {}
     notes: list[str] = []
     caller, agent = [], []
@@ -557,6 +605,8 @@ def summarize(transcript: dict, pack: Optional[dict] = None) -> Summary:
     for t in turns:
         if not isinstance(t, dict) or not isinstance(t.get("text", ""), str):
             raise ValueError("every turn needs a text")
+        if lex.normalized_length(t.get("text") or "") > MAX_TURN_TEXT:
+            raise ValueError("a turn is too long once normalised")    # RR-F1b: bounded AFTER NFKC
         speaker = t.get("speaker")
         if type(speaker) is str and speaker.strip().rstrip(":").strip().casefold() == "caller":
             speaker = "caller"         # "Caller" is the caller; the receptionist label stays exact (AEGIS round 6)
@@ -630,8 +680,10 @@ def summarize(transcript: dict, pack: Optional[dict] = None) -> Summary:
         notes.append("911_instruction_after_unfinished_turn")
     # the CHECK NOW net also reads low-confidence words: they are never a fact, but they can still be a warning
     # ... and the words of turns whose speaker label it cannot read (AEGIS round 8), and an ambiguous 911 instruction
-    possible = not emergency and ("ambiguous" in readings or any(
-        _EMERGENCY.search(_fold(x)) or _EMERGENCY_WORDS.search(_fold(x)) for x in [x for _, x in spoken] + unknown_text))
+    # RR-F1b: 911 in any spelling counts; a turn that is only a plain no or a closer ("No, it's not an emergency")
+    # carries nothing; and caller turns are also read WINDOW_TURNS at a time, so a phrase split across turns ("He's
+    # not" / "moving") is caught (a phrase split over more turns than that is a disclosed limit)
+    possible = not emergency and ("ambiguous" in readings or _possible_emergency([x for _, x in spoken], unknown_text))
     if possible:
         notes.append("possible_emergency")
     # the callback is the number the receptionist asked about in the fixed consent question ("Is 602 555 0101 the best
@@ -679,14 +731,16 @@ def summarize(transcript: dict, pack: Optional[dict] = None) -> Summary:
     elif unknown_text and not callback:
         action = "Part of the call had a speaker label that could not be read; review the recording."
     elif need == "long_silence" and not spoken and not unknown_text and not callback and "ambiguous_number" not in notes \
-            and "callback_not_confirmed" not in notes:
+            and "callback_not_confirmed" not in notes and not rejected_numbers:
         action = "No follow-up needed."    # only a call where nothing was said (AEGIS round 7: the inverted default)
     elif need in ("spam_call", "wrong_number") and not callback and "ambiguous_number" not in notes \
-            and "callback_not_confirmed" not in notes:
+            and "callback_not_confirmed" not in notes and not rejected_numbers:
         action = "Looks like spam or a wrong number; a person should confirm before closing it."
     elif callback:
         action = f"Call back at {callback}."
-    elif "ambiguous_number" in notes or "callback_not_confirmed" in notes:
+    elif "ambiguous_number" in notes or "callback_not_confirmed" in notes or rejected_numbers:
+        # RR-F1b: a number the caller said with a negation ("I can't take calls at 602 ...") is an unconfirmed
+        # number, never "no callback number given"
         action = "The callback number was not confirmed; check the recording before calling back."
     else:
         action = "No callback number given; no follow-up possible by phone."
