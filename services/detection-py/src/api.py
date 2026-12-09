@@ -29,6 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from agents import (
     abandoned_cart_coverage,
     affiliate_coupon_extension,
+    broken_store_flows,
     contract_pricing_term_drift,
     cross_channel_attribution,
     discount_misuse,
@@ -47,6 +48,7 @@ from fixtures_loader import (
     load_subscriptions,
 )
 from zbm_schema import Finding, Order, Subscription
+from zbm_schema.catalog import StoreCatalog
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.reasons import StoreError
@@ -414,6 +416,13 @@ class FindingsResponse(BaseModel):
     findings: list[Finding]
 
 
+# Lane A (docs/rr/broken-store-flows.md): one store's whole catalog in one request, because a navigation link is
+# checked against the full product and collection lists. Not batched.
+class BrokenStoreFlowsRequest(BaseModel):
+    client_id: ClientId
+    catalog: StoreCatalog
+
+
 # ADR 0020: a store sync or snapshot read names only the tenant.
 class StoreRequest(BaseModel):
     client_id: ClientId
@@ -431,6 +440,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
     "/agents/contract-pricing-term-drift/detect": ContractTermsRequest,
+    "/agents/broken-store-flows/detect": BrokenStoreFlowsRequest,
     "/correlation/overlaps": FindingsRequest,
 }
 # Body routes deliberately NOT in the table: they take only {"client_id"} (ADR 0020 /stores routes), so the
@@ -629,6 +639,12 @@ def detect_platform_integration(req: PlatformConnectionsRequest = Depends(wire_b
 @app.post("/agents/contract-pricing-term-drift/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_contract_pricing_term_drift(req: ContractTermsRequest = Depends(wire_body(ContractTermsRequest))) -> Response:
     return _findings_json(_run_agent(functools.partial(contract_pricing_term_drift.detect, client_id=req.client_id), req.terms, "terms"))
+
+
+@app.post("/agents/broken-store-flows/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_broken_store_flows(req: BrokenStoreFlowsRequest = Depends(wire_body(BrokenStoreFlowsRequest))) -> Response:
+    return _findings_json(_run_agent(functools.partial(broken_store_flows.detect, client_id=req.client_id),
+                                     [req.catalog], "catalog", group_by=lambda _c: "catalog"))
 
 
 # --- correlation (Decision 3 / Failure Mode #2 safeguard) -------------------

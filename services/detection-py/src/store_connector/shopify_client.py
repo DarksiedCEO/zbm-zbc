@@ -7,9 +7,11 @@ Rules:
   - host: only ``https://<handle>.myshopify.com`` (shop_domain.py); addresses must be public (net.py); no proxy from
     the environment, no redirects followed, ``Accept-Encoding: identity`` (a compressed answer is refused, so the
     size cap counts the bytes received);
-  - read-only: the only operations sent are the two query constants in shopify_models.py and the token exchange;
+  - read-only: the only operations sent are the query constants in shopify_models.py and the token exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
-    ``read_orders`` / ``read_all_orders`` is refused;
+    ``read_orders`` / ``read_all_orders`` is refused. A session built with ``catalog_reads=True`` (the PROPOSED ADR
+    0020 amendment, off by default) also allows, and then requires, ``read_products`` and
+    ``read_online_store_navigation``, and may send the three catalog query constants; write scopes stay refused;
   - bounded: per-response size cap, per-request timeout within the deadline, at most ``max_throttle_retries`` waits
     per request (each 1-10 s, from ``extensions.cost``), at most ``max_unavailable_retries`` retries of a 5xx or a
     connection failure, at most ``max_orders`` orders, at most ``max_cost_points`` points per sync;
@@ -38,6 +40,8 @@ from .shop_domain import graphql_url, shop_host, token_url
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 ALLOWED_SCOPES = frozenset({"read_orders", "read_all_orders"})
 REQUIRED_SCOPES = frozenset({"read_orders"})
+# docs/adr/0020-amendment-draft-read-catalog.md (PROPOSED): only for a session with catalog reads switched on.
+CATALOG_SCOPES = frozenset({"read_products", "read_online_store_navigation"})
 READ_ORDERS_WINDOW_DAYS = 60            # S10: read_orders alone covers orders created in the last 60 days
 MIN_THROTTLE_WAIT_S = 1.0               # S7: "The recommended backoff time is one second"
 MAX_THROTTLE_WAIT_S = 10.0
@@ -70,6 +74,20 @@ class ReadStats:
 
 
 @dataclass
+class ConnectionRead:
+    """The nodes of one catalog connection and whether it was read to its end (``truncated_by`` None)."""
+    nodes: list
+    truncated_by: Optional[str]        # None, "max_items" or "cost_budget"
+
+
+@dataclass
+class CatalogRead:
+    products: ConnectionRead
+    collections: ConnectionRead
+    menus: ConnectionRead
+
+
+@dataclass
 class OrdersRead:
     orders: list                       # list[m.OrderNode], newest first
     truncated_by: Optional[str]        # None, "max_orders" or "cost_budget"
@@ -92,7 +110,8 @@ class ShopifySession:
                  monotonic: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
                  resolve: Callable[[str, int], list] = system_resolve, dns_gate: Optional[DnsGate] = None,
                  request_timeout_s: float = 30.0, max_throttle_retries: int = 8, max_unavailable_retries: int = 2,
-                 kill_check: Callable[[], bool] = lambda: False, max_response_bytes: int = MAX_RESPONSE_BYTES):
+                 kill_check: Callable[[], bool] = lambda: False, max_response_bytes: int = MAX_RESPONSE_BYTES,
+                 catalog_reads: bool = False):
         if not 1.0 <= deadline_s <= 900.0:
             raise ValueError("deadline_s must be 1..900")
         self.host = shop_host(handle)
@@ -107,6 +126,7 @@ class ShopifySession:
         self._kill = kill_check
         self._max_bytes = max_response_bytes
         self._token: Optional[Secret] = None
+        self.catalog_reads = catalog_reads
         self.stats = ReadStats()
 
     def __repr__(self) -> str:
@@ -219,7 +239,7 @@ class ShopifySession:
 
         tok = self._with_retries(once)
         if tok.scope:
-            check_scopes({s.strip() for s in tok.scope.split(",") if s.strip()})
+            check_scopes({s.strip() for s in tok.scope.split(",") if s.strip()}, catalog=self.catalog_reads)
         self._token = Secret(tok.access_token)
 
     # ---- GraphQL --------------------------------------------------------------------------------------------
@@ -283,7 +303,7 @@ class ShopifySession:
         """Scopes, shop identity and currency, before any order is read."""
         data, _ = self._graphql(m.PREFLIGHT_QUERY, {}, m.PreflightData)
         granted = {s.handle for s in data.currentAppInstallation.accessScopes}
-        check_scopes(granted)
+        check_scopes(granted, catalog=self.catalog_reads)
         self.stats.granted_scopes = sorted(granted)
         if data.shop.myshopifyDomain.lower() != self.host:
             raise StoreError("STORE_SHOP_MISMATCH")
@@ -341,12 +361,75 @@ class ShopifySession:
         return OrdersRead(orders=orders, truncated_by=truncated, window_start=start, lookback_days=lookback_days,
                           lookback_limited_by_scope=limited, stats=self.stats)
 
+    # ---- catalog and navigation (PROPOSED amendment; only with catalog_reads) -------------------------------
 
-def check_scopes(granted: set) -> None:
-    """Refuse anything but the minimum read scopes (ADR 0020 section 4)."""
+    def _read_connection(self, query: str, model, field_name: str, *, page_size: int, max_items: int,
+                         max_cost_points: float, max_pages: int = 1000) -> ConnectionRead:
+        """Every node of one paginated catalog connection, up to ``max_items`` and the cost budget. A page refused
+        as too costly is retried at half the size (down to 1), as for orders. Never raises for a cap: a cap reached
+        is ``truncated_by``, so the caller can mark the part incomplete."""
+        nodes: list = []
+        after: Optional[str] = None
+        size = page_size
+        for _ in range(max_pages):
+            self._check_alive()
+            if self.stats.cost_points >= max_cost_points:
+                return ConnectionRead(nodes=nodes, truncated_by="cost_budget")
+            want = min(size, max_items - len(nodes))
+            try:
+                data, cost = self._graphql(query, {"first": want, "after": after}, model)
+            except _TooCostly:
+                if size == 1:
+                    raise StoreError("STORE_QUERY_TOO_COSTLY") from None
+                size = max(1, size // 2)
+                continue
+            self.stats.pages += 1
+            conn = getattr(data, field_name)
+            if len(conn.nodes) > want:
+                raise StoreError("STORE_RESPONSE_INVALID")
+            nodes.extend(conn.nodes)
+            if not conn.pageInfo.hasNextPage:
+                return ConnectionRead(nodes=nodes, truncated_by=None)
+            if not conn.pageInfo.endCursor or conn.pageInfo.endCursor == after:
+                raise StoreError("STORE_RESPONSE_INVALID")       # a cursor that does not advance would loop
+            if len(nodes) >= max_items:
+                return ConnectionRead(nodes=nodes, truncated_by="max_items")
+            after = conn.pageInfo.endCursor
+            if cost is not None and cost.requestedQueryCost is not None:
+                deficit = cost.requestedQueryCost - cost.throttleStatus.currentlyAvailable
+                if deficit > 0:
+                    self._wait(min(MAX_THROTTLE_WAIT_S, deficit / cost.throttleStatus.restoreRate))
+        return ConnectionRead(nodes=nodes, truncated_by="max_pages")
+
+    def read_catalog(self, *, max_products: int, max_collections: int, max_menus: int,
+                     max_cost_points: float) -> CatalogRead:
+        """Products (with up to 50 variants each), collections and menus. ``preflight`` must have run, and the
+        session must have been built with ``catalog_reads=True`` (otherwise no catalog query is ever sent)."""
+        if not self.catalog_reads or not CATALOG_SCOPES <= set(self.stats.granted_scopes):
+            raise StoreError("STORE_SCOPE_MISSING")
+        products = self._read_connection(m.PRODUCTS_QUERY, m.ProductsData, "products",
+                                         page_size=m.PRODUCTS_PAGE_SIZE, max_items=max_products,
+                                         max_cost_points=max_cost_points)
+        collections = self._read_connection(m.COLLECTIONS_QUERY, m.CollectionsData, "collections",
+                                            page_size=m.COLLECTIONS_PAGE_SIZE, max_items=max_collections,
+                                            max_cost_points=max_cost_points)
+        menus = self._read_connection(m.MENUS_QUERY, m.MenusData, "menus", page_size=m.MENUS_PAGE_SIZE,
+                                      max_items=max_menus, max_cost_points=max_cost_points)
+        return CatalogRead(products=products, collections=collections, menus=menus)
+
+
+def check_scopes(granted: set, *, catalog: bool = False) -> None:
+    """Refuse anything but the minimum read scopes (ADR 0020 section 4).
+
+    ``catalog`` False (the default, and the only mode ADR 0020 approves): exactly the order scopes. ``catalog`` True
+    (PROPOSED amendment, switched on per connection and globally): the order scopes plus ``read_products`` and
+    ``read_online_store_navigation``, both required. A ``write_`` scope is refused in both modes, before anything
+    else."""
     if any(s.startswith("write_") for s in granted):
         raise StoreError("STORE_TOKEN_HAS_WRITE_SCOPE")
-    if granted - ALLOWED_SCOPES:
+    allowed = ALLOWED_SCOPES | CATALOG_SCOPES if catalog else ALLOWED_SCOPES
+    required = REQUIRED_SCOPES | CATALOG_SCOPES if catalog else REQUIRED_SCOPES
+    if granted - allowed:
         raise StoreError("STORE_TOKEN_EXCESS_SCOPE")
-    if not REQUIRED_SCOPES <= granted:
+    if not required <= granted:
         raise StoreError("STORE_SCOPE_MISSING")

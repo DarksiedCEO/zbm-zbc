@@ -140,6 +140,30 @@ def worst_item(field: str) -> dict:
     raise AssertionError(field)
 
 
+def worst_catalog() -> dict:
+    """Lane A (Dec 8 2026): the largest legal StoreCatalog (zbm_schema.catalog) for /agents/broken-store-flows/detect.
+    One catalog per request, not a batch of MAX_BATCH_ITEMS. Ids are unique (the model refuses duplicates)."""
+    from zbm_schema import catalog as C
+    big = 10 ** 19                                     # 20 digits: the longest numeric id the patterns admit
+    handle = "a" * C.HANDLE_MAX_CHARS
+    return {
+        "products_complete": False, "collections_complete": False, "menus_complete": False,
+        "products": [{"product_id": f"shopify-product-{big + p}", "handle": handle, "status": "UNLISTED",
+                      "online_store_published": False, "variants_complete": False,
+                      "variants": [{"variant_id": f"shopify-variant-{big + p * C.MAX_VARIANTS_PER_PRODUCT + v}",
+                                    "available_for_sale": False, "price_usd": "999999999999999.99",
+                                    "inventory_policy": "CONTINUE"} for v in range(C.MAX_VARIANTS_PER_PRODUCT)]}
+                     for p in range(C.MAX_CATALOG_PRODUCTS)],
+        "collections": [{"collection_id": f"shopify-collection-{big + c}", "handle": handle,
+                         "products_count": C.MAX_PRODUCTS_COUNT, "products_count_exact": False}
+                        for c in range(C.MAX_CATALOG_COLLECTIONS)],
+        "menu_items": [{"menu_item_id": f"shopify-menu-item-{big + i}", "menu_handle": handle,
+                        "title": s(C.MENU_ITEM_TITLE_MAX_CHARS), "type": "CUSTOMER_ACCOUNT_PAGE",
+                        "depth": C.MAX_MENU_DEPTH, "target_id": f"shopify-collection-{big + i}"}
+                       for i in range(C.MAX_CATALOG_MENU_ITEMS)],
+    }
+
+
 FIELD_OF = {model: next(f for f in model.model_fields if f not in ("client_id", "as_of"))
             for model in set(ROUTE_REQUEST_MODELS.values())}
 _BODY_CACHE: dict[str, bytes] = {}
@@ -150,6 +174,9 @@ def worst_body(field: str) -> bytes:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
         if field == "subscriptions":
             head["as_of"] = DT
+        if field == "catalog":                         # one object, not a batch
+            _BODY_CACHE[field] = compact({**head, field: worst_catalog()})
+            return _BODY_CACHE[field]
         _BODY_CACHE[field] = compact({**head, field: [worst_item(field)] * MAX_BATCH_ITEMS})
     return _BODY_CACHE[field]
 

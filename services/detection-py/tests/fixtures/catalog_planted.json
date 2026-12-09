@@ -1,0 +1,335 @@
+{
+ "_fixture_note": "Hand-built, Shopify Admin GraphQL 2026-10 node shapes (docs/rr/broken-store-flows.md). Not a real store. Planted: BSF-1 x3 (4005 draft product, 4006 deleted product, 4008 deleted collection), BSF-2 x1 (4004 -> empty collection 3002), BSF-3 x1 (product 1002), BSF-4 x1 (variant 2005). Negative controls: 1005 UNLISTED link, 1006 ARCHIVED unbuyable, 1007 over the variant cap, 3004 count 0 AT_LEAST, 4013 null resourceId.",
+ "expected": {
+  "bsf_dead_menu_link": [
+   "shopify-menu-item-4005",
+   "shopify-menu-item-4006",
+   "shopify-menu-item-4008"
+  ],
+  "bsf_empty_collection": [
+   "shopify-menu-item-4004"
+  ],
+  "bsf_unbuyable_product": [
+   "shopify-product-1002"
+  ],
+  "bsf_zero_price_variant": [
+   "shopify-variant-2005"
+  ]
+ },
+ "products": [
+  {
+   "legacyResourceId": "1001",
+   "handle": "classic-tee",
+   "status": "ACTIVE",
+   "onlineStoreUrl": "https://example.com/products/classic-tee",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2001",
+      "availableForSale": true,
+      "price": "25.00",
+      "inventoryPolicy": "DENY"
+     },
+     {
+      "legacyResourceId": "2002",
+      "availableForSale": true,
+      "price": "25.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1002",
+   "handle": "summer-hat",
+   "status": "ACTIVE",
+   "onlineStoreUrl": "https://example.com/products/summer-hat",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2003",
+      "availableForSale": false,
+      "price": "30.00",
+      "inventoryPolicy": "DENY"
+     },
+     {
+      "legacyResourceId": "2004",
+      "availableForSale": false,
+      "price": "30.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1003",
+   "handle": "old-mug",
+   "status": "DRAFT",
+   "onlineStoreUrl": null,
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2009",
+      "availableForSale": true,
+      "price": "14.00",
+      "inventoryPolicy": "CONTINUE"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1004",
+   "handle": "tote-bag",
+   "status": "ACTIVE",
+   "onlineStoreUrl": "https://example.com/products/tote-bag",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2005",
+      "availableForSale": true,
+      "price": "0.00",
+      "inventoryPolicy": "DENY"
+     },
+     {
+      "legacyResourceId": "2006",
+      "availableForSale": true,
+      "price": "18.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1005",
+   "handle": "sample-pack",
+   "status": "UNLISTED",
+   "onlineStoreUrl": "https://example.com/products/sample-pack",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2007",
+      "availableForSale": true,
+      "price": "12.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1006",
+   "handle": "archived-thing",
+   "status": "ARCHIVED",
+   "onlineStoreUrl": null,
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2008",
+      "availableForSale": false,
+      "price": "9.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1007",
+   "handle": "many-sizes",
+   "status": "ACTIVE",
+   "onlineStoreUrl": "https://example.com/products/many-sizes",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": true
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2010",
+      "availableForSale": false,
+      "price": "40.00",
+      "inventoryPolicy": "DENY"
+     },
+     {
+      "legacyResourceId": "2011",
+      "availableForSale": false,
+      "price": "40.00",
+      "inventoryPolicy": "DENY"
+     }
+    ]
+   }
+  },
+  {
+   "legacyResourceId": "1008",
+   "handle": "socks",
+   "status": "ACTIVE",
+   "onlineStoreUrl": "https://example.com/products/socks",
+   "variants": {
+    "pageInfo": {
+     "hasNextPage": false
+    },
+    "nodes": [
+     {
+      "legacyResourceId": "2012",
+      "availableForSale": true,
+      "price": "8.00",
+      "inventoryPolicy": "CONTINUE"
+     }
+    ]
+   }
+  }
+ ],
+ "collections": [
+  {
+   "legacyResourceId": "3001",
+   "handle": "all",
+   "productsCount": {
+    "count": 6,
+    "precision": "EXACT"
+   }
+  },
+  {
+   "legacyResourceId": "3002",
+   "handle": "winter-sale",
+   "productsCount": {
+    "count": 0,
+    "precision": "EXACT"
+   }
+  },
+  {
+   "legacyResourceId": "3003",
+   "handle": "everything",
+   "productsCount": {
+    "count": 10000,
+    "precision": "AT_LEAST"
+   }
+  },
+  {
+   "legacyResourceId": "3004",
+   "handle": "new-arrivals",
+   "productsCount": {
+    "count": 0,
+    "precision": "AT_LEAST"
+   }
+  }
+ ],
+ "menus": [
+  {
+   "handle": "main-menu",
+   "items": [
+    {
+     "id": "gid://shopify/MenuItem/4001",
+     "title": "Home",
+     "type": "FRONTPAGE",
+     "resourceId": null,
+     "items": []
+    },
+    {
+     "id": "gid://shopify/MenuItem/4002",
+     "title": "Shop",
+     "type": "COLLECTION",
+     "resourceId": "gid://shopify/Collection/3001",
+     "items": [
+      {
+       "id": "gid://shopify/MenuItem/4003",
+       "title": "Summer Hat",
+       "type": "PRODUCT",
+       "resourceId": "gid://shopify/Product/1002",
+       "items": [
+        {
+         "id": "gid://shopify/MenuItem/4014",
+         "title": "Socks",
+         "type": "PRODUCT",
+         "resourceId": "gid://shopify/Product/1008"
+        }
+       ]
+      },
+      {
+       "id": "gid://shopify/MenuItem/4004",
+       "title": "Winter Sale",
+       "type": "COLLECTION",
+       "resourceId": "gid://shopify/Collection/3002",
+       "items": []
+      },
+      {
+       "id": "gid://shopify/MenuItem/4005",
+       "title": "Old Mug",
+       "type": "PRODUCT",
+       "resourceId": "gid://shopify/Product/1003",
+       "items": []
+      }
+     ]
+    },
+    {
+     "id": "gid://shopify/MenuItem/4006",
+     "title": "Limited Drop",
+     "type": "PRODUCT",
+     "resourceId": "gid://shopify/Product/9999",
+     "items": []
+    },
+    {
+     "id": "gid://shopify/MenuItem/4007",
+     "title": "Samples",
+     "type": "PRODUCT",
+     "resourceId": "gid://shopify/Product/1005",
+     "items": []
+    },
+    {
+     "id": "gid://shopify/MenuItem/4008",
+     "title": "Clearance",
+     "type": "COLLECTION",
+     "resourceId": "gid://shopify/Collection/9998",
+     "items": []
+    },
+    {
+     "id": "gid://shopify/MenuItem/4009",
+     "title": "New Arrivals",
+     "type": "COLLECTION",
+     "resourceId": "gid://shopify/Collection/3004",
+     "items": []
+    },
+    {
+     "id": "gid://shopify/MenuItem/4010",
+     "title": "Journal",
+     "type": "HTTP",
+     "resourceId": null,
+     "items": []
+    }
+   ]
+  },
+  {
+   "handle": "footer",
+   "items": [
+    {
+     "id": "gid://shopify/MenuItem/4011",
+     "title": "Search",
+     "type": "SEARCH",
+     "resourceId": null,
+     "items": []
+    },
+    {
+     "id": "gid://shopify/MenuItem/4013",
+     "title": "Old link",
+     "type": "PRODUCT",
+     "resourceId": null,
+     "items": []
+    }
+   ]
+  }
+ ]
+}

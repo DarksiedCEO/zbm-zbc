@@ -17,7 +17,7 @@ field at its limit:
     limits.ASCII_SAFE_PATTERNS (identifiers, slugs, finding ids) and that has
     no before-validator is at most 2 + N bytes — those patterns admit only
     printable ASCII that no JSON encoder escapes.
-  - enum: its longest value. bool: 5 ("false"). null: 4.
+  - enum or Literal: its longest value. bool: 5 ("false"). null: 4.
   - integer: the digits of its larger bound (every int field has one).
   - float: 24 (the longest shortest-repr of a finite double).
   - money: 20 (a JSON string of at most 18 characters, see zbm_schema.money).
@@ -137,6 +137,10 @@ def worst_case_json_bytes(tp, meta: list | tuple = (), where: str = "") -> int:
             size += len(json.dumps(name)) + 1
             size += worst_case_json_bytes(f.annotation, f.metadata, f"{tp.__name__}.{name}")
         return size
+
+    if origin is typing.Literal:
+        # Lane A (Dec 8 2026): a closed set of values, like an enum: its longest value as JSON
+        return max(len(json.dumps(v)) for v in typing.get_args(tp))
 
     if isinstance(tp, type) and issubclass(tp, enum.Enum):
         return max(len(json.dumps(m.value)) for m in tp)

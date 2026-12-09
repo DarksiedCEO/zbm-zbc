@@ -37,12 +37,28 @@ AGENT_TITLES = {
     "platform-integration-v1": "Platform integration gaps",
     "contract-pricing-term-drift-v1": "Contract pricing drift",
 }
+# Checks fed by the store's catalog, not its orders (docs/rr/broken-store-flows.md). Kept apart from AGENT_TITLES,
+# which lists the order-data checks: a catalog check appears in a report only when the snapshot carried a catalog
+# (its coverage note lists it); it is never shown as NOT COVERED on a store whose catalog was not read, because it
+# did not run there at all.
+CATALOG_AGENT_TITLES = {
+    "broken-store-flows-v1": "Broken store flows",
+}
+# What a finding's entity is, for the heading of each finding (``order`` for every order-data check).
+ENTITY_LABELS = {"order": "order", "subscription": "subscription", "contract_term": "contract term",
+                 "platform": "platform", "product": "product", "product_variant": "product variant",
+                 "menu_item": "navigation link"}
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
 
 class ReportInputError(ValueError):
     pass
+
+
+def _title(agent_id: str) -> str:
+    """The client-facing name of a check."""
+    return AGENT_TITLES.get(agent_id) or CATALOG_AGENT_TITLES.get(agent_id, agent_id)
 
 
 def _money(s: str) -> Decimal:
@@ -166,7 +182,11 @@ def build_report(scan: dict) -> dict:
         if (rv is None) != (ev == "UNKNOWN"):
             raise ReportInputError("evidence class and figure disagree")
         amount = _money(rv["amount_usd"]) if rv else None
+        entity_type = f.get("entity_type") or "order"
+        if entity_type not in ENTITY_LABELS:
+            raise ReportInputError("a finding names an unknown entity type")
         row = {"finding_id": f["finding_id"], "agent_id": f["agent_id"], "entity_id": f["entity_id"],
+               "entity_type": entity_type,
                "evidence_class": ev, "amount_usd": str(amount) if amount is not None else None,
                "classification": rv["classification"] if rv else None,
                "confidence": rv["confidence"] if rv else None, "cause": f["cause_description"],
@@ -181,7 +201,7 @@ def build_report(scan: dict) -> dict:
 
     agents = []
     projections = []
-    order = list(AGENT_TITLES)
+    order = list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES)
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -190,7 +210,7 @@ def build_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": AGENT_TITLES.get(agent_id, agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
@@ -210,6 +230,7 @@ def build_report(scan: dict) -> dict:
         "client_id": client, "shop": cov.get("shop"), "scan_id": scan["scan_id"], "as_of": scan["as_of"],
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
         "window": window, "window_days": window_days, "window_basis": window_basis, "counts": cov.get("counts") or {},
+        "catalog_counts": cov.get("catalog") if isinstance(cov.get("catalog"), dict) else None,
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -258,7 +279,8 @@ def render_markdown(rep: dict) -> str:
          *([f"- Orders found in the window are dated {w.get('oldest_order_read')} to {w.get('newest_order_read')}."]
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
-         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).", ""]
+         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
+         *_catalog_lines(rep.get("catalog_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -270,13 +292,15 @@ def render_markdown(rep: dict) -> str:
         obs = _fmt(Decimal(a["observed_usd_in_window"])) if a["observed_usd_in_window"] else "—"
         est = f"est. {_fmt(Decimal(a['estimated_usd_in_window']))}" if a["estimated_usd_in_window"] else "—"
         mod = f"est. {_fmt(Decimal(a['modeled_usd_in_window']))}" if a.get("modeled_usd_in_window") else "—"
-        L.append(f"| {a['title']} | {cov} | {a['findings'] if a['covered'] else '—'} | {obs} | {est} | {mod} |")
+        shown = a['findings'] if a['covered'] or a['findings'] else '—'     # LA-05: a partial check's findings count
+        L.append(f"| {a['title']} | {cov} | {shown} | {obs} | {est} | {mod} |")
     L += ["", "A check marked NOT COVERED had no data from this source: it found nothing because it could not look, "
           "not because there is nothing there.", "", "## Findings", ""]
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        L += [f"### {AGENT_TITLES.get(r['agent_id'], r['agent_id'])} — order `{r['entity_id']}`", "",
+        label = ENTITY_LABELS.get(r.get("entity_type") or "order", "order")
+        L += [f"### {_title(r['agent_id'])} — {label} `{r['entity_id']}`", "",
               f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
               + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
               + (" · quotable" if r["quotable"] else ""),
@@ -288,7 +312,7 @@ def render_markdown(rep: dict) -> str:
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
-            L += [f"- {AGENT_TITLES.get(p['agent_id'], p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
+            L += [f"- {_title(p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
                   f"year** ({p['basis']}). Assumes {p['assumption']}. Confidence: {p['confidence']}.", ""]
     L += ["## Your customers' data", "",
           f"- {rep['customer_data']}. Orders are identified by their Shopify order ID only.",
@@ -298,6 +322,31 @@ def render_markdown(rep: dict) -> str:
           f"tied to the store read by snapshot `{rep['snapshot_id']}`.",
           ""]
     return "\n".join(L)
+
+
+def _catalog_lines(cc: dict | None) -> list[str]:
+    """What was read of the catalog (only when the snapshot carried one). Numbers only: no store text."""
+    if not cc:
+        return []
+
+    def n(key: str) -> int:
+        v = cc.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    line = (f"- Catalog read for the store-flow checks: {n('products_read')} products, {n('collections_read')} "
+            f"collections, {n('menu_items_read')} navigation links in {n('menus_read')} menus.")
+    gaps = []
+    if cc.get("products_truncated_by") or cc.get("collections_truncated_by"):
+        gaps.append("the product or collection list was not read to its end, so dead links were not checked")
+    if cc.get("menus_truncated_by") or cc.get("menu_items_capped") is True:
+        gaps.append("not every navigation link was read")
+    if n("products_variants_over_cap"):
+        gaps.append(f"{n('products_variants_over_cap')} products have more variants than were read and were not "
+                    "checked for being unbuyable")
+    if n("menu_items_unresolved"):
+        gaps.append(f"{n('menu_items_unresolved')} product/collection links name no target we could read and were "
+                    "not checked")
+    return [line] + ([f"- Not checked: {'; '.join(gaps)}."] if gaps else [])
 
 
 def report_from_file(path: str) -> tuple[dict, str]:
