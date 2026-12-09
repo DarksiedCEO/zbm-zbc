@@ -403,7 +403,7 @@ def _variant_record(ids: _Ids, spec: _ProductSpec, v: _VariantSpec, sku: str) ->
             "selectedOptions": [{"name": spec.option_name, "value": v.option_value}]}
 
 
-def _product_record(ids: _Ids, rng: random.Random, spec: _ProductSpec, position: int) -> dict:
+def _product_record(ids: _Ids, rng: random.Random, spec: _ProductSpec, position: int, host: str) -> dict:
     gid, legacy = ids.gid("Product")
     published_at = None
     if spec.published:
@@ -414,6 +414,8 @@ def _product_record(ids: _Ids, rng: random.Random, spec: _ProductSpec, position:
             "requiresSellingPlan": spec.requires_plan,
             "sellingPlanGroupsCount": {"count": 0, "precision": "EXACT"},
             "publishedOnOnlineStore": spec.published, "publishedAt": published_at,
+            "onlineStoreUrl": (f"https://{host}/products/{spec.key}"
+                               if spec.published and spec.status == "ACTIVE" else None),
             "productOptions": [{"name": spec.option_name,
                                 "values": [{"name": v.option_value} for v in spec.variants]}],
             "variants": variants}
@@ -438,7 +440,7 @@ class _Built:
     skus: dict[str, list[str]]
 
 
-def _materialize(plan: _Plan) -> _Built:
+def _materialize(plan: _Plan, host: str) -> _Built:
     """The store's records. Product order is shuffled before ids are given, so ids do not reveal what was planted."""
     ids = _Ids()
     gids: dict[str, str] = {}
@@ -449,7 +451,7 @@ def _materialize(plan: _Plan) -> _Built:
     products, deleted = [], []
     for position, key in enumerate(keys, 1):
         spec = plan.products[key]
-        record = _product_record(ids, plan.rng, spec, position)
+        record = _product_record(ids, plan.rng, spec, position, host)
         gids[key] = record["id"]
         skus[key] = []
         for variant, vspec in zip(record["variants"], spec.variants):
@@ -602,7 +604,7 @@ def generate(config: GeneratorConfig) -> GeneratedStore:
     client, shop = _fake_parties(rng, config.seed)
     plan = _Plan(rng)
     _plant_all(plan, config)
-    built = _materialize(plan)
+    built = _materialize(plan, shop["primaryDomainHost"])
     orders = _orders(rng, built, config.orders)
     store = {"_fixture_note": FIXTURE_NOTE, "format": sm.STORE_FORMAT, "seed": config.seed, "client": client,
              "shop": shop, **built.catalog, "orders": orders}

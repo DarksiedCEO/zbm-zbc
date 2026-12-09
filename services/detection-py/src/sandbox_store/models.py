@@ -106,6 +106,10 @@ class Product(_Strict):
     sellingPlanGroupsCount: Count
     publishedOnOnlineStore: bool
     publishedAt: Optional[AwareDatetime] = None
+    # Shopify's Product.onlineStoreUrl: set only when the product is visible on the Online Store (read by the
+    # catalog read path proposed in the broken-store-flows lane). Here: ACTIVE and published -> a URL under the fake
+    # shop's example.com host, otherwise null.
+    onlineStoreUrl: Optional[str] = Field(default=None, pattern=r"^https://[a-z0-9-]+\.example\.com/products/[a-z0-9-]+$")
     productOptions: list[ProductOption] = Field(min_length=1, max_length=3)
     variants: list[Variant] = Field(min_length=1, max_length=100)
 

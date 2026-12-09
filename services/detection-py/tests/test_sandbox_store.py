@@ -438,3 +438,12 @@ def test_cli_end_to_end_as_a_process(tmp_path):
     refused = run("plan", "--store", str(tmp_path / "store"), "--shop", "evil.myshopify.com",
                   "--out", str(tmp_path / "bad.json"))
     assert refused.returncode == 2 and not (tmp_path / "bad.json").exists()
+
+
+def test_online_store_url_only_on_visible_products(store_dir):
+    store, history, _ = _load(store_dir)
+    for p in [*store["products"], *history["deletedProducts"]]:
+        visible = p["status"] == "ACTIVE" and p["publishedOnOnlineStore"]
+        assert (p["onlineStoreUrl"] is not None) == visible, p["handle"]
+        if visible:
+            assert p["onlineStoreUrl"] == f"https://{store['shop']['primaryDomainHost']}/products/{p['handle']}"

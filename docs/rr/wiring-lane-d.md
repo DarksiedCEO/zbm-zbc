@@ -50,6 +50,9 @@ options, same bytes. Money is a string with two decimals (`"24.99"`), computed i
     `requiresSellingPlan`, `sellingPlanGroupsCount`, `publishedAt`, `price`, `compareAtPrice`,
     `availableForSale`, `inventoryPolicy`, `inventoryQuantity`, `inventoryItem.tracked`, `selectedOptions`,
     `Collection.products.nodes`, `MenuItem.type/url/resourceId/tags/items`).
+  - `onlineStoreUrl` (Shopify's field, null unless the product is visible on the Online Store) is set for ACTIVE,
+    published products to `https://<fake host>/products/<handle>`. The catalog read path proposed in the
+    broken-store-flows lane (eng-leak-1, not merged here) reads this field as its publication signal.
   - ZBM's own names: `publishedOnOnlineStore` is the alias a reader should use for
     `publishedOnPublication(publicationId: <Online Store publication>)`; `productOptions` mirrors
     `ProductCreateInput.productOptions`.
