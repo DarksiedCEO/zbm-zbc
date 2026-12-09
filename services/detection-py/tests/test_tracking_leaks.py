@@ -490,10 +490,13 @@ def _records(base: tuple[int, int], recent: tuple[int, int], *, days_recent: int
         else:
             out.append(TrackingRecord(order_id=f"o{n}", placed_at=t, channel=Channel.WEB, journey=Journey.PRESENT,
                                       visit_source=VisitSource.DIRECT_UNKNOWN if hit else VisitSource.REFERRED))
-    for i in range(base[0]):                 # hits spread evenly (no change point inside either side)
-        add(BREAK - timedelta(days=28 - (i % 28)), _even(i, *base))
+    # Hits spread evenly (no change point inside either side). eng-leak-23 (Q-T1): consecutive orders go to the same
+    # day (was: round robin over days, which gave alternating 0% / 50% days after the break), so each day's share is
+    # its side's share; the onset rule judges the break day and the blocks after it against the week before it.
+    for i in range(base[0]):
+        add(BREAK - timedelta(days=28 - (i * 28) // base[0]), _even(i, *base))
     for i in range(recent[0]):
-        add(BREAK + timedelta(days=i % days_recent), _even(i, *recent))
+        add(BREAK + timedelta(days=(i * days_recent) // recent[0]), _even(i, *recent))
     return out
 
 
@@ -505,15 +508,17 @@ def _even(i: int, n: int, hits: int) -> bool:
 AS_OF = datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc)
 
 
+# Q-T3 (eng-leak-23): counts x5 (200 baseline / 100 since orders) so that the share thresholds stay what these rows
+# test; at 40/20 orders a 60% -> 30% move is within binomial noise (z 2.2) and the significance guard rightly holds it.
 @pytest.mark.parametrize("base,recent,fires", [
-    ((40, 40), (20, 10), True),     # 100% -> 50%: exactly half, 50 points
-    ((40, 24), (20, 2), True),      # 60% -> 10%: half and 50 points
-    ((40, 24), (20, 6), True),      # 60% -> 30%: exactly half and exactly 30 points
-    ((40, 24), (20, 7), False),     # 60% -> 35%: more than half
-    ((40, 40), (20, 12), False),    # 100% -> 60%: 40 points lower but more than half
-    ((40, 20), (20, 0), True),      # 50% baseline (the minimum) -> 0%
-    ((40, 19), (20, 0), False),     # 47.5% baseline: below the minimum, not judged
-    ((29, 29), (20, 0), False),     # 29 baseline orders: too few
+    ((200, 200), (100, 50), True),     # 100% -> 50%: exactly half, 50 points
+    ((200, 120), (100, 10), True),     # 60% -> 10%: half and 50 points
+    ((200, 120), (100, 30), True),     # 60% -> 30%: exactly half and exactly 30 points
+    ((200, 120), (100, 35), False),    # 60% -> 35%: more than half
+    ((200, 200), (100, 60), False),    # 100% -> 60%: 40 points lower but more than half
+    ((200, 100), (100, 0), True),      # 50% baseline (the minimum) -> 0%
+    ((200, 95), (100, 0), False),      # 47.5% baseline: below the minimum, not judged
+    ((29, 29), (20, 0), False),        # 29 baseline orders: too few
 ])
 def test_visit_data_thresholds(base, recent, fires):
     got = tl.detect(_records(base, recent), client_id="acme", as_of=AS_OF)
@@ -522,12 +527,12 @@ def test_visit_data_thresholds(base, recent, fires):
     assert (facts["days_judged_visit_data"] > 0) or not fires
 
 
-@pytest.mark.parametrize("base,recent,fires", [
-    ((40, 8), (20, 10), True),      # 20% -> 50%: 30 points and 2.5x
-    ((40, 8), (20, 9), False),      # 20% -> 45%: 25 points
-    ((42, 28), (20, 20), True),     # two thirds (the maximum baseline) -> 100%: exactly 1.5x, 33 points
-    ((40, 27), (20, 20), False),    # 67.5% baseline: above two thirds, not judged
-    ((40, 0), (20, 6), True),       # 0% -> 30%
+@pytest.mark.parametrize("base,recent,fires", [         # counts x5: see test_visit_data_thresholds
+    ((200, 40), (100, 50), True),      # 20% -> 50%: 30 points and 2.5x
+    ((200, 40), (100, 45), False),     # 20% -> 45%: 25 points
+    ((168, 112), (100, 100), True),    # two thirds (the maximum baseline) -> 100%: exactly 1.5x, 33 points
+    ((200, 135), (100, 100), False),   # 67.5% baseline: above two thirds, not judged
+    ((200, 0), (100, 30), True),       # 0% -> 30%
 ])
 def test_direct_share_thresholds(base, recent, fires):
     got = tl.detect(_records(base, recent, journey_rule=False), client_id="acme", as_of=AS_OF)

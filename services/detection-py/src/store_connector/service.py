@@ -47,6 +47,7 @@ from typing import Callable, Optional
 import httpx
 
 from zbm_schema import Order
+from zbm_schema.store_zone import MALFORMED_TIMEZONE, timezone_facts
 
 from . import shopify_models as m
 from .compliance import NotConfiguredCompliance, compliance_from_env
@@ -56,8 +57,10 @@ from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .shopify_client import ShopifySession
 from .tracking import AGENT_ID as TRACKING_AGENT_ID
+from .tracking import ConflictingRecords, check_unique
 from .tracking import coverage_entry as tracking_coverage
 from .tracking import read_failed_entry as tracking_read_failed
+from .tracking import timezone_entry as tracking_timezone_entry
 from .tracking import translate_tracking
 from .translate import agent_coverage, translate
 
@@ -76,10 +79,13 @@ def tracking_checks_enabled(env) -> bool:
 
 @dataclass(frozen=True)
 class TrackingRead:
-    """The outcome of the tracking read (Lane Q): the records and their counts, or the code it failed with."""
+    """The outcome of the tracking read (Lane Q): the records and their counts, or the code it failed with, or (Q-T2)
+    the reason the store's registered time zone cannot be used (then nothing was read)."""
     records: list | None
     counts: dict
+    zone: dict
     failed: str | None = None
+    zone_problem: str | None = None
 
 
 @dataclass(frozen=True)
@@ -337,7 +343,17 @@ class StoreService:
 
     def _read_tracking(self, session: ShopifySession, conn: Connection, now: datetime) -> TrackingRead:
         """Lane Q: the tracking read. Any failure but the kill switch leaves the orders read standing and is reported
-        as the check's NOT COVERED reason; the kill switch stops the whole sync, as it does mid orders read."""
+        as the check's NOT COVERED reason; the kill switch stops the whole sync, as it does mid orders read.
+
+        Q-T2: the store's days are drawn in its registered zone (UTC when none is registered); a registered zone
+        that is malformed or cannot be resolved here means nothing is read and the check is NOT COVERED with the
+        reason. Q-T5: records that cannot be used (one order answered twice with different visit data) make the
+        check NOT COVERED with the reason; the orders read stands."""
+        zone = timezone_facts(conn.store_timezone)
+        if conn.store_timezone == MALFORMED_TIMEZONE:
+            return TrackingRead(records=None, counts={}, zone=zone, zone_problem="timezone_malformed")
+        if not zone["timezone_resolved"]:
+            return TrackingRead(records=None, counts={}, zone=zone, zone_problem="timezone_unresolved")
         try:
             read = session.read_tracking(now=now, lookback_days=conn.budget.lookback_days,
                                          max_orders=conn.budget.max_orders,
@@ -345,9 +361,13 @@ class StoreService:
         except StoreError as e:
             if e.code == "STORE_READS_DISABLED":
                 raise
-            return TrackingRead(records=None, counts={}, failed=e.code)
+            return TrackingRead(records=None, counts={}, zone=zone, failed=e.code)
         records, counts = translate_tracking(read.orders)
-        return TrackingRead(records=records, counts={**counts, "truncated_by": read.truncated_by})
+        try:
+            check_unique(records)
+        except ConflictingRecords:
+            return TrackingRead(records=None, counts={}, zone=zone, failed="TRACKING_RECORDS_CONFLICT")
+        return TrackingRead(records=records, counts={**counts, "truncated_by": read.truncated_by}, zone=zone)
 
     def _record_failed(self, sync_id: str, conn: Connection, code: str, session: ShopifySession) -> None:
         payload = {"sync_id": sync_id, "client_id": conn.client_id, "reason": code,
@@ -390,13 +410,20 @@ class StoreService:
 
 
 def _add_tracking(hashed: dict, tracking: TrackingRead, now: datetime) -> None:
-    """Lane Q: the tracking records (when read) and the check's coverage row and counts, into a snapshot being built."""
+    """Lane Q: the tracking records (when read) and the check's coverage row and counts, into a snapshot being built.
+    The snapshot's ``tracking`` carries the store's zone so the detect route draws the same store days (Q-T2)."""
     coverage = hashed["coverage"]
+    if tracking.zone_problem is not None:
+        coverage["agents"][TRACKING_AGENT_ID] = tracking_timezone_entry(tracking.zone_problem)
+        coverage["tracking"] = {**tracking.zone, "read_failed": None, "reason_not_judged": tracking.zone_problem}
+        return
     if tracking.records is None:
         coverage["agents"][TRACKING_AGENT_ID] = tracking_read_failed(tracking.failed or "STORE_RESPONSE_INVALID")
         coverage["tracking"] = {"read_failed": tracking.failed}
         return
-    row, facts = tracking_coverage(tracking.records, now)
+    zone = str(tracking.zone["store_timezone"])
+    row, facts = tracking_coverage(tracking.records, now, zone)
     coverage["agents"][TRACKING_AGENT_ID] = row
-    coverage["tracking"] = {**tracking.counts, **facts, "read_failed": None}
-    hashed["tracking"] = {"as_of": now.isoformat(), "records": [r.model_dump(mode="json") for r in tracking.records]}
+    coverage["tracking"] = {**tracking.counts, **facts, **tracking.zone, "read_failed": None}
+    hashed["tracking"] = {"as_of": now.isoformat(), "store_timezone": zone,
+                          "records": [r.model_dump(mode="json") for r in tracking.records]}

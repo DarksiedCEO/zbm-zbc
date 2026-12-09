@@ -50,6 +50,7 @@ from fixtures_loader import (
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
+from zbm_schema.store_zone import DEFAULT_TIMEZONE, TIMEZONE_MAX_CHARS, TIMEZONE_PATTERN, resolve_timezone
 from zbm_schema.tracking import TrackingRecord
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
@@ -395,6 +396,17 @@ class TrackingLeaksRequest(BaseModel):
     client_id: ClientId
     as_of: AwareDatetime
     tracking: list[TrackingRecord] = Field(max_length=MAX_BATCH_ITEMS)
+    # Q-T2: the store's IANA zone (the snapshot's ``tracking.store_timezone``); store days are drawn in it. UTC when
+    # absent (a store with no registered zone); a name this service cannot resolve is refused (422).
+    store_timezone: str = Field(default=DEFAULT_TIMEZONE, min_length=1, max_length=TIMEZONE_MAX_CHARS,
+                                pattern=TIMEZONE_PATTERN)
+
+    @field_validator("store_timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        if resolve_timezone(value) is None:
+            raise ValueError("store_timezone is not an IANA time zone this service can resolve")
+        return value
 
     @field_validator("tracking")
     @classmethod
@@ -632,7 +644,8 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
 def detect_tracking_leaks(req: TrackingLeaksRequest = Depends(wire_body(TrackingLeaksRequest))) -> Response:
     """docs/rr/tracking-leaks.md: the day a store's own visit data broke, or its direct/unknown share surged, against
     its own earlier weeks. Read-only, no side effect, never a dollar figure. One batch (group "store")."""
-    detect = functools.partial(tracking_leaks.detect, client_id=req.client_id, as_of=req.as_of)
+    detect = functools.partial(tracking_leaks.detect, client_id=req.client_id, as_of=req.as_of,
+                               store_timezone=req.store_timezone)
     return _findings_json(_run_agent(detect, req.tracking, "tracking", group_by=lambda _r: "store"))
 
 

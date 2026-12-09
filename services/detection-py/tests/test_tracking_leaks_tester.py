@@ -222,7 +222,6 @@ def test_a_midnight_utc_break_keeps_one_id_for_a_month_of_daily_reads(client, ma
     assert sorted(i for v in seen.values() for i in v) == list(range(30))
 
 
-@pytest.mark.xfail(strict=True, reason="Q-T1: the named day (and so the finding id) moves between daily reads")
 def test_a_break_inside_a_utc_day_keeps_one_id_across_daily_reads(client, make_store):
     """A theme published at 12:00 UTC (or at a US store's local midnight, 07:00/08:00 UTC) leaves one mixed UTC day.
     Whether that day or the next is named depends on how many days follow the break, so a daily scan names
@@ -259,14 +258,12 @@ def _rolling_labels(records: list[TrackingRecord], first: datetime, reads: int) 
     return seen
 
 
-@pytest.mark.xfail(strict=True, reason="Q-T1: day-to-day noise moves the argmax day; the id changes")
 def test_a_clean_midnight_break_in_noisy_data_keeps_one_id():
     """Seed 0: a clean 00:00 UTC break, real-looking noise, 50 daily reads: 2026-09-01 and 2026-08-31 both named."""
     seen = _rolling_labels(_noisy(100, BREAK), BREAK + timedelta(days=1, hours=9), 50)
     assert len(seen) == 1, {k[:2]: (v[0], v[-1], len(v)) for k, v in seen.items()}
 
 
-@pytest.mark.xfail(strict=True, reason="Q-T1: a gradual decay is reported under a new day/id on many reads")
 def test_a_gradual_decay_is_one_finding_not_one_per_read():
     """Visit data fading from 90% to 10% over 40 days: one ongoing problem, but daily reads name many days."""
     rng = random.Random(5)
@@ -286,7 +283,6 @@ def test_a_gradual_decay_is_one_finding_not_one_per_read():
 
 # ---- 2. UTC day vs the store's day ----------------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Q-T2: days are UTC; a store off UTC is told a day it changed nothing")
 @pytest.mark.parametrize("zone,days_after", [("America/Los_Angeles", 6), ("Asia/Tokyo", 48)])
 def test_a_store_is_told_its_own_local_day(zone, days_after):
     """The store changes its theme at local midnight on 2026-09-01 (Los Angeles: 07:00 UTC; Tokyo: 15:00 UTC the
@@ -376,7 +372,6 @@ def _stationary(seed: int, per_day: int, p: float, as_of: datetime) -> list[Trac
 STATIONARY_SEED = 8                    # 5 of seeds 0-299 fire (1.7% of steady stores on one read)
 
 
-@pytest.mark.xfail(strict=True, reason="Q-T3: no significance test; a steady small store is told its tracking broke")
 def test_a_steady_small_store_gets_no_break():
     """2 web orders a day, 55% with visit data every day (no change at all). Seeded: the noise alone passes every
     guard on one day."""
@@ -428,7 +423,6 @@ def test_a_break_anywhere_in_the_window_with_enough_orders_is_found(client, make
     assert [(e, p) for e, p, _ in labels(s)] == [("store-visit-data", brk.date().isoformat())]
 
 
-@pytest.mark.xfail(strict=True, reason="Q-T1: a fresh break is first named on the day BEFORE it, then moves")
 def test_a_break_two_days_old_is_not_named_on_a_day_before_it(client, make_store):
     """Break 2026-10-23 00:00 UTC, read 2026-10-24 12:00: the break day itself cannot be judged yet (3 days needed),
     but 2026-10-22 (fully tracked) passes every guard because its 'since' mixes one good day with the bad ones; the
@@ -577,7 +571,6 @@ def test_a_bad_tracking_answer_is_not_covered_and_the_orders_read_stands(client,
     assert next(a for a in rep["agents"] if a["agent_id"] == AGENT)["covered"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="Q-T4: an answer missing a requested field is accepted as 'no visit data'")
 def test_an_answer_missing_the_requested_journey_field_is_refused_not_read_as_a_break(client, make_store):
     """The newest pages come back without ``customerJourneySummary`` at all (not null: absent). The parser fills
     the default (None = no visit data), so a malformed answer becomes a TQ-1 'break' on a covered row."""
@@ -593,7 +586,6 @@ def test_an_answer_missing_the_requested_journey_field_is_refused_not_read_as_a_
     assert s["store_coverage"]["tracking"].get("read_failed") == "STORE_RESPONSE_INVALID", labels(s)
 
 
-@pytest.mark.xfail(strict=True, reason="Q-T5: a conflicting duplicate in the tracking answer fails the WHOLE sync")
 def test_a_conflicting_duplicate_in_the_tracking_answer_loses_only_the_tracking_check(client, make_store):
     """Shopify answers one order twice with different visit data (e.g. its journey became ready between two pages).
     Spec: a failed tracking read leaves the orders read standing. Actual: ``_unique`` raises inside ``_build`` and

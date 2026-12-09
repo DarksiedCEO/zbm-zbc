@@ -31,6 +31,10 @@ type StoreSnapshot struct {
 	// wire. Both empty when the snapshot carries no tracking records.
 	TrackingAsOf    string          `json:"-"`
 	TrackingRecords json.RawMessage `json:"-"`
+	// TrackingTimezone is the store's IANA zone the records' days are drawn
+	// in (Q-T2), forwarded unchanged; empty when the snapshot names none (the
+	// route then uses UTC). Never on the wire.
+	TrackingTimezone string `json:"-"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -145,6 +149,10 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 // writes the snapshot's taken_at in isoformat).
 var trackingAsOfRE = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
 
+// trackingZoneRE: the shape of an IANA zone name (detection-py's
+// TIMEZONE_PATTERN, at most 64 characters); detection-py resolves it.
+var trackingZoneRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]{0,63}(/[A-Za-z0-9_+-]{1,63}){0,2}$`)
+
 // checkTracking validates the shape the scan relies on when a snapshot
 // carries tracking records (Lane Q): an object with an as_of instant and a
 // JSON array of at most MaxSnapshotOrders records. Absent or null: nothing
@@ -155,8 +163,9 @@ func checkTracking(snap *StoreSnapshot) error {
 		return nil
 	}
 	var t struct {
-		AsOf    *string         `json:"as_of"`
-		Records json.RawMessage `json:"records"`
+		AsOf     *string         `json:"as_of"`
+		Records  json.RawMessage `json:"records"`
+		Timezone *string         `json:"store_timezone"`
 	}
 	if snap.Tracking[0] != '{' || json.Unmarshal(snap.Tracking, &t) != nil {
 		return fmt.Errorf("%w: tracking is not an object", ErrBadSnapshot)
@@ -171,6 +180,12 @@ func checkTracking(snap *StoreSnapshot) error {
 	if len(items) > MaxSnapshotOrders {
 		return fmt.Errorf("%w: %d tracking records", ErrBadSnapshot, len(items))
 	}
+	if t.Timezone != nil && !trackingZoneRE.MatchString(*t.Timezone) {
+		return fmt.Errorf("%w: tracking.store_timezone is not a zone name", ErrBadSnapshot)
+	}
 	snap.TrackingAsOf, snap.TrackingRecords = *t.AsOf, t.Records
+	if t.Timezone != nil {
+		snap.TrackingTimezone = *t.Timezone
+	}
 	return nil
 }

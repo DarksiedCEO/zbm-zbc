@@ -230,15 +230,18 @@ type trackingLeaksRequest struct {
 	ClientID string          `json:"client_id"`
 	AsOf     string          `json:"as_of"`
 	Tracking json.RawMessage `json:"tracking"`
+	// StoreTimezone: the snapshot's tracking.store_timezone (Q-T2); omitted
+	// when the snapshot names none.
+	StoreTimezone string `json:"store_timezone,omitempty"`
 }
 
 // DetectTrackingLeaks runs the tracking agent on a snapshot's records (at most
 // 1,000, the snapshot's own order cap). One request: each rule compares the
 // store's days with its own earlier weeks over the whole read.
-func (c *DetectionClient) DetectTrackingLeaks(ctx context.Context, clientID, asOf string, records json.RawMessage) ([]Finding, error) {
+func (c *DetectionClient) DetectTrackingLeaks(ctx context.Context, clientID, asOf, storeTimezone string, records json.RawMessage) ([]Finding, error) {
 	var out findingsResponse
 	err := c.doJSON(ctx, http.MethodPost, "/agents/tracking-leaks/detect",
-		trackingLeaksRequest{ClientID: clientID, AsOf: asOf, Tracking: records}, &out)
+		trackingLeaksRequest{ClientID: clientID, AsOf: asOf, Tracking: records, StoreTimezone: storeTimezone}, &out)
 	return out.Findings, err
 }
 

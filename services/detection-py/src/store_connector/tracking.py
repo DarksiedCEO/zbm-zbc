@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime
 
-from agents.tracking_leaks import coverage_facts       # the check's own rules decide what it could judge
+from agents.tracking_leaks import ConflictingRecords, coverage_facts, unique_records  # the check's own rules
 
 from zbm_schema.tracking import AGENT_ID, Channel, Journey, TrackingRecord, VisitSource
 
@@ -60,7 +60,8 @@ def to_record(n: m.TrackingOrderNode) -> TrackingRecord:
 
 
 def translate_tracking(nodes: list) -> tuple[list[TrackingRecord], dict]:
-    """(records, counts) for every order read; test and cancelled orders are counted, not kept."""
+    """(records, counts) for every order read; test and cancelled orders are counted, not kept. One record per node:
+    whether two nodes are one order is the caller's to check (``check_unique``)."""
     records: list[TrackingRecord] = []
     left_out: Counter = Counter()
     for n in nodes:
@@ -85,30 +86,71 @@ COVERED_WHY = ("each online-store order's visit data (whether Shopify recorded w
                "the ad platforms' own pixels (Meta, Google, TikTok) are not read")
 NOT_JUDGED_WHY = {
     "no_web_orders": "no online-store order in the read carried a judgeable visit record",
+    "no_visit_data": "no online-store order in the read carried Shopify's visit data",
     "too_few_orders": ("no day in the read had enough online-store orders both in the 28 days before it and after it "
                        "to compare (at least 30 before and 20 after, over at least 3 days, 5 in the last 7 days)"),
     "baseline_untracked": ("before every day that could be compared, fewer than half of the online-store orders "
                            "carried Shopify's visit data, so a break cannot be told apart from a store that never "
                            "had it"),
+    "baseline_mostly_direct": ("before every day that could be compared, more than two thirds of the visits Shopify "
+                               "recorded were already direct or unknown, so a surge could not show"),
 }
+RULE_NAMES = {"visit_data": "missing visit data (TQ-1)", "direct_share": "a direct/unknown surge (TQ-2)"}
 READ_FAILED_WHY = ("the store's visit data could not be read ({code}), so this check could not look; the rest of the "
                    "read is unaffected")
+# Q-T5: the read answered, but its records could not be used; the orders read stands.
+RECORDS_UNUSABLE_WHY = {
+    "TRACKING_RECORDS_CONFLICT": ("the store answered one order twice with different visit data "
+                                  "(TRACKING_RECORDS_CONFLICT), so this check could not look; the rest of the read is "
+                                  "unaffected"),
+}
+# Q-T2: store days are drawn in the store's registered time zone (UTC when none is registered), never the server's.
+TIMEZONE_WHY = {
+    "timezone_malformed": ("the registered store time zone is not a well-formed IANA time zone name, so store days "
+                           "cannot be drawn and the visit data was not read; fix the registration's store_timezone"),
+    "timezone_unresolved": ("the registered store time zone is not in this service's time zone database, so store "
+                            "days cannot be drawn and the visit data was not read; fix the registration's "
+                            "store_timezone"),
+}
 
 
-def coverage_entry(records: list[TrackingRecord], as_of: datetime) -> tuple[dict, dict]:
+def check_unique(records: list[TrackingRecord]) -> None:
+    """Q-T5: raise ``ConflictingRecords`` when one order was answered twice with different records (an exact repeat
+    is fine: the check counts it once). The caller makes the check NOT COVERED; the orders read stands."""
+    unique_records(records)
+
+
+def coverage_entry(records: list[TrackingRecord], as_of: datetime, store_timezone: str) -> tuple[dict, dict]:
     """(the agent's coverage row, the judgement facts) from the check's own rules, so a check the report calls
-    covered is one that judged at least one day, and a check it calls NOT COVERED produced no finding."""
-    facts = coverage_facts(records, as_of)
-    if facts["days_judged_visit_data"] or facts["days_judged_direct_share"]:
-        why = (f"{COVERED_WHY}; {facts['days_judged_visit_data']} days judged for missing visit data and "
-               f"{facts['days_judged_direct_share']} for a direct/unknown surge")
+    covered is one that judged at least one day, and a check it calls NOT COVERED produced no finding.
+
+    Q-T6: COVERED only when BOTH rules judged at least one day. When only one did, the row stays ``covered`` (that
+    rule's findings are real) but carries ``partly: true`` and says which rule could not judge and why."""
+    facts = coverage_facts(records, as_of, store_timezone)
+    judged = {"visit_data": facts["days_judged_visit_data"], "direct_share": facts["days_judged_direct_share"]}
+    if not any(judged.values()):
+        return {"covered": False, "why": NOT_JUDGED_WHY[facts["reason_not_judged"]]}, facts
+    why = (f"{COVERED_WHY}; store days in {store_timezone}; {judged['visit_data']} days judged for missing visit "
+           f"data and {judged['direct_share']} for a direct/unknown surge")
+    missing = [k for k, v in judged.items() if not v]
+    if not missing:
         return {"covered": True, "why": why}, facts
-    return {"covered": False, "why": NOT_JUDGED_WHY[facts["reason_not_judged"]]}, facts
+    key = missing[0]
+    reason = facts[f"reason_not_judged_{key}"]
+    return {"covered": True, "partly": True,
+            "why": f"PARTLY: {why}; {RULE_NAMES[key]} was not judged: {NOT_JUDGED_WHY[reason]}"}, facts
 
 
 def read_failed_entry(code: str) -> dict:
     """The agent's coverage row when the tracking read failed: NOT COVERED, never a clean zero."""
-    return {"covered": False, "why": READ_FAILED_WHY.format(code=code)}
+    why = RECORDS_UNUSABLE_WHY.get(code) or READ_FAILED_WHY.format(code=code)
+    return {"covered": False, "why": why}
 
 
-__all__ = ["AGENT_ID", "coverage_entry", "read_failed_entry", "to_record", "translate_tracking"]
+def timezone_entry(reason: str) -> dict:
+    """The agent's coverage row when the store's registered zone cannot be used: NOT COVERED, with the reason."""
+    return {"covered": False, "why": TIMEZONE_WHY[reason]}
+
+
+__all__ = ["AGENT_ID", "ConflictingRecords", "check_unique", "coverage_entry", "read_failed_entry", "timezone_entry", "to_record",
+           "translate_tracking"]

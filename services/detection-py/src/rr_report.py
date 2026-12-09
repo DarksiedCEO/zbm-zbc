@@ -27,6 +27,8 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+from zbm_schema.store_zone import TIMEZONE_PATTERN
+
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
     "affiliate-coupon-extension-v1": "Affiliate commission on coupon-driven orders",
@@ -219,6 +221,8 @@ def build_report(scan: dict) -> dict:
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
                  "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
+        if agent_id in TRACKING_AGENT_TITLES and c["covered"] and c.get("partly") is True:
+            entry["partly"] = True          # Q-T6: one of the check's two rules could not judge (why says which)
         agents.append(entry)
         if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
@@ -296,6 +300,8 @@ def render_markdown(rep: dict) -> str:
           "Estimated in window | Modeled in window |", "|---|---|---|---|---|---|"]
     for a in rep["agents"]:
         cov = "yes" if a["covered"] else f"NOT COVERED — {_md(a['why'])}"
+        if a["covered"] and a.get("partly"):
+            cov = f"PARTLY — {_md(a['why'])}"
         obs = _fmt(Decimal(a["observed_usd_in_window"])) if a["observed_usd_in_window"] else "—"
         est = f"est. {_fmt(Decimal(a['estimated_usd_in_window']))}" if a["estimated_usd_in_window"] else "—"
         mod = f"est. {_fmt(Decimal(a['modeled_usd_in_window']))}" if a.get("modeled_usd_in_window") else "—"
@@ -337,6 +343,9 @@ def _tracking_lines(tc: dict | None) -> list[str]:
     def n(v: object) -> int:
         return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
+    if tc.get("reason_not_judged") in ("timezone_malformed", "timezone_unresolved"):
+        return ["- The tracking check did not read the store's visit data: the store's registered time zone cannot "
+                "be used; it is listed as NOT COVERED below."]
     if tc.get("read_failed"):
         code = tc["read_failed"] if re.fullmatch(r"[A-Z][A-Z_]{1,63}", str(tc["read_failed"])) else "unrecognised"
         return [f"- The tracking check could not read the store's visit data (`{code}`); it is listed as NOT COVERED "
@@ -348,6 +357,10 @@ def _tracking_lines(tc: dict | None) -> list[str]:
             f"not finished.")
     if tc.get("truncated_by"):
         line += f" Its read stopped at the {_md(str(tc['truncated_by']).replace('_', ' '))} limit."
+    zone = tc.get("store_timezone")
+    if isinstance(zone, str) and re.fullmatch(TIMEZONE_PATTERN, zone):          # Q-T2: which days were judged
+        basis = "registered for the store" if tc.get("timezone_source") == "registration" else "none registered"
+        line += f" Days are the store's days in {zone} ({basis})."
     return [line]
 
 

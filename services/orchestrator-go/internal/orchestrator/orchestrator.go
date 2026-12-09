@@ -439,9 +439,9 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 	// Without them the agent does not run, so fixture scans and other store
 	// scans run the same agents as before.
 	if snap != nil && snap.Tracking != nil {
-		asOf, records := snap.TrackingAsOf, snap.TrackingRecords
+		asOf, zone, records := snap.TrackingAsOf, snap.TrackingTimezone, snap.TrackingRecords
 		agents = append(agents, agentCall{"tracking-leaks-v1", func(ctx context.Context) ([]client.Finding, error) {
-			return d.DetectTrackingLeaks(ctx, tenant, asOf, records)
+			return d.DetectTrackingLeaks(ctx, tenant, asOf, zone, records)
 		}})
 	}
 

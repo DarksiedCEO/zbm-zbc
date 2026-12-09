@@ -187,33 +187,36 @@ TRACKING_FORBIDDEN_FIELDS = ("landingPage", "landingPageHtml", "referrerUrl", "r
                              "sourceDescription", "occurredAt", "id")
 
 
+# Q-T4: every field TRACKING_QUERY asks for is REQUIRED (no default), though most may be null. Shopify answers a
+# requested field with a value or null, never by leaving it out; an answer that leaves one out is not the expected
+# response and is refused (STORE_RESPONSE_INVALID -> the check is NOT COVERED), never read as "no visit data".
 class UtmParameters(_Node):
     """The two UTM fields the check reads: whether the visit was tagged, never what the tag said beyond that."""
-    source: str | None = Field(default=None, max_length=255)
-    medium: str | None = Field(default=None, max_length=255)
+    source: str | None = Field(max_length=255)
+    medium: str | None = Field(max_length=255)
 
 
 class CustomerVisitNode(_Node):
     """One visit (``CustomerVisit``): its named source and UTM tags only."""
-    source: str | None = Field(default=None, max_length=255)
-    utmParameters: UtmParameters | None = None
+    source: str | None = Field(max_length=255)
+    utmParameters: UtmParameters | None
 
 
 class JourneySummaryNode(_Node):
     """``Order.customerJourneySummary``: ``ready`` false means Shopify has not finished building it."""
     ready: bool
-    firstVisit: CustomerVisitNode | None = None
-    lastVisit: CustomerVisitNode | None = None
+    firstVisit: CustomerVisitNode | None
+    lastVisit: CustomerVisitNode | None
 
 
 class TrackingOrderNode(_Node):
-    """An order read with TRACKING_QUERY: exactly the fields it asks for, nothing else."""
+    """An order read with TRACKING_QUERY: exactly the fields it asks for, nothing else, none left out."""
     legacyResourceId: str = Field(pattern=r"^[0-9]{1,20}$")
     createdAt: AwareDatetime
-    cancelledAt: AwareDatetime | None = None
+    cancelledAt: AwareDatetime | None
     test: bool
-    sourceName: str | None = Field(default=None, max_length=255)
-    customerJourneySummary: JourneySummaryNode | None = None
+    sourceName: str | None = Field(max_length=255)
+    customerJourneySummary: JourneySummaryNode | None
 
 
 class TrackingOrdersConnection(_Node):

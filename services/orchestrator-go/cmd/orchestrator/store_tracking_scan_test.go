@@ -214,3 +214,49 @@ func TestStoreTracking_MalformedValuesRefuseTheSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// Q-T2: the snapshot's tracking.store_timezone reaches the detect route
+// unchanged (store days are drawn in it there); absent, the field is not
+// sent (the route then uses UTC); a value that is not a zone name refuses the
+// snapshot with nothing run or written.
+func TestStoreTracking_StoreTimezoneIsForwardedUnchanged(t *testing.T) {
+	for _, tc := range []struct{ tracking, want string }{
+		{`{"as_of":"` + tqAsOf + `","store_timezone":"America/Los_Angeles","records":` + tqRecordsJSON + `}`,
+			"America/Los_Angeles"},
+		{tqTracking(tqAsOf, tqRecordsJSON), ""},
+	} {
+		inner, led, f := newFakeDetection(), newMemLedger(), &tqDetection{}
+		inner.stores["acme"] = [2]string{"200", tqSnapshotBody("acme", tc.tracking)}
+		srv := tqServer(t, inner, f, led)
+		if code, _, body := scan(t, srv, "?client_id=acme"); code != http.StatusOK {
+			t.Fatalf("scan = %d %s", code, body)
+		}
+		if len(f.bodies) != 1 {
+			t.Fatalf("requests %d", len(f.bodies))
+		}
+		var sent map[string]json.RawMessage
+		if err := json.Unmarshal(f.bodies[0], &sent); err != nil {
+			t.Fatal(err)
+		}
+		raw, ok := sent["store_timezone"]
+		if tc.want == "" {
+			if ok {
+				t.Fatalf("store_timezone sent without one in the snapshot: %s", f.bodies[0])
+			}
+			continue
+		}
+		if string(raw) != `"`+tc.want+`"` {
+			t.Fatalf("store_timezone %s, want %q", raw, tc.want)
+		}
+	}
+	for name, zone := range map[string]string{"number": `1`, "path": `"../etc/passwd"`, "spaces": `"Los Angeles"`} {
+		inner, led, f := newFakeDetection(), newMemLedger(), &tqDetection{}
+		tracking := `{"as_of":"` + tqAsOf + `","store_timezone":` + zone + `,"records":` + tqRecordsJSON + `}`
+		inner.stores["acme"] = [2]string{"200", tqSnapshotBody("acme", tracking)}
+		srv := tqServer(t, inner, f, led)
+		code, _, out := scan(t, srv, "?client_id=acme")
+		if code == http.StatusOK || len(f.bodies) != 0 || len(led.snapshot()) != 0 {
+			t.Fatalf("%s: scan = %d (%d requests) %s", name, code, len(f.bodies), out)
+		}
+	}
+}
