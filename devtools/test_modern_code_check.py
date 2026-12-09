@@ -184,6 +184,18 @@ class RoundOneEvasions(unittest.TestCase):
         src = "import random\ndef backoff():\n    n = random.random()\n    return n * 2\n"
         self.assertEqual(py(src), [])
 
+    def test_round_two_forms(self):
+        self.assertEqual(py("import datetime\ndt = datetime.datetime\ndt.utcnow()\n"), ["M1-naive-utc"])
+        self.assertEqual(py("import requests\nhttp = requests\nhttp.get(u)\n"), ["M8-no-timeout"])
+        self.assertEqual(py("import hashlib\nh = hashlib\nh.md5(b'x')\n"), ["M5-weak-hash"])
+        self.assertEqual(py("import datetime\ngetattr(datetime.datetime, 'utc' + 'now')()\n"), ["M1-naive-utc"])
+        self.assertEqual(py("import urllib3\nurllib3.PoolManager(cert_reqs='CERT_NONE')\n"), ["M7-tls-unverified"])
+        self.assertEqual(py("import urllib3\nurllib3.PoolManager(cert_reqs='CERT_REQUIRED')\n"), [])
+        self.assertEqual(py("import random\npicked_user_id = random.choice(user_ids)\n"), [])
+        self.assertEqual(py("import random, string\nsession_id = ''.join(random.choices(string.ascii_letters))\n"),
+                         ["M4-insecure-random"])
+        self.assertEqual(py("import random\napi_key = random.choice(keys)\n"), ["M4-insecure-random"])
+
     def test_go_forms(self):
         dot = 'package x\n\nimport . "math/rand"\n\nfunc NewSecret() int64 { return Int63() }\n'
         self.assertEqual(rules_of(mcc.check_go("a.go", dot)), ["M22-go-math-rand"])

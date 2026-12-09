@@ -5,39 +5,19 @@ Standard library only. Python is read with ``ast`` (import aliases resolved, so 
 D.utcnow()`` is found); Go and ``go.mod`` are read line by line (no Go parser in the standard library); TOML with
 ``tomllib``. Every rule states, in ``RULES``, the security or correctness reason it exists.
 
-Modes
-  check --base REV   ratchet. Fails (exit 1) on
-                     * an error-class finding on a line changed since REV (``git diff REV`` against the working tree,
-                       plus untracked files) — new code must be clean, also when it touches an old line; only an
-                       allowlist entry carrying ``approved_by`` (a named, signed exception) covers a changed line;
-                     * an error-class finding anywhere that the allowlist does not cover (debt that is not recorded);
-                     * with ``--strict-allowlist``: an allowlist entry that covers more than exists now (debt was paid:
-                       shrink the file with ``report --write-allowlist``), and an entry added since REV without
-                       ``approved_by`` (the allowlist may only grow with a named approval).
-                     Warning-class findings (M13, M14) are printed for changed lines only and never fail.
-  report             the debt list: every finding, with counts per rule and per service. ``--write-allowlist``
-                     regenerates devtools/modern_code_allowlist.json from the current error-class findings, keeping
-                     the reason and approval of entries that still match.
+Modes (details, limits and the relation to hygiene_check.py's L1-L5, which no rule here repeats: docs/ci.md,
+"2026 code harness")
+  check --base REV   ratchet; exit 1 on an error-class finding on a line changed since REV (working tree and
+                     untracked files; debt the base version of the file already had on the same line text, moved or
+                     re-indented, is not new) unless an allowlist entry with ``approved_by`` covers it; on any other
+                     finding the allowlist does not cover; on a changed file that cannot be checked (M0); and with
+                     ``--strict-allowlist`` on stale entries and on entries grown since REV without ``approved_by``.
+                     Warnings (M13, M14) are printed for changed lines only and never fail.
+  report             the debt list with counts per rule and per service, and stale entries; ``--write-allowlist``
+                     regenerates devtools/modern_code_allowlist.json, keeping reasons and approvals.
 
-Output: a failure is printed as ``HYGIENE <rule> <path>:<line>: <detail>`` (the form devtools/ci_annotate.py turns into
-a check-run annotation); a warning as ``MODERN-WARN <rule> <path>:<line>: <detail>``. Exit 0 clean, 1 violations,
-2 usage or environment error (unresolvable base, missing or malformed allowlist): it fails closed.
-
-Relation to devtools/hygiene_check.py: its rules L1-L5 are test hygiene (wall clock, ports, test counts, shared
-files, CI order); none of them is repeated here, and no rule here is repeated there. The acceptance bar's banned
-constructs (eval, exec, pickle.loads, shell=True) had no automated check before this file: they are M9-M11 here,
-and the allowlist with ``approved_by`` is the "signed allowlist" the bar names.
-
-What this cannot see (stated, not fixed): a receiver whose type is not resolvable statically (an HTTP session
-handed in as a parameter or stored on an attribute; ``rng = random.Random(); rng.choice(...)``) — a name bound in
-the same module to ``requests.Session()`` is followed; a value that reaches a security name through more than one
-local, an attribute or a container (M4); names built at run time for getattr/import; Go rules are line patterns.
-A call whose ``**`` argument is not a dict literal (or a name bound once to one) fails M8 closed. Known-vulnerability
-lookups (pip-audit, cargo audit, npm audit) need the network and run in CI's audit-* jobs, not here; release dates
-(M41) are known offline only for packages recorded in a ``uv.lock`` (its ``upload-time``), so pins elsewhere are
-counted as "date unknown" in ``report``. A finding on a changed line is new unless the base version of the same
-file (or its rename source) had the same rule on the same stripped line text: moving or re-indenting debt is not
-new, editing it or copying it is.
+Output: ``HYGIENE <rule> <path>:<line>: <detail>`` per failure (devtools/ci_annotate.py annotates it),
+``MODERN-WARN ...`` per warning. Exit 0 clean, 1 violations, 2 usage or environment error: it fails closed.
 """
 
 from __future__ import annotations
@@ -151,6 +131,14 @@ RANDOM_FUNCS = {"random", "randint", "randrange", "choice", "choices", "sample",
 SECURITY_WORDS = {"token", "tokens", "secret", "secrets", "nonce", "salt", "password", "passwd", "pwd", "otp",
                   "csrf", "key", "keys", "apikey", "session", "sid", "id", "ids", "uuid", "guid", "idempotency",
                   "signature", "sig", "pin", "iv", "challenge", "verifier", "credential", "credentials", "auth"}
+# choice/choices/sample/shuffle over an existing collection SELECT (sampling user ids is not making a secret); over
+# an alphabet they GENERATE. A selection is flagged only when it lands in a name of this stronger set.
+RANDOM_SELECTION = {"choice", "choices", "sample", "shuffle"}
+STRONG_SECURITY_WORDS = {"token", "tokens", "secret", "secrets", "nonce", "salt", "password", "passwd", "pwd", "otp",
+                         "csrf", "key", "keys", "apikey", "iv", "challenge", "verifier", "credential", "credentials",
+                         "signature", "sig"}
+ALPHABET_WORDS = {"alphabet", "chars", "charset", "characters", "letters", "digits", "hexdigits", "printable",
+                  "punctuation", "symbols", "alnum"}
 WEAK_HASHES = {"md5", "sha1", "md4", "md5-sha1"}
 YAML_UNSAFE_FUNCS = {"yaml.unsafe_load", "yaml.unsafe_load_all", "yaml.full_load", "yaml.full_load_all"}
 YAML_SAFE_LOADERS = {"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"}
@@ -237,6 +225,9 @@ REFERENCE_RULES: dict[str, str] = {
     "tempfile.mktemp": "M12-mktemp", "os.system": "M9-shell", "os.popen": "M9-shell",
     **{q: "M11-pickle" for q in PICKLE_FUNCS}, **{q: "M6-unsafe-yaml" for q in YAML_UNSAFE_FUNCS},
 }
+# getattr(<these>, <computed name>) can reach a flagged attribute without naming it: fail closed under that rule.
+GETATTR_GUARDED = {"datetime.datetime": "M1-naive-utc", "hashlib": "M5-weak-hash", "pickle": "M11-pickle",
+                   "tempfile": "M12-mktemp", "yaml": "M6-unsafe-yaml", "os": "M9-shell", "subprocess": "M9-shell"}
 DYNAMIC_IMPORTS = {"builtins.__import__", "importlib.import_module", "importlib.__import__"}
 HMAC_FUNCS = {"hmac.new": 2, "hmac.digest": 2, "hmac.HMAC": 2}
 SESSION_FACTORIES = {"requests.Session", "requests.session", "requests.sessions.Session"}
@@ -262,8 +253,15 @@ class _PyVisitor(ast.NodeVisitor):
         # names whose every binding is the literal False / one dict literal (M7 through a name or **OPTS)
         self.false_names = {n for n, vs in values.items() if vs and all(_is_const(v, False) for v in vs)}
         self.dict_names = {n: vs[0] for n, vs in values.items() if len(vs) == 1 and _dict_like(vs[0])}
+        # ``dt = datetime.datetime`` / ``http = requests``: a name bound once to an imported dotted name is an alias
+        for _ in range(3):
+            for n, vs in values.items():
+                if len(vs) == 1 and isinstance(vs[0], (ast.Name, ast.Attribute)) and n not in self.aliases:
+                    target = self.qual(vs[0])
+                    if target and not target.startswith(("builtins.", "local.")):
+                        self.aliases[n] = target
         self.session_names: set[str] = set()
-        self.random_names: set[tuple[ast.AST | None, str]] = set()
+        self.random_names: dict[tuple[ast.AST | None, str], set[str]] = {}
         for node in ast.walk(tree):
             self._bind_pass(node)
 
@@ -303,7 +301,8 @@ class _PyVisitor(ast.NodeVisitor):
             if q in SESSION_FACTORIES:
                 self.session_names.add(target.id)
             elif q and q.rpartition(".")[0] == "random" and q.rpartition(".")[2] in RANDOM_FUNCS:
-                self.random_names.add((self._function_of(node), target.id))
+                self.random_names[(self._function_of(node), target.id)] = self._random_words(
+                    value, q.rpartition(".")[2])
 
     # ------------------------------------------------------------------------------------------------ helpers
     def add(self, rule: str, node: ast.AST, detail: str) -> None:
@@ -410,9 +409,10 @@ class _PyVisitor(ast.NodeVisitor):
         """A reference (not a call) to a flagged callable; M4 a random draw reaching a security name."""
         if isinstance(node.ctx, ast.Load):
             self._reference(node)
-            if (self._function_of(node), node.id) in self.random_names:
+            words = self.random_names.get((self._function_of(node), node.id))
+            if words:
                 name = self._bound_name(node)
-                if name and name_tokens(name) & SECURITY_WORDS:
+                if name and name_tokens(name) & words:
                     self.add("M4-insecure-random", node, f"a random-module draw ({node.id}) feeds {name!r}: use "
                              "secrets / uuid4")
 
@@ -479,7 +479,7 @@ class _PyVisitor(ast.NodeVisitor):
         q = self.qual(node.func)
         if q:
             for check in (self._time_and_loop, self._random, self._hash, self._yaml, self._tls, self._timeout,
-                          self._shell, self._eval_pickle_tmp, self._float_money_call):
+                          self._shell, self._eval_pickle_tmp, self._float_money_call, self._computed_getattr):
                 check(node, q)
         self.generic_visit(node)
 
@@ -497,8 +497,22 @@ class _PyVisitor(ast.NodeVisitor):
         if mod != "random" or func not in RANDOM_FUNCS:
             return
         name = self._bound_name(node)
-        if name and name_tokens(name) & SECURITY_WORDS:
+        if name and name_tokens(name) & self._random_words(node, func):
             self.add("M4-insecure-random", node, f"random.{func}() feeds {name!r}: use secrets / uuid4")
+
+    def _random_words(self, node: ast.Call, func: str) -> set[str]:
+        """The names that make a draw a security value: every security word for a generated value, the strong ones
+        only for a selection from an existing collection."""
+        if func not in RANDOM_SELECTION or not node.args:
+            return SECURITY_WORDS
+        pop = node.args[0]
+        if isinstance(pop, ast.Constant) and isinstance(pop.value, str):
+            return SECURITY_WORDS
+        words: set[str] = set()
+        for sub in ast.walk(pop):
+            if isinstance(sub, (ast.Name, ast.Attribute)):
+                words |= name_tokens(sub.id if isinstance(sub, ast.Name) else sub.attr)
+        return SECURITY_WORDS if words & ALPHABET_WORDS else STRONG_SECURITY_WORDS
 
     def _bound_name(self, node: ast.AST) -> str | None:
         """The name the value of ``node`` ends up in: an assignment target, a keyword argument, a dict key, or the
@@ -580,6 +594,9 @@ class _PyVisitor(ast.NodeVisitor):
         for arg in ("verify", "verify_ssl"):
             if arg in kw and self._is_false(kw[arg]) and http_call:
                 self.add("M7-tls-unverified", node, f"{arg}=False disables certificate verification")
+        reqs = kw.get("cert_reqs")
+        if isinstance(reqs, ast.Constant) and str(reqs.value).upper() in ("CERT_NONE", "NONE") and http_call:
+            self.add("M7-tls-unverified", node, f"cert_reqs={reqs.value!r} disables certificate verification")
         if "ssl" in kw and self._is_false(kw["ssl"]) and mod == "aiohttp":
             self.add("M7-tls-unverified", node, "ssl=False disables certificate verification")
 
@@ -618,6 +635,14 @@ class _PyVisitor(ast.NodeVisitor):
         shell = next((k.value for k in node.keywords if k.arg == "shell"), None)
         if shell is not None and not _is_const(shell, False):
             self.add("M9-shell", node, f"subprocess.{func}(shell=...) runs through a shell: pass an argument list")
+
+    def _computed_getattr(self, node: ast.Call, q: str) -> None:
+        if q != "builtins.getattr" or len(node.args) < 2 or isinstance(node.args[1], ast.Constant):
+            return
+        target = self.qual(node.args[0])
+        rule = GETATTR_GUARDED.get(target or "")
+        if rule:
+            self.add(rule, node, f"getattr({target}, <computed name>): the attribute cannot be checked; name it")
 
     def _eval_pickle_tmp(self, node: ast.Call, q: str) -> None:
         if q in DYNAMIC_IMPORTS and node.args and isinstance(node.args[0], ast.Constant) \
@@ -1033,19 +1058,12 @@ class Scan:
 
 def check_text(rel: str, kind: str, text: str, read=lambda r: None) -> tuple[list[Finding], list[Pin]]:
     """Findings and exact pins of one file of a known kind (uv.lock excepted: see ``scan``)."""
-    if kind == "py":
-        return check_python(rel, text), []
-    if kind == "go":
-        return check_go(rel, text), []
-    if kind == "go.mod":
-        return check_go_mod(rel, text), []
+    if kind in ("req", "pyproject"):
+        return (check_requirements if kind == "req" else check_pyproject)(rel, text)
     if kind == "cargo":
         return check_cargo_toml(rel, text, read), []
-    if kind == "req":
-        return check_requirements(rel, text)
-    if kind == "pyproject":
-        return check_pyproject(rel, text)
-    return [], []
+    checker = {"py": check_python, "go": check_go, "go.mod": check_go_mod}.get(kind)
+    return (checker(rel, text) if checker else []), []
 
 
 def _read_text(repo: Path, rel: str) -> str | None:
@@ -1200,14 +1218,10 @@ def base_counts(repo: Path, base: str, paths: set[str], renames: dict[str, str])
 
 # ================================================================================================== allowlist
 
-ALLOW_DOC = ("Recorded debt for devtools/modern_code_check.py (Lane G, the 2026 code harness). Each entry: rule, "
-             "path, contains (the stripped first line of the construct), count (how many such findings are "
-             "covered), reason, optional approved_by (a named founder approval: only such an entry covers a line "
-             "changed since the base). Generated by `python3 devtools/modern_code_check.py report "
-             "--write-allowlist`, which keeps the reason and approval of entries that still match. `check "
-             "--strict-allowlist` fails an entry that covers more than exists (debt paid: regenerate to shrink) and "
-             "an entry added since the base without approved_by. release_date_floor: M41's floor (YYYY-MM-DD, or "
-             "null for off).")
+ALLOW_DOC = ("Recorded debt for devtools/modern_code_check.py (Lane G). Entry: rule, path, contains (stripped first "
+             "line), count, reason, optional approved_by (named founder approval; only it covers a changed line). "
+             "Regenerate with `modern_code_check.py report --write-allowlist` (keeps reasons and approvals). "
+             "release_date_floor: M41's floor (YYYY-MM-DD or null). See docs/ci.md, '2026 code harness'.")
 
 
 class AllowlistError(Exception):

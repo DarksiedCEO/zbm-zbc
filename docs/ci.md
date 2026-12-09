@@ -275,7 +275,12 @@ does not cover; `--strict-allowlist` also fails an entry that covers more than e
 base without `approved_by`. `report` prints the debt with counts per rule and per service; `report
 --write-allowlist` regenerates the file, keeping reasons and approvals. No rule repeats L1-L5. What it cannot see is
 listed in the module docstring (receivers whose type is not resolvable, values that reach a security name through
-more than one step, name heuristics for M4/M22/M14). Moving or re-indenting debt is not new; editing or copying it is. Known-vulnerability lookups stay in `audit-python`, `audit-rust` and `audit-node`.
+more than one step, name heuristics for M4/M22/M14). Moving or re-indenting debt is not new; editing or copying it is. A
+changed file that cannot be parsed or decoded (M0) always fails; a call whose `**` argument is not a dict literal
+fails M8 closed; a computed `getattr` name on `datetime.datetime`, `hashlib`, `pickle`, `tempfile`, `yaml`, `os` or
+`subprocess` fails under that module's rule. The acceptance bar's banned constructs (eval, exec, pickle.loads,
+shell=True) had no automated check before: they are M9-M11, and an allowlist entry with `approved_by` is the
+"signed allowlist" the bar names (free text today: who may write it is a review question, not enforced here). Known-vulnerability lookups stay in `audit-python`, `audit-rust` and `audit-node`.
 
 ## Known behaviours worth knowing before you debug a red run
 
