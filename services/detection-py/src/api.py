@@ -31,6 +31,7 @@ from agents import (
     affiliate_coupon_extension,
     broken_store_flows,
     contract_pricing_term_drift,
+    coupon_leaks,
     cross_channel_attribution,
     discount_misuse,
     platform_integration,
@@ -51,6 +52,7 @@ from fixtures_loader import (
 )
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.catalog import StoreCatalog
+from zbm_schema.coupons import CouponLeakRules, CouponUse, code_key
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.ledger import ledger_from_env
@@ -414,6 +416,27 @@ class RefundAnomaliesRequest(BaseModel):
         return value
 
 
+class CouponLeaksRequest(BaseModel):
+    """docs/rr/coupon-leaks.md: a store snapshot's ``coupon_uses`` records, the snapshot's taken_at as ``as_of`` (the
+    last day of every code's history), and the rule thresholds (defaults when absent)."""
+    client_id: ClientId
+    as_of: AwareDatetime
+    coupon_uses: list[CouponUse] = Field(max_length=MAX_BATCH_ITEMS)
+    rules: CouponLeakRules = CouponLeakRules()
+
+    @field_validator("as_of")
+    @classmethod
+    def _as_of_not_in_the_future(cls, value: datetime) -> datetime:
+        now = datetime.now(timezone.utc)
+        if value > now + AS_OF_CLOCK_SKEW:
+            raise ValueError(
+                f"as_of is in the future ({value.isoformat()} > now {now.isoformat(timespec='seconds')} "
+                f"+ {int(AS_OF_CLOCK_SKEW.total_seconds())} s clock-skew tolerance): days not yet over would be "
+                f"counted as a code's quiet history"
+            )
+        return value
+
+
 class ServerSideEventsRequest(BaseModel):
     client_id: ClientId
     events: list[ServerSideAttributionEvent] = Field(max_length=MAX_BATCH_ITEMS)
@@ -471,6 +494,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/abandoned-cart-coverage/detect": OrdersRequest,
     "/agents/renewal-never-triggered/detect": SubscriptionsRequest,
     "/agents/refund-anomalies/detect": RefundAnomaliesRequest,
+    "/agents/coupon-leaks/detect": CouponLeaksRequest,
     "/agents/server-side-attribution/detect": ServerSideEventsRequest,
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
@@ -663,6 +687,18 @@ def detect_refund_anomalies(req: RefundAnomaliesRequest = Depends(wire_body(Refu
     every record, so the whole list is one item to the agent runner (an error names every index)."""
     detect = functools.partial(refund_anomalies.detect, client_id=req.client_id, rules=req.rules)
     return _findings_json(_run_agent(detect, req.refunds, "refunds", group_by=lambda _r: "store"))
+
+
+@app.post("/agents/coupon-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_coupon_leaks(req: CouponLeaksRequest = Depends(wire_body(CouponLeaksRequest))) -> Response:
+    """docs/rr/coupon-leaks.md: discount codes redeemed far above their own earlier rate, from a snapshot's
+    ``coupon_uses`` records. Read-only; one finding per code per surge episode. Records are grouped per code (simple
+    case variants merged), so a refused group names its own rows; every code key of the request is passed along so
+    two codes never share an entity id (LL11-F2)."""
+    keys = frozenset(code_key(u.code) for u in req.coupon_uses)
+    detect = functools.partial(coupon_leaks.detect, client_id=req.client_id, as_of=req.as_of, rules=req.rules,
+                               request_keys=keys)
+    return _findings_json(_run_agent(detect, req.coupon_uses, "coupon_uses", group_by=lambda u: code_key(u.code)))
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

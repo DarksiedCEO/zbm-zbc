@@ -268,6 +268,8 @@ class LeakCategory(str, Enum):
     BROKEN_STORE_FLOW = "broken_store_flow"
     # Lane J, Dec 8 2026 (docs/rr/refund-anomalies.md): refunds out of line with the store's own records
     REFUND_ANOMALY = "refund_anomaly"
+    # Lane L, Dec 8 2026 (docs/rr/coupon-leaks.md): a code redeemed far above its own earlier rate
+    COUPON_LEAK = "coupon_leak"
 
 
 class EntityType(str, Enum):
@@ -283,6 +285,7 @@ class EntityType(str, Enum):
     MENU_ITEM = "menu_item"
     # Refund anomalies (docs/rr/refund-anomalies.md). orchestrator-go's entityTypes must list the same values.
     SKU = "sku"
+    # Lane J (refund anomalies) and Lane L (docs/rr/coupon-leaks.md): one discount code across a store's orders
     DISCOUNT_CODE = "discount_code"
 
 

@@ -159,6 +159,10 @@ def worst_item(field: str) -> dict:
                            "unit_price_usd": "999999999999999.99",
                            "line_discount_usd": "999999999999999.99"}] * L.MAX_LINE_ITEMS_PER_ORDER,
                 "codes_complete": True, "codes": [s(L.DISCOUNT_CODE_MAX_CHARS)] * L.MAX_DISCOUNTS_PER_ORDER}
+    if field == "coupon_uses":
+        # Lane L (docs/rr/coupon-leaks.md): the longest legal record (a 64-character code of escaped characters)
+        return {"order_id": ident(L.ID_MAX_CHARS), "placed_at": DT, "code": ESC * L.DISCOUNT_CODE_MAX_CHARS,
+                "sole_code_discount_usd": "999999999999999.99"}
     if field == "findings":
         agent, entity, period = ident(L.AGENT_ID_MAX_CHARS), ident(L.ID_MAX_CHARS), ident(L.PERIOD_LABEL_MAX_CHARS)
         return {"finding_id": compute_finding_id(TENANT_WORST, agent, "contract_term", entity, period),
@@ -244,7 +248,7 @@ def worst_body(field: str) -> bytes:
         _BODY_CACHE[field] = compact(worst_recheck())
     if field not in _BODY_CACHE:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
-        if field == "subscriptions":
+        if field in ("subscriptions", "coupon_uses"):
             head["as_of"] = DT
         if field == "catalog":                         # one object, not a batch
             _BODY_CACHE[field] = compact({**head, field: worst_catalog()})

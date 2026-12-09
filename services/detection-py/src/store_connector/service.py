@@ -31,6 +31,12 @@ list, the coverage note a ``refunds`` count object and ``refund-anomalies-v1`` a
 push the snapshot over its size cap they are dropped and the check is listed NOT COVERED with the reason (the other
 checks keep their data). Off, the snapshot is exactly as before.
 
+Coupon checks (docs/rr/coupon-leaks.md): only when the service was built with ``coupon_checks_enabled`` (environment
+``RR_STORE_COUPON_CHECKS_ENABLED=1``; default off). No new scope and no new query field: the orders already read are
+also turned into discount-code use records (``store_connector.coupons``); the snapshot gains a ``coupon_uses`` list,
+the coverage note a ``coupon_uses`` count object and ``coupon-leaks-v1`` (covered, or not with the reason). Off, the
+snapshot is exactly as before.
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
@@ -60,6 +66,10 @@ from zbm_schema.catalog import (MAX_CATALOG_COLLECTIONS, MAX_CATALOG_MENUS, MAX_
 from .catalog import translate_catalog
 from .config import (ClientCredentialsRef, Connection, StaticTokenRef, catalog_reads_enabled, load_connections,
                      read_secret_file)
+from .coupons import AGENT_ID as COUPON_AGENT_ID
+from .coupons import COVERAGE_WHY as COUPON_COVERAGE_WHY
+from .coupons import COVERAGE_WHY_OVER_CAP as COUPON_COVERAGE_WHY_OVER_CAP
+from .coupons import translate_coupon_uses
 from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
@@ -82,6 +92,14 @@ REFUND_CHECKS_ENV = "RR_STORE_REFUND_CHECKS_ENABLED"
 def refund_checks_enabled(env) -> bool:
     """The switch for the refund-anomaly check's snapshot records. Anything but exactly "1" is off."""
     return (env.get(REFUND_CHECKS_ENV) or "").strip() == "1"
+
+
+COUPON_CHECKS_ENV = "RR_STORE_COUPON_CHECKS_ENABLED"
+
+
+def coupon_checks_enabled(env) -> bool:
+    """The switch for the coupon-leak check's snapshot records. Anything but exactly "1" (spaces aside) is off."""
+    return (env.get(COUPON_CHECKS_ENV) or "").strip() == "1"
 
 
 @dataclass(frozen=True)
@@ -121,7 +139,8 @@ class StoreService:
                  resolve: Callable[[str, int], list] = system_resolve, dns_gate: Optional[DnsGate] = None,
                  sync_deadline_s: float = DEFAULT_SYNC_DEADLINE_S, new_sync_id: Callable[[], str] = None,
                  max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
-                 catalog_reads_enabled: bool = False, refund_checks_enabled: bool = False):
+                 catalog_reads_enabled: bool = False, refund_checks_enabled: bool = False,
+                 coupon_checks_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -147,6 +166,8 @@ class StoreService:
         self._catalog_enabled = catalog_reads_enabled
         # docs/rr/refund-anomalies.md: refund records in the snapshot (default off)
         self._refunds_enabled = refund_checks_enabled
+        # docs/rr/coupon-leaks.md: discount-code use records in the snapshot (default off)
+        self._coupons_enabled = coupon_checks_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -168,7 +189,8 @@ class StoreService:
                    disabled=(env.get("RR_STORE_READS_DISABLED") or "").strip() == "1",
                    ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0),
                    catalog_reads_enabled=catalog_reads_enabled(env),
-                   refund_checks_enabled=refund_checks_enabled(env))
+                   refund_checks_enabled=refund_checks_enabled(env),
+                   coupon_checks_enabled=coupon_checks_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -203,7 +225,7 @@ class StoreService:
             snap = self._current(client_id, conn)
         result = {**out, "connected": True, "reason": None, "shop": conn.shop,
                   "credential_kind": conn.credential.kind, "budget": conn.budget.model_dump(),
-                  "catalog_reads": self._reads_catalog(conn),
+                  "catalog_reads": self._reads_catalog(conn), "coupon_checks": self._coupons_enabled,
                   "snapshot_id": snap.snapshot_id if snap else None,
                   "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
         if self._refunds_enabled:
@@ -330,7 +352,8 @@ class StoreService:
                                              max_menus=MAX_CATALOG_MENUS, max_cost_points=conn.budget.max_cost_points)
                 catalog, catalog_counts = translate_catalog(cread)
             refunds = translate_refunds(read.orders) if self._refunds_enabled else None
-            snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds)
+            coupons = translate_coupon_uses(read.orders, orders) if self._coupons_enabled else None
+            snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
             raise
@@ -351,6 +374,8 @@ class StoreService:
             done["catalog"] = catalog_counts
         if snap.refund_counts is not None:
             done["refunds"] = snap.refund_counts
+        if coupons is not None:
+            done["coupon_uses"] = coupons[1]
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -386,7 +411,8 @@ class StoreService:
 
     def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read,
                catalog: Optional[StoreCatalog] = None, catalog_counts: Optional[dict] = None,
-               refunds: Optional[tuple[list, dict]] = None) -> Snapshot:
+               refunds: Optional[tuple[list, dict]] = None,
+               coupons: Optional[tuple[list, dict]] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -408,6 +434,13 @@ class StoreService:
             agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog, catalog_counts)}
             coverage["catalog"] = catalog_counts
             hashed_extra["catalog"] = catalog.model_dump(mode="json")
+        if coupons is not None:
+            records, coupon_counts = coupons
+            over = coupon_counts["over_request_cap"]
+            coverage["agents"][COUPON_AGENT_ID] = {"covered": not over,
+                                                   "why": COUPON_COVERAGE_WHY_OVER_CAP if over else COUPON_COVERAGE_WHY}
+            coverage["coupon_uses"] = coupon_counts
+            hashed_extra["coupon_uses"] = [] if over else [r.model_dump(mode="json") for r in records]
         order_json = [o.model_dump(mode="json") for o in orders]
         refund_counts = None
         snapshot_id, body = self._encode(conn, coverage, order_json, hashed_extra)
