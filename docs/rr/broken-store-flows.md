@@ -97,7 +97,8 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
   soon", SEO); a product whose stock is being received. The finding states the fact and leaves the judgement to
   the merchant.
 - **Not evaluated:** products with more than 50 variants (`variants_complete` false; counted in
-  `products_variants_over_cap`) — one unread variant could be buyable. A product in scope whose variants were all
+  `products_variants_over_cap`) — one unread variant could be buyable. The same products are not fully checked by
+  BSF-4 either (an unread variant could be $0.00); the gap sentence names both. A product in scope whose variants were all
   read but are none (Shopify products always have one) is counted in `products_without_variants`.
 
 ### BSF-4 Buyable variant priced at $0.00 (`bsf_zero_price_variant`, entity `product_variant`)
@@ -124,12 +125,30 @@ finding does not mean no leak. Findings produced from what was read are still re
 report's table shows their count on the NOT COVERED row.
 
 Items no check could judge inside a read that was complete (round 2, R1) are never silent: `CATALOG_GAPS` in
-`zbm_schema/catalog.py` is the one list of gap counters (`menu_items_unresolved`, `menu_items_bad_id`,
-`products_variants_over_cap`, `collection_links_without_count`, `products_without_variants`, and the truncation
-flags). Every non-zero one is named in the coverage reason and in the report's "- Not checked:" line, both built
-from that list; the connector refuses to emit a counter that is neither in it nor in `CATALOG_READ_STATS`, and the
-report discloses an unrecognised non-zero counter as a gap. The check stays "covered" (the lists were read to the
-end) but is never shown clean while a gap exists.
+`zbm_schema/catalog.py` is the one list of gap counters. Each declares its value kind and the checks it disables;
+the client sentence is built from that list of checks, so it cannot name fewer than the gap skips. Every non-zero
+gap is named in the coverage reason and in the report's "- Not checked:" line, both built from that list; the
+connector refuses to emit a counter that is neither in it nor in `CATALOG_READ_STATS`, and the report discloses an
+unrecognised non-zero counter as a gap. A value of the wrong kind (a negative or non-integer count, a non-boolean
+flag, a blank reason, a read statistic that is not a count) refuses the counts (fail closed): the sync cannot
+complete and the report is not rendered. The check stays "covered" (the lists were read to the end) but is never
+shown clean while a gap exists.
+
+| Gap counter | Kind | Checks it disables |
+|---|---|---|
+| `products_truncated_by` | reason | BSF-1, BSF-3, BSF-4 |
+| `collections_truncated_by` | reason | BSF-1, BSF-2 |
+| `menus_truncated_by` | reason | BSF-1, BSF-2, BSF-3 |
+| `menu_items_capped` | flag | BSF-1, BSF-2, BSF-3 |
+| `menu_items_bad_id` | count | BSF-1, BSF-2, BSF-3 |
+| `menu_items_unresolved` | count | BSF-1, BSF-2, BSF-3 |
+| `products_variants_over_cap` | count | BSF-3, BSF-4 |
+| `collection_links_without_count` | count | BSF-2 |
+| `products_without_variants` | count | BSF-3, BSF-4 |
+
+(BSF-3 is listed for link gaps because a menu-linked UNLISTED product is in BSF-3's scope, LA-03.) "Blank" (a blank
+`onlineStoreUrl`, a blank truncation reason) has one meaning, `is_blank`: nothing left after removing whitespace and
+every non-printable or format character (the `printable_label` notion), so U+200B and U+FEFF are blank like U+3000.
 
 ## Why no dollar figure (evidence class UNKNOWN)
 

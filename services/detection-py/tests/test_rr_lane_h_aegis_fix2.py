@@ -71,6 +71,28 @@ def test_every_catalog_gap_counter_is_classified_for_the_recheck():
     assert set(CATALOG_GAPS) == rr_recheck_catalog.WHOLE_PART_GAPS | set(rr_recheck_catalog.ENTITY_GAP_REASONS)
 
 
+def test_an_unclassified_gap_counter_stops_the_import(monkeypatch):
+    import importlib
+
+    from zbm_schema import catalog as zcat
+    new_gap = zcat.CatalogGap("count", "{n} new", ("bsf_dead_menu_link",))
+    monkeypatch.setitem(zcat.CATALOG_GAP_SPECS, "a_new_gap", new_gap)
+    with pytest.raises(RuntimeError, match="not classified"):
+        importlib.reload(rr_recheck_catalog)
+    monkeypatch.delitem(zcat.CATALOG_GAP_SPECS, "a_new_gap")
+    importlib.reload(rr_recheck_catalog)
+
+
+def test_a_gap_affects_only_the_checks_it_skips():
+    """In step with Lane A's registry: each per-entity gap makes a finding inconclusive only for the checks its
+    CatalogGap.skips names (collection_links_without_count skips BSF-2 alone)."""
+    from zbm_schema.catalog import CATALOG_GAP_SPECS
+    assert CATALOG_GAP_SPECS["collection_links_without_count"].skips == ("bsf_empty_collection",)
+    gaps = frozenset({"collection_links_without_count"})
+    assert rr_recheck_catalog._first_reason(gaps, bsf.M_EMPTY_COLLECTION) == "collection_count_unknown"
+    assert rr_recheck_catalog._first_reason(gaps, bsf.M_DEAD_LINK) is None
+
+
 @pytest.mark.parametrize("count", [None, {"count": 0, "precision": "AT_LEAST"}])
 def test_an_empty_collection_whose_count_is_not_known_is_inconclusive_never_fixed(planted, rig, count):
     store = load_store(planted)

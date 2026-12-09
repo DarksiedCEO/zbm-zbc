@@ -15,11 +15,12 @@ Ids (AEGIS Gremlin ec2abca R2): every Shopify numeric id, from ``legacyResourceI
 one product. A ``legacyResourceId`` that is not a positive number refuses the read; a gid that is not becomes an
 unresolved target (or, for the menu item's own id, a dropped item that marks the menus incomplete).
 
-Published (R4): ``onlineStoreUrl`` null OR blank counts as NOT published to the Online Store. Shopify documents null
-for an unpublished product; a blank string is not a page a shopper can open, so it is treated the same way (a link
-to it is a BSF-1 dead link) rather than as published.
+Published (R4): ``onlineStoreUrl`` null OR blank counts as NOT published to the Online Store. Blank is defined once
+(round 2), as ``zbm_schema.catalog.is_blank``: empty after removing whitespace and every non-printable/format
+character. Shopify documents null for an unpublished product; a blank string is not a page a shopper can open, so
+it is treated the same way (a link to it is a BSF-1 dead link) rather than as published.
 
-Gaps (R1/R4): every counter is classified in ``zbm_schema.catalog`` (``CATALOG_GAPS`` / ``CATALOG_READ_STATS``),
+Gaps (R1/R4): every counter is classified in ``zbm_schema.catalog`` (``CATALOG_GAP_SPECS`` / ``CATALOG_READ_STATS``),
 including the gaps the catalog itself shows (``StoreCatalog.unchecked_counts``), and the translation refuses to
 emit an unclassified one, so the coverage reason and the report's "Not checked" line cannot miss a counter.
 """
@@ -41,6 +42,7 @@ from zbm_schema.catalog import (
     StoreCatalog,
     canonical_numeric_id,
     check_counts_classified,
+    is_blank,
     printable_label,
 )
 
@@ -90,7 +92,7 @@ def _gid_number(pattern: re.Pattern[str], raw: str | None) -> str | None:
 
 def _published(url: str | None) -> bool:
     """Published to the Online Store: a non-blank onlineStoreUrl (module docstring, R4)."""
-    return url is not None and url.strip() != ""
+    return url is not None and not is_blank(url)
 
 
 def _products(nodes: list[m.ProductNode]) -> tuple[list[CatalogProduct], int]:

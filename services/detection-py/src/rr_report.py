@@ -27,7 +27,7 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from zbm_schema.catalog import catalog_gaps
+from zbm_schema.catalog import CatalogCountsError, catalog_gaps
 
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
@@ -340,6 +340,11 @@ def _build_scan_report(scan: dict) -> dict:
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
                                                    window_basis, window))
+    if isinstance(cov.get("catalog"), dict):
+        try:
+            catalog_gaps(cov["catalog"])      # round 2: a gap value of the wrong kind refuses the report (fail closed)
+        except CatalogCountsError:
+            raise ReportInputError("catalog counts with a value of the wrong kind") from None
     unknown_agents = sorted(set(by_agent) - {a["agent_id"] for a in agents})
     if unknown_agents:
         raise ReportInputError("findings from an agent the coverage note does not list")
