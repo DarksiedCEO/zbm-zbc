@@ -15,6 +15,8 @@ Merged, in order, unchanged except where noted below:
 | C | `claude/rr-recheck-3-20261208` @ `7e4cfc5` | AEGIS fix: the ledger is the re-check's system of record (`rr_recheck_ledger`, read back before each re-check) |
 | B | `claude/rr-fix-3-20261208` @ `06eeeaf` | AEGIS fix: ledger-backed fixer state (`rr_fix/state.py`), plan rebuilt from the held snapshot at approve / applied |
 | A | `claude/rr-leak-16-20261209` @ `7d3687d` | AEGIS fix: one catalog gap list (`CATALOG_GAPS`), canonical ids, strict detect route |
+| C | `claude/rr-recheck-3-20261208` @ `a813576` | final AEGIS fix: bindings from ledger order only, read-back after every write, losing results void (`rr_recheck_voided`) |
+| B | `claude/rr-fix-3-20261208` @ `c5c08c0` | final AEGIS fix: ledger-order fold with inert events, read-back writer, `UNDO_WOULD_BREAK` |
 
 Merge conflicts: `services/detection-py/src/zbm_schema/limits.py` (A's `HANDLE_PATTERN` and C's `DATE_PATTERN` /
 `PLAIN_DECIMAL_PATTERN`): both kept, all three in `ASCII_SAFE_PATTERNS`; `services/detection-py/src/api.py` (C's
@@ -217,6 +219,18 @@ Shopify transport, in-memory ledgers, Compliance ALLOW.
 10. **`StoreService.status()` still shows `catalog_reads: false` with both switches off** (AEGIS A16): an existing
    test expects the key in that state; founder question Q-H5 in /home/claude/briefs/recheck-questions.md.
 11. **A result recorded while a newer read lands stays on the ledger.** The re-check answers 409
-   `SNAPSHOT_CHANGED_DURING_RECHECK`, but cannot void the recorded event: Lane C's ledger format has no such event
-   (`rr_recheck_ledger`: a supersession only moves a leak-present result). A replay of that request answers the
-   recorded result. Needs a Lane C format change (a void event) to close.
+   `SNAPSHOT_CHANGED_DURING_RECHECK`, but cannot void the recorded event, and a replay of that request answers the
+   recorded result. Lane C's void (a813576, `rr_recheck_voided`) does not fit without a format change: a void there
+   is DERIVED by every reader from rr_recheck ledger order (a fix or snapshot id first recorded with other content),
+   and its marker is accepted only for a record derived void for that binding (`Index.add_void_marker`, else
+   `LedgerStateError` for every reader). A held snapshot replaced by a newer store read is not visible in rr_recheck
+   ledger order (the read is in department rr_store), so a marker for it would stop every reader. A supersession
+   only moves a leak-present result. Closing it needs a Lane C format change (a new void binding with its own
+   derivation rule): not done here.
+
+## AEGIS probe notes
+
+- rt-inquisitor `q_restart` (round 2, on ccddf6b) printed `CLAIM_FALSIFIED wiring-lane-h.md:132` because this map
+  then said re-check results were lost on restart. The claim is now the opposite (step 7: the ledger is the system of
+  record, results survive a restart), so the probe's expected outcome is flipped: a replay after a restart answers
+  the recorded result with `Idempotent-Replay: true`; its marker line now confirms the claim, it does not falsify it.
