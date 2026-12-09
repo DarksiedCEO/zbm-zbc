@@ -1105,6 +1105,74 @@ jobs:
           exit "$code"
       - name: docs/test-counts.md is present and well-formed
         run: python devtools/hygiene_check.py counts --check
+      - name: The 2026 code harness's own self-test (each M rule found when planted, not on the modern form)
+        shell: bash
+        run: |
+          set +e
+          python -B -m unittest devtools/test_modern_code_check.py -v 2>&1 | tee "$RUNNER_TEMP/test-modern-code.log"
+          code=${PIPESTATUS[0]}
+          python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test-modern-code.log" --code "$code" \
+            --suite "devtools:test_modern_code_check"
+          exit "$code"
+      - name: The harness's supply-chain and trust self-test (locks, Dockerfiles, workflows, allowlist vs the base)
+        shell: bash
+        run: |
+          set +e
+          python -B -m unittest devtools/test_modern_code_supply.py -v 2>&1 | tee "$RUNNER_TEMP/test-modern-supply.log"
+          code=${PIPESTATUS[0]}
+          python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test-modern-supply.log" --code "$code" \
+            --suite "devtools:test_modern_code_supply"
+          exit "$code"
+      - name: 2026 code harness (M rules; run FROM THE BASE commit; changed code clean, debt and trust only shrink)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}
+          MODERN_CODE_CI: "1"   # fail closed: undated pins fail; no approvers file at the base -> no approval counts
+        run: |
+          set +e
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          if [ -z "$sha" ]; then echo "no base commit resolved; failing closed"; exit 2; fi
+          # The checker that judges a change must not be the change's own copy (AEGIS rr-supply-chain-8bff96a): take
+          # devtools/modern_code_*.py from the base commit into a directory of their own and run them over this tree.
+          h="$RUNNER_TEMP/harness-base"; mkdir -p "$h"
+          if git cat-file -e "$sha:devtools/modern_code_check.py" 2>/dev/null; then
+            for f in modern_code_check.py modern_code_core.py modern_code_supply.py modern_code_guard.py; do
+              git cat-file -e "$sha:devtools/$f" 2>/dev/null && git show "$sha:devtools/$f" > "$h/$f"
+            done
+            echo "harness: checker taken from the base ${sha:0:12}, not from this change"
+          else
+            echo "::warning::harness BOOTSTRAP: the base ${sha:0:12} has no devtools/modern_code_check.py, so this run uses the change's own copy; review devtools/ by hand"
+            cp devtools/modern_code_check.py devtools/modern_code_core.py devtools/modern_code_supply.py devtools/modern_code_guard.py "$h/"
+          fi
+          python3 -I "$h/modern_code_check.py" check --repo . --base "$sha" --strict-allowlist 2>&1 | tee "$RUNNER_TEMP/modern-code.log"
+          code=${PIPESTATUS[0]}
+          python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/modern-code.log" --code "$code" --suite "harness:modern"
+          python3 -I "$h/modern_code_check.py" report --repo . --summary-only
+          exit "$code"
+      - name: Release dates added to devtools/release_dates.json since the base match the registries (network)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
+          if [ -z "$sha" ]; then echo "no base commit resolved; failing closed"; exit 2; fi
+          if git cat-file -e "$sha:devtools/release_dates.py" 2>/dev/null; then
+            h="$RUNNER_TEMP/release-dates-base"; mkdir -p "$h"
+            for f in release_dates.py modern_code_check.py modern_code_core.py modern_code_supply.py modern_code_guard.py; do
+              git show "$sha:devtools/$f" > "$h/$f"
+            done
+          else
+            echo "::warning::release-dates BOOTSTRAP: the base has no devtools/release_dates.py; using the change's copy"
+            h=devtools
+          fi
+          python3 -I "$h/release_dates.py" verify --repo . --base "$sha"
 
   # ---------------------------------------------------------------------------------------------------------------
   # The one check branch protection requires. A skipped upstream job (path filter said its inputs did not change)

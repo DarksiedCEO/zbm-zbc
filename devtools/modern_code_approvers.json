@@ -1,0 +1,4 @@
+{
+  "_doc": "Who may approve an exception in devtools/modern_code_allowlist.json (approved_by = \"<id>: <where the approval was given>\") or a lower release_date_floor (release_date_floor_approved_by). The checker reads this file AT THE BASE commit, and `check --strict-allowlist` fails any approver added since the base, so a change can never approve itself: an approver is added only by a commit a human lands on the protected branch over that red check. Empty until the founder names the approvers (briefs/harness-questions.md Q-G3). See devtools/modern_code_guard.py and docs/ci.md, '2026 code harness'.",
+  "approvers": []
+}

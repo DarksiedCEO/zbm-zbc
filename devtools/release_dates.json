@@ -1,0 +1,10 @@
+{
+  "_doc": "Release dates (YYYY-MM-DD, first upload) of every pin the repo ships from that uv.lock does not date: requirements*.txt (pypi), Cargo.lock (crates), package-lock.json (npm), go.mod go/toolchain lines (go). Written ONLY by `python3 devtools/release_dates.py generate` in the CI job that has network (.github/workflows/release-dates.yml); a human commits the artifact. `check --strict-allowlist` fails a date changed or removed since the base; added dates are re-fetched by `release_dates.py verify` in CI. Empty: never generated yet (no network on the build box, Dec 9 2026), so CI's M41-date-unknown fails closed until it is.",
+  "generated": null,
+  "dates": {
+    "pypi": {},
+    "crates": {},
+    "npm": {},
+    "go": {}
+  }
+}

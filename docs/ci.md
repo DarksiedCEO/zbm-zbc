@@ -120,7 +120,7 @@ install stable`, which floats with the stable channel (scout C3-12; a new stable
 | `audit-rust` | `cargo install cargo-audit --locked --version 0.22.2` → `cargo audit` | no RustSec advisory against `Cargo.lock` (70 crates). |
 | `audit-node` | `npm audit --audit-level=high` | no high or critical advisory against `package-lock.json`. |
 | `secret-scan` | gitleaks 8.30.1 release binary (sha256 `551f6fc8…` verified before use) → `gitleaks git --no-banner --redact --exit-code 1 --config .gitleaks.toml .` over the full history | no secret in any commit. `.gitleaks.toml` allowlists exact strings only: four (two fake `AKIA…` shapes, one fake token, one fake cued password) that onboarding-py's redaction tests use as inputs, two fake Stripe test-key shapes used by finance-py's simulated Stripe, the retired test-only PII hash key still in sales-py's history (`tests/helpers.py`, replaced in 6072160), and the fake tax id still in bizdev-py's history (`tests/test_aegis_r1.py` in 22fe413, built from parts since); it exempts no file and no path. |
-| `hygiene-static` | Python 3.13 (setup-python) + `pip install pytest==9.1.1` (the services' pin; the self-test drives a planted pytest suite through the plugin) → `python -B -m unittest devtools/test_hygiene_check.py` (and `devtools/test_ci_docker_args.py`, `devtools/test_deploy_config.py` — the Railway Dockerfiles, lock, entrypoint, IaC, CI job and `docs/deploy/railway.md` agree, including every environment variable the deployed code reads —, `devtools/test_ci_annotate.py`; `-B`: no `devtools/__pycache__/` left in a developer's checkout, F-11) → `python devtools/hygiene_check.py lint --strict-allowlist` → `python devtools/hygiene_check.py counts --check` | the checker's self-test (each rule fails on a planted violation in a throwaway repository, the clean probe passes), then the static hygiene rules over the whole tree (below), then one well-formed row per suite in `docs/test-counts.md` (a format check: the counts there are an informational snapshot, ADR 0054); always runs. |
+| `hygiene-static` | Python 3.13 (setup-python) + `pip install pytest==9.1.1` (the services' pin; the self-test drives a planted pytest suite through the plugin) → `python -B -m unittest devtools/test_hygiene_check.py` (and `devtools/test_ci_docker_args.py`, `devtools/test_deploy_config.py` — the Railway Dockerfiles, lock, entrypoint, IaC, CI job and `docs/deploy/railway.md` agree, including every environment variable the deployed code reads —, `devtools/test_ci_annotate.py`; `-B`: no `devtools/__pycache__/` left in a developer's checkout, F-11) → `python devtools/hygiene_check.py lint --strict-allowlist` → `python devtools/hygiene_check.py counts --check` | the checker's self-test (each rule fails on a planted violation in a throwaway repository, the clean probe passes), then the static hygiene rules over the whole tree (below), then one well-formed row per suite in `docs/test-counts.md` (a format check: the counts there are an informational snapshot, ADR 0054); then the 2026 code harness (`devtools/test_modern_code_check.py` and `devtools/test_modern_code_supply.py`, then the BASE commit's `devtools/modern_code_*.py` run as `check --base <the hygiene base> --strict-allowlist` with `MODERN_CODE_CI=1`, then `devtools/release_dates.py verify` (network), section below); always runs. |
 | `warroom` | Python 3.13 + the pinned requirements of service-py, sales-py, verification-py, clipper-network-py, onboarding-py, seo-py and ooh-py → `python -B -m unittest devtools/test_warroom.py` → `python devtools/warroom/run.py --all --seed 1 --out $RUNNER_TEMP/warroom` under the hygiene check (`--kind none`) | the war room launch gate (ADR 0018): every seeded public-facing department, driven through its own in-process harness in a sealed sandbox with its scenario library, seeded chaos variants and the replay library, holds every MUST invariant (a triaged known failure in `devtools/warroom/findings.md` excepted) and no case ERRORs; the engine's own self-test passes first. Runs when the Python cluster or a shared path changed. |
 | `required` | reads the result of every job above | one green check for branch protection; red if any job failed or was cancelled; a job skipped by the path filter is fine. |
 
@@ -255,6 +255,86 @@ The job keeps the directory in `LIVE_WORK_DIR=$RUNNER_TEMP/live-work`, outside t
 outside `/tmp`, and a following step (`if: always()`) lists what it holds into the log and removes it (fix wave 25,
 E-C). R3 is not relaxed: anything else the run leaves in its TMPDIR or `/tmp` still fails the job; a local run
 without the variable leaves nothing.
+
+## 2026 code harness (Lane G, Dec 8 2026)
+
+`devtools/modern_code_check.py` (standard library only; Python read with `ast`, Go and `go.mod` line by line, TOML
+with `tomllib`) blocks outdated or unsafe-by-modern-standards code. Rules, each with its reason in the file's `RULES`
+table: M1 naive-UTC `utcnow()`/`utcfromtimestamp()`, M2 `asyncio.get_event_loop()` outside a coroutine, M3 modules
+removed in Python 3.12/3.13 or setuptools 82 (`distutils`, `imp`, PEP 594's, `pkg_resources`), M4 `random` feeding a
+token/id/secret-named value, M5 MD5/SHA-1 without `usedforsecurity=False`, M6 `yaml.load` without a safe loader, M7
+TLS verification off, M8 a network call without an explicit timeout, M9 shell execution, M10 `eval`/`exec`, M11
+unpickling, M12 `tempfile.mktemp`, M20 `go.mod` below 1.22, M21 `io/ioutil`, M22 `math/rand` for a
+security-named value, M30 a Rust edition below 2021 (2021 is info), M40 a Python dependency not pinned with `==` (or
+a 40-hex git commit), M41 a pinned release older than `release_date_floor` (2020-01-01) where `uv.lock` records the
+date. M13 legacy `typing` aliases and M14 float money are warnings: printed for changed lines, never failing.
+
+`check --base <rev>` fails a finding on any line changed since the base (untracked files included) unless an
+allowlist entry with `approved_by` covers it, and any finding the allowlist (`devtools/modern_code_allowlist.json`)
+does not cover; `--strict-allowlist` also fails an entry that covers more than exists and an entry grown since the
+base without `approved_by`. `report` prints the debt with counts per rule and per service; `report
+--write-allowlist` regenerates the file, keeping reasons and approvals. No rule repeats L1-L5. What it cannot see is
+listed in the module docstring (receivers whose type is not resolvable, values that reach a security name through
+more than one step, name heuristics for M4/M22/M14). Moving or re-indenting debt is not new; editing or copying it is. A
+changed file that cannot be parsed or decoded (M0) always fails; a call whose `**` argument is not a dict literal
+fails M8 closed; a computed `getattr` name on `datetime.datetime`, `hashlib`, `pickle`, `tempfile`, `yaml`, `os` or
+`subprocess` fails under that module's rule. The acceptance bar's banned constructs (eval, exec, pickle.loads,
+shell=True) had no automated check before: they are M9-M11, and an allowlist entry with `approved_by` is the
+"signed allowlist" the bar names (see "Trust boundary" below for what binds it). Known-vulnerability lookups stay in `audit-python`, `audit-rust` and `audit-node`.
+
+### Supply-chain rules (Lane G round Dec 9 2026, `devtools/modern_code_supply.py`)
+
+M41's release floor reaches every lock the repo ships from: `deploy/python/requirements.lock.txt` (the detection-py
+image) and every other requirements*.txt, `Cargo.lock` (crates.io packages), `package-lock.json` (npm registry
+packages) and the `go`/`toolchain` lines of `go.mod`. Release dates come from `uv.lock` (upload-time, in the tree) or
+from `devtools/release_dates.json`, a snapshot only `devtools/release_dates.py generate` writes, in the manual
+`release-dates` workflow (network, read-only token; a human commits its output from the job summary). A pin with no
+date is M41-date-unknown: a failure in CI (`--ci` / `MODERN_CODE_CI=1`: fail closed), a warning on a developer box
+(`check` only; `report` keeps one info line per file). Dates cannot be known offline for a pin the snapshot lacks; the
+snapshot is empty until that workflow first runs, so **CI's harness step fails on every undated pin until then**.
+Docker image dates are not checked (a registry manifest lookup; not implemented); M42 requires every Dockerfile `FROM`
+to carry `@sha256:<digest>` (`@sha256:${ARG}` is accepted: the build passes the digest; an image that is wholly a
+build arg without a default is not). Warnings (not failures until the founder rules): M43 a Rust toolchain by channel
+(`rustup ... stable`, `dtolnay/rust-toolchain@stable`), M44 a CI container run or pulled by tag (`registry:2`; an
+image the same workflow builds is exempt), M45 `pip install -r` without `--require-hashes` on a file without `--hash`
+lines, M46 a Go version in CI or a Dockerfile below the highest non-fixture `go.mod` line (`GO_VERSION 1.23.1` vs
+`go 1.27.3`). Warnings print in `check` only on changed lines; `report` lists them all.
+
+### Trust boundary (`devtools/modern_code_guard.py`)
+
+AEGIS (rr-supply-chain-8bff96a) showed a change could approve itself: `approved_by` was any non-empty string, a
+change could set `release_date_floor` to null, and CI ran the change's own copy of the checker. Now:
+
+- `check --strict-allowlist` compares the allowlist with `git show <base>:devtools/modern_code_allowlist.json`. Any
+  widening fails unless approved by an approver the BASE's `devtools/modern_code_approvers.json` names: a new entry or
+  a larger count, an entry whose rule, path or line text changed (a new key), an `approved_by` added or changed, and
+  the floor removed or lowered (needs `release_date_floor_approved_by`). `approved_by` is `"<approver id>: <where the
+  approval was given>"`. An approval that does not count is stripped before the ratchet, so it covers nothing.
+- Approvers added since the base fail strict mode. An approver is therefore added only by a commit a human lands on
+  the protected branch over that red check; a change can never approve itself. With no approvers file at the base,
+  approvals are free text off CI (the earlier behaviour, kept for existing checkouts) and count for nothing in CI.
+- `devtools/release_dates.json`: a date changed or removed since the base fails; added dates are re-fetched by the
+  `release_dates.py verify --base <sha>` step.
+- CI runs `devtools/modern_code_check.py` and its companions **from the base commit** (`git show
+  <base>:devtools/<file>` into `$RUNNER_TEMP/harness-base`, run with `python3 -I` over the checkout), so a change to
+  the checker is judged by the checker it replaces. When the base has no harness (first merge) the step warns
+  `harness BOOTSTRAP` and runs the change's own copy: that merge needs a human review of `devtools/`. The checker loads
+  its companions by path from its own directory (never `sys.path`) and exits 2 when one is missing.
+
+What this does not do, stated plainly: it binds approvals to a short list a change cannot extend, not to a person.
+Anyone can type `andre: ...`; and a change can still edit `.github/workflows/ci.yml` itself (the workflow that runs
+on a pull request is the pull request's). PROPOSED, not built (each needs the founder's key or a repository setting):
+
+1. CODEOWNERS + branch protection "Require review from Code Owners": `/devtools/modern_code_*`, `/devtools/release_dates*`
+   and `/.github/workflows/` owned by the founder's account, so the strings above only land with his review.
+2. Signed approvals: approvers carry an SSH public key in a committed `devtools/allowed_signers` (format of
+   `ssh-keygen -Y verify`); an approval is a signed tag on the approving commit, made with
+   `git -c gpg.format=ssh -c user.signingkey=~/.ssh/id_ed25519.pub tag -s harness-approve-<sha> <sha> -m "<entry>"`,
+   and CI checks it with `git -c gpg.ssh.allowedSignersFile=<base>:devtools/allowed_signers tag -v
+   harness-approve-<sha>` (equivalently `ssh-keygen -Y verify -f allowed_signers -I <id> -n git -s <sig> < <msg>`),
+   reading `allowed_signers` from the base like the approvers file.
+3. A `pull_request_target` gate workflow (base workflow, `contents: read`, no secrets, PR head checked out with
+   `persist-credentials: false` and only read as data) so the workflow that runs the base checker is also the base's.
 
 ## Known behaviours worth knowing before you debug a red run
 
