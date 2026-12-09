@@ -8,9 +8,15 @@ Code: `services/detection-py/src/agents/refund_anomalies.py` (rules), `src/store
 `src/zbm_schema/refunds.py` (record and rule models). Route: `POST /agents/refund-anomalies/detect`.
 Wiring: `docs/rr/wiring-lane-j.md`.
 
-## Inputs (no new scope, no new query field: ADR 0020)
+**Dec 9 2026, AEGIS fix round 4 (eng-leak-38):** Andre approved (voice, "yes on everything") the ADR 0020 amendment
+`docs/adr/0020-amendment-2026-12-09-refund-lines-and-order-total.md`: with the switch on, the orders are read with
+`ORDERS_QUERY_REFUNDS`, which adds the order's total and the refund lines' amounts (read-only, no new scope, no
+customer). R1 now credits a SKU from its own refund lines only; R2 compares the refund with the order total. Off,
+the connector sends exactly main's `ORDERS_QUERY` and the snapshot is byte-for-byte main's.
 
-Every input is already selected by `ORDERS_QUERY` (`store_connector/shopify_models.py`, API 2026-10, `read_orders`):
+## Inputs (no new scope; two read-only fields added by the Dec 9 2026 amendment, switch on only)
+
+From `ORDERS_QUERY` (`store_connector/shopify_models.py`, API 2026-10, `read_orders`):
 
 | Record field | Shopify field |
 |---|---|
@@ -23,7 +29,22 @@ Every input is already selected by `ORDERS_QUERY` (`store_connector/shopify_mode
 | `lines[]` | `lineItems`: `sku`, `quantity`, `currentQuantity`, `originalUnitPriceSet.shopMoney`; `line_discount_usd` = the sum of the line's `discountAllocations[].allocatedAmountSet.shopMoney` (already fetched for the discount agents) |
 | `codes[]` | `discountApplications` of type `DiscountCodeApplication`: `code` (case-insensitive, de-duplicated) |
 
-What the brief listed that is **not** fetched: the order's **customer**. The connector forbids it (ADR 0020 S11,
+Added by `ORDERS_QUERY_REFUNDS` (the amendment; field names **UNVERIFIED**, docs check listed there):
+
+| Record field | Shopify field |
+|---|---|
+| `order_total_usd` | `totalPriceSet.shopMoney` (USD only; empty when not readable) |
+| `lines[].refunded_subtotal_usd` | the sum of `refunds[].refundLineItems[].subtotalSet.shopMoney` whose `lineItem.id` is this line's `id` (`lineItems.nodes.id`, read only to match them) |
+| `refund_lines_read` | true only when every refund line of the order was read and used: fewer than 5 refunds (`refunds(first: 5)`), no refund line page cut (`refundLineItems(first: 25)`), each in USD, each naming one of the order's lines (ids unique), and the order's lines complete. Otherwise false and no line carries the amount (never a partial sum). |
+
+If Shopify refuses the refund form (any GraphQL error but throttling, cost, shop state or a server error, e.g. a
+field name it does not know or a field it denies), answers in a shape its model does not accept, or finds it too
+costly even one order at a time, the page is asked again with `ORDERS_QUERY`, the rest of the read uses it, no
+refund record is kept and `refund-anomalies-v1` is **NOT COVERED** with the reason (`coverage.refunds.records_dropped`:
+`refund_fields_refused`, `refund_fields_unparsed` or `refund_query_too_costly`). A wrong field name can therefore
+never produce a figure; the other checks keep their data.
+
+What the brief listed that is **not** fetched: the order's **customer** (Q-J2 stays open). The connector forbids it (ADR 0020 S11,
 `FORBIDDEN_FIELDS`), and every order carries `customer_id = "not-collected"`. Repeat refunders are therefore not
 built (see "Needs a query change").
 
@@ -65,29 +86,65 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
 - Entity: `sku` (the SKU text when it is a valid identifier, else `sha256-<40 hex>` of it; the text is in the cause).
 - Evidence: **ESTIMATED**, labels attributed/low, cause UNCERTAIN. Figure = (money refunded for the SKU's units) x
   (rate - baseline) / rate: the refunds above what the rest-of-store rate would have given.
-- Which money is the SKU's (AEGIS fix round 2): the connector reads only each order's refunded total, not what was
-  refunded per line (no `refundLineItems`). So an order's money is credited to a SKU **only when that is
-  unambiguous**: every unit taken off the order is of that one named SKU, and the refund lies between what those
-  units were paid (their **net paid price**: original price minus the line's recorded discounts; less a cent per
-  unit for rounding) and that plus the tax share of the R2 allowance (12%). The SKU is then credited with the
-  smaller of the two. Units taken off with nothing refunded (an exchange) are credited $0. Every other order
-  credits nothing and is counted, with its reason (a short label), in the finding's text as "not in any figure":
-  units of more than one SKU (or an unnamed line) taken off; a refund below what the units were paid (a partial refund, or an exchange
-  plus another refund such as shipping); a refund above their price plus tax (shipping or other money in the same
-  refund); free units. Round 1 scaled all units against the order's whole refund, which credited an exchanged SKU
-  with money refunded for another line ($361.29 against $0.00) or for shipping ($147.50 against $0.00).
-- Rounding: the figure is cent-quantized half-up once but never above the SKU's credited money rounded down to the
-  cent; with each order credited to one SKU at most, the R1 figures together never exceed the money refunded.
+- Which money is the SKU's (AEGIS fix round 4, Dec 9 2026; the round-3 High): **only the money on its own refund
+  lines.** Per line: the smaller of its refund lines' `subtotalSet` (after the line's discounts, before tax) and what
+  its units taken off were paid (net paid price x units off; a refund line can never credit more than the units
+  were paid). Shipping, tax, duties, fees and goodwill credits are never on a refund line, so they are never
+  credited to a SKU. Per order: the credits together never exceed the order's refund (nor its total, when read, so
+  R1 never takes the part R2 counts as above the total); if the lines say more than that and more than one SKU is
+  credited, which got less cannot be told, so the order gives no money (reason "refund lines above the order's
+  refund"); with one SKU, it is credited the order's refund. An unnamed (blank SKU) line's money is no SKU's. Units
+  taken off with nothing on their refund lines (an exchange, a removal) are credited $0.
+  An order whose refund lines were not read (records from before the amendment, or `refund_lines_read` false)
+  gives **no money** and is counted with its reason, "refund lines not read". A finding with a figure states these
+  orders' refund totals in dollars ("their refunds total $X (whole orders: other lines, shipping and tax
+  included)"), so the money left out is disclosed, not only counted; a finding with no figure states counts only
+  (the hallucination rule forbids a dollar amount on a finding without a figure).
+  History: round 2 credited a SKU when every unit taken off was its own and the order's whole refund lay in a
+  price window (price paid less a cent per unit, up to +12%). AEGIS round 3 showed that this takes other money on
+  the same order whenever it happens to land in the window: an exchange plus a shipping refund (HOT est. $123.41
+  against $0.00 refunded for HOT), an exchange plus a goodwill credit, a restocking fee plus tax plus shipping (192
+  of 1,008 grid cases, $2,326.63 over-credit), while hiding 21.9% of the real money ($357,952.22 of $1,638,141.59
+  on its seeded fuzz). Re-run on this branch with refund lines read: over-credit $0.00 on all three grids; the fuzz
+  hides $4.99 (cent rounding: a refund line rounded up past the exact net price is capped at that price) and
+  overstates $0.00. With 20% of orders' refund lines not read: 20.7% hidden, all of it disclosed on the findings'
+  text ($477,281.74 of refund totals named), $0.00 overstated.
+- **Residual risk, needs the docs check (amendment item D3):** the rule assumes `RefundLineItem.subtotalSet` is the
+  money given back for those units. If Shopify reports it gross of a restocking fee or of a refund discrepancy kept
+  by the merchant (an order adjustment outside the refund lines), and the same refund also returned shipping or tax,
+  the SKU is credited the fee too (bounded by the order's refund; on AEGIS's fee grid that would be $6,631.67 over
+  1,008 cases). Fixing that needs `Refund.orderAdjustments` (or the refund's own total), which is NOT in Andre's
+  approval and is listed as PROPOSED.
 - Assumption (stated in the finding): the SKU would refund at the rest of the store's rate. **UNKNOWN** (no figure)
-  when no money can be credited (nothing refunded, or nothing attributable; the text says which) or the value is
-  beyond the money range. The figure is a floor when some orders are not attributable.
+  when no money can be credited (nothing refunded, refund lines not read, or a figure below one cent; the text says
+  which: MUT-J-BUG-1 fixed, a sub-cent credit no longer reads "No money was refunded") or the value is beyond the
+  money range. The figure is a floor when some orders are not in it.
 - False positives: a product recall or a known defect the store is already handling; a deliberately lenient policy
   on one product (try-on, sizing); a wholesale customer returning a bulk order; seasonal items returned after an
   event. Test orders are already out.
 
-### R2 `refund_over_items`: refund above the order's item value plus an allowance
+### R2 `refund_over_total`: refund above the order's total (order total read)
 
-- Input: any order (cancelled included) with complete lines, not edited, with a refund.
+Q-J3 / RQ-2, approved Dec 9 2026 with the amendment. Used whenever the record carries `order_total_usd`.
+
+- Input: any order (cancelled included) not edited, with a refund (its lines need not be complete: the total does
+  not depend on them).
+- Rule: refunded > order total (`totalPriceSet`: items after discounts, shipping and tax). Figure = refunded - order
+  total, exact cents. Equal is not flagged.
+- Measured on AEGIS's round-2 grids through the real detect(): the 770 legitimate full refunds (shipping to
+  $89.99, tax to 11.5%) give **0 false flags ($0.00)**; the 540 real over-refunds give **540 flagged, $48,183.51
+  found, $0.00 hidden**, each figure exactly its over-refund (the allowance rule below: 145 flagged, $20,463.51,
+  $27,720.00 hidden).
+- Entity: `order`. Evidence: **ESTIMATED**, labels attributed/medium, cause NAMED: the figure is exact arithmetic on
+  two read fields, but the meaning of `totalPriceSet` (does it hold tips, later charges, duties?) is unverified until
+  the docs check (amendment item D2), so it is not OBSERVED yet. Stated in the finding.
+- False positives: a charge added after the order outside an edit (unverified whether `totalPriceSet` includes it),
+  a goodwill refund beyond the order the store chose to make (still money out beyond money in).
+
+### R2 fallback `refund_over_items`: refund above the order's item value plus an allowance (order total not read)
+
+- Input: any order (cancelled included) with complete lines, not edited, with a refund, **whose record has no
+  order total** (records from before the amendment, or a total that was not readable).
 - Rule: refunded > item value + allowance, where allowance = `over_refund_allowance_usd` ($90.00) **plus** item
   value x `over_refund_allowance_pct` (12) / 100. The allowance stands for the shipping and tax the connector does
   not read, so it is a sum: shipping is a charge per order (the fixed part) and sales tax is a share of the items (the
@@ -140,12 +197,12 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
 
 Decimal only (`zbm_schema.money`). Figures of different evidence classes are never added: the report keeps its
 OBSERVED, ESTIMATED and MODELED columns apart; this check fills only ESTIMATED (R1, R2), and R3 and R4 have no figure.
-**The figures together never exceed the money refunded** (tested on a seeded grid with known per-line truth): an
-order's money is credited to one SKU at most, never above that order's refund, and an R1 figure is at most its
-credited money rounded down to the cent. R2 is rounded down to the cent (the allowance shown is rounded up, so the
-text's arithmetic still holds). R1 and R2 never use the same order: R1 credits an order only when its refund is at
-most the units' price plus 12%, which is never above the item value plus the R2 allowance. R4 orders have no
-refunded units, so they are not in R1.
+**The figures together never exceed the money refunded** (tested on seeded grids with known per-line truth): an
+order's credits are each SKU's own refund lines, together never above the order's refund, and an R1 figure is at
+most its credited money rounded down to the cent. R2 (allowance) is rounded down to the cent (the allowance shown is
+rounded up, so the text's arithmetic still holds); R2 (total) is exact. On one order R1 credits at most the smaller
+of the refund and the order total, and R2 (total) counts only the refund above the total, so the two never count
+the same dollar. R4 orders have no refunded units, so they are not in R1.
 No yearly projection is made for this check (`rr_report.NO_PROJECTION_AGENTS`): an outlier in one window is not a
 rate the store keeps.
 
@@ -163,7 +220,9 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
 | Signal | What it needs | Why |
 |---|---|---|
 | Repeat refunders (one customer, many refunds in a window) | `Order.customer { id }` | Protected customer data (Level 2 review); ADR 0020 S11 forbids it today. A hashed id stored in the snapshot would be enough. |
-| Refund above the amount actually paid (R2 exact, OBSERVED) | `Order.totalReceivedSet` or `netPaymentSet`, `totalShippingPriceSet`, `totalTaxSet` | Turns R2's allowance into exact arithmetic. Query change only, under `read_orders`. |
+| ~~Refund above the order total~~ | BUILT Dec 9 2026 (`totalPriceSet`, amendment) | R2 `refund_over_total`. |
+| ~~Per-line refund amounts for R1~~ | BUILT Dec 9 2026 (`refunds.refundLineItems { lineItem { id } subtotalSet }`, amendment) | R1 credits a SKU only from its own refund lines. |
+| A restocking fee or refund discrepancy kept outside the refund lines (R1 residual risk) | `Refund.orderAdjustments { kind amountSet }` or `Refund.totalRefundedSet` | Only needed if the docs check finds `subtotalSet` is gross of such a fee (amendment D3). Not approved. |
 | Refund timing (refund soon after a cancellation, before fulfilment, or long after delivery) | `Order.refunds { createdAt totalRefundedSet }`, `Order.fulfillments { createdAt deliveredAt }` (`read_fulfillments` may be needed) | The brief's "refunds shortly after delivery-free cancellations": the records hold no refund or delivery time. |
 | Return reasons, restocked vs not restocked | `Order.returns` / `refunds { refundLineItems { restockType } }` (`read_returns` may be needed) | Separates "refunded and returned" from "refunded, kept" at the unit level (R4 today works only at the order level). |
 | Refunds of orders older than the read window | a window over refund dates, not order creation dates | Today a refund issued this month on an order older than the lookback is not seen. |
@@ -198,19 +257,29 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
   (1 - (17/188)/(10/25)) = $800.00 x 1455/1880 = **est. $619.15** (unchanged by AEGIS fix round 1). SOCK-3 12.5% vs
   12.8%: no. RARE-1: 3 units, under 20: no.
 - R3 SPRING50: 10 of 20 orders refunded (50%) vs 18 of 132 without it (13.6%): flagged, no figure.
-- R2 GIFT-BOX order 5151: $140.00 refunded on $40.00 of items, allowance $90.00 + $4.80: **est. $5.20** (was $50.00
-  under the old allowance). Cancelled CANDLE-5 order 5152: $120.00 on $30.00 is under $30.00 + $93.60: no finding
-  (was est. $40.00). BOWL-6 ($150.00 on $100.00, allowance $102.00): no.
+- Every planted order carries its total (Dec 9 2026): items after discounts + 8.25% tax + $5.99 shipping, unless
+  given. R2 GIFT-BOX order 5151: $140.00 refunded on a $49.29 total: **est. $90.71** (the allowance rule gave $5.20).
+  Cancelled CANDLE-5 order 5152: $120.00 on $38.47: **est. $81.53** (the allowance rule hid it). BOWL-6 ($150.00 on
+  a $150.00 total with freight): no. BULK-2 (lines did not fit; $500.00 on a $600.00 total): no.
 - R4 CHAIR-7 order 5153: a refund, no unit refunded, item value $200.00 (threshold $100.00): flagged, **UNKNOWN, no
   figure** (was $150.00 OBSERVED). PLATE-4 ($10.00 on $100.00): under the share: no.
-- Report row: 4 findings, OBSERVED none, ESTIMATED $624.35, 2 without a figure (was 5 findings, $150.00 OBSERVED,
-  $709.15 ESTIMATED, 1 without a figure).
-- Left out: one test order, one CAD order. The order whose lines did not fit one page (BULK-2, $500.00 refunded) gets
-  no R2 (no item value).
+- R1 LAMP-9 with refund lines: each refunded unit's refund line is $80.00, so the money and the figure are as above.
+- Report row: 5 findings, OBSERVED none, ESTIMATED $791.39 ($619.15 + $90.71 + $81.53), 2 without a figure (round 1-3:
+  4 findings, ESTIMATED $624.35).
+- Left out: one test order, one CAD order. BULK-2's refund lines are not read (its lines did not fit one page).
 
 `clean()` gives zero findings.
 
-## Questions for Andre (AEGIS fix round 1)
+## Questions for Andre (AEGIS fix round 1; status Dec 9 2026)
+
+- RQ-2 and Q-J3: **decided** (order total approved Dec 9 2026; R2 `refund_over_total`). The allowance rule stays as
+  the fallback for records with no total.
+- RQ-3: the two approved fields add one money field per line and one per order, so the detect route's computed
+  worst-case body is now **40 MiB** (was 37 MiB with the line discount; main pins 35 MiB). Being decided elsewhere;
+  `tests/test_request_limits.py` is not edited here.
+- New (D3): if the docs check finds `RefundLineItem.subtotalSet` gross of a restocking fee, approve
+  `Refund.orderAdjustments` (or keep the residual, bounded by each order's refund)?
+
 
 - **RQ-1 (R4 evidence class).** R4 is UNKNOWN with no figure because a refund with no unit returned cannot be told
   apart from a shipping refund without the order's shipping amount. OBSERVED (refund minus the shipping charged)

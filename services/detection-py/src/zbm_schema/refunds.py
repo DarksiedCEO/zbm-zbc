@@ -1,8 +1,9 @@
 """Refund records of a store's orders, for the refund-anomaly check (docs/rr/refund-anomalies.md).
 
 One ``OrderRefundRecord`` per order the store connector read (refunded or not: the rates need every order as a
-denominator). Built by ``store_connector.refunds`` from fields the connector already fetches (ADR 0020 section 4);
-nothing about a person is in it. Every field has a limit, so request_limits can size the detect route's body.
+denominator). Built by ``store_connector.refunds`` from the orders read (ADR 0020 section 4; with the refund switch
+on also the order total and the refund lines' amounts, ADR 0020 amendment of Dec 9 2026); nothing about a person is
+in it. Every field has a limit, so request_limits can size the detect route's body.
 """
 
 from __future__ import annotations
@@ -55,6 +56,11 @@ class RefundLine(BaseModel):
     # Sum of the line's discountAllocations (Shopify records them for the whole line, refunded units included).
     # Absent means none was recorded: the net paid price is then the original price.
     line_discount_usd: Money = Decimal("0.00")
+    # ADR 0020 amendment (docs/adr/0020-amendment-2026-12-09-refund-lines-and-order-total.md, approved by Andre Dec 9
+    # 2026): the money refunded for this line's units, the sum of its refund line items' subtotalSet (after the
+    # line's discounts, before tax; shipping and fees are never on a refund line). None when the refund lines were
+    # not read (the record's ``refund_lines_read`` is then false); 0.00 when read and nothing was refunded on it.
+    refunded_subtotal_usd: Money | None = None
 
     @model_validator(mode="after")
     def _current_not_above_ordered(self) -> "RefundLine":
@@ -109,11 +115,23 @@ class OrderRefundRecord(BaseModel):
     # codes is then empty.
     codes_complete: bool
     codes: list[DiscountCode] = Field(default_factory=list, max_length=MAX_CODES)
+    # ADR 0020 amendment (Dec 9 2026, read-only, behind RR_STORE_REFUND_CHECKS_ENABLED): true only when every refund
+    # line of the order was read and matched to one of its lines; then every line carries refunded_subtotal_usd.
+    # False (the default, and every record from before the amendment): no line carries it, and R1 gives no figure
+    # for the order's refund (docs/rr/refund-anomalies.md "Which money is the SKU's").
+    refund_lines_read: bool = False
+    # The order's total as Shopify records it (totalPriceSet, shop currency): items after discounts, shipping and
+    # tax. None when not read; R2 then uses its allowance rule.
+    order_total_usd: Money | None = None
 
     @model_validator(mode="after")
     def _incomplete_lists_are_empty(self) -> "OrderRefundRecord":
         if not self.lines_complete and self.lines:
             raise ValueError("lines must be empty when lines_complete is false")
+        if self.refund_lines_read and not self.lines_complete:
+            raise ValueError("refund_lines_read needs a complete list of lines")
+        if any((li.refunded_subtotal_usd is not None) != self.refund_lines_read for li in self.lines):
+            raise ValueError("refunded_subtotal_usd is given on every line exactly when refund_lines_read is true")
         if not self.codes_complete and self.codes:
             raise ValueError("codes must be empty when codes_complete is false")
         if any(not c for c in self.codes):

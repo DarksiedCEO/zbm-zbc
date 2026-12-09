@@ -36,14 +36,19 @@ def client() -> TestClient:
 def rec(lines: list[tuple[str, int, int, str]], *, refunded: str = "0.00", status: str | None = None,
         codes: list[str] | None = None, placed: str = "2026-11-10T10:00:00Z", cancelled: bool = False,
         edited: bool = False, oid: str | None = None) -> dict:
-    """One refund record as the detect route takes it; lines are (sku, quantity, current_quantity, unit price)."""
+    """One refund record as the detect route takes it; lines are (sku, quantity, current_quantity, unit price).
+    Dec 9 2026 (eng-leak-38, ADR 0020 amendment): each line also carries the refund line money Shopify records when
+    its units taken off are refunded (their price; $0.00 when nothing was refunded), as the refund read gives it."""
     _N[0] += 1
     if status is None:
         status = "partially_refunded" if Decimal(refunded) > 0 else "paid"
+    paid_back = Decimal(refunded) > 0
     return {"order_id": oid or f"shopify-order-{10_000 + _N[0]}", "placed_at": placed, "financial_status": status,
             "cancelled": cancelled, "edited": edited, "refunded_usd": refunded, "lines_complete": True,
-            "lines": [{"sku": s, "quantity": q, "current_quantity": c, "unit_price_usd": p} for s, q, c, p in lines],
-            "codes_complete": True, "codes": list(codes or [])}
+            "lines": [{"sku": s, "quantity": q, "current_quantity": c, "unit_price_usd": p,
+                       "refunded_subtotal_usd": str(Decimal(p) * (q - c)) if paid_back else "0.00"}
+                      for s, q, c, p in lines],
+            "codes_complete": True, "codes": list(codes or []), "refund_lines_read": True}
 
 
 def units(sku: str, sold: int, refunded: int, price: str = "10.00") -> list[dict]:

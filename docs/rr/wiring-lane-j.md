@@ -8,7 +8,10 @@ the snapshot is byte-for-byte what it was before this lane and orchestrator-go r
 ```
 POST /stores/sync {client_id}                          detection-py api.py store_sync (service bearer token)
   -> StoreService.sync -> _sync_locked                 store_connector/service.py (all ADR 0020 gates unchanged)
-     -> ShopifySession.read_orders                     same ORDERS_QUERY, same scopes (read_orders [+ read_all_orders])
+     -> ShopifySession.read_orders                     switch off: main's ORDERS_QUERY, byte-identical. Switch on
+                                                       (Dec 9 2026 amendment): ORDERS_QUERY_REFUNDS (+ order total,
+                                                       refund lines); same scopes. Refused / unparsed / too costly ->
+                                                       same page again with ORDERS_QUERY, check NOT COVERED
      -> translate(read.orders)                         orders for the order agents (unchanged)
      -> translate_refunds(read.orders)                 store_connector/refunds.py, ONLY when the switch is on
      -> _build: snapshot["refunds"], coverage["refunds"], coverage.agents["refund-anomalies-v1"]
@@ -47,6 +50,7 @@ rr_report.build_report(scan) / render_markdown         rr_report.py: "Refund ano
 | Each rule at and just past its thresholds, configurable rules, no-figure cases, determinism | same file |
 | Detect route (auth, 422s, duplicate order ids, exact repeats) | same file, through the real FastAPI app |
 | Fixture-fed sync -> snapshot -> detect -> report (planted: all 5 found with hand-worked figures; clean: 0) | same file, `test_planted_store_end_to_end...`, `test_clean_store_end_to_end...` |
+| Refund form of the read, its fallback to ORDERS_QUERY (NOT COVERED), per-line attribution (AEGIS r3 P13 grids and e2e, P14 fuzz), R2 order total (p2 / p10 grids), switch-off query = main's (SHA-256 pinned) | `services/detection-py/tests/test_lane_j_refund_lines.py` (Dec 9 2026) |
 | Worst-case legal batch fits the route's computed body limit | `services/detection-py/tests/test_body_limits.py` (a `refunds` worst-case item added) |
 | orchestrator-go scan route -> snapshot -> refund-anomalies route -> ledger (sku and discount_code entities accepted) | `services/orchestrator-go/cmd/orchestrator/store_refunds_scan_test.go` (fake detection-py) |
 
@@ -61,6 +65,9 @@ anything against a real Shopify store (none is in scope tonight).
   helper), and in orchestrator-go `client/store.go`, `client/client.go`, `ledger_record.go` `entityTypes` and the same
   place in `RunFullScan`. All three add; the conflicts are additive (keep all). `_title` should become one function
   over every title map, and `NO_PROJECTION_AGENTS` the union.
+- Lane N (`claude/rr-leak-10-20261208`) adds its own second query form (`ORDERS_QUERY_SHIPPING_FEE`, also with
+  `totalPriceSet`) and a `shipping_fee` flag on `read_orders`; Lane J adds `ORDERS_QUERY_REFUNDS` and a `refunds`
+  flag. Merging both needs one combined form when both switches are on (keep both selections; `totalPriceSet` once).
 - Open question Q-J1 (`/home/claude/briefs/refund-questions.md`): `tests/test_dollar_range.py::
   test_class_names_are_the_detectors_own` fails on the new leak category until Andre approves the test change
   (same as Q-A1 and Q-I1).

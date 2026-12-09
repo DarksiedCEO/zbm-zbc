@@ -45,6 +45,28 @@ ORDERS_QUERY = (
     "discountApplication { index } } } } } } }"
 )
 
+# Lane J (docs/rr/refund-anomalies.md; ADR 0020 amendment docs/adr/0020-amendment-2026-12-09-refund-lines-and-order-
+# total.md, APPROVED BY ANDRE Dec 9 2026, voice): sent INSTEAD of ORDERS_QUERY only when detection-py runs with
+# RR_STORE_REFUND_CHECKS_ENABLED=1. It is ORDERS_QUERY with, per order, the order total and the refund lines' line
+# item id and subtotal, and per line item its id (to match a refund line to its line). ORDERS_QUERY itself is
+# unchanged (a test pins its SHA-256). Field names UNVERIFIED (no web access Dec 9 2026; docs check listed in the
+# amendment): a name Shopify refuses, or an answer that does not parse, makes the read fall back to ORDERS_QUERY and
+# the refund check NOT COVERED (shopify_client.read_orders), never a figure from a wrong field.
+REFUNDS_PER_ORDER = 5
+REFUND_LINES_PER_REFUND = 25
+_REFUND_FIELDS = (
+    "totalPriceSet { shopMoney { amount currencyCode } } "
+    f"refunds(first: {REFUNDS_PER_ORDER}) {{ "
+    f"refundLineItems(first: {REFUND_LINES_PER_REFUND}) {{ pageInfo {{ hasNextPage }} "
+    "nodes { lineItem { id } subtotalSet { shopMoney { amount currencyCode } } } } } "
+)
+_ORDER_NODE_HEAD = "nodes { legacyResourceId createdAt "
+_LINE_NODE_HEAD = "nodes { sku quantity "
+if ORDERS_QUERY.count(_ORDER_NODE_HEAD) != 1 or ORDERS_QUERY.count(_LINE_NODE_HEAD) != 1:
+    raise RuntimeError("ORDERS_QUERY no longer has exactly one order node and one line item node selection")
+ORDERS_QUERY_REFUNDS = (ORDERS_QUERY.replace(_ORDER_NODE_HEAD, _ORDER_NODE_HEAD + _REFUND_FIELDS, 1)
+                        .replace(_LINE_NODE_HEAD, "nodes { id sku quantity ", 1))
+
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
 FORBIDDEN_FIELDS = ("email", "phone", "customer", "billingAddress", "shippingAddress", "displayAddress", "firstName",
                     "lastName", "note", "clientIp", "customAttributes", "name")
@@ -149,6 +171,46 @@ class OrderNode(_Node):
     lineItems: LineItems
 
 
+class LineItemNodeWithId(LineItemNode):
+    """A line item read with ORDERS_QUERY_REFUNDS: today's fields plus its id (a Shopify gid, nothing personal)."""
+
+    id: str = Field(pattern=r"^gid://shopify/LineItem/[0-9]{1,20}$")
+
+
+class LineItemsWithId(_Node):
+    pageInfo: HasNext
+    nodes: list[LineItemNodeWithId] = Field(max_length=LINE_ITEMS_PER_ORDER)
+
+
+class LineItemRef(_Node):
+    id: str = Field(pattern=r"^gid://shopify/LineItem/[0-9]{1,20}$")
+
+
+class RefundLineItemNode(_Node):
+    """One refund line: which line item, and the money refunded for its units (subtotal: after the line's
+    discounts, before tax; UNVERIFIED meaning, docs check in the amendment)."""
+
+    lineItem: LineItemRef
+    subtotalSet: MoneyBag
+
+
+class RefundLineItems(_Node):
+    pageInfo: HasNext
+    nodes: list[RefundLineItemNode] = Field(max_length=REFUND_LINES_PER_REFUND)
+
+
+class RefundNode(_Node):
+    refundLineItems: RefundLineItems
+
+
+class OrderNodeRefunds(OrderNode):
+    """An order read with ORDERS_QUERY_REFUNDS: today's fields plus the Lane J fields, nothing else."""
+
+    lineItems: LineItemsWithId
+    totalPriceSet: MoneyBag
+    refunds: list[RefundNode] = Field(max_length=REFUNDS_PER_ORDER)
+
+
 class OrdersPageInfo(_Node):
     hasNextPage: bool
     endCursor: Optional[str] = Field(default=None, max_length=1024)
@@ -161,6 +223,17 @@ class OrdersConnection(_Node):
 
 class OrdersData(_Node):
     orders: OrdersConnection
+
+
+class OrdersConnectionRefunds(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[OrderNodeRefunds] = Field(max_length=250)
+
+
+class OrdersDataRefunds(_Node):
+    """The answer to ORDERS_QUERY_REFUNDS."""
+
+    orders: OrdersConnectionRefunds
 
 
 class AccessScope(_Node):

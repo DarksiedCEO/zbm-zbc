@@ -15,7 +15,29 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from decimal import ROUND_HALF_UP, Decimal
+
 from _store_fakes import code_app, money, order
+from zbm_schema.refunds import OrderRefundRecord
+
+
+def with_refund_lines(r: OrderRefundRecord, subtotals: dict[int, str] | None = None) -> OrderRefundRecord:
+    """The record as the refund form of the read gives it (ADR 0020 amendment, Dec 9 2026): refund lines read, each
+    line's refunded subtotal from ``subtotals`` (line index -> amount) or, by default, what Shopify records when the
+    units taken off are refunded: their net paid price (half-up to the cent), $0 on lines with none taken off and
+    on an order with nothing refunded."""
+    lines = []
+    for i, li in enumerate(r.lines):
+        if subtotals is not None:
+            sub = Decimal(subtotals.get(i, "0.00"))
+        elif r.refunded_usd > 0 and li.quantity > 0 and li.units_refunded_or_removed > 0:
+            sub = (li.net_value_usd * li.units_refunded_or_removed / li.quantity).quantize(Decimal("0.01"),
+                                                                                         ROUND_HALF_UP)
+        else:
+            sub = Decimal("0.00")
+        lines.append(li.model_copy(update={"refunded_subtotal_usd": sub}))
+    return OrderRefundRecord.model_validate({**r.model_dump(), "lines": [li.model_dump() for li in lines],
+                                             "refund_lines_read": True})
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -31,9 +53,19 @@ class _Store:
     def __init__(self) -> None:
         self.nodes: list[dict] = []
 
-    def add(self, **kw) -> int:
+    def add(self, *, total: str | None = None, **kw) -> int:
+        """One order. Its ``totalPriceSet`` (read only by the refund form of the query, ADR 0020 amendment of Dec 9
+        2026) is ``total`` or, by default, the lines' net value plus 8.25% tax plus $5.99 shipping."""
         n = len(self.nodes) + 1
-        self.nodes.append(order(n, **kw))
+        node = order(n, **kw)
+        if total is None:
+            net = sum((Decimal(li["originalUnitPriceSet"]["shopMoney"]["amount"]) * li["quantity"]
+                       - sum((Decimal(a["allocatedAmountSet"]["shopMoney"]["amount"])
+                              for a in li["discountAllocations"]), Decimal("0"))
+                       for li in node["lineItems"]["nodes"]), Decimal("0.00"))
+            total = str((net * Decimal("1.0825")).quantize(Decimal("0.01"), ROUND_HALF_UP) + Decimal("5.99"))
+        node["totalPriceSet"] = money(total, node["currencyCode"])
+        self.nodes.append(node)
         return n
 
     def many(self, count: int, refunded: int, *, sku: str, qty: int, price: str, refund_units: int,
@@ -55,7 +87,8 @@ def _common(s: _Store, *, lamp_refunds: int, code_refunds: int) -> None:
     # near misses: a shipping-size refund with no unit refunded (under the R4 share), a refund inside the R2
     # allowance, an edited order with units removed, a test order and a non-USD order with large refunds
     s.add(lines=[_line("PLATE-4", 2, "50.00")], status="PARTIALLY_REFUNDED", refunded="10.00")
-    s.add(lines=[_line("BOWL-6", 1, "100.00", 0)], status="REFUNDED", refunded="150.00")
+    # (the BOWL-6 order's total includes $41.75 freight and tax: the refund equals the total, not above it)
+    s.add(lines=[_line("BOWL-6", 1, "100.00", 0)], status="REFUNDED", refunded="150.00", total="150.00")
     s.add(lines=[_line("VASE-8", 3, "10.00", 1)], status="PAID", edited=True)
     s.add(lines=[_line("TEST-0", 1, "10.00")], status="REFUNDED", refunded="999.00", test=True)
     s.add(lines=[_line("CAD-1", 1, "10.00")], status="REFUNDED", refunded="999.00",
@@ -70,9 +103,10 @@ def planted() -> list[dict]:
     s.add(lines=[_line("CANDLE-5", 1, "30.00", 0)], status="REFUNDED", refunded="120.00", cancelled=True)
     s.add(lines=[_line("CHAIR-7", 1, "200.00")], status="PARTIALLY_REFUNDED", refunded="150.00")
     # near misses: three units all refunded (under the R1 minimum volume); a large refund on an order whose line
-    # items did not fit one page (no item value, so no R2)
+    # items did not fit one page (no item value; its $600.00 total is above the refund, so no R2)
     s.add(lines=[_line("RARE-1", 3, "10.00", 0)], status="REFUNDED", refunded="30.00")
-    s.add(lines=[_line("BULK-2", 1, "10.00", 0)], status="REFUNDED", refunded="500.00", more_lines=True)
+    s.add(lines=[_line("BULK-2", 1, "10.00", 0)], status="REFUNDED", refunded="500.00", more_lines=True,
+          total="600.00")
     return s.nodes
 
 
@@ -92,10 +126,14 @@ EXPECTED_PLANTED = {
                "methodology_id": "refund_sku_rate"},
     "spring50": {"entity_type": "discount_code", "evidence_class": "UNKNOWN", "amount_usd": None,
                  "methodology_id": "refund_code_rate"},
-    # AEGIS round 1: R2 allowance $90 + 12% ($140.00 - $40.00 - $94.80); CANDLE-5 (5152: $120.00 on $30.00, under
-    # $123.60) is no longer flagged; R4 is UNKNOWN with no figure (the shipping charge is not read).
-    "shopify-order-5151": {"entity_type": "order", "evidence_class": "ESTIMATED", "amount_usd": "5.20",
-                           "methodology_id": "refund_over_items"},
+    # AEGIS round 1: R4 is UNKNOWN with no figure (the shipping charge is not read).
+    # Dec 9 2026 (Q-J3 / RQ-2, order total read): R2 is refund - order total, exact. GIFT-BOX 5151: $140.00 - $49.29
+    # ($40.00 + $3.30 tax + $5.99 shipping) = $90.71 (the $90 + 12% allowance rule gave $5.20). CANDLE-5 5152
+    # (cancelled): $120.00 - $38.47 ($30.00 + $2.48 + $5.99) = $81.53 (the allowance rule hid it).
+    "shopify-order-5151": {"entity_type": "order", "evidence_class": "ESTIMATED", "amount_usd": "90.71",
+                           "methodology_id": "refund_over_total"},
+    "shopify-order-5152": {"entity_type": "order", "evidence_class": "ESTIMATED", "amount_usd": "81.53",
+                           "methodology_id": "refund_over_total"},
     "shopify-order-5153": {"entity_type": "order", "evidence_class": "UNKNOWN", "amount_usd": None,
                            "methodology_id": "refund_no_units"},
 }

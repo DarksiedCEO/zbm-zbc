@@ -7,7 +7,8 @@ Rules:
   - host: only ``https://<handle>.myshopify.com`` (shop_domain.py); addresses must be public (net.py); no proxy from
     the environment, no redirects followed, ``Accept-Encoding: identity`` (a compressed answer is refused, so the
     size cap counts the bytes received);
-  - read-only: the only operations sent are the two query constants in shopify_models.py and the token exchange;
+  - read-only: the only operations sent are the query constants in shopify_models.py (preflight, and the orders
+    query or, with the Lane J refund switch on, its refund form ``ORDERS_QUERY_REFUNDS``) and the token exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
     ``read_orders`` / ``read_all_orders`` is refused;
   - bounded: per-response size cap, per-request timeout within the deadline, at most ``max_throttle_retries`` waits
@@ -58,6 +59,15 @@ class _TooCostly(Exception):
     pass
 
 
+class _FormRefused(Exception):
+    """The refund form of the orders query was refused or answered in a shape its model does not accept (Lane J:
+    its field names are unverified). The read goes on with the plain query; the refund check is NOT COVERED."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 @dataclass
 class ReadStats:
     requests: int = 0
@@ -77,6 +87,10 @@ class OrdersRead:
     lookback_days: int
     lookback_limited_by_scope: bool
     stats: ReadStats
+    # Lane J: the refund form was asked for (switch on) and why it was given up, if it was (None: every page read
+    # with it). When given up, the nodes read are a mix of both forms and the refund records must not be used.
+    refund_form: bool = False
+    refund_form_refused: Optional[str] = None
 
 
 def _throttle_wait(cost: Optional[m.Cost]) -> float:
@@ -224,7 +238,9 @@ class ShopifySession:
 
     # ---- GraphQL --------------------------------------------------------------------------------------------
 
-    def _graphql(self, query: str, variables: dict, model):
+    def _graphql(self, query: str, variables: dict, model, *, soft: bool = False):
+        """``soft`` (the refund form only): an error answer other than throttling, cost, shop state or a server
+        error, or data the model refuses, raises ``_FormRefused`` instead of failing the sync."""
         if self._token is None:
             raise StoreError("STORE_CREDENTIAL_UNREADABLE")
         body = json.dumps({"query": query, "variables": variables}, separators=(",", ":")).encode("utf-8")
@@ -260,6 +276,8 @@ class ShopifySession:
                 codes = {(e.extensions.code if e.extensions else None) for e in env.errors}
                 if "THROTTLED" in codes:
                     raise _Throttled(_throttle_wait(cost))
+                if soft and not codes & {"SHOP_INACTIVE", "MAX_COST_EXCEEDED", "INTERNAL_SERVER_ERROR"}:
+                    raise _FormRefused("refund_fields_refused")
                 if "ACCESS_DENIED" in codes:
                     raise StoreError("STORE_AUTH_REFUSED")
                 if "SHOP_INACTIVE" in codes:
@@ -274,6 +292,8 @@ class ShopifySession:
             try:
                 parsed = model.model_validate_json(json.dumps(env.data))
             except (ValidationError, ValueError, RecursionError):
+                if soft:
+                    raise _FormRefused("refund_fields_unparsed") from None
                 raise StoreError("STORE_RESPONSE_INVALID") from None
             return parsed, cost
 
@@ -292,8 +312,15 @@ class ShopifySession:
         return data
 
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
-                    max_pages: int = 1000) -> OrdersRead:
-        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run."""
+                    max_pages: int = 1000, refunds: bool = False) -> OrdersRead:
+        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
+
+        ``refunds`` (Lane J switch, default off): send ``ORDERS_QUERY_REFUNDS`` and parse ``OrderNodeRefunds``. If
+        Shopify refuses it (a field name it does not know, a field it denies), answers in a shape the model does not
+        accept, or finds it too costly even one order at a time, the same page is asked again with ``ORDERS_QUERY``
+        and so is every later page; ``refund_form_refused`` says why. Off, the requests are exactly today's."""
+        use_refunds = refunds
+        refused: Optional[str] = None
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -308,9 +335,19 @@ class ShopifySession:
         for _ in range(max_pages):
             self._check_alive()
             want = min(size, max_orders - len(orders))
+            query, model = ((m.ORDERS_QUERY_REFUNDS, m.OrdersDataRefunds) if use_refunds
+                            else (m.ORDERS_QUERY, m.OrdersData))
             try:
-                data, cost = self._graphql(m.ORDERS_QUERY, {"first": want, "after": after, "q": q}, m.OrdersData)
+                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model, soft=use_refunds)
+            except _FormRefused as e:
+                use_refunds, refused = False, e.reason
+                continue
             except _TooCostly:
+                if size == 1 and use_refunds:
+                    use_refunds, refused = False, "refund_query_too_costly"
+                    size = m.ORDERS_PAGE_SIZE
+                    self.stats.page_size_final = size
+                    continue
                 if size == 1:
                     raise StoreError("STORE_QUERY_TOO_COSTLY") from None
                 size = max(1, size // 2)
@@ -339,7 +376,8 @@ class ShopifySession:
         else:
             truncated = "max_pages"
         return OrdersRead(orders=orders, truncated_by=truncated, window_start=start, lookback_days=lookback_days,
-                          lookback_limited_by_scope=limited, stats=self.stats)
+                          lookback_limited_by_scope=limited, stats=self.stats, refund_form=refunds,
+                          refund_form_refused=refused)
 
 
 def check_scopes(granted: set) -> None:

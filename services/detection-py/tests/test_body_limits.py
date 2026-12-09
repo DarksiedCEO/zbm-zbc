@@ -124,12 +124,16 @@ def worst_item(field: str) -> dict:
                 "period_label": ident(L.PERIOD_LABEL_MAX_CHARS)}
     if field == "refunds":
         # Lane J (docs/rr/refund-anomalies.md): every list full, every string at its limit, the largest numbers
+        # Dec 9 2026 (ADR 0020 amendment): each line's refunded subtotal, the record's refund_lines_read and its
+        # order total
         return {"order_id": ident(L.ID_MAX_CHARS), "placed_at": DT, "financial_status": "partially_refunded",
                 "cancelled": False, "edited": False, "refunded_usd": "999999999999999.99", "lines_complete": True,
                 "lines": [{"sku": s(L.SKU_MAX_CHARS), "quantity": 10**9, "current_quantity": 10**9,
                            "unit_price_usd": "999999999999999.99",
-                           "line_discount_usd": "999999999999999.99"}] * L.MAX_LINE_ITEMS_PER_ORDER,
-                "codes_complete": True, "codes": [s(L.DISCOUNT_CODE_MAX_CHARS)] * L.MAX_DISCOUNTS_PER_ORDER}
+                           "line_discount_usd": "999999999999999.99",
+                           "refunded_subtotal_usd": "999999999999999.99"}] * L.MAX_LINE_ITEMS_PER_ORDER,
+                "codes_complete": True, "codes": [s(L.DISCOUNT_CODE_MAX_CHARS)] * L.MAX_DISCOUNTS_PER_ORDER,
+                "refund_lines_read": True, "order_total_usd": "999999999999999.99"}
     if field == "findings":
         agent, entity, period = ident(L.AGENT_ID_MAX_CHARS), ident(L.ID_MAX_CHARS), ident(L.PERIOD_LABEL_MAX_CHARS)
         return {"finding_id": compute_finding_id(TENANT_WORST, agent, "contract_term", entity, period),

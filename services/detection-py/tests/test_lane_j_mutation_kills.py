@@ -17,6 +17,9 @@ Equivalent mutants (no test can kill them; argued here so the next run can list 
            min(0.00, 0.00) = 0, the same amount, and the same no-figure branch follows.
 
 A correct test that fails on the lane head is a strict xfail naming the bug (no production code is changed here).
+Dec 9 2026 (eng-leak-38, AEGIS fix round 4 with Andre's ADR 0020 amendment): R1 now credits money from the refund
+lines, so the records carry them (``rec(refund_lines=...)``); MUT-J-08's tax window is gone (its test now pins that
+tax is never credited), MUT-J-07's line no longer exists, and MUT-J-BUG-1 is fixed (its test is no longer an xfail).
 Fake data only: no network, no real store, no person.
 """
 
@@ -44,21 +47,29 @@ def client() -> TestClient:
 
 
 def rec(oid: str, lines: list[tuple[str, int, int, str]] | list[tuple[str, int, int, str, str]], *,
-        refunded: str = "0.00", status: str | None = None) -> Record:
+        refunded: str = "0.00", status: str | None = None, refund_lines: bool | dict = True) -> Record:
     """One refund record as the snapshot carries it. A line is (sku, quantity, current quantity, unit price[,
-    line discount]). Status follows the refund unless given."""
+    line discount]). Status follows the refund unless given. ``refund_lines`` (Dec 9 2026, ADR 0020 amendment): True
+    gives every line the refund line money Shopify records when its units taken off are refunded (their net paid
+    price, half-up), when anything was refunded; a dict gives it per line index; False leaves them out."""
     out_lines = []
-    for spec in lines:
+    for i, spec in enumerate(lines):
         sku, qty, cur, price = spec[:4]
         entry = {"sku": sku, "quantity": qty, "current_quantity": cur, "unit_price_usd": price}
         if len(spec) == 5:
             entry["line_discount_usd"] = spec[4]
+        if isinstance(refund_lines, dict):
+            entry["refunded_subtotal_usd"] = refund_lines.get(i, "0.00")
+        elif refund_lines:
+            net = Decimal(price) * qty - Decimal(spec[4] if len(spec) == 5 else "0")
+            sub = (net * (qty - cur) / qty).quantize(CENT, ROUND_HALF_UP) if qty and Decimal(refunded) > 0 else CENT * 0
+            entry["refunded_subtotal_usd"] = str(sub)
         out_lines.append(entry)
     if status is None:
         status = "partially_refunded" if Decimal(refunded) > 0 else "paid"
     return {"order_id": oid, "placed_at": PLACED, "financial_status": status, "cancelled": False, "edited": False,
             "refunded_usd": refunded, "lines_complete": True, "lines": out_lines, "codes_complete": True,
-            "codes": []}
+            "codes": [], "refund_lines_read": refund_lines is not False}
 
 
 def base(count: int = 100, hits: int = 10) -> list[Record]:
@@ -173,7 +184,7 @@ def test_untouched_line_of_another_sku_keeps_the_order_attributable(client: Test
     f = one_sku(detect(client, records), "HOT")
     # rest of store: SIDE 30 units (none off) + BASE 10 of 100
     assert amount(f) == r1_figure(Fraction(12 * 40), 12, 30, 10, 130)
-    assert "on the 12 orders where only this SKU's units were taken off" in f["cause_description"]
+    assert "Refunded for these units on 12 orders, from the orders' refund lines" in f["cause_description"]
     assert "not in any figure" not in f["cause_description"]
 
 
@@ -191,16 +202,18 @@ def test_one_cent_units_are_credited(client: TestClient) -> None:
     assert f["evidence_class"] == "ESTIMATED"
 
 
-# ---- MUT-J-08 (line 261): the tax-share edge of the attribution -----------------------------------------------
+# ---- MUT-J-08 (line 261, Dec 9 2026): the tax-share window is gone; tax refunded with a unit is never the SKU's ----
 
-def test_refund_exactly_at_price_plus_tax_share_is_attributed_and_a_cent_more_is_not(client: TestClient) -> None:
-    # 11 orders refunded $112.00 on a $100.00 unit (exactly +12%): credited $100.00 each; 1 at $112.01: not
+def test_tax_refunded_with_the_unit_is_never_credited_to_the_sku(client: TestClient) -> None:
+    # Rounds 2-3 credited $100.00 when the order's $112.00 refund lay within +12% and nothing at $112.01. With the
+    # refund lines (Dec 9 2026) each order's $100.00 line is HOT's, whatever tax or shipping came with it:
+    # 12 x $100.00 x 0.75 = $900.00, and the $12.00 / $12.01 of tax is never in it.
     records = hot(price="100.00", hits=11, refunded="112.00")
     records[11] = rec("over", [("HOT", 1, 0, "100.00")], refunded="112.01")
     f = one_sku(detect(client, records + base()), "HOT")
-    assert amount(f) == r1_figure(Fraction(1100), 12, 30, 10, 100) == Decimal("825.00")
-    assert "on the 11 orders" in f["cause_description"]
-    assert "refund above their price plus tax: 1" in f["cause_description"]
+    assert amount(f) == r1_figure(Fraction(1200), 12, 30, 10, 100) == Decimal("900.00")
+    assert "on 12 orders" in f["cause_description"] and ": $1200.00." in f["cause_description"]
+    assert "not in any figure" not in f["cause_description"]
 
 
 # ---- MUT-J-10 (line 275): a zero-quantity line is skipped, not the end of the order ---------------------------
@@ -222,7 +235,7 @@ def test_exchanges_are_not_counted_among_the_attributed_orders(client: TestClien
         records[i] = rec(f"exch{i}", [("HOT", 1, 0, "40.00")])
     f = one_sku(detect(client, records + base()), "HOT")
     assert amount(f) == r1_figure(Fraction(480), 15, 30, 10, 100)
-    assert "on the 12 orders where only this SKU's units were taken off" in f["cause_description"]
+    assert "Refunded for these units on 12 orders" in f["cause_description"]
     assert "$480.00." in f["cause_description"]
 
 
@@ -270,14 +283,18 @@ def test_sub_dollar_figure_end_to_end_through_the_snapshot_and_report(client: Te
 
 # ---- Found while killing MUT-J-13: credited money under a cent is called "no money refunded" -------------------
 
-@pytest.mark.xfail(strict=True, reason=(
-    "MUT-J-BUG-1 (Low): R1 credits $0.009 to a SKU (a $0.01 refund on 5 units whose net paid price is $0.0018 each);"
-    " the figure is capped at the credited money rounded down ($0.00), so the finding takes the no-figure branch and"
-    " its text says 'No money was refunded for these units (exchanges or removals).' Money was refunded and"
-    " credited; docs/rr/refund-anomalies.md R1 says the no-figure text says which case applies."))
 def test_credited_money_under_a_cent_is_not_described_as_nothing_refunded(client: TestClient) -> None:
-    # 50 units at $0.01 less a $0.41 line discount: $0.0018 net each; 5 taken off, $0.01 refunded (within +12%)
-    records = [rec("dust", [("DUST", 50, 45, "0.01", "0.41")], refunded="0.01")] + base(100, 0)
-    f = one_sku(detect(client, records), "DUST")
+    """MUT-J-BUG-1 (Low, was a strict xfail; fixed Dec 9 2026): R1 credits $0.009 to a SKU (a $0.01 refund line on 5
+    units whose net paid price is $0.0018 each); the figure is capped at the credited money rounded down ($0.00), so
+    the finding has no figure, and its text used to say 'No money was refunded for these units'."""
+    # 50 units at $0.01 less a $0.41 line discount: $0.0018 net each; 5 taken off, a $0.01 refund line
+    records = [rec("dust", [("DUST", 50, 45, "0.01", "0.41")], refunded="0.01", refund_lines={0: "0.01"})]
+    f = one_sku(detect(client, records + base(100, 0)), "DUST")
     assert f["evidence_class"] == "UNKNOWN" and f["recoverable_value"] is None
     assert "No money was refunded" not in f["cause_description"]
+    assert "gives a figure below one cent" in f["cause_description"] and "$" not in f["cause_description"]
+    # an exchange (units off, nothing refunded) still says so
+    exch = [rec(f"x{i}", [("DUST", 1, 0, "5.00")]) for i in range(5)] + [rec(f"k{i}", [("DUST", 1, 1, "5.00")])
+                                                                         for i in range(15)]
+    g = one_sku(detect(client, exch + base(100, 0)), "DUST")
+    assert "No money was refunded for these units" in g["cause_description"]

@@ -137,6 +137,59 @@ def order(n: int, *, codes: list | None = None, lines: list | None = None, statu
     return node
 
 
+REFUND_FORM_KEYS = ("totalPriceSet", "refunds")
+
+
+def without_refund_fields(node: dict) -> dict:
+    """The node as the plain ORDERS_QUERY returns it: a test may give the Lane J refund-form fields on a node; the
+    plain query never asks for them, so they are not in its answer."""
+    if not any(k in node for k in REFUND_FORM_KEYS) and not any(
+            "id" in li for li in node.get("lineItems", {}).get("nodes", [])):
+        return node
+    out = {k: v for k, v in node.items() if k not in REFUND_FORM_KEYS}
+    if "lineItems" in node:
+        out["lineItems"] = {**node["lineItems"],
+                            "nodes": [{k: v for k, v in li.items() if k != "id"} for li in node["lineItems"]["nodes"]]}
+    return out
+
+
+def _net_paid(li: dict) -> Decimal:
+    gross = Decimal(li["originalUnitPriceSet"]["shopMoney"]["amount"]) * li["quantity"]
+    return gross - sum((Decimal(al["allocatedAmountSet"]["shopMoney"]["amount"])
+                        for al in li.get("discountAllocations", [])), Decimal("0"))
+
+
+def with_refund_fields(node: dict) -> dict:
+    """The node as ORDERS_QUERY_REFUNDS returns it (Lane J). Fields a test did not give get what Shopify would
+    record for a plain order: line ids gid://shopify/LineItem/<order><nn>; the order total = the lines' net paid
+    value (no shipping, no tax); and, when money was refunded, one refund whose lines are the units taken off at
+    their net paid price (half-up to the cent). A test that needs shipping, tax, fees or exchanges gives them."""
+    out = dict(node)
+    lines = [dict(li) for li in node.get("lineItems", {}).get("nodes", [])]
+    for i, li in enumerate(lines):
+        li.setdefault("id", f"gid://shopify/LineItem/{node['legacyResourceId']}{i:02d}")
+    if "lineItems" in node:
+        out["lineItems"] = {**node["lineItems"], "nodes": lines}
+    cur = node.get("currencyCode", "USD")
+    try:
+        if "totalPriceSet" not in out:
+            out["totalPriceSet"] = money(str(sum((_net_paid(li) for li in lines), Decimal("0.00"))), cur)
+        if "refunds" not in out:
+            refunded = Decimal(node["totalRefundedSet"]["shopMoney"]["amount"])
+            rls = []
+            for li in lines:
+                off = li["quantity"] - li["currentQuantity"]
+                if off > 0 and li["quantity"] > 0:
+                    sub = (_net_paid(li) * off / li["quantity"]).quantize(Decimal("0.01"), ROUND_HALF_UP)
+                    rls.append({"lineItem": {"id": li["id"]}, "subtotalSet": money(str(sub), cur)})
+            out["refunds"] = ([{"refundLineItems": {"pageInfo": {"hasNextPage": False}, "nodes": rls}}]
+                              if refunded > 0 and rls else [])
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        out.setdefault("totalPriceSet", money("0.00", cur))
+        out.setdefault("refunds", [])
+    return out
+
+
 def cost(requested=100, actual=50, available=900, restore=100, maximum=1000) -> dict:
     return {"cost": {"requestedQueryCost": requested, "actualQueryCost": actual,
                      "throttleStatus": {"maximumAvailable": maximum, "currentlyAvailable": available,
@@ -196,8 +249,9 @@ class FakeShopify:
                                        "currentAppInstallation": {"accessScopes":
                                                                   [{"handle": s} for s in self.scopes]}},
                               "extensions": cost(requested=2, actual=2)})
-        assert body["query"] == m.ORDERS_QUERY
-        nodes = self.shops[handle]
+        refund_form = body["query"] == getattr(m, "ORDERS_QUERY_REFUNDS", None)
+        assert refund_form or body["query"] == m.ORDERS_QUERY
+        nodes = [with_refund_fields(n) if refund_form else without_refund_fields(n) for n in self.shops[handle]]
         v = body["variables"]
         start = int(v["after"].split(":")[1]) if v["after"] else 0
         page = nodes[start:start + v["first"]]

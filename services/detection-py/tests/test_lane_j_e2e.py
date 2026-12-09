@@ -39,6 +39,7 @@ from fastapi.testclient import TestClient
 import api
 import rr_report
 from store_connector import shopify_models as m
+from _store_fakes import money
 from store_connector.service import StoreService
 from test_lane_j_support import (AGENT, AUTH, CENT, ROUTE, Seq, baseline_orders, detect, line, make_store,
                                  money_by_class, node, order_no, run, scan_from, sku_orders, stable,
@@ -60,7 +61,9 @@ def planted() -> tuple[list, dict]:
                           refunded="5.00" if i < 14 else "0.00"))
     ids = {}
     ids["gift"] = seq()
-    nodes.append(node(ids["gift"], [line("GIFT", 1, "30.00", kept=0)], refunded="200.00"))
+    # Dec 9 2026 (eng-leak-38): the order total the refund read now carries: $30.00 + $2.48 tax + $5.99 shipping
+    nodes.append(node(ids["gift"], [line("GIFT", 1, "30.00", kept=0)], refunded="200.00",
+                      extra={"totalPriceSet": money("38.47")}))
     ids["chair"] = seq()
     nodes.append(node(ids["chair"], [line("CHAIR", 1, "300.00")], refunded="200.00"))
     nodes += noise(seq, ids)
@@ -80,7 +83,9 @@ def noise(seq: Seq, ids: dict) -> list:
                     extra={"currencyCode": "CAD", "totalRefundedSet": {"shopMoney": {"amount": "900.00",
                                                                                      "currencyCode": "CAD"}}}))
     ids["overcap"] = seq()
-    out.append(node(ids["overcap"], [line("BULK", 1, "10.00", kept=0)], refunded="9999.00", more_lines=True))
+    # (its lines did not fit one page; Dec 9 2026: its $12,000.00 order total is read, and the refund is under it)
+    out.append(node(ids["overcap"], [line("BULK", 1, "10.00", kept=0)], refunded="9999.00", more_lines=True,
+                    extra={"totalPriceSet": money("12000.00")}))
     return out
 
 
@@ -120,9 +125,11 @@ def test_planted_store_end_to_end_finds_each_anomaly_with_evidence(client, tmp_p
     assert code["evidence_class"] == "UNKNOWN" and code["recoverable_value"] is None
     assert "leaky20" in code["entity_id"].lower() and "LEAKY20" in code["cause_description"]
 
-    (over,) = rules["refund_over_items"]
+    # re-pinned Dec 9 2026 (Q-J3 / RQ-2, eng-leak-38): with the order total read, R2 is refund - total, exact:
+    # $200.00 - $38.47 = $161.53 (the $90 + 12% allowance rule gave $76.40, AEGIS round 1 item 3)
+    (over,) = rules["refund_over_total"]
     assert order_no(over) == ids["gift"] and over["evidence_class"] == "ESTIMATED"
-    assert over["recoverable_value"]["amount_usd"] == "76.40"              # re-pinned, AEGIS round 1 item 3
+    assert over["recoverable_value"]["amount_usd"] == "161.53"
 
     (kept,) = rules["refund_no_units"]
     assert order_no(kept) == ids["chair"] and kept["evidence_class"] == "UNKNOWN"   # re-pinned, item 2
@@ -165,17 +172,17 @@ def test_money_is_decimal_text_per_class_and_never_summed_across_classes(client,
     rep = rr_report.build_report(scan_from(client, snap, findings))
     (row,) = [a for a in rep["agents"] if a["agent_id"] == AGENT]
     assert row["covered"] is True and row["findings"] == 4
-    # re-pinned, AEGIS round 1: no OBSERVED figure (R4 is UNKNOWN); ESTIMATED = 443.48 + 76.40
+    # re-pinned, AEGIS round 1: no OBSERVED figure (R4 is UNKNOWN); Dec 9 2026: ESTIMATED = 443.48 + 161.53
     assert row["observed_usd_in_window"] is None and per["OBSERVED"] == []
-    assert Decimal(row["estimated_usd_in_window"]) == sum(per["ESTIMATED"]) == Decimal("519.88")
+    assert Decimal(row["estimated_usd_in_window"]) == sum(per["ESTIMATED"]) == Decimal("605.01")
     assert row["findings_without_figure"] == 2
     assert row["modeled_usd_in_window"] is None
     assert not [p for p in rep["projections"] if p["agent_id"] == AGENT]
     quotable = {r["finding_id"] for r in rep["findings"] if r["quotable"]}
     assert quotable == {f["finding_id"] for f in findings if f["evidence_class"] == "OBSERVED"}
     md = rr_report.render_markdown(rep)
-    assert "719.88" not in md and "$719" not in md            # 200.00 + 519.88 would be a cross-class sum
-    assert "est. $519.88" in md
+    assert "805.01" not in md and "$805" not in md            # 200.00 + 605.01 would be a cross-class sum
+    assert "est. $605.01" in md
 
 
 def test_switch_is_off_by_default_and_off_changes_nothing(client, tmp_path, monkeypatch):
@@ -199,14 +206,17 @@ def test_switch_is_off_by_default_and_off_changes_nothing(client, tmp_path, monk
 
 def test_no_new_scope_and_no_customer_field_is_requested(client, tmp_path, monkeypatch):
     """Repeat refunders need a customer, which the connector forbids (ADR 0020 S11): with the switch on, the read
-    asks Shopify for exactly the query it asked before, and the records hold nothing about a person."""
+    asks Shopify for the refund form of the orders query (re-pinned Dec 9 2026: ADR 0020 amendment approved by Andre,
+    the order total and the refund lines' amounts, read-only, no new scope), and the records hold nothing about a
+    person."""
     nodes, _ = planted()
     svc = make_store(tmp_path, monkeypatch, nodes, enabled=True)
     snap = sync_and_snapshot(client)
     queries = {b["query"] for b in svc.fake.graphql_bodies}
-    assert queries == {m.PREFLIGHT_QUERY, m.ORDERS_QUERY}
+    assert queries == {m.PREFLIGHT_QUERY, m.ORDERS_QUERY_REFUNDS}
     for field in m.FORBIDDEN_FIELDS:
-        assert f" {field} " not in m.ORDERS_QUERY and f"{{{field} " not in m.ORDERS_QUERY
+        for q in (m.ORDERS_QUERY, m.ORDERS_QUERY_REFUNDS):
+            assert f" {field} " not in q and f"{{{field} " not in q
     text = json.dumps(snap["refunds"]).lower()
     for word in ("customer", "email", "phone", "address", "name\""):
         assert word not in text

@@ -18,11 +18,14 @@
   under (``status`` drops it the same way).
 
 Refund checks (docs/rr/refund-anomalies.md): only when the service was built with ``refund_checks_enabled``
-(environment ``RR_STORE_REFUND_CHECKS_ENABLED=1``; default off). No new scope and no new query field: the orders
-already read are also turned into refund records (``store_connector.refunds``); the snapshot gains a ``refunds``
-list, the coverage note a ``refunds`` count object and ``refund-anomalies-v1`` as covered. If the records would
-push the snapshot over its size cap they are dropped and the check is listed NOT COVERED with the reason (the other
-checks keep their data). Off, the snapshot is exactly as before.
+(environment ``RR_STORE_REFUND_CHECKS_ENABLED=1``; default off). No new scope. With the switch on the orders are read
+with the refund form of the query (ADR 0020 amendment of Dec 9 2026, approved by Andre: the order total and the
+refund lines' amounts, read-only) and also turned into refund records (``store_connector.refunds``); the snapshot
+gains a ``refunds`` list, the coverage note a ``refunds`` count object and ``refund-anomalies-v1`` as covered. If
+Shopify refuses the refund form (its field names are unverified) the read goes on with the plain query and the
+check is listed NOT COVERED with the reason; if the records would push the snapshot over its size cap they are
+dropped and the check is NOT COVERED with that reason. Either way the other checks keep their data. Off, the
+requests and the snapshot are exactly as before.
 
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
@@ -53,6 +56,7 @@ from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .refunds import AGENT_ID as REFUNDS_AGENT_ID
 from .refunds import COVERAGE_WHY as REFUNDS_COVERAGE_WHY
+from .refunds import FIELDS_REFUSED_WHY as REFUNDS_FIELDS_REFUSED_WHY
 from .refunds import TOO_LARGE_WHY as REFUNDS_TOO_LARGE_WHY
 from .refunds import translate_refunds
 from .shopify_client import ShopifySession
@@ -280,11 +284,14 @@ class StoreService:
             else:
                 session.exchange_client_credentials(secrets_held[0], secrets_held[1])
             session.preflight()
+            # Lane J: the refund form of the query only with the switch on; off, the call is exactly main's.
             read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
                                        max_orders=conn.budget.max_orders,
-                                       max_cost_points=conn.budget.max_cost_points)
+                                       max_cost_points=conn.budget.max_cost_points,
+                                       **({"refunds": True} if self._refunds_enabled else {}))
             orders, counts = translate(read.orders)
-            refunds = translate_refunds(read.orders) if self._refunds_enabled else None
+            refunds = (translate_refunds(read.orders, refused=read.refund_form_refused)
+                       if self._refunds_enabled else None)
             snap = self._build(conn, now, orders, counts, read, refunds)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
@@ -355,7 +362,12 @@ class StoreService:
         order_json = [o.model_dump(mode="json") for o in orders]
         refund_counts = None
         snapshot_id, body = self._encode(conn, coverage, order_json, None)
-        if refunds is not None:
+        if refunds is not None and refunds[1].get("records_dropped") is not None:
+            # The refund form of the query was given up (ADR 0020 amendment: a field name Shopify refuses or an
+            # answer that does not parse): the check is NOT COVERED with the reason; the other checks keep theirs.
+            snapshot_id, body, refund_counts = self._drop_refunds(conn, coverage, order_json, refunds[1],
+                                                                  snapshot_id, body, REFUNDS_FIELDS_REFUSED_WHY)
+        elif refunds is not None:
             records, refund_counts = refunds
             with_refunds = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
                                                    {"covered": True, "why": REFUNDS_COVERAGE_WHY}},
@@ -373,16 +385,16 @@ class StoreService:
                         refund_counts=refund_counts)
 
     def _drop_refunds(self, conn: Connection, coverage: dict, order_json: list, refund_counts: dict,
-                      off_id: str, off_body: bytes) -> tuple[str, bytes, dict]:
+                      off_id: str, off_body: bytes, why: str = REFUNDS_TOO_LARGE_WHY) -> tuple[str, bytes, dict]:
         """RF-2: the refund records do not fit, so they are dropped and the check is listed NOT COVERED with the
         reason. AEGIS (Lane J round 1, item 4): the coverage note that says so adds bytes of its own, so it is
         sized too; when even the note does not fit, the snapshot is exactly the switch-off one (the check is then
         not listed at all, never listed as covered) and the ledger's refund counts still say what was dropped.
         Either way the switch can never cost the store its other checks: the result is never larger than the
         switch-off body unless it fits the cap."""
-        counts = {**refund_counts, "records_dropped": "snapshot_size_limit"}
+        counts = {**refund_counts, "records_dropped": refund_counts.get("records_dropped") or "snapshot_size_limit"}
         dropped = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
-                                          {"covered": False, "why": REFUNDS_TOO_LARGE_WHY}},
+                                          {"covered": False, "why": why}},
                    "refunds": counts}
         snapshot_id, body = self._encode(conn, dropped, order_json, None)
         if len(body) <= MAX_SNAPSHOT_BYTES:
