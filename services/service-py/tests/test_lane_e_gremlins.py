@@ -254,7 +254,8 @@ def test_fullwidth_digits_read_as_the_same_ascii_number_or_none():
                                     "two one three five five five oh one four two",
                                     "two thirteen five fifty-five zero one forty-two",
                                     "double double double five", "triple triple nine",
-                                    "twenty twenty twenty twenty twenty", "dos uno tres cincuenta y cinco cinco cero uno cuatro dos"))
+                                    "twenty twenty twenty twenty twenty",
+                                    "dos uno tres cincuenta y cinco cinco cero uno cuatro dos"))
 def test_number_spellings_give_a_valid_number_or_none(spoken):
     rec, used = cpu(brain, f"I want to leave a message, my number is {spoken}.")
     assert used < CPU_BUDGET_S

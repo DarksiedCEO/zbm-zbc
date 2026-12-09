@@ -109,7 +109,8 @@ def test_heldout_denials_are_reported():
                                     "No, no es una emergencia, creo que solo está dormido muy profundo.",
                                     "No, gracias, pero no despierta.",
                                     "No no no no he's not okay.",
-                                    "No, it's not an emergency, but can I bring him in now? He's really pale and sweaty."])
+                                    "No, it's not an emergency, but can I bring him in now? "
+                                    "He's really pale and sweaty."])
 def test_a_closer_with_anything_more_pages(closer):
     """The closer list is closed: a closer followed or changed by anything else pages."""
     lang = "es" if any(w in closer for w in ("estoy", "es una", "gracias")) else "en"
