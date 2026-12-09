@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"time"
 )
 
 // StoreSnapshot is detection-py's held snapshot of a connected store (ADR
@@ -21,6 +22,15 @@ type StoreSnapshot struct {
 	DataSource string          `json:"data_source"`
 	Orders     []Order         `json:"orders"`
 	Coverage   json.RawMessage `json:"coverage"`
+	// Payments are the store's payment-state records (Lane I,
+	// docs/rr/failed-payments.md), present only when detection-py was started
+	// with RR_STORE_PAYMENT_CHECKS_ENABLED=1. The orchestrator does not
+	// interpret them: they go, unchanged, to /agents/failed-payments/detect,
+	// which validates them.
+	Payments json.RawMessage `json:"payments,omitempty"`
+	// PaymentsAsOf is the coverage note's taken_at (RFC 3339), the instant
+	// the payment states were read; set only when Payments is. Never on the wire.
+	PaymentsAsOf string `json:"-"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -109,6 +119,7 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 		Agents map[string]struct {
 			Covered *bool `json:"covered"`
 		} `json:"agents"`
+		TakenAt string `json:"taken_at"`
 	}
 	if err := json.Unmarshal(snap.Coverage, &cov); err != nil || cov.Agents == nil {
 		return nil, fmt.Errorf("%w: coverage lists no agents", ErrBadSnapshot)
@@ -125,5 +136,31 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 	if snap.Orders == nil {
 		snap.Orders = []Order{}
 	}
+	if err := checkPayments(&snap, cov.TakenAt); err != nil {
+		return nil, err
+	}
 	return &snap, nil
+}
+
+// checkPayments validates the shape the scan relies on when a snapshot
+// carries payment records (Lane I): a JSON array of at most
+// MaxSnapshotOrders items, and a coverage taken_at with a UTC offset to pass
+// as the check's as_of. The records themselves are detection-py's to check.
+func checkPayments(snap *StoreSnapshot, takenAt string) error {
+	if len(snap.Payments) == 0 || string(snap.Payments) == "null" {
+		snap.Payments = nil
+		return nil
+	}
+	var items []json.RawMessage
+	if snap.Payments[0] != '[' || json.Unmarshal(snap.Payments, &items) != nil {
+		return fmt.Errorf("%w: payments is not a list", ErrBadSnapshot)
+	}
+	if len(items) > MaxSnapshotOrders {
+		return fmt.Errorf("%w: %d payment records", ErrBadSnapshot, len(items))
+	}
+	if _, err := time.Parse(time.RFC3339Nano, takenAt); err != nil {
+		return fmt.Errorf("%w: payments without a coverage taken_at", ErrBadSnapshot)
+	}
+	snap.PaymentsAsOf = takenAt
+	return nil
 }
