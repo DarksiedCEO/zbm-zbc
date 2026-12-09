@@ -31,6 +31,10 @@ CLI  python3 devtools/mutation_harness.py run|list ...          (the only entryp
   defect the tests cannot see (write a test, or list it as equivalent with a written reason).
 - Coordinator / RR tab milestone 2: the per-module JSON reports and docs/rr/mutation-lane-*.md are the evidence
   that a lane's tests can fail. A lane's equivalents file goes in its own branch next to its tests.
+- Lane CI mutation mode (the coordinator's `/home/claude/tools/lane-ci/lanes.yml`, built by eng-mutation-2):
+  `MUTATION=<json> remote_test.sh <agent> <service>` fetches this harness pinned by commit and sha256, splits
+  the seeded selection into shards on GitHub's free runners (a private lock on each runner) and merges the shard
+  reports. Lane F consent_keeper was run this way (run 48295333287).
 - CI: `hygiene-static` runs the self-test `devtools/test_mutation_harness.py` (toy module: one known survivor,
   one known timeout, everything else killed). The harness itself is not run per push (too heavy for CI time);
   it is run on demand.
