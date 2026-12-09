@@ -35,8 +35,11 @@ from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 import config as config_mod
+import frontdesk_routes
 import models as m
 from errors import Forbidden, Invalid, SvcError
+from frontdesk import FrontDesk
+from frontdesk_calls import CallDesk
 from founder import HEADER as FOUNDER_HEADER
 from founder import FounderGate
 from legal_client import HttpLegal
@@ -597,7 +600,23 @@ def create_app(service: SupportService, settings: config_mod.Settings) -> FastAP
         """Sweep A R6-M1: the evidence view Compliance (38) and auditors use; unanchored evidence = attempted."""
         return svc.audit_evidence(limit, offset, event_type)
 
+    # ------------------------------------------------------------------ front desk, consent side (Lane F, RR-F1b)
+    install_frontdesk(app, svc, settings, auth, caller, andre, body)
     return app
+
+
+def install_frontdesk(app: FastAPI, svc: SupportService, settings: config_mod.Settings, auth: list,
+                      caller: Callable, andre: Callable, body: Callable) -> None:
+    """One FrontDesk per service instance, over ``SVC_DATA_DIR/frontdesk`` (in memory only when non-production has
+    no data directory), sending through the service's own SMS port (not wired unless the non-production outbox is
+    configured). It closes when the service instance closes."""
+    fd = getattr(svc, "frontdesk", None)
+    if fd is None:
+        fd = FrontDesk(settings.data_dir, svc.clock, svc.ports.senders.get("sms"),
+                       owner_closed=lambda: getattr(svc, "_closed", True))
+        svc.frontdesk = fd
+        svc.calldesk = CallDesk(fd)
+    frontdesk_routes.install(app, fd, svc.calldesk, auth, caller, andre, body)
 
 
 def _wrap(app: FastAPI):
