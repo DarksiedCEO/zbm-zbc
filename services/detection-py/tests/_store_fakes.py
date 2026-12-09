@@ -196,7 +196,8 @@ class FakeShopify:
                                        "currentAppInstallation": {"accessScopes":
                                                                   [{"handle": s} for s in self.scopes]}},
                               "extensions": cost(requested=2, actual=2)})
-        assert body["query"] == m.ORDERS_QUERY
+        # Lane N: the shipping-fee form of the orders query is sent only with its switch on (tests check which)
+        assert body["query"] in (m.ORDERS_QUERY, m.ORDERS_QUERY_SHIPPING_FEE)
         nodes = self.shops[handle]
         v = body["variables"]
         start = int(v["after"].split(":")[1]) if v["after"] else 0
