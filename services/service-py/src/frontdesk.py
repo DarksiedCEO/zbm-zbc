@@ -90,7 +90,7 @@ class FrontDesk:
         self.sender = sender
         self._owner_closed = owner_closed
         self._lock = threading.RLock()
-        self._key_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._key_locks: dict[tuple[str, str], threading.RLock] = {}
         self._events: dict[tuple[str, str], list[tuple[str, dict]]] = {}
         self._sends: dict[str, dict] = {}
         self._results: dict[str, dict] = {}
@@ -127,6 +127,10 @@ class FrontDesk:
             self._sends[d["send_id"]] = d
             key = (d["client_id"], d["number"])
             self._watermark[key] = max(self._watermark.get(key, d["t"]), d["t"])
+            if d["decision"] == "allow":
+                # an allowed send counts as a text from the moment it is decided, whatever the provider later says,
+                # so a racing or retried missed call never texts the number again inside 5 minutes (finding F-05)
+                self._last_text[key] = max(self._last_text.get(key, d["t"]), d["t"])
         elif kind == "send_result":
             self._results[d["send_id"]] = d
             if d["result"] == "sent":
@@ -159,10 +163,11 @@ class FrontDesk:
         with self._lock:
             return max(now, self._watermark.get((client, number), now))
 
-    def key_lock(self, client: str, number: str) -> threading.Lock:
-        """The lock that serialises every check, send and consent write for one (client, number)."""
+    def key_lock(self, client: str, number: str) -> threading.RLock:
+        """The lock that serialises every check, send, text-back decision and consent write for one (client,
+        number). Re-entrant: a text-back holds it across its whole read-decide-send, and the send takes it again."""
         with self._lock:
-            return self._key_locks.setdefault((client, number), threading.Lock())
+            return self._key_locks.setdefault((client, number), threading.RLock())
 
     @property
     def closed(self) -> bool:
@@ -178,7 +183,11 @@ class FrontDesk:
         if actor not in EVENT_CALLERS.get(kind, ()):
             raise FrontDeskError(403, "FD_CALLER_NOT_ALLOWED")
         now = epoch(self.clock.now())
-        client = self._client(body["client_id"])
+        try:
+            client = self._client(body["client_id"])
+        except FrontDeskError:
+            self._quarantine(actor, body, now)           # an unreadable client id is kept too, by hash
+            raise
         number = ck.normalise_number(body.get("number"))
         if number is None:
             self._quarantine(actor, body, now)
@@ -252,6 +261,7 @@ class FrontDesk:
         raw = body.get("number")
         data = {"event_id": body.get("event_id"), "kind": body.get("kind"), "actor": actor, "received_t": now,
                 "number_sha256": _hash(raw) if isinstance(raw, str) else None,
+                "client_sha256": _hash(body["client_id"]) if isinstance(body.get("client_id"), str) else None,
                 "text_sha256": _hash(body["text"]) if isinstance(body.get("text"), str) else None}
         try:
             self._append("quarantine", f"{body.get('event_id')}#{now}", data)
@@ -370,6 +380,19 @@ class FrontDesk:
         return out
 
     def _textback_attempt(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int) -> dict:
+        """One text-back attempt. With a readable caller the number's lock is held from the first read (pending,
+        last text, consent) to the send, so concurrent missed calls from one caller text at most once (F-05)."""
+        number = ck.normalise_number(body.get("caller_id"))
+        if number is None:
+            return self._textback_unlocked(client, mcid, body, cfg, attempt)
+        with self.key_lock(client, number):
+            with self._lock:
+                held = self._textbacks.get(mcid)
+            if held is not None and held["attempt"] >= attempt:
+                return dict(self._public_textback(held), duplicate=True)
+            return self._textback_unlocked(client, mcid, body, cfg, attempt)
+
+    def _textback_unlocked(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int) -> dict:
         now_dt = self.clock.now()
         now = epoch(now_dt)
         number = ck.normalise_number(body.get("caller_id"))

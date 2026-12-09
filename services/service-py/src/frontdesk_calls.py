@@ -145,7 +145,15 @@ class CallDesk:
             raise FrontDeskError(404, "FD_TRANSFER_NOT_FOUND")
         if done is not None:
             return self._view(case_id, duplicate=True)
-        self._finish(case_id, body.get("behaviour") or {}, note=None)
+        behaviour = body.get("behaviour") or {}
+        if epoch(self.fd.clock.now()) > opened["deadline_t"]:
+            # past the deadline the caller is owed the fallback: a late answer is logged, never turned into a
+            # connection (finding F-06)
+            late = sorted(k for k, v in behaviour.items() if v == tr.ANSWERS)
+            self._finish(case_id, {}, note="outcome_reported_after_deadline",
+                         extra=[f"answered_after_deadline:{k}" for k in late])
+        else:
+            self._finish(case_id, behaviour, note=None)
         return self._view(case_id, duplicate=False)
 
     def transfer_tick(self) -> dict:
@@ -157,7 +165,7 @@ class CallDesk:
             self._finish(case_id, {}, note="outcome_not_reported_by_deadline")
         return {"ended": len(late), "case_ids": late}
 
-    def _finish(self, case_id: str, behaviour: dict, note: Optional[str]) -> None:
+    def _finish(self, case_id: str, behaviour: dict, note: Optional[str], extra: Optional[list] = None) -> None:
         with self.fd._lock:
             opened = self._transfers[case_id]
             if case_id in self._outcomes:
@@ -169,7 +177,7 @@ class CallDesk:
                     "connect_to": o.connect_to, "seconds_to_outcome": min(o.seconds_to_outcome, tr.MAX_SECONDS),
                     "reported_after_seconds": now - opened["opened_t"], "whisper_played": o.whisper_played,
                     "text_back_requested": o.text_back_requested,
-                    "notes": list(o.notes) + ([note] if note else []), "t": now}
+                    "notes": list(o.notes) + ([note] if note else []) + list(extra or []), "t": now}
             self._append("transfer_outcome", case_id, data)
         if o.text_back_requested:
             body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=f"xfer-{case_id}")
@@ -178,7 +186,8 @@ class CallDesk:
     def _view(self, case_id: str, duplicate: bool) -> dict:
         with self.fd._lock:
             d, o = self._transfers[case_id], self._outcomes.get(case_id)
-        tb = self.fd._textbacks.get(f"xfer-{case_id}")
+        with self.fd._lock:
+            tb = self.fd._textbacks.get(f"xfer-{case_id}")
         return {"case_id": case_id, "duplicate": duplicate, "ring": d["ring"], "timeout_seconds": d["timeout_seconds"],
                 "deadline_t": d["deadline_t"], "plan_reason": d["reason"], "whisper": d["whisper"],
                 "status": "ringing" if o is None else o["path"], "connect_to": o["connect_to"] if o else None,

@@ -427,3 +427,48 @@ def test_the_seeded_10000_event_replay_has_no_unsafe_counts():
     tb = fr.run_textback("dev-b")
     assert all(v == 0 for k, v in tb["outcomes"].items() if k.startswith("unsafe_")), tb
     assert tb["latency_ms_p95"] < 30000
+
+
+# ---------------------------------------------------------------- round 2 (tester findings F-05, F-06, Low)
+class SlowSender(RecordingSender):
+    def send(self, msg):
+        import time
+        time.sleep(0.05)
+        return super().send(msg)
+
+
+def test_concurrent_missed_calls_from_one_caller_text_once(desk):
+    desk.ports.senders["sms"].__class__ = SlowSender
+    fd, cfg = desk.svc.frontdesk, desk.svc.calldesk.config(CLIENT)
+    body = {"client_id": CLIENT, "caller_id": CALLER, "line_type": "mobile",
+            "recipient_time_zone": "America/Los_Angeles", "recipient_state": "CA"}
+    ts = [threading.Thread(target=fd.missed_call, args=("voice_gateway", dict(body, missed_call_id=f"mc-{n}"), cfg))
+          for n in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(sent(desk)) == 1
+
+
+def test_a_send_decision_counts_as_a_text_even_when_the_provider_fails(desk):
+    desk.ports.senders["sms"].result = "failed"
+    assert desk.ok(missed(desk, "mc-1"), 201)["action"] == "send_failed"
+    desk.clock.advance(seconds=60)
+    assert desk.ok(missed(desk, "mc-2"), 201)["reason"] == "texted_within_5_minutes"
+
+
+def test_an_answer_reported_after_the_deadline_is_the_fallback(desk):
+    out = desk.ok(transfer(desk, "x9"), 201)
+    desk.clock.advance(seconds=out["timeout_seconds"] + 25)
+    late = desk.ok(desk.post(f"{FD}/transfers/x9/result", {"request_id": rid(), "behaviour": {"staff-a": "answers"}},
+                             caller="voice_gateway"))
+    assert late["status"] == "fallback_message_and_text_back" and late["connect_to"] is None
+    assert "outcome_reported_after_deadline" in late["notes"] and "answered_after_deadline:staff-a" in late["notes"]
+
+
+def test_an_unreadable_client_id_is_quarantined(desk):
+    body = {"event_id": "ev-q", "kind": "inbound_sms", "client_id": "Client Ä", "number": CALLER, "text": "STOP"}
+    r = desk.post(f"{FD}/consent/events", body, caller="sms_gateway")
+    assert (r.status_code, r.json()["detail"]) == (422, "FD_CLIENT_UNREADABLE")
+    assert [x for x in desk.svc.frontdesk.log.records() if x["kind"] == "quarantine"]
