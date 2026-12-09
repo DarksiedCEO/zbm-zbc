@@ -1,42 +1,43 @@
-"""The Revenue Recovery fixer's state: plans, approvals, applied-by-human records and the audit trail (Lane B).
+"""The Revenue Recovery fixer's actions: plans, approvals, applied-by-human records and the audit trail (Lane B).
 
-Nothing here writes to a store or calls one. The only outbound call is the evidence-ledger record (department
-``rr_fix``). Plans are built from the client's HELD store snapshot (``StoreService.snapshot``: no outbound call).
+Nothing here writes to a store or calls one. The only outbound calls are the evidence ledger's (department ``rr_fix``):
+the record of each state change, and the read of its own events (``HttpLedger.read_events``, ledger-rust
+``GET /ledger/entries``). Plans are built from the client's HELD store snapshot (``StoreService.snapshot``).
+
+The ledger is the system of record (AEGIS Revenant fix round 1, Dec 9 2026; ``rr_fix.state``). Before every action,
+under the client's lock, the service reads the rr_fix events it has not seen yet and applies them; its own records go
+through the same function once the ledger confirms them. So the guards (a finding's current plan, the applied-and-not-
+undone guard, applied step keys, approval and re-selection counts, voided approvals) survive a restart and hold across
+processes. A plan's content is rebuilt from the held snapshot (or, for an undo, from its parent) and accepted only when
+its id and every recorded payload hash match the ledger's. Cannot read the ledger: 503 LEDGER_UNAVAILABLE, nothing
+changes. A ledger entry this build cannot read or that contradicts the state: 503 LEDGER_STATE_INVALID.
 
 Actions, each under the client's own lock (clients never wait on each other):
 
-- ``create_plan(client, finding_id, choices)``: reads the held snapshot's catalog, re-runs the broken-store-flows
-  detector on it and requires it to produce ``finding_id`` (a plan is never built for a finding the store does not
-  show), builds the plan (``rr_fix.plan``), records ``rr_fix_plan_created`` and stores it. The same request again is a
-  replay (the stored plan, ``replayed``). Same plan idempotency key with a different body: PLAN_KEY_CONFLICT. A new plan
-  for a finding whose current plan differs SUPERSEDES it: the old plan's approval, if any, is voided first
-  (``rr_fix_approval_voided``); a finding whose plan was applied and not undone refuses a new plan
-  (FINDING_HAS_APPLIED_PLAN). Asking again for a plan a later one superseded RE-SELECTS it
-  (``rr_fix_plan_reselected``): current again, ``ready``, needing a fresh approval. Only this action creates
-  per-client state, and only after the client's held snapshot was read.
-- ``approve(client, plan_id, plan_sha256, approver, token)``: deny by default. The approval token
-  (``rr_fix.gate``) first; then the plan must exist for this client, hash to ``plan_sha256``, be ``ready`` (no open
-  decision, at least one change), have no change already recorded as applied under another plan, and match the
-  store NOW: the held snapshot must still produce the finding (fix plans) and show every changed field at the plan's
-  recorded current value (PLAN_STALE otherwise). The approval record holds the approver reference, the server's time
-  and the plan hash. Approving again with the same approver is a replay; another approver is APPROVAL_CONFLICT.
-- ``record_applied(client, plan_id, plan_sha256, step_keys, applied_by, applied_at, token)``: a person says they
-  applied the approved plan in the store's admin. Needs the approval token, a valid (not voided) approval of exactly
-  this hash, ``step_keys`` equal to the plan's change-step keys, ``applied_at`` not before the approval and not in
-  the future. Per step key, the same body again is a replay; another body is STEP_KEY_CONFLICT. The answer carries
-  ``recheck_fix``: the fix record Lane C's ``POST /revenue-recovery/recheck`` takes.
-- ``plan_undo(client, plan_id)``: for an applied fix plan, the exact reverse plan (``build_undo_plan``), stored as its
-  own plan (``rr_fix_undo_planned``), approved and recorded applied the same way. Its approval needs a snapshot taken
-  after the fix (the fields at their post-fix values). Recording it applied marks the fix plan ``undone``.
+- ``create_plan(client, finding_id, choices)``: the held snapshot must reproduce the finding; builds the plan
+  (``rr_fix.plan``), records ``rr_fix_plan_created``. The same request again is a replay. Same plan idempotency key
+  with a different body: PLAN_KEY_CONFLICT. A new plan for a finding SUPERSEDES its current plan; a live approval of
+  that plan is voided first (``rr_fix_approval_voided``). A finding whose plan was applied and not undone refuses a new
+  plan (FINDING_HAS_APPLIED_PLAN). Asking again for a superseded plan RE-SELECTS it (``rr_fix_plan_reselected``).
+- ``approve(client, plan_id, plan_sha256, approver, token)``: deny by default. The token first; then the plan must hash
+  to ``plan_sha256`` and match the store NOW, before anything else (a replayed approval included): a fix plan must be
+  exactly what the live held snapshot builds with the same choices (every option's precondition, the touched objects,
+  the finding: PLAN_STALE / FINDING_GONE otherwise); an undo plan's changed fields must be at its recorded values.
+  Then the same approver again is a replay, another is APPROVAL_CONFLICT; the plan must be ``ready`` with no change
+  already applied under another plan.
+- ``record_applied(...)``: a person says they applied the approved plan. Needs the token, the live approval of exactly
+  this hash, the plan's step keys, a sane ``applied_at``, and a held snapshot that shows either the plan's pre-change
+  store (the approval check again) or every change already in place (the person's change, synced): anything else is
+  PLAN_STALE. The answer carries ``recheck_fix`` (Lane C's ``FixRecord``).
+- ``plan_undo(client, plan_id)``: the exact reverse plan of an applied fix plan (``rr_fix_undo_planned``).
 
-Record-first: every state change is recorded on the ledger BEFORE it is stored; a record the ledger refuses is
-LEDGER_UNAVAILABLE and nothing changes. Each record also goes on the client's in-process audit chain (append-only,
-each entry hashing the one before). Ledger payloads and audit entries hold ids, hashes, operator references and
-times: never store text (titles, handles) or a token. The ledger keeps only the payload's SHA-256 and the summary.
+Record-first: a state change is applied only after the ledger confirms it. A write whose answer is lost (or refused
+409 because the event id is taken) is read back: the same event is success; another event under that id is applied as
+the ledger holds it and the action is decided again against it (a replay or a clear refusal, never a 503 loop).
 
-Disclosed limits: plans, approvals and the audit chain live in process memory (lost on restart; the ledger keeps the
-hashes); capped per client and in all, with no eviction (FIX_STORE_FULL). Approvals do not expire. The approval token
-is one shared secret, not a per-person signature (rr_fix.gate).
+Disclosed limits: after a restart a plan whose content the held snapshot can no longer rebuild (the store moved) is
+PLAN_STALE for every action, ``get`` included; caps per client and in all (FIX_STORE_FULL); approvals do not expire;
+the approval token is one shared secret (rr_fix.gate).
 """
 
 from __future__ import annotations
@@ -44,24 +45,26 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from agents import broken_store_flows as bsf
-from store_connector.ledger import Ledger, LedgerNotRecorded, payload_sha256
+from store_connector.ledger import Ledger, LedgerNotRecorded, LedgerUnreadable
 from zbm_schema import Finding
 from zbm_schema.catalog import StoreCatalog
 
 from . import plan as P
+from . import state as S
 from .errors import FixError
 from .gate import ApprovalGate
 
-DEPARTMENT = "rr_fix"
+DEPARTMENT = S.DEPARTMENT
 MAX_PLANS_PER_CLIENT = 10_000
 MAX_PLANS = 50_000
 CLOCK_SKEW = timedelta(seconds=60)
+READ_PAGE = 1000
 STATES = ("draft", "ready", "approved", "applied", "undone", "superseded")
+T = TypeVar("T")
 
 
 class SnapshotSource(Protocol):
@@ -70,30 +73,8 @@ class SnapshotSource(Protocol):
     def snapshot(self, client_id: str) -> bytes: ...
 
 
-@dataclass
-class _Entry:
-    plan: dict
-    state: str
-    source_snapshot_id: str
-    approval: dict | None = None
-    approval_void: bool = False
-    applied: dict | None = None
-    voided_approvals: list[dict] = field(default_factory=list)   # earlier approvals, voided (history)
-    reselections: int = 0
-
-    @property
-    def approvals_made(self) -> int:
-        return len(self.voided_approvals) + (1 if self.approval is not None else 0)
-
-
-@dataclass
-class _Client:
-    lock: threading.Lock = field(default_factory=threading.Lock)
-    plans: dict[str, _Entry] = field(default_factory=dict)
-    keys: dict[str, str] = field(default_factory=dict)            # plan idempotency key -> plan id
-    current_fix: dict[str, str] = field(default_factory=dict)     # finding id -> its current fix plan id
-    steps: dict[str, tuple[str, str]] = field(default_factory=dict)   # step key -> (body sha, plan id) applied
-    audit: list[dict] = field(default_factory=list)
+class _Moved(Exception):
+    """The ledger holds another event under the id this action wrote: decide again against it."""
 
 
 def _iso(t: datetime) -> str:
@@ -113,50 +94,112 @@ class FixPlanService:
         self._max_client = max_per_client
         self._max_total = max_total
         self._guard = threading.Lock()
-        self._clients: dict[str, _Client] = {}
+        self._clients: dict[str, S.Client] = {}
         self._total = 0
+        self._sync_lock = threading.Lock()
+        self._cursor: int | None = None              # seq of the last rr_fix ledger entry read
+        self._pending: dict[str, list[S.Event]] = {}  # client id -> events read, not yet applied
 
     def __repr__(self) -> str:
         return f"FixPlanService(gate={self._gate!r})"
 
-    # ---- plumbing ------------------------------------------------------------------------------------------
-    def _client(self, client_id: str) -> _Client:
-        """The client's state, created. Only ``create_plan`` calls this, and only after the client's held snapshot
-        was read, so a client id with no store never leaves state behind."""
-        with self._guard:
-            return self._clients.setdefault(client_id, _Client())
+    # ---- the ledger: read, apply, write --------------------------------------------------------------------------
+    def _catch_up(self) -> None:
+        """Read every rr_fix event after the cursor into ``_pending`` (fail closed)."""
+        with self._sync_lock:
+            while True:
+                try:
+                    page = self._ledger.read_events(self._cursor, READ_PAGE)
+                except (LedgerUnreadable, ValueError):
+                    raise FixError("LEDGER_UNAVAILABLE") from None
+                for raw in page:
+                    try:
+                        ev = S.parse_entry(raw)
+                    except S.LedgerStateError:
+                        raise FixError("LEDGER_STATE_INVALID") from None
+                    if self._cursor is not None and ev.seq <= self._cursor:
+                        raise FixError("LEDGER_STATE_INVALID")
+                    self._pending.setdefault(ev.client_id, []).append(ev)
+                    self._cursor = ev.seq
+                if len(page) < READ_PAGE:
+                    return
 
-    def _existing(self, client_id: str) -> _Client:
-        """The client's state, or PLAN_NOT_FOUND (never created here: unknown ids must not grow memory)."""
+    def _apply(self, st: S.Client, ev: S.Event) -> None:
+        try:
+            new = S.apply_event(st, ev)
+            e = st.plans[ev.plan_id]
+            if e.plan is not None:
+                S.verify(e)
+        except S.LedgerStateError:
+            st.broken = True
+            raise FixError("LEDGER_STATE_INVALID") from None
+        if new and ev.step == "created":
+            with self._guard:
+                self._total += 1
+
+    def _drain(self, st: S.Client, client_id: str) -> None:
+        with self._sync_lock:
+            events = self._pending.pop(client_id, [])
+        for ev in events:
+            self._apply(st, ev)
+
+    def _write(self, st: S.Client, client_id: str, plan_id: str, step: str, n: int, summary: str,
+               payload: dict) -> None:
+        """Record one event, then apply it. A lost or refused answer is read back (module docstring)."""
+        ev = S.make(client_id, plan_id, step, n, summary, payload, _iso(self._now()))
+        try:
+            self._ledger.record(ev.event_id, ev.event_type, client_id, payload, summary)
+        except LedgerNotRecorded:
+            self._catch_up()
+            self._drain(st, client_id)
+            have = st.seen.get(ev.event_id)
+            if have is None:
+                raise FixError("LEDGER_UNAVAILABLE") from None
+            if (have.event_type, have.summary, have.payload_sha256) == (ev.event_type, ev.summary,
+                                                                         ev.payload_sha256):
+                return                                  # recorded; only the answer was lost
+            raise _Moved() from None
+        self._apply(st, ev)
+
+    def _locked(self, st: S.Client, client_id: str, action: Callable[[], T]) -> T:
+        """Run ``action`` under the client's lock on state caught up with the ledger; once more if it moved."""
+        with st.lock:
+            for attempt in (1, 2):
+                if st.broken:
+                    raise FixError("LEDGER_STATE_INVALID")
+                self._catch_up()
+                self._drain(st, client_id)
+                try:
+                    return action()
+                except _Moved:
+                    if attempt == 2:
+                        raise FixError("LEDGER_STATE_INVALID") from None
+            raise FixError("LEDGER_STATE_INVALID")
+
+    # ---- plumbing ------------------------------------------------------------------------------------------------
+    def _client(self, client_id: str) -> S.Client:
+        """The client's state, created. Called by ``create_plan`` after the held snapshot was read, or when the
+        ledger holds events for the client: a client id with neither never leaves state behind."""
+        with self._guard:
+            return self._clients.setdefault(client_id, S.Client())
+
+    def _existing(self, client_id: str) -> S.Client:
+        """The client's state (from the ledger after a restart), or PLAN_NOT_FOUND."""
         with self._guard:
             st = self._clients.get(client_id)
-        if st is None:
+        if st is not None:
+            return st
+        self._catch_up()
+        with self._sync_lock:
+            known = client_id in self._pending
+        if not known:
             raise FixError("PLAN_NOT_FOUND")
-        return st
+        return self._client(client_id)
 
-    def _reserve(self, st: _Client) -> None:
+    def _reserve(self, st: S.Client) -> None:
         with self._guard:
             if len(st.plans) >= self._max_client or self._total >= self._max_total:
                 raise FixError("FIX_STORE_FULL")
-            self._total += 1
-
-    def _release(self) -> None:
-        with self._guard:
-            self._total -= 1
-
-    def _record(self, st: _Client, client_id: str, plan_id: str, step: str, event_type: str, payload: dict,
-                summary: str) -> None:
-        """Record on the ledger first, then append to the client's audit chain."""
-        event_id = f"rrx.{plan_id}.{step}"
-        try:
-            self._ledger.record(event_id, event_type, client_id, payload, summary[:280])
-        except LedgerNotRecorded:
-            raise FixError("LEDGER_UNAVAILABLE") from None
-        prev = st.audit[-1]["entry_sha256"] if st.audit else None
-        entry = {"seq": len(st.audit) + 1, "event": event_type, "plan_id": plan_id, "at": _iso(self._now()),
-                 "ledger_event_id": event_id, "payload_sha256": payload_sha256(payload), "prev_sha256": prev}
-        entry["entry_sha256"] = P.sha256_hex(P.canonical(entry))
-        st.audit.append(entry)
 
     def _catalog(self, client_id: str) -> tuple[StoreCatalog, str]:
         """The held snapshot's catalog and snapshot id. StoreError (from the connector) propagates unchanged."""
@@ -174,159 +217,192 @@ class FixPlanService:
     def _finding(catalog: StoreCatalog, client_id: str, finding_id: str) -> Finding | None:
         return next((f for f in bsf.detect([catalog], client_id=client_id) if f.finding_id == finding_id), None)
 
-    def _entry(self, st: _Client, plan_id: str, plan_sha256: str | None = None) -> _Entry:
-        entry = st.plans.get(plan_id)
-        if entry is None:
+    def _attach(self, st: S.Client, e: S.Entry, plan: dict, snapshot_id: str | None) -> None:
+        """Give a ledger-known plan its content: the same id, and every recorded payload hash recomputes."""
+        if plan["plan_id"] != e.plan_id:
+            raise FixError("PLAN_STALE")
+        e.plan, e.source_snapshot_id = plan, snapshot_id
+        try:
+            S.verify(e)
+        except S.LedgerStateError:
+            e.plan = None
+            st.broken = True
+            raise FixError("LEDGER_STATE_INVALID") from None
+
+    def _restore(self, st: S.Client, client_id: str, e: S.Entry) -> None:
+        """Rebuild a plan's content: a fix plan from the held snapshot with its recorded choice, an undo plan from
+        its parent. The store moved so far that it builds another plan: PLAN_STALE."""
+        if e.kind == "undo":
+            parent = self._entry(st, client_id, e.parent)
+            self._attach(st, e, P.build_undo_plan(parent.plan), parent.source_snapshot_id)
+            return
+        catalog, snapshot_id = self._catalog(client_id)
+        finding = self._finding(catalog, client_id, e.finding_id)
+        if finding is None:
+            raise FixError("PLAN_STALE")
+        try:
+            plan = P.build_fix_plan(finding, catalog, e.choices)
+        except P.PlanInputError:
+            raise FixError("PLAN_STALE") from None
+        self._attach(st, e, plan, snapshot_id)
+
+    def _entry(self, st: S.Client, client_id: str, plan_id: str, plan_sha256: str | None = None) -> S.Entry:
+        e = st.plans.get(plan_id)
+        if e is None:
             raise FixError("PLAN_NOT_FOUND")
-        if plan_sha256 is not None and (plan_sha256 != entry.plan["plan_sha256"] or not P.is_sealed(entry.plan)):
+        if e.plan is None:
+            self._restore(st, client_id, e)
+        if plan_sha256 is not None and (plan_sha256 != e.plan["plan_sha256"] or not P.is_sealed(e.plan)):
             raise FixError("PLAN_HASH_MISMATCH")
-        return entry
+        return e
 
     @staticmethod
-    def _view(st: _Client, entry: _Entry) -> dict:
-        pid = entry.plan["plan_id"]
-        return {"plan": entry.plan, "state": entry.state, "source_snapshot_id": entry.source_snapshot_id,
-                "approval": entry.approval, "approval_void": entry.approval_void,
-                "voided_approvals": list(entry.voided_approvals), "applied": entry.applied,
-                "audit": [a for a in st.audit if a["plan_id"] == pid]}
+    def _view(st: S.Client, e: S.Entry) -> dict:
+        last = e.approvals[-1] if e.approvals else None
+        view = {"plan": e.plan, "state": S.state_of(st, e), "source_snapshot_id": e.source_snapshot_id,
+                "approval": S.approval_view(e, last) if last else None, "approval_void": e.approval_void,
+                "voided_approvals": [S.approval_view(e, a) for a in e.approvals[:-1]],
+                "applied": S.applied_view(e) if e.applied else None,
+                "audit": [a for a in st.audit if a["plan_id"] == e.plan_id]}
+        if e.applied is not None:
+            a = e.applied
+            view["recheck_fix"] = {"fix_id": e.plan_id, "finding_id": e.finding_id, "mode": "dry_run",
+                                   "plan_steps": P.human_steps(e.plan), "applied_by_human": True,
+                                   "applied_by": a.applied_by, "applied_at": a.applied_at}
+        return view
 
-    def _store_plan(self, st: _Client, plan: dict, snapshot_id: str, event_type: str) -> _Entry:
-        """Record, then store, a new plan (the caller checked its key is free)."""
-        self._reserve(st)
-        pid = plan["plan_id"]
-        payload = {"plan_id": pid, "plan_sha256": plan["plan_sha256"], "client_id": plan["client_id"],
-                   "finding_id": plan["finding_id"], "kind": plan["kind"], "case": plan["case"],
-                   "parent_plan_id": plan["parent_plan_id"], "idempotency_key": plan["idempotency_key"],
-                   "snapshot_sha256": plan["snapshot"]["sha256"], "source_snapshot_id": snapshot_id,
-                   "step_keys": [s["idempotency_key"] for s in P.change_steps(plan)], "executes": False}
-        opened = sum(1 for s in plan["steps"] if s["kind"] == "decision")
+    # ---- the store check -----------------------------------------------------------------------------------------
+    def _matches(self, client_id: str, catalog: StoreCatalog, plan: dict) -> None:
+        """The live snapshot still yields exactly this plan (fix: rebuilt with the same choices and equal, so every
+        option's precondition, every touched object and the finding are re-checked; undo: the changed fields are at
+        the recorded values). FINDING_GONE / PLAN_STALE otherwise."""
+        if plan["kind"] != "fix":
+            if P.stale_changes(plan, catalog):
+                raise FixError("PLAN_STALE")
+            return
+        finding = self._finding(catalog, client_id, plan["finding_id"])
+        if finding is None:
+            raise FixError("FINDING_GONE")
         try:
-            self._record(st, plan["client_id"], pid, "created", event_type, payload,
-                         f"rrx1 {plan['kind']} planned client={plan['client_id']} plan={pid} "
-                         f"finding={plan['finding_id']} case={plan['case']} steps={len(plan['steps'])} "
-                         f"open_decisions={opened} executes=0")
-        except FixError:
-            self._release()
-            raise
-        entry = _Entry(plan=plan, state="ready" if plan["approvable"] else "draft", source_snapshot_id=snapshot_id)
-        st.plans[pid] = entry
-        st.keys[plan["idempotency_key"]] = pid
-        return entry
+            again = P.build_fix_plan(finding, catalog, plan["choices"])
+        except P.PlanInputError:
+            raise FixError("PLAN_STALE") from None
+        if again != plan:
+            raise FixError("PLAN_STALE")
 
-    def _void(self, st: _Client, entry: _Entry, superseded_by: str) -> None:
-        """Supersede a plan; an approval it holds is voided, on the ledger first."""
-        if entry.approval is not None and not entry.approval_void:
-            pid = entry.plan["plan_id"]
-            self._record(st, entry.plan["client_id"], pid, f"voided.{entry.approvals_made}", "rr_fix_approval_voided",
-                         {"plan_id": pid, "approval_id": entry.approval["approval_id"],
-                          "superseded_by": superseded_by, "reason": "superseded"},
-                         f"rrx1 approval voided client={entry.plan['client_id']} plan={pid} by={superseded_by}")
-            entry.approval_void = True
-        entry.state = "superseded"
+    def _check_store_now(self, client_id: str, plan: dict) -> None:
+        """The approval-time store check, on the held snapshot."""
+        catalog, _ = self._catalog(client_id)
+        self._matches(client_id, catalog, plan)
+
+    def _check_store_at_applied(self, client_id: str, plan: dict) -> None:
+        """At applied: the held snapshot is the plan's pre-change store, or shows every change in place."""
+        catalog, _ = self._catalog(client_id)
+        try:
+            self._matches(client_id, catalog, plan)
+            return
+        except FixError as e:
+            if e.code not in ("FINDING_GONE", "PLAN_STALE"):
+                raise
+        if P.changes_not_in_place(plan, catalog):
+            raise FixError("PLAN_STALE")
 
     # ---- create ----------------------------------------------------------------------------------------------
     def create_plan(self, client_id: str, finding_id: str, choices: dict[str, str]) -> tuple[dict, bool]:
         """A fix plan for one finding the held snapshot reproduces. Returns (view, replayed)."""
         self._catalog(client_id)                # refuses an unknown or catalog-less client before any state exists
         st = self._client(client_id)
-        with st.lock:
-            catalog, snapshot_id = self._catalog(client_id)
-            finding = self._finding(catalog, client_id, finding_id)
-            if finding is None:
-                raise FixError("FINDING_NOT_IN_SNAPSHOT")
-            try:
-                plan = P.build_fix_plan(finding, catalog, choices)
-            except P.PlanInputError as e:
-                raise FixError(e.code) from None
-            existing = st.keys.get(plan["idempotency_key"])
-            if existing is not None and st.plans[existing].plan != plan:
-                raise FixError("PLAN_KEY_CONFLICT")
-            if existing is not None and st.plans[existing].state != "superseded":
-                return self._view(st, st.plans[existing]), True
-            current_id = st.current_fix.get(finding_id)
-            current = st.plans.get(current_id) if current_id else None
-            if current is not None and current.state == "applied":
-                raise FixError("FINDING_HAS_APPLIED_PLAN")
-            if current is not None and current.state in ("draft", "ready", "approved"):
-                self._void(st, current, plan["plan_id"])
-            if existing is not None:
-                entry = self._reselect(st, st.plans[existing], snapshot_id)
-            else:
-                entry = self._store_plan(st, plan, snapshot_id, "rr_fix_plan_created")
-            st.current_fix[finding_id] = plan["plan_id"]
-            return self._view(st, entry), False
+        return self._locked(st, client_id, lambda: self._create(st, client_id, finding_id, choices))
 
-    def _reselect(self, st: _Client, entry: _Entry, snapshot_id: str) -> _Entry:
-        """The reviewer went back to a plan a later one superseded: it is current again and needs a fresh approval
-        (its earlier approval stays void, in ``voided_approvals``)."""
-        plan = entry.plan
-        n = entry.reselections + 1
-        self._record(st, plan["client_id"], plan["plan_id"], f"reselected.{n}", "rr_fix_plan_reselected",
-                     {"plan_id": plan["plan_id"], "plan_sha256": plan["plan_sha256"], "source_snapshot_id": snapshot_id,
-                      "reselection": n},
-                     f"rrx1 reselected client={plan['client_id']} plan={plan['plan_id']} n={n}")
-        entry.reselections, entry.source_snapshot_id = n, snapshot_id
-        entry.state = "ready" if plan["approvable"] else "draft"
-        return entry
+    def _create(self, st: S.Client, client_id: str, finding_id: str, choices: dict[str, str]) -> tuple[dict, bool]:
+        catalog, snapshot_id = self._catalog(client_id)
+        finding = self._finding(catalog, client_id, finding_id)
+        if finding is None:
+            raise FixError("FINDING_NOT_IN_SNAPSHOT")
+        try:
+            plan = P.build_fix_plan(finding, catalog, choices)
+        except P.PlanInputError as e:
+            raise FixError(e.code) from None
+        existing = st.plans.get(st.keys.get(plan["idempotency_key"], ""))
+        if existing is not None:
+            if existing.plan_id != plan["plan_id"]:
+                raise FixError("PLAN_KEY_CONFLICT")
+            if existing.plan is None:
+                self._attach(st, existing, plan, snapshot_id)
+            if S.state_of(st, existing) != "superseded":
+                return self._view(st, existing), True
+        current = st.plans.get(st.current_fix.get(finding_id, ""))
+        if current is not None and S.state_of(st, current) == "applied":
+            raise FixError("FINDING_HAS_APPLIED_PLAN")
+        voided = current is not None and S.state_of(st, current) == "approved"
+        if voided:
+            last = current.approvals[-1]
+            self._write(st, client_id, current.plan_id, "voided", last.n,
+                        f"rrx2 voided n={last.n} by={plan['plan_id']}",
+                        S.void_payload(current.plan_id, last, plan["plan_id"]))
+        try:
+            if existing is not None:
+                n = len(existing.reselections) + 1
+                self._write(st, client_id, existing.plan_id, "reselected", n, f"rrx2 reselected n={n}",
+                            S.reselect_payload(existing.plan, n))
+                existing.source_snapshot_id = snapshot_id
+                return self._view(st, existing), False
+            return self._view(st, self._store_plan(st, client_id, plan, snapshot_id)), False
+        except FixError as e:
+            if voided and e.code == "LEDGER_UNAVAILABLE":
+                raise FixError("PLAN_NOT_STORED_APPROVAL_VOIDED") from None
+            raise
+
+    def _store_plan(self, st: S.Client, client_id: str, plan: dict, snapshot_id: str | None) -> S.Entry:
+        """Record a new plan, then give the ledger's entry its content."""
+        self._reserve(st)
+        self._write(st, client_id, plan["plan_id"], "created", 0, S.created_summary(plan), S.created_payload(plan))
+        e = st.plans[plan["plan_id"]]
+        if e.plan is None:
+            self._attach(st, e, plan, snapshot_id)
+        return e
 
     # ---- approve ---------------------------------------------------------------------------------------------
-    def _check_store_now(self, client_id: str, plan: dict) -> None:
-        catalog, _ = self._catalog(client_id)
-        if plan["kind"] == "fix":
-            finding = self._finding(catalog, client_id, plan["finding_id"])
-            if finding is None:
-                raise FixError("FINDING_GONE")
-            if P.finding_sha256(finding) != plan["finding_sha256"]:
-                raise FixError("PLAN_STALE")
-        if P.stale_changes(plan, catalog):
-            raise FixError("PLAN_STALE")
-
     def approve(self, client_id: str, plan_id: str, plan_sha256: str, approver: str,
                 token: str | None) -> tuple[dict, bool]:
         """Approve a ready plan for exactly ``plan_sha256``. Returns (view, replayed)."""
         self._gate.verify(token)
         st = self._existing(client_id)
-        with st.lock:
-            entry = self._entry(st, plan_id, plan_sha256)
-            if entry.approval is not None and not entry.approval_void:
-                if entry.approval["approver"] == approver:
-                    return self._view(st, entry), True
-                raise FixError("APPROVAL_CONFLICT")
-            if entry.state == "draft":
-                raise FixError("PLAN_NOT_APPROVABLE")
-            if entry.state != "ready":
-                raise FixError("PLAN_STATE")
-            plan = entry.plan
-            keys = [s["idempotency_key"] for s in P.change_steps(plan)]
-            if any(k in st.steps and st.steps[k][1] != plan_id for k in keys):
-                raise FixError("STEP_ALREADY_APPLIED")
-            self._check_store_now(client_id, plan)
-            approved_at = _iso(self._now())
-            seq = entry.approvals_made + 1      # the plan's n-th approval: part of the id, so no two are alike
-            approval = {"approval_id": "rrfa1-" + P.sha256_hex(P.canonical(
-                            {"plan_sha256": plan_sha256, "approver": approver, "approved_at": approved_at,
-                             "seq": seq}))[:40],
-                        "plan_id": plan_id, "plan_sha256": plan_sha256, "client_id": client_id,
-                        "approver": approver, "approved_at": approved_at, "seq": seq}
-            self._record(st, client_id, plan_id, f"approved.{seq}", "rr_fix_plan_approved",
-                         approval, f"rrx1 approved client={client_id} plan={plan_id} approver={approver} "
-                                   f"at={approved_at}")
-            if entry.approval is not None:
-                entry.voided_approvals.append(entry.approval)
-            entry.approval, entry.approval_void, entry.state = approval, False, "approved"
-            return self._view(st, entry), False
+        return self._locked(st, client_id, lambda: self._approve(st, client_id, plan_id, plan_sha256, approver))
+
+    def _approve(self, st: S.Client, client_id: str, plan_id: str, plan_sha256: str,
+                 approver: str) -> tuple[dict, bool]:
+        e = self._entry(st, client_id, plan_id, plan_sha256)
+        self._check_store_now(client_id, e.plan)     # before the replay branch: a replay is not a stale "yes"
+        live = e.live_approval
+        if live is not None:
+            if live.approver == approver:
+                return self._view(st, e), True
+            raise FixError("APPROVAL_CONFLICT")
+        state = S.state_of(st, e)
+        if state == "draft":
+            raise FixError("PLAN_NOT_APPROVABLE")
+        if state != "ready":
+            raise FixError("PLAN_STATE")
+        keys = [s["idempotency_key"] for s in P.change_steps(e.plan)]
+        if any(k in st.steps and st.steps[k][1] != plan_id for k in keys):
+            raise FixError("STEP_ALREADY_APPLIED")
+        n = len(e.approvals) + 1                     # the plan's n-th approval: part of the id (F-B3)
+        at = _iso(self._now())
+        self._write(st, client_id, plan_id, "approved", n, f"rrx2 approved n={n} by={approver} at={at}",
+                    S.approval_record(e.plan, approver, at, n))
+        return self._view(st, e), False
 
     # ---- applied by a person -------------------------------------------------------------------------------
-    def _check_applied(self, entry: _Entry, step_keys: list[str], applied_at: datetime) -> None:
-        a = entry.approval
-        if (entry.state != "approved" or a is None or entry.approval_void
-                or a["plan_sha256"] != entry.plan["plan_sha256"] or not P.is_sealed(entry.plan)):
-            raise FixError("APPROVAL_VOID" if entry.approval_void else "PLAN_STATE")
-        if sorted(step_keys) != sorted(s["idempotency_key"] for s in P.change_steps(entry.plan)):
+    def _check_applied(self, st: S.Client, e: S.Entry, step_keys: list[str], applied_at: datetime) -> None:
+        a = e.live_approval
+        if S.state_of(st, e) != "approved" or a is None or not P.is_sealed(e.plan):
+            raise FixError("APPROVAL_VOID" if e.approval_void else "PLAN_STATE")
+        if sorted(step_keys) != sorted(s["idempotency_key"] for s in P.change_steps(e.plan)):
             raise FixError("APPLIED_STEPS_MISMATCH")
         if applied_at.tzinfo is None or applied_at > self._now() + CLOCK_SKEW:
             raise FixError("APPLIED_AT_IN_FUTURE")
-        approved = datetime.strptime(a["approved_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        approved = datetime.strptime(a.at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         if applied_at.replace(microsecond=0) < approved:
             raise FixError("APPLIED_BEFORE_APPROVAL")
 
@@ -335,66 +411,59 @@ class FixPlanService:
         """Record that a person applied an approved plan. Returns (view with ``recheck_fix``, replayed)."""
         self._gate.verify(token)
         st = self._existing(client_id)
-        with st.lock:
-            entry = self._entry(st, plan_id, plan_sha256)
-            body = {"plan_id": plan_id, "applied_by": applied_by, "applied_at": _iso(applied_at)}
-            body_sha = P.sha256_hex(P.canonical(body))
-            if entry.applied is not None:
-                if entry.applied["body_sha256"] == body_sha and sorted(step_keys) == entry.applied["step_keys"]:
-                    return self._applied_view(st, entry), True
-                raise FixError("STEP_KEY_CONFLICT")
-            self._check_applied(entry, step_keys, applied_at)
-            for k in step_keys:
-                prior = st.steps.get(k)
-                if prior is not None and prior[1] != plan_id:
-                    raise FixError("STEP_ALREADY_APPLIED")
-                if prior is not None and prior[0] != body_sha:
-                    raise FixError("STEP_KEY_CONFLICT")
-            record = {**body, "plan_sha256": plan_sha256, "approval_id": entry.approval["approval_id"],
-                      "step_keys": sorted(step_keys), "body_sha256": body_sha}
-            self._record(st, client_id, plan_id, "applied", "rr_fix_plan_applied_by_human", record,
-                         f"rrx1 applied by human client={client_id} plan={plan_id} kind={entry.plan['kind']} "
-                         f"by={applied_by} at={body['applied_at']} steps={len(step_keys)}")
-            entry.applied, entry.state = record, "applied"
-            for k in step_keys:
-                st.steps[k] = (body_sha, plan_id)
-            if entry.plan["kind"] == "undo":
-                parent = st.plans[entry.plan["parent_plan_id"]]
-                parent.state = "undone"
-                for s in P.change_steps(parent.plan):
-                    st.steps.pop(s["idempotency_key"], None)
-            return self._applied_view(st, entry), False
+        return self._locked(st, client_id, lambda: self._record_applied(
+            st, client_id, plan_id, plan_sha256, step_keys, applied_by, applied_at))
 
-    def _applied_view(self, st: _Client, entry: _Entry) -> dict:
-        a = entry.applied
-        recheck = {"fix_id": entry.plan["plan_id"], "finding_id": entry.plan["finding_id"], "mode": "dry_run",
-                   "plan_steps": P.human_steps(entry.plan), "applied_by_human": True,
-                   "applied_by": a["applied_by"], "applied_at": a["applied_at"]}
-        return {**self._view(st, entry), "recheck_fix": recheck}
+    def _record_applied(self, st: S.Client, client_id: str, plan_id: str, plan_sha256: str, step_keys: list[str],
+                        applied_by: str, applied_at: datetime) -> tuple[dict, bool]:
+        e = self._entry(st, client_id, plan_id, plan_sha256)
+        at = _iso(applied_at)
+        body_sha = S.applied_body_sha(plan_id, applied_by, at)
+        if e.applied is not None:
+            same = S.applied_body_sha(plan_id, e.applied.applied_by, e.applied.applied_at) == body_sha
+            if same and sorted(step_keys) == e.applied.step_keys:
+                return self._view(st, e), True
+            raise FixError("STEP_KEY_CONFLICT")
+        self._check_applied(st, e, step_keys, applied_at)
+        self._check_store_at_applied(client_id, e.plan)
+        for k in step_keys:
+            prior = st.steps.get(k)
+            if prior is not None and prior[1] != plan_id:
+                raise FixError("STEP_ALREADY_APPLIED")
+            if prior is not None and prior[0] != body_sha:
+                raise FixError("STEP_KEY_CONFLICT")
+        approval_id = S.approval_view(e, e.live_approval)["approval_id"]
+        self._write(st, client_id, plan_id, "applied", 0,
+                    f"rrx2 applied by={applied_by} at={at} sk={','.join(sorted(step_keys))}",
+                    S.applied_record(e.plan, approval_id, applied_by, at, step_keys))
+        return self._view(st, e), False
 
     # ---- undo ------------------------------------------------------------------------------------------------
     def plan_undo(self, client_id: str, plan_id: str) -> tuple[dict, bool]:
         """The exact reverse plan of an applied fix plan. Returns (view, replayed)."""
         st = self._existing(client_id)
-        with st.lock:
-            entry = self._entry(st, plan_id)
-            if entry.plan["kind"] != "fix" or entry.state not in ("applied", "undone"):
-                raise FixError("PLAN_STATE")
-            undo = P.build_undo_plan(entry.plan)
-            existing = st.keys.get(undo["idempotency_key"])
-            if existing is not None:
-                if st.plans[existing].plan != undo:
-                    raise FixError("PLAN_KEY_CONFLICT")
-                return self._view(st, st.plans[existing]), True
-            if entry.state != "applied":
-                raise FixError("PLAN_STATE")
-            new = self._store_plan(st, undo, entry.source_snapshot_id, "rr_fix_undo_planned")
-            return self._view(st, new), False
+        return self._locked(st, client_id, lambda: self._undo(st, client_id, plan_id))
+
+    def _undo(self, st: S.Client, client_id: str, plan_id: str) -> tuple[dict, bool]:
+        e = self._entry(st, client_id, plan_id)
+        state = S.state_of(st, e)
+        if e.kind != "fix" or state not in ("applied", "undone"):
+            raise FixError("PLAN_STATE")
+        undo = P.build_undo_plan(e.plan)
+        existing = st.plans.get(st.keys.get(undo["idempotency_key"], ""))
+        if existing is not None:
+            if existing.plan_id != undo["plan_id"]:
+                raise FixError("PLAN_KEY_CONFLICT")
+            if existing.plan is None:
+                self._attach(st, existing, undo, e.source_snapshot_id)
+            return self._view(st, existing), True
+        if state != "applied":
+            raise FixError("PLAN_STATE")
+        return self._view(st, self._store_plan(st, client_id, undo, e.source_snapshot_id)), False
 
     # ---- read ------------------------------------------------------------------------------------------------
     def get(self, client_id: str, plan_id: str) -> dict:
-        """The plan, its state, approval, applied record and audit entries. Never reads the store."""
+        """The plan, its state, approval, applied record and audit entries. Reads the store only to rebuild a plan's
+        content after a restart."""
         st = self._existing(client_id)
-        with st.lock:
-            entry = self._entry(st, plan_id)
-            return self._applied_view(st, entry) if entry.applied else self._view(st, entry)
+        return self._locked(st, client_id, lambda: self._view(st, self._entry(st, client_id, plan_id)))

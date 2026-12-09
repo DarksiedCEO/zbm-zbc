@@ -112,7 +112,7 @@ class StoreRig:
                                     sleep=Clock().sleep, now=lambda: self.now, compliance=AllowCompliance(),
                                     catalog_reads_enabled=True)
         monkeypatch.setattr(api, "STORE", self.service)
-        self.recheck_ledger = MemoryLedger()
+        self.recheck_ledger = MemoryLedger(department=rr_recheck.DEPARTMENT)
         monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=self.recheck_ledger))
         # Lane B's fixer exactly as api.py builds it, its approval secret read from RR_FIX_APPROVAL_TOKEN_FILE; the
         # clock is the rig's, so approval and applied times line up with the store reads.

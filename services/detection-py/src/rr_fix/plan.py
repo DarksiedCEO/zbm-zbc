@@ -426,6 +426,13 @@ def stale_changes(plan: dict, catalog: StoreCatalog) -> list[str]:
             if current_value(catalog, c) != c["current_value"]]
 
 
+def changes_not_in_place(plan: dict, catalog: StoreCatalog) -> list[str]:
+    """Object ids whose current value of a changed field is not the plan's ``proposed_value`` (empty: every change
+    of the plan is already in the store)."""
+    return [c["object_id"] for s in change_steps(plan) for c in s["changes"]
+            if current_value(catalog, c) != c["proposed_value"]]
+
+
 def human_steps(plan: dict) -> list[str]:
     """One line per change, for Lane C's ``FixRecord.plan_steps`` (each at most 500 characters)."""
     out = []

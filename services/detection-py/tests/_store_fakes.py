@@ -35,9 +35,13 @@ class Clock:
 
 
 class MemoryLedger:
-    def __init__(self, fail_types: tuple = ()):
+    """In-memory ledger. ``read_events`` answers like ``HttpLedger.read_events`` (ledger-rust GET /ledger/entries for
+    one department): ``department`` is the department its entries carry (the fixer's tests read them back)."""
+
+    def __init__(self, fail_types: tuple = (), department: str = "rr_fix"):
         self.events: list[dict] = []
         self.fail_types = fail_types
+        self.department = department
 
     def record(self, event_id, event_type, subject_id, payload, summary) -> None:
         from store_connector.ledger import LedgerNotRecorded
@@ -45,6 +49,15 @@ class MemoryLedger:
             raise LedgerNotRecorded("down")
         self.events.append({"event_id": event_id, "event_type": event_type, "subject_id": subject_id,
                             "payload": json.loads(json.dumps(payload, default=str)), "summary": summary})
+
+    def read_events(self, after_seq, limit: int) -> list:
+        from store_connector.ledger import payload_sha256
+        start = 0 if after_seq is None else after_seq + 1
+        return [{"kind": "event", "seq": n, "event_id": e["event_id"], "department": self.department,
+                 "event_type": e["event_type"], "actor": "detection_py", "subject_id": e["subject_id"],
+                 "payload_sha256": payload_sha256(e["payload"]), "summary": e["summary"],
+                 "recorded_at": "2026-10-24T12:00:00Z"}
+                for n, e in enumerate(self.events) if n >= start][:limit]
 
     def __repr__(self) -> str:
         return "MemoryLedger()"

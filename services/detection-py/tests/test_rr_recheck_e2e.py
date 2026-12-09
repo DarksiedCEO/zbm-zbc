@@ -40,7 +40,7 @@ FIXED_ORDERS = BEFORE_ORDERS + [RECOVERED_CART, POST_COMPLETED]
 
 @pytest.fixture()
 def ledger(monkeypatch):
-    mem = MemoryLedger()
+    mem = MemoryLedger(department=rr_recheck.DEPARTMENT)
     monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=mem))
     return mem
 
@@ -198,7 +198,7 @@ def test_a_fix_id_belongs_to_one_finding_and_a_snapshot_id_to_one_content(client
 
 
 def test_ledger_down_stores_nothing_and_a_retry_records_it(client, monkeypatch):
-    down = MemoryLedger(fail_types=(rr_recheck.EVENT_TYPE,))
+    down = MemoryLedger(fail_types=(rr_recheck.EVENT_TYPE,), department=rr_recheck.DEPARTMENT)
     svc = rr_recheck.RecheckService(ledger=down)
     monkeypatch.setattr(api, "RECHECK", svc)
     body = fixed_body()
@@ -287,7 +287,7 @@ def test_untagged_currency_and_future_times_are_refused(client, ledger, change):
 
 
 def test_one_full_client_does_not_stop_another(monkeypatch, client):
-    mem = MemoryLedger()
+    mem = MemoryLedger(department=rr_recheck.DEPARTMENT)
     monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=mem, max_records_per_client=1))
     f = finding_json()
     assert post(client, request(f, fix(f), snapshot("snap-s1", S1_TAKEN, FIXED_ORDERS))).status_code == 200
