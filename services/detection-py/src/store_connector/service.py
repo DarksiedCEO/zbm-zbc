@@ -377,7 +377,7 @@ def _catalog_why(catalog: StoreCatalog, counts: Optional[dict] = None) -> str:
     empty read is never shown as a clean result. Findings from what was read are still real and still reported.
 
     A covered read can still have items no check could judge (AEGIS Gremlin ec2abca R1): every gap counter in
-    ``zbm_schema.catalog.CATALOG_GAPS`` that is non-zero is named in the reason, from the same list the client
+    ``zbm_schema.catalog.CATALOG_GAP_SPECS`` that is non-zero is named in the reason, from the same list the client
     report's "Not checked" line uses, so the reason never reads as clean while something was left unchecked."""
     if catalog.products_complete and catalog.collections_complete and catalog.menus_complete:
         base = "products, variants, collections and navigation menus are read from the store"

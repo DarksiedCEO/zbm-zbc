@@ -22,6 +22,7 @@ counters; the connector's coverage reason and the client report's "Not checked" 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
@@ -208,62 +209,130 @@ class StoreCatalog(_Strict):
         return {"collection_links_without_count": no_count, "products_without_variants": no_variants}
 
 
-# ---- read statistics and gaps (the one list; R1) ---------------------------------------------------------------
+# ---- read statistics and gaps (the one list; R1, round 2) ------------------------------------------------------
+
+# The checks a gap can disable, keyed by methodology id (agents/broken_store_flows.METHODOLOGY_IDS; a test keeps the
+# two equal). Each phrase completes "not checked for ...".
+CATALOG_CHECKS: dict[str, tuple[str, str]] = {
+    "bsf_dead_menu_link": ("BSF-1", "being a dead link"),
+    "bsf_empty_collection": ("BSF-2", "being empty"),
+    "bsf_unbuyable_product": ("BSF-3", "being unbuyable"),
+    "bsf_zero_price_variant": ("BSF-4", "a buyable $0.00 variant"),
+}
+
+GapKind = Literal["count", "flag", "reason"]
+
+
+@dataclass(frozen=True)
+class CatalogGap:
+    """One gap counter: the kind of value it holds, what was missed (``{n}`` is a count's value), and the checks it
+    disables. The client sentence is built from ``skips``, so it cannot name fewer checks than the gap skips."""
+
+    kind: GapKind
+    what: str
+    skips: tuple[str, ...]
+
+    @property
+    def template(self) -> str:
+        """The "Not checked" sentence, ``{n}`` still to fill (a count's value)."""
+        checks = " or ".join(f"{CATALOG_CHECKS[c][1]} ({CATALOG_CHECKS[c][0]})" for c in self.skips)
+        who = "they were" if self.kind == "count" else "some items were"
+        return f"{self.what}, so {who} not checked for {checks}"
+
+    def sentence(self, n: int) -> str:
+        """The "Not checked" sentence for ``n`` (> 0) of this gap."""
+        return self.template.format(n=n)
+
+
+_LINKS = ("bsf_dead_menu_link", "bsf_empty_collection", "bsf_unbuyable_product")   # a link feeds BSF-3's LA-03 scope
+_VARIANTS = ("bsf_unbuyable_product", "bsf_zero_price_variant")
 
 # Counts that describe what was read and limit no check. Rendered in the report's "Catalog read" line.
 CATALOG_READ_STATS = frozenset({"products_read", "collections_read", "collections_without_count", "menus_read",
                                 "menu_items_read"})
 
-# Every counter that means "some part could not be checked", with the sentence the client reads. A value is a gap
-# when it is a positive int, True, or a non-empty string (a truncation reason). ``{n}`` is the int value.
-CATALOG_GAPS: dict[str, str] = {
-    "products_truncated_by": "the product list was not read to its end, so dead links were not checked",
-    "collections_truncated_by": "the collection list was not read to its end, so dead links were not checked",
-    "menus_truncated_by": "not every navigation menu was read",
-    "menu_items_capped": "not every navigation link was read",
-    "menu_items_bad_id": "{n} navigation links had an id we could not read and were left out",
-    "menu_items_unresolved": "{n} product/collection links name no target we could read and were not checked",
-    "products_variants_over_cap": "{n} products have more variants than were read and were not checked for "
-                                  "being unbuyable",
-    "collection_links_without_count": "{n} navigation links go to a collection whose product count the store did "
-                                      "not report exactly, so they were not checked for being empty",
-    "products_without_variants": "{n} products shown to shoppers came back with no variants and were not "
-                                 "checked for being unbuyable",
+# Every counter that means "some part could not be checked". kind: "count" is an int >= 0 (gap when > 0); "flag" a
+# bool or an int >= 0 (gap when true / > 0); "reason" None, the int 0, or a non-blank string naming why a list was
+# cut short (gap when a string). Anything else is refused (CatalogCountsError).
+CATALOG_GAP_SPECS: dict[str, CatalogGap] = {
+    "products_truncated_by": CatalogGap("reason", "the product list was not read to its end",
+                                        ("bsf_dead_menu_link", *_VARIANTS)),
+    "collections_truncated_by": CatalogGap("reason", "the collection list was not read to its end",
+                                           ("bsf_dead_menu_link", "bsf_empty_collection")),
+    "menus_truncated_by": CatalogGap("reason", "not every navigation menu was read", _LINKS),
+    "menu_items_capped": CatalogGap("flag", "not every navigation link was read", _LINKS),
+    "menu_items_bad_id": CatalogGap("count", "{n} navigation links had an id we could not read and were left out",
+                                    _LINKS),
+    "menu_items_unresolved": CatalogGap("count", "{n} product/collection links name no target we could read",
+                                        _LINKS),
+    "products_variants_over_cap": CatalogGap("count", "{n} products have more variants than were read", _VARIANTS),
+    "collection_links_without_count": CatalogGap(
+        "count", "{n} navigation links go to a collection whose product count the store did not report exactly",
+        ("bsf_empty_collection",)),
+    "products_without_variants": CatalogGap("count", "{n} products shown to shoppers came back with no variants",
+                                            _VARIANTS),
 }
+# The sentence templates, built from the specs (the checks named are exactly each gap's ``skips``).
+CATALOG_GAPS: dict[str, str] = {key: gap.template for key, gap in CATALOG_GAP_SPECS.items()}
 UNRECOGNISED_GAP = "{n} other read gaps were reported that this version does not recognise; treat them as not checked"
 
 
-def _gap_size(value: Any) -> int:
-    """How many of a gap a counts value reports (0: none). Fails closed: any other truthy value is one gap."""
-    if isinstance(value, bool):
+class CatalogCountsError(ValueError):
+    """A counts value of the wrong kind (a negative or non-int count, a non-bool flag, a blank reason): the read's
+    gaps cannot be stated, so the counts are refused rather than read as "no gap" (fail closed)."""
+
+
+def is_blank(raw: str) -> bool:
+    """Blank: nothing left once whitespace and every non-printable (control, format such as U+200B/U+FEFF, separator)
+    character is removed. The one notion of blank, built on ``printable_label``."""
+    return printable_label(raw).strip() == ""
+
+
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _gap_size(key: str, value: Any) -> int:
+    """How many of a gap ``value`` reports (0: none); a value of the wrong kind raises CatalogCountsError. An
+    unknown key is held to the loosest kind (any of the shapes below) and is disclosed when non-zero."""
+    gap = CATALOG_GAP_SPECS.get(key)
+    kinds = (gap.kind,) if gap is not None else ("count", "flag", "reason")
+    if _is_count(value) and ("count" in kinds or "flag" in kinds or value == 0):
+        return value if "count" in kinds else min(value, 1)
+    if isinstance(value, bool) and "flag" in kinds:
         return int(value)
-    if isinstance(value, int):
-        return max(value, 0)
-    if value is None or value == "" or value == 0:
+    if "reason" in kinds and value is None:
         return 0
-    return 1
+    if "reason" in kinds and isinstance(value, str) and not is_blank(value):
+        return 1
+    raise CatalogCountsError(f"catalog counts value of the wrong kind for {key!r}")
 
 
 def catalog_gaps(counts: Mapping[str, Any] | None) -> list[str]:
     """The "Not checked" sentences for a catalog read's counts, in ``CATALOG_GAPS`` order. A key that is neither a
-    gap nor a read statistic and is non-zero is disclosed as an unrecognised gap, never ignored."""
+    gap nor a read statistic and is non-zero is disclosed as an unrecognised gap, never ignored. Raises
+    CatalogCountsError for a value of the wrong kind, including a read statistic that is not a count."""
     if not counts:
         return []
+    bad_stats = [k for k in CATALOG_READ_STATS if k in counts and not _is_count(counts[k])]
+    if bad_stats:
+        raise CatalogCountsError(f"catalog read statistics that are not counts: {sorted(bad_stats)}")
     out: list[str] = []
-    for key, sentence in CATALOG_GAPS.items():
-        n = _gap_size(counts.get(key))
+    for key, gap in CATALOG_GAP_SPECS.items():
+        n = _gap_size(key, counts.get(key, 0))
         if n:
-            out.append(sentence.format(n=n))
+            out.append(gap.sentence(n))
     unknown = sum(1 for k, v in counts.items()
-                  if k not in CATALOG_GAPS and k not in CATALOG_READ_STATS and _gap_size(v))
+                  if k not in CATALOG_GAPS and k not in CATALOG_READ_STATS and _gap_size(k, v))
     if unknown:
         out.append(UNRECOGNISED_GAP.format(n=unknown))
     return out
 
 
 def check_counts_classified(counts: Mapping[str, Any]) -> None:
-    """Raise when a counts key is neither a read statistic nor a gap: a new counter must be classified (and so
-    disclosed) before the connector can emit it."""
-    unknown = sorted(set(counts) - CATALOG_READ_STATS - set(CATALOG_GAPS))
+    """Raise when a counts key is neither a read statistic nor a gap (a new counter must be classified, and so
+    disclosed, before the connector can emit it), or when a value is of the wrong kind."""
+    unknown = sorted(set(counts) - CATALOG_READ_STATS - set(CATALOG_GAP_SPECS))
     if unknown:
         raise RuntimeError(f"catalog counts not classified as gap or read statistic: {unknown}")
+    catalog_gaps(counts)
