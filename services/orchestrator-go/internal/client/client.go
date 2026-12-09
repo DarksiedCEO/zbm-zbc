@@ -241,6 +241,23 @@ func (c *DetectionClient) DetectBrokenStoreFlows(ctx context.Context, clientID s
 	return out.Findings, err
 }
 
+// refundAnomaliesRequest carries a store snapshot's refund records unchanged
+// (Lane J, docs/rr/refund-anomalies.md).
+type refundAnomaliesRequest struct {
+	ClientID string          `json:"client_id"`
+	Refunds  json.RawMessage `json:"refunds"`
+}
+
+// DetectRefundAnomalies runs the refund-anomaly agent on a snapshot's refund
+// records (at most 1,000, the snapshot's own order cap). One request: the
+// agent's rates are over the whole read, so the records are never batched.
+func (c *DetectionClient) DetectRefundAnomalies(ctx context.Context, clientID string, refunds json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/agents/refund-anomalies/detect",
+		refundAnomaliesRequest{ClientID: clientID, Refunds: refunds}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).

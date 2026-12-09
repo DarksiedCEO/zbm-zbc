@@ -101,10 +101,11 @@ var (
 	rateRE     = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.[0-9]+)?$`)
 
 	// product / product_variant / menu_item: broken store flows (Lane A,
-	// docs/rr/broken-store-flows.md); detection-py zbm_schema.EntityType has
-	// the same values.
+	// docs/rr/broken-store-flows.md); "sku" and "discount_code": Lane J,
+	// docs/rr/refund-anomalies.md. detection-py zbm_schema.EntityType has the
+	// same values.
 	entityTypes = map[string]bool{"order": true, "subscription": true, "contract_term": true, "platform": true,
-		"product": true, "product_variant": true, "menu_item": true}
+		"product": true, "product_variant": true, "menu_item": true, "sku": true, "discount_code": true}
 	evidenceValues = map[string]bool{"OBSERVED": true, "ESTIMATED": true, "MODELED": true, "UNKNOWN": true}
 )
 

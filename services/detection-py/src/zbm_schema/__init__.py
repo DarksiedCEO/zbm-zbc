@@ -266,6 +266,8 @@ class LeakCategory(str, Enum):
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
     # Lane A, Dec 8 2026 (docs/rr/broken-store-flows.md): read-only catalog/navigation checks
     BROKEN_STORE_FLOW = "broken_store_flow"
+    # Lane J, Dec 8 2026 (docs/rr/refund-anomalies.md): refunds out of line with the store's own records
+    REFUND_ANOMALY = "refund_anomaly"
 
 
 class EntityType(str, Enum):
@@ -279,6 +281,9 @@ class EntityType(str, Enum):
     PRODUCT = "product"
     PRODUCT_VARIANT = "product_variant"
     MENU_ITEM = "menu_item"
+    # Refund anomalies (docs/rr/refund-anomalies.md). orchestrator-go's entityTypes must list the same values.
+    SKU = "sku"
+    DISCOUNT_CODE = "discount_code"
 
 
 class EvidenceClass(str, Enum):

@@ -446,6 +446,18 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 		}})
 	}
 
+	// Lane J (docs/rr/refund-anomalies.md): a store snapshot that carries
+	// refund records (detection-py's RR_STORE_REFUND_CHECKS_ENABLED, off by
+	// default) also runs the refund-anomaly agent on them, in one request.
+	// Without them the agent does not run, so fixture scans and other store
+	// scans run the same agents as before.
+	if snap != nil && snap.Refunds != nil {
+		refunds := snap.Refunds
+		agents = append(agents, agentCall{"refund-anomalies-v1", func(ctx context.Context) ([]client.Finding, error) {
+			return d.DetectRefundAnomalies(ctx, tenant, refunds)
+		}})
+	}
+
 	all := []client.Finding{} // never nil: a clean store is [] on the wire (E-1)
 	agentsRun := []string{}
 	// agentsRecorded (AEGIS golive-rr L5): the agents the started event

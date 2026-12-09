@@ -24,6 +24,13 @@ same deadline and cost budget; the snapshot gains a ``catalog`` object and the c
 ``broken-store-flows-v1`` as covered. Otherwise nothing changes: no catalog query is sent, the token must hold only
 the order scopes, and the snapshot has no ``catalog``.
 
+Refund checks (docs/rr/refund-anomalies.md): only when the service was built with ``refund_checks_enabled``
+(environment ``RR_STORE_REFUND_CHECKS_ENABLED=1``; default off). No new scope and no new query field: the orders
+already read are also turned into refund records (``store_connector.refunds``); the snapshot gains a ``refunds``
+list, the coverage note a ``refunds`` count object and ``refund-anomalies-v1`` as covered. If the records would
+push the snapshot over its size cap they are dropped and the check is listed NOT COVERED with the reason (the other
+checks keep their data). Off, the snapshot is exactly as before.
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
@@ -56,6 +63,10 @@ from .config import (ClientCredentialsRef, Connection, StaticTokenRef, catalog_r
 from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
+from .refunds import AGENT_ID as REFUNDS_AGENT_ID
+from .refunds import COVERAGE_WHY as REFUNDS_COVERAGE_WHY
+from .refunds import TOO_LARGE_WHY as REFUNDS_TOO_LARGE_WHY
+from .refunds import translate_refunds
 from .shopify_client import ShopifySession
 from .translate import agent_coverage, translate
 
@@ -65,6 +76,12 @@ DEFAULT_SYNC_DEADLINE_S = 120.0
 DATA_SOURCE = "shopify"
 DEFAULT_MAX_CONCURRENT_SYNCS = 2
 CATALOG_AGENT_ID = "broken-store-flows-v1"
+REFUND_CHECKS_ENV = "RR_STORE_REFUND_CHECKS_ENABLED"
+
+
+def refund_checks_enabled(env) -> bool:
+    """The switch for the refund-anomaly check's snapshot records. Anything but exactly "1" is off."""
+    return (env.get(REFUND_CHECKS_ENV) or "").strip() == "1"
 
 
 @dataclass(frozen=True)
@@ -79,6 +96,8 @@ class Snapshot:
     credential: object          # the StaticTokenRef / ClientCredentialsRef (file references, never a secret)
     approval_ref: str
     catalog_reads: bool = False  # the connection's catalog_reads flag it was read under (part of the registration)
+    # docs/rr/refund-anomalies.md: the refund counts the coverage note carries (None when the switch is off)
+    refund_counts: Optional[dict] = None
 
 
 def _registration(conn: Connection) -> tuple:
@@ -102,7 +121,7 @@ class StoreService:
                  resolve: Callable[[str, int], list] = system_resolve, dns_gate: Optional[DnsGate] = None,
                  sync_deadline_s: float = DEFAULT_SYNC_DEADLINE_S, new_sync_id: Callable[[], str] = None,
                  max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
-                 catalog_reads_enabled: bool = False):
+                 catalog_reads_enabled: bool = False, refund_checks_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -126,6 +145,8 @@ class StoreService:
         self._compliance = compliance if compliance is not None else NotConfiguredCompliance()
         # PROPOSED ADR 0020 amendment: the global switch for catalog reads (default off)
         self._catalog_enabled = catalog_reads_enabled
+        # docs/rr/refund-anomalies.md: refund records in the snapshot (default off)
+        self._refunds_enabled = refund_checks_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -146,7 +167,8 @@ class StoreService:
                    kill_file=(env.get("RR_STORE_KILL_SWITCH_FILE") or "").strip() or None,
                    disabled=(env.get("RR_STORE_READS_DISABLED") or "").strip() == "1",
                    ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0),
-                   catalog_reads_enabled=catalog_reads_enabled(env))
+                   catalog_reads_enabled=catalog_reads_enabled(env),
+                   refund_checks_enabled=refund_checks_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -179,10 +201,15 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
-        return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "catalog_reads": self._reads_catalog(conn),
-                "snapshot_id": snap.snapshot_id if snap else None,
-                "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        result = {**out, "connected": True, "reason": None, "shop": conn.shop,
+                  "credential_kind": conn.credential.kind, "budget": conn.budget.model_dump(),
+                  "catalog_reads": self._reads_catalog(conn),
+                  "snapshot_id": snap.snapshot_id if snap else None,
+                  "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        if self._refunds_enabled:
+            # AEGIS (Lane J round 1, item 5): the key exists only when the switch is on; off, the shape is main's.
+            result["refund_checks"] = True
+        return result
 
     @property
     def configured(self) -> bool:
@@ -302,7 +329,8 @@ class StoreService:
                 cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
                                              max_menus=MAX_CATALOG_MENUS, max_cost_points=conn.budget.max_cost_points)
                 catalog, catalog_counts = translate_catalog(cread)
-            snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts)
+            refunds = translate_refunds(read.orders) if self._refunds_enabled else None
+            snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
             raise
@@ -321,6 +349,8 @@ class StoreService:
                 "truncated_by": read.truncated_by}
         if catalog_counts is not None:
             done["catalog"] = catalog_counts
+        if snap.refund_counts is not None:
+            done["refunds"] = snap.refund_counts
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -355,7 +385,8 @@ class StoreService:
             pass
 
     def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read,
-               catalog: Optional[StoreCatalog] = None, catalog_counts: Optional[dict] = None) -> Snapshot:
+               catalog: Optional[StoreCatalog] = None, catalog_counts: Optional[dict] = None,
+               refunds: Optional[tuple[list, dict]] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -371,21 +402,59 @@ class StoreService:
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agents,
                     "customer_data": "none collected: no customer, name, email, phone, address or IP was requested"}
-        hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
-                  "coverage": coverage}
+        hashed_extra: dict = {}
         if catalog is not None:
             complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete
             agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog, catalog_counts)}
             coverage["catalog"] = catalog_counts
-            hashed["catalog"] = catalog.model_dump(mode="json")
-        digest = hashlib.sha256(_canonical(hashed)).hexdigest()
-        snapshot_id = f"snap-{digest[:24]}"
-        body = _canonical({**hashed, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE})
+            hashed_extra["catalog"] = catalog.model_dump(mode="json")
+        order_json = [o.model_dump(mode="json") for o in orders]
+        refund_counts = None
+        snapshot_id, body = self._encode(conn, coverage, order_json, hashed_extra)
+        if refunds is not None:
+            records, refund_counts = refunds
+            with_refunds = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
+                                                   {"covered": True, "why": REFUNDS_COVERAGE_WHY}},
+                            "refunds": refund_counts}
+            full_id, full = self._encode(conn, with_refunds, order_json,
+                                         {**hashed_extra, "refunds": [r.model_dump(mode="json") for r in records]})
+            if len(full) <= MAX_SNAPSHOT_BYTES:
+                snapshot_id, body = full_id, full
+            else:
+                snapshot_id, body, refund_counts = self._drop_refunds(conn, coverage, order_json, refund_counts,
+                                                                      snapshot_id, body, hashed_extra)
         if len(body) > MAX_SNAPSHOT_BYTES:
             raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
                         credential=conn.credential, approval_ref=conn.approval.approval_ref,
-                        catalog_reads=conn.catalog_reads)
+                        catalog_reads=conn.catalog_reads, refund_counts=refund_counts)
+
+    def _drop_refunds(self, conn: Connection, coverage: dict, order_json: list, refund_counts: dict,
+                      off_id: str, off_body: bytes, hashed_extra: Optional[dict] = None) -> tuple[str, bytes, dict]:
+        """RF-2: the refund records do not fit, so they are dropped and the check is listed NOT COVERED with the
+        reason. AEGIS (Lane J round 1, item 4): the coverage note that says so adds bytes of its own, so it is
+        sized too; when even the note does not fit, the snapshot is exactly the switch-off one (the check is then
+        not listed at all, never listed as covered) and the ledger's refund counts still say what was dropped.
+        Either way the switch can never cost the store its other checks: the result is never larger than the
+        switch-off body unless it fits the cap. (Integration: ``hashed_extra`` carries the other switches' parts,
+        e.g. Lane A's catalog, which stay as they are.)"""
+        counts = {**refund_counts, "records_dropped": "snapshot_size_limit"}
+        dropped = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
+                                          {"covered": False, "why": REFUNDS_TOO_LARGE_WHY}},
+                   "refunds": counts}
+        snapshot_id, body = self._encode(conn, dropped, order_json, hashed_extra)
+        if len(body) <= MAX_SNAPSHOT_BYTES:
+            return snapshot_id, body, counts
+        return off_id, off_body, {**counts, "coverage_note_dropped": "snapshot_size_limit"}
+
+    @staticmethod
+    def _encode(conn: Connection, coverage: dict, order_json: list,
+                extra: Optional[dict] = None) -> tuple[str, bytes]:
+        """(snapshot_id, body). The id hashes client, orders, coverage and, when present, each switch's own part
+        (``extra``: Lane A's ``catalog``, Lane J's ``refunds``, ...). With every switch off it is main's encoding."""
+        hashed = {"client_id": conn.client_id, "orders": order_json, "coverage": coverage, **(extra or {})}
+        snapshot_id = f"snap-{hashlib.sha256(_canonical(hashed)).hexdigest()[:24]}"
+        return snapshot_id, _canonical({**hashed, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE})
 
 
 def _catalog_why(catalog: StoreCatalog, counts: Optional[dict] = None) -> str:

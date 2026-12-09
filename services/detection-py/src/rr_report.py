@@ -49,7 +49,19 @@ CATALOG_AGENT_TITLES = {
 # What a finding's entity is, for the heading of each finding (``order`` for every order-data check).
 ENTITY_LABELS = {"order": "order", "subscription": "subscription", "contract_term": "contract term",
                  "platform": "platform", "product": "product", "product_variant": "product variant",
-                 "menu_item": "navigation link"}
+                 "menu_item": "navigation link", "sku": "SKU",
+                 "discount_code": "discount code"}
+# Checks fed by the refund records a snapshot carries only when the refund-check switch is on
+# (docs/rr/refund-anomalies.md). Kept apart from AGENT_TITLES (the checks every store snapshot lists): this check
+# appears in a report only when the coverage note lists it.
+REFUND_AGENT_TITLES = {
+    "refund-anomalies-v1": "Refund anomalies",
+}
+# Checks whose figures are never projected to a year. Refund anomalies: an outlier rate in one window is not a
+# rate the store keeps, and the projection's stated assumption (same codes, same stacking) does not describe it.
+NO_PROJECTION_AGENTS = frozenset({"refund-anomalies-v1"})
+# What a finding's entity is called in its heading. Orders keep the heading every report has always had.
+ENTITY_NOUNS = {"order": "order", "sku": "SKU", "discount_code": "discount code"}
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
@@ -60,7 +72,8 @@ class ReportInputError(ValueError):
 
 def _title(agent_id: str) -> str:
     """The client-facing name of a check."""
-    return AGENT_TITLES.get(agent_id) or CATALOG_AGENT_TITLES.get(agent_id, agent_id)
+    return (AGENT_TITLES.get(agent_id) or CATALOG_AGENT_TITLES.get(agent_id)
+            or REFUND_AGENT_TITLES.get(agent_id, agent_id))
 
 
 def _money(s: str) -> Decimal:
@@ -319,7 +332,7 @@ def _build_scan_report(scan: dict) -> dict:
 
     agents = []
     projections = []
-    order = list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES)
+    order = list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES) + list(REFUND_AGENT_TITLES)
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -335,7 +348,7 @@ def _build_scan_report(scan: dict) -> dict:
                  "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
         agents.append(entry)
-        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS:
+        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
@@ -354,6 +367,7 @@ def _build_scan_report(scan: dict) -> dict:
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
         "window": window, "window_days": window_days, "window_basis": window_basis, "counts": cov.get("counts") or {},
         "catalog_counts": cov.get("catalog") if isinstance(cov.get("catalog"), dict) else None,
+        "refund_counts": cov.get("refunds") if isinstance(cov.get("refunds"), dict) else None,
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -403,7 +417,7 @@ def render_markdown(rep: dict) -> str:
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
          f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
-         *_catalog_lines(rep.get("catalog_counts")), ""]
+         *_catalog_lines(rep.get("catalog_counts")), *_refund_lines(rep.get("refund_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -502,6 +516,23 @@ def _catalog_lines(cc: dict | None) -> list[str]:
         line += f" {n('collections_without_count')} collections came back without a product count."
     gaps = catalog_gaps(cc)
     return [line] + ([f"- Not checked: {'; '.join(gaps)}."] if gaps else [])
+
+
+def _refund_lines(rc: dict | None) -> list[str]:
+    """What the refund-anomaly check read (only when the snapshot carried refund records). Numbers only."""
+    if not rc:
+        return []
+
+    def n(v: object) -> int:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    line = (f"- The refund-anomaly check read {n(rc.get('orders_checked'))} orders, "
+            f"{n(rc.get('orders_refunded'))} of them with a refund.")
+    left = rc.get("left_out") if isinstance(rc.get("left_out"), dict) else {}
+    parts = ", ".join(f"{n(v)} {str(k).replace('_', ' ')}" for k, v in sorted(left.items()) if n(v))
+    if parts:
+        line += f" Left out of it: {_md(parts)}."
+    return [line]
 
 
 def report_from_file(path: str, rechecks_path: str | None = None) -> tuple[dict, str]:
