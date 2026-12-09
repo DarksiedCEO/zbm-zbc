@@ -10,15 +10,23 @@ names are ZBM's own and documented as such:
   ``publishedOnPublication(publicationId: <Online Store publication>)`` on products and collections;
 - ``productOptions`` mirrors ``ProductCreateInput.productOptions`` (``OptionCreateInput``: name, values[].name).
 
-Orders are exactly ``store_connector.shopify_models.OrderNode`` (the connector's own model validates them).
-Money is a ``Decimal`` written as a string with two decimals, never a float. Every model refuses unknown fields.
+Orders are exactly ``store_connector.shopify_models.OrderNode`` (the connector's own model validates them), and
+every line's SKU must be a generator ``FAKE-`` SKU. Money is a ``Decimal`` written as a string with two decimals,
+never a float. Every model refuses unknown fields.
+
+The models also hold the cross-field rules a reader of the files relies on, so every file is checked before use:
+a variant's ``selectedOptions`` name exactly the product's options in order and use only their values, no two
+variants share an option combination, a collection lists only products of the store, an HTTP menu item has an
+``example.com`` http(s) url and no resource, and any other menu item names a resource and has no url.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from store_connector.shopify_models import OrderNode
 
 STORE_FORMAT = "zbm-sandbox-store/v1"
 HISTORY_FORMAT = "zbm-sandbox-history/v1"
@@ -29,7 +37,16 @@ MONEY_PATTERN = r"^(0|[1-9][0-9]{0,8})\.[0-9]{2}$"
 GID_PATTERN = r"^gid://shopify/(Product|ProductVariant|Collection|Menu|MenuItem|Location)/[0-9]{1,20}$"
 HANDLE_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 FAKE_PHONE_PATTERN = r"^\+1-[0-9]{3}-555-01[0-9]{2}$"
-FAKE_EMAIL_PATTERN = r"^[a-z0-9.-]+@[a-z0-9.-]*example\.com$"
+# Exactly example.com or a subdomain of it: "@example.com" or "@x.example.com", never "@notexample.com".
+FAKE_EMAIL_PATTERN = r"^[a-z0-9._%+-]+@([a-z0-9-]+\.)*example\.com$"
+# An HTTP menu item's url: http(s) to example.com or a subdomain, with an optional plain path. No javascript:,
+# data:, userinfo, port, query or fragment.
+FAKE_URL_PATTERN = r"^https?://([a-z0-9-]+\.)*example\.com(/[A-Za-z0-9._~%/-]*)?$"
+FAKE_SKU_PATTERN = r"^FAKE-[0-9]{4,5}-[0-9]{1,3}$"
+# One source of truth for how many items a menu (and a menu item's children) may hold; the generator refuses a
+# configuration whose planted menu items would not fit.
+MAX_MENU_ITEMS = 50
+MAX_ORDERS = 1000
 
 ProductStatus = Literal["ACTIVE", "ARCHIVED", "DRAFT", "UNLISTED"]
 InventoryPolicy = Literal["CONTINUE", "DENY"]
@@ -113,6 +130,33 @@ class Product(_Strict):
     productOptions: list[ProductOption] = Field(min_length=1, max_length=3)
     variants: list[Variant] = Field(min_length=1, max_length=100)
 
+    @model_validator(mode="after")
+    def _variants_match_options(self) -> "Product":
+        names = [option.name for option in self.productOptions]
+        if len(set(names)) != len(names):
+            raise ValueError(f"product {self.handle}: an option name repeats")
+        allowed = {}
+        for option in self.productOptions:
+            values = [value.name for value in option.values]
+            if len(set(values)) != len(values):
+                raise ValueError(f"product {self.handle}: option {option.name!r} repeats a value")
+            allowed[option.name] = set(values)
+        combos, ids, skus = set(), set(), set()
+        for variant in self.variants:
+            if [o.name for o in variant.selectedOptions] != names:
+                raise ValueError(f"product {self.handle}: variant {variant.sku} options are not {names}")
+            for o in variant.selectedOptions:
+                if o.value not in allowed[o.name]:
+                    raise ValueError(f"product {self.handle}: variant {variant.sku} uses {o.name}={o.value!r}, "
+                                     "which productOptions does not list")
+            combo = tuple(o.value for o in variant.selectedOptions)
+            if combo in combos or variant.id in ids or variant.sku in skus:
+                raise ValueError(f"product {self.handle}: two variants share an option combination, id or sku")
+            combos.add(combo)
+            ids.add(variant.id)
+            skus.add(variant.sku)
+        return self
+
 
 class NodeRef(_Strict):
     """A ``{ id }`` node in a connection."""
@@ -143,10 +187,18 @@ class MenuItem(_Strict):
     id: str = Field(pattern=GID_PATTERN)
     title: str = Field(min_length=1, max_length=255)
     type: MenuItemType
-    url: str | None = Field(default=None, max_length=2048)
+    url: str | None = Field(default=None, max_length=2048, pattern=FAKE_URL_PATTERN)
     resourceId: str | None = Field(default=None, pattern=GID_PATTERN)
     tags: list[str] = Field(max_length=10)
-    items: list["MenuItem"] = Field(max_length=50)
+    items: list["MenuItem"] = Field(max_length=MAX_MENU_ITEMS)
+
+    @model_validator(mode="after")
+    def _target_matches_type(self) -> "MenuItem":
+        if self.type == "HTTP" and (self.url is None or self.resourceId is not None):
+            raise ValueError(f"menu item {self.id}: an HTTP item has a url and no resourceId")
+        if self.type != "HTTP" and (self.resourceId is None or self.url is not None):
+            raise ValueError(f"menu item {self.id}: a {self.type} item has a resourceId and no url")
+        return self
 
 
 class Menu(_Strict):
@@ -155,7 +207,7 @@ class Menu(_Strict):
     id: str = Field(pattern=GID_PATTERN)
     handle: str = Field(pattern=HANDLE_PATTERN, max_length=255)
     title: str = Field(min_length=1, max_length=255)
-    items: list[MenuItem] = Field(max_length=50)
+    items: list[MenuItem] = Field(max_length=MAX_MENU_ITEMS)
 
 
 class Location(_Strict):
@@ -185,8 +237,8 @@ class FakeClient(_Strict):
 
 
 class StoreSnapshot(_Strict):
-    """``store.json``: what a reader of the (fake or sandbox) store sees. Orders are validated separately with the
-    store connector's ``OrderNode`` so this model keeps them as plain mappings."""
+    """``store.json``: what a reader of the (fake or sandbox) store sees. Orders are the store connector's own
+    ``OrderNode`` (no customer fields exist in it), each line carrying a generator ``FAKE-`` SKU."""
 
     fixture_note: str = Field(alias="_fixture_note", min_length=1)
     format: Literal["zbm-sandbox-store/v1"]
@@ -197,7 +249,28 @@ class StoreSnapshot(_Strict):
     collections: list[Collection] = Field(max_length=1000)
     products: list[Product] = Field(max_length=5000)
     menus: list[Menu] = Field(max_length=50)
-    orders: list[dict] = Field(max_length=5000)
+    orders: list[OrderNode] = Field(max_length=MAX_ORDERS)
+
+    @model_validator(mode="after")
+    def _references_hold(self) -> "StoreSnapshot":
+        products = {product.id for product in self.products}
+        skus = [variant.sku for product in self.products for variant in product.variants]
+        if len(set(skus)) != len(skus):
+            raise ValueError("a variant sku repeats across products")
+        for coll in self.collections:
+            members = [node.id for node in coll.products.nodes]
+            ghosts = sorted(set(members) - products)
+            if ghosts:
+                raise ValueError(f"collection {coll.handle} lists {ghosts[0]}, which is not a product of the store")
+            if len(set(members)) != len(members):
+                raise ValueError(f"collection {coll.handle} lists a product twice")
+        for order in self.orders:
+            for line in order.lineItems.nodes:
+                if line.sku is None or re.fullmatch(FAKE_SKU_PATTERN, line.sku) is None:
+                    raise ValueError(f"order {order.legacyResourceId} has a line whose sku is not a FAKE- sku")
+            if order.currencyCode != "USD":
+                raise ValueError(f"order {order.legacyResourceId} is not in USD")
+        return self
 
 
 class StoreHistory(_Strict):

@@ -5,8 +5,10 @@ sends nothing. A separate, human-approved step may apply the plan later; until t
 
 Only one target is accepted: ``ra4p-patbtc-gs.myshopify.com`` (the founder-approved free sandbox PreviewStore).
 Any other shop domain, a handle without the domain, a different case, whitespace or a non-string is refused
-(``PlanRefused``). Only generator fake data is accepted as input: every product must be titled ``FAKE ...`` and
-tagged ``zbm-fake``, and the shop's host must be under example.com.
+(``PlanRefused``). Only generator fake data is accepted as input: every file is validated by its model before use
+(``store.json``, ``history.json`` and ``manifest.json`` are all required), every product must be titled
+``FAKE ...`` and tagged ``zbm-fake``, contact data and menu urls must be example.com, order lines must carry
+generator SKUs, and the manifest's recorded hashes and seed must match the store and history it describes.
 
 Operations (Admin GraphQL API 2026-10; names and argument types checked against shopify.dev on 2026-12-08):
 ``locations``, ``publications`` (lookups), ``collectionCreate(collection: CollectionCreateInput)``,
@@ -23,10 +25,10 @@ filter that must match exactly one node). ``validate_plan`` checks that every re
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
+from pydantic import BaseModel, ValidationError
 from store_connector.shop_domain import ShopDomainError, shop_handle
 
 from . import canonical
@@ -318,30 +320,66 @@ def _read(path: Path) -> bytes:
     return path.read_bytes()
 
 
+_Model = TypeVar("_Model", bound=BaseModel)
+
+
+def _parse(path: Path, model: type[_Model]) -> tuple[_Model, bytes]:
+    """Read ``path`` and validate it with ``model``. Any shape error (not JSON, not an object, a wrong field) is
+    a PlanRefused that names the file and the first problem, never a traceback."""
+    data = _read(path)
+    try:
+        return model.model_validate_json(data), data
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {"loc": (), "msg": str(exc)}
+        where = ".".join(str(part) for part in first.get("loc", ())) or "$"
+        raise PlanRefused(f"input refused: {path.name} is not a valid {model.__name__} ({where}: "
+                          f"{first.get('msg', 'invalid')}; {exc.error_count()} problem(s))") from None
+
+
 def load_inputs(store_dir: Path) -> tuple[sm.StoreSnapshot, sm.StoreHistory, dict]:
-    """Read and validate ``store.json`` and ``history.json`` from ``store_dir``. When ``manifest.json`` is there,
-    its recorded hashes must match both files (a hand-edited store is refused)."""
-    store_bytes, history_bytes = _read(store_dir / "store.json"), _read(store_dir / "history.json")
-    store = sm.StoreSnapshot.model_validate_json(store_bytes)
-    history = sm.StoreHistory.model_validate_json(history_bytes)
+    """Read and validate ``store.json``, ``history.json`` and ``manifest.json`` from ``store_dir``, each with its
+    model, and run the fake-data gate on the store and history. All three are required: the manifest's recorded
+    hashes and seed must match both files (a hand-edited store is refused). When the manifest is there its match is
+    checked first; when it is missing the fake-data gate still runs first, so the reason names the worst problem."""
+    store, store_bytes = _parse(store_dir / "store.json", sm.StoreSnapshot)
+    history, history_bytes = _parse(store_dir / "history.json", sm.StoreHistory)
     sources = {"store_sha256": canonical.sha256_hex(store_bytes),
                "history_sha256": canonical.sha256_hex(history_bytes)}
     manifest_path = store_dir / "manifest.json"
-    if manifest_path.exists():
-        manifest = json.loads(_read(manifest_path))
-        if (manifest.get("store_sha256"), manifest.get("history_sha256")) != (sources["store_sha256"],
-                                                                                sources["history_sha256"]):
+    present = manifest_path.is_file()
+    if present:
+        manifest, _ = _parse(manifest_path, sm.Manifest)
+        if (manifest.store_sha256, manifest.history_sha256) != (sources["store_sha256"], sources["history_sha256"]):
             raise PlanRefused("input refused: store.json or history.json does not match manifest.json")
+        if manifest.seed != store.seed:
+            raise PlanRefused("input refused: manifest.json and store.json come from different seeds")
+    _require_fake(store, history)
+    if not present:
+        raise PlanRefused("input refused: manifest.json is missing (the plan needs it to prove the store is "
+                          "unedited generator output)")
     return store, history, sources
+
+
+def _check_output(store_dir: Path, out_path: Path) -> None:
+    """Refuse an output that is empty, a directory, one of the generator's input files, or named like any
+    generator file (store.json, history.json, manifest.json, orders.json) anywhere, directly or via a symlink."""
+    if not str(out_path).strip() or out_path == Path("."):
+        raise PlanRefused("output refused: --out is empty")
+    if out_path.is_dir():
+        raise PlanRefused(f"output refused: {out_path} is a directory")
+    inputs = {(store_dir / name).resolve() for name in INPUT_FILES}
+    resolved = out_path.resolve()
+    if resolved in inputs:
+        raise PlanRefused(f"output refused: {out_path} is one of the generator's files")
+    if out_path.name in INPUT_FILES or resolved.name in INPUT_FILES:
+        raise PlanRefused(f"output refused: a plan is never written over a file named {resolved.name}")
 
 
 def write_plan(store_dir: Path, target_shop: object, out_path: Path) -> dict:
     """Build the plan for the store in ``store_dir`` and write it to ``out_path``. The target is checked before
     any input is read. Returns the plan."""
     check_target(target_shop)
-    inputs = {(store_dir / name).resolve() for name in INPUT_FILES}
-    if out_path.resolve() in inputs:
-        raise PlanRefused(f"output refused: {out_path} is one of the generator's files")
+    _check_output(store_dir, out_path)
     store, history, sources = load_inputs(store_dir)
     plan = build_plan(store, history, target_shop, sources)
     out_path.parent.mkdir(parents=True, exist_ok=True)

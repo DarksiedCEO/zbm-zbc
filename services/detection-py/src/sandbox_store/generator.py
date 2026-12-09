@@ -21,6 +21,9 @@ gradable):
 - no_purchasable_variant: an ACTIVE, published, linked product whose every variant is tracked, at 0 and DENY.
 - zero_or_missing_price: an ACTIVE, published, linked product with a variant priced 0.00 that once sold for more.
   Shopify's ``ProductVariant.price`` is non-null, so a missing price reads as 0.00; the sandbox sets it explicitly.
+  The generator guarantees the evidence: each such SKU is on at least one order at its earlier (non-zero) price,
+  so the planted fault is distinguishable from an item that is free on purpose. The manifest's ``why`` for it is
+  written from those orders (count and prices), never from what the generator intended.
 - dead_link: a menu item to a deleted product, a menu item to a DRAFT product, a menu item to an unpublished
   collection, or a published collection that lists an ACTIVE product not published to the Online Store.
 - unaddable_to_cart: an ACTIVE, published, in-stock product with ``requiresSellingPlan`` true and no selling plan
@@ -58,8 +61,15 @@ DEFAULT_LEAKS: Mapping[str, int] = MappingProxyType({kind: len(subs) for kind, s
 
 MAX_SEED = 2**32 - 1
 MAX_CLEAN_PRODUCTS = 500
-MAX_ORDERS = 2000
+# Capped at the detection API's batch size (api.MAX_BATCH_ITEMS = 1000), so a generated store's orders fit one
+# batch: a consumer never has to split them. The model (models.MAX_ORDERS) holds the same cap.
+MAX_ORDERS = sm.MAX_ORDERS
 MAX_LEAKS_PER_KIND = 50
+# Subtypes that add one main-menu item each; the three base collections add three more. Their total must fit one
+# menu (models.MAX_MENU_ITEMS), so validate() refuses a configuration that would not.
+MENU_ITEM_SUBTYPES = frozenset({"all_variants_sold_out", "menu_item_to_deleted_product", "menu_item_to_draft_product",
+                                "menu_item_to_unpublished_collection", "requires_selling_plan_without_plan"})
+BASE_MENU_ITEMS = 3
 
 BASE_INSTANT = datetime(2026, 9, 1, 0, 0, 0, tzinfo=timezone.utc)
 ORDER_SPAN_SECONDS = 90 * 86400
@@ -78,6 +88,17 @@ _OPTIONS = (("Size", ("S", "M", "L")), ("Color", ("Red", "Blue", "Green")))
 
 class ConfigError(ValueError):
     """The generator configuration is out of range."""
+
+
+def planted_menu_items(leaks: Mapping[str, int]) -> int:
+    """How many main-menu items the planted leaks need, counting the three base collection links."""
+    total = BASE_MENU_ITEMS
+    for kind, subtypes in SUBTYPES.items():
+        count = leaks.get(kind, 0)
+        if isinstance(count, int) and not isinstance(count, bool):
+            total += sum(1 for i in range(max(0, min(count, MAX_LEAKS_PER_KIND)))
+                         if subtypes[i % len(subtypes)] in MENU_ITEM_SUBTYPES)
+    return total
 
 
 @dataclass(frozen=True)
@@ -103,6 +124,14 @@ class GeneratorConfig:
                 raise ConfigError(f"leak count for {kind} must be an int in 0..{MAX_LEAKS_PER_KIND}")
         if not isinstance(self.controls, bool):
             raise ConfigError("controls must be a bool")
+        needed = planted_menu_items(self.leaks)
+        if needed > sm.MAX_MENU_ITEMS:
+            raise ConfigError(f"these leak counts need {needed} main-menu items; a menu holds at most "
+                              f"{sm.MAX_MENU_ITEMS} (lower the menu-linked leak counts)")
+        zero_price = int(self.leaks.get("zero_or_missing_price", 0))
+        if zero_price > self.orders:
+            raise ConfigError(f"{zero_price} zero_or_missing_price leaks need at least {zero_price} orders: each "
+                              "planted zero price must show an earlier sale at its real price")
 
     def as_record(self) -> dict:
         """The config as written into the manifest (leak kinds in a fixed order)."""
@@ -271,10 +300,10 @@ def _leak_zero_price(plan: _Plan, subtype: str) -> _Plant:
     target = spec.variants[0] if subtype == "only_variant_zero_price" else spec.variants[plan.rng.randrange(3)]
     target.price_cents = 0
     coll = _in_collection(plan, spec)
+    # ``why`` is written later from the orders that carry this SKU (see _zero_price_why).
     return _Plant(subtype=subtype, kind="zero_or_missing_price", products=[spec.key],
                   variant_options=[(spec.key, target.option_value)], linked_from=[("collection", coll.key)],
-                  why=f"variant priced 0.00 on an ACTIVE, published, linked product; it sold at "
-                      f"{_money(target.historic_cents)} before")
+                  why="")
 
 
 def _leak_dead_menu_product(plan: _Plan, subtype: str) -> _Plant:
@@ -379,7 +408,9 @@ def _plant_all(plan: _Plan, config: GeneratorConfig) -> None:
     for _ in range(config.clean_products):
         spec = plan.product(variants=plan.rng.choice((1, 1, 2, 3)))
         _in_collection(plan, spec)
-        if plan.rng.randrange(5) == 0:
+        # A decorative link for some clean products, only while the main menu has room (planted links come first
+        # and validate() already checked that they fit).
+        if plan.rng.randrange(5) == 0 and len(plan.main_menu) < sm.MAX_MENU_ITEMS:
             plan.menu_item(spec.title, "PRODUCT", target=spec.key)
 
 
@@ -480,16 +511,28 @@ def _materialize(plan: _Plan, host: str) -> _Built:
     return _Built(catalog=catalog, deleted=deleted, gids=gids, historic_cents=historic, skus=skus)
 
 
-def _orders(rng: random.Random, built: _Built, count: int) -> list[dict]:
+def _picks(rng: random.Random, pool: list[str], evidence: str | None) -> list[str]:
+    """One order's SKUs: 1..3 distinct SKUs from ``pool``; ``evidence``, when given, is always the first."""
+    size = rng.randint(1, 3)
+    if evidence is None:
+        return rng.sample(pool, min(len(pool), size))
+    others = [sku for sku in pool if sku != evidence]
+    return [evidence, *rng.sample(others, min(len(others), size - 1))]
+
+
+def _orders(rng: random.Random, built: _Built, count: int, evidence: list[str]) -> list[dict]:
     """``count`` paid USD orders over the 90 days after BASE_INSTANT, newest first, each validated by the store
-    connector's own ``OrderNode`` model. Lines use each SKU's price before any planted fault (historic price)."""
+    connector's own ``OrderNode`` model. Lines use each SKU's price before any planted fault (historic price).
+    The first ``len(evidence)`` drafts each carry one ``evidence`` SKU (a planted zero price's earlier sale)."""
     pool = sorted(sku for sku, cents in built.historic_cents.items() if cents > 0)
     if count and not pool:
         raise ConfigError("orders need at least one priced product")
+    if len(evidence) > count or any(sku not in pool for sku in evidence):
+        raise ConfigError("every planted zero price needs one order at its earlier, non-zero price")
     drafts = []
     for index in range(count):
         created = BASE_INSTANT + timedelta(seconds=rng.randrange(ORDER_SPAN_SECONDS))
-        picks = rng.sample(pool, min(len(pool), rng.randint(1, 3)))
+        picks = _picks(rng, pool, evidence[index] if index < len(evidence) else None)
         lines = []
         for sku in picks:
             quantity = rng.randint(1, 3)
@@ -547,6 +590,27 @@ def _impact(orders: list[dict], skus: list[str]) -> tuple[int, str]:
     return hits, _money(cents)
 
 
+def _zero_price_why(orders: list[dict], sku: str) -> str:
+    """The manifest's ``why`` for a zero-price leak, written only from what the orders show for ``sku``."""
+    hits, prices = 0, set()
+    for order in orders:
+        lines = [li for li in order["lineItems"]["nodes"] if li["sku"] == sku]
+        hits += 1 if lines else 0
+        prices.update(li["originalUnitPriceSet"]["shopMoney"]["amount"] for li in lines)
+    paid = sorted((p for p in prices if p != "0.00"), key=lambda p: tuple(int(x) for x in p.split(".")))
+    if not paid:
+        raise ConfigError(f"planted zero price on {sku} has no earlier sale at a real price in the orders")
+    noun = "order" if hits == 1 else "orders"
+    return (f"variant priced 0.00 on an ACTIVE, published, linked product; {hits} earlier {noun} in this store "
+            f"bought SKU {sku} at {', '.join(paid)}")
+
+
+def _evidence_skus(built: _Built, plan: _Plan) -> list[str]:
+    """The SKU of every planted zero price, in plant order."""
+    return [_entity(built, plan, "variant", f"{k}::{o}")["sku"] for plant in plan.plants
+            if plant.kind == "zero_or_missing_price" for k, o in plant.variant_options]
+
+
 def _plant_records(built: _Built, plan: _Plan, orders: list[dict]) -> tuple[list[dict], list[dict]]:
     leaks, controls = [], []
     for plant in plan.plants:
@@ -560,8 +624,9 @@ def _plant_records(built: _Built, plan: _Plan, orders: list[dict]) -> tuple[list
             continue
         skus = _affected_skus(built, plan, plant)
         hits, revenue = _impact(orders, skus)
+        why = _zero_price_why(orders, skus[0]) if plant.kind == "zero_or_missing_price" else plant.why
         leaks.append({"leak_id": f"L{len(leaks) + 1:03d}", "kind": plant.kind, "subtype": plant.subtype,
-                      "entities": entities, "why": plant.why,
+                      "entities": entities, "why": why,
                       "linked_from": [_entity(built, plan, kind, key) for kind, key in plant.linked_from],
                       "affected_skus": skus, "orders_with_affected_skus": hits, "historic_revenue_usd": revenue})
     return leaks, controls
@@ -621,7 +686,7 @@ def generate(config: GeneratorConfig) -> GeneratedStore:
     plan = _Plan(rng)
     _plant_all(plan, config)
     built = _materialize(plan, shop["primaryDomainHost"])
-    orders = _orders(rng, built, config.orders)
+    orders = _orders(rng, built, config.orders, _evidence_skus(built, plan))
     store = {"_fixture_note": FIXTURE_NOTE, "format": sm.STORE_FORMAT, "seed": config.seed, "client": client,
              "shop": shop, **built.catalog, "orders": orders}
     history = {"_fixture_note": FIXTURE_NOTE, "format": sm.HISTORY_FORMAT, "seed": config.seed,
