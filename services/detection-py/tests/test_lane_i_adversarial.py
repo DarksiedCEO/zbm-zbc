@@ -414,3 +414,20 @@ def test_detect_unit_level_boundaries_are_inclusive_at_threshold():
     assert failed_payments.detect([rec2], client_id="acme", as_of=NOW - SEC) == []
     rules = FailedPaymentRules(authorized_min_age_days=4)
     assert failed_payments.detect([rec2], client_id="acme", as_of=NOW, rules=rules) == []
+
+
+def test_duplicates_are_found_by_order_id_not_by_object_identity():
+    """FP-T4 (round 2): translate_payments must treat one order id as one order whatever the caller passes."""
+    raw = node(1, "AUTHORIZED", age=4 * DAY)
+    one = m.OrderNode.model_validate_json(json.dumps(raw))
+    for nodes in ([one, one], [one, m.OrderNode.model_validate_json(json.dumps(raw))]):
+        records, counts = translate_payments(nodes)
+        assert len(records) == 1 and counts["left_out"] == {"duplicate_in_read": 1}
+
+
+def test_out_of_range_amount_is_named_and_counted(client, tmp_path, monkeypatch):
+    big = node(1, "AUTHORIZED", age=4 * DAY, lines=[line("B1", 1, "999999999999999.99"), line("B2", 1, "0.01")])
+    snap, findings = run(client, tmp_path, monkeypatch, [big])
+    assert [r["amount_basis"] for r in snap["payments"]] == ["out_of_range"]
+    assert findings[0]["recoverable_value"] is None and findings[0]["evidence_class"] == "UNKNOWN"
+    assert snap["coverage"]["payments"]["without_exact_amount"] == 1
