@@ -333,8 +333,15 @@ def _z_text(h: Hit, rules: RevenueAnomalyRules) -> str:
 
 
 def _worst(ep: list[Hit]) -> Hit:
-    return max(ep, key=lambda h: (abs(h.value - h.base.median) / h.base.median if h.base.median else ZERO,
-                                  -h.day.day.toordinal()))
+    """The episode's most extreme day (the earliest on a tie): by points for the discount share (its median can be
+    0), by the change relative to the median otherwise."""
+    def size(h: Hit) -> Decimal:
+        gap = abs(h.value - h.base.median)
+        if h.rule == Rule.DISCOUNT_SPIKE:
+            return gap
+        return gap / h.base.median if h.base.median else ZERO
+
+    return max(ep, key=lambda h: (size(h), -h.day.day.toordinal()))
 
 
 def _span(ep: list[Hit]) -> str:
@@ -351,7 +358,17 @@ def _observation(ep: list[Hit], rules: RevenueAnomalyRules) -> str:
         return (f"No counted orders on {_span(ep)}, although the store had orders on every {weekday} of the "
                 f"previous {k} complete store days (median {om} orders a day). Orders placed on the empty days but "
                 f"not counted (cancelled, payment not completed, other currency or unknown status): {skipped}.")
-    ratio, zt = _pct(h.value, h.base.median), _z_text(h, rules)
+    zt = _z_text(h, rules)
+    if h.rule == Rule.DISCOUNT_SPIKE:
+        # LM-1: a store that never discounted has a median share of 0; the change is stated in points, never as a
+        # ratio to that median
+        points = ((h.value - h.base.median) * HUNDRED).quantize(Decimal(1), ROUND_HALF_UP)
+        return (f"Discount share rose on {_span(ep)}: on {w} discounts took {_pct(h.value, Decimal(1))}% of gross "
+                f"merchandise sales, against a median of {_pct(h.base.median, Decimal(1))}% over the previous "
+                f"{h.base.days} store days with sales (up {points} points; {zt}). {h.day.exact_orders} orders that "
+                f"day.")
+    # RA-1/2/3 baselines are log-scale over positive values only, so their median is above zero
+    ratio = _pct(h.value, h.base.median)
     if h.rule == Rule.ORDERS_DROP:
         return (f"Orders fell on {_span(ep)}: on {w} the store had {h.day.orders} counted orders against a median of "
                 f"{om} over the previous {k} complete store days ({ratio}% of the median; {zt}).")
@@ -359,16 +376,11 @@ def _observation(ep: list[Hit], rules: RevenueAnomalyRules) -> str:
         return (f"Net merchandise sales (line prices minus recorded discounts, before tax and shipping) fell on "
                 f"{_span(ep)}: on {w} they were {ratio}% of the median of the previous {k} complete store days "
                 f"({zt}). Counted orders that day: {h.day.orders}, against a median of {om}.")
-    if h.rule == Rule.AOV_SHIFT:
-        way = "rose" if h.up else "fell"
-        return (f"Average order value {way} on {_span(ep)}: on {w} it was {ratio}% of the median of the "
-                f"{h.base.days} previous store days with at least {rules.aov_min_orders} orders ({zt}); "
-                f"{h.day.exact_orders} orders that day. A fall can mean a price or discount error; a rise, unusually "
-                f"large baskets or a price change.")
-    points = ((h.value - h.base.median) * HUNDRED).quantize(Decimal(1), ROUND_HALF_UP)
-    return (f"Discount share rose on {_span(ep)}: on {w} discounts took {_pct(h.value, Decimal(1))}% of gross "
-            f"merchandise sales, against a median of {_pct(h.base.median, Decimal(1))}% over the previous "
-            f"{h.base.days} store days with sales (up {points} points; {zt}). {h.day.exact_orders} orders that day.")
+    way = "rose" if h.up else "fell"
+    return (f"Average order value {way} on {_span(ep)}: on {w} it was {ratio}% of the median of the "
+            f"{h.base.days} previous store days with at least {rules.aov_min_orders} orders ({zt}); "
+            f"{h.day.exact_orders} orders that day. A fall can mean a price or discount error; a rise, unusually "
+            f"large baskets or a price change.")
 
 
 def _finding(ep: list[Hit], *, client_id: str, tz_name: str, rules: RevenueAnomalyRules) -> Finding:

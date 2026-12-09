@@ -177,6 +177,23 @@ def test_aov_shift_both_ways_and_discount_share_spike():
     assert "Average order value rose" in rose.cause_description
 
 
+def test_lm1_first_sale_on_a_store_that_never_discounts_is_found_not_a_500(client):
+    """LM-1 (tester, round 1): the baseline median discount share is 0; the text used to divide by it."""
+    orders = []
+    for i, d in enumerate(U_DAYS):
+        disc = "10.00" if i in (25, 26) else "0.00"          # 20% off: under the 25% AOV threshold
+        orders += [_rec(d, oid=f"o-{i}-{j}", hour=1 + j, gross="50.00", disc=disc) for j in range(10 + i % 3)]
+    (f,) = _detect(orders)
+    assert (f.entity_id, f.period_label) == ("store-discount-share", "2026-09-26")
+    assert "2026-09-26 to 2026-09-27 (2 days)" in f.cause_description and "up 20 points" in f.cause_description
+    assert "against a median of 0%" in f.cause_description and hallucination_check(f) is None
+    body = {"client_id": "acme", "as_of": U_ASOF.isoformat(), "complete_from": U_FROM.isoformat(),
+            "revenue_orders": [o.model_dump(mode="json") for o in orders]}
+    r = client.post(ROUTE, json=body, headers=AUTH)
+    assert r.status_code == 200, r.text
+    assert [x["methodology_id"] for x in r.json()["findings"]] == ["ra_discount_share"]
+
+
 def test_too_little_history_and_partial_days_are_never_judged():
     counts = {d: 20 for d in U_DAYS[:14]}
     counts[U_DAYS[13]] = 0                                 # the 14th day has only 13 days before it
