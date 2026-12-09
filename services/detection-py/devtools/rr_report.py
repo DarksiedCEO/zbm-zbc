@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Render a client Revenue Recovery report from one orchestrator-go scan result (ADR 0020 section 8).
 
-usage: python3 devtools/rr_report.py SCAN.json --md OUT.md [--json OUT.json]
+usage: python3 devtools/rr_report.py SCAN.json --md OUT.md [--json OUT.json] [--fba FBA.json]
 
 SCAN.json is the body of ``POST /revenue-recovery/scan?client_id=<client>`` for a connected store. A fixture scan,
 or any scan that is not of a connected store, is refused (exit 2): fixture data is never reported to a client.
+FBA.json (optional) is the body of ``POST /agents/fba-reimbursement/detect`` for the same client
+(docs/rr/fba-reimbursement.md); its findings are shown as not on the evidence ledger.
 """
 
 from __future__ import annotations
@@ -24,9 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("scan")
     ap.add_argument("--md", required=True)
     ap.add_argument("--json")
+    ap.add_argument("--fba")
     a = ap.parse_args(argv)
     try:
-        rep, md = report_from_file(a.scan)
+        rep, md = report_from_file(a.scan, a.fba)
     except (ReportInputError, KeyError, ValueError, TypeError, AttributeError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2

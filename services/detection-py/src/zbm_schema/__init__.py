@@ -264,6 +264,8 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane P (Dec 9 2026): Amazon FBA reimbursements, from a file the merchant exports (docs/rr/fba-reimbursement.md)
+    FBA_REIMBURSEMENT = "fba_reimbursement"
 
 
 class EntityType(str, Enum):
@@ -273,6 +275,11 @@ class EntityType(str, Enum):
     SUBSCRIPTION = "subscription"
     CONTRACT_TERM = "contract_term"
     PLATFORM = "platform"
+    # Lane P (docs/rr/fba-reimbursement.md): an Amazon order (kept apart from ORDER so an Amazon order id is never
+    # correlated with a Shopify order), an FBA unit identifier, and one Amazon reimbursement.
+    AMAZON_ORDER = "amazon_order"
+    FNSKU = "fnsku"
+    REIMBURSEMENT = "reimbursement"
 
 
 class EvidenceClass(str, Enum):

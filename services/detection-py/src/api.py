@@ -18,7 +18,7 @@ import hmac
 import os
 
 from datetime import datetime, timedelta, timezone
-from typing import Callable, TypeVar
+from typing import Callable, Mapping, TypeVar
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -32,6 +32,7 @@ from agents import (
     contract_pricing_term_drift,
     cross_channel_attribution,
     discount_misuse,
+    fba_reimbursement,
     platform_integration,
     renewal_never_triggered,
     server_side_attribution,
@@ -49,6 +50,7 @@ from fixtures_loader import (
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
+from zbm_schema.fba import FbaCoverage, FbaReimbursementRules, FbaReport, FbaReportHeader, FbaRow
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
 from zbm_schema.tier2 import (
@@ -410,6 +412,36 @@ class FindingsRequest(BaseModel):
     findings: list[Finding] = Field(max_length=MAX_BATCH_ITEMS)
 
 
+class FbaReimbursementRequest(BaseModel):
+    """docs/rr/fba-reimbursement.md: one file the merchant exported from Amazon Seller Central, converted to rows of
+    text cells (``rows``, every report together, the first list so the body-limit tests size it), one header per
+    report (``reports``: its period and declared row count) and the rule thresholds (defaults when absent). Unknown
+    keys are refused, so no customer column can be sent."""
+    model_config = {"extra": "forbid"}
+
+    client_id: ClientId
+    rows: list[FbaRow] = Field(max_length=MAX_BATCH_ITEMS)
+    reports: list[FbaReportHeader] = Field(default_factory=list, max_length=len(FbaReport))
+    rules: FbaReimbursementRules = FbaReimbursementRules()
+
+    @field_validator("reports")
+    @classmethod
+    def _one_header_per_report(cls, value: list[FbaReportHeader]) -> list[FbaReportHeader]:
+        kinds = [h.report for h in value]
+        if len(set(kinds)) != len(kinds):
+            raise ValueError("two headers for one report")
+        now = datetime.now(timezone.utc)
+        for h in value:
+            if h.period_end > now + AS_OF_CLOCK_SKEW:
+                raise ValueError(f"{h.report.value}: period_end is in the future")
+        return value
+
+
+class FbaReimbursementResponse(BaseModel):
+    findings: list[Finding]
+    coverage: FbaCoverage
+
+
 class FindingsResponse(BaseModel):
     findings: list[Finding]
 
@@ -431,6 +463,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
     "/agents/contract-pricing-term-drift/detect": ContractTermsRequest,
+    "/agents/fba-reimbursement/detect": FbaReimbursementRequest,
     "/correlation/overlaps": FindingsRequest,
 }
 # Body routes deliberately NOT in the table: they take only {"client_id"} (ADR 0020 /stores routes), so the
@@ -629,6 +662,41 @@ def detect_platform_integration(req: PlatformConnectionsRequest = Depends(wire_b
 @app.post("/agents/contract-pricing-term-drift/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_contract_pricing_term_drift(req: ContractTermsRequest = Depends(wire_body(ContractTermsRequest))) -> Response:
     return _findings_json(_run_agent(functools.partial(contract_pricing_term_drift.detect, client_id=req.client_id), req.terms, "terms"))
+
+
+_FBA_RESPONSE = TypeAdapter(FbaReimbursementResponse)
+
+
+def fba_enabled(environ: Mapping[str, str]) -> bool:
+    """The Lane P switch: on only when the variable is exactly "1" (default off)."""
+    return environ.get(fba_reimbursement.SWITCH_ENV, "") == "1"
+
+
+@app.post("/agents/fba-reimbursement/detect", response_model=FbaReimbursementResponse,
+          dependencies=[Depends(require_auth)])
+def detect_fba_reimbursement(req: FbaReimbursementRequest = Depends(wire_body(FbaReimbursementRequest))) -> Response:
+    """docs/rr/fba-reimbursement.md: Amazon FBA units and money that may still be owed, from an exported file. No
+    side effect and no outbound call. Switch off (``RR_FBA_REIMBURSEMENT_ENABLED`` not "1"): nothing is read, no
+    finding, and the coverage note says NOT COVERED with that reason. One batch: the rules net units over the whole
+    file, so the rows are one item to the agent runner (an error names every row)."""
+    if not fba_enabled(os.environ):
+        coverage = fba_reimbursement.switched_off(
+            f"the FBA reimbursement check is switched off ({fba_reimbursement.SWITCH_ENV} is not 1)")
+        return Response(_FBA_RESPONSE.dump_json(FbaReimbursementResponse(findings=[], coverage=coverage)),
+                        media_type="application/json")
+    held: dict[str, FbaCoverage] = {}
+
+    def run(rows: list[FbaRow]) -> list[Finding]:
+        findings, held["coverage"] = fba_reimbursement.detect(rows, client_id=req.client_id, headers=req.reports,
+                                                              rules=req.rules)
+        return findings
+
+    findings = _run_agent(run, req.rows, "rows", group_by=lambda _r: "file")
+    if "coverage" not in held:  # no row at all: the agent still reports what it could not read
+        findings, held["coverage"] = fba_reimbursement.detect([], client_id=req.client_id, headers=req.reports,
+                                                              rules=req.rules)
+    return Response(_FBA_RESPONSE.dump_json(FbaReimbursementResponse(findings=findings, coverage=held["coverage"])),
+                    media_type="application/json")
 
 
 # --- correlation (Decision 3 / Failure Mode #2 safeguard) -------------------

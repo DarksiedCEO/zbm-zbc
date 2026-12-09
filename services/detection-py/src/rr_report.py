@@ -40,6 +40,20 @@ AGENT_TITLES = {
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
+# Lane P (docs/rr/fba-reimbursement.md): the Amazon FBA reimbursement check runs on a file the merchant exported from
+# Seller Central, not on the store snapshot, so it is not part of the orchestrator's scan. Its route's answer is
+# attached to a report with build_report(scan, fba_reimbursement=...). Its findings are not on the evidence ledger
+# and the report says so; none is quotable; nothing of it is projected.
+FBA_AGENT_ID = "fba-reimbursement-v1"
+FBA_AGENT_TITLES = {FBA_AGENT_ID: "Amazon FBA reimbursements"}
+FBA_CHECKS = {
+    "fba_lost_unreimbursed": "Units lost or damaged in an Amazon fulfilment centre, not reimbursed",
+    "fba_refund_not_returned": "Refunded units neither returned nor reimbursed",
+    "fba_below_recorded_value": "Reimbursements below your recorded unit value",
+}
+FBA_ENTITY_NOUNS = {"amazon_order": "Amazon order", "fnsku": "FNSKU", "reimbursement": "Amazon reimbursement"}
+FBA_EVIDENCE = frozenset({"ESTIMATED", "UNKNOWN"})
+
 
 class ReportInputError(ValueError):
     pass
@@ -147,7 +161,68 @@ def _projection(agent_id: str, ev_class: str, total: Decimal, window_days: int, 
             "basis": basis, "assumption": assumption}
 
 
-def build_report(scan: dict) -> dict:
+def _fba_checks(cov: dict) -> dict:
+    checks = cov.get("checks")
+    if not isinstance(checks, dict) or set(checks) != set(FBA_CHECKS):
+        raise ReportInputError("the FBA coverage note does not list its three rules")
+    for c in checks.values():
+        if not isinstance(c, dict) or not isinstance(c.get("covered"), bool) or not isinstance(c.get("why"), str):
+            raise ReportInputError("an FBA rule has no boolean covered or no reason")
+    if cov.get("covered") is not any(c["covered"] for c in checks.values()):
+        raise ReportInputError("the FBA check's covered flag disagrees with its rules")
+    return checks
+
+
+def _fba_row(f: dict, client: str, checks: dict) -> dict:
+    if f.get("client_id") != client:
+        raise ReportInputError("an FBA finding belongs to another client")
+    if f.get("agent_id") != FBA_AGENT_ID or f.get("entity_type") not in FBA_ENTITY_NOUNS:
+        raise ReportInputError("an FBA finding names another agent or an unknown entity")
+    rule = checks.get(f.get("methodology_id"))
+    if not rule or not rule["covered"]:
+        raise ReportInputError("an FBA finding comes from a rule the coverage note does not mark covered")
+    rv, ev = f.get("recoverable_value"), f.get("evidence_class")
+    if ev not in FBA_EVIDENCE or (rv is None) != (ev == "UNKNOWN"):
+        raise ReportInputError("an FBA finding's evidence class and figure disagree")
+    amount = _money(rv["amount_usd"]) if rv else None
+    return {"finding_id": f["finding_id"], "agent_id": FBA_AGENT_ID, "entity_id": f["entity_id"],
+            "entity_type": f["entity_type"], "evidence_class": ev,
+            "amount_usd": str(amount) if amount is not None else None,
+            "classification": rv["classification"] if rv else None, "confidence": rv["confidence"] if rv else None,
+            "cause": f["cause_description"], "methodology": f["methodology"], "quotable": False,
+            "also_claimed_by_another_agent": False, "on_ledger": False}
+
+
+def _fba_part(fba: dict, client: str, listed: set[str]) -> tuple[dict, list[dict], dict]:
+    """The FBA route's answer as (check entry, finding rows, coverage summary), refused unless it is consistent: one
+    client, the FBA agent only, findings only from rules marked covered, ESTIMATED or UNKNOWN only."""
+    if FBA_AGENT_ID in listed:
+        raise ReportInputError("the scan's coverage note already lists the FBA check")
+    cov = fba.get("coverage") if isinstance(fba, dict) else None
+    findings = fba.get("findings") if isinstance(fba, dict) else None
+    if not isinstance(cov, dict) or not isinstance(findings, list) or cov.get("agent_id") != FBA_AGENT_ID:
+        raise ReportInputError("not an answer of the FBA reimbursement route")
+    if not isinstance(cov.get("why"), str):
+        raise ReportInputError("the FBA coverage note has no reason")
+    checks = _fba_checks(cov)
+    rows = [_fba_row(f, client, checks) for f in findings]
+    if len({r["finding_id"] for r in rows}) != len(rows):
+        raise ReportInputError("an FBA finding is listed twice")
+    estimated = [Decimal(r["amount_usd"]) for r in rows if r["amount_usd"] is not None]
+    partial = cov["covered"] and not all(c["covered"] for c in checks.values())
+    entry = {"agent_id": FBA_AGENT_ID, "title": FBA_AGENT_TITLES[FBA_AGENT_ID], "covered": cov["covered"],
+             "why": cov["why"], "partial": partial, "findings": len(rows), "observed_usd_in_window": None,
+             "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
+             "modeled_usd_in_window": None,
+             "findings_without_figure": sum(1 for r in rows if r["evidence_class"] == "UNKNOWN")}
+    reports = cov.get("reports") if isinstance(cov.get("reports"), dict) else {}
+    summary = {"checks": {k: {"covered": c["covered"], "why": c["why"]} for k, c in checks.items()},
+               "reports": {k: v for k, v in sorted(reports.items()) if isinstance(v, dict)},
+               "on_ledger": False}
+    return entry, rows, summary
+
+
+def build_report(scan: dict, fba_reimbursement: dict | None = None) -> dict:
     src = scan.get("data_source") or ""
     cov = scan.get("store_coverage")
     if not src.startswith("shopify:") or not isinstance(cov, dict) or scan.get("non_live_data_source") is not False:
@@ -205,7 +280,12 @@ def build_report(scan: dict) -> dict:
     unknown_agents = sorted(set(by_agent) - {a["agent_id"] for a in agents})
     if unknown_agents:
         raise ReportInputError("findings from an agent the coverage note does not list")
-    return {
+    fba_summary = None
+    if fba_reimbursement is not None:
+        fba_entry, fba_rows, fba_summary = _fba_part(fba_reimbursement, client, {a["agent_id"] for a in agents})
+        agents.append(fba_entry)
+        rows.extend(fba_rows)
+    report = {
         "report_version": "rr-client-report-1",
         "client_id": client, "shop": cov.get("shop"), "scan_id": scan["scan_id"], "as_of": scan["as_of"],
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
@@ -218,6 +298,9 @@ def build_report(scan: dict) -> dict:
         "ledger": {"scan_events": scan.get("ledger_events_created", 0) + scan.get("ledger_events_already_present", 0),
                    "verified": True},
     }
+    if fba_summary is not None:
+        report["fba_reimbursement"] = fba_summary
+    return report
 
 
 def _amount_text(r: dict) -> str:
@@ -258,7 +341,8 @@ def render_markdown(rep: dict) -> str:
          *([f"- Orders found in the window are dated {w.get('oldest_order_read')} to {w.get('newest_order_read')}."]
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
-         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).", ""]
+         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
+         *_fba_scope_lines(rep.get("fba_reimbursement")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -267,24 +351,19 @@ def render_markdown(rep: dict) -> str:
           "Estimated in window | Modeled in window |", "|---|---|---|---|---|---|"]
     for a in rep["agents"]:
         cov = "yes" if a["covered"] else f"NOT COVERED — {_md(a['why'])}"
+        if a.get("partial"):
+            cov = f"partly — {_md(a['why'])}"
         obs = _fmt(Decimal(a["observed_usd_in_window"])) if a["observed_usd_in_window"] else "—"
         est = f"est. {_fmt(Decimal(a['estimated_usd_in_window']))}" if a["estimated_usd_in_window"] else "—"
         mod = f"est. {_fmt(Decimal(a['modeled_usd_in_window']))}" if a.get("modeled_usd_in_window") else "—"
         L.append(f"| {a['title']} | {cov} | {a['findings'] if a['covered'] else '—'} | {obs} | {est} | {mod} |")
     L += ["", "A check marked NOT COVERED had no data from this source: it found nothing because it could not look, "
-          "not because there is nothing there.", "", "## Findings", ""]
+          "not because there is nothing there.", "", *_fba_rule_lines(rep.get("fba_reimbursement")),
+          "## Findings", ""]
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        L += [f"### {AGENT_TITLES.get(r['agent_id'], r['agent_id'])} — order `{r['entity_id']}`", "",
-              f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
-              + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
-              + (" · quotable" if r["quotable"] else ""),
-              f"- {_md(r['cause'])}",
-              f"- How: {_md(r['methodology'])}"]
-        if r["also_claimed_by_another_agent"]:
-            L.append("- Also flagged by another check: do not add the two figures together.")
-        L.append("")
+        L += _finding_lines(r)
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
@@ -296,12 +375,74 @@ def render_markdown(rep: dict) -> str:
           "## Evidence", "",
           f"- Scan recorded on ZBM's tamper-evident ledger ({rep['ledger']['scan_events']} events; chain verified), "
           f"tied to the store read by snapshot `{rep['snapshot_id']}`.",
+          *([FBA_LEDGER_NOTE] if rep.get("fba_reimbursement") else []),
           ""]
     return "\n".join(L)
 
 
-def report_from_file(path: str) -> tuple[dict, str]:
+FBA_LEDGER_NOTE = ("- The Amazon FBA reimbursement findings come from files you exported from Amazon Seller Central. "
+                   "They are not on the ledger and not tied to the snapshot: we did not read them from Amazon and "
+                   "cannot confirm the files are complete beyond the row counts they declared.")
+
+
+def _finding_lines(r: dict) -> list[str]:
+    """One finding's section of the report."""
+    title = AGENT_TITLES.get(r["agent_id"]) or FBA_AGENT_TITLES.get(r["agent_id"], r["agent_id"])
+    noun = FBA_ENTITY_NOUNS.get(r.get("entity_type") or "", "order")
+    out = [f"### {title} — {noun} `{r['entity_id']}`", "",
+           f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
+           + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
+           + (" · quotable" if r["quotable"] else ""),
+           f"- {_md(r['cause'])}",
+           f"- How: {_md(r['methodology'])}"]
+    if r["also_claimed_by_another_agent"]:
+        out.append("- Also flagged by another check: do not add the two figures together.")
+    if r.get("on_ledger") is False:
+        out.append("- From the Amazon files you exported; not on ZBM's evidence ledger.")
+    return [*out, ""]
+
+
+def _count(v: object) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _fba_scope_lines(fba: dict | None) -> list[str]:
+    """What the FBA check read, report by report (numbers, periods and the reader's own reasons only)."""
+    if not fba:
+        return []
+    out = ["- Amazon FBA files you exported from Seller Central (we made no call to Amazon):"]
+    for name, r in fba["reports"].items():
+        declared = r.get("declared")
+        got = f"{_count(r.get('read'))} of {_count(r.get('received'))} rows read"
+        if isinstance(declared, int) and not isinstance(declared, bool):
+            got += f", {declared} declared"
+        period = f"{r.get('period_start') or '—'} to {r.get('period_end') or '—'}"
+        state = "used" if r.get("usable") is True else f"NOT USED — {_md(str(r.get('why') or ''))}"
+        left = r.get("left_out") if isinstance(r.get("left_out"), dict) else {}
+        parts = ", ".join(f"{_count(v)} {str(k).replace('_', ' ')}" for k, v in sorted(left.items()) if _count(v))
+        out.append(f"  - {_md(str(name).replace('_', ' '))}: {got}; period {_md(period)}; {state}"
+                   + (f"; left out: {_md(parts)}" if parts else "") + ".")
+    return out
+
+
+def _fba_rule_lines(fba: dict | None) -> list[str]:
+    """The FBA check's three rules, each covered or NOT COVERED with its reason."""
+    if not fba:
+        return []
+    out = ["| Amazon FBA rule | Covered |", "|---|---|"]
+    for key, title in FBA_CHECKS.items():
+        c = fba["checks"][key]
+        out.append(f"| {title} | {'yes — ' if c['covered'] else 'NOT COVERED — '}{_md(c['why'])} |")
+    return [*out, ""]
+
+
+def report_from_file(path: str, fba_path: str | None = None) -> tuple[dict, str]:
+    """The report of one scan file, with the FBA reimbursement route's answer (a JSON file) attached when given."""
     with open(path, "rb") as f:
         scan = json.loads(f.read())
-    rep = build_report(scan)
+    fba = None
+    if fba_path is not None:
+        with open(fba_path, "rb") as f:
+            fba = json.loads(f.read())
+    rep = build_report(scan, fba_reimbursement=fba)
     return rep, render_markdown(rep)

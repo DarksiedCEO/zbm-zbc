@@ -137,6 +137,15 @@ def worst_item(field: str) -> dict:
                 "evidence_class": "OBSERVED", "methodology_id": ident(L.METHODOLOGY_ID_MAX_CHARS),
                 "methodology": s(L.METHODOLOGY_MAX_CHARS),
                 "detected_at": DT}
+    if field == "rows":
+        # Lane P (docs/rr/fba-reimbursement.md): one FBA file row with every text cell at its limit.
+        from zbm_schema import fba as F
+        return {"report": "inventory_adjustments", "record_id": s(F.ID_CELL_CHARS), "date": s(F.DATE_CELL_CHARS),
+                "fnsku": s(F.ID_CELL_CHARS), "sku": s(F.ID_CELL_CHARS), "amazon_order_id": s(F.ID_CELL_CHARS),
+                "quantity": s(F.NUMBER_CELL_CHARS), "quantity_cash": s(F.NUMBER_CELL_CHARS),
+                "quantity_inventory": s(F.NUMBER_CELL_CHARS), "amount": s(F.NUMBER_CELL_CHARS),
+                "currency": s(F.CURRENCY_CELL_CHARS), "reason": s(F.REASON_CELL_CHARS),
+                "original_reimbursement_id": s(F.ID_CELL_CHARS)}
     raise AssertionError(field)
 
 
