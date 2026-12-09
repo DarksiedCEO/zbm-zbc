@@ -45,6 +45,10 @@ AGENT_ID = "coupon-leaks-v1"
 METHODOLOGY_ID = "coupon_velocity_excess"
 METHODOLOGY_ID_NO_FIGURE = "coupon_velocity_unpriced"
 CENT = Decimal("0.01")
+# The longest history read: a store read looks back at most 365 days (store_connector.config.HARD_MAX_LOOKBACK_DAYS),
+# plus a margin. Older uses cannot come from a snapshot; they are ignored so a hostile placed_at (year 1) cannot make
+# the per-day arrays hundreds of thousands of entries long per code.
+MAX_HISTORY_DAYS = 400
 _ID_RE = re.compile(ID_PATTERN, re.ASCII)
 
 ASSUMPTION = (
@@ -217,6 +221,8 @@ def detect(uses: list[CouponUse], *, client_id: str, as_of: datetime,
         if not key:
             continue
         day_index = (as_of_day - u.placed_at.astimezone(timezone.utc).date()).days
+        if day_index > MAX_HISTORY_DAYS:
+            continue
         by_code[key][day_index].append(u)
         spellings[key].add(u.code.strip())
     findings: list[Finding] = []

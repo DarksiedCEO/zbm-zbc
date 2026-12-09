@@ -32,6 +32,8 @@ Input: one `CouponUse` record per (order, code) the snapshot carries (`zbm_schem
 
 - Codes are grouped case-insensitively (Shopify codes are case-insensitive): key = `code.strip().casefold()`.
 - Days are UTC calendar days. The day of `as_of` is the last day (partial).
+- Uses after `as_of`, or more than 400 days before it (`MAX_HISTORY_DAYS`; no store read reaches back that far),
+  are ignored.
 - For every block of `surge_window_days` consecutive days, the **baseline** is every day of that code's history
   before the block, from the day of its first use in the read. A block is assessed only when the baseline is at
   least `min_baseline_days` long and holds at least `min_baseline_uses` uses (a new code being launched has no

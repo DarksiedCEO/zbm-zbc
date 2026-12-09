@@ -150,6 +150,13 @@ def test_uses_after_as_of_are_ignored_and_as_of_must_be_aware():
         cl.detect([], client_id="acme", as_of=NOW.replace(tzinfo=None))
 
 
+def test_uses_older_than_any_store_read_are_ignored():
+    ancient = [u.model_copy(update={"placed_at": datetime(1, 1, 2, tzinfo=timezone.utc)}) for u in leak()[:28]]
+    assert cl.detect(ancient + leak()[28:], client_id="acme", as_of=NOW) == []     # no baseline left
+    edge = history("EDGE", baseline={cl.MAX_HISTORY_DAYS: 28}, surge={d: 30 for d in range(1)})
+    assert len(cl.detect(edge, client_id="acme", as_of=NOW)) == 1
+
+
 def test_exact_repeats_are_dropped_and_conflicting_rows_are_refused():
     uses = leak()
     a = [f.model_dump(exclude={"detected_at"}) for f in cl.detect(uses + uses[:5], client_id="acme", as_of=NOW)]
