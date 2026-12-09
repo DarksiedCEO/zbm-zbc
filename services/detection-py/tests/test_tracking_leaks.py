@@ -431,6 +431,38 @@ def test_a_break_that_recovered_is_not_reported_as_ongoing(client, make_store):
     assert scan(client)["findings"] == []
 
 
+@pytest.mark.parametrize("base,after,falls,moved", [
+    ((100, 100), (100, 60), True, False),     # 40 points lower, but more than half
+    ((100, 100), (100, 50), True, True),      # exactly half, 50 points
+    ((100, 60), (100, 31), True, False),      # 29 points lower, and more than half of 60%
+    ((100, 60), (100, 30), True, True),       # exactly half, exactly 30 points
+    ((100, 65), (100, 96), False, False),     # 31 points higher, but 1.477x
+    ((100, 64), (100, 96), False, True),      # 32 points, exactly 1.5x
+    ((100, 20), (100, 49), False, False),     # 2.45x, but 29 points
+])
+def test_the_move_guards_exactly(base, after, falls, moved):
+    assert tl._moved(tl.Tally(*base), tl.Tally(*after), falls) is moved
+
+
+def test_a_break_still_low_overall_but_recovered_in_the_tail_is_not_reported(client, make_store):
+    """Recovered on 2026-10-21: from the break to the read the share is still under half the baseline, but the last
+    days are tracked again, so the break is not ongoing (the tail guard)."""
+    make_store(store(plan=lambda d, k: visit_data_break(d, k) if d < date(2026, 10, 21) else {}))
+    assert scan(client)["findings"] == []
+
+
+def test_direct_surge_on_other_channels_is_not_counted():
+    """Draft and other-channel orders whose visits are direct surge; web orders stay steady: no TQ-2 finding."""
+    recs = _records((40, 8), (20, 4), journey_rule=False)
+    n = len(recs)
+    for i in range(60):
+        n += 1
+        t = datetime(2026, 10, 11, 6, tzinfo=timezone.utc) + timedelta(hours=i)
+        recs.append(TrackingRecord(order_id=f"o{n}", placed_at=t, channel=[Channel.DRAFT, Channel.OTHER][i % 2],
+                                   journey=Journey.PRESENT, visit_source=VisitSource.DIRECT_UNKNOWN))
+    assert tl.detect(recs, client_id="acme", as_of=AS_OF) == []
+
+
 def test_finding_id_is_stable_as_the_read_moves_forward(client, make_store, monkeypatch):
     ids = []
     for shift in (0, 1, 3, 6):
@@ -478,6 +510,7 @@ AS_OF = datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc)
     ((40, 24), (20, 2), True),      # 60% -> 10%: half and 50 points
     ((40, 24), (20, 6), True),      # 60% -> 30%: exactly half and exactly 30 points
     ((40, 24), (20, 7), False),     # 60% -> 35%: more than half
+    ((40, 40), (20, 12), False),    # 100% -> 60%: 40 points lower but more than half
     ((40, 20), (20, 0), True),      # 50% baseline (the minimum) -> 0%
     ((40, 19), (20, 0), False),     # 47.5% baseline: below the minimum, not judged
     ((29, 29), (20, 0), False),     # 29 baseline orders: too few
