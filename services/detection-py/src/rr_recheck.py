@@ -25,7 +25,8 @@ Pipeline, in order (the first rule that decides, decides):
    (an earlier snapshot ``taken_at``) said ``fixed`` and every piece of evidence is dated after the last such
    snapshot, else ``not_fixed`` (``leak_missed_by_earlier_recheck`` when evidence predates it: that re-check missed
    the leak, for example a cart that synced late; ``leak_present_time_unknown`` when evidence carries no time);
-5. dollars, one entry per evidence class, never added together (rr_report, ADR 0001 decision 3). A class gives a
+5. dollars, one entry per evidence class (plus ``UNKNOWN``, never a figure, listing the classes that gave none),
+   never added together (rr_report, ADR 0001 decision 3). A class gives a
    figure only when the status is ``fixed``:
    - OBSERVED: no figure on this build. No snapshot record ties revenue to the fix (a recovered cart is not linked to
      the order it became), so nothing recovered can be read off the store;
@@ -47,10 +48,14 @@ A fix id belongs to one finding and a snapshot id to one snapshot content (``FIX
 recorded on the ledger (department ``rr_recheck``, deterministic event id, so a retry is the ledger's identical 200)
 BEFORE it is stored; an unrecorded result is ``LEDGER_UNAVAILABLE`` (503) and nothing is stored.
 
-Disclosed limits: the store of results is process memory (lost on restart: a replay after a restart recomputes the
-same result and the ledger answers 200, but an earlier ``fixed`` is forgotten, so a recurrence then reads
-``not_fixed``); RR-P1 (``agents.fix_verifier``) is not in this chain: its replay registry holds only RR-S3 page
-renders, not store snapshots; the monitor's ``RECOVERY_GRACE`` is its own UNVERIFIED guess; live Shopify snapshots do
+Disclosed limits: the store of results is process memory, capped at ``MAX_RECORDS_PER_CLIENT`` per client and
+``MAX_RECORDS`` in all with no eviction (evicting would break idempotency): a full client gets 503
+``RECHECK_STORE_FULL`` until restart, other clients are unaffected until the global cap. The store is lost on
+restart: a replay after a restart recomputes the same result and the ledger answers 200, but an earlier ``fixed`` is
+forgotten, so a recurrence then reads ``not_fixed``. Times later than now + 60 s (``CLOCK_SKEW``) are refused at
+parsing (the one clock read, in the request models; ``evaluate`` itself reads none). RR-P1
+(``agents.fix_verifier``) is not in this chain: its replay registry holds only RR-S3 page renders, not store
+snapshots; the monitor's ``RECOVERY_GRACE`` is its own UNVERIFIED guess; live Shopify snapshots do
 not hold abandoned checkouts (ADR 0020 translate coverage), so on a live snapshot the cart flow comes back
 ``no_evidence`` (fail closed).
 """
@@ -84,7 +89,7 @@ AGENT_ID = "rr-recheck-v1"
 DEPARTMENT = "rr_recheck"
 EVENT_TYPE = "rr_recheck_recorded"
 STATUSES = ("fixed", "not_fixed", "recurred", "inconclusive")
-EVIDENCE_CLASSES = ("OBSERVED", "ESTIMATED", "MODELED")
+EVIDENCE_CLASSES = ("OBSERVED", "ESTIMATED", "MODELED")   # the classes that can carry a figure; UNKNOWN never does
 CENT = Decimal("0.01")
 MAX_SNAPSHOT_ORDERS = 500
 MAX_PLAN_STEPS = 32
@@ -94,7 +99,9 @@ MAX_SEGMENTS = 16
 MAX_DAILY_ROWS = 8000
 MAX_OTHER_FIXES = recovery_reconciler.MAX_FIXES - 1
 MAX_PROMOTIONS = recovery_reconciler.MAX_PROMOS
-MAX_RECORDS = 10_000
+MAX_RECORDS_PER_CLIENT = 10_000   # one tenant's re-checks; a full tenant does not stop the others
+MAX_RECORDS = 50_000              # the whole process (memory bound)
+CLOCK_SKEW = timedelta(seconds=60)  # as api.AS_OF_CLOCK_SKEW: a time later than now + this is refused
 MAX_EVIDENCE_REFS = 50
 SUMMARY_MAX = 280
 _ISO = "%Y-%m-%dT%H:%M:%SZ"
@@ -154,19 +161,36 @@ class FixRecord(_Strict):
 
     @model_validator(mode="after")
     def _applied_by_a_person(self) -> "FixRecord":
+        _not_in_the_future(self.applied_at, "fix.applied_at")
         if self.applied_by_human is not True:
             raise ValueError("a re-check needs a fix a person applied (applied_by_human must be true)")
         return self
+
+
+def _not_in_the_future(value: datetime, what: str) -> datetime:
+    """A time later than now + CLOCK_SKEW is refused: a snapshot from the future would prove a fix."""
+    now = datetime.now(timezone.utc)
+    if value > now + CLOCK_SKEW:
+        raise ValueError(f"{what} is in the future (later than now + {int(CLOCK_SKEW.total_seconds())} s)")
+    return value
+
+
+class SnapshotOrder(Order):
+    """A snapshot order: ``zbm_schema.Order`` with unknown fields refused, so a tag the schema does not model (a
+    currency, say) is never silently dropped. Amounts are USD: the store connector refuses a store whose currency is
+    not USD at preflight (ADR 0020), and Order has no currency field."""
+    model_config = ConfigDict(extra="forbid")
 
 
 class RecheckSnapshot(_Strict):
     """The later store snapshot: its id, when it was taken and the orders it holds."""
     snapshot_id: Ref
     taken_at: AwareDatetime
-    orders: list[Order] = Field(max_length=MAX_SNAPSHOT_ORDERS)
+    orders: list[SnapshotOrder] = Field(max_length=MAX_SNAPSHOT_ORDERS)
 
     @model_validator(mode="after")
     def _orders_not_after_snapshot(self) -> "RecheckSnapshot":
+        _not_in_the_future(self.taken_at, "snapshot.taken_at")
         if any(o.placed_at > self.taken_at for o in self.orders):
             raise ValueError("an order is placed after the snapshot was taken")
         return self
@@ -491,6 +515,9 @@ def evaluate(req: RecheckRequest, history: tuple = ()) -> dict:
     status, reason, recurred_after = _status(red, req, history)
     recovered = {"OBSERVED": _observed(status), "ESTIMATED": _estimated(req, status),
                  "MODELED": _modeled(req, status)}
+    recovered["UNKNOWN"] = {"evidence_class": "UNKNOWN", "figure": None,
+                            "reason": "no_defensible_figure_in_these_classes",
+                            "classes": [c for c in EVIDENCE_CLASSES if recovered[c]["figure"] is None]}
     f, fix, snap = req.finding, req.fix, req.snapshot
     return {
         "recheck_id": "rrc-" + recheck_key(req)[:32], "agent_id": AGENT_ID, "client_id": req.client_id,
@@ -524,11 +551,13 @@ class RecheckService:
     """Runs re-checks: idempotency on (finding_id, fix_id, snapshot_id), record-first on the evidence ledger."""
     ledger: Ledger
     max_records: int = MAX_RECORDS
+    max_records_per_client: int = MAX_RECORDS_PER_CLIENT
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _records: dict = field(default_factory=dict, repr=False)        # key hash -> _Stored
     _fix_owner: dict = field(default_factory=dict, repr=False)      # (client, fix_id) -> finding_id
     _snapshots: dict = field(default_factory=dict, repr=False)      # (client, snapshot_id) -> content sha256
     _running: set = field(default_factory=set, repr=False)          # (finding_id, fix_id) in flight
+    _per_client: dict = field(default_factory=dict, repr=False)     # client_id -> records stored
 
     def run(self, req: RecheckRequest) -> tuple[dict, bool]:
         """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it."""
@@ -553,6 +582,7 @@ class RecheckService:
                                              Prior(req.snapshot.snapshot_id, req.snapshot.taken_at, result["status"]))
                 self._fix_owner[(req.client_id, req.fix.fix_id)] = req.finding.finding_id
                 self._snapshots[(req.client_id, req.snapshot.snapshot_id)] = snap_sha
+                self._per_client[req.client_id] = self._per_client.get(req.client_id, 0) + 1
             return result, False
         finally:
             with self._lock:
@@ -568,6 +598,9 @@ class RecheckService:
         seen = self._snapshots.get((req.client_id, req.snapshot.snapshot_id))
         if seen is not None and seen != snap_sha:
             raise RecheckError(409, "SNAPSHOT_ID_CONFLICT", "this snapshot id is recorded with other content")
+        if self._per_client.get(req.client_id, 0) >= self.max_records_per_client:
+            raise RecheckError(503, "RECHECK_STORE_FULL", "this client's re-check store is full; no new re-check is "
+                               "taken for it")
         if len(self._records) >= self.max_records:
             raise RecheckError(503, "RECHECK_STORE_FULL", "the re-check store is full; no new re-check is taken")
 

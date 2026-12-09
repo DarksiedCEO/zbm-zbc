@@ -68,7 +68,8 @@ def test_fixed_flow_gives_fixed_and_figures_per_class_never_a_total(client, ledg
     assert (out["status"], out["reason"]) == ("fixed", "leak_absent_flow_exercised")
     assert out["redetection"]["method"] == "recurrence-monitor-v1 replay of abandoned-cart-coverage-v1"
     rec = out["recovered"]
-    assert set(rec) == {"OBSERVED", "ESTIMATED", "MODELED"}
+    assert set(rec) == {"OBSERVED", "ESTIMATED", "MODELED", "UNKNOWN"}
+    assert rec["UNKNOWN"]["figure"] is None and rec["UNKNOWN"]["classes"] == ["OBSERVED"]
     assert rec["OBSERVED"]["figure"] is None and rec["OBSERVED"]["reason"] == "no_observed_recovery_record"
     est, mod = rec["ESTIMATED"]["figure"], rec["MODELED"]["figure"]
     assert est["unit"] == "USD per month" and mod["unit"].startswith("USD over the post window")
@@ -98,7 +99,9 @@ def test_unrecovered_post_fix_cart_is_not_fixed(client, ledger):
     out = post(client, body).json()
     assert (out["status"], out["reason"]) == ("not_fixed", "leak_present_after_fix")
     assert out["redetection"]["evidence"] == ["shopify:ord-3001"]
-    assert all(v["figure"] is None and v["reason"] == "status_not_fixed" for v in out["recovered"].values())
+    assert all(out["recovered"][c]["figure"] is None and out["recovered"][c]["reason"] == "status_not_fixed"
+               for c in rr_recheck.EVIDENCE_CLASSES)
+    assert out["recovered"]["UNKNOWN"]["classes"] == list(rr_recheck.EVIDENCE_CLASSES)
 
 
 def test_back_after_an_earlier_fixed_recheck_is_recurred(client, ledger):
@@ -269,3 +272,26 @@ def test_a_late_synced_cart_from_before_the_fixed_recheck_is_not_a_recurrence(cl
     out = post(client, request(f, fix(f), snapshot("snap-s2", S2_TAKEN, FIXED_ORDERS + [late]))).json()
     assert (out["status"], out["reason"]) == ("not_fixed", "leak_missed_by_earlier_recheck")
     assert out["recurred_after_snapshot_id"] is None
+
+
+@pytest.mark.parametrize("change", [
+    lambda b: [o.update(currency="EUR") for o in b["snapshot"]["orders"]],
+    lambda b: b["snapshot"].update(taken_at="2099-01-12T12:00:00Z"),
+    lambda b: b["fix"].update(applied_at="2099-01-12T12:00:00Z"),
+])
+def test_untagged_currency_and_future_times_are_refused(client, ledger, change):
+    body = fixed_body(pricing=PRICING)
+    change(body)
+    assert post(client, body).status_code == 422
+    assert ledger.events == []
+
+
+def test_one_full_client_does_not_stop_another(monkeypatch, client):
+    mem = MemoryLedger()
+    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=mem, max_records_per_client=1))
+    f = finding_json()
+    assert post(client, request(f, fix(f), snapshot("snap-s1", S1_TAKEN, FIXED_ORDERS))).status_code == 200
+    r = post(client, request(f, fix(f), snapshot("snap-s2", S2_TAKEN, FIXED_ORDERS)))
+    assert r.status_code == 503 and r.json()["detail"]["reason"] == "RECHECK_STORE_FULL"
+    g = finding_json(client_id="client-rc-other")
+    assert post(client, request(g, fix(g), snapshot("snap-o1", S1_TAKEN, FIXED_ORDERS))).status_code == 200
