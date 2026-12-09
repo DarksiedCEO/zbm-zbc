@@ -5,6 +5,7 @@ person, no real store. No clock: every time is fixed."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from datetime import date, timedelta
 
@@ -56,8 +57,8 @@ def fix(finding: dict, *, fix_id: str = "fix-cart-flow-1", **over) -> dict:
 
 
 def snapshot(snapshot_id: str, taken_at: str, orders: list) -> dict:
-    """A later store snapshot."""
-    return {"snapshot_id": snapshot_id, "taken_at": taken_at, "orders": list(orders)}
+    """A later store snapshot (its own copy of the orders: a test may change it)."""
+    return {"snapshot_id": snapshot_id, "taken_at": taken_at, "orders": copy.deepcopy(list(orders))}
 
 
 def request(finding: dict, fix_rec: dict, snap: dict, **extra) -> dict:

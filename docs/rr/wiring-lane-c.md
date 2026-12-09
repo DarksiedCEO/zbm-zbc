@@ -30,8 +30,11 @@ Answers: 200 result; 401; 409 `RECHECK_KEY_CONFLICT` / `FIX_ID_CONFLICT` / `SNAP
 
 Result (abridged): `status` (`fixed` | `not_fixed` | `recurred` | `inconclusive`), `reason`,
 `recurred_after_snapshot_id`, `redetection` (method, detector calls, evidence refs such as `shopify:ord-3001`),
-`recovered` = `{"OBSERVED": {...}, "ESTIMATED": {...}, "MODELED": {...}}`, each with `figure` null or
-`{low_usd, high_usd, unit}` (Decimal text, whole cents) and a `reason`. No total field exists.
+`recovered` = `{"OBSERVED": {...}, "ESTIMATED": {...}, "MODELED": {...}, "UNKNOWN": {...}}`, each with `figure`
+null or `{low_usd, high_usd, unit}` (Decimal text, whole cents) and a `reason`; `UNKNOWN` never has a figure and
+lists the classes that gave none. No total field exists. Snapshot orders refuse unknown fields (no silent currency
+tag); `taken_at` and `applied_at` later than now + 60 s are 422. The result store is capped per client (10,000) and
+in all (50,000), no eviction.
 
 ## Map
 
