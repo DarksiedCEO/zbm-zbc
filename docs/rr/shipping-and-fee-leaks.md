@@ -36,17 +36,19 @@ discount agent.
 
 ## Switch and rules configuration
 
-- **Switch:** environment `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1` on detection-py (anything else is off). Off: the
-  orders query, the snapshot, the coverage note and the ledger payload are exactly what they are today. On: the
-  orders query is `ORDERS_QUERY_SHIPPING_FEE` (today's query plus the three rows marked "built" above), each order
+- **Two switches, both default off:** environment `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1` on detection-py (anything
+  else is off), AND at least one rule configured in the client's `shipping_fee_rules` (below). Either off: the
+  orders query, the snapshot, the coverage note and the ledger payload are exactly what they are today (no extra
+  field is read for a client whose rules could not use it). Both on: the orders query is `ORDERS_QUERY_SHIPPING_FEE` (today's query plus the three rows marked "built" above), each order
   read also becomes a `ShipFeeOrderRecord` (`zbm_schema/shipping_fee.py`), the snapshot gains `shipping_fee` (the
   records), `shipping_fee_rules` (the client's rules) and the coverage note gains `shipping_fee` (counts) and the
   agent's row.
 - **Rules:** per client, in the client's entry of `RR_STORE_CONNECTIONS_FILE` as `"shipping_fee_rules": {...}`
-  (written by Andre with the client, like the budget). Absent: every rule is unconfigured and the coverage note lists
-  the check as NOT COVERED with the reason ("no shipping floor, free-shipping threshold or reference rate is set"),
-  never as a clean result. Changing the rules drops the client's held snapshot (it is part of the registration the
-  snapshot was read under), so a scan never runs new rules on old records or old rules on new ones.
+  (written by Andre with the client, like the budget). Absent, or with no floor, threshold or reference rate: the
+  check does not run for that client and the report does not list it (as with the switch off). With the environment
+  switch on, adding, changing or removing the rules drops the client's held snapshot (they are part of the
+  registration the snapshot was read under), so a scan never runs new rules on old records or old rules on new ones.
+  The coverage row, when listed, names the rules that ran and says that card fees are not checked.
 - No rule infers a business rule the store did not state: the floors, the threshold and the reference rates are the
   client's own numbers. That is what keeps the rules deterministic and the false-positive rate down.
 
