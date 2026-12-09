@@ -94,6 +94,13 @@
       "reason": "uv override floors (anyio>=4.14.2, soupsieve>=2.9.0) that raise transitive minimums; the versions actually installed are exact in services/delivery-py/uv.lock (CI runs `uv sync --frozen`). Pre-existing at 87e98a58 (Lane G baseline). Pin them exactly (==) when this line is touched."
     },
     {
+      "rule": "M42-image-digest",
+      "path": "deploy/docker/maintenance/Dockerfile.supervisor",
+      "contains": "FROM ${BASE_IMAGE}",
+      "count": 1,
+      "reason": "Pre-existing at 87e98a58, found when M42 was added (Lane G, Dec 9 2026): the opt-in supervisor wrapper takes its whole base image as an operator-supplied build arg (its comment says an approved immutable digest, which the harness cannot see). New debt in this allowlist: strict mode reports it as grown until the founder approves it (briefs/harness-questions.md Q-G6) or the line becomes FROM ${BASE_IMAGE_REPO}@sha256:${BASE_IMAGE_DIGEST}."
+    },
+    {
       "rule": "M5-weak-hash",
       "path": "services/seo-py/devtools/live_run.py",
       "contains": "d = {\"type\": \"service_account\", \"project_id\": \"zbm-seo-live\", \"private_key_id\": hashlib.sha1(pem.encode())",

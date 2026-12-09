@@ -1,0 +1,28 @@
+# Writes devtools/release_dates.json, the release dates the 2026 code harness's M41 floor reads for pins that
+# services/delivery-py/uv.lock does not date (requirements*.txt, Cargo.lock, package-lock.json, go.mod go lines).
+# Manual only, read-only token, no secrets: it prints the new file to the job summary and a HUMAN commits it (the
+# harness fails any date changed or removed since the base, and CI's verify step re-fetches every added date).
+name: release-dates
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - name: Look up every undated pin (PyPI, crates.io, npm, Go module proxy)
+        shell: bash
+        run: |
+          set +e
+          python3 -I devtools/release_dates.py generate --repo . --out "$RUNNER_TEMP/release_dates.json"
+          code=$?
+          { echo '```json'; cat "$RUNNER_TEMP/release_dates.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
