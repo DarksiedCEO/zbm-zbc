@@ -1,0 +1,534 @@
+# Lane CI (overnight RR build, Dec 8-9 2026; Andre's approval 22:39 PT: lane branches may be pushed, gitleaks-gated).
+#
+# Runs ONLY on pushes to claude/rr-ci/** throwaway branches that the coordinator builds as <lane HEAD> + this file +
+# .github/lane-ci.json. Never on main, never on pull requests. It is a SPEED lane: one service's pytest suite split
+# into N shards on GitHub's free standard runners (public repo: 4 CPU / 16 GB each, 20 concurrent jobs on the Free
+# plan). It does NOT replace ci.yml: the hygiene wrapper's whole-suite checks (R6 test identity, skips list) and the
+# macOS leg still run in ci.yml before any merge.
+#
+# Mutation mode (Lane M, eng-mutation-2, Dec 9 2026): when .github/lane-ci.json has a "mutation" object, the pytest
+# shards and the code harness are skipped and Lane M's mutation harness (devtools/mutation_harness.py, pinned to
+# commit 304f569 of claude/rr-mutation-1-20261208 and to its sha256) runs instead, sharded: every shard computes the
+# SAME seeded selection and runs the mutants at positions i with i % shards == shard. Each shard uploads its JSON
+# report; mutation-merge checks that the shards together ran exactly the selection and prints the counts and every
+# survivor. Keys (paths relative to services/<service>; "copy" relative to the repo root):
+#   "mutation": {"modules": ["src/a.py", ...] (or "module": "src/a.py"), "tests": ["tests/test_a.py", ...],
+#                "deselect": ["tests/x.py::test_y", ...], "copy": ["docs"], "cap": 40, "seed": 1, "shards": 10,
+#                "timeout_factor": 5, "min_timeout": 60}
+# Per-mutant timeout = max(min_timeout, timeout_factor x that shard's measured baseline seconds).
+
+name: Lane CI
+
+on:
+  push:
+    branches:
+      - "claude/rr-ci/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lane-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      service: ${{ steps.read.outputs.service }}
+      shards: ${{ steps.read.outputs.shards }}
+      shard_list: ${{ steps.read.outputs.shard_list }}
+      go: ${{ steps.read.outputs.go }}
+      mutation: ${{ steps.read.outputs.mutation }}
+      mut_cfg: ${{ steps.read.outputs.mut_cfg }}
+      mut_modules: ${{ steps.read.outputs.mut_modules }}
+      mut_shards: ${{ steps.read.outputs.mut_shards }}
+      mut_shard_list: ${{ steps.read.outputs.mut_shard_list }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - id: read
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/plan.py" <<'EOF'
+          """Validate .github/lane-ci.json and print the plan as GITHUB_OUTPUT lines (fails closed on anything odd)."""
+          import json
+          import pathlib
+          import re
+
+          PATH_RE = r"[A-Za-z0-9_][A-Za-z0-9_./-]*"
+          NODE_RE = r"tests/[A-Za-z0-9_./-]+\.py::[A-Za-z0-9_.:\[\]=,+-]+"
+          MUT_KEYS = {"module", "modules", "tests", "deselect", "copy", "cap", "seed", "shards", "timeout_factor",
+                      "min_timeout", "lane_head"}
+
+
+          def bounded_int(mut: dict, key: str, default: int, lo: int, hi: int) -> int:
+              value = mut.get(key, default)
+              if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+                  raise SystemExit(f"mutation.{key} must be an integer in {lo}..{hi}: {value!r}")
+              return value
+
+
+          def rel_paths(values: object, key: str, base: pathlib.Path, pattern: str, want_file: bool) -> list[str]:
+              if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                  raise SystemExit(f"mutation.{key} must be a list of strings")
+              for v in values:
+                  if not re.fullmatch(pattern, v) or ".." in pathlib.PurePosixPath(v).parts:
+                      raise SystemExit(f"mutation.{key}: bad path {v!r}")
+                  p = base / v
+                  if not (p.is_file() if want_file else p.exists()):
+                      raise SystemExit(f"mutation.{key}: {p} does not exist")
+              if len(set(values)) != len(values):
+                  raise SystemExit(f"mutation.{key}: duplicate entries")
+              return list(values)
+
+
+          def mutation_plan(mut: object, service: str) -> dict:
+              if not isinstance(mut, dict):
+                  raise SystemExit("mutation must be an object")
+              unknown = sorted(set(mut) - MUT_KEYS)
+              if unknown:
+                  raise SystemExit(f"mutation: unknown keys {unknown}")
+              if ("module" in mut) == ("modules" in mut):
+                  raise SystemExit("mutation: give exactly one of module / modules")
+              raw = [mut["module"]] if "module" in mut else mut["modules"]
+              svc = pathlib.Path("services", service)
+              modules = rel_paths(raw, "modules", svc, r"src/" + PATH_RE + r"\.py", True)
+              tests = rel_paths(mut.get("tests"), "tests", svc, r"tests/" + PATH_RE + r"\.py", True)
+              deselect = mut.get("deselect", [])
+              if not isinstance(deselect, list) or not all(isinstance(d, str) and re.fullmatch(NODE_RE, d)
+                                                           for d in deselect):
+                  raise SystemExit(f"mutation.deselect: expected pytest node ids, got {deselect!r}")
+              copy = rel_paths(mut.get("copy", []), "copy", pathlib.Path("."), PATH_RE, False)
+              if not modules or not tests:
+                  raise SystemExit("mutation: modules and tests must not be empty")
+              shards = bounded_int(mut, "shards", 10, 1, 20)
+              if len(modules) * shards > 40:
+                  raise SystemExit("mutation: modules x shards must be <= 40 jobs")
+              head = mut.get("lane_head", "")
+              if not isinstance(head, str) or (head and not re.fullmatch(r"[0-9a-f]{40}", head)):
+                  raise SystemExit("mutation.lane_head must be a full commit sha")
+              return {
+                  "modules": modules, "tests": tests, "deselect": deselect,
+                  "copy": [f"services/{service}"] + [c for c in copy if c != f"services/{service}"],
+                  "cap": bounded_int(mut, "cap", 40, 1, 2000), "seed": bounded_int(mut, "seed", 1, 0, 2**31 - 1),
+                  "shards": shards, "timeout_factor": bounded_int(mut, "timeout_factor", 5, 1, 50),
+                  "min_timeout": bounded_int(mut, "min_timeout", 60, 10, 3600), "lane_head": head,
+              }
+
+
+          cfg = json.loads(pathlib.Path(".github/lane-ci.json").read_text(encoding="utf-8"))
+          service = str(cfg["service"])
+          if not re.fullmatch(r"[a-z0-9-]+-py", service) or not pathlib.Path("services", service, "tests").is_dir():
+              raise SystemExit(f"bad service: {service!r}")
+          shards = int(cfg.get("shards", 8))
+          if not 1 <= shards <= 16:
+              raise SystemExit(f"shards out of range: {shards}")
+          print(f"service={service}")
+          print("go=" + ("true" if cfg.get("go") else "false"))
+          print(f"shards={shards}")
+          print("shard_list=" + json.dumps(list(range(shards))))
+          if cfg.get("mutation") is None:
+              print("mutation=false")
+              print("mut_cfg={}")
+              print("mut_modules=[]")
+              print("mut_shards=0")
+              print("mut_shard_list=[]")
+          else:
+              plan = mutation_plan(cfg["mutation"], service)
+              print("mutation=true")
+              print("mut_cfg=" + json.dumps(plan, separators=(",", ":")))
+              print("mut_modules=" + json.dumps(plan["modules"]))
+              print(f"mut_shards={plan['shards']}")
+              print("mut_shard_list=" + json.dumps(list(range(plan["shards"]))))
+          EOF
+          python3 -I "$RUNNER_TEMP/plan.py" >> "$GITHUB_OUTPUT"
+
+  secret-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: gitleaks (working tree of the pushed commit)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/g.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/g.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gl" && tar -xzf "$RUNNER_TEMP/g.tgz" -C "$RUNNER_TEMP/gl"
+          "$RUNNER_TEMP/gl/gitleaks" dir --no-banner --redact --exit-code 1 --config .gitleaks.toml .
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.mutation != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shard_list) }}
+    name: test (${{ needs.plan.outputs.service }}, shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards }})
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: services/${{ needs.plan.outputs.service }}/requirements.txt
+      - name: Install pinned requirements
+        run: python -I -m pip install -r "services/${{ needs.plan.outputs.service }}/requirements.txt"
+      - name: Test shard
+        shell: bash
+        env:
+          SERVICE: ${{ needs.plan.outputs.service }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ needs.plan.outputs.shards }}
+        run: |
+          set -euo pipefail
+          cd "services/$SERVICE"
+          # Deterministic split: sorted test files, round-robin by index. Every file lands in exactly one shard.
+          mapfile -t files < <(python3 -I - <<'EOF'
+          import os, pathlib
+          shard, shards = int(os.environ["SHARD"]), int(os.environ["SHARDS"])
+          tests = sorted(str(p) for p in pathlib.Path("tests").rglob("test_*.py"))
+          for i, f in enumerate(tests):
+              if i % shards == shard:
+                  print(f)
+          EOF
+          )
+          echo "shard $SHARD/$SHARDS: ${#files[@]} files"
+          if [ "${#files[@]}" -eq 0 ]; then echo "empty shard"; exit 0; fi
+          set +e
+          PYTHONPATH=src:tests python -m pytest -q -rfE -p no:cacheprovider --durations=10 "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          code=${PIPESTATUS[0]}
+          python3 ../../devtools/ci_annotate.py --log "$RUNNER_TEMP/test.log" --code "$code" --suite "lane:$SERVICE:$SHARD" || true
+          exit "$code"
+
+  orchestrator-go:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: services/orchestrator-go
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: services/orchestrator-go/go.mod
+          cache: false
+      - name: Test (race detector)
+        env:
+          GOTELEMETRY: "off"
+        run: go test -race -count=1 ./...
+      - name: Vet
+        run: go vet ./...
+
+  code-harness:
+    name: 2026 code harness (Lane G, ratchet vs 87e98a58)
+    needs: plan
+    if: needs.plan.outputs.mutation != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - name: Fetch the checker from the Lane G branch (until it merges to main)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "+refs/heads/claude/rr-harness-1-20261208:refs/remotes/origin/harness"
+          git show origin/harness:devtools/modern_code_check.py > "$RUNNER_TEMP/modern_code_check.py"
+          git show origin/harness:devtools/modern_code_allowlist.json > "$RUNNER_TEMP/modern_code_allowlist.json"
+      - name: check --base 87e98a58
+        shell: bash
+        run: |
+          python3 -I "$RUNNER_TEMP/modern_code_check.py" check --repo . \
+            --allowlist "$RUNNER_TEMP/modern_code_allowlist.json" --base 87e98a58580932eef882660318f4117dfe7c4569
+
+  mutate:
+    needs: plan
+    if: needs.plan.outputs.mutation == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.plan.outputs.mut_modules) }}
+        shard: ${{ fromJSON(needs.plan.outputs.mut_shard_list) }}
+    name: mutate (${{ matrix.module }}, shard ${{ matrix.shard }}/${{ needs.plan.outputs.mut_shards }})
+    env:
+      # Lane M's harness, pinned by commit AND by file content (a moved or rewritten branch fails closed).
+      HARNESS_COMMIT: 304f569bc4cccfb02edf47791059c293fe07e9d6
+      HARNESS_SHA256: f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: services/${{ needs.plan.outputs.service }}/requirements.txt
+      - name: Install pinned requirements
+        run: python -I -m pip install -r "services/${{ needs.plan.outputs.service }}/requirements.txt"
+      - name: Fetch the mutation harness (pinned commit + sha256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$HARNESS_COMMIT"
+          mkdir -p "$RUNNER_TEMP/harness"
+          git show "$HARNESS_COMMIT:devtools/mutation_harness.py" > "$RUNNER_TEMP/harness/mutation_harness.py"
+          echo "$HARNESS_SHA256  $RUNNER_TEMP/harness/mutation_harness.py" | sha256sum -c -
+      - name: Mutation shard
+        shell: bash
+        env:
+          SERVICE: ${{ needs.plan.outputs.service }}
+          MUT_CFG: ${{ needs.plan.outputs.mut_cfg }}
+          MODULE: ${{ matrix.module }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mut-out"
+          cat > "$RUNNER_TEMP/shard.py" <<'EOF'
+          """One shard of Lane M's mutation harness: of the harness's own seeded selection (identical on every shard),
+          run only the mutants at positions i with i % shards == shard. The harness file is not modified: its select()
+          and run_tests() are wrapped at module level. The first run_tests() call is the unmutated baseline; its time
+          sets the per-mutant timeout = max(min_timeout, timeout_factor x baseline seconds)."""
+          import importlib.util
+          import json
+          import os
+          import pathlib
+          import re
+          import shlex
+          import sys
+
+
+          def slug(module: str) -> str:
+              return re.sub(r"[^A-Za-z0-9]+", "_", module).strip("_")
+
+
+          def load_harness(path: str):
+              spec = importlib.util.spec_from_file_location("mutation_harness", path)
+              mh = importlib.util.module_from_spec(spec)
+              sys.modules["mutation_harness"] = mh
+              spec.loader.exec_module(mh)
+              return mh
+
+
+          def main() -> int:
+              cfg = json.loads(os.environ["MUT_CFG"])
+              service, module = os.environ["SERVICE"], os.environ["MODULE"]
+              shard, shards = int(os.environ["SHARD"]), int(cfg["shards"])
+              if module not in cfg["modules"] or not 0 <= shard < shards:
+                  raise SystemExit(f"module {module!r} / shard {shard} not in the plan")
+              mh = load_harness(os.environ["HARNESS"])
+              selection: dict[str, list[str]] = {}
+              real_select, real_run = mh.select, mh.run_tests
+
+              def sharded_select(mutants, forced, cap, seed):
+                  chosen = real_select(mutants, forced, cap, seed)
+                  selection["ids"] = [m.id for m in chosen]
+                  return [m for i, m in enumerate(chosen) if i % shards == shard]
+
+              baseline: dict[str, float] = {}
+
+              def timed_run(rcfg, tree, tmpdir):
+                  result = real_run(rcfg, tree, tmpdir)
+                  if "seconds" not in baseline:
+                      baseline["seconds"] = result.seconds
+                      rcfg.timeout = max(float(cfg["min_timeout"]), cfg["timeout_factor"] * result.seconds)
+                      print(f"shard: per-mutant timeout {rcfg.timeout:.0f} s", file=sys.stderr, flush=True)
+                  return result
+
+              mh.select, mh.run_tests = sharded_select, timed_run
+              test_cmd = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--tb=line",
+                          *cfg["tests"], *(f"--deselect={d}" for d in cfg["deselect"])]
+              out = pathlib.Path(os.environ["OUT"])
+              stem = f"{slug(module)}__s{shard:02d}of{shards:02d}"
+              report = out / f"{stem}.json"
+              argv = ["run", "--root", os.environ["GITHUB_WORKSPACE"], "--target", f"services/{service}/{module}",
+                      "--workdir", f"services/{service}", "--test-cmd", shlex.join(test_cmd),
+                      "--env", "PYTHONPATH=src:tests", "--timeout", "1800", "--max-mutants", str(cfg["cap"]),
+                      "--seed", str(cfg["seed"]), "--lock", os.environ["LOCK"], "--nice", "0",
+                      "--report", str(report), "--summary", str(out / f"{stem}.txt")]
+              for c in cfg["copy"]:
+                  argv += ["--copy", c]
+              code = mh.main(argv)
+              if report.is_file():
+                  data = json.loads(report.read_text(encoding="utf-8"))
+                  data["shard"] = {"index": shard, "count": shards, "module": module, "service": service,
+                                   "selected_global_ids": selection.get("ids", []),
+                                   "harness_commit": os.environ["HARNESS_COMMIT"], "lane_head": cfg["lane_head"],
+                                   "ci_commit": os.environ["GITHUB_SHA"]}
+                  mh.write_json(report, data)
+              return code
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          EOF
+          HARNESS="$RUNNER_TEMP/harness/mutation_harness.py" OUT="$RUNNER_TEMP/mut-out" \
+            LOCK="$RUNNER_TEMP/suite.lock" python -I "$RUNNER_TEMP/shard.py"
+      - name: Upload shard report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: mutation-shard-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/mut-out/
+          if-no-files-found: warn
+          retention-days: 7
+
+  mutation-merge:
+    needs: [plan, mutate]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.mutation == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download shard reports
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: mutation-shard-*
+          path: ${{ runner.temp }}/mut-in
+          merge-multiple: true
+      - name: Merge
+        shell: bash
+        env:
+          MUT_CFG: ${{ needs.plan.outputs.mut_cfg }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mut-in" "$RUNNER_TEMP/mut-merged"
+          cat > "$RUNNER_TEMP/merge.py" <<'EOF'
+          """Merge the shard reports per module: check that the shards together ran exactly the harness's selection
+          (none missing, none partial, same target and selection everywhere), then print counts and every non-kill."""
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          STATUSES = ("killed", "survived", "timeout", "error", "equivalent")
+
+
+          def slug(module: str) -> str:
+              return re.sub(r"[^A-Za-z0-9]+", "_", module).strip("_")
+
+
+          def load_shards(src: pathlib.Path, module: str, shards: int) -> tuple[dict, dict, list[str]]:
+              complete, partial, problems = {}, {}, []
+              for k in range(shards):
+                  stem = f"{slug(module)}__s{k:02d}of{shards:02d}"
+                  final, part = src / f"{stem}.json", src / f"{stem}.json.partial"
+                  if final.is_file():
+                      complete[k] = json.loads(final.read_text(encoding="utf-8"))
+                  elif part.is_file():
+                      partial[k] = json.loads(part.read_text(encoding="utf-8"))
+                      problems.append(f"shard {k}: incomplete (partial report only)")
+                  else:
+                      problems.append(f"shard {k}: no report (baseline red, job failed or cancelled: read its log)")
+              return complete, partial, problems
+
+
+          def merge_module(src: pathlib.Path, module: str, shards: int, service: str) -> dict:
+              complete, partial, problems = load_shards(src, module, shards)
+              reports = list(complete.values()) + list(partial.values())
+              for field in ("target_sha256", "generated_total", "in_scope_total", "seed", "max_mutants"):
+                  values = {json.dumps(r.get(field)) for r in reports}
+                  if len(values) > 1:
+                      problems.append(f"shards disagree on {field}: {sorted(values)}")
+              selections = {json.dumps(r["shard"]["selected_global_ids"]) for r in complete.values()}
+              if len(selections) > 1:
+                  problems.append("shards disagree on the selection")
+              results = [res for r in reports for res in r["results"]]
+              ids = [res["id"] for res in results]
+              if len(ids) != len(set(ids)):
+                  problems.append("a mutant ran in more than one shard")
+              selected = json.loads(selections.pop()) if len(selections) == 1 else []
+              if not problems and sorted(ids) != sorted(selected):
+                  problems.append(f"shards ran {len(ids)} mutants but the selection has {len(selected)}")
+              if any(not r.get("target_unchanged", False) for r in reports):
+                  problems.append("a shard saw the target change during its run")
+              counts = {s: 0 for s in STATUSES}
+              for res in results:
+                  key = "equivalent" if res["marked_equivalent"] and res["status"] == "survived" else res["status"]
+                  counts[key] += 1
+              detected = counts["killed"] + counts["timeout"]
+              judged = detected + counts["survived"]
+              first = reports[0] if reports else {}
+              return {
+                  "module": module, "target": f"services/{service}/{module}",
+                  "target_sha256": first.get("target_sha256"), "generated_total": first.get("generated_total"),
+                  "in_scope_total": first.get("in_scope_total"), "selected_total": len(selected),
+                  "ran_total": len(results), "seed": first.get("seed"), "cap": first.get("max_mutants"),
+                  "shards": shards, "shards_complete": len(complete),
+                  "baseline_seconds": sorted(r["baseline"]["seconds"] for r in reports),
+                  "timeout_seconds": sorted({r["timeout_seconds"] for r in reports}),
+                  "counts": counts, "score": round(detected / judged, 4) if judged else None,
+                  "problems": problems,
+                  "results": sorted(results, key=lambda res: (res["line"], res["col"], res["id"])),
+              }
+
+
+          def render(m: dict) -> list[str]:
+              c = m["counts"]
+              base = m["baseline_seconds"]
+              lines = [
+                  f"== {m['target']} (sha256 {str(m['target_sha256'])[:12]})",
+                  f"   generated {m['generated_total']}, in scope {m['in_scope_total']}, selected {m['selected_total']}"
+                  f" (cap {m['cap']}, seed {m['seed']}), ran {m['ran_total']} over {m['shards_complete']}/{m['shards']}"
+                  f" complete shards",
+                  f"   baseline {min(base) if base else '-'}..{max(base) if base else '-'} s;"
+                  f" per-mutant timeout {m['timeout_seconds']} s",
+                  f"   killed {c['killed']}  survived {c['survived']}  timeout {c['timeout']}  error {c['error']}"
+                  f"  equivalent {c['equivalent']}  score {m['score']}",
+              ]
+              for r in m["results"]:
+                  if r["status"] == "killed":
+                      continue
+                  orig = " ".join(str(r["original"]).split())[:90]
+                  extra = f" exit {r['exit_code']}" if r["status"] == "error" else ""
+                  lines.append(f"{r['status'].upper()} {m['module']}:{r['line']} {r['operator']} `{orig}` ->"
+                               f" `{r['replacement']}`{extra}  [{r['id']}]")
+              lines += [f"PROBLEM {p}" for p in m["problems"]]
+              return lines
+
+
+          def main() -> int:
+              cfg = json.loads(os.environ["MUT_CFG"])
+              src, dst = pathlib.Path(os.environ["IN"]), pathlib.Path(os.environ["OUT"])
+              merged = [merge_module(src, mod, int(cfg["shards"]), os.environ["SERVICE"]) for mod in cfg["modules"]]
+              text = "\n".join(line for m in merged for line in render(m)) + "\n"
+              doc = {"schema": "zbm-mutation-merged/1", "lane_head": cfg["lane_head"],
+                     "ci_commit": os.environ["CI_SHA"], "config": cfg, "modules": merged}
+              (dst / "mutation-merged.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", "utf-8")
+              (dst / "mutation-merged.txt").write_text(text, encoding="utf-8")
+              sys.stdout.write(text)
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  with open(summary, "a", encoding="utf-8") as fh:
+                      fh.write("## Mutation (Lane M harness)\n\n```\n" + text + "```\n")
+              return 1 if any(m["problems"] for m in merged) else 0
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          EOF
+          IN="$RUNNER_TEMP/mut-in" OUT="$RUNNER_TEMP/mut-merged" SERVICE="${{ needs.plan.outputs.service }}" \
+            CI_SHA="$GITHUB_SHA" python3 -I "$RUNNER_TEMP/merge.py"
+      - name: Upload merged report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: mutation-merged
+          path: ${{ runner.temp }}/mut-merged/
+          if-no-files-found: warn
+          retention-days: 7
