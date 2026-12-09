@@ -1,0 +1,29 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "f4eb7dfadccb01e09bffd22028efc28bb8db4f5f",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/refund_anomalies.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_refund_anomalies.py",
+   "tests/test_lane_j_e2e.py",
+   "tests/test_lane_j_adversarial.py",
+   "tests/test_lane_j_support.py",
+   "tests/test_lane_j_mutation_kills.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
