@@ -180,10 +180,12 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
-        return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "payment_checks": self._payments_enabled,
-                "snapshot_id": snap.snapshot_id if snap else None,
-                "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        out = {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
+               "budget": conn.budget.model_dump(), "snapshot_id": snap.snapshot_id if snap else None,
+               "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        if self._payments_enabled:
+            out["payment_checks"] = True        # off: the status is exactly what it was before Lane I (AEGIS r1)
+        return out
 
     def snapshot(self, client_id: str) -> bytes:
         if self.killed():
