@@ -1086,6 +1086,15 @@ jobs:
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test-ledger-callers.log" --code "$code" \
             --suite "devtools:test_ledger_callers"
           exit "$code"
+      - name: The mutation harness reports exactly the toy suite's known survivor (devtools/mutation_harness.py)
+        shell: bash
+        run: |
+          set +e
+          python -B -m unittest devtools/test_mutation_harness.py -v 2>&1 | tee "$RUNNER_TEMP/test-mutation-harness.log"
+          code=${PIPESTATUS[0]}
+          python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test-mutation-harness.log" --code "$code" \
+            --suite "devtools:test_mutation_harness"
+          exit "$code"
       - name: The annotation converter's own self-test (every log format, escaping, caps, redaction, ci.yml wiring)
         shell: bash
         run: |
