@@ -14,7 +14,7 @@ Rules (fail closed):
   on file (idempotent).
 - Recording: ``recording_start`` allows recording only when this call has a recorded, completed disclosure for the
   same client, played no later than now. Anything else (no disclosure, another client's, a closed log, an unreadable
-  request): do not record. The disclosure wording is voice_brain's (counsel review open for Andre); none is written
+  request): do not record. The disclosure wording belongs to the RR-F1 voice brain (counsel review open for Andre); none is written
   here.
 """
 
