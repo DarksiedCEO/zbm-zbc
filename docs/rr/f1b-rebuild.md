@@ -91,6 +91,12 @@ this round's class). downgrade (VOICE_EMERGENCY lost to a lesser page): accent_t
 upper_ellipsis_after_accent 4 -> 2, double_cp1252 4 -> 0, fffd 4 -> 4 (the letter is gone), others 0 -> 0. The
 remaining 2 + 2 are a mark inserted inside the cue word ("MONÓ…XIDO"); they still page.
 
+## AEGIS rt-gremlin round 3 (Dec 9 2026, approved fix round 4, on 31dfc5c)
+
+| Finding | Fix (at the cause) | Where |
+|---|---|---|
+| G6 HIGH: a lone-surrogate JSON key named by the forbidden-key scan was echoed in the 422 `loc`; the body could not be UTF-8 encoded, so the voice route (after the bearer check) and `/svc/v1/calls/route` answered 500 | Every error body (validation 422, domain errors, the middleware's plain answers) goes through ONE guard, `api.utf8_safe`: a character that cannot be encoded is written as its backslash escape text (`ip\\udc00`). The answer is the 422 the same body with a plain key gets | `api.utf8_safe`, `api._sanitize`, `api._plain`, the `SvcError` handler |
+
 ## Disclosed limits
 
 - Set-aside phrases (tester LE-2, open, question Q6): a service phrase still hides its own cue word unless the turn

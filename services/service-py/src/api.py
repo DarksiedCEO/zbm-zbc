@@ -230,8 +230,22 @@ def route_limit(path: str) -> int:
     return DEFAULT_ROUTE_LIMIT
 
 
+def utf8_safe(value: Any) -> Any:
+    """``value`` with every string made UTF-8 encodable: a character that cannot be encoded (a lone surrogate, which
+    valid JSON can carry as a ``\\udc00`` escape) is written as its backslash escape text. The ONE guard for text a
+    caller sent that an error body echoes (AEGIS rt-gremlin round 3, G6: a lone-surrogate key named in a 422 ``loc``
+    could not be encoded, so the handler raised and the route answered 500). Applied to every error body."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, dict):
+        return {utf8_safe(k): utf8_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [utf8_safe(v) for v in value]
+    return value
+
+
 def _plain(status_code: int, detail: str, **extra) -> JSONResponse:
-    return JSONResponse(status_code=status_code, content={"detail": detail, **extra})
+    return JSONResponse(status_code=status_code, content=utf8_safe({"detail": detail, **extra}))
 
 
 # a JSON string, closed or running to the end of the text (the unrolled form: linear, no backtracking)
@@ -426,9 +440,9 @@ class Callers:
 def _sanitize(errors: list[dict]) -> dict:
     out = []
     for e in errors[:ERROR_MAX_ERRORS]:
-        loc = [str(x)[:ERROR_MAX_STR] if isinstance(x, str) else x for x in list(e.get("loc", ()))[:8]]
-        out.append({"loc": loc, "msg": str(e.get("msg", ""))[:ERROR_MAX_STR], "type": e.get("type")})
-    return {"detail": out, "errors_total": len(errors)}
+        loc = [utf8_safe(x)[:ERROR_MAX_STR] if isinstance(x, str) else x for x in list(e.get("loc", ()))[:8]]
+        out.append({"loc": loc, "msg": utf8_safe(str(e.get("msg", "")))[:ERROR_MAX_STR], "type": e.get("type")})
+    return utf8_safe({"detail": out, "errors_total": len(errors)})
 
 
 
@@ -588,7 +602,7 @@ def create_app(service: SupportService, settings: config_mod.Settings) -> FastAP
 
     @app.exception_handler(SvcError)
     def _domain(_: Request, exc: SvcError):
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.reason, **exc.body})
+        return JSONResponse(status_code=exc.status_code, content=utf8_safe({"detail": exc.reason, **exc.body}))
 
     @app.exception_handler(Exception)
     def _unexpected(_: Request, exc: Exception):
