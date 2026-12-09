@@ -8,14 +8,21 @@ nothing about a person is in it. Every field has a limit (request_limits sizes t
 from __future__ import annotations
 
 from enum import Enum
+from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from zbm_schema.limits import Id
+from zbm_schema.limits import MAX_LINE_ITEMS_PER_ORDER, SLUG_PATTERN, Id
 from zbm_schema.money import PositiveMoney
 
 MAX_RULE_DAYS = 90
 MAX_OBSERVED_AUTH_AGE_DAYS = 30
+# A purchase intent's grouping window is max(this, authorized_observed_max_age_days) (AEGIS r2 review item 5).
+MIN_INTENT_WINDOW_DAYS = 7
+ITEM_KEY_CHARS = 24
+# An opaque key (lower-case hex of a hash): the same items, or the same sku, give the same key. No item text.
+ItemKey = Annotated[str, StringConstraints(min_length=ITEM_KEY_CHARS, max_length=ITEM_KEY_CHARS,
+                                           pattern=SLUG_PATTERN)]
 
 
 class PaymentState(str, Enum):
@@ -44,17 +51,14 @@ class AmountBasis(str, Enum):
 
 
 class IntentRole(str, Enum):
-    """Where an order stands in its purchase intent (docs/rr/failed-payments.md "Purchase intents").
+    """Whether a paid order of the same items completed this attempt (docs/rr/failed-payments.md "Purchase intents").
 
-    A purchase intent is the set of uncompleted attempts with the same normalized items, each within the re-order
-    window of the next (Q-I5 in the Lane I questions file: an assumption for Andre). At most one finding per intent,
-    about its latest attempt; an intent matched to a paid attempt gives none.
+    Set at the read, independent of the request's rules. Which attempt of an intent is reported, and with what
+    figure, is decided by the check at ``as_of`` (AEGIS r2: by what can still be collected, never by position).
     """
 
-    ONLY_ATTEMPT = "only_attempt"              # the one uncompleted attempt of its intent: may be reported
-    LATEST_ATTEMPT = "latest_attempt"          # the latest of several attempts: reported once, for the intent
-    EARLIER_ATTEMPT = "earlier_attempt"        # a later attempt of the same purchase exists: never reported
-    COMPLETED_BY_PAID = "completed_by_paid"    # a paid attempt was matched to this intent: never reported
+    OPEN = "open"                              # no paid order was matched to this attempt
+    COMPLETED_BY_PAID = "completed_by_paid"    # a paid order created after it, same items, was matched to it
 
 
 class OrderPaymentState(BaseModel):
@@ -68,13 +72,16 @@ class OrderPaymentState(BaseModel):
     amount_basis: AmountBasis
     # Sum of line price x quantity minus the order's recorded discounts, USD; set exactly when amount_basis is exact.
     merchandise_net_usd: PositiveMoney | None = None
-    # The paid attempt (PAID or PARTIALLY_REFUNDED, same normalized items) matched one-to-one to this order's
-    # purchase intent, when it was created after this order; otherwise None. A hand-built record may carry it with the
-    # default role: the check still suppresses it within the request's re-order window.
+    # The paid order (PAID or PARTIALLY_REFUNDED, same normalized items, created after this order) matched to THIS
+    # attempt, one paid order to one attempt; otherwise None. A hand-built record may carry it with the default role:
+    # the check then suppresses it within the request's re-order window.
     same_items_paid_at: AwareDatetime | None = None
-    # Where the order stands in its purchase intent. The default keeps a hand-built record reportable; the store
-    # connector always sets it.
-    intent_role: IntentRole = IntentRole.ONLY_ATTEMPT
+    # completed_by_paid exactly when the store connector matched a paid order to this attempt.
+    intent_role: IntentRole = IntentRole.OPEN
+    # The same items (normalized signature) give the same key; None: no signature (the order is grouped with nothing).
+    items_key: ItemKey | None = None
+    # One key per distinct non-empty sku on the order, sorted: two purchases that share a sku may be one cart.
+    sku_keys: list[ItemKey] = Field(default_factory=list, max_length=MAX_LINE_ITEMS_PER_ORDER)
 
     @model_validator(mode="after")
     def _consistent(self) -> "OrderPaymentState":
@@ -82,6 +89,10 @@ class OrderPaymentState(BaseModel):
             raise ValueError("merchandise_net_usd is set exactly when amount_basis is exact")
         if self.same_items_paid_at is not None and self.same_items_paid_at <= self.placed_at:
             raise ValueError("same_items_paid_at must be after placed_at")
+        if self.intent_role == IntentRole.COMPLETED_BY_PAID and self.same_items_paid_at is None:
+            raise ValueError("completed_by_paid needs same_items_paid_at")
+        if self.sku_keys != sorted(set(self.sku_keys)):
+            raise ValueError("sku_keys must be sorted and distinct")
         return self
 
 

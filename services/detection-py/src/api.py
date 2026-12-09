@@ -635,7 +635,31 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
 def detect_failed_payments(req: FailedPaymentsRequest = Depends(wire_body(FailedPaymentsRequest))) -> Response:
     """docs/rr/failed-payments.md: orders whose payment never completed, from a snapshot's ``payments`` records."""
     detect = functools.partial(failed_payments.detect, client_id=req.client_id, as_of=req.as_of, rules=req.rules)
-    return _findings_json(_run_agent(detect, req.payments, "payments"))
+    # AEGIS r2: purchase intents span records, so the agent sees the whole batch at once (one group), after an
+    # exact repeat of a row is dropped and two different rows under one order id are refused (as for every agent).
+    payments = _unique_rows(req.payments, "payments", key=lambda p: p.order_id)
+    return _findings_json(_run_agent(detect, payments, "payments", group_by=lambda _p: "batch"))
+
+
+def _unique_rows(items: list[_T], field: str, *, key: Callable[[_T], str]) -> list[_T]:
+    """The rows with exact repeats dropped (first copy kept); 422 ``duplicate_entity`` when two DIFFERENT rows share
+    one identifier (E-10 / probe P8, the rule ``_run_agent`` applies per finding, applied per row for a batch agent)."""
+    first: dict[str, tuple[int, _T]] = {}
+    out: list[_T] = []
+    errors: list[dict] = []
+    for i, item in enumerate(items):
+        k = key(item)
+        prior = first.get(k)
+        if prior is None:
+            first[k] = (i, item)
+            out.append(item)
+        elif prior[1] != item:
+            errors.append({"type": "duplicate_entity", "loc": ["body", field, i],
+                           "msg": (f"{_item_label(item)} differs from item {prior[0]} under the same identifier "
+                                   f"({k[:64]}): two different input rows share one identifier")})
+    if errors:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors)
+    return out
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

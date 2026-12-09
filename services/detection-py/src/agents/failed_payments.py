@@ -9,12 +9,26 @@ Read-only, from the store connector's payment-state records (built only
 when RR_STORE_PAYMENT_CHECKS_ENABLED=1). Deterministic: the scan's
 ``as_of`` (the snapshot's taken_at) is passed in, never read from a clock.
 
-Purchase intents (AEGIS r1): same-items attempts are grouped by the store
-connector; at most one finding per intent, about its latest attempt, and
-none when a paid attempt was matched to it (``intent_role``).
+Purchase intents (AEGIS r1, reworked in r2): attempts with the same items
+(``items_key``) each within the grouping window of the previous one are one
+intent; the window is max(7, authorized_observed_max_age_days), so it
+follows the age limit. At most one finding per intent. Its figure comes
+from what can still be collected, never from position: the largest
+capturable authorization (AUTHORIZED, exact amount, aged between the
+minimum age and the OBSERVED age limit, not completed by a paid order);
+every other attempt is named as evidence and gets no figure. With no
+capturable authorization the newest attempt that is due under its own
+rule is reported, without a figure. A paid order completes ONE attempt
+(the store connector matches it to the attempt nearest before it).
 
 Evidence (ADR 0001 "Evidence class and methodology"):
-  - FP-1, an uncaptured authorization: OBSERVED. The figure is the order's
+  - FP-1, an uncaptured authorization: OBSERVED, one cart's worth per
+    intent (a lower bound when the intent holds several authorizations,
+    which may be different customers: no customer is read). ESTIMATED
+    instead when a paid order of the same items completed another attempt
+    of the intent (the authorization may be that purchase's leftover), or
+    when an earlier intent with a figure shares a sku within the window
+    (it may be the same cart). The figure is the order's
     merchandise amount after the discounts Shopify recorded, read off the
     order with exact Decimal arithmetic; capturing it is a step the merchant
     controls. No figure (UNKNOWN) when the amount is not exact, or when the
@@ -27,6 +41,8 @@ Evidence (ADR 0001 "Evidence class and methodology"):
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from zbm_schema import (
@@ -41,7 +57,9 @@ from zbm_schema import (
     format_money,
     new_finding,
 )
-from zbm_schema.payments import FailedPaymentRules, IntentRole, OrderPaymentState, PaymentState
+from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
+from zbm_schema.payments import (MIN_INTENT_WINDOW_DAYS, FailedPaymentRules, IntentRole, OrderPaymentState,
+                                 PaymentState)
 
 AGENT_ID = "failed-payments-v1"
 CUSTOMER_NOT_COLLECTED = "not-collected"  # the store connector collects no customer (ADR 0020 section 6)
@@ -51,8 +69,21 @@ METHOD_AUTH_NET = (
     "fp_auth_uncaptured",
     "Observed: the order's line prices times quantities minus the discounts the store recorded (which may include "
     "shipping discounts), exact Decimal arithmetic on the order's own records. Shipping and any tax added on top are "
-    "not read, so the figure is at most the authorized amount. One figure per purchase: repeated attempts with the "
-    "same items count once. Recoverable by capturing the authorization before the payment provider lets it lapse.",
+    "not read, so the figure is at most the authorized amount. One figure per purchase intent: the largest "
+    "still-capturable authorization among the attempts with the same items; the others are listed, never added. "
+    "Recoverable by capturing the authorization before the payment provider lets it lapse.",
+)
+METHOD_AUTH_MAYBE_PAID = (
+    "fp_auth_maybe_paid",
+    "Estimated: the same arithmetic as fp_auth_uncaptured, but a paid order of the same items completed another "
+    "attempt of this purchase, so this authorization may be that purchase's leftover (capturing it would charge the "
+    "customer twice) or another customer's order; no customer is read, so it cannot be told. Check before capturing.",
+)
+METHOD_AUTH_SAME_CART = (
+    "fp_auth_maybe_same_cart",
+    "Estimated: the same arithmetic as fp_auth_uncaptured, but an earlier purchase with a dollar figure shares an item "
+    "with this one within the grouping window, so both may be one customer's cart (a retry with changed items or "
+    "prices). Counted apart from the observed figures so one purchase is never charged twice there.",
 )
 METHOD_AUTH_LAPSED = (
     "fp_auth_likely_lapsed",
@@ -94,6 +125,12 @@ def _days(delta: timedelta) -> int:
     return delta // timedelta(days=1)
 
 
+def intent_window(rules: FailedPaymentRules) -> timedelta:
+    """The purchase-intent grouping window: max(7 days, the OBSERVED age limit), so two capturable authorizations of
+    the same items are always in one intent, at every allowed setting (AEGIS r2 review item 5)."""
+    return timedelta(days=max(MIN_INTENT_WINDOW_DAYS, rules.authorized_observed_max_age_days))
+
+
 def _min_age_days(state: PaymentState, rules: FailedPaymentRules) -> int:
     if state == PaymentState.AUTHORIZED:
         return rules.authorized_min_age_days
@@ -102,13 +139,23 @@ def _min_age_days(state: PaymentState, rules: FailedPaymentRules) -> int:
     return rules.reorder_window_days      # EXPIRED, VOIDED: the customer had the whole window to re-order
 
 
-def _reordered(p: OrderPaymentState, rules: FailedPaymentRules) -> bool:
-    """A paid attempt completed this order's purchase intent (matched one-to-one by the store connector), or, for a
-    hand-built record, a paid order with the same items was created within the re-order window after this one."""
+def _order_key(p: OrderPaymentState) -> tuple[datetime, int, str]:
+    """Time order; equal times fall back to the order id (numeric first), so nothing depends on the input order."""
+    return p.placed_at, len(p.order_id), p.order_id
+
+
+def _completed(p: OrderPaymentState, rules: FailedPaymentRules) -> bool:
+    """A paid order completed this attempt (matched one-to-one by the store connector), or, for a hand-built record,
+    a paid order with the same items was created within the re-order window after it."""
     if p.intent_role == IntentRole.COMPLETED_BY_PAID:
         return True
     paid = p.same_items_paid_at
     return paid is not None and paid <= p.placed_at + timedelta(days=rules.reorder_window_days)
+
+
+def _due(p: OrderPaymentState, as_of: datetime, rules: FailedPaymentRules) -> bool:
+    """Old enough under its own rule to be a leak (an order placed after ``as_of`` never is)."""
+    return _days(as_of - p.placed_at) >= _min_age_days(p.financial_status, rules)
 
 
 def _observed_window_open(p: OrderPaymentState, as_of: datetime, rules: FailedPaymentRules) -> bool:
@@ -116,12 +163,112 @@ def _observed_window_open(p: OrderPaymentState, as_of: datetime, rules: FailedPa
     return as_of - p.placed_at <= timedelta(days=rules.authorized_observed_max_age_days)
 
 
+def _capturable(p: OrderPaymentState, as_of: datetime, rules: FailedPaymentRules) -> bool:
+    """AUTHORIZED, exact amount, due, and inside the OBSERVED age limit: an amount that can still be collected."""
+    return (p.financial_status == PaymentState.AUTHORIZED and p.merchandise_net_usd is not None
+            and _due(p, as_of, rules) and _observed_window_open(p, as_of, rules))
+
+
+def _intents(payments: list[OrderPaymentState], window: timedelta) -> list[list[OrderPaymentState]]:
+    """Same ``items_key``, time-sorted, each attempt within ``window`` of the previous one: one purchase intent.
+    A record without an items key is an intent of its own. Chaining merges a retry sequence, never splits it."""
+    by_key: dict[str, list[OrderPaymentState]] = defaultdict(list)
+    intents: list[list[OrderPaymentState]] = []
+    for p in payments:
+        if p.items_key is None:
+            intents.append([p])
+        else:
+            by_key[p.items_key].append(p)
+    for group in by_key.values():
+        group.sort(key=_order_key)
+        chain = [group[0]]
+        for p in group[1:]:
+            if p.placed_at - chain[-1].placed_at <= window:
+                chain.append(p)
+            else:
+                intents.append(chain)
+                chain = [p]
+        intents.append(chain)
+    return intents
+
+
+@dataclass
+class _Pick:
+    """The one attempt an intent is reported by, and what the finding says about the rest of the intent."""
+
+    rep: OrderPaymentState
+    members: list[OrderPaymentState]
+    figure: bool                 # rep is a capturable authorization: the intent's figure is its amount
+    open_auths: int              # uncaptured authorizations in the intent not completed by a paid order (any age)
+    completed: int               # attempts of the intent a paid order completed
+    same_cart_as: str | None = None   # an earlier intent with a figure that may be the same cart (review item)
+
+
+def _pick(members: list[OrderPaymentState], as_of: datetime, rules: FailedPaymentRules) -> _Pick | None:
+    """The intent's representative: the largest capturable authorization (newest on a tie); else the newest attempt
+    that is due under its own rule; else None (nothing is due yet). Completed attempts are never representatives."""
+    open_ = [m for m in members if not _completed(m, rules)]
+    capturable = [m for m in open_ if _capturable(m, as_of, rules)]
+    if capturable:
+        rep = max(capturable, key=lambda m: (m.merchandise_net_usd, _order_key(m)))
+    else:
+        due = [m for m in open_ if _due(m, as_of, rules)]
+        if not due:
+            return None
+        rep = max(due, key=_order_key)
+    return _Pick(rep=rep, members=members, figure=bool(capturable),
+                 open_auths=sum(1 for m in open_ if m.financial_status == PaymentState.AUTHORIZED),
+                 completed=len(members) - len(open_))
+
+
+def _mark_same_cart(picks: list[_Pick], window: timedelta) -> None:
+    """Review item (mixed items / changed price): an intent with a figure that starts within ``window`` of the end of
+    an EARLIER intent with a figure sharing any sku may be the same cart; it is marked so its figure is ESTIMATED.
+    The earliest keeps its class, so the OBSERVED column never holds two figures for one purchase."""
+    latest_end: dict[str, tuple[datetime, str]] = {}
+    for pick in sorted((p for p in picks if p.figure), key=lambda p: _order_key(p.members[0])):
+        start, end = pick.members[0].placed_at, pick.members[-1].placed_at
+        for sku in pick.rep.sku_keys:
+            seen = latest_end.get(sku)
+            if seen is not None and start - seen[0] <= window:
+                pick.same_cart_as = seen[1]
+                break
+        for sku in pick.rep.sku_keys:
+            if sku not in latest_end or latest_end[sku][0] < end:
+                latest_end[sku] = (end, pick.rep.order_id)
+
+
+def _ids(ids: list[str], shown: int) -> str:
+    """The first ``shown`` order ids, then a count of the rest."""
+    text = ", ".join(ids[:shown])
+    rest = len(ids) - min(shown, len(ids))
+    return f"{text} and {rest} more" if text and rest else text or f"{rest} orders"
+
+
+def _intent_text(pick: _Pick, amount: str | None, *, shown: int = 2) -> str:
+    """What the finding says about the rest of its purchase intent (the evidence)."""
+    others = [m.order_id for m in reversed(pick.members) if m is not pick.rep]
+    text = ""
+    if others:
+        text += f" Other attempts with the same items, not reported separately: {_ids(others, shown)}."
+    if pick.open_auths > 1:
+        text += f" {pick.open_auths} uncaptured authorizations, possibly different customers (no customer is read)"
+        text += f"; one cart is counted: at least ${amount} for all of them." if amount else "."
+    if pick.completed and amount:
+        text += (f" A paid order of the same items completed {pick.completed} attempt(s) of this purchase: this "
+                 "authorization may be its leftover; check before capturing.")
+    elif pick.completed:
+        text += f" A paid order of the same items completed {pick.completed} other attempt(s) of this purchase."
+    if pick.same_cart_as is not None and amount:
+        same = pick.same_cart_as if shown else "an earlier purchase"
+        text += f" May be the same cart as {same} (shares an item): estimated."
+    return text
+
+
 def _cause(p: OrderPaymentState, age_days: int, amount: str | None, *, lapsed: bool) -> str:
     placed = p.placed_at.astimezone(timezone.utc).date().isoformat()
     when = f"placed {placed} UTC, {age_days} days before the store read"
-    no_reorder = "no paid order of the same items was matched to this purchase"
-    if p.intent_role == IntentRole.LATEST_ATTEMPT:
-        no_reorder += " (the latest of several attempts with the same items; reported once for all of them)"
+    no_reorder = "no paid order of the same items was matched to this attempt"
     if p.financial_status == PaymentState.AUTHORIZED:
         if lapsed:
             return (f"Payment authorized but never captured ({when}); {no_reorder}. "
@@ -147,21 +294,37 @@ def _cause(p: OrderPaymentState, age_days: int, amount: str | None, *, lapsed: b
             "amount is claimed.")
 
 
-def _finding(p: OrderPaymentState, *, client_id: str, age_days: int, lapsed: bool) -> Finding:
-    authorized = p.financial_status == PaymentState.AUTHORIZED
-    observed = authorized and not lapsed and p.merchandise_net_usd is not None
-    if observed:
-        method_id, method = METHOD_AUTH_NET
-        value = LabeledValue(amount_usd=p.merchandise_net_usd, classification=ValueClassification.OBSERVED,
-                             confidence=DecisionConfidence.MEDIUM)
-        amount = format_money(p.merchandise_net_usd)
-    else:
-        if authorized:
-            method_id, method = METHOD_AUTH_LAPSED if lapsed else METHOD_AUTH_NO_FIGURE
+def _value(pick: _Pick) -> tuple[EvidenceClass, LabeledValue | None, tuple[str, str]]:
+    """(evidence class, labelled value, methodology) of an intent's finding."""
+    p = pick.rep
+    if pick.figure and (pick.completed or pick.same_cart_as is not None):
+        method = METHOD_AUTH_MAYBE_PAID if pick.completed else METHOD_AUTH_SAME_CART
+        return EvidenceClass.ESTIMATED, LabeledValue(amount_usd=p.merchandise_net_usd,
+                                                     classification=ValueClassification.ATTRIBUTED,
+                                                     confidence=DecisionConfidence.LOW), method
+    if pick.figure:
+        return EvidenceClass.OBSERVED, LabeledValue(amount_usd=p.merchandise_net_usd,
+                                                    classification=ValueClassification.OBSERVED,
+                                                    confidence=DecisionConfidence.MEDIUM), METHOD_AUTH_NET
+    return EvidenceClass.UNKNOWN, None, ()
+
+
+def _finding(pick: _Pick, *, client_id: str, as_of: datetime, rules: FailedPaymentRules) -> Finding:
+    p = pick.rep
+    lapsed = p.financial_status == PaymentState.AUTHORIZED and not _observed_window_open(p, as_of, rules)
+    evidence, value, method = _value(pick)
+    if value is None:
+        if p.financial_status == PaymentState.AUTHORIZED:
+            method = METHOD_AUTH_LAPSED if lapsed else METHOD_AUTH_NO_FIGURE
         else:
-            method_id, method = METHOD_NO_FIGURE[p.financial_status]
-        value, amount = None, None
+            method = METHOD_NO_FIGURE[p.financial_status]
+    amount = format_money(value.amount_usd) if value is not None else None
     certainty = CauseCertainty.UNCERTAIN if p.financial_status == PaymentState.VOIDED else CauseCertainty.NAMED
+    cause = _cause(p, _days(as_of - p.placed_at), amount, lapsed=lapsed)
+    evidence_text = _intent_text(pick, amount)
+    if len(cause) + len(evidence_text) > CAUSE_DESCRIPTION_MAX_CHARS:
+        evidence_text = _intent_text(pick, amount, shown=0)      # counts only: the text always fits its limit
+    cause += evidence_text
     return new_finding(
         client_id=client_id,
         agent_id=AGENT_ID,
@@ -170,29 +333,25 @@ def _finding(p: OrderPaymentState, *, client_id: str, age_days: int, lapsed: boo
         entity_id=p.order_id,
         customer_id=CUSTOMER_NOT_COLLECTED,
         cause_certainty=certainty,
-        cause_description=_cause(p, age_days, amount, lapsed=lapsed),
+        cause_description=cause,
         recoverable_value=value,
-        evidence_class=EvidenceClass.OBSERVED if observed else EvidenceClass.UNKNOWN,
-        methodology_id=method_id,
-        methodology=method,
+        evidence_class=evidence,
+        methodology_id=method[0],
+        methodology=method[1],
     )
 
 
 def detect(payments: list[OrderPaymentState], *, client_id: str, as_of: datetime,
            rules: FailedPaymentRules = DEFAULT_RULES) -> list[Finding]:
-    """Findings for the orders whose payment never completed, as of ``as_of`` (docs/rr/failed-payments.md)."""
+    """Findings for the purchase intents whose payment never completed, as of ``as_of``, in the input order of the
+    attempts they are reported by (docs/rr/failed-payments.md)."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
-    findings: list[Finding] = []
-    for p in payments:
-        age_days = _days(as_of - p.placed_at)
-        if age_days < _min_age_days(p.financial_status, rules):
-            continue                      # not old enough to be a leak yet (or placed after the read)
-        if p.intent_role == IntentRole.EARLIER_ATTEMPT:
-            continue                      # a later attempt of the same purchase speaks for it (one finding per cart)
-        if _reordered(p, rules):
-            continue                      # the same items were bought and paid for
-        lapsed = (p.financial_status == PaymentState.AUTHORIZED
-                  and not _observed_window_open(p, as_of, rules))
-        findings.append(_finding(p, client_id=client_id, age_days=age_days, lapsed=lapsed))
-    return findings
+    window = intent_window(rules)
+    picks = [pick for intent in _intents(payments, window) if (pick := _pick(intent, as_of, rules)) is not None]
+    _mark_same_cart(picks, window)
+    position: dict[str, int] = {}
+    for k, p in enumerate(payments):
+        position.setdefault(p.order_id, k)
+    picks.sort(key=lambda pick: position[pick.rep.order_id])          # stable: equal ids keep their intent order
+    return [_finding(pick, client_id=client_id, as_of=as_of, rules=rules) for pick in picks]

@@ -36,11 +36,13 @@ state (`zbm_schema/payments.py`, `OrderPaymentState`). Nothing about a person is
 - `placed_at`: `createdAt`.
 - `financial_status`: `authorized` | `pending` | `partially_paid` | `expired` | `voided`.
 - `amount_basis` and `merchandise_net_usd`: see "Dollar figure method".
-- `intent_role`: where the order stands in its purchase intent (see "Purchase intents" below): `only_attempt`,
-  `latest_attempt`, `earlier_attempt` or `completed_by_paid`. A hand-built record without it defaults to
-  `only_attempt`; the store connector always sets it.
-- `same_items_paid_at`: the `createdAt` of the paid attempt matched one-to-one to this order's purchase intent, when
-  that paid attempt was created after this order; otherwise null (also when it was created before).
+- `intent_role`: `completed_by_paid` when a paid order of the same items, created after this order, was matched to
+  this attempt (one paid order to one attempt, below); otherwise `open`. Set at the read; it carries no position.
+- `same_items_paid_at`: the `createdAt` of that matched paid order (set exactly when `completed_by_paid`); a
+  hand-built record may carry it with `open`, and the check then applies the request's `reorder_window_days`.
+- `items_key`: an opaque key of the item signature (first 24 hex characters of a SHA-256 over the signature): equal
+  items give equal keys; null when the order has no signature. `sku_keys`: one such key per distinct non-empty sku,
+  sorted (at most 50). No item text is kept; keys are pseudonymous, not secret (skus are guessable).
 
 The item signature is the sorted multiset of (`sku` or empty, summed `quantity`, `originalUnitPriceSet.shopMoney`
 amount and currency) over the lines with a positive quantity, with quantities summed per (sku, unit price, currency)
@@ -49,39 +51,61 @@ one page (`hasNextPage`) or that has no such line has no signature and is groupe
 newest-first (`sortKey: CREATED_AT, reverse: true`), so every order created after a checked order is in the same read
 even when the read was cut short (an order created before the oldest one read is not seen).
 
-## Purchase intents (AEGIS round 1; assumption Q-I5 for Andre)
+## Purchase intents (AEGIS rounds 1 and 2; assumptions Q-I5 for Andre)
 
-Guiding rule: an OBSERVED dollar figure must never overstate recoverable money. Two uncaptured authorizations of one
-cart (the customer retried) used to get an OBSERVED figure each, so the report showed $240 for one $120 cart, and
-capturing both would charge the customer twice. The store connector (`store_connector/payments.py`) therefore groups,
-per item signature, over first copies that are not test and not cancelled:
+Guiding rules (Andre's): a dollar figure never exceeds money that actually moved or was authorized; when in doubt the
+evidence class is lowered; and a real failure never vanishes silently from the report (a hidden failure is as bad as
+a double count). Round 1 grouped same-items attempts and reported an intent by its LATEST attempt; AEGIS round 2
+showed that a later pending, voided, expired, too-young or excluded attempt then hid a capturable authorization
+(cases U3, U4a-c, U5), and that a paid order created BEFORE a failure, or one paid order among several customers'
+authorizations, erased real money (U2a, U2b, U6). Round 2 chooses by what can still be collected, not by position.
 
-1. **Uncompleted attempts** (`AUTHORIZED`, `PENDING`, `PARTIALLY_PAID`, `EXPIRED`, `VOIDED`, in any currency: an
-   attempt left out of the records still joins its purchase) are chained in time order: an attempt created within
-   the window of the previous one joins its intent (inclusive). Chaining merges a retry sequence rather than
-   splitting it, so one cart is never counted twice.
-2. **Paid attempts** (`PAID`, `PARTIALLY_REFUNDED`) are matched **one-to-one** to intents (item 3a): a paid attempt
-   completes at most ONE intent, the one with the member nearest to it in time within the window, before or after it
-   (a tie goes to the intent before the paid attempt, a re-order of it). Pairs are taken nearest first. A completed
-   intent gives no finding at all (`completed_by_paid`), whichever of its attempts the paid one is near.
-3. A fully **`REFUNDED`** order is neither an attempt nor a completion (item 3c): the money went back, so the original
-   failure still stands. `PARTIALLY_REFUNDED` stays a completion (the customer kept part of the purchase).
-4. **At most one finding per intent**, about its latest attempt (`latest_attempt`, or `only_attempt` when it is
-   alone), under that attempt's own rule; every other attempt is `earlier_attempt` and is never reported. So an FP-1
-   figure appears only when the latest attempt is the uncaptured authorization. Equal created times fall back to the
-   order id (numeric first), so the result does not depend on the order of the read. When the latest attempt is
-   younger than its rule's threshold, the intent gives nothing yet (the customer is mid-retry); a later scan sees it.
+**At the read** (`store_connector/payments.py`, rule-independent):
 
-The window is `PURCHASE_INTENT_WINDOW_DAYS`, the check's default re-order window (7 days), fixed at the read: the
-connector does not know a later request's `rules`. The request's `reorder_window_days` still applies to
-`same_items_paid_at` on hand-built records. With the defaults (7-day window, 7-day OBSERVED bound below) at most one
-OBSERVED figure per item signature can exist in one read: a second intent starts more than 7 days after the first
-one's latest attempt, which is then past the OBSERVED bound. A request that raises
-`authorized_observed_max_age_days` above 7 loses that guarantee (stated in Q-I5).
+1. Only records join anything: an order left out of the records (non-USD, test, cancelled, a duplicate copy, a record
+   the model refuses) is never an attempt and never drags a USD authorization out of the report (item 2). The report
+   discloses the non-USD / unreadable and refused ones: "NOT COVERED: N orders whose payment had not completed were
+   excluded (...); any failed payment among them is not in the findings."
+2. **Paid orders** (`PAID`, `PARTIALLY_REFUNDED`; first copies, not test, not cancelled, same signature) complete
+   attempts **one paid order to one attempt**: the unmatched attempt created nearest BEFORE the paid order, within
+   `PAID_MATCH_WINDOW_DAYS` (the default re-order window, 7 days, inclusive). A paid order created before every
+   attempt, or at the same instant, completes nothing (item 3: this reverses round 1, where a paid order before the
+   failure also completed it). A paid order never completes an attempt created after it, so it can never complete the
+   wrong one of two intents (U6). A fully **`REFUNDED`** order completes nothing (round 1 item 3c).
 
-Cost of the rule (the conservative direction): without the customer (ADR 0020 S11) two different customers buying the
-same items within the window are one intent, so a real failure can be hidden (false negative, as in Q-I4). Item
-matching is O(n log n) per read.
+**At `as_of`** (`agents/failed_payments.py`, with the request's rules; the route passes the whole batch at once):
+
+3. Records with the same `items_key`, in time order, each within the **grouping window** of the previous one, are one
+   purchase intent. The window is `max(7, authorized_observed_max_age_days)` days, so it follows the age limit: two
+   capturable authorizations of the same items are always in one intent at every allowed setting (review item:
+   30 days, $240 for one cart). A record without an items key is its own intent.
+4. **The figure comes from what can still be collected.** Capturable = `authorized`, exact amount, aged at least
+   `authorized_min_age_days` and at most `authorized_observed_max_age_days`, not `completed_by_paid`. The intent is
+   reported by its largest capturable authorization (the newest on a tie), with that ONE amount: one cart's worth,
+   never a sum. Every other attempt is named in the cause as evidence (two ids, then a count) and gets no figure or
+   finding of its own. With no capturable authorization, the newest attempt that is due under its own rule is
+   reported without a figure (its own methodology); with none due, the intent waits. A later scan never loses a figure
+   while an authorization of the intent is still capturable (tests: the p7-style 12-hour sweeps).
+5. **Customers cannot be separated** (ADR 0020 S11: no customer is read). When an intent holds several uncaptured
+   authorizations, the cause says how many and that they may be different customers, and the figure is one cart, a
+   lower bound: "N uncaptured authorizations, possibly different customers (no customer is read); one cart is
+   counted: at least $X for all of them." Evidence OBSERVED.
+6. **A paid order removes one attempt's worth, not the intent.** When a paid order completed one attempt of an intent
+   and a capturable authorization remains, the figure stays but is **ESTIMATED** (`fp_auth_maybe_paid`, labels
+   attributed/low): it may be that purchase's leftover (capturing it would charge the customer twice) or another
+   customer's order. Fixer's choice, Q-I5 (Andre may prefer OBSERVED).
+7. **Overlapping intents with different items** (a retry that added an item, or a changed price: review item,
+   $245 / $230 for one cart). Intents with a figure are taken in order of their first attempt; one that starts within
+   the grouping window of the end of an EARLIER intent with a figure sharing any sku is marked **ESTIMATED**
+   (`fp_auth_maybe_same_cart`, "may be the same cart as <order>"). The earliest keeps its class, so the OBSERVED column
+   never holds two figures for one purchase.
+
+Equal created times fall back to the order id (numeric first); the result never depends on the order of the read or
+of the request rows. The route drops an exact repeat of a row and refuses two different rows with one order id (422
+`duplicate_entity`). Matching and grouping are O(n log n).
+
+Cost of these rules: two different customers' authorizations of the same items within the window give one figure (a
+lower bound, stated in the text); an earlier purchase sharing a sku turns a real second figure into an ESTIMATED one.
 
 Left out of the records, and counted in `coverage.payments.left_out`: test orders, cancelled orders, non-USD orders,
 a second copy of an order id in one read (`duplicate_in_read`: the FIRST copy is the order, whatever its status, as in
@@ -97,9 +121,9 @@ the status is exactly what it was before Lane I (AEGIS round 1, item 4).
 `authorized_min_age_days` (default 3), `pending_min_age_days` (default 7), `reorder_window_days` (default 7); and
 `authorized_observed_max_age_days` (default 7, 1 to 30).
 
-**Purchase-intent suppression (every rule).** No finding when `intent_role` is `earlier_attempt` or
-`completed_by_paid` (see "Purchase intents"), or, for a hand-built record, when `same_items_paid_at` is set and
-`same_items_paid_at <= placed_at + reorder_window_days`.
+**Purchase intents (every rule).** At most one finding per intent, chosen as in "Purchase intents" item 4. An attempt
+is completed (never reported, never a figure) when `intent_role` is `completed_by_paid`, or, for a hand-built record,
+when `same_items_paid_at` is set and `same_items_paid_at <= placed_at + reorder_window_days`.
 
 **OBSERVED age bound (FP-1; AEGIS round 1, item 2).** `authorized_observed_max_age_days` (default 7, 1 to 30). An
 authorization older than that (exact time, inclusive at the bound) keeps its finding but gets evidence UNKNOWN, no
@@ -108,7 +132,7 @@ Card authorizations commonly last about 7 days (set by the provider): **unverifi
 
 | Rule | Input state | Fires when | Evidence | Dollar figure | Cause certainty |
 |---|---|---|---|---|---|
-| FP-1 `fp_auth_uncaptured` | `authorized` | `age >= authorized_min_age_days` | OBSERVED when `amount_basis` is `exact` and `age <= authorized_observed_max_age_days`; else UNKNOWN (`fp_auth_no_exact_amount`, or `fp_auth_likely_lapsed` past the age bound) | `merchandise_net_usd` (OBSERVED / OBSERVED / MEDIUM) | NAMED |
+| FP-1 `fp_auth_uncaptured` | `authorized` | `age >= authorized_min_age_days` | OBSERVED when `amount_basis` is `exact` and `age <= authorized_observed_max_age_days`; ESTIMATED instead (`fp_auth_maybe_paid` / `fp_auth_maybe_same_cart`) under "Purchase intents" items 6 and 7; else UNKNOWN (`fp_auth_no_exact_amount`, or `fp_auth_likely_lapsed` past the age bound) | `merchandise_net_usd` (OBSERVED / OBSERVED / MEDIUM; ESTIMATED: ATTRIBUTED / LOW) | NAMED |
 | FP-2 `fp_pending_unpaid` | `pending` | `age >= pending_min_age_days` | UNKNOWN | none | NAMED |
 | FP-3 `fp_partial_balance` | `partially_paid` | `age >= pending_min_age_days` | UNKNOWN | none (the balance is not read) | NAMED |
 | FP-4 `fp_auth_expired` | `expired` | `age >= reorder_window_days` (the customer had the whole window to re-order) | UNKNOWN | none | NAMED |
@@ -116,7 +140,8 @@ Card authorizations commonly last about 7 days (set by the provider): **unverifi
 
 An order younger than its threshold produces nothing (not yet a leak). A `placed_at` after `as_of` gives a negative
 age and produces nothing. Every finding: `leak_category` `failed_payment`, `entity_type` `order`, `entity_id` the
-order id, `customer_id` `not-collected`, no period label (one finding per order).
+order id of the attempt the intent is reported by, `customer_id` `not-collected`, no period label (one finding per
+purchase intent).
 
 Why only FP-1 carries a figure. An authorization is money the customer's bank has already approved; capturing it is
 a step the merchant controls, and the uncaptured amount is read off the order's own records. For FP-2..FP-5 the
@@ -156,12 +181,16 @@ year (an open authorization is a state at the read, not a rate over the window),
 | Test order (`test: true`) | left out, counted `test_order` |
 | Cancelled order (`cancelledAt` set) | left out, counted `cancelled` |
 | Refunded / partly refunded | those statuses are not checked; an `authorized` order with a refund recorded gets no figure (`refunded`). A fully `REFUNDED` re-order completes nothing (the failure stands); `PARTIALLY_REFUNDED` completes its intent |
-| Customer retried the same cart (two uncaptured authorizations, or an authorization then a pending re-order) | one purchase intent, one finding about the latest attempt; one figure at most |
-| Customer re-ordered the same items and paid (before or after, within the window) | the paid attempt completes that one intent (one-to-one, nearest in time) |
+| Customer retried the same cart (two uncaptured authorizations, or an authorization then a pending re-order) | one purchase intent, one finding; the figure is the largest still-capturable authorization (one cart), the other attempts are named as evidence |
+| Customer re-ordered the same items and paid after the failure (within 7 days) | the paid order completes the one attempt nearest before it; another capturable authorization of the intent keeps an ESTIMATED figure |
+| A paid order of the same items created BEFORE the failure | completes nothing (AEGIS r2 item 3) |
+| Retry with an added item or a changed price (shares a sku, within the window) | the later figure is ESTIMATED "may be the same cart" |
 | Same items split over lines differently (1 + 1 vs 2) | the same items (quantities summed per sku, unit price, currency) |
 | Customer re-ordered with different items, quantities or a changed price | NOT recognised: the old order is still reported (stated false positive; fixing it needs the customer link, below) |
 | Authorization older than `authorized_observed_max_age_days` | finding kept, no figure: "authorization likely expired; recapture not assumed" |
-| A different customer bought the same items soon after | suppresses a real finding (stated false negative, conservative direction) |
+| A different customer bought the same items soon after | completes one attempt created before it (stated false negative for that attempt); other authorizations keep an ESTIMATED figure |
+| Two customers' authorizations of the same items within the window | one intent, one figure (a lower bound); the text gives the authorization count and says they may be different customers |
+| Non-USD or unreadable order among the attempts | left out before grouping; the report's "NOT COVERED: N orders ... excluded" line discloses it |
 | Merchant captures on fulfilment (pre-orders, made-to-order) | an `authorized` order of 3+ days is still reported: the authorization can lapse before fulfilment; the cause says capture is merchant-controlled |
 | Manual payment methods (bank deposit, cash on delivery) | `pending` for days is normal for them; the 7-day default and the per-request threshold are the control |
 | Voided on purpose (fraud, stock-out) but the order left open | reported with cause certainty UNCERTAIN; the text says a void is often deliberate |

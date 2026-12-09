@@ -4,14 +4,16 @@ Reads only fields ``ORDERS_QUERY`` already fetches (ADR 0020 section 4); asks Sh
 the service's payment-check switch is on (``RR_STORE_PAYMENT_CHECKS_ENABLED=1``, default off).
 
 Kept per order in a checked state: its id, created time, payment state, the merchandise amount after recorded
-discounts (or why there is no exact one), its role in its purchase intent (same-items attempts grouped so one cart is
-reported at most once) and the created time of the paid attempt matched to that intent, if any and later.
-No customer, name, email, phone, address or item text other than what the signature compares in memory is kept.
+discounts (or why there is no exact one), opaque keys of its items (the whole signature, and each sku: hashes, so no
+item text is kept) and, when a paid order of the same items created after it was matched to it, that order's created
+time. The check groups attempts into purchase intents from those keys at ``as_of`` (agents/failed_payments.py).
+No customer, name, email, phone or address is read or kept.
 """
 
 from __future__ import annotations
 
-import bisect
+import hashlib
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -20,7 +22,8 @@ from decimal import Decimal, InvalidOperation
 from pydantic import ValidationError
 
 from zbm_schema.money import MAX_MONEY
-from zbm_schema.payments import AmountBasis, FailedPaymentRules, IntentRole, OrderPaymentState, PaymentState
+from zbm_schema.payments import (ITEM_KEY_CHARS, AmountBasis, FailedPaymentRules, IntentRole, OrderPaymentState,
+                                 PaymentState)
 
 from . import shopify_models as m
 
@@ -30,8 +33,9 @@ CHECKED_STATES = {"AUTHORIZED": PaymentState.AUTHORIZED, "PENDING": PaymentState
 # A purchase the customer completed and kept at least in part. A fully REFUNDED order is not one: the money went back,
 # so it completes no earlier attempt (AEGIS r1 item 3c).
 COMPLETED_STATES = frozenset({"PAID", "PARTIALLY_REFUNDED"})
-# Purchase intents are formed at the read with the check's default re-order window (docs/rr/failed-payments.md).
-PURCHASE_INTENT_WINDOW_DAYS = FailedPaymentRules().reorder_window_days
+# A paid order completes an attempt created at most this long before it: the check's default re-order window, fixed at
+# the read (the read does not know a later request's rules). docs/rr/failed-payments.md "Purchase intents".
+PAID_MATCH_WINDOW_DAYS = FailedPaymentRules().reorder_window_days
 AGENT_ID = "failed-payments-v1"
 COVERAGE_WHY = ("orders in authorized, pending, partially paid, expired and voided payment states are read from the "
                 "store (id, date, status, item prices); the outstanding balance, the customer and payment attempts are "
@@ -120,11 +124,12 @@ def _first_copies(nodes: list) -> set[int]:
 
 @dataclass(frozen=True)
 class _Attempt:
-    """One order of a purchase-intent computation: its position in the read, created time and id."""
+    """One order in the paid-order matching: its created time, its id and, for an uncompleted attempt, its position in
+    the records list."""
 
-    pos: int
     at: datetime
     oid: str
+    index: int = -1          # -1 for a paid order
 
     @property
     def key(self) -> tuple[datetime, int, str]:
@@ -133,92 +138,75 @@ class _Attempt:
         return self.at, len(self.oid), self.oid
 
 
-def _by_signature(nodes: list, first: set[int]) -> tuple[dict[Signature, list[_Attempt]],
-                                                         dict[Signature, list[_Attempt]]]:
-    """(uncompleted attempts, paid attempts) per signature, each sorted by time. Both: first copies, not test, not
-    cancelled. Uncompleted: a checked payment state, any currency (an attempt left out of the records still joins its
-    purchase). Paid: PAID or PARTIALLY_REFUNDED; a fully REFUNDED order is neither (the money went back)."""
-    open_: dict[Signature, list[_Attempt]] = defaultdict(list)
+def _key(domain: str, text: str) -> str:
+    """An opaque, fixed-length key for ``text`` (lower-case hex): equal inputs give equal keys; no item text kept."""
+    return hashlib.sha256(f"{domain}\x00{text}".encode()).hexdigest()[:ITEM_KEY_CHARS]
+
+
+def _items_keys(sig: Signature | None) -> tuple[str | None, list[str]]:
+    """(the key of the whole signature, the sorted distinct keys of its non-empty skus)."""
+    if sig is None:
+        return None, []
+    items = _key("fp-items-v1", json.dumps(sig, separators=(",", ":")))
+    return items, sorted({_key("fp-sku-v1", sku) for sku, _, _, _ in sig if sku})
+
+
+def _paid_by_signature(nodes: list, first: set[int]) -> dict[Signature, list[_Attempt]]:
+    """Paid orders (PAID or PARTIALLY_REFUNDED; first copies, not test, not cancelled, any currency) per signature.
+    A fully REFUNDED order is not one: the money went back (AEGIS r1 item 3c)."""
     paid: dict[Signature, list[_Attempt]] = defaultdict(list)
     for i, n in enumerate(nodes):
         if i not in first or n.test or n.cancelledAt is not None:
             continue
-        status = n.displayFinancialStatus or ""
-        target = open_ if status in CHECKED_STATES else paid if status in COMPLETED_STATES else None
-        if target is None:
+        if (n.displayFinancialStatus or "") not in COMPLETED_STATES:
             continue
         sig = _signature(n)
         if sig is not None:
-            target[sig].append(_Attempt(i, n.createdAt, n.legacyResourceId))
-    for group in (*open_.values(), *paid.values()):
-        group.sort(key=lambda a: a.key)
-    return open_, paid
+            paid[sig].append(_Attempt(n.createdAt, n.legacyResourceId))
+    return paid
 
 
-def _chain(attempts: list[_Attempt], window: timedelta) -> list[list[_Attempt]]:
-    """Time-sorted attempts -> purchase intents: an attempt within ``window`` of the previous one joins its intent.
-    Chaining merges rather than splits a retry sequence, so one cart is never counted twice (AEGIS r1 item 1)."""
-    intents: list[list[_Attempt]] = []
-    for a in attempts:
-        if intents and a.at - intents[-1][-1].at <= window:
-            intents[-1].append(a)
-        else:
-            intents.append([a])
-    return intents
+def _match_paid(attempts: list[_Attempt], paid: list[_Attempt], window: timedelta) -> dict[int, datetime]:
+    """Record index -> created time of the paid order matched to that attempt (AEGIS r2 items 3 and 4).
 
-
-def _match_paid(intents: list[list[_Attempt]], paid: list[_Attempt], window: timedelta) -> dict[int, _Attempt]:
-    """One-to-one: each paid attempt completes at most ONE intent, the one with the member nearest in time within
-    ``window`` (a tie goes to the intent before the paid attempt, a re-order of it). Pairs are taken nearest first.
-    Intents are separated by more than ``window``, so a paid attempt has at most two candidates (AEGIS r1 item 3a)."""
-    times = [a.at for intent in intents for a in intent]
-    owner = [k for k, intent in enumerate(intents) for _ in intent]
-    pairs = []
-    for p in paid:
-        j = bisect.bisect_right(times, p.at)
-        for idx in (j - 1, j):
-            if 0 <= idx < len(times) and abs(p.at - times[idx]) <= window:
-                after = 0 if p.at >= times[idx] else 1          # 0: the paid attempt came after the member
-                pairs.append((abs(p.at - times[idx]), after, p.key, owner[idx], p))
-    pairs.sort(key=lambda t: t[:4])
-    matched: dict[int, _Attempt] = {}
-    used: set[int] = set()
-    for _, _, _, k, p in pairs:
-        if k not in matched and p.pos not in used:
-            matched[k] = p
-            used.add(p.pos)
+    Each paid order completes at most ONE attempt: the unmatched attempt created nearest BEFORE it, within ``window``
+    (inclusive). A paid order created before every attempt completes nothing; one at the same instant as an attempt
+    is not after it. One linear walk over both lists in time order (paid first on equal times): the stack holds the
+    unmatched attempts seen so far, newest on top."""
+    events = [(a.at, 1, a.key, a) for a in attempts] + [(p.at, 0, p.key, p) for p in paid]
+    events.sort(key=lambda t: t[:3])
+    stack: list[_Attempt] = []
+    matched: dict[int, datetime] = {}
+    for _, is_attempt, _, e in events:
+        if is_attempt:
+            stack.append(e)
+        elif stack and stack[-1].at < e.at and e.at - stack[-1].at <= window:
+            matched[stack.pop().index] = e.at
     return matched
 
 
-def _intent_roles(nodes: list, first: set[int]) -> dict[int, tuple[IntentRole, datetime | None]]:
-    """Read position -> (intent role, matched paid time when after the order) for every grouped uncompleted
-    attempt. An order with no signature is in no group and keeps the default role (only attempt)."""
-    window = timedelta(days=PURCHASE_INTENT_WINDOW_DAYS)
-    open_, paid = _by_signature(nodes, first)
-    roles: dict[int, tuple[IntentRole, datetime | None]] = {}
-    for sig, attempts in open_.items():
-        intents = _chain(attempts, window)
-        matched = _match_paid(intents, paid.get(sig, []), window)
-        for k, intent in enumerate(intents):
-            p = matched.get(k)
-            for a in intent:
-                if p is not None:
-                    roles[a.pos] = (IntentRole.COMPLETED_BY_PAID, p.at if p.at > a.at else None)
-                elif len(intent) == 1:
-                    roles[a.pos] = (IntentRole.ONLY_ATTEMPT, None)
-                else:
-                    last = a is intent[-1]
-                    roles[a.pos] = (IntentRole.LATEST_ATTEMPT if last else IntentRole.EARLIER_ATTEMPT, None)
-    return roles
+def _complete(records: list[tuple[OrderPaymentState, Signature | None]],
+              paid: dict[Signature, list[_Attempt]]) -> list[OrderPaymentState]:
+    """The records with a matched paid order marked (``completed_by_paid`` and its time). Only records join: an order
+    left out of the records (non-USD, test, cancelled, refused) is never an attempt (AEGIS r2 item 2)."""
+    window = timedelta(days=PAID_MATCH_WINDOW_DAYS)
+    attempts: dict[Signature, list[_Attempt]] = defaultdict(list)
+    for k, (rec, sig) in enumerate(records):
+        if sig is not None:
+            attempts[sig].append(_Attempt(rec.placed_at, rec.order_id, k))
+    out = [rec for rec, _ in records]
+    for sig, group in attempts.items():
+        for k, at in _match_paid(group, paid.get(sig, []), window).items():
+            out[k] = out[k].model_copy(update={"same_items_paid_at": at,
+                                               "intent_role": IntentRole.COMPLETED_BY_PAID})
+    return out
 
 
 def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
     """(one record per order in a checked payment state, aggregate counts for the coverage note)."""
     first = _first_copies(nodes)
-    roles = _intent_roles(nodes, first)
-    records: list[OrderPaymentState] = []
+    built: list[tuple[OrderPaymentState, Signature | None]] = []
     left_out: Counter = Counter()
-    by_status: Counter = Counter()
     for i, n in enumerate(nodes):
         state = CHECKED_STATES.get(n.displayFinancialStatus or "")
         if state is None:
@@ -236,16 +224,18 @@ def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
             left_out["money_format_or_currency"] += 1
             continue
         basis, net = _merchandise_net(n)
-        role, paid_at = roles.get(i, (IntentRole.ONLY_ATTEMPT, None))
+        sig = _signature(n)
+        items_key, sku_keys = _items_keys(sig)
         try:
             record = OrderPaymentState(order_id=f"shopify-order-{n.legacyResourceId}", placed_at=n.createdAt,
                                        financial_status=state, amount_basis=basis, merchandise_net_usd=net,
-                                       same_items_paid_at=paid_at, intent_role=role)
+                                       items_key=items_key, sku_keys=sku_keys)
         except (ValidationError, ValueError):
             left_out["schema_refused"] += 1      # one order the record cannot hold never fails the whole read
             continue
-        records.append(record)
-        by_status[state.value] += 1
+        built.append((record, sig))
+    records = _complete(built, _paid_by_signature(nodes, first))
+    by_status = Counter(r.financial_status.value for r in records)
     counts = {
         "orders_checked": len(records),
         "by_status": dict(sorted(by_status.items())),

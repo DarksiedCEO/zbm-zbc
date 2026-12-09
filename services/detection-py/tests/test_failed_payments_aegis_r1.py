@@ -4,9 +4,11 @@ fake Shopify -> POST /stores/sync -> POST /stores/snapshot -> POST /agents/faile
 rr_report.build_report / render_markdown. Fake orders only, no network.
 
 Rule under test (docs/rr/failed-payments.md "Purchase intents"): an OBSERVED figure never overstates recoverable
-money. Same-items attempts within the re-order window are one purchase intent with at most one finding; a paid
-attempt completes at most one intent (nearest in time); a fully refunded order completes nothing; an authorization
-older than ``authorized_observed_max_age_days`` (default 7) keeps its finding but loses its figure.
+money. Same-items attempts within the grouping window are one purchase intent with at most one finding; a fully
+refunded order completes nothing; an authorization older than ``authorized_observed_max_age_days`` (default 7) keeps
+its finding but loses its figure. AEGIS round 2 (80ea519) reversed three round-1 rules these tests had pinned
+(reporting by the latest attempt, a paid order before the failure completing it, one paid order completing a whole
+intent); those tests now pin the round-2 rules and say so. Round-2 cases: test_failed_payments_aegis_r2.py.
 """
 
 from __future__ import annotations
@@ -97,8 +99,10 @@ def test_p3_c1_two_uncaptured_authorizations_of_one_cart_count_once(client, tmp_
     assert summary(findings) == [("shopify-order-5002", "OBSERVED", "120.00")]     # the latest attempt only
     assert row["observed_usd_in_window"] == "120.00" and row["findings"] == 1
     assert row["markdown"].count("evidence OBSERVED · labels observed/medium · quotable") == 1
-    assert roles(snap) == {"shopify-order-5002": "latest_attempt", "shopify-order-5001": "earlier_attempt"}
-    assert "reported once for all of them" in findings[0]["cause_description"]
+    # AEGIS r2: roles no longer carry position; the cause names the other attempt and the authorization count.
+    assert roles(snap) == {"shopify-order-5002": "open", "shopify-order-5001": "open"}
+    assert "2 uncaptured authorizations, possibly different customers" in findings[0]["cause_description"]
+    assert "shopify-order-5001" in findings[0]["cause_description"]
 
 
 def test_p3_c1_exact_probe_ages_give_one_finding_and_no_double_count(client, tmp_path, monkeypatch):
@@ -126,11 +130,12 @@ def test_c2_a_pending_original_and_an_authorized_retry_report_the_retry(client, 
     assert row["observed_usd_in_window"] == "120.00"
 
 
-def test_the_intent_waits_while_its_latest_attempt_is_too_young(client, tmp_path, monkeypatch):
+def test_a_too_young_later_attempt_never_hides_a_capturable_one(client, tmp_path, monkeypatch):
+    # AEGIS r2 HIGH 1 (U3) reverses the round-1 rule "the intent waits while its latest attempt is too young".
     orders = [order(2, lines=CART, status="AUTHORIZED", created=d(1)),
               order(1, lines=CART, status="AUTHORIZED", created=d(5))]
     _, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert findings == []          # the customer is mid-retry; the earlier attempt is never reported on its own
+    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00")]
 
 
 def test_attempts_chain_through_the_window_and_split_past_it(client, tmp_path, monkeypatch):
@@ -147,32 +152,36 @@ def test_attempts_chain_through_the_window_and_split_past_it(client, tmp_path, m
     assert row["observed_usd_in_window"] == "120.00"
 
 
-def test_c3_one_paid_attempt_in_the_intent_suppresses_the_whole_intent(client, tmp_path, monkeypatch):
+def test_c3_one_paid_order_completes_one_attempt_not_the_whole_intent(client, tmp_path, monkeypatch):
+    # AEGIS r2 item 4 reverses the round-1 rule "one paid attempt suppresses the whole intent".
     orders = [order(3, lines=CART, status="PAID", created=d(8)),
               order(2, lines=CART, status="AUTHORIZED", created=d(9)),
               order(1, lines=CART, status="AUTHORIZED", created=d(10))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert findings == [] and row["observed_usd_in_window"] is None
-    assert set(roles(snap).values()) == {"completed_by_paid"}
+    assert summary(findings) == [("shopify-order-5001", "UNKNOWN", None)]      # 10 days: lapsed, no figure
+    assert row["observed_usd_in_window"] is None
+    assert roles(snap) == {"shopify-order-5002": "completed_by_paid", "shopify-order-5001": "open"}
 
 
-def test_a_paid_attempt_before_the_failed_one_also_completes_its_intent(client, tmp_path, monkeypatch):
+def test_a_paid_order_before_the_failed_one_completes_nothing(client, tmp_path, monkeypatch):
+    # AEGIS r2 item 3 (U2a) reverses the round-1 rule "a paid attempt before the failed one completes its intent".
     orders = [order(2, lines=CART, status="AUTHORIZED", created=d(4)),
               order(1, lines=CART, status="PAID", created=d(5))]
     snap, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert findings == []
-    assert snap["payments"][0]["same_items_paid_at"] is None        # the paid attempt was not after this order
+    assert summary(findings) == [("shopify-order-5002", "OBSERVED", "120.00")]
+    assert snap["payments"][0]["same_items_paid_at"] is None
 
 
 # ---- item 3a: one paid order completes at most one intent, the nearest in time --------------------------------
 
-def test_one_paid_order_completes_only_the_nearest_intent(client, tmp_path, monkeypatch):
+def test_one_paid_order_completes_only_the_attempt_nearest_before_it(client, tmp_path, monkeypatch):
+    # AEGIS r2 items 3 and 4 (U6): a paid order completes the attempt nearest BEFORE it, never one created after it.
     orders = [order(1, lines=CART, status="AUTHORIZED", created=d(16)),
               order(2, lines=CART, status="PAID", created=d(10)),       # 6 days after 5001, 3 days before 5003
               order(3, lines=CART, status="AUTHORIZED", created=d(7))]  # 9 days after 5001: a separate intent
     snap, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "UNKNOWN", None)]
-    assert roles(snap) == {"shopify-order-5001": "only_attempt", "shopify-order-5003": "completed_by_paid"}
+    assert summary(findings) == [("shopify-order-5003", "OBSERVED", "120.00")]
+    assert roles(snap) == {"shopify-order-5001": "completed_by_paid", "shopify-order-5003": "open"}
 
 
 def test_a_tie_goes_to_the_intent_before_the_paid_order(client, tmp_path, monkeypatch):
@@ -184,13 +193,15 @@ def test_a_tie_goes_to_the_intent_before_the_paid_order(client, tmp_path, monkey
     assert row["observed_usd_in_window"] == "120.00"
 
 
-def test_two_paid_orders_complete_two_intents(client, tmp_path, monkeypatch):
+def test_two_paid_orders_after_one_attempt_complete_only_that_attempt(client, tmp_path, monkeypatch):
     orders = [order(1, lines=CART, status="AUTHORIZED", created=d(15)),
               order(2, lines=CART, status="PAID", created=d(10)),
               order(4, lines=CART, status="PARTIALLY_REFUNDED", created=d(9), refunded="10.00"),
               order(3, lines=CART, status="AUTHORIZED", created=d(5))]
     _, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert findings == []
+    # AEGIS r2 item 3: both paid orders come after 5001; the second has no unmatched attempt before it, and 5003
+    # (created after both) is not completed by either.
+    assert summary(findings) == [("shopify-order-5003", "OBSERVED", "120.00")]
 
 
 # ---- item 3b: quantities summed per (sku, unit price, currency) -----------------------------------------------
@@ -327,5 +338,7 @@ def test_intents_do_not_depend_on_the_order_of_the_read(client, tmp_path, monkey
         got = (summary(findings), roles(snap))
         want = want or got
         assert got == want
-    assert want[0] == [("shopify-order-5001", "UNKNOWN", None)]
-    assert want[1]["shopify-order-5003"] == "completed_by_paid"
+    # AEGIS r2: 5002 (paid) completes 5001 (nearest before it); 5003-5005 are one intent; 5004 and 5005 share an
+    # instant and the order id decides which one the figure is reported on.
+    assert want[0] == [("shopify-order-5005", "OBSERVED", "120.00")]
+    assert want[1]["shopify-order-5001"] == "completed_by_paid" and want[1]["shopify-order-5003"] == "open"

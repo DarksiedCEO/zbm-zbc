@@ -46,6 +46,10 @@ PAYMENT_AGENT_TITLES = {
 # Checks whose figures are never projected to a year: an uncaptured authorization is a state at the store read, not
 # a rate over the window, so "x 365 / window days" would invent revenue.
 NO_PROJECTION_AGENTS = frozenset({"failed-payments-v1"})
+# coverage.payments.left_out reasons that drop an unpaid order the check could not read (a test, cancelled or
+# duplicate copy is not a failure the store has, so it is only counted).
+UNREAD_PAYMENT_REASONS = {"money_format_or_currency": "non-USD or unreadable money",
+                          "schema_refused": "a record the check could not hold"}
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
@@ -330,7 +334,15 @@ def _payment_lines(pc: dict | None) -> list[str]:
             f"{' (' + _md(parts) + ')' if parts else ''}.")
     if n(pc.get("without_exact_amount")):
         line += f" {n(pc.get('without_exact_amount'))} of them have no exact amount and get no dollar figure."
-    return [line]
+    lines = [line]
+    # AEGIS r2 item 2: an unpaid order the check could not read is disclosed, never silently dropped.
+    left_out = pc.get("left_out") if isinstance(pc.get("left_out"), dict) else {}
+    unread = {k: n(left_out.get(k)) for k in UNREAD_PAYMENT_REASONS if n(left_out.get(k))}
+    if unread:
+        why = ", ".join(f"{v} {UNREAD_PAYMENT_REASONS[k]}" for k, v in unread.items())
+        lines.append(f"- NOT COVERED: {sum(unread.values())} orders whose payment had not completed were excluded "
+                     f"({why}); any failed payment among them is not in the findings.")
+    return lines
 
 
 def report_from_file(path: str) -> tuple[dict, str]:
