@@ -130,7 +130,7 @@ class Disclosure(m.Strict):
     completed: Literal[True]
 
 
-class RecordingStart(m.Strict):
+class StartRecordingBody(m.Strict):
     request_id: m.Id
     client_id: ClientId
 
@@ -205,7 +205,7 @@ def install(app: FastAPI, fd: FrontDesk, desk: CallDesk, auth: list, caller: Cal
         return desk.recording_disclosure(who, _path_id(call_id), body)
 
     @app.post(base + "/calls/{call_id}/recording/start", dependencies=auth)
-    def recording_start(call_id: str, req: dict = Depends(strict_body(RecordingStart)),
+    def recording_start(call_id: str, req: dict = Depends(strict_body(StartRecordingBody)),
                         who: str = Depends(caller("voice_gateway"))) -> dict:
         return desk.recording_start(who, _path_id(call_id), req)
 
