@@ -1,0 +1,28 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "a8135761eae8467f446b2459a0c31fa193050014",
+  "min_timeout": 60,
+  "modules": [
+   "src/rr_recheck.py",
+   "src/rr_recheck_ledger.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_rr_recheck_e2e.py",
+   "tests/test_rr_recheck_race.py",
+   "tests/test_rr_recheck_restart.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
