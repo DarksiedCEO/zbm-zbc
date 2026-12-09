@@ -485,3 +485,43 @@ def test_fixer_module_has_no_network_or_write_client():
         assert banned not in text, banned
     assert bsf.AGENT_ID == "broken-store-flows-v1"
     assert copy.deepcopy(rr_fix.LIVE_ENABLED) is False
+
+
+@pytest.mark.parametrize("held", [b"not json", b"[]", b'{"client_id": "acme", "catalog": {"products": 1}}',
+                                  b'{"client_id": "someone-else", "catalog": {}}'])
+def test_a_malformed_or_foreign_held_snapshot_is_refused_not_a_500(world, monkeypatch, held):
+    monkeypatch.setattr(world.store, "snapshot", lambda client_id: held)
+    r = world.http.post("/revenue-recovery/fix-plans", headers=AUTH,
+                        json={"client_id": "acme", "finding_id": "rrf1-" + "0" * 40})
+    assert r.status_code == 409 and _code(r) == "SNAPSHOT_HAS_NO_CATALOG"
+
+
+def test_unknown_client_ids_leave_no_state(world):
+    for i in range(50):
+        world.http.get(f"/revenue-recovery/fix-plans/rrfp1-{'0' * 40}?client_id=ghost-{i}", headers=AUTH)
+        world.http.post("/revenue-recovery/fix-plans/approve", headers=BOTH, json={
+            "client_id": f"ghost-{i}", "plan_id": "rrfp1-" + "1" * 40, "plan_sha256": "2" * 64, "approver": "op-a"})
+        world.http.post("/revenue-recovery/fix-plans/undo", headers=AUTH,
+                        json={"client_id": f"ghost-{i}", "plan_id": "rrfp1-" + "1" * 40})
+        world.http.post("/revenue-recovery/fix-plans", headers=AUTH,
+                        json={"client_id": f"ghost-{i}", "finding_id": "rrf1-" + "0" * 40})
+    assert set(world.fixer._clients) <= {"acme"}
+
+
+def test_going_back_to_an_earlier_choice_revives_it_for_a_fresh_approval(world):
+    fid = world.findings()["shopify-menu-item-4005"]["finding_id"]
+    a = world.plan(fid, {"s1": "set_status_active"})["plan"]
+    first = world.approve(a)["approval"]
+    b = world.plan(fid, {"s1": "set_status_unlisted"})["plan"]
+    again = world.plan(fid, {"s1": "set_status_active"})                # the reviewer goes back to A
+    assert again["plan"] == a and again["state"] == "ready" and again["approval_void"] is True
+    assert world.approve(b, expect=409)["detail"]["code"] == "PLAN_STATE"   # B is superseded now
+    view = world.approve(a, approver="op-b")
+    assert view["state"] == "approved" and view["approval_void"] is False
+    assert view["voided_approvals"] == [first] and view["approval"]["approver"] == "op-b"
+    ids = [e["event_id"] for e in world.ledger.events]
+    assert len(ids) == len(set(ids))                                   # no ledger event id is reused
+    assert [e["event_type"] for e in world.ledger.events if a["plan_id"] in e["event_id"]] == [
+        "rr_fix_plan_created", "rr_fix_plan_approved", "rr_fix_approval_voided", "rr_fix_plan_reselected",
+        "rr_fix_plan_approved"]
+    world.applied(a)

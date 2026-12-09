@@ -11,7 +11,9 @@ Actions, each under the client's own lock (clients never wait on each other):
   replay (the stored plan, ``replayed``). Same plan idempotency key with a different body: PLAN_KEY_CONFLICT. A new plan
   for a finding whose current plan differs SUPERSEDES it: the old plan's approval, if any, is voided first
   (``rr_fix_approval_voided``); a finding whose plan was applied and not undone refuses a new plan
-  (FINDING_HAS_APPLIED_PLAN).
+  (FINDING_HAS_APPLIED_PLAN). Asking again for a plan a later one superseded RE-SELECTS it
+  (``rr_fix_plan_reselected``): current again, ``ready``, needing a fresh approval. Only this action creates
+  per-client state, and only after the client's held snapshot was read.
 - ``approve(client, plan_id, plan_sha256, approver, token)``: deny by default. The approval token
   (``rr_fix.gate``) first; then the plan must exist for this client, hash to ``plan_sha256``, be ``ready`` (no open
   decision, at least one change), have no change already recorded as applied under another plan, and match the
@@ -76,6 +78,12 @@ class _Entry:
     approval: dict | None = None
     approval_void: bool = False
     applied: dict | None = None
+    voided_approvals: list[dict] = field(default_factory=list)   # earlier approvals, voided (history)
+    reselections: int = 0
+
+    @property
+    def approvals_made(self) -> int:
+        return len(self.voided_approvals) + (1 if self.approval is not None else 0)
 
 
 @dataclass
@@ -113,8 +121,18 @@ class FixPlanService:
 
     # ---- plumbing ------------------------------------------------------------------------------------------
     def _client(self, client_id: str) -> _Client:
+        """The client's state, created. Only ``create_plan`` calls this, and only after the client's held snapshot
+        was read, so a client id with no store never leaves state behind."""
         with self._guard:
             return self._clients.setdefault(client_id, _Client())
+
+    def _existing(self, client_id: str) -> _Client:
+        """The client's state, or PLAN_NOT_FOUND (never created here: unknown ids must not grow memory)."""
+        with self._guard:
+            st = self._clients.get(client_id)
+        if st is None:
+            raise FixError("PLAN_NOT_FOUND")
+        return st
 
     def _reserve(self, st: _Client) -> None:
         with self._guard:
@@ -142,10 +160,14 @@ class FixPlanService:
 
     def _catalog(self, client_id: str) -> tuple[StoreCatalog, str]:
         """The held snapshot's catalog and snapshot id. StoreError (from the connector) propagates unchanged."""
-        snap = json.loads(self._store.snapshot(client_id))
-        if snap.get("client_id") != client_id or snap.get("catalog") is None:
-            raise FixError("SNAPSHOT_HAS_NO_CATALOG")
-        catalog = StoreCatalog.model_validate_json(P.canonical(snap["catalog"]))
+        raw = self._store.snapshot(client_id)
+        try:
+            snap = json.loads(raw)
+            if type(snap) is not dict or snap.get("client_id") != client_id or snap.get("catalog") is None:
+                raise ValueError("no catalog for this client")
+            catalog = StoreCatalog.model_validate_json(P.canonical(snap["catalog"]))
+        except ValueError:                      # json and pydantic errors are ValueErrors: refused, never a 500
+            raise FixError("SNAPSHOT_HAS_NO_CATALOG") from None
         return catalog, str(snap.get("snapshot_id"))
 
     @staticmethod
@@ -164,7 +186,8 @@ class FixPlanService:
     def _view(st: _Client, entry: _Entry) -> dict:
         pid = entry.plan["plan_id"]
         return {"plan": entry.plan, "state": entry.state, "source_snapshot_id": entry.source_snapshot_id,
-                "approval": entry.approval, "approval_void": entry.approval_void, "applied": entry.applied,
+                "approval": entry.approval, "approval_void": entry.approval_void,
+                "voided_approvals": list(entry.voided_approvals), "applied": entry.applied,
                 "audit": [a for a in st.audit if a["plan_id"] == pid]}
 
     def _store_plan(self, st: _Client, plan: dict, snapshot_id: str, event_type: str) -> _Entry:
@@ -194,7 +217,7 @@ class FixPlanService:
         """Supersede a plan; an approval it holds is voided, on the ledger first."""
         if entry.approval is not None and not entry.approval_void:
             pid = entry.plan["plan_id"]
-            self._record(st, entry.plan["client_id"], pid, "voided", "rr_fix_approval_voided",
+            self._record(st, entry.plan["client_id"], pid, f"voided.{entry.approvals_made}", "rr_fix_approval_voided",
                          {"plan_id": pid, "approval_id": entry.approval["approval_id"],
                           "superseded_by": superseded_by, "reason": "superseded"},
                          f"rrx1 approval voided client={entry.plan['client_id']} plan={pid} by={superseded_by}")
@@ -204,6 +227,7 @@ class FixPlanService:
     # ---- create ----------------------------------------------------------------------------------------------
     def create_plan(self, client_id: str, finding_id: str, choices: dict[str, str]) -> tuple[dict, bool]:
         """A fix plan for one finding the held snapshot reproduces. Returns (view, replayed)."""
+        self._catalog(client_id)                # refuses an unknown or catalog-less client before any state exists
         st = self._client(client_id)
         with st.lock:
             catalog, snapshot_id = self._catalog(client_id)
@@ -215,20 +239,35 @@ class FixPlanService:
             except P.PlanInputError as e:
                 raise FixError(e.code) from None
             existing = st.keys.get(plan["idempotency_key"])
-            if existing is not None:
-                entry = st.plans[existing]
-                if entry.plan != plan:
-                    raise FixError("PLAN_KEY_CONFLICT")
-                return self._view(st, entry), True
+            if existing is not None and st.plans[existing].plan != plan:
+                raise FixError("PLAN_KEY_CONFLICT")
+            if existing is not None and st.plans[existing].state != "superseded":
+                return self._view(st, st.plans[existing]), True
             current_id = st.current_fix.get(finding_id)
             current = st.plans.get(current_id) if current_id else None
             if current is not None and current.state == "applied":
                 raise FixError("FINDING_HAS_APPLIED_PLAN")
             if current is not None and current.state in ("draft", "ready", "approved"):
                 self._void(st, current, plan["plan_id"])
-            entry = self._store_plan(st, plan, snapshot_id, "rr_fix_plan_created")
+            if existing is not None:
+                entry = self._reselect(st, st.plans[existing], snapshot_id)
+            else:
+                entry = self._store_plan(st, plan, snapshot_id, "rr_fix_plan_created")
             st.current_fix[finding_id] = plan["plan_id"]
             return self._view(st, entry), False
+
+    def _reselect(self, st: _Client, entry: _Entry, snapshot_id: str) -> _Entry:
+        """The reviewer went back to a plan a later one superseded: it is current again and needs a fresh approval
+        (its earlier approval stays void, in ``voided_approvals``)."""
+        plan = entry.plan
+        n = entry.reselections + 1
+        self._record(st, plan["client_id"], plan["plan_id"], f"reselected.{n}", "rr_fix_plan_reselected",
+                     {"plan_id": plan["plan_id"], "plan_sha256": plan["plan_sha256"], "source_snapshot_id": snapshot_id,
+                      "reselection": n},
+                     f"rrx1 reselected client={plan['client_id']} plan={plan['plan_id']} n={n}")
+        entry.reselections, entry.source_snapshot_id = n, snapshot_id
+        entry.state = "ready" if plan["approvable"] else "draft"
+        return entry
 
     # ---- approve ---------------------------------------------------------------------------------------------
     def _check_store_now(self, client_id: str, plan: dict) -> None:
@@ -246,7 +285,7 @@ class FixPlanService:
                 token: str | None) -> tuple[dict, bool]:
         """Approve a ready plan for exactly ``plan_sha256``. Returns (view, replayed)."""
         self._gate.verify(token)
-        st = self._client(client_id)
+        st = self._existing(client_id)
         with st.lock:
             entry = self._entry(st, plan_id, plan_sha256)
             if entry.approval is not None and not entry.approval_void:
@@ -267,9 +306,12 @@ class FixPlanService:
                             {"plan_sha256": plan_sha256, "approver": approver, "approved_at": approved_at}))[:40],
                         "plan_id": plan_id, "plan_sha256": plan_sha256, "client_id": client_id,
                         "approver": approver, "approved_at": approved_at}
-            self._record(st, client_id, plan_id, "approved", "rr_fix_plan_approved", approval,
-                         f"rrx1 approved client={client_id} plan={plan_id} approver={approver} at={approved_at}")
-            entry.approval, entry.state = approval, "approved"
+            self._record(st, client_id, plan_id, f"approved.{entry.approvals_made + 1}", "rr_fix_plan_approved",
+                         approval, f"rrx1 approved client={client_id} plan={plan_id} approver={approver} "
+                                   f"at={approved_at}")
+            if entry.approval is not None:
+                entry.voided_approvals.append(entry.approval)
+            entry.approval, entry.approval_void, entry.state = approval, False, "approved"
             return self._view(st, entry), False
 
     # ---- applied by a person -------------------------------------------------------------------------------
@@ -290,7 +332,7 @@ class FixPlanService:
                        applied_at: datetime, token: str | None) -> tuple[dict, bool]:
         """Record that a person applied an approved plan. Returns (view with ``recheck_fix``, replayed)."""
         self._gate.verify(token)
-        st = self._client(client_id)
+        st = self._existing(client_id)
         with st.lock:
             entry = self._entry(st, plan_id, plan_sha256)
             body = {"plan_id": plan_id, "applied_by": applied_by, "applied_at": _iso(applied_at)}
@@ -331,7 +373,7 @@ class FixPlanService:
     # ---- undo ------------------------------------------------------------------------------------------------
     def plan_undo(self, client_id: str, plan_id: str) -> tuple[dict, bool]:
         """The exact reverse plan of an applied fix plan. Returns (view, replayed)."""
-        st = self._client(client_id)
+        st = self._existing(client_id)
         with st.lock:
             entry = self._entry(st, plan_id)
             if entry.plan["kind"] != "fix" or entry.state not in ("applied", "undone"):
@@ -350,7 +392,7 @@ class FixPlanService:
     # ---- read ------------------------------------------------------------------------------------------------
     def get(self, client_id: str, plan_id: str) -> dict:
         """The plan, its state, approval, applied record and audit entries. Never reads the store."""
-        st = self._client(client_id)
+        st = self._existing(client_id)
         with st.lock:
             entry = self._entry(st, plan_id)
             return self._applied_view(st, entry) if entry.applied else self._view(st, entry)
