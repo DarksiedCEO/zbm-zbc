@@ -48,6 +48,11 @@ Rules (spec v0.1, the Nov 26 spec-freeze rulings, ADR 0014):
 - Marketing needs express written consent. An informational reply to the person who contacted the business does not,
   but every block above still applies to it.
 
+Timestamps are trusted as given (Lane F finding F-02): the keeper orders purely by ``t``, so a send stamped before
+an opt-out it actually followed is allowed. Every live caller must stamp through the front desk (frontdesk.FrontDesk:
+receipts and sends stamped by the service, per number never earlier than the last stamp on file; opt-ins from their
+capture time minus a skew allowance). Never feed the keeper gateway or provider timestamps directly.
+
 Consent is held per (client, number): a STOP sent to one client's number never silently governs another client's
 texts, and one client's consent never covers another's.
 """
