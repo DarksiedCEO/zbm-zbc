@@ -1,0 +1,5 @@
+{
+ "go": true,
+ "service": "service-py",
+ "shards": 8
+}
