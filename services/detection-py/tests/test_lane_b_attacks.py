@@ -567,3 +567,25 @@ def test_a_fresh_approval_after_reselection_is_a_new_approval_record(lbworld):
     assert new["approval_id"] != old["approval_id"]
     ap = lbworld.applied(a)
     assert ap.status_code == 201 and ap.json()["applied"]["approval_id"] == new["approval_id"]
+
+
+def test_reselection_never_reaches_past_an_applied_plan_and_works_again_after_its_undo(lbworld):
+    finding = lbworld.findings()["shopify-menu-item-4005"]
+    a = lbworld.plan(finding["finding_id"], {"s1": "set_status_active"}).json()["plan"]
+    b = lbworld.plan(finding["finding_id"], {"s1": "set_status_unlisted"}).json()["plan"]
+    assert lbworld.approve(b).status_code == 201
+    lbworld.human_apply(b)
+    assert lbworld.applied(b).status_code == 201
+    r = lbworld.plan(finding["finding_id"], {"s1": "set_status_active"})
+    assert r.status_code == 409 and _code(r) == "FINDING_HAS_APPLIED_PLAN"
+    assert lbworld.get(b["plan_id"]).json()["state"] == "applied"
+    assert lbworld.approve(a).status_code == 409
+    lbworld.sync()
+    undo = lbworld.undo(b).json()["plan"]
+    assert lbworld.approve(undo).status_code == 201
+    lbworld.human_apply(undo)
+    lbworld.sync()
+    assert lbworld.applied(undo).status_code == 201
+    r = lbworld.plan(finding["finding_id"], {"s1": "set_status_active"})
+    assert r.status_code in (200, 201) and r.json()["state"] == "ready"
+    assert lbworld.approve(r.json()["plan"]).status_code == 201
