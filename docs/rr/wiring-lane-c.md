@@ -32,8 +32,8 @@ Result (abridged): `status` (`fixed` | `not_fixed` | `recurred` | `inconclusive`
 `recurred_after_snapshot_id`, `redetection` (method, detector calls, evidence refs such as `shopify:ord-3001`),
 `recovered` = `{"OBSERVED": {...}, "ESTIMATED": {...}, "MODELED": {...}, "UNKNOWN": {...}}`, each with `figure`
 null or `{low_usd, high_usd, unit}` (Decimal text, whole cents) and a `reason`; `UNKNOWN` never has a figure and
-lists the classes that gave none. No total field exists. Snapshot orders refuse unknown fields (no silent currency
-tag); `taken_at` and `applied_at` later than now + 60 s are 422. The result store is capped per client (10,000) and
+lists the classes that gave none. No total field exists. Every model in the request refuses unknown fields at every depth (strict subclasses of
+the zbm_schema models: no silent currency tag); `taken_at` and `applied_at` later than now + 60 s are 422. The result store is capped per client (10,000) and
 in all (50,000), no eviction.
 
 ## Map

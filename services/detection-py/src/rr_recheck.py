@@ -75,10 +75,20 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 
 from agents import abandoned_cart_coverage, dollar_range, recovery_reconciler, recurrence_monitor
 from store_connector.ledger import Ledger, LedgerNotRecorded
-from zbm_schema import Finding, Order
+from zbm_schema import (
+    AffiliateAttribution,
+    DiscountApplication,
+    Finding,
+    LabeledValue,
+    Order,
+    OrderLineItem,
+    ValueBasis,
+)
 from zbm_schema.limits import (
     CLIENT_ID_PATTERN,
     DATE_PATTERN,
+    MAX_DISCOUNTS_PER_ORDER,
+    MAX_LINE_ITEMS_PER_ORDER,
     PLAIN_DECIMAL_PATTERN,
     SLUG_PATTERN,
     ClientId,
@@ -175,11 +185,52 @@ def _not_in_the_future(value: datetime, what: str) -> datetime:
     return value
 
 
+# Every model in a re-check request refuses unknown fields, at every depth, so a tag the schema does not model (a
+# currency, say) is never silently dropped. The zbm_schema models ignore unknown fields, so each one used here has a
+# strict subclass with the same fields, limits and validators (tests/test_rr_recheck_e2e.py walks the whole request
+# model and fails on any model that does not forbid them). Amounts are USD: the store connector refuses a store whose
+# currency is not USD at preflight (ADR 0020), and no schema model has a currency field.
+_FORBID = ConfigDict(extra="forbid")
+
+
+class StrictLineItem(OrderLineItem):
+    """``zbm_schema.OrderLineItem``, unknown fields refused."""
+    model_config = _FORBID
+
+
+class StrictDiscount(DiscountApplication):
+    """``zbm_schema.DiscountApplication``, unknown fields refused."""
+    model_config = _FORBID
+
+
+class StrictAffiliate(AffiliateAttribution):
+    """``zbm_schema.AffiliateAttribution``, unknown fields refused."""
+    model_config = _FORBID
+
+
 class SnapshotOrder(Order):
-    """A snapshot order: ``zbm_schema.Order`` with unknown fields refused, so a tag the schema does not model (a
-    currency, say) is never silently dropped. Amounts are USD: the store connector refuses a store whose currency is
-    not USD at preflight (ADR 0020), and Order has no currency field."""
-    model_config = ConfigDict(extra="forbid")
+    """A snapshot order: ``zbm_schema.Order`` with unknown fields refused at every depth."""
+    model_config = _FORBID
+    line_items: list[StrictLineItem] = Field(max_length=MAX_LINE_ITEMS_PER_ORDER)
+    discounts: list[StrictDiscount] = Field(default_factory=list, max_length=MAX_DISCOUNTS_PER_ORDER)
+    affiliate: Optional[StrictAffiliate] = None
+
+
+class StrictLabeledValue(LabeledValue):
+    """``zbm_schema.LabeledValue``, unknown fields refused."""
+    model_config = _FORBID
+
+
+class StrictValueBasis(ValueBasis):
+    """``zbm_schema.ValueBasis``, unknown fields refused."""
+    model_config = _FORBID
+
+
+class StrictFinding(Finding):
+    """``zbm_schema.Finding`` (its id derivation and checks included), unknown fields refused at every depth."""
+    model_config = _FORBID
+    recoverable_value: Optional[StrictLabeledValue] = None
+    value_basis: Optional[StrictValueBasis] = None
 
 
 class RecheckSnapshot(_Strict):
@@ -248,7 +299,7 @@ class RevenueInput(_Strict):
 class RecheckRequest(_Strict):
     """``POST /revenue-recovery/recheck``: one finding, one applied fix record, one later snapshot."""
     client_id: ClientId
-    finding: Finding
+    finding: StrictFinding
     fix: FixRecord
     snapshot: RecheckSnapshot
     pricing: Optional[PricingInput] = None
