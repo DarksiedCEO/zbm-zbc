@@ -113,8 +113,18 @@ class FixPlanService:
 
     # ---- plumbing ------------------------------------------------------------------------------------------
     def _client(self, client_id: str) -> _Client:
+        """The client's state, created. Only ``create_plan`` calls this, and only after the client's held snapshot
+        was read, so a client id with no store never leaves state behind."""
         with self._guard:
             return self._clients.setdefault(client_id, _Client())
+
+    def _existing(self, client_id: str) -> _Client:
+        """The client's state, or PLAN_NOT_FOUND (never created here: unknown ids must not grow memory)."""
+        with self._guard:
+            st = self._clients.get(client_id)
+        if st is None:
+            raise FixError("PLAN_NOT_FOUND")
+        return st
 
     def _reserve(self, st: _Client) -> None:
         with self._guard:
@@ -208,6 +218,7 @@ class FixPlanService:
     # ---- create ----------------------------------------------------------------------------------------------
     def create_plan(self, client_id: str, finding_id: str, choices: dict[str, str]) -> tuple[dict, bool]:
         """A fix plan for one finding the held snapshot reproduces. Returns (view, replayed)."""
+        self._catalog(client_id)                # refuses an unknown or catalog-less client before any state exists
         st = self._client(client_id)
         with st.lock:
             catalog, snapshot_id = self._catalog(client_id)
@@ -250,7 +261,7 @@ class FixPlanService:
                 token: str | None) -> tuple[dict, bool]:
         """Approve a ready plan for exactly ``plan_sha256``. Returns (view, replayed)."""
         self._gate.verify(token)
-        st = self._client(client_id)
+        st = self._existing(client_id)
         with st.lock:
             entry = self._entry(st, plan_id, plan_sha256)
             if entry.approval is not None and not entry.approval_void:
@@ -294,7 +305,7 @@ class FixPlanService:
                        applied_at: datetime, token: str | None) -> tuple[dict, bool]:
         """Record that a person applied an approved plan. Returns (view with ``recheck_fix``, replayed)."""
         self._gate.verify(token)
-        st = self._client(client_id)
+        st = self._existing(client_id)
         with st.lock:
             entry = self._entry(st, plan_id, plan_sha256)
             body = {"plan_id": plan_id, "applied_by": applied_by, "applied_at": _iso(applied_at)}
@@ -335,7 +346,7 @@ class FixPlanService:
     # ---- undo ------------------------------------------------------------------------------------------------
     def plan_undo(self, client_id: str, plan_id: str) -> tuple[dict, bool]:
         """The exact reverse plan of an applied fix plan. Returns (view, replayed)."""
-        st = self._client(client_id)
+        st = self._existing(client_id)
         with st.lock:
             entry = self._entry(st, plan_id)
             if entry.plan["kind"] != "fix" or entry.state not in ("applied", "undone"):
@@ -354,7 +365,7 @@ class FixPlanService:
     # ---- read ------------------------------------------------------------------------------------------------
     def get(self, client_id: str, plan_id: str) -> dict:
         """The plan, its state, approval, applied record and audit entries. Never reads the store."""
-        st = self._client(client_id)
+        st = self._existing(client_id)
         with st.lock:
             entry = self._entry(st, plan_id)
             return self._applied_view(st, entry) if entry.applied else self._view(st, entry)

@@ -494,3 +494,15 @@ def test_a_malformed_or_foreign_held_snapshot_is_refused_not_a_500(world, monkey
     r = world.http.post("/revenue-recovery/fix-plans", headers=AUTH,
                         json={"client_id": "acme", "finding_id": "rrf1-" + "0" * 40})
     assert r.status_code == 409 and _code(r) == "SNAPSHOT_HAS_NO_CATALOG"
+
+
+def test_unknown_client_ids_leave_no_state(world):
+    for i in range(50):
+        world.http.get(f"/revenue-recovery/fix-plans/rrfp1-{'0' * 40}?client_id=ghost-{i}", headers=AUTH)
+        world.http.post("/revenue-recovery/fix-plans/approve", headers=BOTH, json={
+            "client_id": f"ghost-{i}", "plan_id": "rrfp1-" + "1" * 40, "plan_sha256": "2" * 64, "approver": "op-a"})
+        world.http.post("/revenue-recovery/fix-plans/undo", headers=AUTH,
+                        json={"client_id": f"ghost-{i}", "plan_id": "rrfp1-" + "1" * 40})
+        world.http.post("/revenue-recovery/fix-plans", headers=AUTH,
+                        json={"client_id": f"ghost-{i}", "finding_id": "rrf1-" + "0" * 40})
+    assert set(world.fixer._clients) <= {"acme"}
