@@ -20,6 +20,8 @@ money context, cent-quantized half-up once at the end of each figure.
 Money that moved (Andre's rule: a dollar figure never exceeds money that actually moved; lower the class when in
 doubt). One rule for every check: money kept = max(0, shop total - refunded). An order that kept nothing (refunded in
 full) gives no finding; every figure is capped at the money kept, and a figure the cap lowered is never OBSERVED.
+A rule's minimums are checked on the capped figure (cap first, then minimums), so no reported figure falls below
+the client's own minimum.
 ``PARTIALLY_PAID`` orders are not scored: the amount received is not read (``not_checked``).
 """
 
@@ -244,9 +246,14 @@ def _fx_hit(r: ShipFeeOrderRecord, client_id: str, rules: ShippingFeeRules,
             return None
         expected = quantize_money(raw)
         loss = expected - r.total_shop_usd
-        if loss <= rules.fx_min_loss_usd or loss * 10_000 <= expected * rules.fx_min_loss_bps:
-            return None                     # the spec: a loss MORE THAN both thresholds (SN-2)
+        if loss <= 0:
+            return None
+    # Cap first, then the minimums: the figure reported is the capped one, so it is the one that must be MORE THAN
+    # both of the client's thresholds (SN-2). Checking the uncapped loss let a $0.50 figure through a $1.00 minimum.
     cap = _cap(loss, r)
+    with money_context():
+        if cap.amount <= rules.fx_min_loss_usd or cap.amount * 10_000 <= expected * rules.fx_min_loss_bps:
+            return None
     cause = (f"This order was paid in {r.presentment_currency}: {r.total_presentment} at your reference rate of "
              f"{rates_text(rate)} USD on {day} is ${format_money(expected)}, but Shopify recorded "
              f"${format_money(r.total_shop_usd)}. Est. ${format_money(loss)} below the reference.{cap.note} "

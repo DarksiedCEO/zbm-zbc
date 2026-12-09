@@ -49,26 +49,29 @@ def figures(s: dict) -> dict:
 def test_refunded_orders_never_give_a_figure_above_the_money_kept(client, make_store):  # noqa: F811
     make_store([
         fx(1, kept_units=0, status="REFUNDED", refunded="140.00"),                 # kept 0.00: no finding
-        fx(2, kept_units=1, status="PARTIALLY_REFUNDED", refunded="138.00"),       # kept 2.00: 6.00 capped to 2.00
+        # kept 2.00: 6.00 capped to 2.00, which is under 2% of the 146.00 reference (2.92): no finding (cap first,
+        # then the minimums; AEGIS data round 2, SF-4)
+        fx(2, kept_units=1, status="PARTIALLY_REFUNDED", refunded="138.00"),
         floor(3, kept_units=0, status="REFUNDED", refunded="40.00"),               # kept 0.00: no finding
         floor(4, kept_units=1, status="PARTIALLY_REFUNDED", refunded="36.00"),     # kept 4.00: 7.99 capped to 4.00
         fx(5, kept_units=2, status="PAID", refunded="0.00"),                       # control: 6.00 unchanged
         floor(6, kept_units=1, status="PAID", refunded="0.00"),                    # control: 7.99 unchanged
+        fx(7, kept_units=1, status="PARTIALLY_REFUNDED", refunded="136.00"),       # kept 4.00: 6.00 capped to 4.00
     ], rules=RULES)
     s = scan(client)
     assert figures(s) == {
-        "shopify-order-5002": ("fx_below_reference", "ESTIMATED", "2.00"),
         "shopify-order-5004": ("ship_below_floor", "ESTIMATED", "4.00"),
         "shopify-order-5005": ("fx_below_reference", "ESTIMATED", "6.00"),
         "shopify-order-5006": ("ship_below_floor", "ESTIMATED", "7.99"),
+        "shopify-order-5007": ("fx_below_reference", "ESTIMATED", "4.00"),
     }
     by = {f["entity_id"]: f["cause_description"] for f in s["findings"]}
-    assert "Capped at $2.00" in by["shopify-order-5002"] and "$138.00 refunded" in by["shopify-order-5002"]
+    assert "Capped at $4.00" in by["shopify-order-5007"] and "$136.00 refunded" in by["shopify-order-5007"]
     assert "Capped at $4.00" in by["shopify-order-5004"] and "Est. $7.99 below the floor" in by["shopify-order-5004"]
     assert "Capped" not in by["shopify-order-5005"] and "Capped" not in by["shopify-order-5006"]
     rep = rr_report.build_report(s)
     row = next(a for a in rep["agents"] if a["agent_id"] == sf.AGENT_ID)
-    assert row["estimated_usd_in_window"] == "19.99"        # 2.00 + 4.00 + 6.00 + 7.99
+    assert row["estimated_usd_in_window"] == "21.99"        # 4.00 + 6.00 + 7.99 + 4.00
     assert row["observed_usd_in_window"] is None
 
 

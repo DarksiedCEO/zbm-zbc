@@ -152,6 +152,10 @@ money that actually moved; lower the class when in doubt. One rule, applied to S
   date, and `loss = round(presentment total x usd_per_unit) - shop total` is **more than** the minimum dollars and
   **more than** the minimum share (in basis points) of the reference amount (a loss exactly at either threshold is
   not flagged; SN-2).
+- **Order of checks (AEGIS data round 2):** the loss is capped at the money kept FIRST, and both minimums apply to
+  the capped figure, so no reported figure is at or below the client's own minimum. An order that kept $0.50 of a
+  $6.00 loss gives no finding under a $1.00 minimum; one that kept $1.01 gives $1.01 (capped). SF-1 and SF-2 have no
+  figure minimum beyond "above zero", which the cap keeps (an order that kept nothing is never scored).
 - **Figure:** `loss`, capped at the money kept, **ESTIMATED** (attributed / low): the reference rate is not a recorded transaction, and the
   amount actually settled in USD (after Shopify's conversion fee) is not read — the settled form needs the payouts
   scope (PROPOSED). It assumes the store's settlement follows the order's recorded shop-currency total.
@@ -166,8 +170,28 @@ Every finding names the order (`shopify-order-<id>`), the rule's methodology id,
 pre-discount and charged shipping, floor; or subtotal, threshold, kept value, refund; or presentment total, rate,
 shop total) and its assumption. `customer_id` is `not-collected`: nothing about a person is read.
 
-## Known open item
+## Known open items
 
-`tests/test_dollar_range.py::test_class_names_are_the_detectors_own` pins `LeakCategory` to the eight e-commerce
-agents; the new category `shipping_fee_leak` makes it fail. Not edited (standing order 3): Q-N1 in
-`/home/claude/briefs/shipfee-questions.md`, the same question as Q-A1 / Q-I1 / Q-J1.
+- **Q-N1 — still OPEN; a code-only fix is not possible (checked Dec 9 2026, AEGIS data round 2).**
+  `tests/test_dollar_range.py::test_class_names_are_the_detectors_own` pins the e-commerce side of
+  `agents/dollar_range.py` `CLASSES` to a fixed list of eight agent modules (line 146-149) AND requires their classes
+  to equal every `LeakCategory` value, one class each (lines 150-152). With `shipping_fee_leak` in `LeakCategory`:
+  without a `CLASSES` entry, line 150 fails ("Extra items in the right set: 'shipping_fee_leak'"); with
+  `"shipping-fee-leaks-v1": ("shipping_fee_leak",)` added, line 149 fails instead ("Extra items in the right set:
+  'shipping-fee-leaks-v1'") — measured, 1 failed / 161 passed either way. No `CLASSES` change satisfies both lines
+  while the category exists, so the entry was NOT added (it would also change what RR-P3 accepts for pricing, an
+  Andre decision). Resolving it needs Andre's named approval to add `shipping_fee_leaks` to that test's module tuple
+  together with the `CLASSES` entry (the Q-N1 proposal), decided with Q-A1 / Q-I1 / Q-J1 / Q-M1. Details in
+  `/home/claude/briefs/shipfee-questions.md`.
+- **Cross-agent overlap (OPEN, needs Andre's ruling).** The money-kept cap binds inside this agent only. On one PAID
+  order, discount-misuse (main code) and SF-1 can each report a figure within its own bound that together exceed the
+  money kept (AEGIS r2: $10.00 + $5.00 on $5.00 kept). The overlap is disclosed (`find_overlapping_entities`; the
+  report says not to add the two figures). Andre to rule whether the rule binds per order across agents (a per-order
+  cap at correlation or report time) or per agent with the disclosure. Not changed.
+- **Tax inside "money kept" (OPEN, needs Andre's ruling or a query change).** Money kept is shop total less refunded,
+  and the shop total includes collected sales tax, so a figure can be bounded by tax money (AEGIS r2: $3.60 kept, all
+  tax, gives SF-1 $3.60). Fix options: read `totalTaxSet` (PROPOSED query change) or Andre rules that tax counts as
+  money that moved. Not changed.
+- **`tests/_store_fakes.py` (OPEN, test-verification ruling).** The builder widened FakeShopify's query assertion to
+  accept `ORDERS_QUERY` or `ORDERS_QUERY_SHIPPING_FEE`; compensated by `test_lane_n_switch_off` pinning main's query
+  sha256 and AEGIS's parity probe. Not changed.
