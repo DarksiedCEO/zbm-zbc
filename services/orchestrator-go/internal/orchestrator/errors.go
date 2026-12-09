@@ -58,6 +58,10 @@ func PublicMessage(err error) string {
 			"(another plan or client, or its applied record out of shape)"
 	case errors.Is(err, client.ErrBadRecheckResult):
 		reason = "detection-py sent a re-check result that is not the contract (another key, or an unknown status)"
+	case errors.Is(err, ErrLedgerStateInvalid): // W2-6: the abort record names the cause (the orchestrator's own text)
+		reason = ErrLedgerStateInvalid.Error()
+	case errors.Is(err, errRunDeadline):
+		reason = errRunDeadline.Error()
 	case errors.Is(err, ErrBadFinding):
 		reason = "detection returned a finding that fails the scan contract (wrong client, agent or id, or a field out of contract)"
 	default:

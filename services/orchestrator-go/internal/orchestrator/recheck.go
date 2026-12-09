@@ -216,16 +216,17 @@ func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *
 	w *runWriter) ([][3]string, error) {
 	manifest := make([][3]string, 0, len(view.plans))
 	for i, pid := range view.plans {
-		if prior, ok := view.done[pid]; ok {
-			manifest = append(manifest, prior.event)
-			w.res.Items = append(w.res.Items, prior.item)
-			continue
-		}
 		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < recheckReserve {
 			o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
 			return nil, deadlineStop(i, len(view.plans), len(view.done))
 		}
-		item, err := o.recheckOne(ctx, in, pid)
+		// W2-5: the plan's state is read before an earlier run's outcome is honoured, so a fix undone after it was
+		// re-checked on this snapshot is skipped fix_undone, never replayed as "already recorded: fixed".
+		var prior *recordedItem
+		if p, ok := view.done[pid]; ok {
+			prior = &p
+		}
+		item, err := o.recheckOne(ctx, in, pid, prior)
 		if err != nil && ctx.Err() != nil {
 			o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
 			return nil, deadlineStop(i, len(view.plans), len(view.done))
@@ -233,6 +234,11 @@ func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *
 		if err != nil {
 			o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, err)
 			return nil, stepErr("re-check of "+pid, err)
+		}
+		if item.AlreadyRecorded {
+			manifest = append(manifest, prior.event)
+			w.res.Items = append(w.res.Items, item)
+			continue
 		}
 		ev, err := recheckItemEvent(in.tenant, in.snap.SnapshotID, item)
 		if err == nil {
@@ -421,8 +427,11 @@ func itemKey(tenant, planID, snapshotID string) string {
 }
 
 // recheckOne decides one applied fix's outcome. An error is a failure that stops the run (detection-py unreachable,
-// a non-refusal status, an answer out of contract); a closed-code refusal is the item's outcome.
-func (o *Orchestrator) recheckOne(ctx context.Context, in *recheckInputs, planID string) (RecheckItem, error) {
+// a non-refusal status, an answer out of contract); a closed-code refusal is the item's outcome. prior is an
+// outcome an earlier run recorded for this fix on this snapshot: it is returned (AlreadyRecorded) only once the plan
+// read shows the fix still applied (W2-5); a plan refused, out of contract, undone or not applied is skipped as usual.
+func (o *Orchestrator) recheckOne(ctx context.Context, in *recheckInputs, planID string,
+	prior *recordedItem) (RecheckItem, error) {
 	item := RecheckItem{FixID: planID, Outcome: RecheckOutcomeSkipped}
 	v, err := o.detection.FixPlan(ctx, in.tenant, planID)
 	var ref *client.RRRefusal
@@ -447,6 +456,8 @@ func (o *Orchestrator) recheckOne(ctx context.Context, in *recheckInputs, planID
 	case v.State != "applied" || v.RecheckFix == nil:
 		item.Reason = SkipFixNotApplied
 		return item, nil
+	case prior != nil:
+		return prior.item, nil
 	}
 	f, ok := in.findings[item.FindingID]
 	if !ok {
