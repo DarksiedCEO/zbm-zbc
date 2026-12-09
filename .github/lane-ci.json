@@ -1,0 +1,33 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "8191d593f51874a6aa3c44e28ac5fde99070debc",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/coupon_leaks.py",
+   "src/store_connector/coupons.py",
+   "src/zbm_schema/coupons.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_coupon_leaks.py",
+   "tests/test_lane_l_adversarial.py",
+   "tests/test_lane_l_e2e.py",
+   "tests/test_lane_l_fixes.py",
+   "tests/test_lane_l_overlap.py",
+   "tests/test_lane_l_round3.py",
+   "tests/test_lane_l_support.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
