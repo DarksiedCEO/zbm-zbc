@@ -191,21 +191,51 @@ class OrderDisputes(_Node):
     """What ``Order.disputes`` said, with no store text kept but the readable entries (AEGIS round 1, CB-T2).
 
     One odd order never fails the orders page (and with it the whole sync): ``readable`` False when the field is
-    missing or not a list; ``listed`` the number of entries; ``entries`` (only when ``listed`` is at most
-    ``MAX_DISPUTES_PER_ORDER_READ``) one per entry, None for an entry the connector cannot read (an unknown status
-    text such as a new enum value, a missing or extra field, not an object). The odd value itself is dropped, never
-    echoed. ``chargebacks.translate_disputes`` turns these into disclosed unread counts."""
+    missing or not a list; ``listed`` the number of entries; ``repeats`` the entries that repeat an id already listed
+    on the order (AEGIS round 2: a dispute listed twice is one dispute, and the copies are dropped BEFORE any cap, so
+    repeats never push a real dispute over a cap; when one copy is readable and another is not, the readable copy is
+    kept); ``entries`` (only when the distinct entries are at most ``MAX_DISPUTES_PER_ORDER_READ``) one per distinct
+    entry, None for an entry the connector cannot read (an unknown status text such as a new enum value, a missing or
+    extra field, not an object). The odd value itself is dropped, never echoed; an entry's id is looked at only to
+    find repeats. ``chargebacks.translate_disputes`` turns these into disclosed unread counts."""
     readable: bool
     listed: int = Field(ge=0)
+    repeats: int = Field(default=0, ge=0)
     entries: list[OrderDisputeSummaryNode | None]
 
     @classmethod
     def from_raw(cls, raw: Any) -> "OrderDisputes":
         if not isinstance(raw, list):
             return cls(readable=False, listed=0, entries=[])
-        if len(raw) > MAX_DISPUTES_PER_ORDER_READ:
-            return cls(readable=True, listed=len(raw), entries=[])
-        return cls(readable=True, listed=len(raw), entries=[_summary_or_none(x) for x in raw])
+        groups: dict[str, list[Any]] = {}
+        keyed: list[str | None] = []    # per distinct entry: its id, or None for an entry with no id to compare
+        loose: list[Any] = []
+        for x in raw:
+            key = x.get("id") if isinstance(x, dict) and isinstance(x.get("id"), str) else None
+            if key is None:
+                keyed.append(None)
+                loose.append(x)
+            elif key in groups:
+                groups[key].append(x)
+            else:
+                groups[key] = [x]
+                keyed.append(key)
+        distinct = len(keyed)
+        repeats = len(raw) - distinct
+        if distinct > MAX_DISPUTES_PER_ORDER_READ:
+            return cls(readable=True, listed=len(raw), repeats=repeats, entries=[])
+        loose_iter = iter(loose)
+        entries = [_first_readable(groups[k]) if k is not None else _summary_or_none(next(loose_iter)) for k in keyed]
+        return cls(readable=True, listed=len(raw), repeats=repeats, entries=entries)
+
+
+def _first_readable(copies: list[Any]) -> OrderDisputeSummaryNode | None:
+    """The first readable copy of one dispute id listed (possibly) more than once, or None if no copy is readable."""
+    for x in copies:
+        summary = _summary_or_none(x)
+        if summary is not None:
+            return summary
+    return None
 
 
 def _summary_or_none(raw: Any) -> OrderDisputeSummaryNode | None:

@@ -13,7 +13,12 @@ Honesty rules (AEGIS lessons from Lanes I, J and N, Dec 8-9 2026):
   - the tracking number is read only to learn whether one exists; it is never kept (the order model drops it);
   - one odd order (too many disputes, an unknown summary form, a long tracking number) costs only that order's
     disputes, disclosed as unread; it never fails the orders read (AEGIS round 1, CB-T2);
-  - a dispute listed twice on one order is one dispute: one record, counted once (CB-T5).
+  - a dispute listed twice on one order is one dispute: one record, counted once (CB-T5), and the copies are
+    dropped before any cap, so repeats never push a real dispute over a cap (AEGIS round 2);
+  - an entry the connector cannot read costs only itself: the per-order cap counts only the disputes that would be
+    read, so one odd entry never makes the valid ones on its order unread (AEGIS round 2);
+  - the check is covered only if at least one order's dispute list was read: when every non-test order's list is
+    unreadable it is NOT COVERED, never "yes" with 0 disputes (AEGIS round 2); some unreadable is "partly".
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ from .shopify_client import DisputesRead
 AGENT_ID = "chargeback-leaks-v1"
 REPEAT_MIN_ORDERS = 3           # an item on this many disputed orders in one read is listed as a pattern
 MAX_REPEAT_ROWS = 10
-MAX_DISPUTES_PER_ORDER = 20     # more on one order: that order's disputes are unread (disclosed), never cut
+MAX_DISPUTES_PER_ORDER = 20     # more readable disputes on one order: they are unread (disclosed), never cut
 _GID = re.compile(m.DISPUTE_GID)
 _MONEY_TEXT = re.compile(r"^[0-9]{1,15}(\.[0-9]{1,2})?$")
 
@@ -54,13 +59,17 @@ UNREAD_REASONS = {
 
 
 def coverage_entry(counts: dict) -> dict:
-    """The agent's row in the coverage note. A failed details read is NOT COVERED; a partial one is covered with the
-    unread count in the reason (the report prints the NOT COVERED line from the counts)."""
+    """The agent's row in the coverage note. A failed details read is NOT COVERED, and so is a read where no order's
+    dispute list could be read (nothing was judged, AEGIS round 2); a partial one is covered with the unread count in
+    the reason (the report prints the NOT COVERED line from the counts)."""
     if counts.get("read_failed"):
         return {"covered": False,
                 "why": f"the dispute details could not be read ({counts['read_failed']}); no dispute was checked"}
     unread = sum(counts.get("unread", {}).values())
     lists = counts.get("orders_dispute_list_unreadable", 0)
+    if lists and not counts.get("orders_dispute_list_read", 0):
+        return {"covered": False,
+                "why": f"the dispute list of every order read ({lists}) could not be read; no dispute was checked"}
     why = ("disputes on orders created in the window: lost without a response, refunded and also lost, "
            "item-not-received on an order shipped without tracking, responses due; dispute fees are not read")
     if unread:
@@ -72,40 +81,38 @@ def coverage_entry(counts: dict) -> dict:
 
 def dispute_ids(orders: list) -> list[str]:
     """The dispute GIDs to read, in read order (first copy of each order, test orders left out), each once. Ids the
-    connector does not recognise, unreadable entries and orders with too many disputes are left for
+    connector does not recognise, unreadable entries and orders with too many readable disputes are left for
     ``translate_disputes`` to count."""
     out: list[str] = []
     seen: set[str] = set()
     for node in _first_copies(orders):
         if node.test:
             continue
-        summaries, _ = _order_summaries(node)
+        summaries = _order_summaries(node)
         if summaries is None:
             continue
-        for d in summaries:
-            if d is not None and _GID.match(d.id) and d.id not in seen:
+        for d in _to_read(summaries) or ():
+            if d.id not in seen:
                 seen.add(d.id)
                 out.append(d.id)
     return out
 
 
-def _order_summaries(node) -> tuple[list | None, int]:
-    """(the order's dispute entries with a repeated id kept once, the number of repeats dropped); entries None when
-    the order lists more than ``MAX_DISPUTES_PER_ORDER`` (or its list could not be read). An unreadable entry
-    (None) is kept: it is one dispute the connector could not read."""
+def _order_summaries(node) -> list | None:
+    """The order's distinct dispute entries (the order model already kept a repeated id once, before any cap), or None
+    when its list could not be read or lists more distinct entries than ``MAX_DISPUTES_PER_ORDER_READ``. An
+    unreadable entry (None) is kept: it is one dispute the connector could not read."""
     disputes = node.disputes
-    if not disputes.readable or disputes.listed > len(disputes.entries):
-        return None, 0
-    unique: list = []
-    ids: set[str] = set()
-    for d in disputes.entries:
-        if d is not None:
-            if d.id in ids:
-                continue
-            ids.add(d.id)
-        unique.append(d)
-    repeats = len(disputes.entries) - len(unique)
-    return (None if len(unique) > MAX_DISPUTES_PER_ORDER else unique), repeats
+    if not disputes.readable or disputes.listed - disputes.repeats > len(disputes.entries):
+        return None
+    return list(disputes.entries)
+
+
+def _to_read(summaries: list) -> list | None:
+    """The entries the details read would ask for (readable, with a recognised id), or None when there are more than
+    ``MAX_DISPUTES_PER_ORDER``. Odd entries do not count toward the cap: one costs only itself (AEGIS round 2)."""
+    out = [d for d in summaries if d is not None and _GID.match(d.id)]
+    return None if len(out) > MAX_DISPUTES_PER_ORDER else out
 
 
 def _first_copies(orders: list) -> list:
@@ -129,16 +136,18 @@ def translate_disputes(orders: list, read: DisputesRead | None) -> tuple[list[Di
     records: list[DisputeRecord] = []
     disputed_skus: list[set] = []
     lists_unreadable = 0
+    lists_read = 0
     left_out["duplicate_in_read"] = len(orders) - len(_first_copies(orders))
     for node in _first_copies(orders):
         counts["orders_read"] += 1
         if not node.disputes.readable:
             lists_unreadable += 0 if node.test else 1
             continue
+        lists_read += 0 if node.test else 1
         if not node.disputes.listed:
             continue
-        summaries, repeats = _order_summaries(node)
-        listed = node.disputes.listed - repeats
+        repeats = node.disputes.repeats
+        listed = node.disputes.listed - repeats    # distinct disputes
         if node.test:
             left_out["test_order"] += listed
             continue
@@ -146,9 +155,14 @@ def translate_disputes(orders: list, read: DisputesRead | None) -> tuple[list[Di
         counts["disputes_seen"] += listed
         left_out["listed_twice_on_order"] += repeats
         disputed_skus.append(_order_skus(node))
+        summaries = _order_summaries(node)
         if summaries is None:
             unread["too_many_on_order"] += listed
             continue
+        if _to_read(summaries) is None:
+            capped = [d for d in summaries if d is not None and _GID.match(d.id)]
+            unread["too_many_on_order"] += len(capped)
+            summaries = [d for d in summaries if d is None or not _GID.match(d.id)]
         for summary in summaries:
             if summary is None:
                 unread["summary_unreadable"] += 1
@@ -161,6 +175,7 @@ def translate_disputes(orders: list, read: DisputesRead | None) -> tuple[list[Di
     _tally(records, counts)
     counts["unread"] = {k: v for k, v in sorted(unread.items()) if v}
     counts["left_out"] = {k: v for k, v in sorted(left_out.items()) if v}
+    counts["orders_dispute_list_read"] = lists_read
     if lists_unreadable:
         counts["orders_dispute_list_unreadable"] = lists_unreadable
     counts["repeat_skus"], counts["repeat_skus_more"] = _repeat_skus(disputed_skus)

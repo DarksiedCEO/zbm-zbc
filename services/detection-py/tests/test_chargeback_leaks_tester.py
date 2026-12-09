@@ -124,7 +124,7 @@ def test_three_lost_chargebacks_on_one_order_never_sum():
     assert "$80" not in f.cause_description and "$120" not in f.cause_description
 
 
-def test_refunded_and_lost_figure_is_capped_at_refund_even_when_lost_is_bigger_qo5():
+def test_refunded_and_lost_gives_no_figure_even_when_lost_is_bigger_qo5():
     """Q-O5: $100 order of two $50 items; a $50 refund for item A; a $50 chargeback for item B lost. Nothing was paid
     twice. Was CB-T1 (est. $50.00); after AEGIS round 1 CB-2 gives no figure (UNKNOWN) and says why. Q-O5 open."""
     (f,) = detect([rec(1, amount="50.00", refunded="50.00", sent=date(2026, 10, 5))])
@@ -133,9 +133,9 @@ def test_refunded_and_lost_figure_is_capped_at_refund_even_when_lost_is_bigger_q
     assert "may have been paid back twice" in f.cause_description and "not tied" in f.cause_description
 
 
-def test_a_tiny_refund_turns_a_100_dollar_uncontested_loss_into_a_one_cent_figure():
-    """CB-2 outranks CB-1: a lost, never-answered $100.00 chargeback on an order with a $0.01 refund is reported as
-    'paid twice, at most $0.01', and the uncontested loss is not mentioned (CB-T3, Low: under-statement)."""
+def test_a_tiny_refund_does_not_hide_a_100_dollar_uncontested_loss():
+    """A lost, never-answered $100.00 chargeback on an order with a $0.01 refund: was CB-T3 (reported as 'paid twice,
+    at most $0.01', the loss unmentioned); after AEGIS round 1 the $100.00 uncontested loss is the finding."""
     (f,) = detect([rec(1, amount="100.00", refunded="0.01")])
     # was CB-T3 (est. $0.01, the loss unmentioned); after AEGIS round 1 the uncontested loss is the finding
     assert f.methodology_id == "cb_lost_uncontested" and f.recoverable_value.amount_usd == Decimal("100.00")

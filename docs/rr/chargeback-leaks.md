@@ -45,12 +45,14 @@ under_review, charge_refunded, accepted, won, lost), `reason` (Shopify's reason,
 
 Left out and counted (`coverage.disputes.left_out`): disputes on test orders; a second copy of an order in one read.
 Unread and disclosed (`coverage.disputes.unread`, report NOT COVERED line): `read_failed`, `over_cap` (more than 250
-per sync), `too_many_on_order` (more than 20 on one order, any number: the order page is never refused for it),
+per sync), `too_many_on_order` (more than 20 readable disputes on one order, any number: the order page is never refused for
+it; odd entries do not count toward the 20),
 `id_not_readable`, `not_returned` (null or another type from `nodes`), `order_mismatch` (the dispute names another
 order, or none), `unknown_value` (status, type or date the connector does not know), `schema_refused`,
 `summary_unreadable` (an `Order.disputes` entry in a form the connector does not know: an unknown status text such as
 `LOST_V2`, a missing or extra field, not an object). An order whose `disputes` field is missing or not a list is
-counted in `coverage.disputes.orders_dispute_list_unreadable` and printed as NOT COVERED.
+counted in `coverage.disputes.orders_dispute_list_unreadable` and printed as NOT COVERED; the lists read are counted
+in `orders_dispute_list_read` (test orders in neither).
 
 **One odd order never fails the sync** (AEGIS round 1, CB-T2). The two Lane O order fields are parsed leniently into
 value-free summaries (`shopify_models.OrderDisputes`, `OrderFulfilments`): the odd value is dropped at parse time and
@@ -58,7 +60,9 @@ never echoed; every order is kept; only that order's disputes are disclosed as n
 reduced to `tracked` / `untracked` / `unfulfilled` / `unknown` inside the order model, whatever its length (a
 non-blank number is `tracked`; a fulfilment list in an unknown form is `unknown`). An odd field that main itself reads
 still refuses the page exactly as on main. A dispute listed twice on one order is one dispute: one record, counted
-once in `disputes_seen` / `disputes_read`, the repeat counted in `left_out.listed_twice_on_order` (CB-T5).
+once in `disputes_seen` / `disputes_read`, the repeat counted in `left_out.listed_twice_on_order` (CB-T5). Repeats
+are dropped by id at parse time, before any cap and before odd entries are classified; when one copy is readable
+and another is not, the readable copy is kept (AEGIS round 2).
 
 ## Rules (deterministic; `as_of` = the snapshot's `coverage.taken_at`; one finding per order at most)
 
@@ -115,7 +119,9 @@ Shopify semantics: AEGIS p2, $500.00 on a store that answered every dispute). Th
   assumption into revenue. The report shows the Estimated column only.
 - **A failed or partial read is never clean.** Details read failed: the check is NOT COVERED with the reason. Some
   disputes unread: the check is covered, its `why` says "partly", and the report prints "NOT COVERED: N disputes
-  could not be read in full (reasons); any leak among them is not in the findings."
+  could not be read in full (reasons); any leak among them is not in the findings." No non-test order's dispute
+  list could be read: the check is NOT COVERED (nothing was judged, so the report row never says "yes"); some lists
+  unreadable: covered, "partly" (AEGIS round 2).
 
 ### Patterns (coverage, not findings; no dollar figure)
 
