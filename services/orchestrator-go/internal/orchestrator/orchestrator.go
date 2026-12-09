@@ -433,6 +433,20 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 		}},
 	}
 
+	// Lane O (docs/rr/chargeback-leaks.md): a store snapshot that carries
+	// dispute records (detection-py's RR_STORE_DISPUTE_CHECKS_ENABLED plus the
+	// connection's dispute_reads, both off by default) also runs the
+	// chargeback-leaks agent on them, as of the snapshot's taken_at (dispute
+	// states and due dates are as of the read, not the scan). Without them
+	// the agent does not run, so fixture scans and other store scans run the
+	// same agents as before.
+	if snap != nil && snap.Disputes != nil {
+		disputes, disputesAsOf := snap.Disputes, snap.DisputesAsOf
+		agents = append(agents, agentCall{"chargeback-leaks-v1", func(ctx context.Context) ([]client.Finding, error) {
+			return d.DetectChargebackLeaks(ctx, tenant, disputesAsOf, disputes)
+		}})
+	}
+
 	all := []client.Finding{} // never nil: a clean store is [] on the wire (E-1)
 	agentsRun := []string{}
 	// agentsRecorded (AEGIS golive-rr L5): the agents the started event

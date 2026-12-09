@@ -10,7 +10,7 @@ The queries are constants; nothing a client or caller supplies is ever interpola
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -43,6 +43,31 @@ ORDERS_QUERY = (
     "nodes { sku quantity currentQuantity originalUnitPriceSet { shopMoney { amount currencyCode } } "
     "discountAllocations { allocatedAmountSet { shopMoney { amount currencyCode } } "
     "discountApplication { index } } } } } } }"
+)
+
+# Lane O (docs/rr/chargeback-leaks.md; PROPOSED docs/adr/0020-amendment-draft-dispute-reads.md): sent INSTEAD of
+# ORDERS_QUERY only when detection-py runs with RR_STORE_DISPUTE_CHECKS_ENABLED=1 AND the connection says
+# "dispute_reads": true. It is ORDERS_QUERY with two more selections per order; ORDERS_QUERY itself is unchanged (a
+# test pins its SHA-256). Field names unverified: needs a docs check (no web access on Dec 9 2026); a wrong one fails
+# closed. The tracking number is requested only to learn WHETHER one exists; it is never kept, logged or hashed.
+FULFILLMENTS_PER_ORDER = 5
+MAX_DISPUTES_PER_ORDER_READ = 50
+_DISPUTE_ORDER_FIELDS = (
+    "disputes { id initiatedAs status } "
+    f"fulfillments(first: {FULFILLMENTS_PER_ORDER}) {{ trackingInfo(first: 1) {{ number }} }} "
+)
+_ORDER_NODE_HEAD = "nodes { legacyResourceId createdAt "
+if ORDERS_QUERY.count(_ORDER_NODE_HEAD) != 1:
+    raise RuntimeError("ORDERS_QUERY no longer has exactly one order node selection")
+ORDERS_QUERY_DISPUTES = ORDERS_QUERY.replace(_ORDER_NODE_HEAD, _ORDER_NODE_HEAD + _DISPUTE_ORDER_FIELDS, 1)
+
+# The dispute details, by the ids the orders carried (Relay ``nodes``: one null per id the token cannot see).
+# Needs read_shopify_payments_disputes (PROPOSED scope). Variables only.
+DISPUTES_PER_REQUEST = 50
+DISPUTES_QUERY = (
+    "query RrDisputes($ids: [ID!]!) { nodes(ids: $ids) { __typename "
+    "... on ShopifyPaymentsDispute { id legacyResourceId status type initiatedAt evidenceDueBy evidenceSentOn "
+    "finalizedOn amount { amount currencyCode } reasonDetails { reason } order { legacyResourceId } } } }"
 )
 
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
@@ -149,6 +174,68 @@ class OrderNode(_Node):
     lineItems: LineItems
 
 
+_ENUM_TEXT = r"^[A-Z][A-Z_]{0,63}$"
+_DATE_TEXT = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+DISPUTE_GID = r"^gid://shopify/ShopifyPaymentsDispute/[0-9]{1,20}$"
+
+
+class OrderDisputeSummaryNode(_Node):
+    """``Order.disputes`` (Lane O). Enum values are kept as text: an unknown one makes the dispute unread (disclosed),
+    never the whole read invalid."""
+    id: str = Field(max_length=128)
+    initiatedAs: str = Field(pattern=_ENUM_TEXT)
+    status: str = Field(pattern=_ENUM_TEXT)
+
+
+class TrackingInfoNode(_Node):
+    number: Optional[str] = Field(default=None, max_length=255)
+
+
+class FulfillmentNode(_Node):
+    trackingInfo: list[TrackingInfoNode] = Field(max_length=1)
+
+
+class OrderNodeDisputes(OrderNode):
+    """An order read with ORDERS_QUERY_DISPUTES: today's fields plus the Lane O fields, nothing else."""
+    disputes: list[OrderDisputeSummaryNode] = Field(max_length=MAX_DISPUTES_PER_ORDER_READ)
+    fulfillments: list[FulfillmentNode] = Field(max_length=FULFILLMENTS_PER_ORDER)
+
+
+class DisputeReasonDetails(_Node):
+    reason: str = Field(pattern=_ENUM_TEXT)
+
+
+class DisputeOrderRef(_Node):
+    legacyResourceId: str = Field(pattern=r"^[0-9]{1,20}$")
+
+
+class ShopifyPaymentsDisputeNode(_Node):
+    """One ``ShopifyPaymentsDispute`` (Lane O; field names and types unverified: needs a docs check)."""
+    typename: Literal["ShopifyPaymentsDispute"] = Field(alias="__typename")
+    id: str = Field(pattern=DISPUTE_GID)
+    legacyResourceId: str = Field(pattern=r"^[0-9]{1,20}$")
+    status: str = Field(pattern=_ENUM_TEXT)
+    type: str = Field(pattern=_ENUM_TEXT)
+    initiatedAt: AwareDatetime
+    evidenceDueBy: Optional[str] = Field(default=None, pattern=_DATE_TEXT)
+    evidenceSentOn: Optional[str] = Field(default=None, pattern=_DATE_TEXT)
+    finalizedOn: Optional[str] = Field(default=None, pattern=_DATE_TEXT)
+    amount: MoneyV2
+    reasonDetails: DisputeReasonDetails
+    order: Optional[DisputeOrderRef] = None
+
+
+class OtherTypedNode(_Node):
+    """A node of another type in the ``nodes`` answer: only its ``__typename`` was asked for."""
+    typename: str = Field(alias="__typename", pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+
+class DisputesData(_Node):
+    """The answer to DISPUTES_QUERY: one entry per id asked, in order (null for an id the token cannot see)."""
+    nodes: list[Optional[Annotated[Union[ShopifyPaymentsDisputeNode, OtherTypedNode],
+                                   Field(union_mode="left_to_right")]]] = Field(max_length=DISPUTES_PER_REQUEST)
+
+
 class OrdersPageInfo(_Node):
     hasNextPage: bool
     endCursor: Optional[str] = Field(default=None, max_length=1024)
@@ -161,6 +248,16 @@ class OrdersConnection(_Node):
 
 class OrdersData(_Node):
     orders: OrdersConnection
+
+
+class OrdersConnectionDisputes(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[OrderNodeDisputes] = Field(max_length=250)
+
+
+class OrdersDataDisputes(_Node):
+    """The answer to ORDERS_QUERY_DISPUTES."""
+    orders: OrdersConnectionDisputes
 
 
 class AccessScope(_Node):

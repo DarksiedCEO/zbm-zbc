@@ -122,6 +122,13 @@ def worst_item(field: str) -> dict:
         return {"term_id": ident(L.ID_MAX_CHARS), "client_id": TENANT_WORST, "term_type": "overage_rate",
                 "contracted_value_usd": "999999999999999.99", "actual_billed_value_usd": "999999999999999.99",
                 "period_label": ident(L.PERIOD_LABEL_MAX_CHARS)}
+    if field == "disputes":
+        # Lane O (docs/rr/chargeback-leaks.md): the longest legal record (every optional field set, the longest enums)
+        return {"order_id": ident(L.ID_MAX_CHARS), "dispute_id": ident(L.ID_MAX_CHARS), "kind": "chargeback",
+                "status": "charge_refunded", "reason": "incorrect_account_details",
+                "amount_usd": "999999999999999.99", "initiated_at": DT, "evidence_due_by": "2026-09-30",
+                "evidence_sent_on": "2026-09-30", "finalized_on": "2026-09-30",
+                "order_refunded_usd": "999999999999999.99", "fulfilment": "unfulfilled"}
     if field == "findings":
         agent, entity, period = ident(L.AGENT_ID_MAX_CHARS), ident(L.ID_MAX_CHARS), ident(L.PERIOD_LABEL_MAX_CHARS)
         return {"finding_id": compute_finding_id(TENANT_WORST, agent, "contract_term", entity, period),
@@ -148,7 +155,7 @@ _BODY_CACHE: dict[str, bytes] = {}
 def worst_body(field: str) -> bytes:
     if field not in _BODY_CACHE:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
-        if field == "subscriptions":
+        if field in ("subscriptions", "disputes"):
             head["as_of"] = DT
         _BODY_CACHE[field] = compact({**head, field: [worst_item(field)] * MAX_BATCH_ITEMS})
     return _BODY_CACHE[field]

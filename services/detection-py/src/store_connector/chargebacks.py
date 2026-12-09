@@ -1,0 +1,223 @@
+"""Dispute records for the chargeback-leaks check (Lane O, docs/rr/chargeback-leaks.md).
+
+Built only when the dispute switch is on (environment ``RR_STORE_DISPUTE_CHECKS_ENABLED=1`` AND the connection's
+``"dispute_reads": true``), from the orders read with ``ORDERS_QUERY_DISPUTES`` and the details read with
+``DISPUTES_QUERY``. Rule-independent: the agent applies the rules at the snapshot's time.
+
+Honesty rules (AEGIS lessons from Lanes I, J and N, Dec 8-9 2026):
+  - a dispute that could not be read in full is never dropped silently: it is counted under ``unread`` with the
+    reason, the coverage note says how many, and the client report prints a NOT COVERED line for them;
+  - a failed details read makes the whole check NOT COVERED (no record is kept from a read that stopped);
+  - nothing is attributed to a line or a SKU as money: the repeated-SKU pattern is a count of disputed orders, with
+    no dollar figure;
+  - the tracking number is read only to learn whether one exists; it is never kept.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
+from pydantic import ValidationError
+
+from zbm_schema.chargebacks import DisputeKind, DisputeReason, DisputeRecord, DisputeStatus, Fulfilment
+from zbm_schema.limits import SKU_MAX_CHARS
+from zbm_schema.money import MAX_MONEY
+
+from . import shopify_models as m
+from .shopify_client import DisputesRead
+
+AGENT_ID = "chargeback-leaks-v1"
+REPEAT_MIN_ORDERS = 3           # an item on this many disputed orders in one read is listed as a pattern
+MAX_REPEAT_ROWS = 10
+MAX_DISPUTES_PER_ORDER = 20     # more on one order: that order's disputes are unread (disclosed), never cut
+_GID = re.compile(m.DISPUTE_GID)
+_MONEY_TEXT = re.compile(r"^[0-9]{1,15}(\.[0-9]{1,2})?$")
+
+# Why a dispute could not be read in full. Every key is disclosed in the report's NOT COVERED line.
+UNREAD_REASONS = {
+    "read_failed": "the dispute details read stopped",
+    "over_cap": "more disputes than one read takes",
+    "too_many_on_order": "more disputes on one order than the check takes",
+    "id_not_readable": "a dispute id the connector does not recognise",
+    "not_returned": "a dispute the store did not return",
+    "order_mismatch": "a dispute that names another order",
+    "unknown_value": "a status, type or date the connector does not know",
+    "schema_refused": "a dispute the record model refuses",
+}
+
+
+def coverage_entry(counts: dict) -> dict:
+    """The agent's row in the coverage note. A failed details read is NOT COVERED; a partial one is covered with the
+    unread count in the reason (the report prints the NOT COVERED line from the counts)."""
+    if counts.get("read_failed"):
+        return {"covered": False,
+                "why": f"the dispute details could not be read ({counts['read_failed']}); no dispute was checked"}
+    unread = sum(counts.get("unread", {}).values())
+    why = ("disputes on orders created in the window: lost without a response, refunded and also lost, "
+           "item-not-received on an order shipped without tracking, responses due; dispute fees are not read")
+    if unread:
+        why += f"; partly: {unread} of {counts.get('disputes_seen', 0)} disputes could not be read and are not checked"
+    return {"covered": True, "why": why}
+
+
+def dispute_ids(orders: list) -> list[str]:
+    """The dispute GIDs to read, in read order (first copy of each order, test orders left out), each once. Ids the
+    connector does not recognise and orders with too many disputes are left for ``translate_disputes`` to count."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for node in _first_copies(orders):
+        if node.test or len(node.disputes) > MAX_DISPUTES_PER_ORDER:
+            continue
+        for d in node.disputes:
+            if _GID.match(d.id) and d.id not in seen:
+                seen.add(d.id)
+                out.append(d.id)
+    return out
+
+
+def _first_copies(orders: list) -> list:
+    seen: set[str] = set()
+    out = []
+    for node in orders:
+        if node.legacyResourceId in seen:
+            continue
+        seen.add(node.legacyResourceId)
+        out.append(node)
+    return out
+
+
+def translate_disputes(orders: list, read: DisputesRead | None) -> tuple[list[DisputeRecord], dict]:
+    """(records, counts). ``read`` None means no dispute was on any order (nothing was asked)."""
+    counts: dict = {"orders_read": 0, "orders_with_disputes": 0, "disputes_seen": 0, "disputes_read": 0,
+                    "by_status": {}, "by_kind": {}, "unread": {}, "read_failed": read.failed if read else None,
+                    "left_out": {}, "without_exact_amount": 0, "inr_untracked": 0, "dispute_fees": "not_read"}
+    unread: Counter = Counter()
+    left_out: Counter = Counter()
+    records: list[DisputeRecord] = []
+    disputed_skus: list[set] = []
+    left_out["duplicate_in_read"] = len(orders) - len(_first_copies(orders))
+    for node in _first_copies(orders):
+        counts["orders_read"] += 1
+        if not node.disputes:
+            continue
+        if node.test:
+            left_out["test_order"] += len(node.disputes)
+            continue
+        counts["orders_with_disputes"] += 1
+        counts["disputes_seen"] += len(node.disputes)
+        disputed_skus.append(_order_skus(node))
+        if len(node.disputes) > MAX_DISPUTES_PER_ORDER:
+            unread["too_many_on_order"] += len(node.disputes)
+            continue
+        for summary in node.disputes:
+            rec, why = _record(node, summary, read)
+            if rec is None:
+                unread[why] += 1
+                continue
+            records.append(rec)
+    _tally(records, counts)
+    counts["unread"] = {k: v for k, v in sorted(unread.items()) if v}
+    counts["left_out"] = {k: v for k, v in sorted(left_out.items()) if v}
+    counts["repeat_skus"], counts["repeat_skus_more"] = _repeat_skus(disputed_skus)
+    return records, counts
+
+
+def _tally(records: list[DisputeRecord], counts: dict) -> None:
+    counts["disputes_read"] = len(records)
+    counts["by_status"] = dict(sorted(Counter(r.status.value for r in records).items()))
+    counts["by_kind"] = dict(sorted(Counter(r.kind.value for r in records).items()))
+    counts["without_exact_amount"] = sum(1 for r in records if r.amount_usd is None)
+    counts["inr_untracked"] = sum(1 for r in records if r.reason == DisputeReason.PRODUCT_NOT_RECEIVED
+                                  and r.fulfilment == Fulfilment.UNTRACKED)
+
+
+def _record(node, summary, read: DisputesRead | None) -> tuple[DisputeRecord | None, str]:
+    """The record for one dispute summary, or (None, the unread reason)."""
+    if not _GID.match(summary.id):
+        return None, "id_not_readable"
+    if read is None or read.failed:
+        return None, "read_failed"
+    if summary.id in read.not_asked:
+        return None, "over_cap"
+    detail = read.by_id.get(summary.id)
+    if detail is None:
+        return None, "not_returned"
+    if detail.order is None or detail.order.legacyResourceId != node.legacyResourceId:
+        return None, "order_mismatch"
+    try:
+        status = DisputeStatus(detail.status.lower())
+        kind = DisputeKind(detail.type.lower())
+        dates = [_date(getattr(detail, f)) for f in ("evidenceDueBy", "evidenceSentOn", "finalizedOn")]
+    except ValueError:
+        return None, "unknown_value"
+    try:
+        rec = DisputeRecord(
+            order_id=f"shopify-order-{node.legacyResourceId}", dispute_id=f"shopify-dispute-{detail.legacyResourceId}",
+            kind=kind, status=status, reason=_reason(detail.reasonDetails.reason),
+            amount_usd=_usd(detail.amount), initiated_at=detail.initiatedAt, evidence_due_by=dates[0],
+            evidence_sent_on=dates[1], finalized_on=dates[2], order_refunded_usd=_usd(node.totalRefundedSet.shopMoney,
+                                                                                         allow_zero=True),
+            fulfilment=_fulfilment(node))
+    except (ValidationError, ValueError):
+        return None, "schema_refused"
+    return rec, ""
+
+
+def _date(text: str | None) -> date | None:
+    return date.fromisoformat(text) if text is not None else None
+
+
+def _reason(text: str) -> DisputeReason:
+    try:
+        reason = DisputeReason(text.lower())
+    except ValueError:
+        return DisputeReason.OTHER
+    return reason
+
+
+def _usd(money, *, allow_zero: bool = False) -> Decimal | None:
+    """Exact USD cents from a MoneyV2, or None (another currency, more than two decimals, out of range, or zero when
+    zero is not a figure)."""
+    if money.currencyCode != "USD" or not _MONEY_TEXT.match(money.amount):
+        return None
+    try:
+        value = Decimal(money.amount)
+    except InvalidOperation:
+        return None
+    if value > MAX_MONEY or (value == 0 and not allow_zero):
+        return None
+    return value.quantize(Decimal("0.01"))
+
+
+def _fulfilment(node) -> Fulfilment:
+    if not node.fulfillments:
+        return Fulfilment.UNFULFILLED
+    if any(t.number and t.number.strip() for f in node.fulfillments for t in f.trackingInfo):
+        return Fulfilment.TRACKED
+    if len(node.fulfillments) >= m.FULFILLMENTS_PER_ORDER:
+        return Fulfilment.UNKNOWN
+    return Fulfilment.UNTRACKED
+
+
+def _order_skus(node) -> set:
+    """The order's distinct SKUs (lines with units, SKU at most the schema's length). Lines past one page are not
+    read, so such an order adds only the SKUs read."""
+    return {li.sku.strip() for li in node.lineItems.nodes
+            if li.sku and li.sku.strip() and li.quantity > 0 and len(li.sku.strip()) <= SKU_MAX_CHARS}
+
+
+def _repeat_skus(disputed: list[set]) -> tuple[list[dict], int]:
+    """SKUs on at least REPEAT_MIN_ORDERS disputed orders: a count, never a dollar figure (a dispute is on an order,
+    not on a line, so no money is attributed to a SKU)."""
+    tally: Counter = Counter(sku for skus in disputed for sku in skus)
+    rows = sorted(((sku, n) for sku, n in tally.items() if n >= REPEAT_MIN_ORDERS), key=lambda r: (-r[1], r[0]))
+    listed = [{"sku": sku, "disputed_orders": n} for sku, n in rows[:MAX_REPEAT_ROWS]]
+    return listed, max(0, len(rows) - MAX_REPEAT_ROWS)
+
+
+def ledger_counts(counts: dict) -> dict:
+    """The counts for the ledger's completion record: numbers only (the repeated SKUs' text stays in the snapshot)."""
+    return {k: v for k, v in counts.items() if k != "repeat_skus"} | {"repeat_skus": len(counts["repeat_skus"])}

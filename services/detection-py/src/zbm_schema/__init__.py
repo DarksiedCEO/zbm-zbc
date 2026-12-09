@@ -264,6 +264,8 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane O, Dec 9 2026 (docs/rr/chargeback-leaks.md): disputes lost or left unanswered
+    CHARGEBACK_DISPUTE = "chargeback_dispute"
 
 
 class EntityType(str, Enum):

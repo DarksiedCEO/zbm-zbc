@@ -22,7 +22,8 @@ field at its limit:
   - float: 24 (the longest shortest-repr of a finite double).
   - money: 20 (a JSON string of at most 18 characters, see zbm_schema.money).
   - datetime: 37 (RFC 3339 with 9 fractional digits and an offset — Go's
-    RFC3339Nano — in quotes).
+    RFC3339Nano — in quotes). date: 12 ("YYYY-MM-DD" in quotes; a date field
+    must be Strict, which refuses any other form).
   - list: its max_length items and the commas. Optional: the larger of null
     and the value. Model: braces, every field (present, even if it has a
     default), its quoted name, colon and commas.
@@ -45,7 +46,7 @@ import json
 import math
 import types
 import typing
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 import annotated_types
@@ -57,6 +58,7 @@ from zbm_schema.money import _MAX_WIRE_LENGTH
 
 ESCAPED_CHAR_BYTES = 6
 DATETIME_JSON_BYTES = 2 + len("2026-09-24T00:00:00.123456789+05:30")
+DATE_JSON_BYTES = 2 + len("2026-09-24")
 FLOAT_JSON_BYTES = 24
 MONEY_JSON_BYTES = 2 + _MAX_WIRE_LENGTH
 
@@ -153,6 +155,8 @@ def worst_case_json_bytes(tp, meta: list | tuple = (), where: str = "") -> int:
         return MONEY_JSON_BYTES
     if tp is datetime or tp is AwareDatetime:
         return DATETIME_JSON_BYTES
+    if tp is date:
+        return DATE_JSON_BYTES
 
     raise UnboundedField(f"{where}: no worst-case size rule for {tp!r}")
 

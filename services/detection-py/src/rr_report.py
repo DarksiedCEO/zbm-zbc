@@ -37,12 +37,35 @@ AGENT_TITLES = {
     "platform-integration-v1": "Platform integration gaps",
     "contract-pricing-term-drift-v1": "Contract pricing drift",
 }
+# Checks fed by the dispute records a snapshot carries only when the dispute switch is on (docs/rr/chargeback-leaks.md).
+# Kept apart from AGENT_TITLES (the checks every store snapshot lists): it appears only when the coverage note lists it.
+DISPUTE_AGENT_TITLES = {
+    "chargeback-leaks-v1": "Chargebacks and disputes",
+}
+# Checks whose figures are never projected to a year. Chargebacks: each figure is the most a response could have
+# saved (an upper bound under a stated assumption), so "x 365 / window days" would grow an assumption into revenue.
+NO_PROJECTION_AGENTS = frozenset({"chargeback-leaks-v1"})
+UNREAD_DISPUTE_REASONS = {
+    "read_failed": "the dispute details read stopped",
+    "over_cap": "more disputes than one read takes",
+    "too_many_on_order": "more disputes on one order than the check takes",
+    "id_not_readable": "an unrecognised dispute id",
+    "not_returned": "not returned by the store",
+    "order_mismatch": "naming another order",
+    "unknown_value": "an unknown status, type or date",
+    "schema_refused": "a record the check could not hold",
+}
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
 
 class ReportInputError(ValueError):
     pass
+
+
+def _title(agent_id: str) -> str:
+    """The client-facing name of a check."""
+    return AGENT_TITLES.get(agent_id) or DISPUTE_AGENT_TITLES.get(agent_id, agent_id)
 
 
 def _money(s: str) -> Decimal:
@@ -181,7 +204,7 @@ def build_report(scan: dict) -> dict:
 
     agents = []
     projections = []
-    order = list(AGENT_TITLES)
+    order = list(AGENT_TITLES) + list(DISPUTE_AGENT_TITLES)
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -190,14 +213,14 @@ def build_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": AGENT_TITLES.get(agent_id, agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
                  "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
         agents.append(entry)
-        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS:
+        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
@@ -210,6 +233,7 @@ def build_report(scan: dict) -> dict:
         "client_id": client, "shop": cov.get("shop"), "scan_id": scan["scan_id"], "as_of": scan["as_of"],
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
         "window": window, "window_days": window_days, "window_basis": window_basis, "counts": cov.get("counts") or {},
+        "dispute_counts": cov.get("disputes") if isinstance(cov.get("disputes"), dict) else None,
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -258,7 +282,8 @@ def render_markdown(rep: dict) -> str:
          *([f"- Orders found in the window are dated {w.get('oldest_order_read')} to {w.get('newest_order_read')}."]
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
-         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).", ""]
+         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
+         *_dispute_lines(rep.get("dispute_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -276,7 +301,7 @@ def render_markdown(rep: dict) -> str:
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        L += [f"### {AGENT_TITLES.get(r['agent_id'], r['agent_id'])} — order `{r['entity_id']}`", "",
+        L += [f"### {_title(r['agent_id'])} — order `{r['entity_id']}`", "",
               f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
               + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
               + (" · quotable" if r["quotable"] else ""),
@@ -288,7 +313,7 @@ def render_markdown(rep: dict) -> str:
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
-            L += [f"- {AGENT_TITLES.get(p['agent_id'], p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
+            L += [f"- {_title(p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
                   f"year** ({p['basis']}). Assumes {p['assumption']}. Confidence: {p['confidence']}.", ""]
     L += ["## Your customers' data", "",
           f"- {rep['customer_data']}. Orders are identified by their Shopify order ID only.",
@@ -298,6 +323,46 @@ def render_markdown(rep: dict) -> str:
           f"tied to the store read by snapshot `{rep['snapshot_id']}`.",
           ""]
     return "\n".join(L)
+
+
+def _count(v: object) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _dispute_lines(dc: dict | None) -> list[str]:
+    """What the chargeback check read (only when the snapshot carried dispute records). Every dispute it could not
+    read is disclosed as NOT COVERED, never shown as clean; store text (SKUs) is escaped."""
+    if not dc:
+        return []
+    failed = dc.get("read_failed")
+    lines = [f"- The chargeback check found {_count(dc.get('disputes_seen'))} disputes on "
+             f"{_count(dc.get('orders_with_disputes'))} orders in the window and read "
+             f"{_count(dc.get('disputes_read'))} of them. Disputes on orders created before the window are not read."]
+    if failed:
+        lines.append(f"- NOT COVERED: the dispute details could not be read ({_md(str(failed))}); no dispute was "
+                     "checked, so the chargeback check shows nothing because it could not look.")
+    unread = dc.get("unread") if isinstance(dc.get("unread"), dict) else {}
+    unread = {k: _count(v) for k, v in unread.items() if _count(v) and k != "read_failed"}
+    if unread:
+        why = ", ".join(f"{v} {UNREAD_DISPUTE_REASONS.get(k, 'unreadable')}" for k, v in sorted(unread.items()))
+        lines.append(f"- NOT COVERED: {sum(unread.values())} disputes could not be read in full ({why}); any leak "
+                     "among them is not in the findings.")
+    if _count(dc.get("without_exact_amount")):
+        lines.append(f"- {_count(dc['without_exact_amount'])} disputes read have no amount in US dollars and get no "
+                     "dollar figure.")
+    lines.append("- Dispute fees are not read (they need another scope); no fee is in any figure.")
+    rows = dc.get("repeat_skus") if isinstance(dc.get("repeat_skus"), list) else []
+    rows = [r for r in rows
+            if isinstance(r, dict) and isinstance(r.get("sku"), str) and _count(r.get("disputed_orders"))]
+    if rows:
+        items = "; ".join(f"SKU {_md(r['sku'])} on {_count(r['disputed_orders'])} disputed orders" for r in rows)
+        more = _count(dc.get("repeat_skus_more"))
+        lines.append(f"- Items on 3 or more disputed orders (a count, no dollar figure; a dispute is on an order, not "
+                     f"an item): {items}{f'; and {more} more items' if more else ''}.")
+    if _count(dc.get("inr_untracked")):
+        lines.append(f"- {_count(dc['inr_untracked'])} item-not-received disputes are on orders shipped without a "
+                     "tracking number.")
+    return lines
 
 
 def report_from_file(path: str) -> tuple[dict, str]:

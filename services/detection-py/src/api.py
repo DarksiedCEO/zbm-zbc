@@ -23,12 +23,13 @@ from typing import Callable, TypeVar
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from agents import (
     abandoned_cart_coverage,
     affiliate_coupon_extension,
+    chargeback_leaks,
     contract_pricing_term_drift,
     cross_channel_attribution,
     discount_misuse,
@@ -47,6 +48,7 @@ from fixtures_loader import (
     load_subscriptions,
 )
 from zbm_schema import Finding, Order, Subscription
+from zbm_schema.chargebacks import DisputeRecord
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.reasons import StoreError
@@ -386,6 +388,28 @@ class SubscriptionsRequest(BaseModel):
         return value
 
 
+class ChargebackLeaksRequest(BaseModel):
+    """docs/rr/chargeback-leaks.md: a store snapshot's ``disputes`` records and the snapshot's taken_at as ``as_of``
+    (dispute states and due dates are as of the read). Unknown fields are refused."""
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: ClientId
+    as_of: AwareDatetime
+    disputes: list[DisputeRecord] = Field(max_length=MAX_BATCH_ITEMS)
+
+    @field_validator("as_of")
+    @classmethod
+    def _as_of_not_in_the_future(cls, value: datetime) -> datetime:
+        now = datetime.now(timezone.utc)
+        if value > now + AS_OF_CLOCK_SKEW:
+            raise ValueError(
+                f"as_of is in the future ({value.isoformat()} > now {now.isoformat(timespec='seconds')} "
+                f"+ {int(AS_OF_CLOCK_SKEW.total_seconds())} s clock-skew tolerance): a response not yet overdue "
+                f"would be reported as overdue"
+            )
+        return value
+
+
 class ServerSideEventsRequest(BaseModel):
     client_id: ClientId
     events: list[ServerSideAttributionEvent] = Field(max_length=MAX_BATCH_ITEMS)
@@ -427,6 +451,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/discount-misuse/detect": OrdersRequest,
     "/agents/abandoned-cart-coverage/detect": OrdersRequest,
     "/agents/renewal-never-triggered/detect": SubscriptionsRequest,
+    "/agents/chargeback-leaks/detect": ChargebackLeaksRequest,
     "/agents/server-side-attribution/detect": ServerSideEventsRequest,
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
@@ -605,6 +630,35 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
     return _findings_json(_run_agent(
         functools.partial(renewal_never_triggered.detect, client_id=req.client_id, as_of=req.as_of),
         req.subscriptions, "subscriptions"))
+
+
+@app.post("/agents/chargeback-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_chargeback_leaks(req: ChargebackLeaksRequest = Depends(wire_body(ChargebackLeaksRequest))) -> Response:
+    """docs/rr/chargeback-leaks.md: disputes lost or left unanswered, from a snapshot's ``disputes`` records. One
+    finding per order: the agent sees all of an order's disputes at once."""
+    detect = functools.partial(chargeback_leaks.detect, client_id=req.client_id, as_of=req.as_of)
+    disputes = _unique_disputes(req.disputes)
+    return _findings_json(_run_agent(detect, disputes, "disputes", group_by=lambda d: d.order_id))
+
+
+def _unique_disputes(items: list[DisputeRecord]) -> list[DisputeRecord]:
+    """The records with exact repeats dropped (first copy kept); 422 ``duplicate_entity`` when two DIFFERENT records
+    share one dispute id (E-10 / probe P8, applied per row because one finding covers every dispute of an order)."""
+    first: dict[str, tuple[int, DisputeRecord]] = {}
+    out: list[DisputeRecord] = []
+    errors: list[dict] = []
+    for i, item in enumerate(items):
+        prior = first.get(item.dispute_id)
+        if prior is None:
+            first[item.dispute_id] = (i, item)
+            out.append(item)
+        elif prior[1] != item:
+            errors.append({"type": "duplicate_entity", "loc": ["body", "disputes", i],
+                           "msg": (f"dispute_id={item.dispute_id[:64]} differs from item {prior[0]}: two different "
+                                   f"input rows share one identifier")})
+    if errors:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors)
+    return out
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"time"
 )
 
 // StoreSnapshot is detection-py's held snapshot of a connected store (ADR
@@ -21,6 +22,15 @@ type StoreSnapshot struct {
 	DataSource string          `json:"data_source"`
 	Orders     []Order         `json:"orders"`
 	Coverage   json.RawMessage `json:"coverage"`
+	// Disputes are the store's dispute records (Lane O,
+	// docs/rr/chargeback-leaks.md), present only when detection-py runs with
+	// RR_STORE_DISPUTE_CHECKS_ENABLED=1 and the connection has dispute_reads.
+	// The orchestrator does not interpret them: they go, unchanged, to
+	// /agents/chargeback-leaks/detect, which validates them.
+	Disputes json.RawMessage `json:"disputes,omitempty"`
+	// DisputesAsOf is the coverage note's taken_at (RFC 3339), the instant
+	// the dispute states were read; set only when Disputes is. Never on the wire.
+	DisputesAsOf string `json:"-"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -109,6 +119,7 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 		Agents map[string]struct {
 			Covered *bool `json:"covered"`
 		} `json:"agents"`
+		TakenAt string `json:"taken_at"`
 	}
 	if err := json.Unmarshal(snap.Coverage, &cov); err != nil || cov.Agents == nil {
 		return nil, fmt.Errorf("%w: coverage lists no agents", ErrBadSnapshot)
@@ -125,5 +136,37 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 	if snap.Orders == nil {
 		snap.Orders = []Order{}
 	}
+	if err := checkDisputes(&snap, cov.TakenAt); err != nil {
+		return nil, err
+	}
 	return &snap, nil
+}
+
+// MaxSnapshotDisputes is detection-py's ceiling on dispute records per
+// snapshot (store_connector/shopify_client.py MAX_DISPUTES_PER_SYNC); the
+// detect route takes at most 1,000 (one request).
+const MaxSnapshotDisputes = 250
+
+// checkDisputes validates the shape the scan relies on when a snapshot
+// carries dispute records (Lane O): a JSON array of at most
+// MaxSnapshotDisputes items, and a coverage taken_at with a UTC offset to
+// pass as the check's as_of. The records themselves are detection-py's to
+// check.
+func checkDisputes(snap *StoreSnapshot, takenAt string) error {
+	if len(snap.Disputes) == 0 || string(snap.Disputes) == "null" {
+		snap.Disputes = nil
+		return nil
+	}
+	var items []json.RawMessage
+	if snap.Disputes[0] != '[' || json.Unmarshal(snap.Disputes, &items) != nil {
+		return fmt.Errorf("%w: disputes is not a list", ErrBadSnapshot)
+	}
+	if len(items) > MaxSnapshotDisputes {
+		return fmt.Errorf("%w: %d dispute records", ErrBadSnapshot, len(items))
+	}
+	if _, err := time.Parse(time.RFC3339Nano, takenAt); err != nil {
+		return fmt.Errorf("%w: disputes without a coverage taken_at", ErrBadSnapshot)
+	}
+	snap.DisputesAsOf = takenAt
+	return nil
 }

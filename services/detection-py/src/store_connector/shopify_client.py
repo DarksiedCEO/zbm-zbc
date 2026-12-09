@@ -9,7 +9,9 @@ Rules:
     size cap counts the bytes received);
   - read-only: the only operations sent are the two query constants in shopify_models.py and the token exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
-    ``read_orders`` / ``read_all_orders`` is refused;
+    ``read_orders`` / ``read_all_orders`` is refused. A session built with ``dispute_reads=True`` (Lane O, the
+    PROPOSED ADR 0020 amendment, off by default) also allows, and then requires, ``read_shopify_payments_disputes``,
+    sends the orders query in its disputes form and may send the disputes query; write scopes stay refused;
   - bounded: per-response size cap, per-request timeout within the deadline, at most ``max_throttle_retries`` waits
     per request (each 1-10 s, from ``extensions.cost``), at most ``max_unavailable_retries`` retries of a 5xx or a
     connection failure, at most ``max_orders`` orders, at most ``max_cost_points`` points per sync;
@@ -38,6 +40,9 @@ from .shop_domain import graphql_url, shop_host, token_url
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 ALLOWED_SCOPES = frozenset({"read_orders", "read_all_orders"})
 REQUIRED_SCOPES = frozenset({"read_orders"})
+# docs/adr/0020-amendment-draft-dispute-reads.md (PROPOSED): only for a session with dispute reads switched on.
+DISPUTE_SCOPES = frozenset({"read_shopify_payments_disputes"})
+MAX_DISPUTES_PER_SYNC = 250
 READ_ORDERS_WINDOW_DAYS = 60            # S10: read_orders alone covers orders created in the last 60 days
 MIN_THROTTLE_WAIT_S = 1.0               # S7: "The recommended backoff time is one second"
 MAX_THROTTLE_WAIT_S = 10.0
@@ -70,6 +75,15 @@ class ReadStats:
 
 
 @dataclass
+class DisputesRead:
+    """The dispute details read, by dispute GID (a None value: the answer had no dispute for that id), the ids not
+    asked for because of the cap, and the reason code when the read stopped (then nothing in it is complete)."""
+    by_id: dict
+    not_asked: frozenset
+    failed: Optional[str] = None
+
+
+@dataclass
 class OrdersRead:
     orders: list                       # list[m.OrderNode], newest first
     truncated_by: Optional[str]        # None, "max_orders" or "cost_budget"
@@ -92,7 +106,8 @@ class ShopifySession:
                  monotonic: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
                  resolve: Callable[[str, int], list] = system_resolve, dns_gate: Optional[DnsGate] = None,
                  request_timeout_s: float = 30.0, max_throttle_retries: int = 8, max_unavailable_retries: int = 2,
-                 kill_check: Callable[[], bool] = lambda: False, max_response_bytes: int = MAX_RESPONSE_BYTES):
+                 kill_check: Callable[[], bool] = lambda: False, max_response_bytes: int = MAX_RESPONSE_BYTES,
+                 dispute_reads: bool = False):
         if not 1.0 <= deadline_s <= 900.0:
             raise ValueError("deadline_s must be 1..900")
         self.host = shop_host(handle)
@@ -107,6 +122,7 @@ class ShopifySession:
         self._kill = kill_check
         self._max_bytes = max_response_bytes
         self._token: Optional[Secret] = None
+        self.dispute_reads = dispute_reads
         self.stats = ReadStats()
 
     def __repr__(self) -> str:
@@ -219,7 +235,7 @@ class ShopifySession:
 
         tok = self._with_retries(once)
         if tok.scope:
-            check_scopes({s.strip() for s in tok.scope.split(",") if s.strip()})
+            check_scopes({s.strip() for s in tok.scope.split(",") if s.strip()}, disputes=self.dispute_reads)
         self._token = Secret(tok.access_token)
 
     # ---- GraphQL --------------------------------------------------------------------------------------------
@@ -283,7 +299,7 @@ class ShopifySession:
         """Scopes, shop identity and currency, before any order is read."""
         data, _ = self._graphql(m.PREFLIGHT_QUERY, {}, m.PreflightData)
         granted = {s.handle for s in data.currentAppInstallation.accessScopes}
-        check_scopes(granted)
+        check_scopes(granted, disputes=self.dispute_reads)
         self.stats.granted_scopes = sorted(granted)
         if data.shop.myshopifyDomain.lower() != self.host:
             raise StoreError("STORE_SHOP_MISMATCH")
@@ -293,7 +309,12 @@ class ShopifySession:
 
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
                     max_pages: int = 1000) -> OrdersRead:
-        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run."""
+        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
+
+        A session with ``dispute_reads`` sends ``ORDERS_QUERY_DISPUTES`` and parses ``OrderNodeDisputes`` nodes;
+        otherwise the request is exactly today's."""
+        query, model = ((m.ORDERS_QUERY_DISPUTES, m.OrdersDataDisputes) if self.dispute_reads
+                        else (m.ORDERS_QUERY, m.OrdersData))
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -309,7 +330,7 @@ class ShopifySession:
             self._check_alive()
             want = min(size, max_orders - len(orders))
             try:
-                data, cost = self._graphql(m.ORDERS_QUERY, {"first": want, "after": after, "q": q}, m.OrdersData)
+                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model)
             except _TooCostly:
                 if size == 1:
                     raise StoreError("STORE_QUERY_TOO_COSTLY") from None
@@ -341,12 +362,64 @@ class ShopifySession:
         return OrdersRead(orders=orders, truncated_by=truncated, window_start=start, lookback_days=lookback_days,
                           lookback_limited_by_scope=limited, stats=self.stats)
 
+    # ---- disputes (Lane O, PROPOSED amendment; only with dispute_reads) -------------------------------------
 
-def check_scopes(granted: set) -> None:
-    """Refuse anything but the minimum read scopes (ADR 0020 section 4)."""
+    def read_disputes(self, ids: list, *, max_cost_points: float) -> DisputesRead:
+        """The details of the disputes ``ids`` (GIDs from ``Order.disputes``, in a stable order), at most
+        ``MAX_DISPUTES_PER_SYNC``, ``DISPUTES_PER_REQUEST`` per request (halved on a too-costly answer).
+
+        Never raises for a failed dispute read except the kill switch: the orders are already read, so a refusal
+        here (scope, throttling, an invalid answer, the deadline, the cost budget) is returned as ``failed`` with its
+        reason code, and the caller reports the check NOT COVERED. Requires a session with ``dispute_reads``."""
+        if not self.dispute_reads:
+            raise StoreError("STORE_SCOPE_MISSING")
+        asked, rest = list(ids[:MAX_DISPUTES_PER_SYNC]), frozenset(ids[MAX_DISPUTES_PER_SYNC:])
+        out: dict = {}
+        try:
+            self._read_dispute_batches(asked, out, max_cost_points)
+        except StoreError as e:
+            if e.code == "STORE_READS_DISABLED":
+                raise
+            return DisputesRead(by_id={}, not_asked=rest, failed=e.code)
+        return DisputesRead(by_id=out, not_asked=rest)
+
+    def _read_dispute_batches(self, asked: list, out: dict, max_cost_points: float) -> None:
+        size, i = m.DISPUTES_PER_REQUEST, 0
+        while i < len(asked):
+            self._check_alive()
+            if self.stats.cost_points >= max_cost_points:
+                raise StoreError("STORE_COST_BUDGET_EXHAUSTED")
+            batch = asked[i:i + size]
+            try:
+                data, cost = self._graphql(m.DISPUTES_QUERY, {"ids": batch}, m.DisputesData)
+            except _TooCostly:
+                if size == 1:
+                    raise StoreError("STORE_QUERY_TOO_COSTLY") from None
+                size = max(1, size // 2)
+                continue
+            if len(data.nodes) != len(batch):
+                raise StoreError("STORE_RESPONSE_INVALID")       # nodes answers one entry per id, in order
+            for gid, node in zip(batch, data.nodes):
+                is_dispute = isinstance(node, m.ShopifyPaymentsDisputeNode) and node.id == gid
+                out[gid] = node if is_dispute else None
+            i += len(batch)
+            if i < len(asked) and cost is not None and cost.requestedQueryCost is not None:
+                deficit = cost.requestedQueryCost - cost.throttleStatus.currentlyAvailable
+                if deficit > 0:
+                    self._wait(min(MAX_THROTTLE_WAIT_S, deficit / cost.throttleStatus.restoreRate))
+
+
+def check_scopes(granted: set, *, disputes: bool = False) -> None:
+    """Refuse anything but the minimum read scopes (ADR 0020 section 4).
+
+    ``disputes`` False (the default, and the only mode ADR 0020 approves): exactly the order scopes. True (Lane O,
+    PROPOSED amendment, switched on per connection and globally): the order scopes plus
+    ``read_shopify_payments_disputes``, required. A ``write_`` scope is refused in both modes, before anything else."""
     if any(s.startswith("write_") for s in granted):
         raise StoreError("STORE_TOKEN_HAS_WRITE_SCOPE")
-    if granted - ALLOWED_SCOPES:
+    allowed = ALLOWED_SCOPES | DISPUTE_SCOPES if disputes else ALLOWED_SCOPES
+    required = REQUIRED_SCOPES | DISPUTE_SCOPES if disputes else REQUIRED_SCOPES
+    if granted - allowed:
         raise StoreError("STORE_TOKEN_EXCESS_SCOPE")
-    if not REQUIRED_SCOPES <= granted:
+    if not required <= granted:
         raise StoreError("STORE_SCOPE_MISSING")

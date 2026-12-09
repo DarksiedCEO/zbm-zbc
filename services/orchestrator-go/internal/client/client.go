@@ -224,6 +224,23 @@ func (c *DetectionClient) DetectAbandonedCartCoverage(ctx context.Context, clien
 	return c.detectOrders(ctx, "/agents/abandoned-cart-coverage/detect", clientID, orders)
 }
 
+// chargebackLeaksRequest carries a store snapshot's dispute records unchanged
+// (Lane O, docs/rr/chargeback-leaks.md); asOf is the snapshot's taken_at.
+type chargebackLeaksRequest struct {
+	ClientID string          `json:"client_id"`
+	AsOf     string          `json:"as_of"`
+	Disputes json.RawMessage `json:"disputes"`
+}
+
+// DetectChargebackLeaks runs the chargeback-leaks agent on a snapshot's
+// dispute records (at most MaxSnapshotDisputes: one request).
+func (c *DetectionClient) DetectChargebackLeaks(ctx context.Context, clientID, asOf string, disputes json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/agents/chargeback-leaks/detect",
+		chargebackLeaksRequest{ClientID: clientID, AsOf: asOf, Disputes: disputes}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).
