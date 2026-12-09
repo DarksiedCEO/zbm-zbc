@@ -21,6 +21,12 @@ type StoreSnapshot struct {
 	DataSource string          `json:"data_source"`
 	Orders     []Order         `json:"orders"`
 	Coverage   json.RawMessage `json:"coverage"`
+	// Refunds are the store's refund records (Lane J,
+	// docs/rr/refund-anomalies.md), present only when detection-py was started
+	// with RR_STORE_REFUND_CHECKS_ENABLED=1. The orchestrator does not
+	// interpret them: they go, unchanged, to /agents/refund-anomalies/detect,
+	// which validates them.
+	Refunds json.RawMessage `json:"refunds,omitempty"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -125,5 +131,26 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 	if snap.Orders == nil {
 		snap.Orders = []Order{}
 	}
+	if err := checkRefunds(&snap); err != nil {
+		return nil, err
+	}
 	return &snap, nil
+}
+
+// checkRefunds validates the shape the scan relies on when a snapshot
+// carries refund records (Lane J): a JSON array of at most MaxSnapshotOrders
+// items. The records themselves are detection-py's to check.
+func checkRefunds(snap *StoreSnapshot) error {
+	if len(snap.Refunds) == 0 || string(snap.Refunds) == "null" {
+		snap.Refunds = nil
+		return nil
+	}
+	var items []json.RawMessage
+	if snap.Refunds[0] != '[' || json.Unmarshal(snap.Refunds, &items) != nil {
+		return fmt.Errorf("%w: refunds is not a list", ErrBadSnapshot)
+	}
+	if len(items) > MaxSnapshotOrders {
+		return fmt.Errorf("%w: %d refund records", ErrBadSnapshot, len(items))
+	}
+	return nil
 }

@@ -1,0 +1,7667 @@
+{
+  "expected_findings": {
+    "LAMP-9": {
+      "amount_usd": "619.15",
+      "entity_type": "sku",
+      "evidence_class": "ESTIMATED",
+      "methodology_id": "refund_sku_rate"
+    },
+    "shopify-order-5151": {
+      "amount_usd": "50.00",
+      "entity_type": "order",
+      "evidence_class": "ESTIMATED",
+      "methodology_id": "refund_over_items"
+    },
+    "shopify-order-5152": {
+      "amount_usd": "40.00",
+      "entity_type": "order",
+      "evidence_class": "ESTIMATED",
+      "methodology_id": "refund_over_items"
+    },
+    "shopify-order-5153": {
+      "amount_usd": "150.00",
+      "entity_type": "order",
+      "evidence_class": "OBSERVED",
+      "methodology_id": "refund_no_units"
+    },
+    "spring50": {
+      "amount_usd": null,
+      "entity_type": "discount_code",
+      "evidence_class": "UNKNOWN",
+      "methodology_id": "refund_code_rate"
+    }
+  },
+  "note": "Fake Shopify order nodes (Lane J, docs/rr/refund-anomalies.md); no real data.",
+  "orders": [
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T11:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5001",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "20.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T10:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5002",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "20.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T09:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5003",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T08:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5004",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T07:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5005",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T06:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5006",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T05:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5007",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T04:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5008",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T03:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5009",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T02:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5010",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T01:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5011",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-24T00:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5012",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T23:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5013",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T22:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5014",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T21:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5015",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T20:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5016",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T19:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5017",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T18:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5018",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T17:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5019",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T16:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5020",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T15:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5021",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T14:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5022",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T13:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5023",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T12:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5024",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T11:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5025",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T10:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5026",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T09:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5027",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T08:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5028",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T07:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5029",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T06:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5030",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T05:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5031",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T04:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5032",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T03:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5033",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T02:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5034",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T01:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5035",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-23T00:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5036",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T23:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5037",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T22:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5038",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T21:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5039",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T20:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5040",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T19:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5041",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T18:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5042",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T17:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5043",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T16:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5044",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T15:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5045",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T14:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5046",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T13:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5047",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T12:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5048",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T11:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5049",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T10:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5050",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T09:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5051",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T08:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5052",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T07:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5053",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T06:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5054",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T05:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5055",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T04:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5056",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T03:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5057",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T02:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5058",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T01:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5059",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-22T00:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5060",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T23:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5061",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T22:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5062",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T21:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5063",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T20:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5064",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T19:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5065",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T18:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5066",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T17:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5067",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T16:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5068",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T15:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5069",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T14:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5070",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T13:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5071",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T12:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5072",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T11:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5073",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T10:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5074",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T09:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5075",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T08:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5076",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T07:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5077",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T06:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5078",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T05:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5079",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T04:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5080",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T03:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5081",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T02:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5082",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T01:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5083",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-21T00:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5084",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T23:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5085",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T22:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5086",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T21:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5087",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T20:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5088",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T19:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5089",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T18:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5090",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T17:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5091",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T16:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5092",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T15:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5093",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T14:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5094",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T13:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5095",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T12:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5096",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T11:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5097",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T10:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5098",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T09:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5099",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T08:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5100",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "20.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "MUG-01"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T07:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5101",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T06:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5102",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T05:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5103",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T04:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5104",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T03:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5105",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T02:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5106",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T01:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5107",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-20T00:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5108",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T23:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5109",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T22:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5110",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "80.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T21:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5111",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T20:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5112",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T19:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5113",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T18:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5114",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T17:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5115",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T16:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5116",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T15:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5117",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T14:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5118",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T13:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5119",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T12:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5120",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T11:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5121",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T10:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5122",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T09:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5123",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T08:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5124",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T07:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5125",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "80.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "LAMP-9"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T06:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5126",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T05:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5127",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T04:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5128",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T03:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5129",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T02:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5130",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T01:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5131",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-19T00:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5132",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T23:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5133",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T22:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5134",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T21:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5135",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 3,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "4.50",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T20:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5136",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T19:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5137",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T18:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5138",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T17:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5139",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T16:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5140",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T15:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5141",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T14:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5142",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T13:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5143",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T12:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5144",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T11:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [
+          {
+            "__typename": "DiscountCodeApplication",
+            "allocationMethod": "ACROSS",
+            "code": "SPRING50",
+            "index": 0,
+            "targetSelection": "ALL",
+            "targetType": "LINE_ITEM",
+            "value": {
+              "__typename": "PricingPercentageValue",
+              "percentage": 10
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": false,
+      "legacyResourceId": "5145",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 4,
+            "discountAllocations": [
+              {
+                "allocatedAmountSet": {
+                  "shopMoney": {
+                    "amount": "2.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "discountApplication": {
+                  "index": 0
+                }
+              }
+            ],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "5.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 4,
+            "sku": "SOCK-3"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "2.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T10:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5146",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 2,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "50.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 2,
+            "sku": "PLATE-4"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "10.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T09:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5147",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "100.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "BOWL-6"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "150.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T08:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PAID",
+      "edited": true,
+      "legacyResourceId": "5148",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "10.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 3,
+            "sku": "VASE-8"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T07:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5149",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "10.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "TEST-0"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": true,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "999.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T06:00:00Z",
+      "currencyCode": "CAD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5150",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "10.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "CAD-1"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "999.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T05:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5151",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "40.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "GIFT-BOX"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "140.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": "2026-10-24T11:00:00+00:00",
+      "createdAt": "2026-10-18T04:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5152",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "30.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "CANDLE-5"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "120.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T03:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "PARTIALLY_REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5153",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 1,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "200.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "CHAIR-7"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "150.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T02:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5154",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "10.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 3,
+            "sku": "RARE-1"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "30.00",
+          "currencyCode": "USD"
+        }
+      }
+    },
+    {
+      "cancelledAt": null,
+      "createdAt": "2026-10-18T01:00:00Z",
+      "currencyCode": "USD",
+      "discountApplications": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false
+        }
+      },
+      "displayFinancialStatus": "REFUNDED",
+      "edited": false,
+      "legacyResourceId": "5155",
+      "lineItems": {
+        "nodes": [
+          {
+            "currentQuantity": 0,
+            "discountAllocations": [],
+            "originalUnitPriceSet": {
+              "shopMoney": {
+                "amount": "10.00",
+                "currencyCode": "USD"
+              }
+            },
+            "quantity": 1,
+            "sku": "BULK-2"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": true
+        }
+      },
+      "test": false,
+      "totalDiscountsSet": {
+        "shopMoney": {
+          "amount": "0.00",
+          "currencyCode": "USD"
+        }
+      },
+      "totalRefundedSet": {
+        "shopMoney": {
+          "amount": "500.00",
+          "currencyCode": "USD"
+        }
+      }
+    }
+  ]
+}

@@ -33,6 +33,7 @@ from agents import (
     cross_channel_attribution,
     discount_misuse,
     platform_integration,
+    refund_anomalies,
     renewal_never_triggered,
     server_side_attribution,
 )
@@ -49,6 +50,7 @@ from fixtures_loader import (
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
+from zbm_schema.refunds import OrderRefundRecord, RefundAnomalyRules
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
 from zbm_schema.tier2 import (
@@ -386,6 +388,24 @@ class SubscriptionsRequest(BaseModel):
         return value
 
 
+class RefundAnomaliesRequest(BaseModel):
+    """docs/rr/refund-anomalies.md: a store snapshot's ``refunds`` records (the whole read: the rates need every
+    order) and the rule thresholds (defaults when absent). Two different records under one order id are refused."""
+    client_id: ClientId
+    refunds: list[OrderRefundRecord] = Field(max_length=MAX_BATCH_ITEMS)
+    rules: RefundAnomalyRules = RefundAnomalyRules()
+
+    @field_validator("refunds")
+    @classmethod
+    def _one_record_per_order(cls, value: list[OrderRefundRecord]) -> list[OrderRefundRecord]:
+        seen: dict[str, OrderRefundRecord] = {}
+        for i, r in enumerate(value):
+            prior = seen.setdefault(r.order_id, r)
+            if prior != r:
+                raise ValueError(f"refunds[{i}]: a different record for an order_id already given")
+        return value
+
+
 class ServerSideEventsRequest(BaseModel):
     client_id: ClientId
     events: list[ServerSideAttributionEvent] = Field(max_length=MAX_BATCH_ITEMS)
@@ -427,6 +447,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/discount-misuse/detect": OrdersRequest,
     "/agents/abandoned-cart-coverage/detect": OrdersRequest,
     "/agents/renewal-never-triggered/detect": SubscriptionsRequest,
+    "/agents/refund-anomalies/detect": RefundAnomaliesRequest,
     "/agents/server-side-attribution/detect": ServerSideEventsRequest,
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
@@ -605,6 +626,14 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
     return _findings_json(_run_agent(
         functools.partial(renewal_never_triggered.detect, client_id=req.client_id, as_of=req.as_of),
         req.subscriptions, "subscriptions"))
+
+
+@app.post("/agents/refund-anomalies/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_refund_anomalies(req: RefundAnomaliesRequest = Depends(wire_body(RefundAnomaliesRequest))) -> Response:
+    """docs/rr/refund-anomalies.md: refunds out of line with the store's own records. One batch: the rates are over
+    every record, so the whole list is one item to the agent runner (an error names every index)."""
+    detect = functools.partial(refund_anomalies.detect, client_id=req.client_id, rules=req.rules)
+    return _findings_json(_run_agent(detect, req.refunds, "refunds", group_by=lambda _r: "store"))
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

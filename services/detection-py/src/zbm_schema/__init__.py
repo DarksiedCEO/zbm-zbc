@@ -264,6 +264,8 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane J, Dec 8 2026 (docs/rr/refund-anomalies.md): refunds out of line with the store's own records
+    REFUND_ANOMALY = "refund_anomaly"
 
 
 class EntityType(str, Enum):
@@ -273,6 +275,9 @@ class EntityType(str, Enum):
     SUBSCRIPTION = "subscription"
     CONTRACT_TERM = "contract_term"
     PLATFORM = "platform"
+    # Refund anomalies (docs/rr/refund-anomalies.md). orchestrator-go's entityTypes must list the same values.
+    SKU = "sku"
+    DISCOUNT_CODE = "discount_code"
 
 
 class EvidenceClass(str, Enum):

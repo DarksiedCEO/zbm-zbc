@@ -100,7 +100,9 @@ var (
 	scanIDRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	rateRE     = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.[0-9]+)?$`)
 
-	entityTypes    = map[string]bool{"order": true, "subscription": true, "contract_term": true, "platform": true}
+	// zbm_schema.EntityType; "sku" and "discount_code": Lane J, docs/rr/refund-anomalies.md.
+	entityTypes = map[string]bool{"order": true, "subscription": true, "contract_term": true, "platform": true,
+		"sku": true, "discount_code": true}
 	evidenceValues = map[string]bool{"OBSERVED": true, "ESTIMATED": true, "MODELED": true, "UNKNOWN": true}
 )
 
