@@ -260,3 +260,12 @@ def test_vertical_and_verify_enums_match_the_modules():
     from agents import recovery_reconciler
     assert tuple(v.value for v in rr_recheck.Vertical) == dollar_range.VERTICALS
     assert tuple(v.value for v in rr_recheck.VerifyStatus) == recovery_reconciler.STATUSES
+
+
+def test_a_late_synced_cart_from_before_the_fixed_recheck_is_not_a_recurrence(client, ledger):
+    f = finding_json()
+    assert post(client, request(f, fix(f), snapshot("snap-s1", S1_TAKEN, FIXED_ORDERS))).json()["status"] == "fixed"
+    late = {**UNRECOVERED_CART, "order_id": "ord-2500", "placed_at": "2026-04-05T09:00:00Z"}
+    out = post(client, request(f, fix(f), snapshot("snap-s2", S2_TAKEN, FIXED_ORDERS + [late]))).json()
+    assert (out["status"], out["reason"]) == ("not_fixed", "leak_missed_by_earlier_recheck")
+    assert out["recurred_after_snapshot_id"] is None

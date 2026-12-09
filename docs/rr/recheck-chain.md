@@ -49,8 +49,9 @@ cents. Both return dollars as decimal strings.
 2. Re-detect with the finding's registered re-detector (`REDETECTORS`, keyed by detector agent id). On this build:
    `abandoned-cart-coverage-v1` (the store's abandoned-cart recovery flow) through RR-P4, with the fix as verified at
    `applied_at` and one slot read at the snapshot. Any other detector: `inconclusive` `detector_not_on_build`.
-3. Status: `fixed` / `not_fixed` / `recurred` (an earlier stored `fixed` for the same finding and fix) /
-   `inconclusive` (with the monitor's reason).
+3. Status: `fixed` / `not_fixed` / `recurred` (an earlier stored `fixed` for the same finding and fix, and all the
+   leak evidence dated after that snapshot; evidence from before it is `not_fixed` `leak_missed_by_earlier_recheck`)
+   / `inconclusive` (with the monitor's reason).
 4. Dollars per class, figure only when `fixed`: OBSERVED none (no snapshot record ties revenue to the fix);
    ESTIMATED from RR-P3; MODELED from RR-P2 with this fix as VERIFIED/FAILED/INCONCLUSIVE. Never summed.
 5. Record on the ledger (department `rr_recheck`, existing client), then store for idempotency on

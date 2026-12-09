@@ -22,7 +22,9 @@ Pipeline, in order (the first rule that decides, decides):
    ``recovery_grace_pending``; unchecked -> ``inconclusive`` with the monitor's reason (``no_evidence``: no post-fix
    cart exercised the flow; ``unknown_order_status``); not yet due -> ``inconclusive`` ``fix_not_due_at_snapshot``;
 4. status: leak absent -> ``fixed``; leak present -> ``recurred`` when an earlier re-check of the same finding and fix
-   (an earlier snapshot ``taken_at``) said ``fixed``, else ``not_fixed``;
+   (an earlier snapshot ``taken_at``) said ``fixed`` and every piece of evidence is dated after the last such
+   snapshot, else ``not_fixed`` (``leak_missed_by_earlier_recheck`` when evidence predates it: that re-check missed
+   the leak, for example a cart that synced late; ``leak_present_time_unknown`` when evidence carries no time);
 5. dollars, one entry per evidence class, never added together (rr_report, ADR 0001 decision 3). A class gives a
    figure only when the status is ``fixed``:
    - OBSERVED: no figure on this build. No snapshot record ties revenue to the fix (a recovered cart is not linked to
@@ -259,6 +261,7 @@ class Redetection:
     evidence: tuple = ()
     detector_calls: int = 0
     method: Optional[str] = None
+    seen_at: tuple = ()             # when each piece of evidence happened (a cart: when it was placed)
 
 
 # ------------------------------------------------------------------ helpers
@@ -348,9 +351,11 @@ def _redetect_carts(req: RecheckRequest) -> Redetection:
     method = f"{recurrence_monitor.AGENT_ID} replay of {cart}"
     fid = req.fix.fix_id
     calls = result.detector_calls
+    placed = {f"{o.source_platform}:{o.order_id}": o.placed_at for o in req.snapshot.orders}
     for r in report.recurred:
         if r.fix_id == fid:
-            return Redetection(True, "leak_present_after_fix", tuple(r.evidence), calls, method)
+            seen = tuple(placed[ref] for ref in r.evidence if ref in placed)
+            return Redetection(True, "leak_present_after_fix", tuple(r.evidence), calls, method, seen)
     if fid in report.still_fixed:
         return Redetection(False, "leak_absent_flow_exercised", (), calls, method)
     for p in report.pending:
@@ -376,9 +381,16 @@ def _status(red: Redetection, req: RecheckRequest, history: tuple) -> tuple[str,
         return "fixed", red.reason, None
     earlier = sorted((p for p in history if p.taken_at < req.snapshot.taken_at and p.status == "fixed"),
                      key=lambda p: (p.taken_at, p.snapshot_id))
-    if earlier:
-        return "recurred", "leak_back_after_fixed_recheck", earlier[-1].snapshot_id
-    return "not_fixed", red.reason, None
+    if not earlier:
+        return "not_fixed", red.reason, None
+    last = earlier[-1]
+    # Recurred only when the leak is seen after the last re-check that said fixed. Evidence from before it (a cart
+    # that synced late) means that re-check missed the leak: not fixed. Evidence with no time proves neither.
+    if not red.seen_at or len(red.seen_at) != len(red.evidence):
+        return "not_fixed", "leak_present_time_unknown", None
+    if any(t <= last.taken_at for t in red.seen_at):
+        return "not_fixed", "leak_missed_by_earlier_recheck", None
+    return "recurred", "leak_back_after_fixed_recheck", last.snapshot_id
 
 
 # ------------------------------------------------------------------ dollars
