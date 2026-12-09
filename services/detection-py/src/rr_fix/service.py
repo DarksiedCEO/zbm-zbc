@@ -10,7 +10,8 @@ through the same function once the ledger confirms them. So the guards (a findin
 undone guard, applied step keys, approval and re-selection counts, voided approvals) survive a restart and hold across
 processes. A plan's content is rebuilt from the held snapshot (or, for an undo, from its parent) and accepted only when
 its id and every recorded payload hash match the ledger's. Cannot read the ledger: 503 LEDGER_UNAVAILABLE, nothing
-changes. A ledger entry this build cannot read or that contradicts the state: 503 LEDGER_STATE_INVALID.
+changes. A ledger entry this build cannot read or that contradicts itself: 503 LEDGER_STATE_INVALID for the client it
+names (for every client when it names none).
 
 Actions, each under the client's own lock (clients never wait on each other):
 
@@ -31,9 +32,17 @@ Actions, each under the client's own lock (clients never wait on each other):
   PLAN_STALE. The answer carries ``recheck_fix`` (Lane C's ``FixRecord``).
 - ``plan_undo(client, plan_id)``: the exact reverse plan of an applied fix plan (``rr_fix_undo_planned``).
 
-Record-first: a state change is applied only after the ledger confirms it. A write whose answer is lost (or refused
-409 because the event id is taken) is read back: the same event is success; another event under that id is applied as
-the ledger holds it and the action is decided again against it (a replay or a clear refusal, never a 503 loop).
+Record-first, then read back (AEGIS Revenant fix round 2): ledger-rust has no conditional append, so after every
+write the service reads the ledger up to and including its own event and answers from the fold (``rr_fix.state``),
+which judges each event against the events BEFORE it in seq order. An event that lost a race (another process's event
+landed first and made it invalid) is inert: the action answers 409 with the fold's reason and ``ledger_event``, never
+success. So the applied record a person sees confirmed is exactly the one the fold accepts, in every process and after
+every restart. A write whose answer is lost (or refused 409 because the event id is taken) is read back the same way:
+the same event is the answer; another event under that id is folded and the action decided again against it.
+
+Undo (``approve`` and ``record_applied`` of an undo plan) also runs the whole broken-store-flow detector on the live
+held snapshot with and without the undo: a finding only the undone store has, other than the fix's own finding, is
+409 UNDO_WOULD_BREAK listing each one (``would_break``).
 
 Disclosed limits: after a restart a plan whose content the held snapshot can no longer rebuild (the store moved) is
 PLAN_STALE for every action, ``get`` included; caps per client and in all (FIX_STORE_FULL); approvals do not expire;
@@ -42,6 +51,7 @@ the approval token is one shared secret (rr_fix.gate).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 from collections.abc import Callable
@@ -77,6 +87,12 @@ class _Moved(Exception):
     """The ledger holds another event under the id this action wrote: decide again against it."""
 
 
+class _Unreadable:
+    """A pending marker: the ledger holds an rr_fix entry of this client that this build cannot read."""
+
+    __slots__ = ()
+
+
 def _iso(t: datetime) -> str:
     return t.astimezone(timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -98,7 +114,7 @@ class FixPlanService:
         self._total = 0
         self._sync_lock = threading.Lock()
         self._cursor: int | None = None              # seq of the last rr_fix ledger entry read
-        self._pending: dict[str, list[S.Event]] = {}  # client id -> events read, not yet applied
+        self._pending: dict[str, list[S.Event | _Unreadable]] = {}  # client id -> entries read, not yet folded
 
     def __repr__(self) -> str:
         return f"FixPlanService(gate={self._gate!r})"
@@ -113,27 +129,40 @@ class FixPlanService:
                 except (LedgerUnreadable, ValueError):
                     raise FixError("LEDGER_UNAVAILABLE") from None
                 for raw in page:
-                    try:
-                        ev = S.parse_entry(raw)
-                    except S.LedgerStateError:
-                        raise FixError("LEDGER_STATE_INVALID") from None
-                    if self._cursor is not None and ev.seq <= self._cursor:
+                    item, client_id, seq = self._parse(raw)
+                    if self._cursor is not None and seq <= self._cursor:
                         raise FixError("LEDGER_STATE_INVALID")
-                    self._pending.setdefault(ev.client_id, []).append(ev)
-                    self._cursor = ev.seq
+                    self._pending.setdefault(client_id, []).append(item)
+                    self._cursor = seq
                 if len(page) < READ_PAGE:
                     return
 
-    def _apply(self, st: S.Client, ev: S.Event) -> None:
+    @staticmethod
+    def _parse(raw: object) -> tuple[S.Event | _Unreadable, str, int]:
+        """One rr_fix entry: (event or unreadable marker, its client, its seq). An entry that names no well-formed
+        client and seq fails closed for every client: LEDGER_STATE_INVALID."""
+        try:
+            ev = S.parse_entry(raw)
+            return ev, ev.client_id, ev.seq
+        except S.LedgerStateError:
+            named = S.unreadable_client(raw)
+            if named is None:
+                raise FixError("LEDGER_STATE_INVALID") from None
+            return _Unreadable(), named[0], named[1]
+
+    def _apply(self, st: S.Client, ev: S.Event | _Unreadable) -> None:
+        if isinstance(ev, _Unreadable):
+            st.broken = True
+            raise FixError("LEDGER_STATE_INVALID")
         try:
             new = S.apply_event(st, ev)
-            e = st.plans[ev.plan_id]
-            if e.plan is not None:
+            e = st.plans.get(ev.plan_id)
+            if e is not None and e.plan is not None:
                 S.verify(e)
         except S.LedgerStateError:
             st.broken = True
             raise FixError("LEDGER_STATE_INVALID") from None
-        if new and ev.step == "created":
+        if new and ev.step == "created" and ev.event_id not in st.inert:
             with self._guard:
                 self._total += 1
 
@@ -145,21 +174,26 @@ class FixPlanService:
 
     def _write(self, st: S.Client, client_id: str, plan_id: str, step: str, n: int, summary: str,
                payload: dict) -> None:
-        """Record one event, then apply it. A lost or refused answer is read back (module docstring)."""
+        """Record one event, then read the ledger back up to and including it and answer from the fold.
+
+        The ledger has no conditional append: another process may have written between this action's catch-up and
+        this write, so only the event's position decides. The event folded inert (another event before it decided
+        otherwise): FixError with the fold's reason and the event (``ledger_event``), never a success. A lost or
+        refused answer is read back the same way: the same event is the answer; another event under that id is
+        _Moved (decide again against it); no event: LEDGER_UNAVAILABLE."""
         ev = S.make(client_id, plan_id, step, n, summary, payload, _iso(self._now()))
-        try:
+        with contextlib.suppress(LedgerNotRecorded):    # recorded or not: the read-back below decides
             self._ledger.record(ev.event_id, ev.event_type, client_id, payload, summary)
-        except LedgerNotRecorded:
-            self._catch_up()
-            self._drain(st, client_id)
-            have = st.seen.get(ev.event_id)
-            if have is None:
-                raise FixError("LEDGER_UNAVAILABLE") from None
-            if (have.event_type, have.summary, have.payload_sha256) == (ev.event_type, ev.summary,
-                                                                         ev.payload_sha256):
-                return                                  # recorded; only the answer was lost
-            raise _Moved() from None
-        self._apply(st, ev)
+        self._catch_up()
+        self._drain(st, client_id)
+        have = st.seen.get(ev.event_id)
+        if have is None:
+            raise FixError("LEDGER_UNAVAILABLE")
+        if (have.event_type, have.summary, have.payload_sha256) != (ev.event_type, ev.summary, ev.payload_sha256):
+            raise _Moved()
+        inert = st.inert.get(ev.event_id)
+        if inert is not None:
+            raise FixError(inert.reason, {"ledger_event": inert.as_dict()})
 
     def _locked(self, st: S.Client, client_id: str, action: Callable[[], T]) -> T:
         """Run ``action`` under the client's lock on state caught up with the ledger; once more if it moved."""
@@ -263,6 +297,7 @@ class FixPlanService:
                 "approval": S.approval_view(e, last) if last else None, "approval_void": e.approval_void,
                 "voided_approvals": [S.approval_view(e, a) for a in e.approvals[:-1]],
                 "applied": S.applied_view(e) if e.applied else None,
+                "inert_events": [i.as_dict() for i in e.inert],
                 "audit": [a for a in st.audit if a["plan_id"] == e.plan_id]}
         if e.applied is not None:
             a = e.applied
@@ -275,10 +310,12 @@ class FixPlanService:
     def _matches(self, client_id: str, catalog: StoreCatalog, plan: dict) -> None:
         """The live snapshot still yields exactly this plan (fix: rebuilt with the same choices and equal, so every
         option's precondition, every touched object and the finding are re-checked; undo: the changed fields are at
-        the recorded values). FINDING_GONE / PLAN_STALE otherwise."""
+        the recorded values, and the undo breaks nothing else). FINDING_GONE / PLAN_STALE / UNDO_WOULD_BREAK
+        otherwise."""
         if plan["kind"] != "fix":
             if P.stale_changes(plan, catalog):
                 raise FixError("PLAN_STALE")
+            self._undo_safe(client_id, catalog, plan, in_place=False)
             return
         finding = self._finding(catalog, client_id, plan["finding_id"])
         if finding is None:
@@ -306,6 +343,29 @@ class FixPlanService:
                 raise
         if P.changes_not_in_place(plan, catalog):
             raise FixError("PLAN_STALE")
+        if plan["kind"] == "undo":
+            self._undo_safe(client_id, catalog, plan, in_place=True)
+
+    @staticmethod
+    def _undo_safe(client_id: str, catalog: StoreCatalog, plan: dict, *, in_place: bool) -> None:
+        """An undo must not create a broken-store-flow finding that the store does not have without it.
+
+        The whole detector runs on the live held snapshot twice: as the store is without the undo and as it is with
+        it (``in_place``: the snapshot already shows the undo, so "without" is simulated; otherwise "with" is). Every
+        finding only the "with" store has, other than the fix's own finding (which an undo brings back by design), is
+        listed in UNDO_WOULD_BREAK. A store changed since the fix (e.g. a new menu link to the product the fix made
+        live) is judged as it is NOW, not as the fix plan's snapshot recorded it."""
+        if in_place:
+            without, with_undo = P.with_change_values(catalog, plan, "current_value"), catalog
+        else:
+            without, with_undo = catalog, P.with_change_values(catalog, plan, "proposed_value")
+        had = {(f.methodology_id, f.entity_id) for f in bsf.detect([without], client_id=client_id)}
+        own = (plan["methodology_id"], P.finding_entity(plan))
+        new = sorted({(f.methodology_id, f.entity_id) for f in bsf.detect([with_undo], client_id=client_id)
+                      if f.finding_id != plan["finding_id"]} - had - {own})
+        if new:
+            raise FixError("UNDO_WOULD_BREAK",
+                           {"would_break": [{"finding_kind": m, "entity_id": e} for m, e in new]})
 
     # ---- create ----------------------------------------------------------------------------------------------
     def create_plan(self, client_id: str, finding_id: str, choices: dict[str, str]) -> tuple[dict, bool]:
@@ -342,7 +402,7 @@ class FixPlanService:
                         S.void_payload(current.plan_id, last, plan["plan_id"]))
         try:
             if existing is not None:
-                n = len(existing.reselections) + 1
+                n = existing.next_n("reselected")
                 self._write(st, client_id, existing.plan_id, "reselected", n, f"rrx2 reselected n={n}",
                             S.reselect_payload(existing.plan, n))
                 existing.source_snapshot_id = snapshot_id
@@ -387,7 +447,7 @@ class FixPlanService:
         keys = [s["idempotency_key"] for s in P.change_steps(e.plan)]
         if any(k in st.steps and st.steps[k][1] != plan_id for k in keys):
             raise FixError("STEP_ALREADY_APPLIED")
-        n = len(e.approvals) + 1                     # the plan's n-th approval: part of the id (F-B3)
+        n = e.next_n("approved")                     # after every approval event on the ledger: part of the id
         at = _iso(self._now())
         self._write(st, client_id, plan_id, "approved", n, f"rrx2 approved n={n} by={approver} at={at}",
                     S.approval_record(e.plan, approver, at, n))

@@ -4,8 +4,9 @@ Imports ``api`` with FIXER as api.py builds it from the environment (HttpLedger 
 stand-in, department rr_fix; ApprovalGate from RR_FIX_APPROVAL_TOKEN_FILE; the real clock). Only ``api.STORE`` is a
 StoreService over Lane A's FakeShopify (httpx.MockTransport, no socket), as the in-process e2e tests do. Reads
 ``{"catalog", "plans", "ops"}`` from stdin, runs the ops through the real routes and prints one JSON line:
-``{"results": [[status, code or state, Idempotent-Replay], ...], "plans": {label: plan}}``. Run as a script by
-tests/test_rr_fix_restart.py; never imported by the suite. Fake data only."""
+``{"results": [[status, code or state, Idempotent-Replay], ...], "plans": {label: plan}}``. ``touch`` / ``wait`` ops
+create / wait for a file, so a test can interleave two live processes deterministically. Run as a script by
+tests/test_rr_fix_restart.py and tests/test_rr_fix_races.py; never imported by the suite. Fake data only."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 
 
@@ -69,6 +71,16 @@ def _finding(http, auth: dict, entity: str) -> str:
 
 def _run(http, op: dict, plans: dict, fake, auth: dict, both: dict):
     kind = op["op"]
+    if kind == "touch":                     # tell the test this process reached this point
+        open(op["path"], "x", encoding="ascii").close()
+        return None
+    if kind == "wait":                      # until the test says go (a deterministic interleaving of processes)
+        deadline = time.monotonic() + 60
+        while not os.path.exists(op["path"]):
+            if time.monotonic() > deadline:
+                raise TimeoutError("the test never said go")
+            time.sleep(0.01)
+        return None
     if kind == "catalog":
         fake.catalogs["acme-store"] = op["catalog"]
         assert http.post("/stores/sync", json={"client_id": "acme"}, headers=auth).status_code == 200
