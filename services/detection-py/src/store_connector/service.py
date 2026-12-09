@@ -47,7 +47,8 @@ from zbm_schema import Order
 
 from . import shopify_models as m
 from .compliance import NotConfiguredCompliance, compliance_from_env
-from zbm_schema.catalog import MAX_CATALOG_COLLECTIONS, MAX_CATALOG_MENUS, MAX_CATALOG_PRODUCTS, StoreCatalog
+from zbm_schema.catalog import (MAX_CATALOG_COLLECTIONS, MAX_CATALOG_MENUS, MAX_CATALOG_PRODUCTS, StoreCatalog,
+                                catalog_gaps)
 
 from .catalog import translate_catalog
 from .config import (ClientCredentialsRef, Connection, StaticTokenRef, catalog_reads_enabled, load_connections,
@@ -357,7 +358,7 @@ class StoreService:
                   "coverage": coverage}
         if catalog is not None:
             complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete
-            agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog)}
+            agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog, catalog_counts)}
             coverage["catalog"] = catalog_counts
             hashed["catalog"] = catalog.model_dump(mode="json")
         digest = hashlib.sha256(_canonical(hashed)).hexdigest()
@@ -370,12 +371,20 @@ class StoreService:
                         catalog_reads=conn.catalog_reads)
 
 
-def _catalog_why(catalog: StoreCatalog) -> str:
+def _catalog_why(catalog: StoreCatalog, counts: Optional[dict] = None) -> str:
     """The coverage reason for broken-store-flows-v1 (LA-05): the check is covered only when every part of the catalog
     was read to its end; otherwise it is NOT COVERED and the reason says which part was cut short, so a partial or
-    empty read is never shown as a clean result. Findings from what was read are still real and still reported."""
+    empty read is never shown as a clean result. Findings from what was read are still real and still reported.
+
+    A covered read can still have items no check could judge (AEGIS Gremlin ec2abca R1): every gap counter in
+    ``zbm_schema.catalog.CATALOG_GAPS`` that is non-zero is named in the reason, from the same list the client
+    report's "Not checked" line uses, so the reason never reads as clean while something was left unchecked."""
     if catalog.products_complete and catalog.collections_complete and catalog.menus_complete:
-        return "products, variants, collections and navigation menus are read from the store"
+        base = "products, variants, collections and navigation menus are read from the store"
+        gaps = catalog_gaps(counts)
+        if not gaps:
+            return base
+        return f"{base}; not checked: {'; '.join(gaps)}"
     cut = [name for name, done in (("products", catalog.products_complete),
                                    ("collections", catalog.collections_complete),
                                    ("navigation menus", catalog.menus_complete)) if not done]
