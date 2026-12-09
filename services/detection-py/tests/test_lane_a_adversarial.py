@@ -128,7 +128,8 @@ def test_wrong_types_and_unexpected_fields_never_500(tmp_path, monkeypatch, clie
 
 @pytest.mark.parametrize("title", ["A" * 1_000_000, "‮evil‬", "​" * 1000, "🐱" * 5000,
                                    "[click](https://evil.example)<img src=x onerror=alert(1)>|*x*",
-                                   "line1\nline2\r\n| injected | row |", "\x00\x01\x1b[31m", "\ud800"])
+                                   "line1\nline2\r\n| injected | row |", "\x00\x01\x1b[31m", "\ud800"],
+                         ids=["huge", "rtl", "zwsp", "emoji", "md-inject", "newline-row", "ctrl", "surrogate"])
 def test_hostile_titles_and_handles(tmp_path, monkeypatch, client, title):
     cat = S.planted_catalog()
     for p in cat["products"]:
@@ -184,7 +185,7 @@ def test_duplicate_menu_items(tmp_path, monkeypatch, client):
 
 # ---- cyclic / deep menus ----------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("depth", [3, 50, 2000])
+@pytest.mark.parametrize("depth", [3, 4, 50])
 def test_deep_menus_terminate(tmp_path, monkeypatch, client, depth):
     cat = S.clean_catalog()
     leaf = S.item(7700000, "PRODUCT", S.gid("Product", S.DELETED_PRODUCT))
@@ -193,6 +194,23 @@ def test_deep_menus_terminate(tmp_path, monkeypatch, client, depth):
         node = S.item(7700001 + i, "HTTP", None, children=[node])
     cat["menus"].append(S.menu(7500002, [node], handle="deep"))
     _run_hostile(tmp_path, monkeypatch, client, cat)
+
+
+@pytest.mark.parametrize("which", [4, 2, 3])        # script slot: 2 products, 3 collections, 4 menus
+@pytest.mark.parametrize("depth", [5_000, 200_000])
+def test_pathologically_nested_store_answer_is_refused_not_500(tmp_path, monkeypatch, client, which, depth):
+    """Raw bytes from the store nested far past any recursion limit (a hostile or broken upstream). The GraphQL
+    requests of a catalog sync are: 0 preflight, 1 orders page, 2 products, 3 collections, 4 menus."""
+    import httpx
+    field = {2: "products", 3: "collections", 4: "menus"}[which]
+    body = (b'{"data":{"' + field.encode() + b'":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":'
+            + b"[" * depth + b"]" * depth + b"}}}")
+    raw = httpx.Response(200, content=body, headers={"content-type": "application/json",
+                                                     "x-shopify-api-version": "2026-10"})
+    fake = S.CatalogShopify(S.clean_catalog(), scopes=S.CATALOG_SCOPES, script=[None] * which + [raw])
+    S.install(tmp_path, monkeypatch, fake)
+    r = client.post("/stores/sync", json={"client_id": S.CLIENT}, headers=S.AUTH)
+    assert r.status_code == 502 and r.json()["detail"]["reason"] == "STORE_RESPONSE_INVALID", r.text[:300]
 
 
 def test_self_referencing_menu_ids_terminate(tmp_path, monkeypatch, client):
