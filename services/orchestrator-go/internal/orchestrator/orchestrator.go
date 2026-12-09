@@ -151,6 +151,8 @@ type Orchestrator struct {
 
 	scanMu    sync.Mutex
 	newScanID func() (string, error)
+	// recheckMu: one re-check run at a time (recheck.go); independent of scanMu.
+	recheckMu sync.Mutex
 	now       func() time.Time
 
 	// running is the id of the scan this process is writing right now ("" when

@@ -53,6 +53,11 @@ func PublicMessage(err error) string {
 		reason = upstream.Public()
 	case errors.Is(err, client.ErrInvalidMoney):
 		reason = "a finding carried an invalid money amount"
+	case errors.Is(err, client.ErrBadFixPlan):
+		reason = "detection-py sent a fix plan that is not the contract " +
+			"(another plan or client, or its applied record out of shape)"
+	case errors.Is(err, client.ErrBadRecheckResult):
+		reason = "detection-py sent a re-check result that is not the contract (another key, or an unknown status)"
 	case errors.Is(err, ErrBadFinding):
 		reason = "detection returned a finding that fails the scan contract (wrong client, agent or id, or a field out of contract)"
 	default:
