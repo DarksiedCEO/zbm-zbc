@@ -359,3 +359,10 @@ def test_a_record_the_model_refuses_is_counted_not_fatal(monkeypatch):
     monkeypatch.setattr(sp, "OrderPaymentState", refuse)
     records, counts = sp.translate_payments(_nodes([order(1, status="PENDING")]))
     assert records == [] and counts["left_out"] == {"schema_refused": 1}
+
+
+def test_fp_t4_one_object_passed_twice_is_a_duplicate():
+    (n,) = _nodes([order(1, status="AUTHORIZED", created=NOW - timedelta(days=4))])
+    records, counts = translate_payments([n, n])
+    assert len(records) == 1 and counts["orders_checked"] == 1
+    assert counts["left_out"] == {"duplicate_in_read": 1}

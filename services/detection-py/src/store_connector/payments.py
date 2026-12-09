@@ -99,16 +99,17 @@ def _merchandise_net(n: m.OrderNode) -> tuple[AmountBasis, Decimal | None]:
     return AmountBasis.EXACT, net
 
 
-def _first_copies(nodes: list) -> list:
-    """Each order id once, its first copy in the read (as ``translate`` keeps it): FP-T2, an order read twice with
-    two statuses (paged reads are not a transaction) must not be both analysed as paid and reported as unpaid."""
+def _first_copies(nodes: list) -> set[int]:
+    """The positions of each order id's first copy in the read (as ``translate`` keeps it): FP-T2, an order read
+    twice with two statuses (paged reads are not a transaction) must not be both analysed as paid and reported as
+    unpaid. Keyed on the id and the position, never on object identity (FP-T4: one object passed twice)."""
     seen: set[str] = set()
-    out = []
-    for n in nodes:
+    first: set[int] = set()
+    for i, n in enumerate(nodes):
         if n.legacyResourceId not in seen:
             seen.add(n.legacyResourceId)
-            out.append(n)
-    return out
+            first.add(i)
+    return first
 
 
 def _paid_index(nodes: list) -> dict[Signature, list[datetime]]:
@@ -136,17 +137,16 @@ def _first_paid_after(index: dict[Signature, list[datetime]], n: m.OrderNode) ->
 
 def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
     """(one record per order in a checked payment state, aggregate counts for the coverage note)."""
-    unique = _first_copies(nodes)
-    first = {id(n) for n in unique}
-    index = _paid_index(unique)
+    first = _first_copies(nodes)
+    index = _paid_index([n for i, n in enumerate(nodes) if i in first])
     records: list[OrderPaymentState] = []
     left_out: Counter = Counter()
     by_status: Counter = Counter()
-    for n in nodes:
+    for i, n in enumerate(nodes):
         state = CHECKED_STATES.get(n.displayFinancialStatus or "")
         if state is None:
             continue
-        if id(n) not in first:
+        if i not in first:
             left_out["duplicate_in_read"] += 1
             continue
         if n.test:
