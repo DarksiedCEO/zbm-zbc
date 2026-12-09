@@ -566,7 +566,7 @@ def _warns(text: str) -> bool:
 def _closer_only(text: str) -> bool:
     """A caller turn that is only a plain no or a closer from the shared closed list ("No, I'm fine", "It's not an
     emergency"): it answers the receptionist's question and describes nothing."""
-    return lex.is_closer_answer(lex.without_hesitations(lex.fold(text)))
+    return lex.closer_answer(lex.fold(text))
 
 
 def _edges(text: str, keep: int = 160) -> str:

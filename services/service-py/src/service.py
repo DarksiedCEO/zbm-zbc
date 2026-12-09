@@ -34,6 +34,7 @@ import channels
 import health as health_mod
 import kb
 import triage as triage_mod
+import voice_pipeline
 from clock import Clock, SystemClock, iso, parse_iso
 from config import BRAND_NAMES, PRIORITIES, Settings
 from errors import Conflict, FounderRefused, Invalid, NotFound, Unavailable
@@ -591,7 +592,8 @@ class SupportService:
     def _e_call_new(self, e, at):
         self.calls[e["call_id"]] = {k: e.get(k) for k in ("call_id", "brand", "contact_id", "ticket_id", "direction",
                                                           "started_at", "duration_seconds", "outcome",
-                                                          "voicemail_ref", "transcript_ref")}
+                                                          "voicemail_ref", "transcript_ref", "voice",
+                                                          "text_sha256")}
         self.calls[e["call_id"]].update(recorded_at=at, handed_off=False)
 
     def _e_call_handoff(self, e, at):
@@ -1962,6 +1964,54 @@ class SupportService:
             resp = {"call_id": cid, "ticket_id": ticket["ticket_id"], "contact_id": contact["contact_id"]}
             self._commit("call_recorded", {"effects": effects, "request": self._req(actor, "call", target, body),
                                            "response": resp}, actor)
+        self.dispatch_side_effects()
+        return resp
+
+    def voice_decision(self, actor: str, body: dict) -> dict:
+        """RR-F1b: one answered front-desk call through the voice brain and the call summarizer
+        (``voice_pipeline.decide``). The call becomes a phone ticket in Andre's queue (when the caller ID is known),
+        the summary text is kept in the body store (the log and the ledger hold its hash only), and every alert the
+        decision raises (a page, a CHECK NOW, an angry caller) is recorded and sent on the alert port. The response
+        holds ids and codes only: no name, number or line of the call. Idempotent on (caller, request_id)."""
+        with self.lock:
+            self._gate()
+            brand = body["brand"]
+            target = f"{brand}:voice"
+            prev = self._idem(actor, "voice_decision", target, body)
+            if prev is not None:
+                return prev
+            try:
+                decision = voice_pipeline.decide(body["call"], body["transcript"])
+            except ValueError:
+                raise Invalid(R("INVALID")) from None
+            rid = body["request_id"]
+            effects: list = []
+            cid = self._did("cal", actor, "voice_decision", target, rid)
+            rec, summ = decision.record, decision.summary
+            voice = {"route": rec.route, "intent": rec.intent, "alerts": list(decision.alerts),
+                     "need": summ.need, "urgency": summ.urgency, "possible_emergency": summ.possible_emergency}
+            summary_sha = self._put_body(summ.text)
+            ticket_id = None
+            caller_id = body["call"]["caller_id"]
+            if caller_id is not None:
+                contact = self._find_or_new_contact(actor, brand, "phone", caller_id, rid, effects)
+                ticket, _ = self._ticket_for(actor, contact, brand, "phone", None, rid, effects, bool(effects))
+                ticket_id = ticket["ticket_id"]
+                effects.append({"op": "call_new", "call_id": cid, "brand": brand, "contact_id": contact["contact_id"],
+                                "ticket_id": ticket_id, "direction": "inbound",
+                                "started_at": body["call"]["started_at"],
+                                "duration_seconds": body["call"]["duration_seconds"], "outcome": "answered",
+                                "voicemail_ref": None, "transcript_ref": None, "voice": voice,
+                                "text_sha256": summary_sha})
+                if ticket["status"] != "escalated":
+                    effects.append({"op": "ticket_status", "ticket_id": ticket_id, "status": "open", "queue": "andre"})
+            for code in decision.alerts:
+                effects.append(self._alert_effect(code, ticket_id or cid, cid))
+            resp = {"call_id": cid, "ticket_id": ticket_id, "route": rec.route, "intent": rec.intent,
+                    "alerts": list(decision.alerts), "paged": decision.paged, "need": summ.need,
+                    "urgency": summ.urgency, "possible_emergency": summ.possible_emergency}
+            self._commit("voice_decision", {"effects": effects, "request": self._req(actor, "voice_decision", target,
+                                                                                      body), "response": resp}, actor)
         self.dispatch_side_effects()
         return resp
 
