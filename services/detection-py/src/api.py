@@ -63,6 +63,7 @@ from zbm_schema.revenue import (
     DEFAULT_TIMEZONE,
     TIMEZONE_MAX_CHARS,
     TIMEZONE_PATTERN,
+    IsoInstant,
     RevenueAnomalyRules,
     RevenueOrder,
     resolve_timezone,
@@ -419,9 +420,9 @@ class RevenueAnomaliesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     client_id: ClientId
-    as_of: AwareDatetime
+    as_of: IsoInstant
     revenue_orders: list[RevenueOrder] = Field(max_length=MAX_BATCH_ITEMS)
-    complete_from: AwareDatetime
+    complete_from: IsoInstant
     store_timezone: str = Field(default=DEFAULT_TIMEZONE, min_length=1, max_length=TIMEZONE_MAX_CHARS,
                                 pattern=TIMEZONE_PATTERN)
     rules: RevenueAnomalyRules = RevenueAnomalyRules()

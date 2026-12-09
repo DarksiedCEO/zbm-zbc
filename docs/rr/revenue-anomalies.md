@@ -66,7 +66,10 @@ exact amount), **discount share** (recorded discounts / gross, over the same ord
   gremlin cfg_tz_probe, fix round 1): a value that is not a well-formed name
   (`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`, at most 64 characters: no `.`, so no path can reach the tz
   database loader) is held as `(malformed)` and never echoed (`reason_not_judged: timezone_malformed`); a well-formed
-  name the tz database cannot resolve is `timezone_unresolved`. Either turns only this check off for that client
+  name that is not an IANA zone of this service's tz database is `timezone_unresolved`. Only real IANA zones are
+  accepted, here and on the detect route (gremlin round 2 host_zone): the name must be in
+  `zoneinfo.available_timezones()`, and the tz-database files `localtime` (the host's own zone), `posixrules`,
+  `Factory`, `right/*` and `posix/*` are refused. Either turns only this check off for that client
   (`coverage.agents["revenue-anomalies-v1"].covered = false` with the reason), never the whole connections file and
   never another client.
 - **Why it matters**: for a Los Angeles store, a UTC "day" is 17:00 to 17:00 local, so one evening's orders land on the
@@ -78,6 +81,13 @@ exact amount), **discount share** (recorded discounts / gross, over the same ord
 - **Dates a zone skipped** (gremlin apia_skipped_day): a calendar date with no instant in the zone (Pacific/Apia
   skipped 2011-12-30) is no store day, so it can never be an empty day. A date is a store day when its start or end,
   read before or after a transition, maps back to it; a daylight-saving gap at midnight keeps the day.
+- **When a day is complete** (gremlin round 2 casey_fold): a store day is judged only when its first instant is not
+  before `complete_from` and its end instant is not after `as_of`. The end is the latest reading of the next local
+  midnight (fold 0 or 1) with the day just before it: Antarctica/Casey went from +11 back to +08 at
+  2010-03-04T15:00Z, so local 2010-03-04 resumed for an hour after 2010-03-05 had begun and ends at 16:00Z.
+- **Instants on the wire** (gremlin round 2 numeric_instants): `as_of`, `complete_from` and each `placed_at` are
+  ISO-8601 text with a date, a time and an offset; a JSON number, a digit string or a date alone is 422 (pydantic
+  would read numbers as Unix seconds or milliseconds, guessing the unit), as the money fields refuse numbers.
 - **Complete days only**: the read is complete from `complete_from`: the requested window start, or, when the read
   stopped at a limit (`truncated_by`: `max_orders`, `cost_budget`, `max_pages`), the oldest order it did read. The
   first judged day is the first whole store day at or after `complete_from`; the last is the day before the snapshot
@@ -109,7 +119,9 @@ default 60-day lookback that leaves about 45 judged days).
   the percentage threshold alone decides and the text says so. Equal baseline values have a spread of exactly zero
   (compared as raw values, before any log; two equal middle values are their own median), and a spread below
   `1e-12` is zero (gremlin flat_store_500: a flat store's log-scale spread used to come out as rounding residue,
-  about 1e-49, giving a z of about 1e49 and a 500). Bounded so, every z-score is below 1e15.
+  about 1e-49, giving a z of about 1e49 and a 500). Bounded so, every z-score is below 1e15. The text says "did not
+  vary" only when the baseline values were exactly equal; a real spread under the tolerance (cents at about $1e11 a
+  day) is worded "varied by less than a robust spread of 1e-12" (gremlin round 2 spread_tolerance).
 - **Two thresholds, both required** (except RA-4): the change must be material (a percentage) AND unusual for this
   store (the z-score). The percentage alone would flag every routine swing of a small store; the z-score alone would
   flag tiny moves of a very steady one.

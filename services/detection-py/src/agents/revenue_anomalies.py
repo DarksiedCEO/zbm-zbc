@@ -146,6 +146,9 @@ class Baseline:
     spread: Decimal
     days: int
     log: bool
+    # gremlin round 2 spread_tolerance: whether the baseline values were not all equal. A spread can be 0 for the z
+    # computation (below SPREAD_TOLERANCE) while the days did vary; the text says which.
+    varied: bool = False
 
 
 @dataclass(frozen=True)
@@ -185,7 +188,8 @@ def _baseline(values: list[Decimal], *, log: bool) -> Baseline:
         spread = MAD_SCALE * _median([abs(v - centre) for v in scaled])
         if spread < SPREAD_TOLERANCE:
             spread = ZERO
-    return Baseline(median=_median(used) if used else ZERO, centre=centre, spread=spread, days=len(used), log=log)
+    return Baseline(median=_median(used) if used else ZERO, centre=centre, spread=spread, days=len(used), log=log,
+                    varied=len(set(used)) > 1)
 
 
 def _z(value: Decimal, base: Baseline) -> Decimal | None:
@@ -203,9 +207,26 @@ def _far(value: Decimal, base: Baseline, z_tenths: int) -> bool:
     return z is None or abs(z) * 10 >= z_tenths
 
 
-def _first_day(complete_from: datetime, tz: tzinfo) -> date:
-    local = complete_from.astimezone(tz)
-    return local.date() if local.time() == time(0) else local.date() + timedelta(days=1)
+def _midnights(d: date, tz: tzinfo) -> list[datetime]:
+    """The UTC instants local midnight of ``d`` names, read before (fold 0) and after (fold 1) a transition."""
+    return sorted({datetime.combine(d, time(0), tzinfo=tz).replace(fold=f).astimezone(timezone.utc) for f in (0, 1)})
+
+
+def _day_start(d: date, tz: tzinfo) -> datetime:
+    """The first instant of store day ``d``: the earliest midnight reading that is on ``d`` (a gap at midnight starts
+    the day at the transition)."""
+    marks = _midnights(d, tz)
+    on_day = [t for t in marks if t.astimezone(tz).date() == d]
+    return min(on_day) if on_day else marks[0]
+
+
+def _day_end(d: date, tz: tzinfo) -> datetime:
+    """The instant store day ``d`` is over: the latest midnight reading of the next date with ``d`` just before it.
+    Gremlin round 2 casey_fold: Antarctica/Casey went from +11 back to +08 at 2010-03-04T15:00Z, so local
+    2010-03-04 resumed for an hour after 2010-03-05 had begun; that day ends at 16:00Z, not at 13:00Z."""
+    marks = _midnights(d + timedelta(days=1), tz)
+    ends = [t for t in marks if (t - timedelta(microseconds=1)).astimezone(tz).date() == d]
+    return max(ends) if ends else marks[-1]
 
 
 def _is_store_day(d: date, tz: tzinfo) -> bool:
@@ -243,18 +264,21 @@ def _unique(orders: list[RevenueOrder]) -> list[RevenueOrder]:
 
 
 def build_days(orders: list[RevenueOrder], *, as_of: datetime, complete_from: datetime, tz: tzinfo) -> list[DayStats]:
-    """Every complete store day from the first full day after ``complete_from`` to the day before ``as_of`` (store
-    time), including days with no orders, and only dates that happen in the zone (a skipped date is no day). Orders
-    on partial days are not used."""
+    """Every complete store day of the read, including days with no orders: a date that happens in the zone (a
+    skipped date is no day), whose first instant is not before ``complete_from`` and whose end instant (with the fold
+    rules: a day that resumes after a backward transition ends when it is really over) is not after ``as_of``.
+    Orders on partial days are not used."""
     _check_instants(as_of, complete_from)
-    first = _first_day(complete_from, tz)
-    last = as_of.astimezone(tz).date() - timedelta(days=1)
-    if last < first:
-        return []
-    if (last - first).days >= MAX_DAYS:
+    first = complete_from.astimezone(tz).date()
+    last = as_of.astimezone(tz).date()
+    if (last - first).days >= MAX_DAYS + 2:
         raise ValueError(f"the read spans more than {MAX_DAYS} days")
     calendar = (first + timedelta(days=i) for i in range((last - first).days + 1))
-    acc = {d: [0, 0, Decimal("0.00"), Decimal("0.00"), 0] for d in calendar if _is_store_day(d, tz)}
+    # a day is complete when its first instant is in the read and its end instant is not after as_of
+    acc = {d: [0, 0, Decimal("0.00"), Decimal("0.00"), 0] for d in calendar
+           if _is_store_day(d, tz) and _day_start(d, tz) >= complete_from and _day_end(d, tz) <= as_of}
+    if not acc:
+        return []
     for o in orders:
         if o.placed_at < complete_from or o.placed_at >= as_of:
             continue
@@ -418,8 +442,12 @@ def _num(v: Decimal) -> str:
 
 def _z_text(h: Hit, rules: RevenueAnomalyRules) -> str:
     threshold = Decimal(rules.z_threshold_tenths) / 10
-    if h.base.spread == 0:
+    if h.base.spread == 0 and not h.base.varied:
         return "the baseline days did not vary, so the percentage threshold alone decided"
+    if h.base.spread == 0:
+        scale = "log-scale " if h.base.log else ""
+        return (f"the baseline days varied by less than a robust {scale}spread of {SPREAD_TOLERANCE:e}, so the "
+                f"percentage threshold alone decided")
     z = _z(h.value, h.base)
     if z is None:
         return "zero is beyond any log-scale threshold"

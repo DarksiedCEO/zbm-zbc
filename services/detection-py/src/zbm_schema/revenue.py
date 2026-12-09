@@ -10,12 +10,13 @@ route's body from them).
 from __future__ import annotations
 
 import re
-from datetime import timezone, tzinfo
+from datetime import datetime, timezone, tzinfo
 from enum import Enum
 from functools import lru_cache
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from typing import Annotated
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from zbm_schema.limits import Id
 from zbm_schema.money import Money
@@ -37,11 +38,29 @@ def timezone_well_formed(name: object) -> bool:
     return isinstance(name, str) and len(name) <= TIMEZONE_MAX_CHARS and _TIMEZONE_RE.fullmatch(name) is not None
 
 
+# Gremlin round 2 host_zone: tz-database FILES that are not IANA zones. "localtime" is the host's /etc/localtime and
+# "posixrules" a host-chosen rules file, so a store's days would depend on the server; "Factory" is a placeholder;
+# right/* (leap seconds) and posix/* are alternative copies of the database, not zone names.
+NOT_STORE_ZONES = frozenset({"localtime", "posixrules", "Factory"})
+NOT_STORE_ZONE_PREFIXES = ("right/", "posix/")
+
+
+@lru_cache(maxsize=1)
+def iana_zone_names() -> frozenset[str]:
+    """The IANA zone names this service accepts: zoneinfo.available_timezones() less NOT_STORE_ZONES and the
+    right/ and posix/ copies. Read once per process."""
+    return frozenset(n for n in available_timezones()
+                     if n not in NOT_STORE_ZONES and not n.startswith(NOT_STORE_ZONE_PREFIXES))
+
+
 @lru_cache(maxsize=256)
 def resolve_timezone(name: str) -> tzinfo | None:
-    """The tzinfo for an IANA name, or None when the name is malformed or not in the tz database (callers refuse
-    it). "UTC" never needs the tz database. Bounded cache: zoneinfo keeps only a few zones strongly cached."""
+    """The tzinfo for an IANA name, or None when the name is malformed, not an IANA zone of this service's tz
+    database (iana_zone_names) or cannot be loaded (callers refuse it). "UTC" never needs the tz database. Bounded
+    cache: zoneinfo keeps only a few zones strongly cached."""
     if not timezone_well_formed(name):
+        return None
+    if name != DEFAULT_TIMEZONE and name not in iana_zone_names():
         return None
     if name == DEFAULT_TIMEZONE:
         return timezone.utc
@@ -49,6 +68,26 @@ def resolve_timezone(name: str) -> tzinfo | None:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, OSError):
         return None
+
+
+# Gremlin round 2 numeric_instants: an instant on the wire is ISO-8601 / RFC 3339 text with a date and a time, never a
+# JSON number or a digit string (pydantic would read those as Unix seconds or milliseconds, guessing the unit),
+# consistent with the money fields refusing numbers. AwareDatetime then requires the offset.
+ISO_INSTANT_PATTERN = r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?([Zz]|[+-]\d{2}:?\d{2})?$"
+ISO_INSTANT_MAX_CHARS = 40
+_ISO_INSTANT_RE = re.compile(ISO_INSTANT_PATTERN)
+
+
+def _iso_instant_text(value: object) -> object:
+    """Let through a datetime (Python callers, e.g. the store connector) or ISO-8601 text; refuse anything else."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and len(value) <= ISO_INSTANT_MAX_CHARS and _ISO_INSTANT_RE.fullmatch(value):
+        return value
+    raise ValueError("an instant must be ISO-8601 text with a date, a time and an offset, e.g. 2026-12-01T00:00:00Z")
+
+
+IsoInstant = Annotated[AwareDatetime, BeforeValidator(_iso_instant_text)]
 
 
 class RevenueStatus(str, Enum):
@@ -67,7 +106,7 @@ class RevenueOrder(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     order_id: Id
-    placed_at: AwareDatetime
+    placed_at: IsoInstant
     status: RevenueStatus
     # Sum of line original unit price x ordered quantity, USD; set only on a counted order whose amount is exact.
     merchandise_gross_usd: Money | None = None
