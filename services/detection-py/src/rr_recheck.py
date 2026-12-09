@@ -1,0 +1,588 @@
+"""Revenue Recovery re-check pipeline (Lane C, Dec 8 2026): re-detect a finding's leak on a later store snapshot after
+a human applied a recorded dry-run fix, and count the recovered dollars per evidence class.
+
+Fixes are DRY-RUN only (ADR 0020: the store connection is read-only). A fix is therefore a recorded change plan that a
+person applied by hand at ``applied_at``; ZBM never changes the store. A re-check is a re-detection on a snapshot
+taken after that time. Nothing here makes an outbound call except the evidence-ledger record (``ledger``).
+
+Request (``RecheckRequest``): the tenant, the finding (``zbm_schema.Finding``, as the detector wrote it), the fix
+record (``mode`` ``dry_run``, ``applied_by_human`` true, ``applied_by`` an operator reference, ``applied_at``), the
+later snapshot (``snapshot_id``, ``taken_at``, its orders) and, optionally, the inputs of the two dollar modules:
+``pricing`` (RR-P3 ``dollar_range``) and ``revenue`` (RR-P2 ``recovery_reconciler``).
+
+Pipeline, in order (the first rule that decides, decides):
+1. the snapshot was taken at or before the fix was applied -> ``inconclusive`` ``snapshot_not_after_fix``;
+2. the finding's detector has no re-detector on this build (``REDETECTORS``) -> ``inconclusive``
+   ``detector_not_on_build``. On this build that is every detector but ``abandoned-cart-coverage-v1``, the store's
+   abandoned-cart recovery flow; a new detector (Lane A's broken-store-flow detector) joins by adding an entry;
+3. re-detection: the RR-P4 recurrence monitor (``agents.recurrence_monitor``) replays the detector over the snapshot
+   for one monthly slot, with the fix as verified at ``applied_at`` (rounded UP to the second; order and snapshot
+   times rounded DOWN: both directions can only leave a post-fix order out, never let a pre-fix one in). Its verdict
+   for the fix maps to: recurred -> leak present; still fixed -> leak absent; pending -> ``inconclusive``
+   ``recovery_grace_pending``; unchecked -> ``inconclusive`` with the monitor's reason (``no_evidence``: no post-fix
+   cart exercised the flow; ``unknown_order_status``); not yet due -> ``inconclusive`` ``fix_not_due_at_snapshot``;
+4. status: leak absent -> ``fixed``; leak present -> ``recurred`` when an earlier re-check of the same finding and fix
+   (an earlier snapshot ``taken_at``) said ``fixed``, else ``not_fixed``;
+5. dollars, one entry per evidence class, never added together (rr_report, ADR 0001 decision 3). A class gives a
+   figure only when the status is ``fixed``:
+   - OBSERVED: no figure on this build. No snapshot record ties revenue to the fix (a recovered cart is not linked to
+     the order it became), so nothing recovered can be read off the store;
+   - ESTIMATED: RR-P3's priced range for the finding's class (``USD per month``, the leak's price before the fix),
+     when ``pricing`` is given and RR-P3 prices it;
+   - MODELED: RR-P2's measured range (difference-in-differences, ``USD over the post window``), when ``revenue`` is
+     given and the fix's unit is ``recovery_measured`` and the fix's own (``sole``); a ``joint`` unit's range is never
+     split among its fixes, so it gives no figure here.
+   ``pricing`` and ``revenue`` are always run when given, so malformed ones are refused whatever the status; RR-P2
+   gets this fix as VERIFIED (fixed), FAILED (not_fixed, recurred) or INCONCLUSIVE.
+Money is ``Decimal`` only: every figure string the modules return is parsed as Decimal, checked to be whole cents and
+not negative, and written back with two decimals.
+
+Idempotency: one result per (finding_id, fix_id, snapshot_id). The same key with the same request (the finding's
+``detected_at`` aside) returns the stored result (``replayed``); with a different request it is
+``RECHECK_KEY_CONFLICT``.
+A fix id belongs to one finding and a snapshot id to one snapshot content (``FIX_ID_CONFLICT``,
+``SNAPSHOT_ID_CONFLICT``). One re-check of a (finding, fix) runs at a time (``RECHECK_IN_PROGRESS``). The result is
+recorded on the ledger (department ``rr_recheck``, deterministic event id, so a retry is the ledger's identical 200)
+BEFORE it is stored; an unrecorded result is ``LEDGER_UNAVAILABLE`` (503) and nothing is stored.
+
+Disclosed limits: the store of results is process memory (lost on restart: a replay after a restart recomputes the
+same result and the ledger answers 200, but an earlier ``fixed`` is forgotten, so a recurrence then reads
+``not_fixed``); RR-P1 (``agents.fix_verifier``) is not in this chain: its replay registry holds only RR-S3 page
+renders, not store snapshots; the monitor's ``RECOVERY_GRACE`` is its own UNVERIFIED guess; live Shopify snapshots do
+not hold abandoned checkouts (ADR 0020 translate coverage), so on a live snapshot the cart flow comes back
+``no_evidence`` (fail closed).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from enum import Enum
+from typing import Annotated, Callable, Optional
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from agents import abandoned_cart_coverage, dollar_range, recovery_reconciler, recurrence_monitor
+from store_connector.ledger import Ledger, LedgerNotRecorded
+from zbm_schema import Finding, Order
+from zbm_schema.limits import (
+    CLIENT_ID_PATTERN,
+    DATE_PATTERN,
+    PLAIN_DECIMAL_PATTERN,
+    SLUG_PATTERN,
+    ClientId,
+    FindingRef,
+)
+
+AGENT_ID = "rr-recheck-v1"
+DEPARTMENT = "rr_recheck"
+EVENT_TYPE = "rr_recheck_recorded"
+STATUSES = ("fixed", "not_fixed", "recurred", "inconclusive")
+EVIDENCE_CLASSES = ("OBSERVED", "ESTIMATED", "MODELED")
+CENT = Decimal("0.01")
+MAX_SNAPSHOT_ORDERS = 500
+MAX_PLAN_STEPS = 32
+MAX_PLAN_STEP_CHARS = 500
+MAX_NUMBERS = 32
+MAX_SEGMENTS = 16
+MAX_DAILY_ROWS = 8000
+MAX_OTHER_FIXES = recovery_reconciler.MAX_FIXES - 1
+MAX_PROMOTIONS = recovery_reconciler.MAX_PROMOS
+MAX_RECORDS = 10_000
+MAX_EVIDENCE_REFS = 50
+SUMMARY_MAX = 280
+_ISO = "%Y-%m-%dT%H:%M:%SZ"
+ASSUMPTIONS = {
+    "recheck:whole_leak_removed": "The re-check found the leak gone on the later snapshot; this figure assumes the "
+                                  "fix removed the whole leak RR-P3 priced before the fix. It is an estimate of a "
+                                  "monthly loss no longer suffered, not money counted in the store.",
+    "reconciler:parallel_trends": "RR-P2 assumes the fixed segment and its control would have moved together "
+                                  "without the fix; this is assumed, not tested.",
+    "reconciler:nominal_98_percent_range": "The range is RR-P2's nominal 98 percent range under roughly "
+                                           "independent daily noise; strong day-to-day correlation would make it "
+                                           "too narrow.",
+}
+
+# An id the ledger, the monitor and the reconciler all accept: ASCII [A-Za-z0-9][A-Za-z0-9._:-]*, at most 64.
+Ref = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=CLIENT_ID_PATTERN)]
+DateText = Annotated[str, StringConstraints(min_length=10, max_length=10, pattern=DATE_PATTERN)]
+NumberText = Annotated[str, StringConstraints(min_length=1, max_length=13, pattern=PLAIN_DECIMAL_PATTERN)]
+FactorName = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=SLUG_PATTERN)]
+PlanStep = Annotated[str, StringConstraints(min_length=1, max_length=MAX_PLAN_STEP_CHARS)]
+Cents = Annotated[int, Field(ge=0, le=recovery_reconciler.MAX_DAY_CENTS, strict=True)]
+OrderCount = Annotated[int, Field(ge=0, le=recovery_reconciler.MAX_ORDERS, strict=True)]
+
+
+class FixMode(str, Enum):
+    """How a fix reached the store. Only ``dry_run``: ZBM records the plan, a person applies it (ADR 0020)."""
+    DRY_RUN = "dry_run"
+
+
+class Vertical(str, Enum):
+    """RR-P3's verticals (``dollar_range.VERTICALS``)."""
+    HOME_SERVICES = "home_services"
+    OTHER_SERVICE = "other_service"
+    ECOMMERCE = "ecommerce"
+
+
+class VerifyStatus(str, Enum):
+    """RR-P2's verify statuses (``recovery_reconciler.STATUSES``)."""
+    VERIFIED = "VERIFIED"
+    FAILED = "FAILED"
+    INCONCLUSIVE = "INCONCLUSIVE"
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class FixRecord(_Strict):
+    """A recorded dry-run fix plan that a person applied to the store by hand."""
+    fix_id: Ref
+    finding_id: FindingRef
+    mode: FixMode
+    plan_steps: list[PlanStep] = Field(min_length=1, max_length=MAX_PLAN_STEPS)
+    applied_by_human: bool
+    applied_by: Ref                       # an operator reference id, never a name or an e-mail address
+    applied_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _applied_by_a_person(self) -> "FixRecord":
+        if self.applied_by_human is not True:
+            raise ValueError("a re-check needs a fix a person applied (applied_by_human must be true)")
+        return self
+
+
+class RecheckSnapshot(_Strict):
+    """The later store snapshot: its id, when it was taken and the orders it holds."""
+    snapshot_id: Ref
+    taken_at: AwareDatetime
+    orders: list[Order] = Field(max_length=MAX_SNAPSHOT_ORDERS)
+
+    @model_validator(mode="after")
+    def _orders_not_after_snapshot(self) -> "RecheckSnapshot":
+        if any(o.placed_at > self.taken_at for o in self.orders):
+            raise ValueError("an order is placed after the snapshot was taken")
+        return self
+
+
+class NumberRange(_Strict):
+    """One client number for RR-P3: a factor name and its low and high, as plain decimal text."""
+    name: FactorName
+    low: NumberText
+    high: NumberText
+
+
+class PricingInput(_Strict):
+    """RR-P3's client inputs for this finding (consent flag, business-level and finding-level numbers)."""
+    vertical: Vertical
+    numbers_consented: bool
+    business_numbers: list[NumberRange] = Field(max_length=MAX_NUMBERS)
+    finding_numbers: list[NumberRange] = Field(max_length=MAX_NUMBERS)
+
+
+class DailyRow(_Strict):
+    """One store segment's revenue on one day (RR-P2 ``daily`` row)."""
+    segment: Ref
+    date: DateText
+    revenue_cents: Cents
+    orders: OrderCount
+    complete: bool
+
+
+class OtherFix(_Strict):
+    """Another fix on the store (RR-P2 ``fixes`` row): needed so overlaps and controls are judged right."""
+    fix_id: Ref
+    verify_status: VerifyStatus
+    fixed_on: DateText
+    segments: list[Ref] = Field(min_length=1, max_length=MAX_SEGMENTS)
+
+
+class Promotion(_Strict):
+    """A promotion on the store's calendar (RR-P2 ``promotions`` row)."""
+    promo_id: Ref
+    start: DateText
+    end: DateText
+    segments: list[Ref] = Field(min_length=1, max_length=MAX_SEGMENTS)
+
+
+class RevenueInput(_Strict):
+    """RR-P2's store record minus this fix (its row is built from the fix record and the re-check status)."""
+    segments: list[Ref] = Field(min_length=1, max_length=MAX_SEGMENTS)
+    fix_segments: list[Ref] = Field(min_length=1, max_length=MAX_SEGMENTS)
+    daily: list[DailyRow] = Field(max_length=MAX_DAILY_ROWS)
+    other_fixes: list[OtherFix] = Field(max_length=MAX_OTHER_FIXES)
+    promotions: list[Promotion] = Field(max_length=MAX_PROMOTIONS)
+
+
+class RecheckRequest(_Strict):
+    """``POST /revenue-recovery/recheck``: one finding, one applied fix record, one later snapshot."""
+    client_id: ClientId
+    finding: Finding
+    fix: FixRecord
+    snapshot: RecheckSnapshot
+    pricing: Optional[PricingInput] = None
+    revenue: Optional[RevenueInput] = None
+
+
+class RecheckError(Exception):
+    """A refused re-check: an HTTP status, a closed reason code and a fixed message (never upstream text)."""
+
+    def __init__(self, http_status: int, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+        self.reason = reason
+        self.message = message
+
+    def detail(self) -> dict:
+        """The JSON ``detail`` body of the refusal."""
+        return {"reason": self.reason, "message": self.message}
+
+
+@dataclass(frozen=True)
+class Prior:
+    """An earlier stored re-check of the same finding and fix."""
+    snapshot_id: str
+    taken_at: datetime
+    status: str
+
+
+@dataclass(frozen=True)
+class Redetection:
+    """What re-detection said: ``present`` True / False, or None with an inconclusive reason."""
+    present: Optional[bool]
+    reason: str
+    evidence: tuple = ()
+    detector_calls: int = 0
+    method: Optional[str] = None
+
+
+# ------------------------------------------------------------------ helpers
+def _canonical(obj: object) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _sha(obj: object) -> str:
+    return hashlib.sha256(_canonical(obj).encode("ascii")).hexdigest()
+
+
+def _floor_second(t: datetime) -> datetime:
+    return t.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def _ceil_second(t: datetime) -> datetime:
+    u = t.astimezone(timezone.utc)
+    return u.replace(microsecond=0) + (timedelta(seconds=1) if u.microsecond else timedelta(0))
+
+
+def _iso(t: datetime) -> str:
+    return t.strftime(_ISO)
+
+
+def _usd(text: object) -> str:
+    """A module's dollar string as exact Decimal whole cents, never negative, written with two decimals."""
+    if type(text) is not str:
+        raise ValueError("a dollar figure is not text")
+    try:
+        d = Decimal(text)
+    except InvalidOperation:
+        raise ValueError("a dollar figure is not a decimal number") from None
+    if not d.is_finite() or d < 0 or d != d.quantize(CENT):
+        raise ValueError("a dollar figure is not whole, non-negative cents")
+    return str(d.quantize(CENT))
+
+
+def request_sha256(req: RecheckRequest) -> str:
+    """The request's content hash for idempotency: the finding's ``detected_at`` is left out (a detector stamps it
+    with its own clock, so the same finding can carry two)."""
+    return _sha(req.model_dump(mode="json", exclude={"finding": {"detected_at"}}))
+
+
+def snapshot_sha256(snap: RecheckSnapshot) -> str:
+    """The snapshot's content hash: one snapshot id names one content."""
+    return _sha(snap.model_dump(mode="json"))
+
+
+def recheck_key(req: RecheckRequest) -> str:
+    """The idempotency key's hash: (finding_id, fix_id, snapshot_id)."""
+    return _sha([req.finding.finding_id, req.fix.fix_id, req.snapshot.snapshot_id])
+
+
+# ------------------------------------------------------------------ re-detection
+def _monitor_order(o: Order) -> dict:
+    return {"order_id": o.order_id, "customer_id": o.customer_id, "placed_at": _iso(_floor_second(o.placed_at)),
+            "status": o.status, "source_platform": o.source_platform, "recovery_attempted": o.recovery_attempted,
+            "line_items": [{"sku": li.sku, "unit_price_usd": str(li.unit_price_usd), "quantity": li.quantity}
+                           for li in o.line_items]}
+
+
+def _first_slot(taken: datetime) -> datetime:
+    """The monitor's monthly slots fall on day 1-28: a snapshot on day 29-31 is read at the slot of day 28."""
+    return taken if taken.day <= 28 else taken - timedelta(days=taken.day - 28)
+
+
+def _redetect_carts(req: RecheckRequest) -> Redetection:
+    """RR-P4 replay of the abandoned-cart detector over the snapshot, for this fix only."""
+    taken = _floor_second(req.snapshot.taken_at)
+    applied = _ceil_second(req.fix.applied_at)
+    slot = _first_slot(taken)
+    if applied >= slot:
+        return Redetection(None, "fix_not_due_at_snapshot")
+    cart = recurrence_monitor.CART
+    monitor_request = {
+        "client_id": req.client_id,
+        "schedule": {"first_run": _iso(slot), "as_of": _iso(taken)},
+        "fixes": [{"fix_id": req.fix.fix_id, "business_id": req.client_id, "detector": cart,
+                   "key": recurrence_monitor.CART_KEY, "verified_at": _iso(applied)}],
+        "consents": [],
+        "runs": [{"slot": _iso(slot), "run_at": _iso(taken),
+                  "data": [{"business_id": req.client_id, "detector": cart,
+                            "payload": {"orders": [_monitor_order(o) for o in req.snapshot.orders]}}]}],
+    }
+    result = recurrence_monitor.monitor(monitor_request)
+    (report,) = result.reports
+    method = f"{recurrence_monitor.AGENT_ID} replay of {cart}"
+    fid = req.fix.fix_id
+    calls = result.detector_calls
+    for r in report.recurred:
+        if r.fix_id == fid:
+            return Redetection(True, "leak_present_after_fix", tuple(r.evidence), calls, method)
+    if fid in report.still_fixed:
+        return Redetection(False, "leak_absent_flow_exercised", (), calls, method)
+    for p in report.pending:
+        if p.fix_id == fid:
+            return Redetection(None, "recovery_grace_pending", tuple(p.evidence), calls, method)
+    for u in report.unchecked:
+        if u.fix_id == fid:
+            return Redetection(None, u.reason, (), calls, method)
+    return Redetection(None, "fix_not_due_at_snapshot", (), calls, method)
+
+
+# A detector joins the re-check chain by adding its re-detector here (Lane A: the broken-store-flow detector).
+REDETECTORS: dict[str, Callable[[RecheckRequest], Redetection]] = {
+    abandoned_cart_coverage.AGENT_ID: _redetect_carts,
+}
+
+
+def _status(red: Redetection, req: RecheckRequest, history: tuple) -> tuple[str, str, Optional[str]]:
+    """(status, reason, the earlier snapshot that said fixed when it recurred)."""
+    if red.present is None:
+        return "inconclusive", red.reason, None
+    if red.present is False:
+        return "fixed", red.reason, None
+    earlier = sorted((p for p in history if p.taken_at < req.snapshot.taken_at and p.status == "fixed"),
+                     key=lambda p: (p.taken_at, p.snapshot_id))
+    if earlier:
+        return "recurred", "leak_back_after_fixed_recheck", earlier[-1].snapshot_id
+    return "not_fixed", red.reason, None
+
+
+# ------------------------------------------------------------------ dollars
+def _no_figure(cls: str, reason: str, **extra: object) -> dict:
+    return {"evidence_class": cls, "figure": None, "reason": reason, **extra}
+
+
+def _numbers(rows: list[NumberRange], where: str) -> dict:
+    out = {}
+    for n in rows:
+        if n.name in out:
+            raise ValueError(f"pricing.{where}: factor {n.name} appears twice")
+        out[n.name] = {"low": n.low, "high": n.high}
+    return out
+
+
+def _estimated(req: RecheckRequest, status: str) -> dict:
+    """RR-P3: the finding's leak priced before the fix, as the ESTIMATED monthly recovery of a fixed leak."""
+    if req.pricing is None:
+        return _no_figure("ESTIMATED", "no_pricing_input" if status == "fixed" else f"status_{status}")
+    p, f = req.pricing, req.finding
+    priced = dollar_range.price({
+        "client": {"business_id": req.client_id, "vertical": p.vertical.value,
+                   "numbers_consented": p.numbers_consented,
+                   "numbers": _numbers(p.business_numbers, "business_numbers")},
+        "findings": [{"finding_id": f.finding_id, "detector_id": f.agent_id, "leak_class": f.leak_category.value,
+                      "numbers": _numbers(p.finding_numbers, "finding_numbers")}]})
+    (line,) = priced["lines"]
+    if status != "fixed":
+        return _no_figure("ESTIMATED", f"status_{status}")
+    if line["status"] != "priced":
+        return _no_figure("ESTIMATED", f"person_prices:{line['reason']}")
+    return {"evidence_class": "ESTIMATED", "reason": "priced_before_fix",
+            "figure": {"low_usd": _usd(line["low_usd"]), "high_usd": _usd(line["high_usd"]), "unit": line["unit"]},
+            "source": {"agent_id": priced["agent_id"], "method": line["method"], "sources": line["sources"],
+                       "benchmark_table_sha256": priced["benchmark_table_sha256"],
+                       "wide_range": line["wide_range"]},
+            "assumptions": [{"id": a["id"], "text": a["text"]} for a in line["assumptions"]]
+            + [{"id": "recheck:whole_leak_removed", "text": ASSUMPTIONS["recheck:whole_leak_removed"]}]}
+
+
+_VERIFY_OF = {"fixed": "VERIFIED", "not_fixed": "FAILED", "recurred": "FAILED", "inconclusive": "INCONCLUSIVE"}
+
+
+def _store_record(req: RecheckRequest, status: str) -> dict:
+    r = req.revenue
+    fixes = [{"fix_id": o.fix_id, "verify_status": o.verify_status.value, "fixed_on": o.fixed_on,
+              "segments": list(o.segments)} for o in r.other_fixes]
+    fixes.append({"fix_id": req.fix.fix_id, "verify_status": _VERIFY_OF[status],
+                  "fixed_on": req.fix.applied_at.astimezone(timezone.utc).date().isoformat(),
+                  "segments": list(r.fix_segments)})
+    return {"store_id": "rrc-" + _sha(req.client_id)[:16], "segments": list(r.segments),
+            "daily": [d.model_dump() for d in r.daily], "fixes": fixes,
+            "promotions": [{"promo_id": p.promo_id, "start": p.start, "end": p.end, "segments": list(p.segments)}
+                           for p in r.promotions]}
+
+
+def _modeled(req: RecheckRequest, status: str) -> dict:
+    """RR-P2: the measured difference-in-differences range of the fix's own unit."""
+    if req.revenue is None:
+        return _no_figure("MODELED", "no_daily_revenue" if status == "fixed" else f"status_{status}")
+    as_of = req.snapshot.taken_at.astimezone(timezone.utc).date().isoformat()
+    report = recovery_reconciler.reconcile(_store_record(req, status), as_of=as_of)
+    unit = next((u for u in report.units if req.fix.fix_id in u.fix_ids), None)
+    if unit is None:
+        raise ValueError("the reconciler gave no unit for this fix")
+    if status != "fixed":
+        return _no_figure("MODELED", f"status_{status}")
+    if len(unit.fix_ids) > 1:
+        return _no_figure("MODELED", "joint_unit_range_not_split", unit_id=unit.unit_id)
+    if unit.status != "recovery_measured":
+        return _no_figure("MODELED", f"{unit.status}:{unit.reason}", unit_id=unit.unit_id)
+    return {"evidence_class": "MODELED", "reason": "recovery_measured",
+            "figure": {"low_usd": _usd(unit.low_usd), "high_usd": _usd(unit.high_usd),
+                       "unit": f"USD over the post window {unit.post_window[0]} to {unit.post_window[1]}"},
+            "source": {"agent_id": report.agent_id, "method": report.method, "unit_id": unit.unit_id,
+                       "control": unit.control[0] if unit.control else None},
+            "assumptions": [{"id": k, "text": ASSUMPTIONS[k]} for k in ("reconciler:parallel_trends",
+                                                                        "reconciler:nominal_98_percent_range")]}
+
+
+def _observed(status: str) -> dict:
+    if status != "fixed":
+        return _no_figure("OBSERVED", f"status_{status}")
+    return _no_figure("OBSERVED", "no_observed_recovery_record")
+
+
+# ------------------------------------------------------------------ the pure evaluation
+def evaluate(req: RecheckRequest, history: tuple = ()) -> dict:
+    """The re-check result for one request, given the earlier stored re-checks of the same finding and fix.
+    Deterministic: no clock, no randomness, no network. Malformed module input raises ValueError."""
+    if req.snapshot.taken_at <= req.fix.applied_at:
+        red = Redetection(None, "snapshot_not_after_fix")
+    elif req.finding.agent_id not in REDETECTORS:
+        red = Redetection(None, "detector_not_on_build")
+    else:
+        red = REDETECTORS[req.finding.agent_id](req)
+    status, reason, recurred_after = _status(red, req, history)
+    recovered = {"OBSERVED": _observed(status), "ESTIMATED": _estimated(req, status),
+                 "MODELED": _modeled(req, status)}
+    f, fix, snap = req.finding, req.fix, req.snapshot
+    return {
+        "recheck_id": "rrc-" + recheck_key(req)[:32], "agent_id": AGENT_ID, "client_id": req.client_id,
+        "finding_id": f.finding_id, "fix_id": fix.fix_id, "snapshot_id": snap.snapshot_id,
+        "detector_id": f.agent_id, "leak_category": f.leak_category.value,
+        "fix": {"mode": fix.mode.value, "applied_by_human": True, "applied_by": fix.applied_by,
+                "applied_at": fix.applied_at.isoformat(), "plan_sha256": _sha(list(fix.plan_steps))},
+        "snapshot": {"taken_at": snap.taken_at.isoformat(), "orders": len(snap.orders),
+                     "sha256": snapshot_sha256(snap)},
+        "status": status, "reason": reason, "recurred_after_snapshot_id": recurred_after,
+        "redetection": {"method": red.method, "detector_calls": red.detector_calls,
+                        "evidence_count": len(red.evidence), "evidence": list(red.evidence[:MAX_EVIDENCE_REFS])},
+        "recovered": recovered,
+        "note": "Figures of different evidence classes are never added together; there is no total.",
+        "request_sha256": request_sha256(req), "external_calls": 0,
+    }
+
+
+# ------------------------------------------------------------------ the service (idempotency + ledger)
+@dataclass(frozen=True)
+class _Stored:
+    request_sha256: str
+    result_json: str            # the result as canonical JSON: every caller gets its own copy
+    finding_id: str
+    fix_id: str
+    prior: Prior
+
+
+@dataclass
+class RecheckService:
+    """Runs re-checks: idempotency on (finding_id, fix_id, snapshot_id), record-first on the evidence ledger."""
+    ledger: Ledger
+    max_records: int = MAX_RECORDS
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _records: dict = field(default_factory=dict, repr=False)        # key hash -> _Stored
+    _fix_owner: dict = field(default_factory=dict, repr=False)      # (client, fix_id) -> finding_id
+    _snapshots: dict = field(default_factory=dict, repr=False)      # (client, snapshot_id) -> content sha256
+    _running: set = field(default_factory=set, repr=False)          # (finding_id, fix_id) in flight
+
+    def run(self, req: RecheckRequest) -> tuple[dict, bool]:
+        """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it."""
+        _check_references(req)
+        key, req_sha, snap_sha = recheck_key(req), request_sha256(req), snapshot_sha256(req.snapshot)
+        pair = (req.finding.finding_id, req.fix.fix_id)
+        with self._lock:
+            stored = self._records.get(key)
+            if stored is not None:
+                if stored.request_sha256 != req_sha:
+                    raise RecheckError(409, "RECHECK_KEY_CONFLICT", "this finding, fix and snapshot were already "
+                                       "re-checked with a different request")
+                return json.loads(stored.result_json), True
+            self._admit(req, pair, snap_sha)
+            history = tuple(s.prior for s in self._records.values() if (s.finding_id, s.fix_id) == pair)
+            self._running.add(pair)
+        try:
+            result = _evaluate_or_refuse(req, history)
+            _record(self.ledger, key, result)
+            with self._lock:
+                self._records[key] = _Stored(req_sha, _canonical(result), pair[0], pair[1],
+                                             Prior(req.snapshot.snapshot_id, req.snapshot.taken_at, result["status"]))
+                self._fix_owner[(req.client_id, req.fix.fix_id)] = req.finding.finding_id
+                self._snapshots[(req.client_id, req.snapshot.snapshot_id)] = snap_sha
+            return result, False
+        finally:
+            with self._lock:
+                self._running.discard(pair)
+
+    def _admit(self, req: RecheckRequest, pair: tuple, snap_sha: str) -> None:
+        """Refusals decided under the lock before any work: in flight, id reuse, capacity."""
+        if pair in self._running:
+            raise RecheckError(409, "RECHECK_IN_PROGRESS", "a re-check of this finding and fix is running")
+        owner = self._fix_owner.get((req.client_id, req.fix.fix_id))
+        if owner is not None and owner != req.finding.finding_id:
+            raise RecheckError(409, "FIX_ID_CONFLICT", "this fix id is recorded for another finding")
+        seen = self._snapshots.get((req.client_id, req.snapshot.snapshot_id))
+        if seen is not None and seen != snap_sha:
+            raise RecheckError(409, "SNAPSHOT_ID_CONFLICT", "this snapshot id is recorded with other content")
+        if len(self._records) >= self.max_records:
+            raise RecheckError(503, "RECHECK_STORE_FULL", "the re-check store is full; no new re-check is taken")
+
+
+def _check_references(req: RecheckRequest) -> None:
+    if req.finding.client_id != req.client_id:
+        raise RecheckError(422, "FINDING_OF_ANOTHER_CLIENT", "the finding belongs to another client")
+    if req.fix.finding_id != req.finding.finding_id:
+        raise RecheckError(422, "FIX_OF_ANOTHER_FINDING", "the fix record names another finding")
+
+
+def _evaluate_or_refuse(req: RecheckRequest, history: tuple) -> dict:
+    try:
+        return evaluate(req, history)
+    except ValueError as exc:
+        raise RecheckError(422, "RECHECK_INPUT_REFUSED", _bounded(str(exc))) from None
+
+
+def _bounded(text: str) -> str:
+    return "".join(ch if " " <= ch <= "~" else "?" for ch in text)[:300]
+
+
+def _record(ledger: Ledger, key: str, result: dict) -> None:
+    summary = (f"rrc {result['status']} finding={result['finding_id']} fix={result['fix_id']} "
+               f"snap={result['snapshot_id']}")[:SUMMARY_MAX]
+    try:
+        ledger.record(f"rrc.{key[:40]}.result", EVENT_TYPE, result["finding_id"], result, summary)
+    except LedgerNotRecorded:
+        raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger did not record the re-check; nothing "
+                           "was stored") from None
