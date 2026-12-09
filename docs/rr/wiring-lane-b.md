@@ -98,7 +98,8 @@ non-ASCII token 403. Approval also requires: the plan exists for this client, ha
 (no open decision; else `PLAN_NOT_APPROVABLE`), none of its step keys is already applied under another plan
 (`STEP_ALREADY_APPLIED`), the held snapshot still produces the finding with the same content (`FINDING_GONE`,
 `PLAN_STALE`) and shows every changed field at the plan's `current_value` (`PLAN_STALE`). The record: `approval_id`,
-`plan_id`, `plan_sha256`, `client_id`, `approver`, `approved_at` (server clock).
+`plan_id`, `plan_sha256`, `client_id`, `approver`, `approved_at` (server clock), `seq` (the plan's n-th approval;
+part of `approval_id`, so a fresh approval after a re-selection never repeats a voided one's id, F-B3).
 
 Voiding: a new plan for the same finding supersedes the current one; its approval is voided on the ledger first
 (`rr_fix_approval_voided`), and recording it applied is then 409 `APPROVAL_VOID`. Going back to an earlier choice

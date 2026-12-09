@@ -302,11 +302,13 @@ class FixPlanService:
                 raise FixError("STEP_ALREADY_APPLIED")
             self._check_store_now(client_id, plan)
             approved_at = _iso(self._now())
+            seq = entry.approvals_made + 1      # the plan's n-th approval: part of the id, so no two are alike
             approval = {"approval_id": "rrfa1-" + P.sha256_hex(P.canonical(
-                            {"plan_sha256": plan_sha256, "approver": approver, "approved_at": approved_at}))[:40],
+                            {"plan_sha256": plan_sha256, "approver": approver, "approved_at": approved_at,
+                             "seq": seq}))[:40],
                         "plan_id": plan_id, "plan_sha256": plan_sha256, "client_id": client_id,
-                        "approver": approver, "approved_at": approved_at}
-            self._record(st, client_id, plan_id, f"approved.{entry.approvals_made + 1}", "rr_fix_plan_approved",
+                        "approver": approver, "approved_at": approved_at, "seq": seq}
+            self._record(st, client_id, plan_id, f"approved.{seq}", "rr_fix_plan_approved",
                          approval, f"rrx1 approved client={client_id} plan={plan_id} approver={approver} "
                                    f"at={approved_at}")
             if entry.approval is not None:

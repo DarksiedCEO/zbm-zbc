@@ -516,9 +516,10 @@ def test_going_back_to_an_earlier_choice_revives_it_for_a_fresh_approval(world):
     again = world.plan(fid, {"s1": "set_status_active"})                # the reviewer goes back to A
     assert again["plan"] == a and again["state"] == "ready" and again["approval_void"] is True
     assert world.approve(b, expect=409)["detail"]["code"] == "PLAN_STATE"   # B is superseded now
-    view = world.approve(a, approver="op-b")
+    view = world.approve(a)                                            # the same approver, the same second
     assert view["state"] == "approved" and view["approval_void"] is False
-    assert view["voided_approvals"] == [first] and view["approval"]["approver"] == "op-b"
+    assert view["voided_approvals"] == [first] and view["approval"]["seq"] == 2
+    assert view["approval"]["approval_id"] != first["approval_id"]     # a new record, never the voided one's id
     ids = [e["event_id"] for e in world.ledger.events]
     assert len(ids) == len(set(ids))                                   # no ledger event id is reused
     assert [e["event_type"] for e in world.ledger.events if a["plan_id"] in e["event_id"]] == [
