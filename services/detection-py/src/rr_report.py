@@ -331,6 +331,10 @@ def _shipping_fee_lines(sc: dict | None) -> list[str]:
     parts = ", ".join(f"{n(v)} {str(k).replace('_', ' ')}" for k, v in sorted(left.items()) if n(v))
     if parts:
         line += f" Left out of it: {_md(parts)}."
+    nc = sc.get("not_checked") if isinstance(sc.get("not_checked"), dict) else {}
+    if n(nc.get("partially_paid_amount_received_not_read")):
+        line += (f" Not checked: {n(nc.get('partially_paid_amount_received_not_read'))} partly paid orders "
+                 f"(the amount received is not read, so no figure could be held to the money that moved).")
     return [line]
 
 

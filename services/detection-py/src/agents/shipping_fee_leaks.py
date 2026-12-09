@@ -16,6 +16,11 @@ SF-3 (gateway fee share) is PROPOSED, not built: transaction fees are not read. 
 SF-2, SF-1, SF-4 that has a figure (else the first that matched); the others that matched are named in the text
 without their figures. Money is Decimal under the
 money context, cent-quantized half-up once at the end of each figure.
+
+Money that moved (Andre's rule: a dollar figure never exceeds money that actually moved; lower the class when in
+doubt). One rule for every check: money kept = max(0, shop total - refunded). An order that kept nothing (refunded in
+full) gives no finding; every figure is capped at the money kept, and a figure the cap lowered is never OBSERVED.
+``PARTIALLY_PAID`` orders are not scored: the amount received is not read (``not_checked``).
 """
 
 from __future__ import annotations
@@ -39,7 +44,7 @@ from zbm_schema import (
     new_finding,
     quantize_money,
 )
-from zbm_schema.shipping_fee import CAPTURED, ShipFeeOrderRecord, ShippingFeeRules
+from zbm_schema.shipping_fee import CAPTURED, OrderFinancialStatus, ShipFeeOrderRecord, ShippingFeeRules
 
 AGENT_ID = "shipping-fee-leaks-v1"
 METHOD_FLOOR = "ship_below_floor"
@@ -62,7 +67,7 @@ METHODOLOGY_THRESHOLD = (
 )
 METHODOLOGY_FX = (
     "Foreign-currency order: its presentment total x the client's reference rate (USD per unit) for that UTC day, "
-    "rounded to cents, minus the USD total Shopify recorded. Flagged at or above the set dollars and share. "
+    "rounded to cents, minus the USD total Shopify recorded. Flagged above the set dollars and share. "
     "ESTIMATED: the reference rate is not a store record and the settled USD amount is not read."
 )
 FX_ASSUMPTION = ("Assumption: the store's settlement follows the order's recorded USD total; the amount actually "
@@ -90,8 +95,41 @@ def _unique(records: list[ShipFeeOrderRecord]) -> list[ShipFeeOrderRecord]:
     return [by_id[k] for k in sorted(by_id)]
 
 
+# Statuses the rules score: money taken, and the amount taken readable from the record. PARTIALLY_PAID is captured but
+# the amount received is not a field the query reads, so no figure can be bounded by it: not checked (counted at
+# translation as ``not_checked``).
+SCORED = CAPTURED - {OrderFinancialStatus.PARTIALLY_PAID}
+
+
+def money_kept(r: ShipFeeOrderRecord) -> Decimal:
+    """The money the order kept: shop total less everything refunded, never below zero. Every figure is capped by it."""
+    with money_context():
+        return max(ZERO, r.total_shop_usd - r.refunded_usd)
+
+
 def _eligible(r: ShipFeeOrderRecord) -> bool:
-    return r.financial_status in CAPTURED and not r.cancelled
+    """Scored status, not cancelled, and some money kept (an order refunded in full moved no money: no figure)."""
+    return r.financial_status in SCORED and not r.cancelled and r.refunded_usd < r.total_shop_usd   # money kept > 0
+
+
+@dataclass(frozen=True)
+class _Capped:
+    """A figure after the money-kept cap: the amount, and the sentence saying so when the cap lowered it."""
+
+    amount: Decimal
+    capped: bool
+    note: str
+
+
+def _cap(amount: Decimal, r: ShipFeeOrderRecord) -> _Capped:
+    """``amount`` capped at the money the order kept (both already cent-exact)."""
+    kept = money_kept(r)
+    if amount <= kept:
+        return _Capped(amount, False, "")
+    note = (f" Capped at ${format_money(kept)}, the money this order kept (shop total "
+            f"${format_money(r.total_shop_usd)} less ${format_money(r.refunded_usd)} refunded); the uncapped figure "
+            f"was ${format_money(amount)}.")
+    return _Capped(kept, True, note)
 
 
 def _finding(r: ShipFeeOrderRecord, client_id: str, method: str, cause: str, evidence: EvidenceClass,
@@ -121,10 +159,12 @@ def _floor_hit(r: ShipFeeOrderRecord, client_id: str, rules: ShippingFeeRules) -
                          f"(charged ${format_money(s.charged_usd)}) against your floor of ${format_money(floor)}")
     if not 0 < short <= MAX_MONEY:          # checked before quantizing: five maximal floors would not fit
         return None
-    amount = quantize_money(short)
+    below = quantize_money(short)
+    cap = _cap(below, r)
+    amount = cap.amount
     cause = (f"Shipping on this order was priced below the floor you set for a paid rate: {'; '.join(parts[:2])}. "
-             f"Est. ${format_money(amount)} below the floor. Assumption: the customer would have paid the floor. "
-             f"Whether the rate is misconfigured or free on purpose for some zone is not in the order data.")
+             f"Est. ${format_money(below)} below the floor.{cap.note} Assumption: the customer would have paid the "
+             f"floor. Whether the rate is misconfigured or free on purpose for some zone is not in the order data.")
     value = LabeledValue(amount_usd=amount, classification=ValueClassification.ATTRIBUTED,
                          confidence=DecisionConfidence.MEDIUM)
     return _Hit(METHOD_FLOOR, _finding(r, client_id, METHOD_FLOOR, cause, EvidenceClass.ESTIMATED, value,
@@ -139,7 +179,7 @@ def _threshold_candidate(r: ShipFeeOrderRecord, rules: ShippingFeeRules) -> bool
         return False
     if not (r.lines_complete and r.shipping_complete and r.shipping_lines):
         return False
-    if r.refunded_usd <= 0 or not 0 < r.units_kept < r.units_ordered:
+    if not 0 < r.refunded_usd < r.total_shop_usd or not 0 < r.units_kept < r.units_ordered:
         return False
     if any(s.charged_usd != 0 for s in r.shipping_lines):
         return False
@@ -159,15 +199,23 @@ def _threshold_hit(r: ShipFeeOrderRecord, client_id: str, rules: ShippingFeeRule
             f"at most ${format_money(r.kept_item_value_usd)}, below the threshold. {pattern} orders in this read "
             f"follow the same pattern. Whether this is threshold gaming or ordinary returns is not in the order data.")
     if 0 < waived <= MAX_MONEY:
-        amount = quantize_money(waived)
-        cause = f"{head} Shopify recorded ${format_money(amount)} of shipping waived by a discount on this order."
-        value = LabeledValue(amount_usd=amount, classification=ValueClassification.OBSERVED,
-                             confidence=DecisionConfidence.MEDIUM)
-        evidence = EvidenceClass.OBSERVED
+        cap = _cap(quantize_money(waived), r)
+        amount = cap.amount
+        cause = (f"{head} Shopify recorded ${format_money(quantize_money(waived))} of shipping waived by a discount on "
+                 f"this order.{cap.note}")
+        if cap.capped:                      # the cap is a bound, not a record: never OBSERVED
+            value = LabeledValue(amount_usd=amount, classification=ValueClassification.ATTRIBUTED,
+                                 confidence=DecisionConfidence.LOW)
+            evidence = EvidenceClass.ESTIMATED
+        else:
+            value = LabeledValue(amount_usd=amount, classification=ValueClassification.OBSERVED,
+                                 confidence=DecisionConfidence.MEDIUM)
+            evidence = EvidenceClass.OBSERVED
     elif rules.standard_shipping_usd is not None:
-        amount = rules.standard_shipping_usd
-        cause = (f"{head} Est. ${format_money(amount)}: your standard shipping rate. Assumption: the order would "
-                 f"otherwise have paid it.")
+        cap = _cap(rules.standard_shipping_usd, r)
+        amount = cap.amount
+        cause = (f"{head} Est. ${format_money(rules.standard_shipping_usd)}: your standard shipping rate.{cap.note} "
+                 f"Assumption: the order would otherwise have paid it.")
         value = LabeledValue(amount_usd=amount, classification=ValueClassification.ATTRIBUTED,
                              confidence=DecisionConfidence.LOW)
         evidence = EvidenceClass.ESTIMATED
@@ -196,12 +244,14 @@ def _fx_hit(r: ShipFeeOrderRecord, client_id: str, rules: ShippingFeeRules,
             return None
         expected = quantize_money(raw)
         loss = expected - r.total_shop_usd
-        if loss < rules.fx_min_loss_usd or loss * 10_000 < expected * rules.fx_min_loss_bps:
-            return None
+        if loss <= rules.fx_min_loss_usd or loss * 10_000 <= expected * rules.fx_min_loss_bps:
+            return None                     # the spec: a loss MORE THAN both thresholds (SN-2)
+    cap = _cap(loss, r)
     cause = (f"This order was paid in {r.presentment_currency}: {r.total_presentment} at your reference rate of "
              f"{rates_text(rate)} USD on {day} is ${format_money(expected)}, but Shopify recorded "
-             f"${format_money(r.total_shop_usd)}. Est. ${format_money(loss)} below the reference. {FX_ASSUMPTION}")
-    value = LabeledValue(amount_usd=loss, classification=ValueClassification.ATTRIBUTED,
+             f"${format_money(r.total_shop_usd)}. Est. ${format_money(loss)} below the reference.{cap.note} "
+             f"{FX_ASSUMPTION}")
+    value = LabeledValue(amount_usd=cap.amount, classification=ValueClassification.ATTRIBUTED,
                          confidence=DecisionConfidence.LOW)
     return _Hit(METHOD_FX, _finding(r, client_id, METHOD_FX, cause, EvidenceClass.ESTIMATED, value,
                                     CauseCertainty.UNCERTAIN, METHODOLOGY_FX))

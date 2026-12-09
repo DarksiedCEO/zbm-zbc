@@ -38,11 +38,12 @@ discount agent.
 
 - **Two switches, both default off:** environment `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1` on detection-py (anything
   else is off), AND at least one rule configured in the client's `shipping_fee_rules` (below). Either off: the
-  orders query, the snapshot, the coverage note and the ledger payload are exactly what they are today (no extra
+  orders query, the snapshot, the coverage note, `GET /stores/{id}/status` and the ledger payload are exactly what
+  they are today (no extra
   field is read for a client whose rules could not use it). Both on: the orders query is `ORDERS_QUERY_SHIPPING_FEE` (today's query plus the three rows marked "built" above), each order
   read also becomes a `ShipFeeOrderRecord` (`zbm_schema/shipping_fee.py`), the snapshot gains `shipping_fee` (the
-  records), `shipping_fee_rules` (the client's rules) and the coverage note gains `shipping_fee` (counts) and the
-  agent's row.
+  records), `shipping_fee_rules` (the client's rules) and the coverage note gains `shipping_fee` (counts, including
+  `not_checked`) and the agent's row; the status gains `"shipping_fee_checks": true`.
 - **Rules:** per client, in the client's entry of `RR_STORE_CONNECTIONS_FILE` as `"shipping_fee_rules": {...}`
   (written by Andre with the client, like the budget). Absent, or with no floor, threshold or reference rate: the
   check does not run for that client and the report does not list it (as with the switch off). With the environment
@@ -63,6 +64,22 @@ Orders every rule skips: test orders (left out at translation), cancelled orders
 `displayFinancialStatus` is not one where money was taken (`PAID`, `PARTIALLY_PAID`, `PARTIALLY_REFUNDED`,
 `REFUNDED`).
 
+**Money that moved (every rule; AEGIS data round 1, Dec 9 2026).** Andre's rule: a dollar figure must never exceed
+money that actually moved; lower the class when in doubt. One rule, applied to SF-1, SF-2 and SF-4 alike:
+
+- `money kept = max(0, totalPriceSet.shopMoney - totalRefundedSet.shopMoney)`, exact Decimal.
+- An order that kept nothing (refunded in full, whatever its status says) gives **no finding**.
+- Every figure is **capped at the money kept**. A capped figure's text says so, with the uncapped figure, the shop
+  total and the refund. A figure the cap lowered is never OBSERVED: an SF-2 OBSERVED figure that is capped becomes
+  **ESTIMATED** (attributed / low) — the cap is a bound, not a recorded amount.
+- `PARTIALLY_PAID`: the amount received is not a field the query reads, so no figure can be held to the money that
+  moved. These orders are kept in the snapshot, **not scored by any rule**, and counted in the coverage counts as
+  `not_checked: {"partially_paid_amount_received_not_read": n}`; the report says "Not checked: n partly paid orders".
+  Reading the amount received (e.g. `totalReceivedSet`; unverified: needs a docs check) would be a PROPOSED query
+  change behind this same default-off switch; it is not made.
+- Assumption (unverified: needs a docs check): `totalPriceSet` is the order total at checkout and `totalRefundedSet`
+  everything refunded since, both in shop currency.
+
 ### SF-1 `ship_below_floor` — a paid shipping rate charged below the client's floor (built)
 
 - **Inputs:** each shipping line's `code` (the rate's handle) and `originalPriceSet.shopMoney` (the rate's price
@@ -72,6 +89,12 @@ Orders every rule skips: test orders (left out at translation), cancelled orders
   is listed has a pre-discount price below that code's floor (zero included).
 - **Figure:** sum over those lines of `floor - pre-discount price`. **ESTIMATED** (labels attributed / medium): the
   floor is the client's stated price, not a recorded charge; it assumes the customer would have paid the floor.
+- **Decision (SN-3, Dec 9 2026):** a listed paid rate whose pre-discount price is at or above the floor but which a
+  shipping discount brought to 0.00 is **not** an SF-1 finding. The money not charged is a discount the store
+  granted; pricing it here would put a figure on the same order as the discount agent's (discount codes are its
+  job) and would assume the customer would have paid without the code. The spec's "or zero" is met for a rate
+  priced zero before discounts. A leaked free-shipping code shows up in SF-2 when it forms that pattern. Open for
+  Andre as Q-N4 (the tester's strict xfail stays until he decides).
 - **Not flagged (false positives avoided):** a rate brought under the floor by a shipping discount (the pre-discount
   price is at or above the floor; that is a promotion, not a mispriced rate — SF-2 covers the threshold case); a
   shipping line without a `code` (custom or manual shipping); a code not in the list.
@@ -88,14 +111,16 @@ Orders every rule skips: test orders (left out at translation), cancelled orders
   customer's return); lines and shipping lines complete; at least one shipping line (no shipping line: pickup or
   digital); checkout subtotal `S = sum(quantity x unit price) - sum(line discount allocations)` with
   `threshold <= S < threshold + band`; charged shipping `sum(discountedPriceSet) == 0`; a refund recorded
-  (`totalRefundedSet > 0`) and at least one unit refunded, at least one kept; kept item value
+  (`0 < totalRefundedSet < totalPriceSet`: some money back, some kept) and at least one unit refunded, at least one
+  kept; kept item value
   `K = sum(currentQuantity x unit price)` (before discounts, so an **upper bound** of what was kept) `< threshold`.
   Because K is an upper bound, an order this rule names certainly fell below the threshold.
 - **Pattern gate:** fires only when at least `threshold_min_orders` orders in the read qualify. One return is a
   return; several orders sitting just over the threshold and refunded under it is the pattern.
 - **Figure, per order (one class each, never added across classes):**
   - free by a shipping discount (`originalPriceSet` above zero): the waived pre-discount shipping, **OBSERVED**
-    (labels observed / medium; cause certainty uncertain: intent is not in the data). It is read off the order.
+    (labels observed / medium; cause certainty uncertain: intent is not in the data). It is read off the order. Capped at the money kept; when the cap
+    lowers it, ESTIMATED (attributed / low) instead. The standard-rate figure below is capped the same way.
   - free by a zero-priced rate and `standard_shipping_usd` set: that amount, **ESTIMATED** (attributed / low):
     assumes the order would otherwise have paid the standard rate.
   - otherwise: **UNKNOWN**, no figure.
@@ -124,9 +149,10 @@ Orders every rule skips: test orders (left out at translation), cancelled orders
   or Andre supplies (no network call is ever made for a rate), `fx_min_loss_usd` (default 1.00), `fx_min_loss_bps`
   (default 200: 2%).
 - **Fires when:** the presentment currency is not USD, a reference rate exists for that currency on the order's UTC
-  date, and `loss = round(presentment total x usd_per_unit) - shop total` is at least the minimum dollars and at least
-  the minimum share (in basis points) of the reference amount.
-- **Figure:** `loss`, **ESTIMATED** (attributed / low): the reference rate is not a recorded transaction, and the
+  date, and `loss = round(presentment total x usd_per_unit) - shop total` is **more than** the minimum dollars and
+  **more than** the minimum share (in basis points) of the reference amount (a loss exactly at either threshold is
+  not flagged; SN-2).
+- **Figure:** `loss`, capped at the money kept, **ESTIMATED** (attributed / low): the reference rate is not a recorded transaction, and the
   amount actually settled in USD (after Shopify's conversion fee) is not read — the settled form needs the payouts
   scope (PROPOSED). It assumes the store's settlement follows the order's recorded shop-currency total.
 - **Not flagged:** a date with no reference rate (no guess, no nearest-day fill); USD orders.

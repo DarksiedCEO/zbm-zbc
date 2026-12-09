@@ -191,10 +191,13 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
-        return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "shipping_fee_checks": self._ship_fee_enabled,
-                "snapshot_id": snap.snapshot_id if snap else None,
-                "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        st = {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
+              "budget": conn.budget.model_dump(),
+              "snapshot_id": snap.snapshot_id if snap else None,
+              "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        if self._ship_fee_on(conn):         # either switch off: the same keys and bytes as main (Lane N, SN-4)
+            st["shipping_fee_checks"] = True
+        return st
 
     def snapshot(self, client_id: str) -> bytes:
         if self.killed():

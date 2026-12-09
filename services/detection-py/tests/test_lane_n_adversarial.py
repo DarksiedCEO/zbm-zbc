@@ -217,8 +217,6 @@ def test_sf4_edges(api_client, cur, presentment, total, want):
     assert got == ({oid(1): ("fx_below_reference", "ESTIMATED", want)} if want else {})
 
 
-@pytest.mark.xfail(strict=True, reason="SN-2 in shipfee-findings.md: the spec says the FX spread must lose MORE THAN "
-                   "the threshold; the build fires AT the threshold (loss exactly 1.00 and exactly 200 bps)")
 def test_sf4_loss_exactly_at_both_thresholds_is_not_more_than_them(api_client):
     got = found(api_client, [rec(1, ship=[], cur="GBP", presentment="40.00", total="49.00")])
     assert got == {}
@@ -316,9 +314,10 @@ def test_bad_rules_are_refused(api_client, rules_change):
 def test_huge_but_valid_amounts_stay_exact(api_client):
     big = "999999999999999.99"
     rules = {**RULES, "paid_rate_floors": [{"code": "std", "floor_usd": big}]}
-    got = found(api_client, [rec(1, ship=[("std", "0.01", "0.01")])], rules)
+    # builder, AEGIS round 1: a figure is capped at the money the order kept, so the order total is big too
+    got = found(api_client, [rec(1, ship=[("std", "0.01", "0.01")], total=big)], rules)
     assert got == {oid(1): ("ship_below_floor", "ESTIMATED", "999999999999999.98")}
-    got = found(api_client, [rec(1, ship=[("std", "0.00", "0.00")] * 5)], rules)
+    got = found(api_client, [rec(1, ship=[("std", "0.00", "0.00")] * 5, total=big)], rules)
     assert set(got) == set() or got[oid(1)][2] in (None, "999999999999999.99"), got    # never over MAX_MONEY
 
 

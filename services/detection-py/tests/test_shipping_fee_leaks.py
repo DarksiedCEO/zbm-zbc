@@ -134,7 +134,7 @@ def test_switch_off_sends_todays_query_and_keeps_the_snapshot_as_before(tmp_path
     snap = json.loads(off.snapshot("acme"))
     assert set(snap) == {"client_id", "snapshot_id", "data_source", "orders", "coverage"}
     assert "shipping_fee" not in snap["coverage"] and sf.AGENT_ID not in snap["coverage"]["agents"]
-    assert off.status("acme")["shipping_fee_checks"] is False
+    assert "shipping_fee_checks" not in off.status("acme")     # main's status keys (SN-4, AEGIS round 1)
     done = [e for e in off._ledger.events if e["event_type"] == "rr_store_read_completed"]
     assert "shipping_fee" not in done[0]["payload"]
 
@@ -344,7 +344,8 @@ def test_sf4_loss_at_and_below_the_minimums():
         "fx_below_reference", EvidenceClass.ESTIMATED, Decimal("6.00"))
     assert "CAD" in f.cause_description and "0.73 USD" in f.cause_description
     assert sf.detect([_fx("y", "100.00", "72.01")], client_id="acme", rules=RULES) == []   # 0.99 < 1.00
-    assert len(sf.detect([_fx("z", "100.00", "71.54")], client_id="acme", rules=RULES)) == 1   # 1.46 = 2.0%
+    assert sf.detect([_fx("z", "100.00", "71.54")], client_id="acme", rules=RULES) == []   # 1.46 = 2.0%: not more
+    assert len(sf.detect([_fx("v", "100.00", "71.53")], client_id="acme", rules=RULES)) == 1   # 1.47 > 2.0% (SN-2)
     assert sf.detect([_fx("w", "100.00", "71.55")], client_id="acme", rules=RULES) == []   # 1.45 < 2% of 73.00
 
 
@@ -378,11 +379,12 @@ def test_detect_is_deterministic_and_refuses_two_records_for_one_order():
 def test_longest_causes_fit_the_finding_limit_and_huge_values_never_raise():
     code = "\U0001F600" * 64
     big = "999999999999.50"
-    usd = _rec("max-usd", items=big, kept="0.01", units=10**11, kept_units=1, refunded=big,
+    # each order keeps 0.01, so every figure is capped and its text carries the cap note (the longest text)
+    usd = _rec("max-usd", items=big, kept="0.01", units=10**11, kept_units=1, refunded="999999999999.49",
                ship=((code, "0.00", "0.00"),) * 5)
     eur = _rec("max-eur", items=big, kept=big, units=10**11, kept_units=10**11, refunded="0.00", status="paid",
                ship=((code, "0.00", "0.00"),) * 5, presentment=("EUR", "9" * 9 + "." + "9" * 6),
-               shop_total="0.00").model_copy(update={"placed_at": sfx.DAY_EUR})
+               shop_total="0.01").model_copy(update={"placed_at": sfx.DAY_EUR})
     for standard in (None, "999999999999.99"):
         for floor in ("99999999999.99", "999999999999999.99"):
             rules = ShippingFeeRules(paid_rate_floors=[{"code": code, "floor_usd": floor}],

@@ -6,7 +6,8 @@ in both currencies and up to five ``shippingLines``). Nothing about a person is 
 Every order read is kept, whatever its status, so the counts say what the check saw. Left out, and counted: test
 orders, a second copy of an order already read, orders with money the connector cannot read exactly (not USD in the
 shop currency, over-precise, or line totals beyond the money range), and records the schema refuses. An order with
-more line items or shipping lines than one page holds is kept with that part marked incomplete (and empty).
+more line items or shipping lines than one page holds is kept with that part marked incomplete (and empty). Kept but
+not scored, and counted under ``not_checked`` with the reason: ``PARTIALLY_PAID`` orders (amount received not read).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ RULE_WHY = {
 NOT_CHECKED = ("card-processing fees by gateway are not checked: transaction fees are not read (PROPOSED, field scope "
                "unverified)")
 ZERO = Decimal("0.00")
+NOT_CHECKED_PARTIALLY_PAID = "partially_paid_amount_received_not_read"
 
 
 class _LeftOut(Exception):
@@ -106,6 +108,13 @@ def _record(n: m.OrderNodeShipFee) -> ShipFeeOrderRecord:
         raise _LeftOut("schema_refused") from None
 
 
+def _not_checked(records: list[ShipFeeOrderRecord]) -> dict[str, int]:
+    """Orders kept in the snapshot that no rule scores, by reason. ``PARTIALLY_PAID``: the amount received is not a
+    field the query reads, so the money that moved is unknown (adding it is a PROPOSED query change, not made)."""
+    n = sum(1 for r in records if r.financial_status is OrderFinancialStatus.PARTIALLY_PAID)
+    return {NOT_CHECKED_PARTIALLY_PAID: n} if n else {}
+
+
 def translate_shipping_fee(nodes: list) -> tuple[list[ShipFeeOrderRecord], dict]:
     """(one record per order read, aggregate counts). The first copy of an order read twice decides. ``nodes`` must
     be ``OrderNodeShipFee`` (the shipping-fee query's answer); any other node is a programming error."""
@@ -133,6 +142,8 @@ def translate_shipping_fee(nodes: list) -> tuple[list[ShipFeeOrderRecord], dict]
         "orders_lines_incomplete": sum(1 for r in records if not r.lines_complete),
         "orders_shipping_incomplete": sum(1 for r in records if not r.shipping_complete),
         "left_out": dict(sorted(left_out.items())),
+        # Read, kept, and never scored: no figure could be bounded by the money that moved (agents.shipping_fee_leaks).
+        "not_checked": _not_checked(records),
     }
     return records, counts
 
