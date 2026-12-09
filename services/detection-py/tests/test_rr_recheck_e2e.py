@@ -295,3 +295,41 @@ def test_one_full_client_does_not_stop_another(monkeypatch, client):
     assert r.status_code == 503 and r.json()["detail"]["reason"] == "RECHECK_STORE_FULL"
     g = finding_json(client_id="client-rc-other")
     assert post(client, request(g, fix(g), snapshot("snap-o1", S1_TAKEN, FIXED_ORDERS))).status_code == 200
+
+
+def _models(tp, seen):
+    """Every pydantic model reachable from a type annotation."""
+    import typing
+    from pydantic import BaseModel
+    if isinstance(tp, type) and issubclass(tp, BaseModel):
+        if tp not in seen:
+            seen.add(tp)
+            for f in tp.model_fields.values():
+                _models(f.annotation, seen)
+        return seen
+    for arg in typing.get_args(tp):
+        _models(arg, seen)
+    return seen
+
+
+def test_every_model_in_the_request_refuses_unknown_fields():
+    models = _models(rr_recheck.RecheckRequest, set())
+    assert len(models) >= 15
+    loose = sorted(m.__name__ for m in models if m.model_config.get("extra") != "forbid")
+    assert loose == []
+
+
+@pytest.mark.parametrize("change", [
+    lambda b: b["snapshot"]["orders"][0]["line_items"][0].update(currency="EUR"),
+    lambda b: b["snapshot"]["orders"][0].update(discounts=[{"code": "SAVE5", "percent_off": 5.0,
+                                                            "currency_code": "EUR"}]),
+    lambda b: b["snapshot"]["orders"][0].update(affiliate={
+        "affiliate_id": "aff-1", "click_timestamp": "2026-02-19T09:00:00Z", "order_timestamp": "2026-02-20T09:00:00Z",
+        "attribution_window_hours": 24, "currency": "EUR"}),
+    lambda b: b["finding"].update(currency="EUR"),
+])
+def test_nested_unknown_fields_are_refused(client, ledger, change):
+    body = fixed_body(pricing=PRICING)
+    change(body)
+    assert post(client, body).status_code == 422
+    assert ledger.events == []
