@@ -433,6 +433,18 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 		}},
 	}
 
+	// Lane Q (docs/rr/tracking-leaks.md): a store snapshot that carries
+	// tracking records (detection-py's RR_STORE_TRACKING_CHECKS_ENABLED, off
+	// by default) also runs the tracking agent on them, in one request.
+	// Without them the agent does not run, so fixture scans and other store
+	// scans run the same agents as before.
+	if snap != nil && snap.Tracking != nil {
+		asOf, records := snap.TrackingAsOf, snap.TrackingRecords
+		agents = append(agents, agentCall{"tracking-leaks-v1", func(ctx context.Context) ([]client.Finding, error) {
+			return d.DetectTrackingLeaks(ctx, tenant, asOf, records)
+		}})
+	}
+
 	all := []client.Finding{} // never nil: a clean store is [] on the wire (E-1)
 	agentsRun := []string{}
 	// agentsRecorded (AEGIS golive-rr L5): the agents the started event

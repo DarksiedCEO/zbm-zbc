@@ -163,6 +163,69 @@ class OrdersData(_Node):
     orders: OrdersConnection
 
 
+# ---- Lane Q (docs/rr/tracking-leaks.md): the tracking query -----------------------------------------------------
+# PROPOSED ADR 0020 amendment (docs/adr/0020-amendment-draft-tracking-fields.md). Sent only when
+# detection-py runs with RR_STORE_TRACKING_CHECKS_ENABLED=1, as a SECOND query after ORDERS_QUERY, never instead of
+# it: ORDERS_QUERY is unchanged (a test pins its SHA-256), and a store that refuses these fields loses only this check
+# (it is reported NOT COVERED with the reason), never the discount read. It asks for no URL, referrer, landing page,
+# campaign name, click id, marketing event or customer field: only whether Shopify recorded the visit, the visit's
+# named source and whether it carried a UTM source or medium. Every field name is unverified: needs a docs check
+# against shopify.dev's 2026-10 Admin GraphQL reference; a wrong one fails closed (a GraphQL error refuses the answer).
+TRACKING_PAGE_SIZE = 50
+_VISIT_FIELDS = "{ source utmParameters { source medium } }"
+TRACKING_QUERY = (
+    "query RrOrdersTracking($first: Int!, $after: String, $q: String!) { "
+    "orders(first: $first, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) { "
+    "pageInfo { hasNextPage endCursor } "
+    "nodes { legacyResourceId createdAt cancelledAt test sourceName "
+    f"customerJourneySummary {{ ready firstVisit {_VISIT_FIELDS} lastVisit {_VISIT_FIELDS} }} }} }} }}"
+)
+# Visit-data fields Shopify has that the tracking query must never request (they can carry personal data in a URL
+# or name the customer's history). Pinned by a test over the query text.
+TRACKING_FORBIDDEN_FIELDS = ("landingPage", "landingPageHtml", "referrerUrl", "referralCode", "referralInfoHtml",
+                             "marketingEvent", "customerOrderIndex", "moments", "campaign", "content", "term",
+                             "sourceDescription", "occurredAt", "id")
+
+
+class UtmParameters(_Node):
+    """The two UTM fields the check reads: whether the visit was tagged, never what the tag said beyond that."""
+    source: str | None = Field(default=None, max_length=255)
+    medium: str | None = Field(default=None, max_length=255)
+
+
+class CustomerVisitNode(_Node):
+    """One visit (``CustomerVisit``): its named source and UTM tags only."""
+    source: str | None = Field(default=None, max_length=255)
+    utmParameters: UtmParameters | None = None
+
+
+class JourneySummaryNode(_Node):
+    """``Order.customerJourneySummary``: ``ready`` false means Shopify has not finished building it."""
+    ready: bool
+    firstVisit: CustomerVisitNode | None = None
+    lastVisit: CustomerVisitNode | None = None
+
+
+class TrackingOrderNode(_Node):
+    """An order read with TRACKING_QUERY: exactly the fields it asks for, nothing else."""
+    legacyResourceId: str = Field(pattern=r"^[0-9]{1,20}$")
+    createdAt: AwareDatetime
+    cancelledAt: AwareDatetime | None = None
+    test: bool
+    sourceName: str | None = Field(default=None, max_length=255)
+    customerJourneySummary: JourneySummaryNode | None = None
+
+
+class TrackingOrdersConnection(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[TrackingOrderNode] = Field(max_length=250)
+
+
+class TrackingOrdersData(_Node):
+    """The answer to TRACKING_QUERY."""
+    orders: TrackingOrdersConnection
+
+
 class AccessScope(_Node):
     handle: str = Field(pattern=r"^[a-z_]{1,64}$")
 

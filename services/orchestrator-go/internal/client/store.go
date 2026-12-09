@@ -21,6 +21,16 @@ type StoreSnapshot struct {
 	DataSource string          `json:"data_source"`
 	Orders     []Order         `json:"orders"`
 	Coverage   json.RawMessage `json:"coverage"`
+	// Tracking (Lane Q, docs/rr/tracking-leaks.md) is present only when
+	// detection-py runs with RR_STORE_TRACKING_CHECKS_ENABLED=1 and the
+	// store's visit data was read: {"as_of", "records"}. The orchestrator
+	// does not interpret the records: they go, unchanged, with as_of, to
+	// /agents/tracking-leaks/detect, which validates them.
+	Tracking json.RawMessage `json:"tracking,omitempty"`
+	// TrackingAsOf and TrackingRecords are parsed from Tracking; never on the
+	// wire. Both empty when the snapshot carries no tracking records.
+	TrackingAsOf    string          `json:"-"`
+	TrackingRecords json.RawMessage `json:"-"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -125,5 +135,42 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 	if snap.Orders == nil {
 		snap.Orders = []Order{}
 	}
+	if err := checkTracking(&snap); err != nil {
+		return nil, err
+	}
 	return &snap, nil
+}
+
+// trackingAsOfRE: an RFC 3339 instant with an explicit offset (detection-py
+// writes the snapshot's taken_at in isoformat).
+var trackingAsOfRE = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
+
+// checkTracking validates the shape the scan relies on when a snapshot
+// carries tracking records (Lane Q): an object with an as_of instant and a
+// JSON array of at most MaxSnapshotOrders records. Absent or null: nothing
+// to run. The records themselves are detection-py's to check.
+func checkTracking(snap *StoreSnapshot) error {
+	if len(snap.Tracking) == 0 || string(snap.Tracking) == "null" {
+		snap.Tracking = nil
+		return nil
+	}
+	var t struct {
+		AsOf    *string         `json:"as_of"`
+		Records json.RawMessage `json:"records"`
+	}
+	if snap.Tracking[0] != '{' || json.Unmarshal(snap.Tracking, &t) != nil {
+		return fmt.Errorf("%w: tracking is not an object", ErrBadSnapshot)
+	}
+	if t.AsOf == nil || !trackingAsOfRE.MatchString(*t.AsOf) {
+		return fmt.Errorf("%w: tracking.as_of is not an instant", ErrBadSnapshot)
+	}
+	var items []json.RawMessage
+	if len(t.Records) == 0 || t.Records[0] != '[' || json.Unmarshal(t.Records, &items) != nil {
+		return fmt.Errorf("%w: tracking.records is not a list", ErrBadSnapshot)
+	}
+	if len(items) > MaxSnapshotOrders {
+		return fmt.Errorf("%w: %d tracking records", ErrBadSnapshot, len(items))
+	}
+	snap.TrackingAsOf, snap.TrackingRecords = *t.AsOf, t.Records
+	return nil
 }

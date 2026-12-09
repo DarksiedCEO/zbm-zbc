@@ -37,12 +37,35 @@ AGENT_TITLES = {
     "platform-integration-v1": "Platform integration gaps",
     "contract-pricing-term-drift-v1": "Contract pricing drift",
 }
+# Lane Q (docs/rr/tracking-leaks.md): fed only by the tracking records a snapshot carries when the tracking switch is
+# on; listed only when the coverage note lists it. Its findings are about the store, not an order, and never carry a
+# dollar figure, so it is never projected.
+TRACKING_AGENT_TITLES = {
+    "tracking-leaks-v1": "Tracking and attribution breaks",
+}
+TRACKING_ENTITY_LABELS = {
+    "store-visit-data": "Shopify's visit data on online-store orders",
+    "store-direct-share": "share of direct or unknown visits",
+}
+NO_PROJECTION_AGENTS = frozenset(TRACKING_AGENT_TITLES)
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
 
 class ReportInputError(ValueError):
     pass
+
+
+def _title(agent_id: str) -> str:
+    """The client-facing name of a check."""
+    return AGENT_TITLES.get(agent_id) or TRACKING_AGENT_TITLES.get(agent_id, agent_id)
+
+
+def _finding_heading(r: dict) -> str:
+    """A finding's heading: the order it is about, or (Lane Q) the store-level signal it is about."""
+    if r["agent_id"] in TRACKING_AGENT_TITLES:
+        return f"### {_title(r['agent_id'])} — {TRACKING_ENTITY_LABELS.get(r['entity_id'], r['entity_id'])}"
+    return f"### {_title(r['agent_id'])} — order `{r['entity_id']}`"
 
 
 def _money(s: str) -> Decimal:
@@ -181,7 +204,7 @@ def build_report(scan: dict) -> dict:
 
     agents = []
     projections = []
-    order = list(AGENT_TITLES)
+    order = list(AGENT_TITLES) + list(TRACKING_AGENT_TITLES)
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -190,14 +213,14 @@ def build_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": AGENT_TITLES.get(agent_id, agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
                  "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
         agents.append(entry)
-        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS:
+        if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
@@ -205,7 +228,12 @@ def build_report(scan: dict) -> dict:
     unknown_agents = sorted(set(by_agent) - {a["agent_id"] for a in agents})
     if unknown_agents:
         raise ReportInputError("findings from an agent the coverage note does not list")
-    return {
+    # Lane Q (AEGIS LM-4 lesson): the tracking check's coverage row and its findings come from one judgement, so a
+    # NOT COVERED row with findings means the scan was not built from one snapshot; it is refused, never rendered.
+    if any(a["agent_id"] in TRACKING_AGENT_TITLES and not a["covered"] and a["findings"] for a in agents):
+        raise ReportInputError("a check the coverage note marks NOT COVERED has findings")
+    extra = {"tracking_counts": cov["tracking"]} if isinstance(cov.get("tracking"), dict) else {}
+    return {**extra,
         "report_version": "rr-client-report-1",
         "client_id": client, "shop": cov.get("shop"), "scan_id": scan["scan_id"], "as_of": scan["as_of"],
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
@@ -258,7 +286,8 @@ def render_markdown(rep: dict) -> str:
          *([f"- Orders found in the window are dated {w.get('oldest_order_read')} to {w.get('newest_order_read')}."]
            if rep.get("window_basis") == "requested_window" and w.get("oldest_order_read") else []),
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
-         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).", ""]
+         f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
+         *_tracking_lines(rep.get("tracking_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -276,7 +305,7 @@ def render_markdown(rep: dict) -> str:
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
-        L += [f"### {AGENT_TITLES.get(r['agent_id'], r['agent_id'])} — order `{r['entity_id']}`", "",
+        L += [_finding_heading(r), "",
               f"- **{_amount_text(r)}** · evidence {r['evidence_class']}"
               + (f" · labels {r['classification']}/{r['confidence']}" if r["classification"] else "")
               + (" · quotable" if r["quotable"] else ""),
@@ -288,7 +317,7 @@ def render_markdown(rep: dict) -> str:
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
-            L += [f"- {AGENT_TITLES.get(p['agent_id'], p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
+            L += [f"- {_title(p['agent_id'])}: **est. {_fmt(Decimal(p['amount_usd']))} a "
                   f"year** ({p['basis']}). Assumes {p['assumption']}. Confidence: {p['confidence']}.", ""]
     L += ["## Your customers' data", "",
           f"- {rep['customer_data']}. Orders are identified by their Shopify order ID only.",
@@ -298,6 +327,28 @@ def render_markdown(rep: dict) -> str:
           f"tied to the store read by snapshot `{rep['snapshot_id']}`.",
           ""]
     return "\n".join(L)
+
+
+def _tracking_lines(tc: dict | None) -> list[str]:
+    """What the tracking check read (only when the snapshot carried it). Numbers and fixed words only."""
+    if not tc:
+        return []
+
+    def n(v: object) -> int:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    if tc.get("read_failed"):
+        code = tc["read_failed"] if re.fullmatch(r"[A-Z][A-Z_]{1,63}", str(tc["read_failed"])) else "unrecognised"
+        return [f"- The tracking check could not read the store's visit data (`{code}`); it is listed as NOT COVERED "
+                f"below."]
+    journeys = tc.get("web_by_journey") if isinstance(tc.get("web_by_journey"), dict) else {}
+    line = (f"- The tracking check read {n(tc.get('orders_read'))} orders: {n(tc.get('web_orders_judgeable'))} "
+            f"online-store orders it could judge ({n(journeys.get('present'))} with Shopify's visit data, "
+            f"{n(journeys.get('absent'))} without), {n(tc.get('web_orders_not_ready'))} whose visit data Shopify had "
+            f"not finished.")
+    if tc.get("truncated_by"):
+        line += f" Its read stopped at the {_md(str(tc['truncated_by']).replace('_', ' '))} limit."
+    return [line]
 
 
 def report_from_file(path: str) -> tuple[dict, str]:

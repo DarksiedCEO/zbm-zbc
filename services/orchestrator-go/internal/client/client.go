@@ -224,6 +224,24 @@ func (c *DetectionClient) DetectAbandonedCartCoverage(ctx context.Context, clien
 	return c.detectOrders(ctx, "/agents/abandoned-cart-coverage/detect", clientID, orders)
 }
 
+// trackingLeaksRequest carries a store snapshot's tracking records and the
+// instant the store was read, unchanged (Lane Q, docs/rr/tracking-leaks.md).
+type trackingLeaksRequest struct {
+	ClientID string          `json:"client_id"`
+	AsOf     string          `json:"as_of"`
+	Tracking json.RawMessage `json:"tracking"`
+}
+
+// DetectTrackingLeaks runs the tracking agent on a snapshot's records (at most
+// 1,000, the snapshot's own order cap). One request: each rule compares the
+// store's days with its own earlier weeks over the whole read.
+func (c *DetectionClient) DetectTrackingLeaks(ctx context.Context, clientID, asOf string, records json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/agents/tracking-leaks/detect",
+		trackingLeaksRequest{ClientID: clientID, AsOf: asOf, Tracking: records}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).

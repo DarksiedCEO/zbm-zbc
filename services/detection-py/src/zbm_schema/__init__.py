@@ -264,6 +264,9 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane Q (docs/rr/tracking-leaks.md): Shopify's own visit data broke, or direct/unknown orders surged, against
+    # the store's own baseline. Never carries a dollar figure.
+    TRACKING_ATTRIBUTION_BREAK = "tracking_attribution_break"
 
 
 class EntityType(str, Enum):

@@ -35,6 +35,7 @@ from agents import (
     platform_integration,
     renewal_never_triggered,
     server_side_attribution,
+    tracking_leaks,
 )
 from request_limits import body_limit_for
 from fixtures_loader import (
@@ -49,6 +50,7 @@ from fixtures_loader import (
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
+from zbm_schema.tracking import TrackingRecord
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
 from zbm_schema.tier2 import (
@@ -386,6 +388,24 @@ class SubscriptionsRequest(BaseModel):
         return value
 
 
+class TrackingLeaksRequest(BaseModel):
+    """docs/rr/tracking-leaks.md: a store snapshot's ``tracking`` records and the instant the store was read
+    (``as_of``, the snapshot's ``tracking.as_of``). The whole read is one batch: each rule compares the store's days
+    with its own earlier weeks. Two different records under one order id are refused."""
+    client_id: ClientId
+    as_of: AwareDatetime
+    tracking: list[TrackingRecord] = Field(max_length=MAX_BATCH_ITEMS)
+
+    @field_validator("tracking")
+    @classmethod
+    def _one_record_per_order(cls, value: list[TrackingRecord]) -> list[TrackingRecord]:
+        seen: dict[str, TrackingRecord] = {}
+        for i, r in enumerate(value):
+            if seen.setdefault(r.order_id, r) != r:
+                raise ValueError(f"tracking[{i}]: a different record for an order_id already given")
+        return value
+
+
 class ServerSideEventsRequest(BaseModel):
     client_id: ClientId
     events: list[ServerSideAttributionEvent] = Field(max_length=MAX_BATCH_ITEMS)
@@ -427,6 +447,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/discount-misuse/detect": OrdersRequest,
     "/agents/abandoned-cart-coverage/detect": OrdersRequest,
     "/agents/renewal-never-triggered/detect": SubscriptionsRequest,
+    "/agents/tracking-leaks/detect": TrackingLeaksRequest,
     "/agents/server-side-attribution/detect": ServerSideEventsRequest,
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
@@ -605,6 +626,14 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
     return _findings_json(_run_agent(
         functools.partial(renewal_never_triggered.detect, client_id=req.client_id, as_of=req.as_of),
         req.subscriptions, "subscriptions"))
+
+
+@app.post("/agents/tracking-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_tracking_leaks(req: TrackingLeaksRequest = Depends(wire_body(TrackingLeaksRequest))) -> Response:
+    """docs/rr/tracking-leaks.md: the day a store's own visit data broke, or its direct/unknown share surged, against
+    its own earlier weeks. Read-only, no side effect, never a dollar figure. One batch (group "store")."""
+    detect = functools.partial(tracking_leaks.detect, client_id=req.client_id, as_of=req.as_of)
+    return _findings_json(_run_agent(detect, req.tracking, "tracking", group_by=lambda _r: "store"))
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

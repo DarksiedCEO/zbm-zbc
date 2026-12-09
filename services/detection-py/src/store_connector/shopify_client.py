@@ -7,7 +7,8 @@ Rules:
   - host: only ``https://<handle>.myshopify.com`` (shop_domain.py); addresses must be public (net.py); no proxy from
     the environment, no redirects followed, ``Accept-Encoding: identity`` (a compressed answer is refused, so the
     size cap counts the bytes received);
-  - read-only: the only operations sent are the two query constants in shopify_models.py and the token exchange;
+  - read-only: the only operations sent are the query constants in shopify_models.py (the preflight, the orders
+    query and, with the Lane Q tracking switch on, the tracking query) and the token exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
     ``read_orders`` / ``read_all_orders`` is refused;
   - bounded: per-response size cap, per-request timeout within the deadline, at most ``max_throttle_retries`` waits
@@ -294,6 +295,22 @@ class ShopifySession:
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
                     max_pages: int = 1000) -> OrdersRead:
         """Orders created in the lookback window, newest first, capped. ``preflight`` must have run."""
+        return self._read_pages(m.ORDERS_QUERY, m.OrdersData, m.ORDERS_PAGE_SIZE, now=now,
+                                lookback_days=lookback_days, max_orders=max_orders,
+                                max_cost_points=max_cost_points, max_pages=max_pages)
+
+    def read_tracking(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
+                      max_pages: int = 1000) -> OrdersRead:
+        """Lane Q (docs/rr/tracking-leaks.md): the same window read again with ``TRACKING_QUERY`` (visit data only),
+        under the same deadline, cost budget, page cap and order cap as ``read_orders``. Only called with the
+        tracking switch on, after ``read_orders``; the cost points of both reads count against one budget."""
+        return self._read_pages(m.TRACKING_QUERY, m.TrackingOrdersData, m.TRACKING_PAGE_SIZE, now=now,
+                                lookback_days=lookback_days, max_orders=max_orders,
+                                max_cost_points=max_cost_points, max_pages=max_pages)
+
+    def _read_pages(self, query: str, model, page_size: int, *, now: datetime, lookback_days: int, max_orders: int,
+                    max_cost_points: float, max_pages: int) -> OrdersRead:
+        """One capped, paced, cursor-paginated read of ``query`` (a constant of shopify_models) over the lookback."""
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -301,7 +318,7 @@ class ShopifySession:
         q = f"created_at:>='{start.strftime('%Y-%m-%dT%H:%M:%SZ')}'"
         orders: list = []
         after: Optional[str] = None
-        size = m.ORDERS_PAGE_SIZE
+        size = page_size
         truncated: Optional[str] = None
         if self.stats.cost_points >= max_cost_points:
             raise StoreError("STORE_COST_BUDGET_EXHAUSTED")
@@ -309,7 +326,7 @@ class ShopifySession:
             self._check_alive()
             want = min(size, max_orders - len(orders))
             try:
-                data, cost = self._graphql(m.ORDERS_QUERY, {"first": want, "after": after, "q": q}, m.OrdersData)
+                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model)
             except _TooCostly:
                 if size == 1:
                     raise StoreError("STORE_QUERY_TOO_COSTLY") from None

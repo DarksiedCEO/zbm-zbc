@@ -20,6 +20,16 @@
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
+
+Tracking checks (Lane Q, docs/rr/tracking-leaks.md): only when the service was built with ``tracking_checks_enabled``
+(environment ``RR_STORE_TRACKING_CHECKS_ENABLED=1``; default off). Then, after the orders read, the same window is
+read again with ``TRACKING_QUERY`` (PROPOSED ADR 0020 amendment) under the same deadline and cost budget; each order
+becomes a tracking record (``store_connector.tracking``) and the snapshot gains ``tracking`` (``as_of`` and the
+records), the coverage note gains ``tracking`` (counts and what the check could judge) and the agent's row, the status
+gains ``tracking_checks``, and the ledger completion gains ``tracking`` (counts only). If that second read fails for
+any reason but the kill switch, the orders read stands: the snapshot carries no records and the agent's row is NOT
+COVERED with the reason code (a failed read is never shown as a clean result). Switch off: the query, snapshot,
+coverage, status and ledger payload are exactly what they were before Lane Q.
 """
 
 from __future__ import annotations
@@ -45,6 +55,10 @@ from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .shopify_client import ShopifySession
+from .tracking import AGENT_ID as TRACKING_AGENT_ID
+from .tracking import coverage_entry as tracking_coverage
+from .tracking import read_failed_entry as tracking_read_failed
+from .tracking import translate_tracking
 from .translate import agent_coverage, translate
 
 # orchestrator-go caps a detection-py response at 8 MiB (ADR 0001 "Request limits"); the snapshot stays under 7.
@@ -52,6 +66,20 @@ MAX_SNAPSHOT_BYTES = 7 * 1024 * 1024
 DEFAULT_SYNC_DEADLINE_S = 120.0
 DATA_SOURCE = "shopify"
 DEFAULT_MAX_CONCURRENT_SYNCS = 2
+TRACKING_CHECKS_ENV = "RR_STORE_TRACKING_CHECKS_ENABLED"
+
+
+def tracking_checks_enabled(env) -> bool:
+    """The switch for the tracking query and records (Lane Q). Anything but exactly "1" is off."""
+    return (env.get(TRACKING_CHECKS_ENV) or "").strip() == "1"
+
+
+@dataclass(frozen=True)
+class TrackingRead:
+    """The outcome of the tracking read (Lane Q): the records and their counts, or the code it failed with."""
+    records: list | None
+    counts: dict
+    failed: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +93,8 @@ class Snapshot:
     shop: str
     credential: object          # the StaticTokenRef / ClientCredentialsRef (file references, never a secret)
     approval_ref: str
+    # Lane Q: the tracking check's coverage note (counts and what it could judge; no per-order data), for the ledger
+    tracking_note: dict | None = None
 
 
 def _registration(conn: Connection) -> tuple:
@@ -87,7 +117,8 @@ class StoreService:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  resolve: Callable[[str, int], list] = system_resolve, dns_gate: Optional[DnsGate] = None,
                  sync_deadline_s: float = DEFAULT_SYNC_DEADLINE_S, new_sync_id: Callable[[], str] = None,
-                 max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None):
+                 max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
+                 tracking_checks_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -109,6 +140,8 @@ class StoreService:
         self._syncs_today: dict[tuple[str, str], int] = {}
         # ADR 0024: Compliance's current ALLOW before every sync and every snapshot read; unset = refuse every client
         self._compliance = compliance if compliance is not None else NotConfiguredCompliance()
+        # Lane Q (docs/rr/tracking-leaks.md): the second, tracking read (default off)
+        self._tracking_enabled = tracking_checks_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -128,7 +161,8 @@ class StoreService:
                    connections_file=(env.get("RR_STORE_CONNECTIONS_FILE") or "").strip() or None,
                    kill_file=(env.get("RR_STORE_KILL_SWITCH_FILE") or "").strip() or None,
                    disabled=(env.get("RR_STORE_READS_DISABLED") or "").strip() == "1",
-                   ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0))
+                   ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0),
+                   tracking_checks_enabled=tracking_checks_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -161,9 +195,12 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
-        return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "snapshot_id": snap.snapshot_id if snap else None,
-                "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        st = {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
+              "budget": conn.budget.model_dump(), "snapshot_id": snap.snapshot_id if snap else None,
+              "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        if self._tracking_enabled:          # switch off: the same keys and bytes as before Lane Q
+            st["tracking_checks"] = True
+        return st
 
     def snapshot(self, client_id: str) -> bytes:
         if self.killed():
@@ -256,7 +293,8 @@ class StoreService:
                                        max_orders=conn.budget.max_orders,
                                        max_cost_points=conn.budget.max_cost_points)
             orders, counts = translate(read.orders)
-            snap = self._build(conn, now, orders, counts, read)
+            tracking = self._read_tracking(session, conn, now) if self._tracking_enabled else None
+            snap = self._build(conn, now, orders, counts, read, tracking)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
             raise
@@ -273,6 +311,8 @@ class StoreService:
                 "requests": st.requests, "pages": st.pages, "cost_points": round(st.cost_points, 2),
                 "throttle_waits": st.throttle_waits, "granted_scopes": st.granted_scopes,
                 "truncated_by": read.truncated_by}
+        if snap.tracking_note is not None:
+            done["tracking"] = snap.tracking_note
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -295,6 +335,20 @@ class StoreService:
                 "orders_excluded": counts["orders_excluded"], "truncated_by": read.truncated_by,
                 "pages": st.pages, "cost_points": round(st.cost_points, 2), "throttle_waits": st.throttle_waits}
 
+    def _read_tracking(self, session: ShopifySession, conn: Connection, now: datetime) -> TrackingRead:
+        """Lane Q: the tracking read. Any failure but the kill switch leaves the orders read standing and is reported
+        as the check's NOT COVERED reason; the kill switch stops the whole sync, as it does mid orders read."""
+        try:
+            read = session.read_tracking(now=now, lookback_days=conn.budget.lookback_days,
+                                         max_orders=conn.budget.max_orders,
+                                         max_cost_points=conn.budget.max_cost_points)
+        except StoreError as e:
+            if e.code == "STORE_READS_DISABLED":
+                raise
+            return TrackingRead(records=None, counts={}, failed=e.code)
+        records, counts = translate_tracking(read.orders)
+        return TrackingRead(records=records, counts={**counts, "truncated_by": read.truncated_by})
+
     def _record_failed(self, sync_id: str, conn: Connection, code: str, session: ShopifySession) -> None:
         payload = {"sync_id": sync_id, "client_id": conn.client_id, "reason": code,
                    "requests": session.stats.requests, "pages": session.stats.pages}
@@ -305,7 +359,8 @@ class StoreService:
         except Exception:  # noqa: BLE001, S110 - best effort: the sync already failed; its requested record stands
             pass
 
-    def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read) -> Snapshot:
+    def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read,
+               tracking: TrackingRead | None = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -320,15 +375,28 @@ class StoreService:
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agent_coverage(),
                     "customer_data": "none collected: no customer, name, email, phone, address or IP was requested"}
-        order_json = [o.model_dump(mode="json") for o in orders]
-        digest = hashlib.sha256(_canonical({"client_id": conn.client_id, "orders": order_json,
-                                            "coverage": coverage})).hexdigest()
+        hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
+                  "coverage": coverage}
+        if tracking is not None:
+            _add_tracking(hashed, tracking, now)
+        digest = hashlib.sha256(_canonical(hashed)).hexdigest()
         snapshot_id = f"snap-{digest[:24]}"
-        body = _canonical({"client_id": conn.client_id, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE,
-                           "orders": order_json, "coverage": coverage})
+        body = _canonical({**hashed, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE})
         if len(body) > MAX_SNAPSHOT_BYTES:
             raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
-                        credential=conn.credential, approval_ref=conn.approval.approval_ref)
+                        credential=conn.credential, approval_ref=conn.approval.approval_ref,
+                        tracking_note=coverage.get("tracking") if tracking is not None else None)
 
 
+def _add_tracking(hashed: dict, tracking: TrackingRead, now: datetime) -> None:
+    """Lane Q: the tracking records (when read) and the check's coverage row and counts, into a snapshot being built."""
+    coverage = hashed["coverage"]
+    if tracking.records is None:
+        coverage["agents"][TRACKING_AGENT_ID] = tracking_read_failed(tracking.failed or "STORE_RESPONSE_INVALID")
+        coverage["tracking"] = {"read_failed": tracking.failed}
+        return
+    row, facts = tracking_coverage(tracking.records, now)
+    coverage["agents"][TRACKING_AGENT_ID] = row
+    coverage["tracking"] = {**tracking.counts, **facts, "read_failed": None}
+    hashed["tracking"] = {"as_of": now.isoformat(), "records": [r.model_dump(mode="json") for r in tracking.records]}
