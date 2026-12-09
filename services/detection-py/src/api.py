@@ -51,8 +51,13 @@ from zbm_schema import Finding, Order, Subscription
 from zbm_schema.catalog import StoreCatalog
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
+from store_connector.ledger import ledger_from_env
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
+from rr_fix import models as fix_models
+from rr_fix import service as fix_service
+from rr_fix.errors import FixError
+from rr_fix.gate import HEADER as APPROVAL_HEADER, ApprovalGate
 from zbm_schema.tier2 import (
     ChannelTouchpoint,
     ContractTerm,
@@ -445,7 +450,11 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
 }
 # Body routes deliberately NOT in the table: they take only {"client_id"} (ADR 0020 /stores routes), so the
 # 64 KiB DEFAULT_BODY_BYTES is their limit (tests/test_body_limits.py checks the two sets cover every POST route).
-SMALL_BODY_ROUTES = frozenset({"/stores/sync", "/stores/snapshot"})
+# Lane B (docs/rr/wiring-lane-b.md): the fixer routes take ids, hashes and operator references only (the plan route
+# reads the catalog from the held snapshot), so the 64 KiB default is their limit too.
+FIX_PLAN_ROUTES = frozenset({"/revenue-recovery/fix-plans", "/revenue-recovery/fix-plans/approve",
+                             "/revenue-recovery/fix-plans/applied", "/revenue-recovery/fix-plans/undo"})
+SMALL_BODY_ROUTES = frozenset({"/stores/sync", "/stores/snapshot"}) | FIX_PLAN_ROUTES
 ROUTE_BODY_LIMITS: dict[str, int] = {path: body_limit_for(model) for path, model in ROUTE_REQUEST_MODELS.items()}
 MAX_BODY_BYTES = max(ROUTE_BODY_LIMITS.values())  # the largest limit of any route
 
@@ -690,3 +699,80 @@ def store_snapshot(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Resp
         return Response(STORE.snapshot(req.client_id), media_type="application/json")
     except StoreError as e:
         return _store_error(e)
+
+
+# --- Revenue Recovery fixer (Lane B, Dec 8 2026; docs/rr/wiring-lane-b.md) ------------------------------------------
+#
+# Dry-run change plans for broken-store-flow findings. ADR 0020: ZBM never writes to a store; a person applies an
+# approved plan in the store's admin and records it here, and Lane C's re-check confirms it on a later snapshot.
+# Every route needs the service token; approve and applied also need the separate approval token
+# (X-Andre-Approval-Token, RR_FIX_APPROVAL_TOKEN_FILE; unset = every approval refused). Record-first on the evidence
+# ledger, department rr_fix: with no ledger every state change is 503 LEDGER_UNAVAILABLE and nothing is stored.
+# Replays answer 200 with ``Idempotent-Replay: true``; a new plan or record answers 201.
+
+
+class _HeldSnapshots:
+    """The fixer reads the held store snapshot through whatever STORE is current (never an outbound call)."""
+
+    def snapshot(self, client_id: str) -> bytes:
+        return STORE.snapshot(client_id)
+
+
+FIXER = fix_service.FixPlanService(store=_HeldSnapshots(),
+                                   ledger=ledger_from_env(os.environ, department=fix_service.DEPARTMENT),
+                                   gate=ApprovalGate.from_env(os.environ, _REQUIRED_TOKEN))
+
+
+def _fix_answer(run: Callable[[], tuple[dict, bool]]) -> Response:
+    try:
+        view, replayed = run()
+    except FixError as e:
+        return JSONResponse(status_code=e.http_status, content={"detail": e.detail()})
+    except StoreError as e:
+        return _store_error(e)
+    return JSONResponse(view, status_code=200 if replayed else 201,
+                        headers={"Idempotent-Replay": "true" if replayed else "false"})
+
+
+@app.post("/revenue-recovery/fix-plans", dependencies=[Depends(require_auth)])
+def fix_plan_create(req: fix_models.FixPlanRequest = Depends(wire_body(fix_models.FixPlanRequest))) -> Response:
+    """finding id -> dry-run plan, built from the client's held snapshot (executes nothing)."""
+    return _fix_answer(lambda: FIXER.create_plan(req.client_id, req.finding_id, dict(req.choices)))
+
+
+@app.post("/revenue-recovery/fix-plans/approve", dependencies=[Depends(require_auth)])
+def fix_plan_approve(req: fix_models.FixApproveRequest = Depends(wire_body(fix_models.FixApproveRequest)),
+                     approval_token: str | None = Header(default=None, alias=APPROVAL_HEADER)) -> Response:
+    """Record a human approval of one plan hash (deny by default)."""
+    return _fix_answer(lambda: FIXER.approve(req.client_id, req.plan_id, req.plan_sha256, req.approver,
+                                             approval_token))
+
+
+@app.post("/revenue-recovery/fix-plans/applied", dependencies=[Depends(require_auth)])
+def fix_plan_applied(req: fix_models.FixAppliedRequest = Depends(wire_body(fix_models.FixAppliedRequest)),
+                     approval_token: str | None = Header(default=None, alias=APPROVAL_HEADER)) -> Response:
+    """Record that a person applied an approved plan; answers the fix record for Lane C's re-check."""
+    return _fix_answer(lambda: FIXER.record_applied(req.client_id, req.plan_id, req.plan_sha256,
+                                                    list(req.step_keys), req.applied_by, req.applied_at,
+                                                    approval_token))
+
+
+@app.post("/revenue-recovery/fix-plans/undo", dependencies=[Depends(require_auth)])
+def fix_plan_undo(req: fix_models.FixUndoRequest = Depends(wire_body(fix_models.FixUndoRequest))) -> Response:
+    """The exact reverse plan of an applied fix plan (inert; approved and recorded like any plan)."""
+    return _fix_answer(lambda: FIXER.plan_undo(req.client_id, req.plan_id))
+
+
+@app.get("/revenue-recovery/fix-plans/{plan_id}", dependencies=[Depends(require_auth)])
+def fix_plan_get(plan_id: str, client_id: str) -> Response:
+    """One plan with its state, approval, applied record and audit entries (no store read)."""
+    try:
+        TypeAdapter(ClientId).validate_python(client_id)
+        TypeAdapter(fix_models.PlanId).validate_python(plan_id)
+    except ValidationError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="invalid client_id or plan_id") from None
+    try:
+        return JSONResponse(FIXER.get(client_id, plan_id))
+    except FixError as e:
+        return JSONResponse(status_code=e.http_status, content={"detail": e.detail()})
