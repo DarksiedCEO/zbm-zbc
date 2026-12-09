@@ -568,7 +568,7 @@ def _answer(text: str, folded: str, pack: Optional[dict]) -> Optional[str]:
     ("No, it might be", "No, my husband is acting strange", "Yes", a bare request with no "No")."""
     plain = lex.without_hesitations(folded)
     has_no, rest = lex.split_no_lead(plain)
-    if lex.is_closer_answer(plain):
+    if lex.closer_answer(folded):
         return "no" if _no_cue(plain) else None
     raw = unicodedata.normalize("NFKC", text.translate(_QUOTES)).translate(_QUOTES)
     lead = _NO_LEAD_RAW.match(raw)

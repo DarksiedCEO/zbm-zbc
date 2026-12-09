@@ -266,3 +266,25 @@ def test_the_largest_transcript_is_linear_not_quadratic():
         return time.process_time() - start
     small, large = cost(50), cost(cs.MAX_TURNS)
     assert large < 15 and large < 20 * max(small, 0.01), (small, large)     # 8x the turns: ~8x the time, never ~64x
+
+
+# ------------------------------------------------------------------------------------- tester round 1 (LE-1, LE-2)
+@pytest.mark.parametrize("answer", ["No?", "No, I'm fine?", "No, it's not an emergency?", "Not urgent?", "¿No?",
+                                    "No? I'd like to book a cleaning.", "Um, no?"])
+def test_le1_a_no_or_closer_said_as_a_question_is_a_hedge_and_pages(answer):
+    r = run("My husband is acting strange.", answer)
+    assert alerted(r), answer
+    assert not lex.closer_answer(lex.fold(answer))
+
+
+def test_le1_a_safe_request_that_is_itself_a_question_still_goes_on():
+    assert not paged(run(BOT, "No, how much is a cleaning?"))
+
+
+@pytest.mark.parametrize("line", ["Her blood pressure is 70 over 40.", "His blood pressure is 220/130.",
+                                  "Our gas furnace is running and everyone feels sick and sleepy.",
+                                  "The gas water heater is on and I have a headache and feel weak.",
+                                  "Mi calentador de gas está prendido y todos estamos enfermos."])
+def test_le2_a_symptom_or_a_reading_keeps_the_set_aside_cue_word(line):
+    assert vb._danger(vb._fold(line)) is not None
+    assert run(line, "No.").alerts == ("emergency",)

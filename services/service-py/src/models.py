@@ -240,6 +240,16 @@ class CallIn(Strict):
     transcript_ref: Optional[Ref] = None
 
 
+class VoiceDecisionIn(Strict):
+    """One answered front-desk call for the voice decision (RR-F1b): ``call`` is the voice brain's input (caller turns,
+    pack, schedule, prior records) and ``transcript`` the summarizer's (both speakers, with confidence). Both are
+    validated in full by the brain and the summarizer (``voice_pipeline.decide``), which refuse anything malformed."""
+    request_id: Id
+    brand: Brand
+    call: dict
+    transcript: dict
+
+
 class CallRoute(Strict):
     brand: Brand
 

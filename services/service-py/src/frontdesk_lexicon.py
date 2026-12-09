@@ -116,6 +116,12 @@ def split_no_lead(plain: str) -> tuple[bool, str]:
     return False, plain
 
 
+def closer_answer(folded: str) -> bool:
+    """One folded answer to "Is this an emergency?" is a plain no or a closer, said as a statement: an answer with a
+    question mark anywhere ("No?", "No, I'm fine?") is a hedge, never a no (Lane E finding LE-1)."""
+    return "?" not in folded and is_closer_answer(without_hesitations(folded))
+
+
 def is_closer_answer(plain: str) -> bool:
     """A plain no, a closer that stands alone, or a "No" (or "No no", "Nope") and then exactly one closer, for one
     folded answer with hesitations and punctuation set aside ("no no es urgente" is "No" + "no es urgente")."""
@@ -127,6 +133,10 @@ def is_closer_answer(plain: str) -> bool:
 # ------------------------------------------------------------------------------------------------ set-asides
 # Words that say something is happening now to a body or a building. When one of them is in a turn, no service phrase
 # ("blood pressure", "gas furnace", "will it hurt") is set aside: "my blood pressure is dropping" is read whole.
+# Lane E finding LE-2: symptom words and a vital reading ("70 over 40", "180/110") count too, so "our gas furnace is
+# running and everyone feels sick and sleepy" and "her blood pressure is 70 over 40" keep their cue words.
 ACUTE = re.compile(r"\b(?:dropp\w*|drops?|crash\w*|spik\w*|plummet\w*|tank(?:ed|ing)|through the roof|"
                    r"won'?t stop|(?:very|really|too|so|super|dangerously|extremely) (?:low|high)|"
-                   r"baj\w*|bajo|muy (?:alta|baja|alto)|sube|subiendo|se (?:le|me) (?:bajo|subio))\b")
+                   r"baj\w*|bajo|muy (?:alta|baja|alto)|sube|subiendo|se (?:le|me) (?:bajo|subio)|"
+                   r"sick\w*|sleepy|drowsy|groggy|nause\w*|queas\w*|headaches?|tired|exhausted|weak\w*|numb\w*|"
+                   r"enferm\w*|sueno|somnolient\w*|dolor de cabeza|cansad\w*|[0-9]{2,3} ?(?:over|sobre|/) ?[0-9]{2,3})")

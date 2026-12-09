@@ -445,6 +445,12 @@ def create_app(service: SupportService, settings: config_mod.Settings) -> FastAP
     def call(req: dict = Depends(body(m.CallIn)), who: str = Depends(caller("voice_gateway"))) -> dict:
         return svc.record_call(who, req)
 
+    @app.post("/svc/v1/calls/voice-decision", dependencies=auth, status_code=201)
+    def voice_decision(req: dict = Depends(body(m.VoiceDecisionIn)),
+                       who: str = Depends(caller("voice_gateway"))) -> dict:
+        """RR-F1b: one answered call through the voice brain and the summarizer; pages and CHECK NOW alert Andre."""
+        return svc.voice_decision(who, req)
+
     @app.post("/svc/v1/calls/route", dependencies=auth)
     def call_route(req: dict = Depends(body(m.CallRoute)), who: str = Depends(caller("voice_gateway"))) -> dict:
         return svc.route_call(req["brand"])
