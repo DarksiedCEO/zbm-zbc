@@ -332,6 +332,8 @@ def test_unknown_client_reads_do_not_grow_server_state(lbworld):
     for i in range(200):
         lbworld.get("rrfp1-" + "0" * 40, client=f"ghost-{i}")
         lbworld.approve({"plan_id": "rrfp1-" + "1" * 40, "plan_sha256": "2" * 64}, client=f"ghost2-{i}")
+        lbworld.plan("rrf1-" + "0" * 40, client=f"ghost3-{i}")
+        lbworld.undo({"plan_id": "rrfp1-" + "1" * 40}, client=f"ghost4-{i}")
     assert len(lbworld.fixer._clients) == before
 
 
@@ -549,3 +551,19 @@ def test_going_back_to_a_superseded_choice_gives_an_approvable_plan_and_voids_th
     a2 = again.json()["plan"]
     assert lbworld.approve(a2).status_code in (200, 201)
     assert lbworld.approve(b).status_code == 409                 # B was superseded by the return to A
+
+
+def test_a_fresh_approval_after_reselection_is_a_new_approval_record(lbworld):
+    """A voided approval and the fresh approval that follows must not share an approval id: otherwise a replayed
+    old (voided) approval record is indistinguishable from the new one (finding F-B3)."""
+    finding = lbworld.findings()["shopify-menu-item-4005"]
+    a = lbworld.plan(finding["finding_id"], {"s1": "set_status_active"}).json()["plan"]
+    old = lbworld.approve(a, approver="op-a").json()["approval"]
+    lbworld.plan(finding["finding_id"], {"s1": "set_status_unlisted"})
+    assert lbworld.plan(finding["finding_id"], {"s1": "set_status_active"}).json()["state"] == "ready"
+    r = lbworld.approve(a, approver="op-a")
+    assert r.status_code == 201, r.text
+    new = r.json()["approval"]
+    assert new["approval_id"] != old["approval_id"]
+    ap = lbworld.applied(a)
+    assert ap.status_code == 201 and ap.json()["applied"]["approval_id"] == new["approval_id"]
