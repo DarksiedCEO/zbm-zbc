@@ -7,9 +7,10 @@ findings. Four rules, each with its own evidence class; figures of different cla
 
   R1 ``refund_sku_rate``  (entity: SKU, ESTIMATED) one SKU's refunded-unit rate far above the rest of the store's.
        Figure: the money refunded for its units x (rate - baseline) / rate, i.e. the refunds above what the
-       rest-of-store rate would have given. A refunded unit is valued at its net paid price (original price minus
-       the line's recorded discounts), and each order's units together are capped at what that order refunded, so
-       units taken off with nothing refunded (an exchange) count $0. Assumes the SKU would refund at that rate.
+       rest-of-store rate would have given. Money is credited to a SKU only from orders where it is unambiguous
+       (``_attribute``: every unit taken off is this SKU's and the refund matches their net paid price, up to the
+       tax share); units taken off with nothing refunded count $0, and every other order is counted as not
+       attributable, with its reason, and gives no money. Assumes the SKU would refund at that rate.
   R2 ``refund_over_items`` (entity: order, ESTIMATED) a refund above the order's item value plus an allowance for
        the shipping and tax the connector does not read (a fixed amount plus a share of the item value). Figure:
        the excess beyond both, a floor under the stated assumption that shipping and tax were at most the
@@ -20,16 +21,18 @@ findings. Four rules, each with its own evidence class; figures of different cla
        No figure: without the order's shipping amount (not read) such a refund cannot be told apart from a
        shipping refund (RQ-1 in the doc).
 
-An order gets at most one finding (R2 before R4). Rates are exact fractions; money is Decimal, cent-quantized
-half-up once, at the end of each figure.
+An order gets at most one finding (R2 before R4). Rates are exact fractions; money is Decimal, rounded to the cent
+half-up once, at the end of each figure, but an R1 figure never above its SKU's attributed money rounded down and an
+R2 figure rounded down, so the figures together never exceed the money refunded.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 from fractions import Fraction
 
 from zbm_schema import (
@@ -59,17 +62,17 @@ METHOD_NO_UNITS = "refund_no_units"
 METHODOLOGY_SKU = (
     "Units of this SKU refunded (ordered minus current quantity) over units sold, on paid, uncancelled, unedited "
     "orders in the window, against the same rate for every other unit sold. Flagged only above the minimum volumes "
-    "and when the rate is at least the set multiple of, and the set points above, the baseline. Figure: refunded "
-    "units at their net paid price (original price minus the line's recorded discounts), each order's units capped "
-    "at what that order refunded, x (rate - baseline) / rate, exact. ESTIMATED: assumes the SKU would refund at the "
-    "rest of the store's rate."
+    "and when the rate is at least the set multiple of, and the set points above, the baseline. Figure: money "
+    "refunded for its units, only on orders whose units taken off are all this SKU's and whose refund matches their "
+    "net paid price (up to the tax allowance), x (rate - baseline) / rate, never above that money. ESTIMATED: "
+    "assumes the rest-of-store rate."
 )
 METHODOLOGY_SKU_NO_FIGURE = (
     "Units of this SKU refunded (ordered minus current quantity) over units sold, on paid, uncancelled, unedited "
     "orders in the window, against the same rate for every other unit sold. Flagged only above the minimum volumes "
     "and when the rate is at least the set multiple of, and the set points above, the baseline. No figure: no money "
-    "was refunded for these units (an exchange or a removal with nothing refunded), or the value is beyond the "
-    "money range."
+    "was refunded for these units (an exchange or a removal with nothing refunded), the money refunded cannot be "
+    "told apart from other refunds on the same orders, or the value is beyond the money range."
 )
 METHODOLOGY_OVER = (
     "Order's refunded total (Shopify totalRefundedSet) minus its item value (each line's quantity x original unit "
@@ -101,8 +104,10 @@ class _Tally:
 
     total: int = 0
     hit: int = 0
-    # R1: money refunded for this SKU's units, exact (net paid price, each order capped at its refund)
+    # R1: money refunded for this SKU's units, exact, from orders where it can be attributed (``_attribute``)
     value: Fraction = field(default_factory=Fraction)
+    attributed_orders: int = 0
+    not_attributable: Counter = field(default_factory=Counter)
     spellings: set[str] = field(default_factory=set)
 
 
@@ -125,6 +130,13 @@ def _decimal(value: Fraction) -> Decimal:
     to far below a cent); callers quantize once, at the end."""
     with money_context():
         return Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def _cents_down(value: Decimal) -> Decimal:
+    """Cents, rounded toward zero: a bound built from refunded money never rounds above it (AEGIS Lane J round 2,
+    item 2: half-up per SKU let three $0.02 figures exceed $0.05 refunded)."""
+    with money_context():
+        return quantize_money(value.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
 
 
 def _outlier(hit: int, total: int, base_hit: int, base_total: int, rules: RefundAnomalyRules) -> bool:
@@ -158,9 +170,12 @@ def _order_finding(r: OrderRefundRecord, client_id: str, rules: RefundAnomalyRul
         items = r.item_value_usd
         allowance = rules.over_refund_allowance_usd + items * rules.over_refund_allowance_pct / 100
         if r.refunded_usd > items + allowance:
-            excess = quantize_money(r.refunded_usd - items - allowance)
+            # Cents toward zero (AEGIS round 2, item 2); refunded and items are whole cents, so the excess shown
+            # equals refunded - items - (the allowance rounded up), the text's own arithmetic.
+            excess = _cents_down(r.refunded_usd - items - allowance)
             if excess > 0:
-                return _over_finding(r, client_id, items, quantize_money(allowance), excess)
+                shown = quantize_money(allowance.quantize(Decimal("0.01"), rounding=ROUND_UP))
+                return _over_finding(r, client_id, items, shown, excess)
             return None
         no_units = all(li.units_refunded_or_removed == 0 for li in r.lines)
         threshold = max(rules.kept_items_min_usd, items * rules.kept_items_min_share_pct / 100)
@@ -201,26 +216,62 @@ def _no_units_finding(r: OrderRefundRecord, client_id: str) -> Finding:
 
 # ---- R1: refunded-unit rate per SKU ----------------------------------------------------------------------------
 
-def _refunded_line_values(r: OrderRefundRecord) -> list[Fraction]:
-    """Per line, the money refunded for its units off the order, exact: units x net paid unit price, all lines of
-    the order scaled down together so they never exceed the order's refunded total. Units taken off with nothing
-    refunded (an exchange, a removal) give 0. AEGIS (Lane J round 1, item 1): a dollar figure never exceeds the
-    money that moved."""
-    values = [li.net_unit_price_usd * li.units_refunded_or_removed for li in r.lines]
-    total = sum(values, Fraction(0))
+# Why an order's refund cannot be attributed to the SKU whose units were taken off (AEGIS Lane J round 2, item 1):
+# the connector reads no per-line refund amount (no refundLineItems), only the order's refunded total.
+NOT_ATTRIBUTABLE = {
+    "several_skus": "units of more than one SKU (or an unnamed line) were taken off the same order",
+    "refund_below_price": "the refund is below what those units were paid (a partial refund, or an exchange with "
+                          "another refund such as shipping)",
+    "refund_above_price_and_tax": "the refund is above what those units were paid plus the tax allowance (shipping "
+                                  "or other money in the same refund)",
+    "no_paid_units": "the units taken off were free, so the refund was for something else",
+}
+
+
+@dataclass(frozen=True)
+class _Attribution:
+    """What one order's refund says about the SKU of its refunded units."""
+
+    skus: frozenset[str]          # SKUs with units taken off (empty: none)
+    value: Fraction               # money refunded for those units, attributed to the one SKU (0 when not)
+    reason: str | None            # a NOT_ATTRIBUTABLE key, or None when attributed (including $0)
+
+
+def _attribute(r: OrderRefundRecord, rules: RefundAnomalyRules) -> _Attribution:
+    """Attribute an order's refund to the SKU of its refunded units only when that is unambiguous: every unit taken
+    off is of one named SKU, and the refund lies between what those units were paid (less a cent per unit for
+    rounding) and that plus the tax share of the R2 allowance. Then the SKU is credited with the smaller of what the
+    units were paid and the refund. Units taken off with nothing refunded (an exchange) are credited $0. Anything
+    else credits nothing and names its reason. A dollar figure never takes money refunded for another line or for
+    shipping (AEGIS Lane J round 2, item 1)."""
+    off = [li for li in r.lines if li.units_refunded_or_removed > 0]
+    skus = frozenset(li.sku for li in off)
     refunded = Fraction(r.refunded_usd)
-    if total <= refunded:
-        return values
-    return [v * refunded / total for v in values]
+    if not off or refunded == 0:
+        return _Attribution(skus, Fraction(0), None)
+    if len(skus) != 1 or "" in skus:
+        return _Attribution(skus, Fraction(0), "several_skus")
+    paid = sum((li.net_unit_price_usd * li.units_refunded_or_removed for li in off), Fraction(0))
+    units = sum(li.units_refunded_or_removed for li in off)
+    if paid <= 0:
+        return _Attribution(skus, Fraction(0), "no_paid_units")
+    if refunded < paid - Fraction(units, 100):
+        return _Attribution(skus, Fraction(0), "refund_below_price")
+    # The upper bound is the R2 tax share only (no fixed part): an order attributed here can never also be an R2
+    # over-refund, so R1 and R2 never count the same order's money.
+    if refunded > paid * (100 + rules.over_refund_allowance_pct) / 100:
+        return _Attribution(skus, Fraction(0), "refund_above_price_and_tax")
+    return _Attribution(skus, min(paid, refunded), None)
 
 
-def _sku_tallies(records: list[OrderRefundRecord]) -> tuple[dict[str, _Tally], _Tally]:
+def _sku_tallies(records: list[OrderRefundRecord],
+                 rules: RefundAnomalyRules) -> tuple[dict[str, _Tally], _Tally]:
     by_sku: dict[str, _Tally] = {}
     store = _Tally()
     for r in records:
         if not (_rate_eligible(r) and r.lines_complete and not r.edited):
             continue
-        for li, refunded_value in zip(r.lines, _refunded_line_values(r), strict=True):
+        for li in r.lines:
             if li.quantity <= 0:
                 continue
             store.total += li.quantity
@@ -229,12 +280,21 @@ def _sku_tallies(records: list[OrderRefundRecord]) -> tuple[dict[str, _Tally], _
                 t = by_sku.setdefault(li.sku, _Tally())
                 t.total += li.quantity
                 t.hit += li.units_refunded_or_removed
-                t.value += refunded_value
+        a = _attribute(r, rules)
+        for sku in a.skus:
+            if not sku:
+                continue
+            t = by_sku[sku]
+            if a.reason is not None:
+                t.not_attributable[a.reason] += 1
+            elif a.value > 0:
+                t.value += a.value
+                t.attributed_orders += 1
     return by_sku, store
 
 
 def _sku_findings(records: list[OrderRefundRecord], client_id: str, rules: RefundAnomalyRules) -> list[Finding]:
-    by_sku, store = _sku_tallies(records)
+    by_sku, store = _sku_tallies(records, rules)
     out: list[Finding] = []
     for sku in sorted(by_sku):
         t = by_sku[sku]
@@ -247,25 +307,41 @@ def _sku_findings(records: list[OrderRefundRecord], client_id: str, rules: Refun
     return out
 
 
+def _not_attributable_text(t: _Tally) -> str:
+    if not t.not_attributable:
+        return ""
+    n = sum(t.not_attributable.values())
+    why = "; ".join(f"{count} because {NOT_ATTRIBUTABLE[key]}" for key, count in sorted(t.not_attributable.items()))
+    return (f" {n} order{'s' if n != 1 else ''} with this SKU's units taken off {'are' if n != 1 else 'is'} not in "
+            f"any figure: the store records only each order's refunded total, so the money for these units cannot "
+            f"be told apart ({why}).")
+
+
 def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id: str) -> Finding:
     rate, base = Fraction(t.hit, t.total), Fraction(rest_hit, rest_total)
     share = (rate - base) / rate
     head = (f"SKU {sku}: {t.hit} of {t.total} units sold in the window were refunded ({_pct(rate)}), against "
             f"{_pct(base)} for every other unit the store sold ({rest_hit} of {rest_total}).")
-    excess = Decimal(0)
+    amount = Decimal(0)
     if 0 < t.value <= Fraction(MAX_MONEY):
-        excess = _decimal(t.value * share)
-    if excess <= 0 or quantize_money(excess) <= 0:
+        # Half-up to the cent, but never above the attributed money rounded down: each order's money is credited to
+        # one SKU at most, so the figures together never exceed the money refunded (AEGIS round 2, item 2).
+        amount = min(quantize_money(_decimal(t.value * share)), _cents_down(_decimal(t.value)))
+    unattributed = _not_attributable_text(t)
+    if amount <= 0:
+        nothing = "" if t.not_attributable else " No money was refunded for these units (exchanges or removals)."
         return new_finding(
             client_id=client_id, agent_id=AGENT_ID, leak_category=LeakCategory.REFUND_ANOMALY,
             entity_type=EntityType.SKU, entity_id=entity_id_for(sku), customer_id="not-collected",
-            cause_certainty=CauseCertainty.UNCERTAIN, cause_description=head + " No dollar figure is given.",
+            cause_certainty=CauseCertainty.UNCERTAIN,
+            cause_description=head + " No dollar figure is given." + (unattributed or nothing),
             evidence_class=EvidenceClass.UNKNOWN, methodology_id=METHOD_SKU, methodology=METHODOLOGY_SKU_NO_FIGURE)
-    amount = quantize_money(excess)
-    cause = (f"{head} Est. ${format_money(amount)} of the refunds are above what the rest-of-store rate would give "
-             f"(the money refunded for these units, at the price paid and never more than their orders refunded, is "
-             f"${format_money(quantize_money(_decimal(t.value)))}). Assumption: this SKU would refund at the rest of "
-             f"the store's rate. The cause (a defect, a misleading listing, sizing, abuse) is not in the order data.")
+    orders = f"{t.attributed_orders} order{'s' if t.attributed_orders != 1 else ''}"
+    cause = (f"{head} Est. ${format_money(amount)} of the refunds are above what the rest-of-store rate would give. "
+             f"Refunded for these units, at the price paid, on the {orders} where only this SKU's units were taken "
+             f"off and the refund matches their price: ${format_money(_cents_down(_decimal(t.value)))}."
+             f"{unattributed} Assumption: this SKU would refund at the rest of the store's rate. The cause (a defect, "
+             f"a misleading listing, sizing, abuse) is not in the order data.")
     return new_finding(
         client_id=client_id, agent_id=AGENT_ID, leak_category=LeakCategory.REFUND_ANOMALY,
         entity_type=EntityType.SKU, entity_id=entity_id_for(sku), customer_id="not-collected",

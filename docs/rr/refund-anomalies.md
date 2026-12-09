@@ -64,14 +64,23 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   or two orders.
 - Entity: `sku` (the SKU text when it is a valid identifier, else `sha256-<40 hex>` of it; the text is in the cause).
 - Evidence: **ESTIMATED**, labels attributed/low, cause UNCERTAIN. Figure = (money refunded for the SKU's units) x
-  (rate - baseline) / rate: the refunds above what the rest-of-store rate would have given. The money refunded for a
-  unit is its **net paid price** (original price minus the line's recorded discounts, per unit), and on each order
-  the units of every line together are **capped at that order's refunded total** (scaled down in proportion when
-  they would exceed it). So units taken off with nothing refunded (an exchange, a removal) count $0, and no SKU's
-  figure can exceed the money refunded on its orders (AEGIS fix round 1: the figure used to be units x original price
-  and gave $760.00 against $400.00 refunded). Exact fractions, cent-quantized once. Assumption (stated in the
-  finding): the SKU would refund at the rest of the store's rate. **UNKNOWN** (no figure) when no money was refunded
-  for those units or the value is beyond the money range.
+  (rate - baseline) / rate: the refunds above what the rest-of-store rate would have given.
+- Which money is the SKU's (AEGIS fix round 2): the connector reads only each order's refunded total, not what was
+  refunded per line (no `refundLineItems`). So an order's money is credited to a SKU **only when that is
+  unambiguous**: every unit taken off the order is of that one named SKU, and the refund lies between what those
+  units were paid (their **net paid price**: original price minus the line's recorded discounts; less a cent per
+  unit for rounding) and that plus the tax share of the R2 allowance (12%). The SKU is then credited with the
+  smaller of the two. Units taken off with nothing refunded (an exchange) are credited $0. Every other order
+  credits nothing and is counted, with its reason, in the finding's text as "not in any figure": units of more than
+  one SKU (or an unnamed line) taken off; a refund below what the units were paid (a partial refund, or an exchange
+  plus another refund such as shipping); a refund above their price plus tax (shipping or other money in the same
+  refund); free units. Round 1 scaled all units against the order's whole refund, which credited an exchanged SKU
+  with money refunded for another line ($361.29 against $0.00) or for shipping ($147.50 against $0.00).
+- Rounding: the figure is cent-quantized half-up once but never above the SKU's credited money rounded down to the
+  cent; with each order credited to one SKU at most, the R1 figures together never exceed the money refunded.
+- Assumption (stated in the finding): the SKU would refund at the rest of the store's rate. **UNKNOWN** (no figure)
+  when no money can be credited (nothing refunded, or nothing attributable; the text says which) or the value is
+  beyond the money range. The figure is a floor when some orders are not attributable.
 - False positives: a product recall or a known defect the store is already handling; a deliberately lenient policy
   on one product (try-on, sizing); a wholesale customer returning a bulk order; seasonal items returned after an
   event. Test orders are already out.
@@ -129,13 +138,14 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
 
 ### Dollar figures, all rules
 
-Decimal only (`zbm_schema.money`), cent-quantized half-up once per figure. Figures of different evidence classes are
-never added: the report keeps its OBSERVED, ESTIMATED and MODELED columns apart; this check fills only ESTIMATED (R1,
-R2), and R3 and R4 have no figure. No figure exceeds the money that moved: on each order, R1 counts refunded units at
-their net paid price capped at what that order refunded, and R2 counts only what lies above the order's item value
-(at original prices, so at least the net paid value R1 can use) plus the allowance. On one order R1's share is at
-most min(refunded, item value) and R2's is refunded - item value - allowance, so together they stay below the
-order's refunded total. R4 orders have no refunded units, so they are not in R1.
+Decimal only (`zbm_schema.money`). Figures of different evidence classes are never added: the report keeps its
+OBSERVED, ESTIMATED and MODELED columns apart; this check fills only ESTIMATED (R1, R2), and R3 and R4 have no figure.
+**The figures together never exceed the money refunded** (tested on a seeded grid with known per-line truth): an
+order's money is credited to one SKU at most, never above that order's refund, and an R1 figure is at most its
+credited money rounded down to the cent. R2 is rounded down to the cent (the allowance shown is rounded up, so the
+text's arithmetic still holds). R1 and R2 never use the same order: R1 credits an order only when its refund is at
+most the units' price plus 12%, which is never above the item value plus the R2 allowance. R4 orders have no
+refunded units, so they are not in R1.
 No yearly projection is made for this check (`rr_report.NO_PROJECTION_AGENTS`): an outlier in one window is not a
 rate the store keeps.
 
@@ -210,9 +220,15 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
 - **RQ-2 (R2 allowance).** The default allowance is now $90.00 + 12% of the item value, chosen so that no
   legitimate full refund with shipping up to $89.99 and sales tax up to 11.5% is flagged. Over-refunds smaller than
   that are not seen. Is $89.99 the right shipping ceiling for the stores ZBM serves, or should a store's own
-  shipping rates (or the shipping and tax fields in "Needs a query change") set it per store?
+  shipping rates (or the shipping and tax fields in "Needs a query change") set it per store? AEGIS measured the
+  cost (round 2, 540-case grid of real over-refunds on top of legitimate full refunds): the rule hides $27,720.00 of
+  $48,183.51 (round-1 rule: $18,214.23), and a duplicate full refund on an order of $50 or less is never flagged.
+  Alternative, measured by the same formulas: flag any refund above the order's total (needs the order total, a
+  query field outside this lane, which could sit behind the default-off switch): 0 false flags on the 770 legitimate
+  refunds, $0.00 hidden on the 540 cases. Not changed without Andre's decision.
 - **RQ-3 (body limit).** Carrying each line's discount adds one money field per line, so the detect route's
   computed worst-case body (1,000 orders x 50 lines) is 37 MiB, above the 35 MiB that
   `tests/test_request_limits.py::test_limits_are_the_documented_values` pins for the service. That test is not
-  edited: it needs Andre's approval (37 MiB), or one of the alternatives in the lane's questions file (ASCII-only
-  SKUs in refund records, or one discount total per order).
+  edited: it needs Andre's approval (37 MiB), or ASCII-only SKUs in refund records. One discount total per order
+  (option C) was checked in round 2 and **not built**: an attributable order may keep other discounted lines, and
+  one total cannot say how much of it was on the units taken off, so R1's net price would no longer be exact.

@@ -488,25 +488,40 @@ def test_aegis_r1_units_taken_off_with_nothing_refunded_give_no_figure(client):
     assert "$" not in f["cause_description"]
 
 
-def test_aegis_r1_is_capped_at_what_each_order_refunded(client):
-    """P1 case B: $40.00 refunded on each of 10 $80.00 units was $760.00 against $400.00; now 400 x 0.95."""
-    (f,) = [f for f in _route(client, _hot_and_base("40.00")) if f["methodology_id"] == "refund_sku_rate"]
+def test_aegis_r1_a_refund_below_the_units_price_is_not_attributed(client):
+    """P1 case B: $40.00 refunded on each of 10 $80.00 units (no discount recorded) was $760.00 in round 0, $380.00
+    in round 1. Round 2: a refund below what the units were paid may be a partial refund or an exchange plus another
+    refund (shipping); it cannot be told apart, so no figure, and the reason is stated."""
+    for refunded in ("40.00", "10.00"):
+        (f,) = [f for f in _route(client, _hot_and_base(refunded)) if f["methodology_id"] == "refund_sku_rate"]
+        assert f["evidence_class"] == "UNKNOWN" and f["recoverable_value"] is None
+        assert "10 orders with this SKU's units taken off are not in any figure" in f["cause_description"]
+        assert "the refund is below what those units were paid" in f["cause_description"]
+
+
+def test_aegis_r1_a_discounted_unit_is_valued_at_the_price_paid(client):
+    """Round-2 item 3: a unit sold at $40.00 under a recorded $40.00 line discount, refunded $40.00, goes into the
+    figure at $40.00 (10 x $40.00 x 0.95 = $380.00), never at its $80.00 list price."""
+    recs = [r.model_copy(update={"lines": [li.model_copy(update={"line_discount_usd": Decimal("40.00")})
+                                           for li in r.lines]}) if r.order_id.startswith("hot-") else r
+            for r in _hot_and_base("40.00")]
+    (f,) = [f for f in _route(client, recs) if f["methodology_id"] == "refund_sku_rate"]
     assert f["evidence_class"] == "ESTIMATED" and f["recoverable_value"]["amount_usd"] == "380.00"
-    assert "is $400.00)" in f["cause_description"]
-    # a partial refund well under the unit price: $10.00 x 10 x 0.95
-    (g,) = [f for f in _route(client, _hot_and_base("10.00")) if f["methodology_id"] == "refund_sku_rate"]
-    assert g["recoverable_value"]["amount_usd"] == "95.00"
+    assert "on the 10 orders where only this SKU's units were taken off" in f["cause_description"]
+    assert ": $400.00." in f["cause_description"] and "$800.00" not in f["cause_description"]
 
 
 def test_aegis_r1_values_units_at_the_net_paid_price_from_the_store(client, tmp_path, monkeypatch):
     """Through the real store path: a 50%-off code gives each $80.00 HOT line a $40.00 discountAllocation, which the
-    connector carries (no new query field); the figure is at the price paid even if more were refunded."""
+    connector carries (no new query field). 8 orders refund the $40.00 paid; 2 refund $80.00 (more than was paid
+    plus tax: shipping or other money), which cannot be attributed and give nothing."""
     nodes = []
     for i in range(25):
         hit = i < 10
+        refunded = ("40.00" if i < 8 else "80.00") if hit else "0.00"
         nodes.append(order(i + 1, lines=[rfx._line("HOT", 1, "80.00", 0 if hit else 1)],
                            codes=[code_app("HALF50", pct=50)], status="REFUNDED" if hit else "PAID",
-                           refunded="80.00" if hit else "0.00"))      # refunded more than paid: R1 stays at paid
+                           refunded=refunded))
     for i in range(100):
         hit = i < 2
         nodes.append(order(100 + i, lines=[rfx._line("BASE", 1, "20.00", 0 if hit else 1)],
@@ -518,58 +533,121 @@ def test_aegis_r1_values_units_at_the_net_paid_price_from_the_store(client, tmp_
     assert hot["lines"][0]["line_discount_usd"] == "40.00" and hot["lines"][0]["unit_price_usd"] == "80.00"
     r = client.post(ROUTE, json={"client_id": "acme", "refunds": snap["refunds"]}, headers=AUTH)
     (f,) = [f for f in r.json()["findings"] if f["methodology_id"] == "refund_sku_rate"]
-    assert f["recoverable_value"]["amount_usd"] == "380.00"               # 10 x $40.00 x 0.95
+    assert f["recoverable_value"]["amount_usd"] == "304.00"               # 8 x $40.00 x 0.95
+    assert "2 orders with this SKU's units taken off are not in any figure" in f["cause_description"]
+    assert "above what those units were paid plus the tax allowance" in f["cause_description"]
 
 
-def test_aegis_r1_one_order_with_two_skus_is_capped_once_across_both():
-    """Two SKUs refunded on one order share that order's refund: together they never exceed it."""
+def test_aegis_r1_units_of_two_skus_on_one_order_are_not_attributed():
+    """One refunded total cannot be split between two SKUs taken off the same order: neither gets money."""
     recs = [_rec(f"pair-{i}", [("A", 1, 0 if i < 10 else 1, "50.00"), ("B", 1, 0 if i < 10 else 1, "50.00")],
-                 refunded="60.00" if i < 10 else "0.00", status="partially_refunded" if i < 10 else "paid")
+                 refunded="100.00" if i < 10 else "0.00", status="refunded" if i < 10 else "paid")
             for i in range(25)]
     recs += [_rec(f"base-{i}", [("BASE", 1, 1, "20.00")]) for i in range(100)]
     found = [f for f in ra.detect(recs, client_id="acme") if f.methodology_id == "refund_sku_rate"]
     assert {f.entity_id for f in found} == {"A", "B"}
-    # each SKU gets $30.00 of each $60.00 refund ($300.00); rate 10/25 vs the rest 10/125: share (2/5 - 2/25) / (2/5)
-    # = 4/5, so $240.00 each, $480.00 together against $600.00 refunded
-    assert [f.recoverable_value.amount_usd for f in found] == [Decimal("240.00"), Decimal("240.00")]
-    assert sum(f.recoverable_value.amount_usd for f in found) <= Decimal("600.00")
+    for f in found:
+        assert f.evidence_class == EvidenceClass.UNKNOWN and f.recoverable_value is None
+        assert "units of more than one SKU" in f.cause_description and hallucination_check(f) is None
+
+
+def test_aegis_p7_exchanged_sku_never_takes_money_refunded_for_another_line_or_shipping(client):
+    """P7: X1 HOT exchanged ($0) and an ACC unit refunded $80.00 on the same order gave HOT $361.29; X2 HOT
+    exchanged with a $15.00 shipping refund gave HOT $147.50. The money for HOT was $0.00 in both."""
+    def store(case: str) -> list:
+        out = []
+        for i in range(25):
+            if i >= 10:
+                out.append(_rec(f"hot-{i}", [("HOT", 1, 1, "80.00")]))
+            elif case == "X1":
+                out.append(_rec(f"hot-{i}", [("HOT", 1, 0, "80.00"), ("ACC", 1, 0, "80.00")], refunded="80.00",
+                                status="partially_refunded"))
+            else:
+                out.append(_rec(f"hot-{i}", [("HOT", 1, 0, "80.00")], refunded="15.00", status="partially_refunded"))
+        out += [_rec(f"acc-{i}", [("ACC", 1, 1, "80.00")]) for i in range(200)]
+        out += [_rec(f"base-{i}", [("BASE", 1, 0 if i < 2 else 1, "20.00")], refunded="20.00" if i < 2 else "0.00",
+                     status="refunded" if i < 2 else "paid") for i in range(100)]
+        return out
+    for case, reason in (("X1", "units of more than one SKU"), ("X2", "the refund is below what those units")):
+        found = _route(client, store(case))
+        assert all(f["recoverable_value"] is None for f in found if f["methodology_id"] == "refund_sku_rate"), case
+        (hot,) = [f for f in found if f["entity_id"] == "HOT"]
+        assert hot["evidence_class"] == "UNKNOWN" and reason in hot["cause_description"], case
+        assert "$" not in hot["cause_description"]
+
+
+def test_aegis_p9_cent_rounding_never_lifts_figures_above_the_money_refunded():
+    """P9: three SKUs at $0.02 each against $0.05 refunded (half-up per SKU). Now each order's money goes to one SKU
+    at most, and a figure is never above its SKU's attributed money rounded down. Here: 5 orders each take 1 of 3
+    $10.00 units off a line with a $0.02 discount (paid $9.99333..) and refund $10.00: $49.9666.. attributed. With a
+    zero baseline the exact figure is $49.9666.., which half-up would make $49.97; it is $49.96."""
+    recs = [_rec(f"a{i}", [("A", 3, 2 if i < 5 else 3, "10.00")], refunded="10.00" if i < 5 else "0.00",
+                 status="partially_refunded" if i < 5 else "paid") for i in range(25)]
+    recs = [r.model_copy(update={"lines": [r.lines[0].model_copy(update={"line_discount_usd": Decimal("0.02")})]})
+            for r in recs]
+    recs += [_rec(f"b{i}", [("BASE", 1, 1, "1.00")]) for i in range(100)]
+    (f,) = ra.detect(recs, client_id="acme", rules=RefundAnomalyRules(rate_min_gap_points=1))
+    assert f.recoverable_value.amount_usd == Decimal("49.96") <= Decimal("50.00")
+    assert hallucination_check(f) is None
+    # P9's own store: every refunded order has units of three SKUs, so no money is attributed and no figure is made
+    p9 = [_rec(f"o{i}", [(s, 1, 0 if i < 5 else 1, "1.00") for s in ("A", "B", "C")],
+               refunded="0.01" if i < 5 else "0.00", status="partially_refunded" if i < 5 else "paid")
+          for i in range(25)]
+    p9 += [_rec(f"b{i}", [("BASE", 1, 1, "1.00")]) for i in range(1000)]
+    assert all(f.recoverable_value is None for f in ra.detect(p9, client_id="acme"))
+
+
+def test_aegis_r2_cancelled_order_wording_and_rounding():
+    """A cancelled order's over-refund says so; the figure is rounded down and the text's arithmetic holds:
+    $120.00 - $10.01 - (the $91.2012 allowance shown rounded up, $91.21) = $18.78."""
+    r = _rec("c1", [("A", 1, 0, "10.01")], refunded="120.00", status="refunded", cancelled=True)
+    (f,) = ra.detect([r], client_id="acme")
+    assert f.methodology_id == "refund_over_items" and f.recoverable_value.amount_usd == Decimal("18.78")
+    assert "The order was cancelled." in f.cause_description and "allowance of $91.21" in f.cause_description
+    assert hallucination_check(f) is None
 
 
 def test_aegis_r1_never_exceeds_the_money_refunded_on_a_seeded_grid():
-    """Invariant over many stores: every R1 figure <= the money refunded on the orders holding that SKU's refunded
-    units, and all R1 + R2 figures <= the money refunded in the store."""
+    """Invariant over many stores with known truth: each line's units taken off get a refund of $0 (exchange), a
+    part, all, or all plus tax, and some orders add a shipping refund. Every R1 figure <= the money truly refunded for
+    that SKU's units, and all R1 + R2 figures <= the money refunded in the store."""
     import random
     rng = random.Random(20261209)
-    for _ in range(60):
-        recs = []
+    cent = Decimal("0.01")
+    r1_figures = 0
+    for _ in range(80):
+        recs, truth = [], {}
         for i in range(rng.randint(80, 160)):
-            lines = []
+            lines, refunded = [], Decimal(0)
             for sku in rng.sample(["A", "B", "C", "D"], rng.randint(1, 2)):
                 qty = rng.randint(1, 3)
                 off = rng.choice([0, 0, 0, qty, rng.randint(0, qty)])
-                price = Decimal(rng.choice(["5.00", "19.99", "80.00", "250.00"]))
-                disc = (price * qty * Decimal(rng.choice([0, 0, 10, 50])) / 100).quantize(Decimal("0.01"))
-                lines.append(RefundLine(sku=sku, quantity=qty, current_quantity=qty - off, unit_price_usd=price,
-                                        line_discount_usd=disc))
-            moved = any(li.units_refunded_or_removed for li in lines)
-            refunded = Decimal(rng.choice(["0.00", "7.99", "40.00", "300.00", "1200.00"])) if moved else Decimal(0)
+                price = Decimal(rng.choice(["0.01", "5.00", "19.99", "80.00", "250.00"]))
+                disc = (price * qty * Decimal(rng.choice([0, 0, 10, 50])) / 100).quantize(cent)
+                line = RefundLine(sku=sku, quantity=qty, current_quantity=qty - off, unit_price_usd=price,
+                                  line_discount_usd=disc)
+                paid = (line.net_value_usd * off / qty).quantize(cent)
+                money = rng.choice([Decimal(0), paid, (paid / 2).quantize(cent),
+                                    (paid * Decimal("1.0925")).quantize(cent)])
+                truth[sku] = truth.get(sku, Decimal(0)) + money
+                refunded += money
+                lines.append(line)
+            refunded += rng.choice([Decimal(0), Decimal(0), Decimal("7.99"), Decimal("15.00"), Decimal("400.00")])
             recs.append(OrderRefundRecord(order_id=f"o{i}", placed_at=NOW, financial_status=FinancialStatus.PAID,
                                           cancelled=False, edited=False, refunded_usd=refunded, lines_complete=True,
                                           lines=lines, codes_complete=True, codes=[]))
         found = ra.detect(recs, client_id="acme", rules=RefundAnomalyRules(rate_ratio_pct=101, rate_min_gap_points=1,
                                                                           sku_min_units_refunded=1))
-        total = sum((r.refunded_usd for r in recs), Decimal(0))
         figures = Decimal(0)
         for f in found:
             if f.recoverable_value is None:
                 continue
             figures += f.recoverable_value.amount_usd
             if f.methodology_id == "refund_sku_rate":
-                on_sku = sum((r.refunded_usd for r in recs
-                              if any(li.sku == f.entity_id and li.units_refunded_or_removed for li in r.lines)),
-                             Decimal(0))
-                assert f.recoverable_value.amount_usd <= on_sku, (f.entity_id, f.cause_description)
-        assert figures <= total
+                r1_figures += 1
+                assert f.recoverable_value.amount_usd <= truth[f.entity_id], (f.entity_id, f.cause_description)
+        assert figures <= sum((r.refunded_usd for r in recs), Decimal(0))
+    assert r1_figures >= 20                       # the grid does exercise R1 figures, not only no-figure cases
 
 
 def test_aegis_r4_no_units_refund_is_unknown_with_no_figure_on_the_shipping_grid(client):

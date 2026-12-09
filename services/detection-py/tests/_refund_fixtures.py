@@ -2,9 +2,10 @@
 no name, no contact detail; order ids are 5000 + n as in _store_fakes.
 
 ``planted()`` is a store with planted anomalies (four flagged since AEGIS round 1) and a set of near misses;
-``clean()`` is a store with ordinary refunds only. ``EXPECTED_PLANTED`` is worked out by hand in docs/rr/refund-anomalies.md ("Worked example"), not by
-running the detector. tests/fixtures/refund_anomalies_{planted,clean}.json are these lists written out (a test keeps
-them in step) for the tester's own runs.
+``clean()`` is a store with ordinary refunds only. ``EXPECTED_PLANTED`` is worked out by hand in
+docs/rr/refund-anomalies.md ("Worked example"), not by running the detector.
+tests/fixtures/refund_anomalies_{planted,clean}.json are these lists written out (a test keeps them in step) for the
+tester's own runs.
 
 Run ``python3 tests/_refund_fixtures.py`` from the service directory to rewrite the JSON files.
 """
