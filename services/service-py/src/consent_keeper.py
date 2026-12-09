@@ -57,6 +57,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
@@ -334,6 +335,9 @@ class ConsentKeeper:
 
     def __init__(self) -> None:
         self._records: dict[tuple[str, str], Record] = {}
+        # one replay at a time per instance: replay fills self._records, so two threads replaying on one keeper would
+        # read each other's records (Lane F finding F-01: an allow for a STOPped number)
+        self._replay_lock = threading.RLock()
 
     def _record(self, client: str, number: str) -> Record:
         return self._records.setdefault((client, number), Record())
@@ -375,12 +379,18 @@ class ConsentKeeper:
         """After a ``replay``: the (t, text) of every reply for this record since the last review that cleared it, the
         last ``opt_out`` ruling or the last written consent, oldest first (what a reviewer must read). Empty for an
         unknown record, and after a refused replay."""
-        rec = self._records.get((normalise_client(client_id), number))
-        return tuple(sorted(rec.unread)) if rec is not None else ()
+        with self._replay_lock:
+            rec = self._records.get((normalise_client(client_id), number))
+            return tuple(sorted(rec.unread)) if rec is not None else ()
 
     def replay(self, events: Iterable[dict]) -> list[Decision]:
         """Decide every send_attempt in ``events`` (any order). Raises ValueError on a malformed event: the replay
-        refuses as a whole rather than decide on part of the record."""
+        refuses as a whole rather than decide on part of the record. Safe to call from several threads on one
+        instance (each replay runs alone); ``unread_replies`` reads the last replay's records."""
+        with self._replay_lock:
+            return self._replay(events)
+
+    def _replay(self, events: Iterable[dict]) -> list[Decision]:
         self._records = {}             # first, so even a refused replay leaves no earlier state (review-queue round 2)
         if not isinstance(events, (list, tuple)):
             raise ValueError("events must be a list of event objects")

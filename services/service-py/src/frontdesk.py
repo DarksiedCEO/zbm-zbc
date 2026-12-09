@@ -12,9 +12,12 @@ Fail closed, everywhere:
 - Every send goes through ``send``: under the number's lock, the keeper replays that (client, number) history plus
   this send attempt, the decision is written, and only an ``allow`` reaches the sender. A send id is used once.
 - A closed log, a keeper that raises, a sender that raises: no send.
-- Event times: an opt-in counts from when it was captured (``occurred_at``, never in the future); every other event
-  counts from when the front desk received it. A late-delivered opt-in therefore never outranks a STOP received
-  after its capture, and nothing a caller supplies can date an event ahead of a STOP.
+- Event times: an opt-in counts from OPT_IN_SKEW_SECONDS before when it was captured (``occurred_at``, never in
+  the future); every other event, and every send, counts from when the front desk received or made it, stamped per
+  number never earlier than the last stamp on file (``stamp``). A late-delivered opt-in therefore never outranks a
+  STOP received after its capture, nothing a caller supplies can date an event ahead of a STOP, and a clock that
+  steps back cannot put a send before an opt-out already on file. Cost, fail closed: a STOP delivered late, after a
+  newer written consent, still blocks.
 
 Nothing here writes legal wording: the text-back's words are textback.message (unchanged); the HELP reply is NOT
 sent (its wording is a counsel item for Andre); a HELP is recorded and flagged ``help_reply_due``.
@@ -43,6 +46,10 @@ EVENT_CALLERS = {"opt_in": ("hub", "onboarding"), "inbound_sms": ("sms_gateway",
                  "carrier_opt_out": ("sms_gateway", "compliance_38"),
                  "number_reassigned": ("sms_gateway", "compliance_38"), "staff_review": ("dashboard",)}
 HELP_WORDS = frozenset({"help", "info", "ayuda"})
+# A written consent counts from OPT_IN_SKEW_SECONDS before the capture time its source reports, so a source whose
+# clock runs up to this much fast can never date a consent after a STOP it actually preceded (Lane F finding F-02).
+# A real new consent given within this window after a STOP does not restore texting (fail closed).
+OPT_IN_SKEW_SECONDS = 60
 
 
 class FrontDeskError(Exception):
@@ -90,6 +97,10 @@ class FrontDesk:
         self._last_text: dict[tuple[str, str], int] = {}
         self._textbacks: dict[str, dict] = {}
         self._pending: dict[tuple[str, str], str] = {}     # (client, number) -> missed_call_id deferred
+        # per (client, number): the latest time stamped by this service on a received event or a send. Every later
+        # receipt or send is stamped no earlier, so a clock that steps back can never put a send before an opt-out
+        # already on file (Lane F finding F-02)
+        self._watermark: dict[tuple[str, str], int] = {}
         self.listeners: list[Callable[[dict], None]] = []
         self.rebuild()
 
@@ -108,9 +119,14 @@ class FrontDesk:
         kind, d = rec["kind"], rec["data"]
         if kind == "consent":
             e = d["event"]
-            self._events.setdefault((e["client_id"], e["number"]), []).append((rec["id"], e))
+            key = (e["client_id"], e["number"])
+            self._events.setdefault(key, []).append((rec["id"], e))
+            if e["kind"] != "opt_in":
+                self._watermark[key] = max(self._watermark.get(key, e["t"]), e["t"])
         elif kind == "send_decision":
             self._sends[d["send_id"]] = d
+            key = (d["client_id"], d["number"])
+            self._watermark[key] = max(self._watermark.get(key, d["t"]), d["t"])
         elif kind == "send_result":
             self._results[d["send_id"]] = d
             if d["result"] == "sent":
@@ -135,6 +151,13 @@ class FrontDesk:
             if not out.duplicate:
                 self._index(out.record)
             return out
+
+    def stamp(self, client: str, number: str) -> int:
+        """The time to stamp a receipt or a send for this number: the clock, never earlier than the latest stamp
+        already on file for it."""
+        now = epoch(self.clock.now())
+        with self._lock:
+            return max(now, self._watermark.get((client, number), now))
 
     def key_lock(self, client: str, number: str) -> threading.Lock:
         """The lock that serialises every check, send and consent write for one (client, number)."""
@@ -167,8 +190,10 @@ class FrontDesk:
             raise FrontDeskError(422, "FD_EVENT_UNREADABLE") from None
         data = {"event": event, "event_id": body["event_id"], "actor": actor, "received_t": now}
         with self.key_lock(client, number):
+            if kind != "opt_in":
+                event["t"] = data["stamped_t"] = self.stamp(client, number)
             out = self._store_event(body["event_id"], event, data)
-            state = self._state(client, number, "informational", now)
+            state = self._state(client, number, "informational", self.stamp(client, number))
         reading = ck.opt_out_reading(event["text"]) if kind == "inbound_sms" else None
         return {"event_id": body["event_id"], "duplicate": out.duplicate, "record_id": out.record["id"],
                 "effective_ms": round((time.monotonic() - started) * 1000, 3),
@@ -191,7 +216,7 @@ class FrontDesk:
             t = epoch(captured)
             if t > now:
                 raise FrontDeskError(422, "FD_CONSENT_IN_FUTURE")
-            event.update(t=t, consent=body.get("consent"), source=body.get("source"))
+            event.update(t=t - OPT_IN_SKEW_SECONDS, consent=body.get("consent"), source=body.get("source"))
         elif kind == "inbound_sms":
             event["text"] = body.get("text")
         elif kind == "staff_review":
@@ -261,14 +286,14 @@ class FrontDesk:
 
     def blocked(self, client: str, number: str, message_class: str = "informational") -> bool:
         """True unless the keeper allows a send of this class to this number right now (read from the log)."""
-        return self._decide(client, number, message_class, "probe", epoch(self.clock.now()))[0] != "allow"
+        return self._decide(client, number, message_class, "probe", self.stamp(client, number))[0] != "allow"
 
     def consent_view(self, client_id: str, number: str) -> dict:
         """The record a reviewer reads: the state for each class and the unread replies (dashboard, compliance)."""
         client, n = self._client(client_id), ck.normalise_number(number)
         if n is None:
             raise FrontDeskError(422, "FD_NUMBER_UNREADABLE")
-        t = epoch(self.clock.now())
+        t = self.stamp(client, n)
         with self._lock:
             events = [e for _rid, e in self._events.get((client, n), ())]
         unread: tuple = ()
@@ -294,7 +319,7 @@ class FrontDesk:
             if prior is not None:
                 res = self._results.get(send_id, {}).get("result", "unknown")
                 return SendResult(send_id, prior["decision"], prior["reason"], "duplicate:" + res)
-            t = epoch(self.clock.now())
+            t = self.stamp(client, number)
             decision, reason, evidence = self._decide(client, number, message_class, send_id, t)
             record = {"send_id": send_id, "client_id": client, "number": number, "message_class": message_class,
                       "purpose": purpose, "decision": decision, "reason": reason, "evidence": evidence, "t": t,
