@@ -404,3 +404,14 @@ def test_lane_f_transfer_fallback_text_back_still_honours_opt_out():
     assert out.text_back_requested
     d = tb.decide(_call(), now=_at(2026, 10, 6, 12, 0), opted_out=lambda n: True)
     assert d.action == "do_not_send"
+
+
+@pytest.mark.parametrize("order", ["review_first", "consent_first"])
+def test_lane_f_opt_out_and_consent_at_the_same_instant_opt_out_wins(order):
+    """Spec: at one instant opt-outs apply after opt-ins, whatever order the events arrive in. Here the opt-out is a
+    person's ruling on a reply (staff_review opt_out), which sorts with opt-ins."""
+    review = {"kind": "staff_review", "t": 10, "client_id": "client-a1", "number": N1, "reviewer": "Reviewer One",
+              "ruling": "opt_out"}
+    pair = [review, opt_in(10)] if order == "review_first" else [opt_in(10), review]
+    got = decide([opt_in(1), sms(5, "hello?")] + pair + [send(11, "s")])
+    assert got["s"].decision == "block", got["s"]
