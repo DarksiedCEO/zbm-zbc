@@ -23,6 +23,7 @@ refuses a dollar amount without a backing figure).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, tzinfo
 from decimal import ROUND_HALF_UP, Decimal, localcontext
@@ -48,6 +49,8 @@ MAD_SCALE = Decimal("1.4826")
 MAX_DAYS = 400
 # A day whose counted orders lack an exact amount for more than this share is not judged on money (RA-1).
 MAX_INEXACT_SHARE = Decimal("0.10")
+# LM-3: at least this many same-weekday baseline days must have the metric before a day of that weekday is judged.
+MIN_SAME_WEEKDAY = 2
 HUNDRED = Decimal(100)
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")  # locale-independent
 ZERO = Decimal(0)
@@ -146,6 +149,8 @@ class Hit:
     base: Baseline
     orders_median: Decimal
     baseline_days: int
+    weekday_median: Decimal
+    weekday_days: int
 
 
 def _median(values: list[Decimal]) -> Decimal:
@@ -223,45 +228,75 @@ def build_days(orders: list[RevenueOrder], *, as_of: datetime, complete_from: da
             for d, a in sorted(acc.items())]
 
 
-def _drop(rule: Rule, d: DayStats, value: Decimal, history: list[Decimal], om: Decimal,
-          rules: RevenueAnomalyRules, k: int) -> Hit | None:
-    base = _baseline(history, log=True)
-    if base.days < rules.min_baseline_days or value * 100 > base.median * (100 - rules.drop_min_percent):
+def _same_weekday(d: DayStats, prior: list[DayStats], metric: Callable[[DayStats], Decimal | None]) -> list[Decimal]:
+    """``metric`` on the baseline days that fall on ``d``'s weekday and have it."""
+    return [v for b in prior if b.day.weekday() == d.day.weekday() and (v := metric(b)) is not None]
+
+
+def _weekday_median(d: DayStats, prior: list[DayStats],
+                    metric: Callable[[DayStats], Decimal | None]) -> tuple[Decimal, int] | None:
+    """LM-3: the median of ``metric`` on the baseline's same weekdays, or None when fewer than MIN_SAME_WEEKDAY have
+    it. Every rule's change must also hold against it, so a weekly rhythm (quiet Sundays, a weekly sale day) is
+    never a finding."""
+    vals = _same_weekday(d, prior, metric)
+    return (_median(vals), len(vals)) if len(vals) >= MIN_SAME_WEEKDAY else None
+
+
+def _orders(b: DayStats) -> Decimal:
+    return Decimal(b.orders)
+
+
+def _net(b: DayStats) -> Decimal:
+    return b.net
+
+
+def _drop(rule: Rule, d: DayStats, prior: list[DayStats], metric: Callable[[DayStats], Decimal], om: Decimal,
+          rules: RevenueAnomalyRules) -> Hit | None:
+    """RA-1 / RA-2: the day is at least drop_min_percent below the baseline median AND below its same-weekday median,
+    and at least z robust spreads below on the log scale."""
+    value = metric(d)
+    base = _baseline([metric(b) for b in prior], log=True)
+    wd = _weekday_median(d, prior, metric)
+    keep = 100 - rules.drop_min_percent
+    if base.days < rules.min_baseline_days or wd is None or wd[0] <= 0:
+        return None          # a weekday that normally sells nothing cannot drop
+    if value * 100 > base.median * keep or value * 100 > wd[0] * keep:
         return None
     if not _far(value, base, rules.z_threshold_tenths):
         return None
-    return Hit(rule, False, d, value, base, om, k)
+    return Hit(rule, False, d, value, base, om, len(prior), wd[0], wd[1])
 
 
-def _aov(d: DayStats, prior: list[DayStats], om: Decimal, rules: RevenueAnomalyRules, k: int) -> Hit | None:
+def _aov(d: DayStats, prior: list[DayStats], om: Decimal, rules: RevenueAnomalyRules) -> Hit | None:
     if d.exact_orders < rules.aov_min_orders or om < rules.aov_min_orders:
         return None
-    history = [b.aov for b in prior if b.exact_orders >= rules.aov_min_orders]
-    if len(history) < rules.min_baseline_days:
+    eligible = [b for b in prior if b.exact_orders >= rules.aov_min_orders]
+    base = _baseline([b.aov for b in eligible], log=True)
+    wd = _weekday_median(d, eligible, lambda b: b.aov)
+    if base.days < rules.min_baseline_days or wd is None or wd[0] <= 0:
         return None
-    base = _baseline(history, log=True)
-    value = d.aov
-    if base.days < rules.min_baseline_days:
+    value, pct = d.aov, rules.aov_min_change_percent
+    up = value > base.median
+    if abs(value - base.median) * 100 < base.median * pct or abs(value - wd[0]) * 100 < wd[0] * pct:
         return None
-    if abs(value - base.median) * 100 < base.median * rules.aov_min_change_percent:
+    if (value > wd[0]) != up or not _far(value, base, rules.z_threshold_tenths):
         return None
-    if not _far(value, base, rules.z_threshold_tenths):
-        return None
-    return Hit(Rule.AOV_SHIFT, value > base.median, d, value, base, om, k)
+    return Hit(Rule.AOV_SHIFT, up, d, value, base, om, len(prior), wd[0], wd[1])
 
 
-def _discount(d: DayStats, prior: list[DayStats], om: Decimal, rules: RevenueAnomalyRules, k: int) -> Hit | None:
+def _discount(d: DayStats, prior: list[DayStats], om: Decimal, rules: RevenueAnomalyRules) -> Hit | None:
     if d.share is None or d.exact_orders < rules.min_baseline_median_orders:
         return None
-    history = [b.share for b in prior if b.share is not None]
-    if len(history) < rules.min_baseline_days:
+    base = _baseline([b.share for b in prior if b.share is not None], log=False)
+    wd = _weekday_median(d, prior, lambda b: b.share)
+    if base.days < rules.min_baseline_days or wd is None:
         return None
-    base = _baseline(history, log=False)
-    if (d.share - base.median) * 100 < rules.discount_share_min_increase_points:
+    points = rules.discount_share_min_increase_points
+    if (d.share - base.median) * 100 < points or (d.share - wd[0]) * 100 < points:
         return None
     if not _far(d.share, base, rules.z_threshold_tenths):
         return None
-    return Hit(Rule.DISCOUNT_SPIKE, True, d, d.share, base, om, k)
+    return Hit(Rule.DISCOUNT_SPIKE, True, d, d.share, base, om, len(prior), wd[0], wd[1])
 
 
 def _zero(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules) -> Hit | None:
@@ -275,10 +310,11 @@ def _zero(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules) -> Hit
         return None
     counts = [Decimal(b.orders) for b in run_free]
     om = _median(counts)
-    same = [b for b in run_free if b.day.weekday() == d.day.weekday()]
-    if om < rules.zero_min_baseline_median_orders or not same or any(b.orders == 0 for b in same):
+    same = _same_weekday(d, run_free, _orders)
+    if om < rules.zero_min_baseline_median_orders or not same or any(v == 0 for v in same):
         return None
-    return Hit(Rule.ZERO_ORDERS, False, d, ZERO, _baseline(counts, log=False), om, len(run_free))
+    return Hit(Rule.ZERO_ORDERS, False, d, ZERO, _baseline(counts, log=False), om, len(run_free), _median(same),
+               len(same))
 
 
 def _hits_for_day(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules) -> list[Hit]:
@@ -286,16 +322,14 @@ def _hits_for_day(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules
     if d.orders == 0:
         zero = _zero(d, prior, rules)
         return [zero] if zero else []   # no orders: no average or share exists, and a drop would restate RA-4
-    k = len(prior)
-    counts = [Decimal(b.orders) for b in prior]
-    om = _median(counts)
+    om = _median([Decimal(b.orders) for b in prior])
     if om < rules.min_baseline_median_orders:
         return []      # a low-volume store: chance alone moves its days by more than any threshold here
-    hits = [_drop(Rule.ORDERS_DROP, d, Decimal(d.orders), counts, om, rules, k)]
+    hits = [_drop(Rule.ORDERS_DROP, d, prior, _orders, om, rules)]
     if (d.orders - d.exact_orders) <= MAX_INEXACT_SHARE * d.orders:
-        hits.append(_drop(Rule.REVENUE_DROP, d, d.net, [b.net for b in prior], om, rules, k))
-    hits.append(_aov(d, prior, om, rules, k))
-    hits.append(_discount(d, prior, om, rules, k))
+        hits.append(_drop(Rule.REVENUE_DROP, d, prior, _net, om, rules))
+    hits.append(_aov(d, prior, om, rules))
+    hits.append(_discount(d, prior, om, rules))
     return [h for h in hits if h is not None]
 
 
@@ -333,8 +367,15 @@ def _z_text(h: Hit, rules: RevenueAnomalyRules) -> str:
 
 
 def _worst(ep: list[Hit]) -> Hit:
-    return max(ep, key=lambda h: (abs(h.value - h.base.median) / h.base.median if h.base.median else ZERO,
-                                  -h.day.day.toordinal()))
+    """The episode's most extreme day (the earliest on a tie): by points for the discount share (its median can be
+    0), by the change relative to the median otherwise."""
+    def size(h: Hit) -> Decimal:
+        gap = abs(h.value - h.base.median)
+        if h.rule == Rule.DISCOUNT_SPIKE:
+            return gap
+        return gap / h.base.median if h.base.median else ZERO
+
+    return max(ep, key=lambda h: (size(h), -h.day.day.toordinal()))
 
 
 def _span(ep: list[Hit]) -> str:
@@ -351,24 +392,35 @@ def _observation(ep: list[Hit], rules: RevenueAnomalyRules) -> str:
         return (f"No counted orders on {_span(ep)}, although the store had orders on every {weekday} of the "
                 f"previous {k} complete store days (median {om} orders a day). Orders placed on the empty days but "
                 f"not counted (cancelled, payment not completed, other currency or unknown status): {skipped}.")
-    ratio, zt = _pct(h.value, h.base.median), _z_text(h, rules)
+    zt = _z_text(h, rules)
+    wd_name = f"{WEEKDAYS[h.day.day.weekday()]}s"
+    if h.rule == Rule.DISCOUNT_SPIKE:
+        # LM-1: a store that never discounted has a median share of 0; the change is stated in points, never as a
+        # ratio to that median
+        points = ((h.value - h.base.median) * HUNDRED).quantize(Decimal(1), ROUND_HALF_UP)
+        return (f"Discount share rose on {_span(ep)}: on {w} discounts took {_pct(h.value, Decimal(1))}% of gross "
+                f"merchandise sales, against a median of {_pct(h.base.median, Decimal(1))}% over the previous "
+                f"{h.base.days} store days with sales and {_pct(h.weekday_median, Decimal(1))}% on their "
+                f"{wd_name} (up {points} points; {zt}). {h.day.exact_orders} orders that day.")
+    # RA-1/2/3 baselines are log-scale over positive values only, so their median is above zero
+    ratio = _pct(h.value, h.base.median)
+    # the same-weekday median of a drop or an AOV shift is above zero: _drop and _aov require it
+    wd_ratio = _pct(h.value, h.weekday_median)
     if h.rule == Rule.ORDERS_DROP:
         return (f"Orders fell on {_span(ep)}: on {w} the store had {h.day.orders} counted orders against a median of "
-                f"{om} over the previous {k} complete store days ({ratio}% of the median; {zt}).")
+                f"{om} over the previous {k} complete store days and {_num(h.weekday_median)} on their {wd_name} "
+                f"({ratio}% and {wd_ratio}% of those medians; {zt}).")
     if h.rule == Rule.REVENUE_DROP:
         return (f"Net merchandise sales (line prices minus recorded discounts, before tax and shipping) fell on "
-                f"{_span(ep)}: on {w} they were {ratio}% of the median of the previous {k} complete store days "
-                f"({zt}). Counted orders that day: {h.day.orders}, against a median of {om}.")
-    if h.rule == Rule.AOV_SHIFT:
-        way = "rose" if h.up else "fell"
-        return (f"Average order value {way} on {_span(ep)}: on {w} it was {ratio}% of the median of the "
-                f"{h.base.days} previous store days with at least {rules.aov_min_orders} orders ({zt}); "
-                f"{h.day.exact_orders} orders that day. A fall can mean a price or discount error; a rise, unusually "
-                f"large baskets or a price change.")
-    points = ((h.value - h.base.median) * HUNDRED).quantize(Decimal(1), ROUND_HALF_UP)
-    return (f"Discount share rose on {_span(ep)}: on {w} discounts took {_pct(h.value, Decimal(1))}% of gross "
-            f"merchandise sales, against a median of {_pct(h.base.median, Decimal(1))}% over the previous "
-            f"{h.base.days} store days with sales (up {points} points; {zt}). {h.day.exact_orders} orders that day.")
+                f"{_span(ep)}: on {w} they were {ratio}% of the median of the previous {k} complete store days and "
+                f"{wd_ratio}% of the median of their {wd_name} ({zt}). Counted orders that day: {h.day.orders}, "
+                f"against a median of {om}.")
+    way = "rose" if h.up else "fell"
+    return (f"Average order value {way} on {_span(ep)}: on {w} it was {ratio}% of the median of the "
+            f"{h.base.days} previous store days with at least {rules.aov_min_orders} orders and {wd_ratio}% of "
+            f"the median of their {wd_name} ({zt}); "
+            f"{h.day.exact_orders} orders that day. A fall can mean a price or discount error; a rise, unusually "
+            f"large baskets or a price change.")
 
 
 def _finding(ep: list[Hit], *, client_id: str, tz_name: str, rules: RevenueAnomalyRules) -> Finding:
@@ -392,6 +444,29 @@ def _finding(ep: list[Hit], *, client_id: str, tz_name: str, rules: RevenueAnoma
         methodology_id=method_id,
         methodology=method,
     )
+
+
+def judgement_facts(orders: list[RevenueOrder], *, as_of: datetime, complete_from: datetime, store_timezone: str,
+                    rules: RevenueAnomalyRules = DEFAULT_RULES) -> dict:
+    """LM-2: what a read lets this check judge, for the coverage note (a check that judged nothing must never look like
+    a clean result). ``reason_not_judged`` is None, ``too_few_complete_days`` (fewer complete store days than the
+    history the first judged day needs) or ``low_volume`` (the median day is below every rule's order minimum)."""
+    tz = resolve_timezone(store_timezone)
+    if tz is None:
+        raise ValueError("store_timezone is not a time zone this service can resolve")
+    with localcontext() as ctx:
+        ctx.prec = 50
+        days = build_days(_unique(orders), as_of=as_of, complete_from=complete_from, tz=tz)
+        median = _median([Decimal(d.orders) for d in days]) if days else ZERO
+    judged = max(0, len(days) - rules.min_baseline_days)
+    reason = None
+    if judged == 0:
+        reason = "too_few_complete_days"
+    elif median < rules.min_baseline_median_orders:
+        reason = "low_volume"
+    return {"complete_days": len(days), "days_judged": judged if reason is None else 0,
+            "median_orders_per_day": _num(median), "min_history_days": rules.min_baseline_days,
+            "min_median_orders": rules.min_baseline_median_orders, "reason_not_judged": reason}
 
 
 def detect(orders: list[RevenueOrder], *, client_id: str, as_of: datetime, complete_from: datetime,

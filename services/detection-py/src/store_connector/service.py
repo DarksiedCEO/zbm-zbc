@@ -21,8 +21,9 @@ Revenue-anomaly check (docs/rr/revenue-anomalies.md): only when the service was 
 ``revenue_anomaly_checks_enabled`` (environment ``RR_STORE_REVENUE_ANOMALY_CHECKS_ENABLED=1``; default off). No new
 scope and no new query field: the orders already read are also turned into per-order revenue records
 (``store_connector.revenue``); the snapshot gains a ``revenue_orders`` list, the coverage note a ``revenue`` object
-(counts, ``complete_from``, the store time zone) and ``revenue-anomalies-v1`` (covered unless the registered time zone
-cannot be resolved). Off, the snapshot is exactly as before.
+(counts, ``complete_from``, the store time zone, how many store days the read lets the check judge) and
+``revenue-anomalies-v1`` (NOT covered, with the reason, when the registered time zone cannot be resolved or no store
+day can be judged). Off, the snapshot is exactly as before.
 
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
@@ -52,8 +53,7 @@ from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .revenue import AGENT_ID as REVENUE_AGENT_ID
-from .revenue import COVERAGE_WHY as REVENUE_COVERAGE_WHY
-from .revenue import complete_from, timezone_facts, translate_revenue
+from .revenue import complete_from, revenue_facts, translate_revenue
 from .shopify_client import ShopifySession
 from .translate import agent_coverage, translate
 
@@ -349,12 +349,10 @@ class StoreService:
                   "coverage": coverage}
         if revenue is not None:
             records, revenue_counts = revenue
-            tz = timezone_facts(conn.store_timezone)
-            why = REVENUE_COVERAGE_WHY if tz["timezone_resolved"] else (
-                "the registered store time zone is not in this service's time zone database, so store days cannot "
-                "be drawn; fix the registration's store_timezone")
-            coverage["agents"][REVENUE_AGENT_ID] = {"covered": tz["timezone_resolved"], "why": why}
-            coverage["revenue"] = {**revenue_counts, **tz, "complete_from": complete_from(read).isoformat()}
+            facts = revenue_facts(records, as_of=now, complete_from=complete_from(read), registered=conn.store_timezone,
+                                  truncated_by=read.truncated_by)
+            coverage["agents"][REVENUE_AGENT_ID] = {"covered": facts.pop("covered"), "why": facts.pop("why")}
+            coverage["revenue"] = {**revenue_counts, **facts}
             hashed["revenue_orders"] = [r.model_dump(mode="json") for r in records]
         digest = hashlib.sha256(_canonical(hashed)).hexdigest()
         snapshot_id = f"snap-{digest[:24]}"

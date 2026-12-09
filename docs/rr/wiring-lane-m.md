@@ -13,7 +13,9 @@ POST /stores/sync {client_id}                         detection-py api.py store_
      -> translate(read.orders)                        orders for the order agents (unchanged)
      -> translate_revenue(read.orders)                store_connector/revenue.py, ONLY when the switch is on
      -> _build: snapshot["revenue_orders"], coverage["revenue"] (counts, complete_from, store_timezone,
-                timezone_source, timezone_resolved), coverage.agents["revenue-anomalies-v1"]
+                timezone_source, timezone_resolved, complete_days, days_judged, reason_not_judged: computed by
+                revenue_facts -> agents/revenue_anomalies.judgement_facts with the default rules),
+                coverage.agents["revenue-anomalies-v1"] (NOT covered, with the reason, when no day can be judged)
      -> ledger rr_store_read_completed                payload gains "revenue" counts (no per-order data)
   storage: the in-memory snapshot per client (no disk; dropped on restart, on deregistration, when stale)
 

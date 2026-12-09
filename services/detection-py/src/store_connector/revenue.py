@@ -19,6 +19,8 @@ from decimal import Decimal, InvalidOperation
 
 from pydantic import ValidationError
 
+from agents.revenue_anomalies import judgement_facts   # the check's own day rules decide what it can judge
+
 from zbm_schema.money import MAX_MONEY
 from zbm_schema.revenue import DEFAULT_TIMEZONE, RevenueOrder, RevenueStatus, resolve_timezone
 
@@ -127,6 +129,32 @@ def complete_from(read) -> datetime:
     if read.truncated_by and read.orders:
         return min(n.createdAt for n in read.orders)
     return read.window_start
+
+
+def revenue_facts(records: list[RevenueOrder], *, as_of: datetime, complete_from: datetime, registered: str | None,
+                  truncated_by: str | None) -> dict:
+    """The coverage note's ``revenue`` facts plus ``covered`` and ``why`` for the check's agent entry. LM-2: a read
+    that lets the check judge no store day (too few complete days, or a median day below every rule's order
+    minimum) is NOT covered, with the reason, so its silence is never shown as a clean result."""
+    tz = timezone_facts(registered)
+    facts = {**tz, "complete_from": complete_from.isoformat()}
+    if not tz["timezone_resolved"]:
+        return {**facts, "covered": False, "days_judged": 0, "reason_not_judged": "timezone_unresolved",
+                "why": "the registered store time zone is not in this service's time zone database, so store days "
+                       "cannot be drawn; fix the registration's store_timezone"}
+    judged = judgement_facts(records, as_of=as_of, complete_from=complete_from, store_timezone=tz["store_timezone"])
+    facts.update(judged)
+    reason = judged["reason_not_judged"]
+    if reason is None:
+        return {**facts, "covered": True, "why": COVERAGE_WHY}
+    if reason == "too_few_complete_days":
+        stop = f" (the read stopped at the {truncated_by.replace('_', ' ')} limit)" if truncated_by else ""
+        why = (f"only {judged['complete_days']} complete store days were read{stop}; a day is judged only after "
+               f"{judged['min_history_days']} days of history, so no day was judged")
+    else:
+        why = (f"the store's median day has {judged['median_orders_per_day']} counted orders, fewer than "
+               f"{judged['min_median_orders']}: below every rule's volume threshold, so no day was judged")
+    return {**facts, "covered": False, "why": why}
 
 
 def timezone_facts(registered: str | None) -> dict:

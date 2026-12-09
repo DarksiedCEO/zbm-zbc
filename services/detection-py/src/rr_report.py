@@ -334,10 +334,16 @@ def _revenue_lines(rc: dict | None) -> list[str]:
     by_status = rc.get("by_status") if isinstance(rc.get("by_status"), dict) else {}
     tz = rc.get("store_timezone") if isinstance(rc.get("store_timezone"), str) else "UTC"
     basis = "registered for the store" if rc.get("timezone_source") == "registration" else "none registered: UTC"
-    return [f"- The revenue-anomaly check read {n(rc.get('orders_recorded'))} orders "
-            f"({n(by_status.get('counted'))} counted toward sales) and judged whole store days in time zone "
-            f"{_md(tz)} ({basis}). Its findings are changes against the store's own recent days, not measured "
-            f"losses, and carry no dollar figure."]
+    read = (f"- The revenue-anomaly check read {n(rc.get('orders_recorded'))} orders "
+            f"({n(by_status.get('counted'))} counted toward sales), store days in time zone {_md(tz)} ({basis}). ")
+    judged = n(rc.get("days_judged"))
+    if not judged:
+        # LM-2: never "judged" when nothing was; the check's row above says why it is not covered
+        return [read + "It judged no store day (see its row under Checks run)."]
+    median = rc.get("median_orders_per_day")
+    median_text = f", median {_md(median)} counted orders a day" if isinstance(median, str) else ""
+    return [read + f"It judged {judged} whole store days{median_text}. Its findings are changes against the store's "
+            f"own recent days, not measured losses, and carry no dollar figure."]
 
 
 def report_from_file(path: str) -> tuple[dict, str]:
