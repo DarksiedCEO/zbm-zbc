@@ -292,7 +292,8 @@ def render_markdown(rep: dict) -> str:
         obs = _fmt(Decimal(a["observed_usd_in_window"])) if a["observed_usd_in_window"] else "—"
         est = f"est. {_fmt(Decimal(a['estimated_usd_in_window']))}" if a["estimated_usd_in_window"] else "—"
         mod = f"est. {_fmt(Decimal(a['modeled_usd_in_window']))}" if a.get("modeled_usd_in_window") else "—"
-        L.append(f"| {a['title']} | {cov} | {a['findings'] if a['covered'] else '—'} | {obs} | {est} | {mod} |")
+        shown = a['findings'] if a['covered'] or a['findings'] else '—'     # LA-05: a partial check's findings count
+        L.append(f"| {a['title']} | {cov} | {shown} | {obs} | {est} | {mod} |")
     L += ["", "A check marked NOT COVERED had no data from this source: it found nothing because it could not look, "
           "not because there is nothing there.", "", "## Findings", ""]
     if not rep["findings"]:
