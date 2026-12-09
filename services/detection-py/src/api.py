@@ -634,9 +634,12 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
 @app.post("/agents/coupon-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_coupon_leaks(req: CouponLeaksRequest = Depends(wire_body(CouponLeaksRequest))) -> Response:
     """docs/rr/coupon-leaks.md: discount codes redeemed far above their own earlier rate, from a snapshot's
-    ``coupon_uses`` records. Read-only; one finding per code. Records are grouped per code (case-insensitive), so a
-    refused group names its own rows."""
-    detect = functools.partial(coupon_leaks.detect, client_id=req.client_id, as_of=req.as_of, rules=req.rules)
+    ``coupon_uses`` records. Read-only; one finding per code per surge episode. Records are grouped per code (simple
+    case variants merged), so a refused group names its own rows; every code key of the request is passed along so
+    two codes never share an entity id (LL11-F2)."""
+    keys = frozenset(code_key(u.code) for u in req.coupon_uses)
+    detect = functools.partial(coupon_leaks.detect, client_id=req.client_id, as_of=req.as_of, rules=req.rules,
+                               request_keys=keys)
     return _findings_json(_run_agent(detect, req.coupon_uses, "coupon_uses", group_by=lambda u: code_key(u.code)))
 
 

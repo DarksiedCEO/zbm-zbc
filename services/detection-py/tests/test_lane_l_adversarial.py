@@ -112,8 +112,6 @@ def test_lookalike_codes_stay_separate_and_never_borrow_a_real_codes_history(loo
     assert detect(records) == []
 
 
-@pytest.mark.xfail(strict=True, reason="LL11-F2: two different codes share one entity id (dotless i upper-cases "
-                                       "to ASCII), so one odd code makes the whole store's request 422")
 def test_two_different_codes_never_share_an_entity_id(client):
     rows = []
     for code in ("INVITE", "ınvıte"):          # 'ınvıte' (dotless i) is not the same code as INVITE
@@ -196,8 +194,6 @@ def test_an_exact_repeat_of_a_row_counts_once(client):
     assert post(client, short + short[-19:]).json()["findings"] == []
 
 
-@pytest.mark.xfail(strict=True, reason="LL11-F3: one order carrying the same code typed two ways makes the whole "
-                                       "coupon request 422 instead of counting the order once")
 def test_one_order_with_the_same_code_in_two_spellings_counts_once(client):
     rows = uses_by_day("CASE", {**BASE5, **spread(30, range(0, 7))})
     last = rows[-1]
@@ -269,8 +265,6 @@ def test_a_finished_surge_keeps_its_finding_id_on_the_next_two_days():
     assert len(ids) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="LL11-F1: a surge still running gets a new finding id (and a new, "
-                                       "overlapping dollar claim) every day")
 def test_a_surge_still_running_keeps_its_finding_id_on_the_next_day():
     base = uses_by_day("LIVE", {d: 1 for d in range(10, 40, 2)})
     ids = []

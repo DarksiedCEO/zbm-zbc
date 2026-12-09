@@ -30,7 +30,15 @@ Result: one new check, the usage-velocity break. Everything else in the candidat
 Input: one `CouponUse` record per (order, code) the snapshot carries (`zbm_schema/coupons.py`), the snapshot's
 `taken_at` as `as_of`, and the rule thresholds (`CouponLeakRules`, defaults below).
 
-- Codes are grouped case-insensitively (Shopify codes are case-insensitive): key = `code.strip().casefold()`.
+- Codes are grouped case-insensitively, simple case variants only (`zbm_schema.coupons.code_key`): outer whitespace
+  stripped, then each character lower-cased only when it and its lower case are a one-to-one case pair ('S'/'s',
+  fullwidth 'Ｓ'/'ｓ', Cyrillic, Greek). No `casefold()` (it merges 'ß' with 'ss') and no NFC (it maps KELVIN SIGN
+  U+212A to 'K'): a look-alike code must never land on a real code's history (LL11-F4). Full-width, Cyrillic, 'ß',
+  Kelvin, Ohm, dotless 'ı' and dotted 'İ' stay separate codes. Whether Shopify compares codes the same way is
+  unverified (needs a docs check; question Q-L3); splitting is the safe side.
+- One order counts once per code: rows of one order whose codes differ only in case are one use (their times must
+  agree; the recorded amount is kept only when every row carries the same one, else the use adds no dollars). Two
+  different rows for one order and one exact code text are refused (422), as before (LL11-F3).
 - Days are UTC calendar days. The day of `as_of` is the last day (partial).
 - Uses after `as_of`, or more than 400 days before it (`MAX_HISTORY_DAYS`; no store read reaches back that far),
   are ignored.
@@ -41,9 +49,20 @@ Input: one `CouponUse` record per (order, code) the snapshot carries (`zbm_schem
 - With `k` uses in the block, `b` uses over `d` baseline days and window `W`: the block **breaks** when
   `k >= min_surge_uses` and `k * d >= min_rate_multiple * b * W` (exact integer arithmetic: the block ran at least
   that multiple of the code's own earlier daily rate).
-- At most one finding per code per scan: the breaking block with the most uses above the expected count
-  (`k - b*W/d`, exact fraction); ties go to the most recent block. `period_label` = the block's first day
-  (`YYYY-MM-DD`), so the same surge keeps the same finding id on the next scan.
+- **Surge episodes (LL11-F1).** One finding per code per contiguous surge episode, never one per block or per day:
+  - Breaking blocks are grouped oldest first; a breaking block that starts at most `surge_window_days` days after
+    the previous breaking block belongs to the same episode. **An episode ends** once a full window of consecutive
+    block start days (7 by default) passes with no breaking block; a later break starts a new episode.
+  - **Onset** = the oldest *hot* day of the episode's oldest breaking block, where a day is hot when its own count
+    is at least `min_rate_multiple` times the daily rate before that block (`count * d0 >= multiple * b0`). One
+    always exists (the block averages that much).
+  - The episode runs from the onset to the later of (onset + `surge_window_days` - 1) and its last hot day,
+    capped at the as-of day. `period_label` = the onset day (`YYYY-MM-DD`), so the finding id stays the same on
+    every later scan while the surge goes on: everything the onset depends on lies wholly before the newest block.
+  - The figure is **recomputed for the whole episode** on every scan (each use counted once, never summed across
+    days or blocks), so a re-scan updates the same finding instead of adding one. When a surge lasts so long that
+    its newest blocks stop breaking (their own baseline now holds the surge days), the episode stops growing and the
+    finding stays as it was.
 
 Defaults: `surge_window_days` 7, `min_baseline_days` 21, `min_baseline_uses` 5, `min_surge_uses` 20,
 `min_rate_multiple` 4. All are request fields with bounds (422 outside them).
@@ -54,13 +73,19 @@ VOIDED, EXPIRED and unknown statuses are left out and counted.
 
 ## 3. The figure (ESTIMATED, never summed with another class)
 
-- Finding: entity `discount_code`, entity id = the normalised code upper-cased when it is plain ASCII that fits an id,
-  else `code-sha256-<24 hex>`; leak category `coupon_leak`; cause certainty **UNCERTAIN** always — a code posted on a
+- Finding: entity `discount_code`, entity id derived from the grouping key itself with no lossy step: the key
+  upper-cased when the **key** is plain ASCII and fits an id (one-to-one: an ASCII key holds no upper-case letter),
+  else `code-sha256-<24 hex of the key>`. Decided on the key, never on its upper case ('ınvıte'.upper() is plain
+  `INVITE`: LL11-F2). The route passes every code key of the request to each per-code call; if two keys' ids would
+  still collide, both findings are kept with the longest hash that fits an id (and, past that, the key's rank
+  appended), never a 422 for the request; leak category `coupon_leak`; cause certainty **UNCERTAIN** always — a code posted on a
   coupon site and a campaign the store sent itself look the same in order data, and the cause says so.
 - Dollar figure: the discount Shopify **recorded** for this code (sum of line `discountAllocations`) on the block's
   uses that are **the only discount on a fully attributable order** (the orders `translate()` analyses: paid, not
   refunded or edited, allocations add up to `totalDiscountsSet`), times the share of the block above the code's
-  earlier rate, `(k*d - b*W) / (k*d)`, rounded **down** to the cent. Exact `Decimal` / integer arithmetic.
+  earlier rate, `(k*d - b*L) / (k*d)`, rounded **down** to the cent, where `k` uses fall in the episode's `L` days
+  and `b` uses in the `d` days from the code's first use to the day before the onset. Exact `Decimal` / integer
+  arithmetic.
 - Stacked orders count as uses but add nothing to the figure: their dollars are already in `discount-misuse-v1`'s
   figure, and the two must never be added for the same dollars.
 - Labels: ESTIMATED, `attributed` / `low`. The assumption is stated in the finding: the uses above the earlier rate
@@ -84,6 +109,11 @@ A truncated read (oldest orders not read) is fine: each code's baseline starts a
 - A store's own email or ad campaign looks like a leak. That is why the cause is UNCERTAIN and the figure LOW.
 - A code mostly used on stacked orders gets a small or no figure: deliberate, to avoid counting the same dollars
   twice.
+- A store read whose window rolls forward (the oldest orders drop out of each day's read) moves each code's first
+  use in the read, so the baselines, and in rare cases an episode's onset, can change between scans. Not observed in
+  the tests; recorded as a limit.
+- A low earlier rate (under one use in four days with the default 4x) makes a single ordinary use a hot day, so an
+  onset can sit a few days before the visible burst. Stable, and conservative for the figure (more expected uses).
 - The partial first day of a code's history counts as a full baseline day (at most one day in 21 or more; the
   4x multiple dwarfs it). Stated, not corrected.
 - Shopify field meanings are from ADR 0020 S12-S18 and Lane D's `sandbox_store/plan.py`; nothing new was read from

@@ -21,9 +21,11 @@ POST /stores/snapshot {client_id}                     api.py store_snapshot: the
 POST /agents/coupon-leaks/detect                      api.py detect_coupon_leaks (bearer token; no side effect)
      {client_id, as_of: coverage.taken_at, coupon_uses: snapshot.coupon_uses (<= 1000), rules?}
   -> CouponLeaksRequest                               body limit computed from the model (request_limits)
-  -> _run_agent(coupon_leaks.detect, group_by=code)   agents/coupon_leaks.py: per code (case-insensitive), exact
-                                                      repeats dropped, conflicting rows 422
-  -> findings (leak_category coupon_leak, entity discount_code, period_label = block's first day,
+  -> _run_agent(coupon_leaks.detect, group_by=code)   agents/coupon_leaks.py: per code (simple case variants), every
+                                                      key of the request passed along (distinct entity ids), exact
+                                                      repeats dropped, one order's case variants counted once,
+                                                      conflicting rows 422; one finding per surge episode
+  -> findings (leak_category coupon_leak, entity discount_code, period_label = surge episode onset day,
                evidence ESTIMATED attributed/low or UNKNOWN; cause UNCERTAIN)
 
 rr_report.build_report(scan) / render_markdown        rr_report.py: "Discount codes used far above their usual rate"

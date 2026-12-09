@@ -22,9 +22,23 @@ MAX_RATE_MULTIPLE = 100
 CouponCode = Annotated[str, StringConstraints(min_length=1, max_length=DISCOUNT_CODE_MAX_CHARS)]
 
 
+def _fold_char(c: str) -> str:
+    """``c`` lower-cased only when ``c`` and its lower case are a simple one-to-one case pair (each maps back to
+    the other). 'S'/'s', 'I'/'i', fullwidth 'Ｓ'/'ｓ', Cyrillic and Greek letters merge with their own case partner;
+    KELVIN SIGN (U+212A, lower 'k' but upper of 'k' is 'K'), OHM SIGN, dotted capital I and 'ß' do not."""
+    low = c.lower()
+    if len(low) == 1 and low.upper() == c:
+        return low
+    return c
+
+
 def code_key(code: str) -> str:
-    """Shopify discount codes are case-insensitive: one key per code however it was typed."""
-    return code.strip().casefold()
+    """The grouping key of a discount code: outer whitespace stripped, then simple case variants merged, character
+    by character (docs/rr/coupon-leaks.md section 2). No Unicode normalisation and no full case folding: casefold()
+    merges 'ß' with 'ss' and NFC maps KELVIN SIGN to 'K', so a look-alike code would land on a real code's history.
+    Two codes share a key only when every character is equal or is the other's simple case partner. Whether
+    Shopify compares codes exactly this way is unverified (needs a docs check; Q-L3); splitting is the safe side."""
+    return "".join(_fold_char(c) for c in code.strip())
 
 
 class CouponUse(BaseModel):
