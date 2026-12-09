@@ -64,20 +64,25 @@ def _fixed_nodes() -> list:
 
 def _probe(out_path: str, with_rules: str) -> None:
     """Run one sync and one snapshot read through the real HTTP app (TestClient) and write what was sent and
-    served. Called in a fresh interpreter by the tests below."""
+    served. Called in a fresh interpreter by the tests below. The app's own module-level ``STORE`` is used: it is
+    built from the process environment by the production code path; only its outside world (Shopify transport,
+    clock, ledger, Compliance answer, connections file) is replaced by fakes, so the switch is read exactly as in
+    production, at import or per call."""
     import tempfile
 
     import conftest  # noqa: F401  (sets the test service token before api is imported)
-    from fastapi.testclient import TestClient
-
-    import api
     from _store_fakes import NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, write_secret
-    from conftest import TEST_SERVICE_TOKEN
-    from store_connector.service import StoreService
+    from store_connector import service as service_mod
 
-    auth = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
     tmp = tempfile.mkdtemp(prefix="lane-n-off-")
-    fake = FakeShopify(shops={"acme-store": _fixed_nodes()}, tokens={"acme-store": TOKEN})
+    nodes = _fixed_nodes()
+    if os.environ.get(SWITCH) == "1":       # the ON control: answer the shipping-fee query's extra selections
+        for n in nodes:
+            n.update({"presentmentCurrencyCode": "USD",
+                      "totalPriceSet": {"shopMoney": {"amount": "100.00", "currencyCode": "USD"},
+                                        "presentmentMoney": {"amount": "100.00", "currencyCode": "USD"}},
+                      "shippingLines": {"pageInfo": {"hasNextPage": False}, "nodes": []}})
+    fake = FakeShopify(shops={"acme-store": nodes}, tokens={"acme-store": TOKEN})
     c = conn("acme", "acme-store", write_secret(tmp, "a", TOKEN))
     if with_rules == "1":
         c["shipping_fee_rules"] = {"free_shipping_threshold_usd": "75.00",
@@ -87,9 +92,20 @@ def _probe(out_path: str, with_rules: str) -> None:
         json.dump({"version": 1, "connections": [c]}, f)
     os.chmod(p, 0o600)
     clock = Clock()
-    svc = StoreService(connections_file=p, ledger=MemoryLedger(), transport=fake.transport,
-                       monotonic=clock.monotonic, sleep=clock.sleep, now=lambda: NOW, compliance=AllowCompliance())
-    api.STORE = svc
+    original_init = service_mod.StoreService.__init__
+
+    def init_with_fakes(self, **kw):
+        kw.update(connections_file=p, ledger=MemoryLedger(), transport=fake.transport, monotonic=clock.monotonic,
+                  sleep=clock.sleep, now=lambda: NOW, compliance=AllowCompliance())
+        original_init(self, **kw)
+
+    service_mod.StoreService.__init__ = init_with_fakes
+    from fastapi.testclient import TestClient
+
+    import api
+    from conftest import TEST_SERVICE_TOKEN
+
+    auth = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
     client = TestClient(api.app)
     r = client.post("/stores/sync", json={"client_id": "acme"}, headers=auth)
     result = {"sync_status": r.status_code, "sync_body": r.text}
@@ -97,6 +113,7 @@ def _probe(out_path: str, with_rules: str) -> None:
     result["snapshot_status"] = s.status_code
     result["snapshot_sha256"] = hashlib.sha256(s.content).hexdigest()
     result["snapshot_len"] = len(s.content)
+    result["snapshot_keys"] = sorted(json.loads(s.content)) if s.status_code == 200 else []
     result["queries_sent"] = sorted({b["query"] for b in fake.graphql_bodies})
     from store_connector import shopify_models as m
     result["orders_query_constant"] = m.ORDERS_QUERY
@@ -129,6 +146,16 @@ def test_switch_off_query_sent_and_constant_are_mains(tmp_path, value):
     assert hashlib.sha256(got["orders_query_constant"].encode()).hexdigest() == MAIN_QUERY_SHA256
     from store_connector import shopify_models as m
     assert got["queries_sent"] == sorted({m.PREFLIGHT_QUERY, MAIN_QUERY}), got["queries_sent"]
+
+
+def test_switch_on_is_really_read_by_the_probe(tmp_path):
+    """Control: the probe is not vacuous. With the switch on, the shipping-fee query is sent and the snapshot
+    differs from main's (so the OFF tests above would see a leak of the ON path)."""
+    got = _run_probe(tmp_path, "1")
+    assert got["sync_status"] == 200, got["sync_body"]
+    assert MAIN_QUERY not in got["queries_sent"]
+    assert got["snapshot_sha256"] != MAIN_SNAPSHOT_SHA256
+    assert "shipping_fee" in got["snapshot_keys"]
 
 
 @pytest.mark.parametrize("value", [None, "0"])
