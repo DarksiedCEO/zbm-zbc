@@ -55,6 +55,13 @@ the rules are part of the registration a snapshot is read under (adding, changin
 client without a configured rule, or with the switch off, the query, snapshot and ledger payload are exactly as
 before.
 
+
+Payment checks (docs/rr/failed-payments.md): only when the service was built with ``payment_checks_enabled``
+(environment ``RR_STORE_PAYMENT_CHECKS_ENABLED=1``; default off). No new scope and no new query field: the orders
+already read are also turned into payment-state records (``store_connector.payments``); the snapshot gains a
+``payments`` list, the coverage note a ``payments`` count object and ``failed-payments-v1`` as covered. Off, the
+snapshot is exactly as before.
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
@@ -90,6 +97,9 @@ from .coupons import COVERAGE_WHY as COUPON_COVERAGE_WHY
 from .coupons import COVERAGE_WHY_OVER_CAP as COUPON_COVERAGE_WHY_OVER_CAP
 from .coupons import translate_coupon_uses
 from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
+from .payments import AGENT_ID as PAYMENTS_AGENT_ID
+from .payments import COVERAGE_WHY as PAYMENTS_COVERAGE_WHY
+from .payments import translate_payments
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .refunds import AGENT_ID as REFUNDS_AGENT_ID
@@ -142,6 +152,14 @@ def shipping_fee_checks_enabled(env) -> bool:
     return (env.get(SHIPPING_FEE_CHECKS_ENV) or "").strip() == "1"
 
 
+PAYMENT_CHECKS_ENV = "RR_STORE_PAYMENT_CHECKS_ENABLED"
+
+
+def payment_checks_enabled(env) -> bool:
+    """The switch for the failed-payments check's snapshot records. Anything but exactly "1" is off."""
+    return (env.get(PAYMENT_CHECKS_ENV) or "").strip() == "1"
+
+
 @dataclass(frozen=True)
 class Snapshot:
     client_id: str
@@ -188,7 +206,7 @@ class StoreService:
                  max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
                  catalog_reads_enabled: bool = False, refund_checks_enabled: bool = False,
                  coupon_checks_enabled: bool = False, revenue_anomaly_checks_enabled: bool = False,
-                 shipping_fee_checks_enabled: bool = False):
+                 shipping_fee_checks_enabled: bool = False, payment_checks_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -220,6 +238,8 @@ class StoreService:
         self._revenue_enabled = revenue_anomaly_checks_enabled
         # Lane N (docs/rr/shipping-and-fee-leaks.md): shipping-fee query and records (default off)
         self._ship_fee_enabled = shipping_fee_checks_enabled
+        # docs/rr/failed-payments.md: payment-state records in the snapshot (default off)
+        self._payments_enabled = payment_checks_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -244,7 +264,8 @@ class StoreService:
                    refund_checks_enabled=refund_checks_enabled(env),
                    coupon_checks_enabled=coupon_checks_enabled(env),
                    revenue_anomaly_checks_enabled=revenue_anomaly_checks_enabled(env),
-                   shipping_fee_checks_enabled=shipping_fee_checks_enabled(env))
+                   shipping_fee_checks_enabled=shipping_fee_checks_enabled(env),
+                   payment_checks_enabled=payment_checks_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -290,6 +311,8 @@ class StoreService:
             result["refund_checks"] = True
         if self._ship_fee_on(conn):         # either switch off: the same keys and bytes as main (Lane N, SN-4)
             result["shipping_fee_checks"] = True
+        if self._payments_enabled:
+            result["payment_checks"] = True     # off: the status is exactly what it was before Lane I (AEGIS r1)
         return result
 
     @property
@@ -417,8 +440,9 @@ class StoreService:
             coupons = translate_coupon_uses(read.orders, orders) if self._coupons_enabled else None
             revenue = self._revenue(conn, now, read) if self._revenue_enabled else None
             ship_fee = translate_shipping_fee(read.orders) if ship_fee_on else None
+            payments = translate_payments(read.orders) if self._payments_enabled else None
             snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
-                               revenue, ship_fee)
+                               revenue, ship_fee, payments)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
             raise
@@ -445,6 +469,8 @@ class StoreService:
             done["revenue"] = revenue[1]
         if ship_fee is not None:
             done["shipping_fee"] = ship_fee[1]
+        if payments is not None:
+            done["payments"] = payments[1]
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -505,7 +531,8 @@ class StoreService:
                refunds: Optional[tuple[list, dict]] = None,
                coupons: Optional[tuple[list, dict]] = None,
                revenue: Optional[tuple[list, dict, dict]] = None,
-               ship_fee: Optional[tuple[list, dict]] = None) -> Snapshot:
+               ship_fee: Optional[tuple[list, dict]] = None,
+               payments: Optional[tuple[list, dict]] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -549,6 +576,11 @@ class StoreService:
             coverage["shipping_fee"] = ship_counts
             hashed_extra["shipping_fee"] = [r.model_dump(mode="json") for r in ship_records]
             hashed_extra["shipping_fee_rules"] = rules.model_dump(mode="json")
+        if payments is not None:
+            payment_records, payment_counts = payments
+            coverage["agents"][PAYMENTS_AGENT_ID] = {"covered": True, "why": PAYMENTS_COVERAGE_WHY}
+            coverage["payments"] = payment_counts
+            hashed_extra["payments"] = [r.model_dump(mode="json") for r in payment_records]
         order_json = [o.model_dump(mode="json") for o in orders]
         refund_counts = None
         snapshot_id, body = self._encode(conn, coverage, order_json, hashed_extra)

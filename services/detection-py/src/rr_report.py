@@ -69,7 +69,8 @@ COUPON_AGENT_TITLES = {
 # rate the store keeps, and the projection's stated assumption (same codes, same stacking) does not describe it.
 # Coupon leaks: a usage surge is an event in the window, not a rate over it, so "x 365 / window days" would
 # invent revenue. (Revenue anomalies carry no figure, so nothing of them is ever projected.)
-NO_PROJECTION_AGENTS = frozenset({"refund-anomalies-v1", "coupon-leaks-v1", "shipping-fee-leaks-v1"})
+NO_PROJECTION_AGENTS = frozenset({"refund-anomalies-v1", "coupon-leaks-v1", "shipping-fee-leaks-v1",
+                                  "failed-payments-v1"})
 # What a finding's entity is called in the report, by entity type; anything not listed is an order.
 # Integration: Lane L's words apply to Lane L's own findings (coupon-leaks-v1); Lane J's refund findings on a
 # discount code keep Lane J's heading ("discount code", ENTITY_LABELS), so each lane's report text is its own.
@@ -89,6 +90,18 @@ SHIPPING_FEE_AGENT_TITLES = {
 }
 # Never projected to a year (NO_PROJECTION_AGENTS above). Shipping-fee leaks: they rest on the client's own floors,
 # threshold and reference rates, which may change; a window's figures are not a rate the store keeps.
+# Checks fed by the payment-state records a snapshot carries only when the payment-check switch is on
+# (docs/rr/failed-payments.md). Kept apart from AGENT_TITLES (the checks every store snapshot lists): this check
+# appears in a report only when the coverage note lists it.
+PAYMENT_AGENT_TITLES = {
+    "failed-payments-v1": "Failed and unpaid payments",
+}
+# Never projected to a year (NO_PROJECTION_AGENTS above). Failed payments: an uncaptured authorization is a state at the store read, not
+# a rate over the window, so "x 365 / window days" would invent revenue.
+# coverage.payments.left_out reasons that drop an unpaid order the check could not read (a test, cancelled or
+# duplicate copy is not a failure the store has, so it is only counted).
+UNREAD_PAYMENT_REASONS = {"money_format_or_currency": "non-USD or unreadable money",
+                          "schema_refused": "a record the check could not hold"}
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
@@ -101,7 +114,8 @@ def _title(agent_id: str) -> str:
     """The client-facing name of a check."""
     return (AGENT_TITLES.get(agent_id) or CATALOG_AGENT_TITLES.get(agent_id)
             or REFUND_AGENT_TITLES.get(agent_id) or COUPON_AGENT_TITLES.get(agent_id)
-            or REVENUE_AGENT_TITLES.get(agent_id) or SHIPPING_FEE_AGENT_TITLES.get(agent_id, agent_id))
+            or REVENUE_AGENT_TITLES.get(agent_id) or SHIPPING_FEE_AGENT_TITLES.get(agent_id)
+            or PAYMENT_AGENT_TITLES.get(agent_id, agent_id))
 
 
 def _entity_text(r: dict) -> str:
@@ -372,7 +386,8 @@ def _build_scan_report(scan: dict) -> dict:
     agents = []
     projections = []
     order = (list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES) + list(REFUND_AGENT_TITLES)
-             + list(COUPON_AGENT_TITLES) + list(REVENUE_AGENT_TITLES) + list(SHIPPING_FEE_AGENT_TITLES))
+             + list(COUPON_AGENT_TITLES) + list(REVENUE_AGENT_TITLES) + list(SHIPPING_FEE_AGENT_TITLES)
+             + list(PAYMENT_AGENT_TITLES))
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -410,6 +425,7 @@ def _build_scan_report(scan: dict) -> dict:
         "refund_counts": cov.get("refunds") if isinstance(cov.get("refunds"), dict) else None,
         "revenue_counts": cov.get("revenue") if isinstance(cov.get("revenue"), dict) else None,
         "shipping_fee_counts": cov.get("shipping_fee") if isinstance(cov.get("shipping_fee"), dict) else None,
+        "payment_counts": cov.get("payments") if isinstance(cov.get("payments"), dict) else None,
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -460,7 +476,8 @@ def render_markdown(rep: dict) -> str:
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
          f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
          *_catalog_lines(rep.get("catalog_counts")), *_refund_lines(rep.get("refund_counts")),
-         *_revenue_lines(rep.get("revenue_counts")), *_shipping_fee_lines(rep.get("shipping_fee_counts")), ""]
+         *_revenue_lines(rep.get("revenue_counts")), *_shipping_fee_lines(rep.get("shipping_fee_counts")),
+         *_payment_lines(rep.get("payment_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -629,6 +646,31 @@ def _shipping_fee_lines(sc: dict | None) -> list[str]:
         line += (f" Not checked: {n(nc.get('partially_paid_amount_received_not_read'))} partly paid orders "
                  f"(the amount received is not read, so no figure could be held to the money that moved).")
     return [line]
+
+
+def _payment_lines(pc: dict | None) -> list[str]:
+    """What the failed-payment check read (only when the snapshot carried payment records). Numbers only."""
+    if not pc:
+        return []
+
+    def n(v: object) -> int:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    by_status = pc.get("by_status") if isinstance(pc.get("by_status"), dict) else {}
+    parts = ", ".join(f"{n(v)} {str(k).replace('_', ' ')}" for k, v in sorted(by_status.items()) if n(v))
+    line = (f"- The failed-payment check read {n(pc.get('orders_checked'))} orders whose payment had not completed"
+            f"{' (' + _md(parts) + ')' if parts else ''}.")
+    if n(pc.get("without_exact_amount")):
+        line += f" {n(pc.get('without_exact_amount'))} of them have no exact amount and get no dollar figure."
+    lines = [line]
+    # AEGIS r2 item 2: an unpaid order the check could not read is disclosed, never silently dropped.
+    left_out = pc.get("left_out") if isinstance(pc.get("left_out"), dict) else {}
+    unread = {k: n(left_out.get(k)) for k in UNREAD_PAYMENT_REASONS if n(left_out.get(k))}
+    if unread:
+        why = ", ".join(f"{v} {UNREAD_PAYMENT_REASONS[k]}" for k, v in unread.items())
+        lines.append(f"- NOT COVERED: {sum(unread.values())} orders whose payment had not completed were excluded "
+                     f"({why}); any failed payment among them is not in the findings.")
+    return lines
 
 
 def report_from_file(path: str, rechecks_path: str | None = None) -> tuple[dict, str]:

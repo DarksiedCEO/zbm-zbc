@@ -76,6 +76,7 @@ class _HeldWorstSnapshot:
 
 ESC = "\u0001"  # JSON writes it as \u0001: 6 bytes per character, the most any character takes
 DT = "2026-09-24T12:34:56.123456789+05:30"  # RFC3339Nano with offset: the longest canonical datetime
+DT2 = "2026-09-24T12:34:57.123456789+05:30"  # Lane I: a later instant of the same length
 MAX_PRICE_50 = "19999999999999.99"  # 50 of these (qty 1) stay under the order-subtotal bound
 
 
@@ -177,6 +178,10 @@ def worst_item(field: str) -> dict:
                 "units_ordered": 10**11, "units_kept": 10**11, "shipping_complete": True,
                 "shipping_lines": [{"code": s(64), "original_usd": big, "charged_usd": big}] * 5,
                 "presentment_currency": "EUR", "total_shop_usd": big, "total_presentment": "1" * 15 + "." + "1" * 6}
+    if field == "payments":
+        # Lane I (docs/rr/failed-payments.md): the longest legal record has a figure (the longest basis has none)
+        return {"order_id": ident(L.ID_MAX_CHARS), "placed_at": DT, "financial_status": "partially_paid",
+                "amount_basis": "exact", "merchandise_net_usd": "999999999999999.99", "same_items_paid_at": DT2}
     if field == "findings":
         agent, entity, period = ident(L.AGENT_ID_MAX_CHARS), ident(L.ID_MAX_CHARS), ident(L.PERIOD_LABEL_MAX_CHARS)
         return {"finding_id": compute_finding_id(TENANT_WORST, agent, "contract_term", entity, period),
@@ -273,7 +278,7 @@ def worst_body(field: str) -> bytes:
         _BODY_CACHE[field] = compact(worst_recheck())
     if field not in _BODY_CACHE:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
-        if field in ("subscriptions", "coupon_uses"):
+        if field in ("subscriptions", "coupon_uses", "payments"):
             head["as_of"] = DT
         if field == "catalog":                         # one object, not a batch
             _BODY_CACHE[field] = compact({**head, field: worst_catalog()})

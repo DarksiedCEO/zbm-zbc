@@ -275,6 +275,8 @@ class LeakCategory(str, Enum):
     # Lane N, Dec 9 2026 (docs/rr/shipping-and-fee-leaks.md): shipping charged below the client's floor, a gamed
     # free-shipping threshold, a foreign-currency order converted below the reference rate
     SHIPPING_FEE_LEAK = "shipping_fee_leak"
+    # Lane I, Dec 8 2026 (docs/rr/failed-payments.md): orders whose payment never completed
+    FAILED_PAYMENT = "failed_payment"
 
 
 class EntityType(str, Enum):

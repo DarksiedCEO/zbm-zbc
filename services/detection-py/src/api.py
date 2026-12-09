@@ -44,6 +44,7 @@ from agents import (
     coupon_leaks,
     cross_channel_attribution,
     discount_misuse,
+    failed_payments,
     platform_integration,
     refund_anomalies,
     renewal_never_triggered,
@@ -75,6 +76,7 @@ from zbm_schema.revenue import (
     RevenueOrder,
     resolve_timezone,
 )
+from zbm_schema.payments import FailedPaymentRules, OrderPaymentState
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.ledger import ledger_from_env
 from zbm_schema.refunds import OrderRefundRecord, RefundAnomalyRules
@@ -459,6 +461,27 @@ class CouponLeaksRequest(BaseModel):
         return value
 
 
+class FailedPaymentsRequest(BaseModel):
+    """docs/rr/failed-payments.md: a store snapshot's ``payments`` records, the snapshot's taken_at as ``as_of`` (the
+    payment states are as of the read), and the rule thresholds (defaults when absent)."""
+    client_id: ClientId
+    as_of: AwareDatetime
+    payments: list[OrderPaymentState] = Field(max_length=MAX_BATCH_ITEMS)
+    rules: FailedPaymentRules = FailedPaymentRules()
+
+    @field_validator("as_of")
+    @classmethod
+    def _as_of_not_in_the_future(cls, value: datetime) -> datetime:
+        now = datetime.now(timezone.utc)
+        if value > now + AS_OF_CLOCK_SKEW:
+            raise ValueError(
+                f"as_of is in the future ({value.isoformat()} > now {now.isoformat(timespec='seconds')} "
+                f"+ {int(AS_OF_CLOCK_SKEW.total_seconds())} s clock-skew tolerance): an order not yet old enough "
+                f"would be reported as a failed payment"
+            )
+        return value
+
+
 # docs/rr/revenue-anomalies.md: the read may span at most this long (a store read's lookback is at most 365 days).
 REVENUE_MAX_SPAN = timedelta(days=366)
 # Gremlin year1_500: no instant of the request may be earlier than this (the agent refuses it too).
@@ -592,6 +615,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/coupon-leaks/detect": CouponLeaksRequest,
     "/agents/revenue-anomalies/detect": RevenueAnomaliesRequest,
     "/agents/shipping-fee-leaks/detect": ShippingFeeLeaksRequest,
+    "/agents/failed-payments/detect": FailedPaymentsRequest,
     "/agents/server-side-attribution/detect": ServerSideEventsRequest,
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
@@ -828,6 +852,37 @@ def detect_shipping_fee_leaks(
     rule counts a pattern over every record, so the whole list is one item to the agent runner."""
     detect = functools.partial(shipping_fee_leaks.detect, client_id=req.client_id, rules=req.rules)
     return _findings_json(_run_agent(detect, req.shipping_fee, "shipping_fee", group_by=lambda _r: "store"))
+
+
+@app.post("/agents/failed-payments/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_failed_payments(req: FailedPaymentsRequest = Depends(wire_body(FailedPaymentsRequest))) -> Response:
+    """docs/rr/failed-payments.md: orders whose payment never completed, from a snapshot's ``payments`` records."""
+    detect = functools.partial(failed_payments.detect, client_id=req.client_id, as_of=req.as_of, rules=req.rules)
+    # AEGIS r2: purchase intents span records, so the agent sees the whole batch at once (one group), after an
+    # exact repeat of a row is dropped and two different rows under one order id are refused (as for every agent).
+    payments = _unique_rows(req.payments, "payments", key=lambda p: p.order_id)
+    return _findings_json(_run_agent(detect, payments, "payments", group_by=lambda _p: "batch"))
+
+
+def _unique_rows(items: list[_T], field: str, *, key: Callable[[_T], str]) -> list[_T]:
+    """The rows with exact repeats dropped (first copy kept); 422 ``duplicate_entity`` when two DIFFERENT rows share
+    one identifier (E-10 / probe P8, the rule ``_run_agent`` applies per finding, applied per row for a batch agent)."""
+    first: dict[str, tuple[int, _T]] = {}
+    out: list[_T] = []
+    errors: list[dict] = []
+    for i, item in enumerate(items):
+        k = key(item)
+        prior = first.get(k)
+        if prior is None:
+            first[k] = (i, item)
+            out.append(item)
+        elif prior[1] != item:
+            errors.append({"type": "duplicate_entity", "loc": ["body", field, i],
+                           "msg": (f"{_item_label(item)} differs from item {prior[0]} under the same identifier "
+                                   f"({k[:64]}): two different input rows share one identifier")})
+    if errors:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors)
+    return out
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

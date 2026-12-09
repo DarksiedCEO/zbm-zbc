@@ -471,6 +471,19 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 		}})
 	}
 
+	// Lane I (docs/rr/failed-payments.md): a store snapshot that carries
+	// payment records (detection-py's RR_STORE_PAYMENT_CHECKS_ENABLED, off by
+	// default) also runs the failed-payments agent on them, as of the
+	// snapshot's taken_at (the payment states are as of the read, not the
+	// scan). Without them the agent does not run, so fixture scans and other
+	// store scans run the same agents as before.
+	if snap != nil && snap.Payments != nil {
+		payments, paymentsAsOf := snap.Payments, snap.PaymentsAsOf
+		agents = append(agents, agentCall{"failed-payments-v1", func(ctx context.Context) ([]client.Finding, error) {
+			return d.DetectFailedPayments(ctx, tenant, paymentsAsOf, payments)
+		}})
+	}
+
 	all := []client.Finding{} // never nil: a clean store is [] on the wire (E-1)
 	agentsRun := []string{}
 	// agentsRecorded (AEGIS golive-rr L5): the agents the started event

@@ -277,6 +277,23 @@ func (c *DetectionClient) DetectShippingFeeLeaks(ctx context.Context, clientID s
 	return out.Findings, err
 }
 
+// failedPaymentsRequest carries a store snapshot's payment records unchanged
+// (Lane I, docs/rr/failed-payments.md); asOf is the snapshot's taken_at.
+type failedPaymentsRequest struct {
+	ClientID string          `json:"client_id"`
+	AsOf     string          `json:"as_of"`
+	Payments json.RawMessage `json:"payments"`
+}
+
+// DetectFailedPayments runs the failed-payments agent on a snapshot's
+// payment records (at most 1,000, the snapshot's own order cap: one request).
+func (c *DetectionClient) DetectFailedPayments(ctx context.Context, clientID, asOf string, payments json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/agents/failed-payments/detect",
+		failedPaymentsRequest{ClientID: clientID, AsOf: asOf, Payments: payments}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).
