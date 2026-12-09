@@ -201,9 +201,10 @@ def worst_recheck() -> dict:
         "fix": {"fix_id": ident(64), "finding_id": finding["finding_id"], "mode": "dry_run",
                 "plan_steps": [s(rc.MAX_PLAN_STEP_CHARS)] * rc.MAX_PLAN_STEPS, "applied_by_human": True,
                 "applied_by": ident(64), "applied_at": DT},
-        # Lane H (Dec 8 2026): the snapshot also carries the store's catalog (the broken-store-flow re-detector).
+        # Lane H (Dec 8 2026): the snapshot also carries the store's catalog (the broken-store-flow re-detector) and,
+        # with it, its client.
         "snapshot": {"snapshot_id": ident(64), "taken_at": DT, "orders": [worst_order()] * rc.MAX_SNAPSHOT_ORDERS,
-                     "catalog": worst_catalog()},
+                     "catalog": worst_catalog(), "client_id": TENANT_WORST},
         "pricing": {"vertical": "home_services", "numbers_consented": False, "business_numbers": [],
                     "finding_numbers": []},
         "revenue": {"segments": seg, "fix_segments": seg, "daily": rows, "other_fixes": fixes, "promotions": promos},

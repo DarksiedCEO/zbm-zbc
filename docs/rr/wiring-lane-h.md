@@ -30,6 +30,8 @@ cleanly; every side's tests kept.
      `no_catalog_in_snapshot`; same object now failing another check -> `inconclusive` `entity_has_another_leak`.
    `LeakCategory.BROKEN_STORE_FLOW` already came with Lane A. Pricing: RR-P3 has no class for broken store flows
    (Q-A1), so ESTIMATED gives no figure; MODELED (RR-P2) works for any fix when `revenue` is given.
+   A snapshot with a catalog must carry its `client_id` (as `/stores/snapshot` gives it) and it must be the
+   request's client, else 422 (tester finding LH-T1: another tenant's catalog could otherwise prove a fix).
    Body limit of the re-check route: 21 -> 25 MiB (computed from the model; the catalog is up to 500 products).
 2. **Re-check results in the client report** (`src/rr_report.py`, `devtools/rr_report.py --rechecks FILE`):
    `build_report(scan, rechecks=None)`; with re-checks, a `rechecks` list and a "Re-checks after fixes" section: status
@@ -100,7 +102,8 @@ With the default generator (seed 4242): 9 planted leaks, 6 found exactly (L001-L
 6. Later store read: as 2, at a later time (the store as the person left it)
 
 7. Re-check
-   POST /revenue-recovery/recheck {client_id, finding, fix, snapshot{snapshot_id, taken_at, orders, catalog}}
+   POST /revenue-recovery/recheck {client_id, finding, fix, snapshot{snapshot_id, taken_at, client_id, orders,
+                                  catalog}}
      -> rr_recheck.RecheckService.run (idempotent on finding/fix/snapshot; in-flight lock; caps)
      -> rr_recheck.evaluate -> REDETECTORS["broken-store-flows-v1"] -> agents.broken_store_flows.detect
      -> dollar_range (ESTIMATED) / recovery_reconciler (MODELED) when their inputs are given

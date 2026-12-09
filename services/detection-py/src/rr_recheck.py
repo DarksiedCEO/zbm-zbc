@@ -244,6 +244,10 @@ class RecheckSnapshot(_Strict):
     taken_at: AwareDatetime
     orders: list[SnapshotOrder] = Field(max_length=MAX_SNAPSHOT_ORDERS)
     catalog: StoreCatalog | None = None
+    # Whose store this snapshot is (``/stores/snapshot`` ``client_id``). Required with a catalog (LH-T1): a catalog
+    # read whole is proof a leak is gone, so it must be bound to the tenant whose fix it proves; any given value
+    # must be the request's client (RecheckRequest).
+    client_id: ClientId | None = None
 
     @model_validator(mode="after")
     def _orders_not_after_snapshot(self) -> "RecheckSnapshot":
@@ -310,6 +314,15 @@ class RecheckRequest(_Strict):
     snapshot: RecheckSnapshot
     pricing: Optional[PricingInput] = None
     revenue: Optional[RevenueInput] = None
+
+    @model_validator(mode="after")
+    def _snapshot_is_this_clients(self) -> "RecheckRequest":
+        """A snapshot of another tenant's store never proves this tenant's fix (LH-T1)."""
+        if self.snapshot.catalog is not None and self.snapshot.client_id is None:
+            raise ValueError("a snapshot with a catalog must name its client (snapshot.client_id)")
+        if self.snapshot.client_id is not None and self.snapshot.client_id != self.client_id:
+            raise ValueError("the snapshot is of another client's store")
+        return self
 
 
 class RecheckError(Exception):

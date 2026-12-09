@@ -206,13 +206,14 @@ class StoreRig:
                 "ledger_verify": {"valid": True}, "store_snapshot_id": snap["snapshot_id"],
                 "store_coverage": snap["coverage"]}
 
-    def recheck(self, finding: dict, fix: dict, snap: dict) -> dict:
+    def recheck(self, finding: dict, fix: dict, snap: dict, expect: int = 200) -> dict:
         """POST /revenue-recovery/recheck with the later snapshot exactly as /stores/snapshot gave it."""
         body = {"client_id": CLIENT, "finding": finding, "fix": fix,
                 "snapshot": {"snapshot_id": snap["snapshot_id"], "taken_at": snap["coverage"]["taken_at"],
-                             "orders": snap["orders"], "catalog": snap.get("catalog")}}
+                             "client_id": snap["client_id"], "orders": snap["orders"],
+                             "catalog": snap.get("catalog")}}
         r = self.client.post("/revenue-recovery/recheck", json=body)
-        assert r.status_code == 200, r.text
+        assert r.status_code == expect, r.text
         return r.json()
 
 
@@ -453,3 +454,19 @@ def test_lane_b_offers_no_automatable_option_for_person_decisions(stores, rig, s
     finding = finding_for(rig.scan(rig.read(stores["planted"], T_SCAN)), leak)
     decision = rig.fix_plan(finding)
     assert not any(o["automatable"] for o in decision["plan"]["steps"][0]["options"])
+
+
+def test_a_snapshot_must_be_bound_to_the_client_whose_fix_it_proves(stores, rig):
+    """LH-T1: another tenant's snapshot, or a catalog snapshot that names no client, is refused (422), never fixed."""
+    leak = leak_of(stores["planted"], "only_variant_zero_price")
+    finding = finding_for(rig.scan(rig.read(stores["planted"], T_SCAN)), leak)
+    fix = human_applied_fix(finding, fix_id="fix-bound", steps=ZERO_PRICE_STEPS)
+    later = rig.read(stores[leak["leak_id"]], T_RECHECK)
+    r = rig.recheck(finding, fix, {**later, "client_id": "fake-client-505050"}, expect=422)
+    assert "another client" in json.dumps(r)
+    body = {"client_id": CLIENT, "finding": finding, "fix": fix,
+            "snapshot": {"snapshot_id": later["snapshot_id"], "taken_at": later["coverage"]["taken_at"],
+                         "orders": later["orders"], "catalog": later["catalog"]}}
+    r = rig.client.post("/revenue-recovery/recheck", json=body)
+    assert r.status_code == 422 and "must name its client" in r.text
+    assert rig.recheck_ledger.events == []
