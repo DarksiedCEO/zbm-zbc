@@ -101,7 +101,11 @@ class PythonRules(unittest.TestCase):
         self.assertEqual(py("import requests\nrequests.get(u, timeout=5)\n"), [])
         self.assertEqual(py("from urllib.request import urlopen\nurlopen(u, None, 3)\n"), [])
         self.assertEqual(py("import socket\nsocket.create_connection((h, p), 2)\n"), [])
-        self.assertEqual(py("import httpx\nhttpx.get(u, **kw)\n"), [])
+        self.assertEqual(py("import httpx\nhttpx.get(u, **kw)\n"), ["M8-no-timeout"])    # opaque: fail closed
+        self.assertEqual(py("import httpx\nhttpx.get(u, **{'timeout': 5})\n"), [])
+        self.assertEqual(py("import requests\nwith requests.Session() as s:\n    s.get(u)\n"), ["M8-no-timeout"])
+        self.assertEqual(py("import smtplib\nsmtplib.SMTP('mail.example.com', 587)\n"), ["M8-no-timeout"])
+        self.assertEqual(py("import smtplib\nsmtplib.SMTP('mail.example.com', 587, timeout=10)\n"), [])
 
     def test_m9_shell(self):
         self.assertEqual(py("import subprocess\nsubprocess.run(cmd, shell=True)\n"), ["M9-shell"])
@@ -138,6 +142,69 @@ class PythonRules(unittest.TestCase):
                 self.assertEqual(rules_of(found), ["M14-float-money"])
                 self.assertEqual(found[0].severity, mcc.WARN)
         self.assertEqual(py("from decimal import Decimal\nprice = Decimal('9.99')\nratio = 0.5 * x\n"), [])
+
+
+class RoundOneEvasions(unittest.TestCase):
+    """Forms the tester found in round 1 (Lane G findings): each is now seen; its safe twin is not flagged."""
+
+    def test_indirect_names(self):
+        self.assertEqual(py("import datetime\ngetattr(datetime.datetime, 'utcnow')()\n"), ["M1-naive-utc"])
+        self.assertEqual(py("from datetime import *\ndatetime.utcnow()\n"), ["M1-naive-utc"])
+        self.assertEqual(py("from datetime import datetime\nNOW = datetime.utcnow\n"), ["M1-naive-utc"])
+        self.assertEqual(py("import hashlib\ngetattr(hashlib, 'md5')(b'x')\n"), ["M5-weak-hash"])
+        self.assertEqual(py("from datetime import datetime, UTC\nNOW = datetime.now\nNOW(UTC)\n"), [])
+
+    def test_dynamic_imports(self):
+        self.assertEqual(py("import importlib\nimportlib.import_module('imp')\n"), ["M3-removed-module"])
+        self.assertEqual(py("__import__('distutils.util')\n"), ["M3-removed-module"])
+        self.assertEqual(py("import importlib\nimportlib.import_module('json')\n"), [])
+
+    def test_hash_forms(self):
+        self.assertEqual(py("import hashlib\nhashlib.new(name='md5', data=b'x')\n"), ["M5-weak-hash"])
+        self.assertEqual(py("import hashlib, hmac\nhmac.new(b'k', b'm', digestmod=hashlib.md5)\n"), ["M5-weak-hash"])
+        self.assertEqual(py("import hmac\nhmac.new(b'k', b'm', 'sha1')\n"), ["M5-weak-hash"])
+        self.assertEqual(py("import hashlib, hmac\nhmac.new(b'k', b'm', hashlib.sha256)\n"), [])
+
+    def test_tls_through_names(self):
+        self.assertEqual(py("import requests\nC = False\nrequests.get(u, timeout=5, verify=C)\n"),
+                         ["M7-tls-unverified"])
+        self.assertEqual(py("import requests\nO = {'verify': False}\nrequests.get(u, timeout=5, **O)\n"),
+                         ["M7-tls-unverified"])
+        self.assertEqual(py("import requests\nC = True\nrequests.get(u, timeout=5, verify=C)\n"), [])
+        src = "import httpx\nkw: dict = dict(timeout=5, verify=True)\nkw['x'] = 1\nhttpx.Client(**kw)\n"
+        self.assertEqual(py(src), [])
+
+    def test_local_safeloader_is_not_yaml_safeloader(self):
+        src = "import yaml\nclass SafeLoader(yaml.UnsafeLoader):\n    pass\nyaml.load(s, Loader=SafeLoader)\n"
+        self.assertEqual(py(src), ["M6-unsafe-yaml"])
+
+    def test_random_through_a_local(self):
+        src = "import random\ndef new_session_token():\n    n = random.getrandbits(128)\n    return f'{n:x}'\n"
+        self.assertEqual(py(src), ["M4-insecure-random"])
+        src = "import random\ndef backoff():\n    n = random.random()\n    return n * 2\n"
+        self.assertEqual(py(src), [])
+
+    def test_go_forms(self):
+        dot = 'package x\n\nimport . "math/rand"\n\nfunc NewSecret() int64 { return Int63() }\n'
+        self.assertEqual(rules_of(mcc.check_go("a.go", dot)), ["M22-go-math-rand"])
+        own_line = 'package x\n\nimport mr "math/rand"\n\nfunc NewSessionToken() int64 {\n\tn := mr.Int63()\n' \
+                   '\treturn n\n}\n'
+        self.assertEqual(rules_of(mcc.check_go("a.go", own_line)), ["M22-go-math-rand"])
+        acronym = 'package x\n\nimport r2 "math/rand/v2"\n\nfunc NewAPISecret() uint64 { return r2.Uint64() }\n'
+        self.assertEqual(rules_of(mcc.check_go("a.go", acronym)), ["M22-go-math-rand"])
+        jitter = 'package x\n\nimport mr "math/rand"\n\nfunc Backoff() int {\n\treturn mr.Intn(9)\n}\n'
+        self.assertEqual(mcc.check_go("a.go", jitter), [])
+
+    def test_manifest_forms(self):
+        root = '[workspace]\nmembers = ["a"]\n[workspace.package]\nedition = "2024"\n'
+        member = '[package]\nname = "a"\nedition.workspace = true\n'
+        files = {"ws/Cargo.toml": root}
+        self.assertEqual(mcc.check_cargo_toml("ws/a/Cargo.toml", member, files.get), [])
+        files["ws/Cargo.toml"] = root.replace("2024", "2018")
+        self.assertEqual(rules_of(mcc.check_cargo_toml("ws/a/Cargo.toml", member, files.get)), ["M30-rust-edition"])
+        for rel in ("svc/dev-requirements.txt", "svc/requirements/base.txt", "svc/requirements-dev.txt"):
+            self.assertEqual(mcc._kind(rel), "req", rel)
+        self.assertIsNone(mcc._kind("svc/notes.txt"))
 
 
 class GoRustRules(unittest.TestCase):
@@ -371,6 +438,50 @@ class CommandLine(unittest.TestCase):
         r = self.check()
         self.assertEqual(r.returncode, 1)
         self.assertIn("M0-parse svc/broken.py:1", r.stdout)
+
+    def test_moved_or_renamed_debt_is_not_new(self):
+        (self.repo / "svc" / "old.py").write_text("import requests\n\n\ndef f():\n    pass\n\n\n"
+                                                  "requests.get('http://example.com')\n")
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", "move")
+        g(self.repo, "mv", "svc/old.py", "svc/renamed.py")
+        r = self.check("--strict-allowlist")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        (self.repo / "svc" / "renamed.py").write_text((self.repo / "svc" / "renamed.py").read_text() +
+                                                      "requests.get('http://example.com')\n")
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)        # a copy of debt is new debt
+
+    def test_changed_file_that_cannot_be_checked_fails(self):
+        (self.repo / "svc" / "bad.py").write_bytes(b'"""Caf\xe9."""\n')
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", "bad")
+        run("report", "--repo", str(self.repo), "--write-allowlist", cwd=self.repo)
+        g(self.repo, "commit", "-q", "-am", "record")
+        self.base = g(self.repo, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.check().returncode, 0)
+        self.assertEqual(run("report", "--repo", str(self.repo), cwd=self.repo).returncode, 1)
+        (self.repo / "svc" / "bad.py").write_bytes(b'"""Caf\xe9."""\nimport pickle\npickle.loads(b"")\n')
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("cannot be checked", r.stdout)
+
+    def test_git_missing_fails_closed(self):
+        env = {"PATH": str(Path(sys.executable).parent) if Path(sys.executable).parent != Path("/usr/bin")
+               else "/nonexistent"}
+        r = subprocess.run([sys.executable, "-B", str(CHECKER), "check", "--repo", str(self.repo), "--base",
+                            self.base], capture_output=True, text=True, timeout=60, env=env, check=False)
+        if r.returncode == 0:
+            self.skipTest("a git binary sits next to this interpreter")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_report_lists_stale_entries(self):
+        (self.repo / "svc" / "old.py").write_text("X = 1\n")
+        r = run("report", "--repo", str(self.repo), cwd=self.repo)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("MODERN-STALE", r.stdout)
 
     def test_external_allowlist_for_another_checkout(self):
         other = Path(self._tmp.name) / "allow-copy.json"
