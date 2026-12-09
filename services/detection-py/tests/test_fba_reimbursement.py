@@ -513,7 +513,10 @@ def test_amounts_beyond_the_money_range_never_fail_the_request_and_are_disclosed
     big = "999999999999999.99"
     rows = [refund("rf-1", "2026-09-01", order_id(1), "FAKE-MUG", 2, big),
             refund("rf-2", "2026-09-02", order_id(1), "FAKE-MUG", 2, big),
-            ret("rt-1", "2026-09-03", order_id(1), "FAKE-MUG", 3),
+            # AEGIS round 2 (DOUBLE_SPEND fba_reimbursement.py:361): two refund lines of one SKU are never added up
+            # (they may be partials of the same units): 2 units refunded (the largest single line), 1 returned.
+            # Was "3 returned, 1 of 4 left", which assumed the summing reading the file cannot prove.
+            ret("rt-1", "2026-09-03", order_id(1), "FAKE-MUG", 1),
             refund("rf-3", "2026-09-01", order_id(2), "FAKE-MUG", 1, big),
             refund("rf-4", "2026-09-01", order_id(2), "FAKE-CUP", 1, big),
             adj("adj-1", "2026-09-01", "X00FAKE001", 999_999_999, "lost_warehouse"),
@@ -522,7 +525,7 @@ def test_amounts_beyond_the_money_range_never_fail_the_request_and_are_disclosed
             value("v-1", "FAKE-MUG", big)]
     answer = detect(body(rows))
     found = by_entity(answer)
-    one = found[("amazon_order", order_id(1))]                  # 1 of 4 left: a quarter of 2 x the bound
+    one = found[("amazon_order", order_id(1))]                  # 1 of 2 left: half of one line at the bound
     assert figure(one) == "499999999999999.99" and "$499999999999999.99 refunded for them" in one["cause_description"]
     two = found[("amazon_order", order_id(2))]                  # two SKUs at the bound: the sum is out of range
     assert figure(two) is None and "beyond the money range" in two["cause_description"]

@@ -75,17 +75,25 @@ How each cell is read:
 - Ids (`record_id`, `fnsku`, `amazon_order_id`, `original_reimbursement_id`): the repo's identifier charset
   (`zbm_schema.limits.ID_PATTERN`). `sku`: any text up to 64 characters; shown in finding text as written only when
   it is an identifier, else as `sha256-<16 hex>` (so SKU text never carries a `$` figure, markup or a link).
-- `amazon_order_id` holding an `@` (the shape of an e-mail address, i.e. customer data) is a **422** naming
-  `rows.<n>.amazon_order_id`, never echoing the value, whatever the switch (AEGIS round 1, FBA-T7). Only the `@` is
-  refused at the envelope; any other non-identifier text makes the row unreadable as before (so the route's
-  worst-case body is unchanged). Amazon order ids are digits and dashes (`3-7-7`, from memory).
+- An id cell (`record_id`, `fnsku`, `sku`, `amazon_order_id`, `original_reimbursement_id`) holding an `@` (the
+  shape of an e-mail address, i.e. customer data) is a **422** naming `rows.<n>.<cell>`, never echoing the value,
+  whatever the switch (AEGIS round 1 FBA-T7 for `amazon_order_id`; round 2 T7 residual for every other id cell, so
+  an e-mail never reaches a finding's text or entity id). Only the `@` is refused at the envelope; any other
+  non-identifier text makes the row unreadable as before (so the route's worst-case body is unchanged). Amazon order
+  ids are digits and dashes (`3-7-7`, from memory); no FNSKU, seller SKU or report record id is expected to hold
+  an `@` (unverified for seller SKUs, which merchants choose: a seller SKU with an `@` is refused).
 - **SKU key** (AEGIS round 1, NEW-7 / FBA-T6): every seller SKU and FNSKU is matched under one key in every rule and
   every report: Unicode NFKC, then case-folded (`_fba_rows.sku_key`; cells are already trimmed). **Whether Amazon
-  treats seller SKUs as case-sensitive is UNVERIFIED (needs a docs check).** The key can only make more rows match:
-  a return or reimbursement matched under it is subtracted (hides a finding, never makes one); two recorded values
-  under one key make `sku_values` ambiguous (P3 NOT COVERED); a recorded value whose SKU is spelled differently from
-  the reimbursement's is never used for a figure (`left_out.recorded_value_sku_spelled_differently`). A finding names
-  the FNSKU / SKU as first written (lowest spelling). Order ids are compared exactly.
+  treats seller SKUs or FNSKUs as case-sensitive is UNVERIFIED (needs a docs check).** The key is used for **units
+  and disjointness only**, and can only hide or lower a figure, never make or raise one: a return, found record or
+  reimbursement matched under it is subtracted; refund lines under it are never added up (P2); two recorded values
+  under one key make `sku_values` ambiguous (P3 NOT COVERED). It never supplies **money** across spellings (AEGIS
+  round 2, review `fba_reimbursement.py:263`): P1 uses an amount per unit only when every FNSKU spelling with units
+  left has its own USD cash payment (exact spelling), and then the lowest under the key, so the figure is never
+  above either reading (one FNSKU, or different ones); otherwise UNKNOWN ("Amazon paid cash in the file only for
+  this FNSKU spelled in another letter case"). P3 never uses a recorded value whose SKU is spelled differently from
+  the reimbursement's (`left_out.recorded_value_sku_spelled_differently`). A finding names the FNSKU / SKU as first
+  written (lowest spelling). Order ids are compared exactly.
 - Counts: digits only, up to 9. Amounts: digits with at most two decimals, never negative, at most the money bound.
 - `currency`: compared case-insensitively with `USD`. A non-USD row is read (its units still count) but its money is
   never used (`left_out.not_usd` for refunds; `reimbursement_not_usd` for P3).
@@ -101,6 +109,13 @@ How each cell is read:
   another currency nets the units only, and makes that reimbursement's money **unknown** (no P1 unit amount from it,
   no P3 figure; counted `left_out.reversal_currency_differs` per reversal row and
   `left_out.reimbursement_money_unknown` when P3 leaves it out). AEGIS round 1, FBA-T3 / NEW-1.
+- **Reversal of a reversal** (AEGIS round 2, review `fba_reimbursement.py:197`): a reversal whose original is itself
+  a reversal is **not interpreted** (whether it re-pays or takes back again is unverified). Each such row is counted
+  `left_out.reversal_of_reversal` (no longer mislabelled `reversal_without_original`). The money of the chain's
+  original becomes **unknown** (no P1 amount per unit from it, no P3 figure: `reimbursement_money_unknown`), and
+  its units are the most any reading allows: the original's, minus only the reversals nothing reverses, plus every
+  reversal further down the chain as if it re-paid. More units counted reimbursed can only hide a finding. A chain
+  that never reaches an original in the file (or loops) counts each row as `reversal_without_original`.
 - `reason` of `sku_values`: the basis of the value: `manufacturing_cost`, `replacement_cost`, `sale_price`, `other`.
 
 ## Overlap analysis (done before building)
@@ -120,7 +135,8 @@ Conservative choices that keep them apart (each can only hide a finding, never m
   every "found" unit at any date, also units reimbursed for a loss outside the judged window.
 - P2 subtracts every return received for the order and SKU at any date, and every reimbursement for the order with
   that SKU **or with no SKU**.
-- A reversal whose original is not in the file is ignored (the original keeps counting as reimbursed).
+- A reversal whose original is not in the file is ignored (the original keeps counting as reimbursed); a reversal of
+  a reversal counts the most units any reading allows and makes the money unknown.
 
 Where they could still touch (recorded, not built around): a unit Amazon records as lost **in the returns flow**
 might appear both as a warehouse adjustment and as an unreturned refund; whether Seller Central records it that way
@@ -174,12 +190,15 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   Empty range: NOT COVERED.
 - Per (order, SKU key): left = units refunded (judged) - units received back (all dates) - units reimbursed for
   that order with that SKU or no SKU (net of reversals). Flag the order when any SKU has left >= 1.
-- **Units refunded** (AEGIS round 1, FBA-T1): a unit refunded in several lines is never counted twice. One order
-  sells one SKU at one price, so lines whose amounts per unit differ cannot all be full refunds of different units:
-  only the lines at the **highest** amount per unit add units, and never fewer than the largest single line. Lines
-  that all have one amount per unit add up. **Residual, unverified:** a refund split into equal parts per unit (two
-  lines of $15.00 for one $30.00 unit) cannot be told from two units refunded in full; how Seller Central shows a
-  partial refund is unverified (Q-P4, needs a docs check).
+- **Units refunded** (AEGIS round 1 FBA-T1; round 2 HIGH `DOUBLE_SPEND fba_reimbursement.py:361`): refund lines of
+  one SKU on one order are **never added up**. Units refunded = the **largest single line's quantity**. The file
+  cannot tell several lines for one unit (partial refunds, equal or not: two $15.00 parts, thirty $1.00 parts,
+  15+15+10) from lines for different units, and how Seller Central writes a partial refund is unverified (Q-P4,
+  needs a docs check). Round 1 still added up lines tied at the top amount per unit; one returned unit refunded in
+  parts then got a figure (88 of 200 seeded files, worst $30.00); now always none.
+  **Documented under-claim (accepted):** when the lines really were different units, units are counted low. Two
+  $15.00 lines that were two $15.00 units, one returned: no figure (owed $15.00); neither returned: $15.00 (owed
+  $30.00). Under-claiming is allowed; claiming a unit that was not refunded, or was returned, is not.
 - Figure: per SKU, units left x the **lowest** amount per unit of any judged refund line, rounded down to the cent
   (one line: principal x left / units, as before); summed over the order's SKUs. Never above what was refunded for
   those units, whichever line they were on. **ESTIMATED**, attributed/low, cause UNCERTAIN. Never above the principal refunded on the order
@@ -191,6 +210,11 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   COVERED: the customer returns report holds no row ...", the overall reason starts "partly covered" (never "every
   rule ran"), and the client report marks the check "partly". (NOT COVERED was not chosen: existing tests require
   P2 figures for files whose only refunds have no return rows; founder call, see Q-P6.)
+- **Returns report of other orders only** (AEGIS round 2, info `fba_reimbursement.py:424`): when refunds are judged
+  and **no** return row matches any judged refund (same order and SKU key), the returns report says no more about
+  them than an empty one, so P2 is disclosed the same way: "PARTLY COVERED: no row of the customer returns report is
+  for a judged refund (same order and SKU) ...", overall "partly covered", report "partly". One matching return row
+  is enough for full coverage. The figures are unchanged (honest as "refunded and not seen back").
 - False positives: a refund given deliberately without a return (a seller-granted "returnless" refund, which Amazon
   does not reimburse); a return received under another order id; a return still in transit.
 
@@ -206,7 +230,7 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   recorded value on that basis. The recorded value is the merchant's, not Amazon's: this is the one figure in this
   check that is not bounded by money Amazon moved, only by the merchant's own documented value (question Q-P3).
 - Left out, counted under `reimbursements.left_out`: `reimbursement_not_usd`, `reimbursement_money_unknown`
-  (reversed in another currency), `reimbursement_without_sku`, `no_recorded_value`,
+  (reversed in another currency, or a reversal of it reversed), `reimbursement_without_sku`, `no_recorded_value`,
   `recorded_value_sku_spelled_differently`, `recorded_value_not_usd`, `value_basis_not_compared`, and
   `beyond_money_range` (recorded value x units above the money bound: never a failed request, never silently
   dropped).
@@ -261,14 +285,19 @@ whose `covered` disagrees with them, a finding listed twice, or a scan whose cov
 - `zbm_schema.LeakCategory` gains `fba_reimbursement`, which fails the existing test
   `tests/test_dollar_range.py::test_class_names_are_the_detectors_own` (question Q-P1; the test is not edited).
 
-- **AEGIS round 1 residuals** (Dec 9 2026): (a) equal-part partial refunds are read as separate units (P2 units);
-  (b) a reimbursement that names no order is not subtracted by P2, so P2 and P3 could both touch one unit if Amazon
+- **AEGIS round 1 residuals** (Dec 9 2026; (a) and (d) closed in round 2): (a) ~~equal-part partial refunds are
+  read as separate units~~ closed: lines are never added up (under-claim documented under P2); (b) a reimbursement that names no order is not subtracted by P2, so P2 and P3 could both touch one unit if Amazon
   reimburses a customer-return unit without the order id (pre-existing design; whether Seller Central ever omits it
   is unverified); (c) Q-P5 (P1 + P2 on one unit lost in the returns flow) is **not** closed by the SKU key: P1 is
-  keyed by FNSKU warehouse adjustments and P2 by order refunds, and nothing in the file links the two; (d) only an
-  `@` is refused in `amazon_order_id`; other id cells and `sku` are not checked for e-mail shape. Q-P6: should an
+  keyed by FNSKU warehouse adjustments and P2 by order refunds, and nothing in the file links the two; (d) ~~only
+  `amazon_order_id` refuses an `@`~~ closed: every id cell does. Q-P6: should an
   empty returns report make P2 NOT COVERED instead of partly covered (and should an empty reimbursements report do
   the same for P2)?
+
+- **AEGIS round 2 open states** (Dec 9 2026, recorded, not fixed): Q-P5 unchanged (P1 $7.00 + P2 $30.00 on a file
+  where the lost unit may be the refunded unit; strict-xfail `tests/test_lane_p_aegis_r2.py::test_r2_q_p5_state_recorded`).
+  One loss written under two record ids (overlapping, re-keyed exports) is counted twice (P1 $24.00 = 3 x $8.00);
+  the file cannot tell it from two losses (strict xfail `test_r2_rekeyed_duplicate_adjustment_state_recorded`).
 
 ## Worked example (the planted file)
 

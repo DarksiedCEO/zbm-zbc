@@ -22,7 +22,16 @@ from decimal import Decimal
 from enum import Enum
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from zbm_schema.money import Money
 
@@ -101,15 +110,16 @@ class FbaRow(BaseModel):
     reason: ReasonCell | None = None
     original_reimbursement_id: IdCell | None = None
 
-    @field_validator("amazon_order_id")
+    @field_validator("record_id", "fnsku", "sku", "amazon_order_id", "original_reimbursement_id")
     @classmethod
-    def _order_id_is_not_an_email(cls, value: str | None) -> str | None:
-        """AEGIS round 1, FBA-T7: an Amazon order id is digits and dashes; a cell holding an "@" has the shape of
-        an e-mail address (customer data) and is refused with a 422 naming the field, never echoing the value. Only
-        the "@" is refused here: any other non-identifier text makes the row unreadable (``_fba_rows``), so the
-        route's worst-case body (``request_limits``) is unchanged."""
+    def _id_is_not_an_email(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """AEGIS round 1 FBA-T7 (order id) and round 2 T7 residual (every id cell): no Amazon or seller id this
+        file uses has an "@"; a cell holding one has the shape of an e-mail address (customer data) and is refused
+        with a 422 naming the field, never echoing the value, so it can never reach a finding's entity id or text.
+        Only the "@" is refused here: any other non-identifier text makes the row unreadable (``_fba_rows``), so
+        the route's worst-case body (``request_limits``) is unchanged."""
         if value is not None and "@" in value:
-            raise ValueError("amazon_order_id must be an Amazon order id, not an e-mail address")
+            raise ValueError(f"{info.field_name} must be an identifier, not an e-mail address")
         return value
 
 

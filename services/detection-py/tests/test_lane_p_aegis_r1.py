@@ -115,14 +115,13 @@ def test_t1_two_unequal_lines_of_one_unit_not_returned_claim_at_most_the_lower_l
     assert figures(post(rows), P2) == {oid(1): "10.00"}  # 1 unit; never 30.00 x 2/2 counted as two units
 
 
-def test_t1_equal_lines_still_count_as_separate_units(on):
-    # One price per unit on both lines: read as two units refunded in full (a refund split in equal parts is not
-    # told apart: documented as unverified in the spec). Figure: 1 unit x $15.00.
+def test_t1_equal_lines_are_never_added_up(on):
+    # Changed in AEGIS round 2 (DOUBLE_SPEND fba_reimbursement.py:361): this test used to lock in $15.00 on a unit
+    # that was refunded in two equal $15.00 parts and RETURNED ($0 owed). Units refunded are now the largest single
+    # line's (1), so the returned unit leaves nothing.
     rows = [refunded("f-1", oid(1), "TST-A", 1, "15.00"), refunded("f-2", oid(1), "TST-A", 1, "15.00"),
             returned("r-1", oid(1), "TST-A", 1)]
-    answer = post(rows)
-    assert figures(answer, P2) == {oid(1): "15.00"}
-    assert "lines whose amounts per unit differ" not in cause(answer, P2, oid(1))
+    assert figures(post(rows), P2) == {}
 
 
 def test_t1_a_single_line_keeps_its_exact_share(on):
@@ -237,8 +236,12 @@ def test_new7_fnsku_case_is_one_key_for_p1_so_p1_and_p3_never_share_a_unit(on):
 
 
 def test_new7_fnsku_spellings_merge_and_the_finding_names_the_first_spelling(on):
+    # Changed in AEGIS round 2 (review fba_reimbursement.py:263): was "8.00". The unit left is x00r1e's (X00R1E's
+    # one lost unit is reimbursed); Amazon paid nothing for x00r1e, and X00R1E's $8.00 is never lent to it.
     rows = [lost("a-1", "X00R1E", 1), lost("a-2", "x00r1e", 1), paid("T-1", "X00R1E", 1, 0, "8.00")]
-    assert figures(post(rows), P1) == {"X00R1E": "8.00"}
+    answer = post(rows)
+    assert figures(answer, P1) == {"X00R1E": None}
+    assert "another letter case" in cause(answer, P1, "X00R1E")
 
 
 def test_t6_full_width_and_case_variants_of_a_sku_are_one_key(on):
@@ -314,9 +317,12 @@ def test_t5_an_empty_returns_report_with_no_refund_judged_is_not_a_caveat(on):
     assert answer["coverage"]["why"] == "every rule ran"
 
 
-def test_t5_one_return_row_is_enough(on):
+def test_t5_one_return_row_of_another_order_is_also_partly_covered(on):
+    # Changed in AEGIS round 2 (info fba_reimbursement.py:424, T5 bypass): was "every rule ran". A returns report
+    # whose only row is for another order says no more about the judged refund than an empty one: disclosed alike.
     answer = post([refunded("f-1", oid(1), "TST-A", 1, "30.00"), other_return()])
-    assert answer["coverage"]["why"] == "every rule ran" and figures(answer, P2) == {oid(1): "30.00"}
+    assert answer["coverage"]["why"].startswith("partly covered") and figures(answer, P2) == {oid(1): "30.00"}
+    assert fba.UNMATCHED_RETURNS in answer["coverage"]["checks"][P2]["why"]
 
 
 # ---- FBA-T7: an e-mail address as an order id is a 422 naming the field, never echoing it -------------------------

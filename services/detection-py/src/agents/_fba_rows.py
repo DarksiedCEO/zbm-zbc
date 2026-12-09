@@ -33,12 +33,16 @@ MAX_REASONS_SHOWN = 3
 
 
 def sku_key(text: str) -> str:
-    """The one key every SKU-like text (seller SKU and FNSKU) is matched under, in every rule and every report
-    (AEGIS round 1, NEW-7 / FBA-T6): Unicode NFKC, then case-folded (cells are already trimmed). Whether Amazon
-    treats seller SKUs as case-sensitive is UNVERIFIED (needs a docs check). This key can only make MORE rows match:
-    a return or reimbursement matched under it is subtracted (hides a finding, never makes one); two recorded values
-    under one key make the value report ambiguous (P3 NOT COVERED); and a recorded value whose SKU is spelled
-    differently from the reimbursement's is never used for a figure (``fba_reimbursement``)."""
+    """The one key every SKU-like text (seller SKU and FNSKU) is matched under for UNITS and disjointness, in every
+    rule and every report (AEGIS round 1, NEW-7 / FBA-T6): Unicode NFKC, then case-folded (cells are already
+    trimmed). Whether Amazon treats SKUs or FNSKUs as case-sensitive is UNVERIFIED (needs a docs check). A match
+    under this key can only hide or lower a figure, never make or raise one: a return, found record or
+    reimbursement matched under it is subtracted; several refund lines under it are never added up (P2 counts the
+    largest single line); two recorded values under one key make the value report ambiguous (P3 NOT COVERED). It
+    never supplies MONEY across spellings (AEGIS round 2, ...:263): P1 takes an amount per unit only from
+    reimbursements whose FNSKU is spelled exactly as the units left (``fba_reimbursement._exact_unit``), and P3 never
+    uses a recorded value whose SKU is spelled differently from the reimbursement's
+    (``recorded_value_sku_spelled_differently``)."""
     return unicodedata.normalize("NFKC", text).casefold()
 
 
