@@ -716,3 +716,37 @@ def test_route_judges_unknown_and_null_fields_conservatively(client):
     assert [(f["entity_id"], f["methodology_id"]) for f in fs["findings"]] == [("shopify-variant-1", INV2)]
     assert "is not a value this check knows" in fs["findings"][0]["cause_description"]
     assert INV1 and INV3                                            # imported rule ids stay the spec's names
+
+
+# ---- 10. mutation spot-check survivors (eng-leak-31): tests added for M10 and M13 ---------------------------------
+
+def test_session_contract_a_failed_variant_read_returns_no_variant(tmp_path, monkeypatch):
+    """M10 survivor: ``read_inventory_variants`` itself must return nothing from a read that failed on page two (its
+    docstring's contract), not only build_inventory downstream."""
+    from store_connector.config import Secret
+    monkeypatch.setattr(m, "INVENTORY_VARIANTS_PAGE_SIZE", 2)
+    vs = [vnode(1, 11, available=-1), vnode(2, 12, available=-1), vnode(3, 13, available=-1)]
+    fake = InventoryShopify(orders=[], variants=vs)
+    fake.variant_pages = _two_pages(
+        lambda i, v: {"pageInfo": {"hasNextPage": True, "endCursor": "c:2"}, "nodes": vs[:2]}, None)
+    clock = Clock()
+    session = sc.ShopifySession("acme-store", deadline_s=60.0, transport=fake.transport, monotonic=clock.monotonic,
+                                sleep=clock.sleep, inventory_reads=True)
+    session.use_static_token(Secret(TOKEN))
+    session.preflight()
+    read = session.read_inventory_variants(max_cost_points=10_000.0)
+    assert read.failed == "STORE_RESPONSE_INVALID" and read.variants == [] and read.truncated_by is None
+
+
+@pytest.mark.parametrize("status", ["DRAFT", "ARCHIVED", "UNLISTED", "SOME_FUTURE_STATUS"])
+def test_any_status_but_active_is_not_on_sale_online(tmp_path, status):
+    """M13 survivor: only ACTIVE (with an Online Store URL) is 'on sale online'; any other status, known or not, gives
+    no INV-1 / INV-3 (spec, Inputs table). INV-T4 asks for the unknown ones to be counted as well."""
+    svc, _ = _store(tmp_path, [order(1, lines=[line(1, 1)])],
+                    [vnode(1, 11, available=0, in_collection=True, status=status),
+                     vnode(2, 12, available=0, policy="CONTINUE", incoming=[0], status=status),
+                     vnode(3, 13, available=0, in_collection=True)])
+    svc.sync("acme")
+    snap = _snap(svc)
+    assert [r["variant_id"] for r in snap["inventory"]["variants"]] == ["shopify-variant-3"]
+    assert snap["coverage"]["inventory"]["variants_offered_online"] == 1
