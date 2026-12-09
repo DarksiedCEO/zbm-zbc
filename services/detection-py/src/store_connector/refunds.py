@@ -27,6 +27,8 @@ from .translate import _usd
 AGENT_ID = "refund-anomalies-v1"
 COVERAGE_WHY = ("every order read, with its refunded total, its line items' ordered and current quantities and its "
                 "discount codes; no customer is read, so repeat refunders cannot be checked")
+TOO_LARGE_WHY = ("the refund records of this read would not fit the snapshot size limit, so they were left out; "
+                 "the other checks have their data")
 
 
 class _LeftOut(Exception):

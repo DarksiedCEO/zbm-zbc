@@ -143,8 +143,10 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
 - The window is the orders read (creation date within the lookback), not refund dates; a refund recorded on an older
   order is outside it, and a recent order may still be refunded after the read.
 - Snapshot size: with the switch on, the snapshot also carries one record per order read (at most 1,000, up to 50
-  lines each). An extreme store can exceed the 7 MiB snapshot cap; the sync then fails closed with
-  `STORE_SNAPSHOT_TOO_LARGE` (nothing partial is served).
+  lines each). If the records would push the snapshot over its 7 MiB cap (about 48 lines per order on average at
+  1,000 orders), they are dropped whole: `refund-anomalies-v1` is listed NOT COVERED with the reason, the coverage
+  note's `refunds` counts carry `records_dropped: snapshot_size_limit`, and the other checks keep their data (RF-2,
+  tester round 2). Nothing partial is served: the records are all there or none are.
 - Multi-currency stores: only USD orders are read.
 
 ## Worked example (the planted fixture)

@@ -22,6 +22,7 @@ from agents import refund_anomalies as ra
 from conftest import TEST_SERVICE_TOKEN
 from safety.hallucination_check import check as hallucination_check
 from store_connector import shopify_models as m
+from store_connector.reasons import StoreError
 from store_connector.refunds import translate_refunds
 from store_connector.service import StoreService, refund_checks_enabled
 from zbm_schema import EvidenceClass, LeakCategory, labels_exceed_evidence
@@ -423,3 +424,33 @@ def test_rf1_one_order_counts_once_per_code_whatever_the_spellings():
     assert ra.detect(two(_code_store(4, base_hits=0)), client_id="acme") == []       # 4 refunded orders, not 8
     (f,) = ra.detect(two(_code_store(6)), client_id="acme")
     assert "6 of 20 paid orders" in f.cause_description and "(10 of 100)" in f.cause_description
+
+
+# ---- round 2 ---------------------------------------------------------------------------------------------------
+
+def test_rf2_records_that_do_not_fit_are_dropped_and_the_check_is_not_covered(tmp_path, monkeypatch):
+    import store_connector.service as svc_mod
+    off = _service(tmp_path, rfx.planted(), enabled=False)
+    off.sync("acme")
+    plain = off.snapshot("acme")
+    monkeypatch.setattr(svc_mod, "MAX_SNAPSHOT_BYTES", len(plain) + 2000)
+    on = _service(tmp_path, rfx.planted(), enabled=True)
+    on.sync("acme")
+    snap = json.loads(on.snapshot("acme"))
+    assert "refunds" not in snap and snap["orders"] == json.loads(plain)["orders"]
+    assert snap["coverage"]["agents"][ra.AGENT_ID]["covered"] is False
+    assert "size limit" in snap["coverage"]["agents"][ra.AGENT_ID]["why"]
+    assert snap["coverage"]["refunds"]["records_dropped"] == "snapshot_size_limit"
+    done = [e for e in on._ledger.events if e["event_type"] == "rr_store_read_completed"]
+    assert done[0]["payload"]["refunds"]["records_dropped"] == "snapshot_size_limit"
+    scan = {"scan_id": "1" * 32, "client_id": "acme", "data_source": f"shopify:{snap['snapshot_id']}",
+            "as_of": NOW.isoformat(), "findings": [], "overlapping_claims": {}, "non_live_data_source": False,
+            "ledger_events_created": 2, "ledger_events_already_present": 0, "ledger_verify": {"valid": True},
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+    md = rr_report.render_markdown(rr_report.build_report(scan))
+    assert "| Refund anomalies | NOT COVERED — the refund records of this read would not fit" in md
+    monkeypatch.setattr(svc_mod, "MAX_SNAPSHOT_BYTES", len(plain) - 1)       # without refunds it does not fit either
+    still = _service(tmp_path, rfx.planted(), enabled=True)
+    with pytest.raises(StoreError) as e:
+        still.sync("acme")
+    assert e.value.code == "STORE_SNAPSHOT_TOO_LARGE"

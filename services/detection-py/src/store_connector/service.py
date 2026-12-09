@@ -20,8 +20,9 @@
 Refund checks (docs/rr/refund-anomalies.md): only when the service was built with ``refund_checks_enabled``
 (environment ``RR_STORE_REFUND_CHECKS_ENABLED=1``; default off). No new scope and no new query field: the orders
 already read are also turned into refund records (``store_connector.refunds``); the snapshot gains a ``refunds``
-list, the coverage note a ``refunds`` count object and ``refund-anomalies-v1`` as covered. Off, the snapshot is
-exactly as before.
+list, the coverage note a ``refunds`` count object and ``refund-anomalies-v1`` as covered. If the records would
+push the snapshot over its size cap they are dropped and the check is listed NOT COVERED with the reason (the other
+checks keep their data). Off, the snapshot is exactly as before.
 
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
@@ -52,6 +53,7 @@ from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .refunds import AGENT_ID as REFUNDS_AGENT_ID
 from .refunds import COVERAGE_WHY as REFUNDS_COVERAGE_WHY
+from .refunds import TOO_LARGE_WHY as REFUNDS_TOO_LARGE_WHY
 from .refunds import translate_refunds
 from .shopify_client import ShopifySession
 from .translate import agent_coverage, translate
@@ -80,6 +82,8 @@ class Snapshot:
     shop: str
     credential: object          # the StaticTokenRef / ClientCredentialsRef (file references, never a secret)
     approval_ref: str
+    # docs/rr/refund-anomalies.md: the refund counts the coverage note carries (None when the switch is off)
+    refund_counts: Optional[dict] = None
 
 
 def _registration(conn: Connection) -> tuple:
@@ -294,8 +298,8 @@ class StoreService:
                 "requests": st.requests, "pages": st.pages, "cost_points": round(st.cost_points, 2),
                 "throttle_waits": st.throttle_waits, "granted_scopes": st.granted_scopes,
                 "truncated_by": read.truncated_by}
-        if refunds is not None:
-            done["refunds"] = refunds[1]
+        if snap.refund_counts is not None:
+            done["refunds"] = snap.refund_counts
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -344,19 +348,38 @@ class StoreService:
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agent_coverage(),
                     "customer_data": "none collected: no customer, name, email, phone, address or IP was requested"}
-        hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
-                  "coverage": coverage}
+        order_json = [o.model_dump(mode="json") for o in orders]
+        refund_counts = None
+        snapshot_id, body = self._encode(conn, coverage, order_json, None)
         if refunds is not None:
             records, refund_counts = refunds
-            coverage["agents"][REFUNDS_AGENT_ID] = {"covered": True, "why": REFUNDS_COVERAGE_WHY}
-            coverage["refunds"] = refund_counts
-            hashed["refunds"] = [r.model_dump(mode="json") for r in records]
-        digest = hashlib.sha256(_canonical(hashed)).hexdigest()
-        snapshot_id = f"snap-{digest[:24]}"
-        body = _canonical({**hashed, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE})
+            with_refunds = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
+                                                   {"covered": True, "why": REFUNDS_COVERAGE_WHY}},
+                            "refunds": refund_counts}
+            full_id, full = self._encode(conn, with_refunds, order_json, [r.model_dump(mode="json") for r in records])
+            if len(full) <= MAX_SNAPSHOT_BYTES:
+                snapshot_id, body = full_id, full
+            else:
+                # RF-2 (tester, round 2): turning the refund check on never costs the store its other checks. When the
+                # records do not fit, they are dropped and the check is listed NOT COVERED with the reason.
+                refund_counts = {**refund_counts, "records_dropped": "snapshot_size_limit"}
+                dropped = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
+                                                  {"covered": False, "why": REFUNDS_TOO_LARGE_WHY}},
+                           "refunds": refund_counts}
+                snapshot_id, body = self._encode(conn, dropped, order_json, None)
         if len(body) > MAX_SNAPSHOT_BYTES:
             raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
-                        credential=conn.credential, approval_ref=conn.approval.approval_ref)
+                        credential=conn.credential, approval_ref=conn.approval.approval_ref,
+                        refund_counts=refund_counts)
+
+    @staticmethod
+    def _encode(conn: Connection, coverage: dict, order_json: list, refund_json: Optional[list]) -> tuple[str, bytes]:
+        """(snapshot_id, body). The id hashes client, orders, coverage and, when present, the refund records."""
+        hashed = {"client_id": conn.client_id, "orders": order_json, "coverage": coverage}
+        if refund_json is not None:
+            hashed["refunds"] = refund_json
+        snapshot_id = f"snap-{hashlib.sha256(_canonical(hashed)).hexdigest()[:24]}"
+        return snapshot_id, _canonical({**hashed, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE})
 
 
