@@ -14,7 +14,7 @@ from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from .limits import Id
+from .limits import HANDLE_PATTERN, Id
 from .money import Money
 
 MAX_CATALOG_PRODUCTS = 500
@@ -25,7 +25,6 @@ MAX_CATALOG_MENU_ITEMS = 500
 MENU_ITEM_TITLE_MAX_CHARS = 64
 MAX_MENU_DEPTH = 3
 MAX_PRODUCTS_COUNT = 10**9
-HANDLE_PATTERN = r"^[a-z0-9][a-z0-9-]*$"
 HANDLE_MAX_CHARS = 128
 
 Handle = Annotated[str, StringConstraints(min_length=1, max_length=HANDLE_MAX_CHARS, pattern=HANDLE_PATTERN)]
@@ -42,6 +41,19 @@ MENU_ITEM_ID_PATTERN = r"^shopify-menu-item-[0-9]{1,20}$"
 TARGET_ID_PATTERN = r"^shopify-(product|collection)-[0-9]{1,20}$"
 
 
+def _id(prefix: str, pattern: str):
+    """An Id with its own prefix pattern and its exact longest length (prefix + 20 digits), so the detect route's
+    body limit is not sized for 64-character ids that cannot occur."""
+    return Annotated[Id, StringConstraints(max_length=len(prefix) + 20, pattern=pattern)]
+
+
+ProductId = _id("shopify-product-", PRODUCT_ID_PATTERN)
+VariantId = _id("shopify-variant-", VARIANT_ID_PATTERN)
+CollectionId = _id("shopify-collection-", COLLECTION_ID_PATTERN)
+MenuItemId = _id("shopify-menu-item-", MENU_ITEM_ID_PATTERN)
+TargetId = _id("shopify-collection-", TARGET_ID_PATTERN)
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -49,7 +61,7 @@ class _Strict(BaseModel):
 class CatalogVariant(_Strict):
     """One variant: whether the storefront sells it, at what price, and what happens when it is out of stock."""
 
-    variant_id: Annotated[Id, StringConstraints(pattern=VARIANT_ID_PATTERN)]
+    variant_id: VariantId
     available_for_sale: bool
     price_usd: Money
     inventory_policy: InventoryPolicy
@@ -58,7 +70,7 @@ class CatalogVariant(_Strict):
 class CatalogProduct(_Strict):
     """One product. ``variants_complete`` is false when the product has more variants than were read."""
 
-    product_id: Annotated[Id, StringConstraints(pattern=PRODUCT_ID_PATTERN)]
+    product_id: ProductId
     handle: Optional[Handle] = None
     status: ProductStatus
     online_store_published: bool
@@ -77,7 +89,7 @@ class CatalogProduct(_Strict):
 
 
 class CatalogCollection(_Strict):
-    collection_id: Annotated[Id, StringConstraints(pattern=COLLECTION_ID_PATTERN)]
+    collection_id: CollectionId
     handle: Optional[Handle] = None
     products_count: int = Field(ge=0, le=MAX_PRODUCTS_COUNT)
     products_count_exact: bool
@@ -86,13 +98,13 @@ class CatalogCollection(_Strict):
 class CatalogMenuItem(_Strict):
     """One navigation link, flattened from its menu (``depth`` 1 is a top-level item)."""
 
-    menu_item_id: Annotated[Id, StringConstraints(pattern=MENU_ITEM_ID_PATTERN)]
+    menu_item_id: MenuItemId
     menu_handle: Optional[Handle] = None
     title: MenuItemTitle
     type: MenuItemType
     depth: int = Field(ge=1, le=MAX_MENU_DEPTH)
     # shopify-product-<n> / shopify-collection-<n> for PRODUCT / COLLECTION items whose resourceId parsed; else None
-    target_id: Optional[Annotated[Id, StringConstraints(pattern=TARGET_ID_PATTERN)]] = None
+    target_id: Optional[TargetId] = None
 
 
 class StoreCatalog(_Strict):

@@ -21,6 +21,12 @@ type StoreSnapshot struct {
 	DataSource string          `json:"data_source"`
 	Orders     []Order         `json:"orders"`
 	Coverage   json.RawMessage `json:"coverage"`
+	// Catalog is the store's minimised catalog and navigation (Lane A,
+	// docs/rr/broken-store-flows.md), present only when detection-py read
+	// it (the PROPOSED ADR 0020 catalog amendment, off by default). The
+	// orchestrator does not interpret it: it is passed, unchanged, to
+	// /agents/broken-store-flows/detect, which validates it.
+	Catalog json.RawMessage `json:"catalog,omitempty"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -104,6 +110,11 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 		return nil, fmt.Errorf("%w: %d orders", ErrBadSnapshot, len(snap.Orders))
 	case len(snap.Coverage) == 0 || snap.Coverage[0] != '{':
 		return nil, fmt.Errorf("%w: coverage missing", ErrBadSnapshot)
+	case len(snap.Catalog) > 0 && snap.Catalog[0] != '{' && string(snap.Catalog) != "null":
+		return nil, fmt.Errorf("%w: catalog is not an object", ErrBadSnapshot)
+	}
+	if string(snap.Catalog) == "null" {
+		snap.Catalog = nil
 	}
 	var cov struct {
 		Agents map[string]struct {

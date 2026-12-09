@@ -62,7 +62,7 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
 - **Not evaluated:** a `PRODUCT`/`COLLECTION` item with a null or malformed `resourceId` (counted in
   `menu_items_unresolved`; whether Shopify keeps such a link working is not documented).
 
-### BSF-2 Navigation link to an empty collection (`bsf_empty_collection_link`, entity `menu_item`)
+### BSF-2 Navigation link to an empty collection (`bsf_empty_collection`, entity `menu_item`)
 
 - **Inputs:** menu items of type `COLLECTION`; the target collection's `productsCount`.
 - **Rule:** the target collection was read, its count is `0` and its precision is `EXACT`.
