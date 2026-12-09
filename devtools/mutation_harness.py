@@ -167,6 +167,7 @@ class RunConfig:
     nice: int
     killed_codes: frozenset[int]
     fail_under: float | None = None
+    partial_report: Path | None = None
 
 
 # --------------------------------------------------------------------------------------------------- generation
@@ -626,9 +627,20 @@ def execute(cfg: RunConfig) -> dict[str, object]:
             status = classify(run, cfg.killed_codes)
             outcomes.append(_outcome(m, status, run, cfg))
             _progress(f"[{n}/{len(chosen)}] {status:8s} {m.operator:12s} {cfg.target}:{m.line} {run.seconds} s")
+            if cfg.partial_report is not None:
+                partial = _report(cfg, gen, scoped, chosen, outcomes, baseline, stale, out_of_scope_equivalents,
+                                  sha_before, _sha256(target_path), lock_wait, complete=False)
+                write_json(cfg.partial_report, partial)
     sha_after = _sha256(target_path)
     return _report(cfg, gen, scoped, chosen, outcomes, baseline, stale, out_of_scope_equivalents,
                    sha_before, sha_after, lock_wait)
+
+
+def write_json(path: Path, data: dict[str, object]) -> None:
+    """Write a report atomically (a reader never sees half a file)."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _progress(message: str) -> None:
@@ -637,7 +649,7 @@ def _progress(message: str) -> None:
 
 def _report(cfg: RunConfig, gen: Generated, scoped: list[Mutant], chosen: list[Mutant], outcomes: list[Outcome],
             baseline: TestRun, stale: list[str], out_of_scope_eq: list[str], sha_before: str, sha_after: str,
-            lock_wait: float) -> dict[str, object]:
+            lock_wait: float, complete: bool = True) -> dict[str, object]:
     """Assemble the JSON report (deterministic apart from timings and output tails)."""
     counts = {k: 0 for k in ("killed", "survived", "timeout", "error", "equivalent")}
     violations = []
@@ -658,7 +670,8 @@ def _report(cfg: RunConfig, gen: Generated, scoped: list[Mutant], chosen: list[M
     if cfg.fail_under is not None and (score is None or score < cfg.fail_under):
         failures.append(f"score {score} is under --fail-under {cfg.fail_under}")
     return {
-        "schema": REPORT_SCHEMA, "harness_version": HARNESS_VERSION, "python": sys.version.split()[0],
+        "schema": REPORT_SCHEMA, "harness_version": HARNESS_VERSION, "complete": complete,
+        "python": sys.version.split()[0],
         "target": cfg.target, "target_sha256": sha_before, "target_unchanged": sha_before == sha_after,
         "root": str(cfg.root), "copies": cfg.copies, "workdir": cfg.workdir, "test_cmd": cfg.test_cmd,
         "env": cfg.env, "timeout_seconds": cfg.timeout, "nice": cfg.nice, "lock": cfg.lock_path,
@@ -767,6 +780,7 @@ def build_config(a: argparse.Namespace) -> RunConfig:
         max_mutants=a.max_mutants, seed=a.seed, lines=_parse_lines(a.lines or []), operators=ops,
         equivalents=load_equivalents(a.equivalents), lock_path=a.lock, lock_timeout=a.lock_timeout,
         nice=a.nice, killed_codes=codes, fail_under=a.fail_under,
+        partial_report=Path(a.report + ".partial") if a.report else None,
     )
 
 
@@ -792,7 +806,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--lines", action="append", help="N or N-M (repeatable): only mutants starting there")
     run.add_argument("--operators", help=f"comma list from {','.join(OPERATORS)}")
     run.add_argument("--equivalents", help="JSON file of equivalent mutants with reasons")
-    run.add_argument("--report", help="write the JSON report here")
+    run.add_argument("--report", help="write the JSON report here (<report>.partial is kept up to date while running)")
     run.add_argument("--summary", help="write the human summary here (it is also printed)")
     run.add_argument("--lock", default=DEFAULT_LOCK)
     run.add_argument("--lock-timeout", type=float, default=7200.0)
@@ -830,7 +844,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     text = summarize(report)
     if a.report:
-        Path(a.report).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        write_json(Path(a.report), report)
+        Path(a.report + ".partial").unlink(missing_ok=True)
     if a.summary:
         Path(a.summary).write_text(text, encoding="utf-8")
     sys.stdout.write(text)

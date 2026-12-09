@@ -210,6 +210,10 @@ class FullToyRun(unittest.TestCase):
         self.assertEqual(self.report["target_sha256"], self.sha_before)
         self.assertFalse(list(self.toy.root.rglob("__pycache__")), "bytecode written into the source tree")
 
+    def test_final_report_is_complete_and_the_partial_file_is_gone(self) -> None:
+        self.assertIs(self.report["complete"], True)
+        self.assertFalse((self.toy.out / "report.json.partial").exists())
+
 
 class Equivalents(unittest.TestCase):
     """The equivalent-mutant list: reasons required, a killed or stale entry fails the run."""
