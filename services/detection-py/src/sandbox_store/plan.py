@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from store_connector.shop_domain import ShopDomainError, shop_handle
 
@@ -108,8 +108,8 @@ class _Steps:
         self.items: list[dict] = []
         self._keys: set[str] = set()
 
-    def add(self, key: str, operation: str, variables: dict, captures: Optional[dict] = None,
-            errors_path: Optional[str] = None) -> None:
+    def add(self, key: str, operation: str, variables: dict, captures: dict | None = None,
+            errors_path: str | None = None) -> None:
         if key in self._keys:
             raise PlanRefused(f"duplicate step {key!r}: the store holds two objects with one handle")
         self._keys.add(key)
@@ -230,7 +230,7 @@ def _menus(steps: _Steps, store: sm.StoreSnapshot, products: list[sm.Product]) -
 
 
 def build_plan(store: sm.StoreSnapshot, history: sm.StoreHistory, target_shop: object,
-               sources: Optional[dict] = None) -> dict:
+               sources: dict | None = None) -> dict:
     """The plan for loading ``store`` (and reproducing ``history``) into the allowed sandbox shop. Pure."""
     target = check_target(target_shop)
     _require_fake(store, history)

@@ -32,8 +32,8 @@ import random
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Mapping, Optional
 
 from store_connector import shopify_models as connector_models
 
@@ -115,7 +115,7 @@ class _VariantSpec:
     tracked: bool = True
     quantity: int = 25
     policy: str = "DENY"
-    compare_at_cents: Optional[int] = None
+    compare_at_cents: int | None = None
 
 
 @dataclass
@@ -143,8 +143,8 @@ class _MenuItemSpec:
     key: str
     title: str
     type: str
-    target: Optional[str] = None
-    url: Optional[str] = None
+    target: str | None = None
+    url: str | None = None
 
 
 @dataclass
@@ -152,7 +152,7 @@ class _Plant:
     """A planted leak (``kind`` set) or control (``kind`` None), by spec keys."""
 
     subtype: str
-    kind: Optional[str]
+    kind: str | None
     why: str
     products: list[str] = field(default_factory=list)
     variant_options: list[tuple[str, str]] = field(default_factory=list)
@@ -230,7 +230,7 @@ class _Plan:
             return self.collections[key]
         return self.collections[self.rng.choice(("fake-new-arrivals", "fake-best-sellers", "fake-gifts"))]
 
-    def menu_item(self, title: str, type_: str, target: Optional[str] = None, url: Optional[str] = None,
+    def menu_item(self, title: str, type_: str, target: str | None = None, url: str | None = None,
                   footer: bool = False) -> _MenuItemSpec:
         """A new menu item in the main (or footer) menu."""
         item = _MenuItemSpec(key=f"mi-{len(self.main_menu) + len(self.footer_menu):03d}", title=title,

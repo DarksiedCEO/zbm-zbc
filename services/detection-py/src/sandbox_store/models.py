@@ -16,7 +16,7 @@ Money is a ``Decimal`` written as a string with two decimals, never a float. Eve
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -70,7 +70,7 @@ class Variant(_Strict):
     sku: str = Field(min_length=1, max_length=64)
     title: str = Field(min_length=1, max_length=255)
     price: str = Field(pattern=MONEY_PATTERN)
-    compareAtPrice: Optional[str] = Field(default=None, pattern=MONEY_PATTERN)
+    compareAtPrice: str | None = Field(default=None, pattern=MONEY_PATTERN)
     availableForSale: bool
     inventoryPolicy: InventoryPolicy
     inventoryQuantity: int = Field(ge=0, le=10**6)
@@ -105,11 +105,11 @@ class Product(_Strict):
     requiresSellingPlan: bool
     sellingPlanGroupsCount: Count
     publishedOnOnlineStore: bool
-    publishedAt: Optional[AwareDatetime] = None
+    publishedAt: AwareDatetime | None = None
     # Shopify's Product.onlineStoreUrl: set only when the product is visible on the Online Store (read by the
     # catalog read path proposed in the broken-store-flows lane). Here: ACTIVE and published -> a URL under the fake
     # shop's example.com host, otherwise null.
-    onlineStoreUrl: Optional[str] = Field(default=None, pattern=r"^https://[a-z0-9-]+\.example\.com/products/[a-z0-9-]+$")
+    onlineStoreUrl: str | None = Field(default=None, pattern=r"^https://[a-z0-9-]+\.example\.com/products/[a-z0-9-]+$")
     productOptions: list[ProductOption] = Field(min_length=1, max_length=3)
     variants: list[Variant] = Field(min_length=1, max_length=100)
 
@@ -143,8 +143,8 @@ class MenuItem(_Strict):
     id: str = Field(pattern=GID_PATTERN)
     title: str = Field(min_length=1, max_length=255)
     type: MenuItemType
-    url: Optional[str] = Field(default=None, max_length=2048)
-    resourceId: Optional[str] = Field(default=None, pattern=GID_PATTERN)
+    url: str | None = Field(default=None, max_length=2048)
+    resourceId: str | None = Field(default=None, pattern=GID_PATTERN)
     tags: list[str] = Field(max_length=10)
     items: list["MenuItem"] = Field(max_length=50)
 
@@ -216,8 +216,8 @@ class EntityRef(_Strict):
 
     type: Literal["Product", "ProductVariant", "Collection", "MenuItem"]
     id: str = Field(pattern=GID_PATTERN)
-    handle: Optional[str] = None
-    sku: Optional[str] = None
+    handle: str | None = None
+    sku: str | None = None
 
 
 class LeakRecord(_Strict):
