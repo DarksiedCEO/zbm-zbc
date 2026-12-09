@@ -94,8 +94,10 @@ def _probe(out_path: str, with_rules: str) -> None:
     clock = Clock()
     original_init = service_mod.StoreService.__init__
 
+    ledger = MemoryLedger()
+
     def init_with_fakes(self, **kw):
-        kw.update(connections_file=p, ledger=MemoryLedger(), transport=fake.transport, monotonic=clock.monotonic,
+        kw.update(connections_file=p, ledger=ledger, transport=fake.transport, monotonic=clock.monotonic,
                   sleep=clock.sleep, now=lambda: NOW, compliance=AllowCompliance())
         original_init(self, **kw)
 
@@ -114,6 +116,8 @@ def _probe(out_path: str, with_rules: str) -> None:
     result["snapshot_sha256"] = hashlib.sha256(s.content).hexdigest()
     result["snapshot_len"] = len(s.content)
     result["snapshot_keys"] = sorted(json.loads(s.content)) if s.status_code == 200 else []
+    done = [e for e in ledger.events if e["event_type"] == "rr_store_read_completed"]
+    result["ledger_completed_keys"] = sorted(done[0]["payload"]) if done else []
     result["queries_sent"] = sorted({b["query"] for b in fake.graphql_bodies})
     from store_connector import shopify_models as m
     result["orders_query_constant"] = m.ORDERS_QUERY
@@ -165,6 +169,18 @@ def test_switch_off_snapshot_bytes_are_mains(tmp_path, value):
     assert got["snapshot_sha256"] == MAIN_SNAPSHOT_SHA256, got
 
 
+MAIN_LEDGER_COMPLETED_KEYS = sorted([
+    "sync_id", "client_id", "platform", "shop", "api_version", "credential_kind", "approval_ref", "requested_at",
+    "snapshot_id", "snapshot_sha256", "orders_read", "orders_analysed", "requests", "pages", "cost_points",
+    "throttle_waits", "granted_scopes", "truncated_by"])
+
+
+@pytest.mark.parametrize("value", [None, "0"])
+def test_switch_off_ledger_completion_payload_has_mains_fields(tmp_path, value):
+    got = _run_probe(tmp_path, value)
+    assert got["ledger_completed_keys"] == MAIN_LEDGER_COMPLETED_KEYS
+
+
 def test_switch_off_with_rules_configured_snapshot_bytes_are_mains(tmp_path):
     """Rules written into the client's connection entry change nothing while the switch is off."""
     got = _run_probe(tmp_path, None, with_rules="1")
@@ -198,5 +214,5 @@ def test_switch_off_matches_mains_own_tree_byte_for_byte(tmp_path):
     got = _run_probe(tmp_path, None)
     assert want["orders_query_constant"] == MAIN_QUERY and want["snapshot_sha256"] == MAIN_SNAPSHOT_SHA256
     for k in ("sync_status", "snapshot_status", "snapshot_sha256", "snapshot_len", "queries_sent",
-              "orders_query_constant"):
+              "orders_query_constant", "ledger_completed_keys"):
         assert got[k] == want[k], k
