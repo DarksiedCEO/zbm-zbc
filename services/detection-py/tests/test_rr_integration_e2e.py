@@ -4,8 +4,11 @@
   a fake Shopify Admin API serving that store (tests/_sandbox_admin)  -> POST /stores/sync, POST /stores/snapshot
   the routes orchestrator-go RunFullScan calls, catalog step included -> findings
   devtools/sandbox_store.py grade                                     -> findings == manifest, expected misses listed
-  a dry-run fix record a person applied (LANE B SEAM, below)
-  devtools/sandbox_store.py generate --repair L00n                    -> the later store
+  Lane B: POST /revenue-recovery/fix-plans (decision, then a chosen automatable option) -> /approve (approval token
+  from RR_FIX_APPROVAL_TOKEN_FILE) -> a person applies the plan in the admin (tests/_sandbox_admin.apply_by_hand)
+  -> /applied, which answers ``recheck_fix`` (Lane C's FixRecord)
+  for a finding whose fix is a person's decision (a price, a dead link to a deleted product): a hand-applied record,
+  and devtools/sandbox_store.py generate --repair L00n                -> the later store
   POST /stores/sync + /stores/snapshot -> POST /revenue-recovery/recheck -> fixed / not_fixed / recurred
   devtools/rr_report.py SCAN.json --rechecks RECHECKS.json            -> the client report shows the re-check
 
@@ -29,11 +32,13 @@ from fastapi.testclient import TestClient
 import api
 import rr_recheck
 import rr_report
-from _sandbox_admin import admin_catalog, admin_orders, load_store
+from _sandbox_admin import admin_catalog, admin_orders, apply_by_hand, load_store, write_store
 from _store_fakes import (CATALOG_SCOPES, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn,
                           write_connections, write_secret)
 from agents import broken_store_flows as bsf
 from conftest import TEST_SERVICE_TOKEN
+from rr_fix.gate import ENV_TOKEN_FILE, HEADER as APPROVAL_HEADER, ApprovalGate
+from rr_fix.service import FixPlanService
 from sandbox_store.grade import EXPECTED_MISSES, entity_id, grade
 from store_connector.service import StoreService
 
@@ -42,6 +47,7 @@ SEED = 4242
 CLIENT = "fake-client-4242"
 SHOP = "acme-store"
 AUTH = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
+APPROVAL = "approval-TESTONLY-lane-h-not-a-secret"
 # Every generated order is dated 2026-09-01..2026-11-30 (sandbox_store.generator BASE_INSTANT + 90 days), so the
 # store reads happen after them; all are in the past, as the re-check route requires.
 T_SCAN = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
@@ -108,7 +114,52 @@ class StoreRig:
         monkeypatch.setattr(api, "STORE", self.service)
         self.recheck_ledger = MemoryLedger()
         monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=self.recheck_ledger))
+        # Lane B's fixer exactly as api.py builds it, its approval secret read from RR_FIX_APPROVAL_TOKEN_FILE; the
+        # clock is the rig's, so approval and applied times line up with the store reads.
+        gate = ApprovalGate.from_env({ENV_TOKEN_FILE: write_secret(tmp_path, "approval.token", APPROVAL)},
+                                     TEST_SERVICE_TOKEN)
+        self.fix_ledger = MemoryLedger()
+        monkeypatch.setattr(api, "FIXER", FixPlanService(store=api._HeldSnapshots(), ledger=self.fix_ledger,
+                                                         gate=gate, now=lambda: self.now))
         self.client = TestClient(api.app, headers=AUTH)
+
+    def fix_plan(self, finding: dict, choices: dict | None = None) -> dict:
+        """POST /revenue-recovery/fix-plans: the decision plan, or with ``choices`` the change plan."""
+        body = {"client_id": CLIENT, "finding_id": finding["finding_id"], **({"choices": choices} if choices else {})}
+        r = self.client.post("/revenue-recovery/fix-plans", json=body)
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    def approve(self, plan: dict) -> dict:
+        """POST /revenue-recovery/fix-plans/approve with the approval token."""
+        r = self.client.post("/revenue-recovery/fix-plans/approve",
+                             json={"client_id": CLIENT, "plan_id": plan["plan_id"], "plan_sha256": plan["plan_sha256"],
+                                   "approver": "op-andre"}, headers={APPROVAL_HEADER: APPROVAL})
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    def applied(self, plan: dict, at: datetime) -> dict:
+        """POST /revenue-recovery/fix-plans/applied: a person says they made every change; answers recheck_fix."""
+        self.now = at
+        r = self.client.post("/revenue-recovery/fix-plans/applied",
+                             json={"client_id": CLIENT, "plan_id": plan["plan_id"], "plan_sha256": plan["plan_sha256"],
+                                   "step_keys": [s["idempotency_key"] for s in plan["steps"]],
+                                   "applied_by": "op-0002", "applied_at": at.isoformat()},
+                             headers={APPROVAL_HEADER: APPROVAL})
+        assert r.status_code == 201, r.text
+        return r.json()["recheck_fix"]
+
+    def fix_through_lane_b(self, finding: dict, option: str) -> tuple[dict, dict]:
+        """(the approved change plan, its recheck_fix) for ``option``, through Lane B's routes, applied at T_APPLIED."""
+        decision = self.fix_plan(finding)
+        assert decision["state"] == "draft"
+        options = {o["option_id"]: o for o in decision["plan"]["steps"][0]["options"]}
+        assert options[option]["automatable"], options[option]
+        chosen = self.fix_plan(finding, {"s1": option})
+        assert chosen["state"] == "ready", chosen
+        plan = chosen["plan"]
+        self.approve(plan)
+        return plan, self.applied(plan, T_APPLIED)
 
     def read(self, store_dir: Path, at: datetime) -> dict:
         """POST /stores/sync then /stores/snapshot for the store in ``store_dir`` as it is at ``at``."""
@@ -181,14 +232,12 @@ def finding_for(scan: dict, leak: dict) -> dict:
     return found
 
 
-# ---------------------------------------------------------------------------------------- LANE B SEAM
+# ---------------------------------------------------------------------------------------- hand-applied record
 def human_applied_fix(finding: dict, *, fix_id: str, steps: list[str]) -> dict:
-    """A dry-run fix record a person applied by hand in the store's admin (ADR 0020: ZBM never writes to a store).
-
-    LANE B SEAM: in the wired system this record is the ``recheck_fix`` that Lane B's
-    ``POST /revenue-recovery/fix-plans/applied`` answers after an approved change plan (branch
-    claude/rr-fix-1-20261208, not merged tonight). It has exactly Lane C's ``FixRecord`` shape, so it plugs in here
-    unchanged; until then the record is supplied directly, as a person recording a hand-applied fix would."""
+    """A dry-run fix record a person applied by hand in the store's admin (ADR 0020: ZBM never writes to a store),
+    for findings whose fix Lane B leaves to a person's decision (no automatable option: set a price, repoint or
+    remove a link to a deleted product, restock). Same shape as Lane B's ``recheck_fix`` (Lane C's FixRecord); the
+    automatable cases go through Lane B's routes instead (``StoreRig.fix_through_lane_b``)."""
     return {"fix_id": fix_id, "finding_id": finding["finding_id"], "mode": "dry_run", "plan_steps": steps,
             "applied_by_human": True, "applied_by": "op-0001",
             "applied_at": T_APPLIED.isoformat().replace("+00:00", "Z")}
@@ -347,3 +396,60 @@ def test_catalog_cut_short_is_inconclusive_never_fixed(stores, rig):
     later = {**later, "catalog": {**later["catalog"], "menus_complete": False}}
     out = rig.recheck(finding, human_applied_fix(finding, fix_id="fix-short", steps=["Publish it."]), later)
     assert (out["status"], out["reason"]) == ("inconclusive", "catalog_incomplete")
+
+
+# ---------------------------------------------------------------------------------------- 3. through Lane B
+LANE_B_CASES = [("menu_item_to_draft_product", "set_status_active"),
+                ("single_variant_sold_out", "allow_backorder"),
+                ("single_variant_sold_out", "unpublish_product"),
+                ("all_variants_sold_out", "allow_backorder")]
+
+
+@pytest.mark.parametrize("subtype,option", LANE_B_CASES)
+def test_lane_b_plan_approve_apply_then_recheck_fixed(stores, rig, tmp_path, subtype, option):
+    leak = leak_of(stores["planted"], subtype)
+    scan = rig.scan(rig.read(stores["planted"], T_SCAN))
+    finding = finding_for(scan, leak)
+    plan, fix = rig.fix_through_lane_b(finding, option)
+    assert fix["fix_id"] == plan["plan_id"] and fix["finding_id"] == finding["finding_id"]
+    assert fix["mode"] == "dry_run" and fix["applied_by_human"] is True
+    assert {e["event_type"] for e in rig.fix_ledger.events} >= {"rr_fix_plan_created", "rr_fix_plan_approved",
+                                                                "rr_fix_plan_applied_by_human"}
+    after = write_store(apply_by_hand(load_store(stores["planted"]), plan), tmp_path / "after")
+    later = rig.read(after, T_RECHECK)
+    out = rig.recheck(finding, fix, later)
+    assert (out["status"], out["reason"]) == ("fixed", "leak_absent_catalog_read_whole"), out
+    later_scan = rig.scan(later)
+    assert finding["finding_id"] not in {f["finding_id"] for f in later_scan["findings"]}
+    md = rr_report.render_markdown(rr_report.build_report(later_scan, [out]))
+    assert f"Fix `{plan['plan_id']}`" in md and "**fixed — the leak was not found again" in md
+
+
+def test_lane_b_fix_recorded_but_not_made_is_not_fixed_and_comes_back_as_recurred(stores, rig, tmp_path):
+    leak = leak_of(stores["planted"], "menu_item_to_draft_product")
+    scan = rig.scan(rig.read(stores["planted"], T_SCAN))
+    finding = finding_for(scan, leak)
+    plan, fix = rig.fix_through_lane_b(finding, "set_status_active")
+    after = write_store(apply_by_hand(load_store(stores["planted"]), plan), tmp_path / "after")
+    fixed = rig.recheck(finding, fix, rig.read(after, T_RECHECK))
+    assert fixed["status"] == "fixed"
+    back = rig.recheck(finding, fix, rig.read(stores["planted"], T_LATER))    # someone set it back to DRAFT
+    assert (back["status"], back["recurred_after_snapshot_id"]) == ("recurred", fixed["snapshot_id"])
+
+
+def test_lane_b_applied_but_store_unchanged_is_not_fixed(stores, rig):
+    leak = leak_of(stores["planted"], "all_variants_sold_out")
+    scan = rig.scan(rig.read(stores["planted"], T_SCAN))
+    finding = finding_for(scan, leak)
+    _plan, fix = rig.fix_through_lane_b(finding, "allow_backorder")
+    out = rig.recheck(finding, fix, rig.read(stores["planted"], T_RECHECK))
+    assert (out["status"], out["reason"]) == ("not_fixed", "leak_present_after_fix")
+
+
+@pytest.mark.parametrize("subtype", ["only_variant_zero_price", "one_of_many_variants_zero_price",
+                                     "menu_item_to_deleted_product"])
+def test_lane_b_offers_no_automatable_option_for_person_decisions(stores, rig, subtype):
+    leak = leak_of(stores["planted"], subtype)
+    finding = finding_for(rig.scan(rig.read(stores["planted"], T_SCAN)), leak)
+    decision = rig.fix_plan(finding)
+    assert not any(o["automatable"] for o in decision["plan"]["steps"][0]["options"])

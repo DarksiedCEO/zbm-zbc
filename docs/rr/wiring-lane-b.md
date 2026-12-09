@@ -154,9 +154,9 @@ deployment the detection caller must also be scoped to `rr_fix` in `LEDGER_CALLE
 `applied` answers `recheck_fix` in Lane C's `FixRecord` shape: `fix_id` (= `plan_id`, 46 chars, within Lane C's
 64-char `Ref`), `finding_id`, `mode: "dry_run"`, `plan_steps` (one line per change, at most 500 chars, at most 32),
 `applied_by_human: true`, `applied_by`, `applied_at`. After a later `/stores/sync`, the caller posts it with the
-finding and the new snapshot to `POST /revenue-recovery/recheck`. Open on Lane C's side: `REDETECTORS` has no entry
-for `broken-store-flows-v1` yet, and its `RecheckSnapshot` carries orders, not a catalog, so a broken-store-flow fix
-re-checks `inconclusive detector_not_on_build` until Lane C adds a catalog re-detector. Nothing calls these routes
+finding and the new snapshot to `POST /revenue-recovery/recheck`. Closed by Lane H (docs/rr/wiring-lane-h.md): `RecheckSnapshot`
+carries the snapshot's `catalog` and `REDETECTORS` has `broken-store-flows-v1`, so an applied plan re-checks `fixed`,
+`not_fixed` or `recurred` (tests/test_rr_integration_e2e.py drives this lane's routes into the re-check). Nothing calls these routes
 yet (orchestrator-go has no fix step).
 
 ## Tests
