@@ -363,3 +363,40 @@ def test_lane_c_other_tenant_may_reuse_ids_without_conflict():
     r2 = c.post(c.scenario("not_fixed", fix_id="fix-m-reuse", snapshot_id="snap-m-reuse", client_id=c.OTHER_TENANT))
     assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
     assert c.status_of(r2.json()) == "not_fixed"
+
+
+# --- round 2 (after builder df9e38c) ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("field", ["currency", "currency_code"])
+def test_lane_c_line_item_in_another_currency_is_refused_not_counted_as_usd(field, ledger):
+    body = c.scenario("fixed", fix_id="fix-m-li-ccy")
+    for o in body["snapshot"]["orders"]:
+        for li in o["line_items"]:
+            li[field] = "EUR"
+    r = c.post(body)
+    assert r.status_code in (409, 422), (r.status_code, r.text[:300])
+    assert ledger.events == {}
+
+
+def test_lane_c_discount_in_another_currency_is_refused(ledger):
+    body = c.scenario("fixed", fix_id="fix-m-disc-ccy")
+    body["snapshot"]["orders"][-1]["discounts"] = [{"code": "SAVE5", "amount_off_usd": "5.00", "currency": "EUR"}]
+    r = c.post(body)
+    assert r.status_code in (409, 422), (r.status_code, r.text[:300])
+    assert ledger.events == {}
+
+
+def test_lane_c_fix_applied_in_the_future_is_refused():
+    body = c.scenario("fixed", fix_id="fix-m-fut-fix", applied_at="2099-01-01T00:00:00Z")
+    assert c.post(body).status_code == 422
+
+
+def test_lane_c_cart_that_synced_late_is_not_called_recurred():
+    first = c.post(c.scenario("fixed", fix_id="fix-m-sync", snapshot_id="snap-m-sync-1"))
+    assert c.status_of(first.json()) == "fixed"
+    # S2 holds an unrecovered cart placed BEFORE S1 was taken (it reached the store late): S1 missed it.
+    late_cart = c.order("lc-4001", "2026-08-06T10:00:00Z", "abandoned_cart", price="15.15")
+    r = c.post(c.scenario("recurred_second", fix_id="fix-m-sync", snapshot_id="snap-m-sync-2",
+                          orders=c.ORDERS_FIXED + [late_cart]))
+    assert r.status_code == 200, r.text
+    assert c.status_of(r.json()) != "recurred"
