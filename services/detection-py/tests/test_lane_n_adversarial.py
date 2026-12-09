@@ -181,6 +181,14 @@ def test_sf1_lines_add_per_order_and_unlisted_codes_ignored(api_client):
     assert got == {oid(1): ("ship_below_floor", "ESTIMATED", "20.50")}      # 5.50 + 15.00
 
 
+def test_sf1_evidence_names_only_the_lines_below_their_floor(api_client):
+    """A line exactly at its floor is not below it and must not be cited as evidence."""
+    r = detect(api_client, [rec(1, ship=[("std", "6.50", "6.50"), ("exp", "10.00", "10.00")])])
+    (f,) = r.json()["findings"]
+    assert f["recoverable_value"]["amount_usd"] == "5.00"
+    assert "'exp'" in f["cause_description"] and "'std'" not in f["cause_description"]
+
+
 @pytest.mark.parametrize("r", [
     rec(1, ship=[]),                                              # local pickup / digital: no shipping line
     rec(1, ship=[("digital", "0.00", "0.00")]),                   # a zero rate not on the paid list
