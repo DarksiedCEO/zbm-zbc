@@ -1,0 +1,32 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "6658555443a54c015bbe03e5b134a90edefc2361",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/chargeback_leaks.py",
+   "src/store_connector/chargebacks.py",
+   "src/zbm_schema/chargebacks.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_chargeback_leaks.py",
+   "tests/test_chargeback_leaks_tester.py",
+   "tests/test_lane_o_aegis_r1.py",
+   "tests/test_lane_o_aegis_r2.py",
+   "tests/_chargeback_fixtures.py",
+   "tests/_store_fakes.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
