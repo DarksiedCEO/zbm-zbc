@@ -95,8 +95,11 @@ class FrontDesk:
         self._events: dict[tuple[str, str], list[tuple[str, dict]]] = {}
         self._sends: dict[str, dict] = {}
         self._results: dict[str, dict] = {}
-        self._last_text: dict[tuple[str, str], int] = {}
+        # per (client, number): send id -> when it counts as a text (its allow decision, or its delivery)
+        self._texts: dict[tuple[str, str], dict[str, int]] = {}
         self._textbacks: dict[str, dict] = {}
+        # per missed_call_id: serialises every check-then-write of that text-back, with or without a readable number
+        self._textback_locks: dict[str, threading.RLock] = {}
         self._pending: dict[tuple[str, str], str] = {}     # (client, number) -> missed_call_id deferred
         # per (client, number): the latest time stamped by this service on a received event or a send. Every later
         # receipt or send is stamped no earlier, so a clock that steps back can never put a send before an opt-out
@@ -131,12 +134,11 @@ class FrontDesk:
             if d["decision"] == "allow":
                 # an allowed send counts as a text from the moment it is decided, whatever the provider later says,
                 # so a racing or retried missed call never texts the number again inside 5 minutes (finding F-05)
-                self._last_text[key] = max(self._last_text.get(key, d["t"]), d["t"])
+                self._count_text(key, d["send_id"], d["t"])
         elif kind == "send_result":
             self._results[d["send_id"]] = d
             if d["result"] == "sent":
-                key = (d["client_id"], d["number"])
-                self._last_text[key] = max(self._last_text.get(key, d["t"]), d["t"])
+                self._count_text((d["client_id"], d["number"]), d["send_id"], d["t"])
         elif kind == "textback":
             self._textbacks[d["missed_call_id"]] = d
             key = (d["client_id"], d.get("number") or "")
@@ -146,6 +148,10 @@ class FrontDesk:
                 del self._pending[key]
         for listener in self.listeners:
             listener(rec)
+
+    def _count_text(self, key: tuple[str, str], send_id: str, t: int) -> None:
+        texts = self._texts.setdefault(key, {})
+        texts[send_id] = max(texts.get(send_id, t), t)
 
     def _append(self, kind: str, rid: str, data: dict, at: Optional[int] = None):
         """Append and index under the lock; StoreClosed when the owner closed or the log cannot be written. ``at``
@@ -170,6 +176,13 @@ class FrontDesk:
         number). Re-entrant: a text-back holds it across its whole read-decide-send, and the send takes it again."""
         with self._lock:
             return self._key_locks.setdefault((client, number), threading.RLock())
+
+    def textback_lock(self, mcid: str) -> threading.RLock:
+        """The lock that serialises one text-back (one missed_call_id): its "already held?" check and its record
+        write happen under it, whether or not the caller's number is readable. Lock order: text-back, then number,
+        then the front-desk lock."""
+        with self._lock:
+            return self._textback_locks.setdefault(mcid, threading.RLock())
 
     @property
     def closed(self) -> bool:
@@ -399,27 +412,43 @@ class FrontDesk:
         """The text-back for a missed call or a transfer that fell back (callers already checked)."""
         started = time.monotonic()
         mcid = body["missed_call_id"]
-        with self._lock:
-            held = self._textbacks.get(mcid)
-        if held is not None:
-            return dict(self._public_textback(held), duplicate=True)
         client = self._client(body["client_id"])
         out = self._textback_attempt(client, mcid, body, client_cfg, attempt=1)
-        out["latency_ms"] = round((time.monotonic() - started) * 1000, 3)
+        if not out["duplicate"]:
+            out["latency_ms"] = round((time.monotonic() - started) * 1000, 3)
         return out
 
+    def textback_retry(self, body: dict, client_cfg: Optional[dict], attempt: int) -> dict:
+        """Attempt ``attempt`` (2, 3, ...) of a text-back whose attempt ``attempt - 1`` is on file as
+        ``send_failed``: consent, the repeat rule and quiet hours are all read again now, and the attempt is recorded
+        under its own id (``<missed_call_id>#<attempt>``). Anything else on file (a later attempt, another action)
+        is answered from the record as a duplicate. The caller (the transfer tick) owns the bound and the backoff."""
+        mcid = body["missed_call_id"]
+        client = self._client(body["client_id"])
+        with self.textback_lock(mcid):
+            with self._lock:
+                held = self._textbacks.get(mcid)
+            if held is None:
+                return self._textback_attempt(client, mcid, body, client_cfg, attempt=1)
+            if held["action"] != "send_failed" or held["attempt"] != attempt - 1:
+                return dict(self._public_textback(held), duplicate=True)
+            return self._textback_attempt(client, mcid, body, client_cfg, attempt)
+
     def _textback_attempt(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int) -> dict:
-        """One text-back attempt. With a readable caller the number's lock is held from the first read (pending,
-        last text, consent) to the send, so concurrent missed calls from one caller text at most once (F-05)."""
+        """One text-back attempt. The text-back's own lock is held from the "already held?" check to the record, so
+        two requests for one missed_call_id (a gateway retry, a transfer result and a tick) decide once, even with no
+        readable number. With a readable caller the number's lock is held too, from the first read (pending, last
+        text, consent) to the send, so concurrent missed calls from one caller text at most once (F-05)."""
         number = ck.normalise_number(body.get("caller_id"))
-        if number is None:
-            return self._textback_unlocked(client, mcid, body, cfg, attempt)
-        with self.key_lock(client, number):
+        with self.textback_lock(mcid):
             with self._lock:
                 held = self._textbacks.get(mcid)
             if held is not None and held["attempt"] >= attempt:
                 return dict(self._public_textback(held), duplicate=True)
-            return self._textback_unlocked(client, mcid, body, cfg, attempt)
+            if number is None:
+                return self._textback_unlocked(client, mcid, body, cfg, attempt)
+            with self.key_lock(client, number):
+                return self._textback_unlocked(client, mcid, body, cfg, attempt)
 
     def _textback_unlocked(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int) -> dict:
         now_dt = self.clock.now()
@@ -435,7 +464,7 @@ class FrontDesk:
                 pending = self._pending.get((client, number))
             if pending is not None and pending != mcid:
                 return self._textback_record(base, "do_not_send", "text_already_pending")
-        since = self._since_last_text(client, number, now)
+        since = self._since_last_text(client, number, now, self._own_failed_sends(mcid, attempt))
         record = {"missed_call_id": mcid, "caller_id": body.get("caller_id"), "line_type": body.get("line_type"),
                   "recipient_time_zone": body.get("recipient_time_zone"), "seconds_since_last_text_to_number": since}
         d = textback.decide(record, now=now_dt, opted_out=lambda n: self.blocked(client, n),
@@ -456,22 +485,45 @@ class FrontDesk:
         action = "sent" if sent.result == "sent" else "send_refused" if sent.decision != "allow" else "send_failed"
         return self._textback_record(base, action, sent.reason or sent.result)
 
-    def _since_last_text(self, client: str, number: Optional[str], now: int) -> Optional[int]:
+    def _own_failed_sends(self, mcid: str, attempt: int) -> frozenset[str]:
+        """The send ids of this text-back's earlier attempts whose provider result is on file as not delivered
+        (``failed`` or ``not_wired``). Only those are left out of the repeat rule for a retry: an allowed send whose
+        result is unknown still counts as a text (F-05, fail closed)."""
+        ids = (f"tb-{mcid}-{k}" for k in range(1, attempt))
+        with self._lock:
+            return frozenset(i for i in ids if self._results.get(i, {}).get("result") in ("failed", "not_wired"))
+
+    def _since_last_text(self, client: str, number: Optional[str], now: int,
+                         exclude: frozenset[str] = frozenset()) -> Optional[int]:
         if number is None:
             return None
         with self._lock:
-            last = self._last_text.get((client, number))
-        return None if last is None else max(0, now - last)
+            times = [t for sid, t in self._texts.get((client, number), {}).items() if sid not in exclude]
+        return None if not times else max(0, now - max(times))
 
     def _textback_record(self, base: dict, action: str, reason: str) -> dict:
         data = dict(base, action=action, reason=reason)
+        rid = f"{base['missed_call_id']}#{base['attempt']}"
         try:
-            self._append("textback", f"{base['missed_call_id']}#{base['attempt']}", data)
+            self._append("textback", rid, data)
         except StoreClosed:
             raise FrontDeskError(503, "FD_STORE_CLOSED") from None
         except IdConflict:
-            raise FrontDeskError(409, "FD_EVENT_ID_REUSED") from None
+            # the id is the text-back and its attempt, never a clock reading: a record already under it for the same
+            # text-back (same client and number) is that attempt's answer, so it is returned, not refused
+            held = self._held_textback(rid)
+            if held is None or any(held.get(k) != data.get(k) for k in ("missed_call_id", "client_id", "number",
+                                                                          "attempt")):
+                raise FrontDeskError(409, "FD_EVENT_ID_REUSED") from None
+            return dict(self._public_textback(held), duplicate=True)
         return self._public_textback(data)
+
+    def _held_textback(self, rid: str) -> Optional[dict]:
+        try:
+            rec = self.log.get("textback", rid)
+        except StoreClosed:
+            raise FrontDeskError(503, "FD_STORE_CLOSED") from None
+        return None if rec is None else rec["data"]
 
     @staticmethod
     def _public_textback(d: dict) -> dict:
