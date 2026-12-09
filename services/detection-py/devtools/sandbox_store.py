@@ -6,7 +6,7 @@ usage:
                                              [--leak KIND=COUNT ...] [--no-controls]
   python3 devtools/sandbox_store.py plan --store DIR --shop ra4p-patbtc-gs.myshopify.com --out PLAN.json
 
-``generate`` writes DIR/store.json, DIR/history.json and DIR/manifest.json (fake data; same seed, same bytes).
+``generate`` writes DIR/store.json, history.json, manifest.json and orders.json (fake data; same seed, same bytes).
 ``plan`` writes a JSON plan of Shopify Admin GraphQL operations for the one approved sandbox shop. Neither command
 opens a network connection or executes anything against Shopify. Exit 0 on success, 2 when refused or invalid.
 """

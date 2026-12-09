@@ -55,7 +55,7 @@ def gen_cli(*argv: str) -> int:
 def test_same_seed_gives_byte_identical_files(tmp_path):
     for name in ("a", "b"):
         assert gen_cli("generate", "--seed", "77", "--out", str(tmp_path / name)) == 0
-    for file in ("store.json", "history.json", "manifest.json"):
+    for file in ("store.json", "history.json", "manifest.json", "orders.json"):
         assert (tmp_path / "a" / file).read_bytes() == (tmp_path / "b" / file).read_bytes()
 
 
@@ -438,3 +438,35 @@ def test_cli_end_to_end_as_a_process(tmp_path):
     refused = run("plan", "--store", str(tmp_path / "store"), "--shop", "evil.myshopify.com",
                   "--out", str(tmp_path / "bad.json"))
     assert refused.returncode == 2 and not (tmp_path / "bad.json").exists()
+
+
+def test_online_store_url_only_on_visible_products(store_dir):
+    store, history, _ = _load(store_dir)
+    for p in [*store["products"], *history["deletedProducts"]]:
+        visible = p["status"] == "ACTIVE" and p["publishedOnOnlineStore"]
+        assert (p["onlineStoreUrl"] is not None) == visible, p["handle"]
+        if visible:
+            assert p["onlineStoreUrl"] == f"https://{store['shop']['primaryDomainHost']}/products/{p['handle']}"
+
+
+def test_orders_json_loads_through_the_fixture_pool_loader(store_dir, monkeypatch):
+    import fixtures_loader
+    store, _, manifest = _load(store_dir)
+    monkeypatch.setattr(fixtures_loader, "_FIXTURES_DIR", store_dir)
+    orders = fixtures_loader.load_orders()
+    assert [o.order_id for o in orders] == [f"shopify-order-{o['legacyResourceId']}" for o in store["orders"]]
+    assert manifest["orders_sha256"] == canonical.sha256_hex((store_dir / "orders.json").read_bytes())
+    for order, node in zip(orders, store["orders"]):
+        lines = [(li["sku"], Decimal(li["originalUnitPriceSet"]["shopMoney"]["amount"]), li["quantity"])
+                 for li in node["lineItems"]["nodes"]]
+        assert [(li.sku, li.unit_price_usd, li.quantity) for li in order.line_items] == lines
+
+
+@pytest.mark.parametrize("name", ["store.json", "history.json", "manifest.json", "orders.json"])
+def test_plan_never_overwrites_a_generator_file(tmp_path, name, capsys):
+    assert gen_cli("generate", "--seed", "9", "--out", str(tmp_path / "s")) == 0
+    before = (tmp_path / "s" / name).read_bytes()
+    target = tmp_path / "s" / "." / name
+    assert gen_cli("plan", "--store", str(tmp_path / "s"), "--shop", SHOP, "--out", str(target)) == 2
+    assert "output refused" in capsys.readouterr().err
+    assert (tmp_path / "s" / name).read_bytes() == before

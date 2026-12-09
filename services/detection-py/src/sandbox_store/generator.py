@@ -1,12 +1,14 @@
 """Deterministic fake store with planted BROKEN STORE FLOW leaks (Lane D, piece 1).
 
-``generate(config)`` returns the three files as canonical bytes; ``write_store(config, out_dir)`` writes them:
+``generate(config)`` returns the four files as canonical bytes; ``write_store(config, out_dir)`` writes them:
 
 - ``store.json``    the store as a reader sees it: products with variants, collections, menus, one location, and
                     orders in the exact shape of ``store_connector.shopify_models.OrderNode``;
 - ``history.json``  products that were linked from a menu and then deleted (the loader needs them to reproduce
                     the dead link; a read of the store cannot see them, so a detector must not read this file);
-- ``manifest.json`` the ground truth: every planted leak and every planted look-alike (control) with its ids.
+- ``manifest.json`` the ground truth: every planted leak and every planted look-alike (control) with its ids;
+- ``orders.json``   the same orders in the shared fixture pool format (``fixtures/orders.json``), so
+                    ``fixtures_loader.load_orders`` reads them when pointed at the output directory.
 
 Same config, same bytes: one ``random.Random(seed)`` drives every choice, ids are assigned in a fixed order, time
 comes from a fixed base instant (never the wall clock) and the JSON is canonical. Money is integer cents until it is
@@ -32,10 +34,11 @@ import random
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Mapping, Optional
 
 from store_connector import shopify_models as connector_models
+from store_connector.translate import translate
 
 from . import canonical
 from . import models as sm
@@ -115,7 +118,7 @@ class _VariantSpec:
     tracked: bool = True
     quantity: int = 25
     policy: str = "DENY"
-    compare_at_cents: Optional[int] = None
+    compare_at_cents: int | None = None
 
 
 @dataclass
@@ -143,8 +146,8 @@ class _MenuItemSpec:
     key: str
     title: str
     type: str
-    target: Optional[str] = None
-    url: Optional[str] = None
+    target: str | None = None
+    url: str | None = None
 
 
 @dataclass
@@ -152,7 +155,7 @@ class _Plant:
     """A planted leak (``kind`` set) or control (``kind`` None), by spec keys."""
 
     subtype: str
-    kind: Optional[str]
+    kind: str | None
     why: str
     products: list[str] = field(default_factory=list)
     variant_options: list[tuple[str, str]] = field(default_factory=list)
@@ -230,7 +233,7 @@ class _Plan:
             return self.collections[key]
         return self.collections[self.rng.choice(("fake-new-arrivals", "fake-best-sellers", "fake-gifts"))]
 
-    def menu_item(self, title: str, type_: str, target: Optional[str] = None, url: Optional[str] = None,
+    def menu_item(self, title: str, type_: str, target: str | None = None, url: str | None = None,
                   footer: bool = False) -> _MenuItemSpec:
         """A new menu item in the main (or footer) menu."""
         item = _MenuItemSpec(key=f"mi-{len(self.main_menu) + len(self.footer_menu):03d}", title=title,
@@ -403,7 +406,7 @@ def _variant_record(ids: _Ids, spec: _ProductSpec, v: _VariantSpec, sku: str) ->
             "selectedOptions": [{"name": spec.option_name, "value": v.option_value}]}
 
 
-def _product_record(ids: _Ids, rng: random.Random, spec: _ProductSpec, position: int) -> dict:
+def _product_record(ids: _Ids, rng: random.Random, spec: _ProductSpec, position: int, host: str) -> dict:
     gid, legacy = ids.gid("Product")
     published_at = None
     if spec.published:
@@ -414,6 +417,8 @@ def _product_record(ids: _Ids, rng: random.Random, spec: _ProductSpec, position:
             "requiresSellingPlan": spec.requires_plan,
             "sellingPlanGroupsCount": {"count": 0, "precision": "EXACT"},
             "publishedOnOnlineStore": spec.published, "publishedAt": published_at,
+            "onlineStoreUrl": (f"https://{host}/products/{spec.key}"
+                               if spec.published and spec.status == "ACTIVE" else None),
             "productOptions": [{"name": spec.option_name,
                                 "values": [{"name": v.option_value} for v in spec.variants]}],
             "variants": variants}
@@ -438,7 +443,7 @@ class _Built:
     skus: dict[str, list[str]]
 
 
-def _materialize(plan: _Plan) -> _Built:
+def _materialize(plan: _Plan, host: str) -> _Built:
     """The store's records. Product order is shuffled before ids are given, so ids do not reveal what was planted."""
     ids = _Ids()
     gids: dict[str, str] = {}
@@ -449,7 +454,7 @@ def _materialize(plan: _Plan) -> _Built:
     products, deleted = [], []
     for position, key in enumerate(keys, 1):
         spec = plan.products[key]
-        record = _product_record(ids, plan.rng, spec, position)
+        record = _product_record(ids, plan.rng, spec, position, host)
         gids[key] = record["id"]
         skus[key] = []
         for variant, vspec in zip(record["variants"], spec.variants):
@@ -588,11 +593,24 @@ def _counts(store: dict, history: dict, leaks: list[dict], controls: list[dict])
 
 @dataclass(frozen=True)
 class GeneratedStore:
-    """The three files as canonical bytes."""
+    """The four files as canonical bytes."""
 
     store_json: bytes
     history_json: bytes
     manifest_json: bytes
+    orders_json: bytes
+
+
+def _fixture_orders(orders: list[dict]) -> list[dict]:
+    """The store's orders in the shared fixture pool format (``fixtures/orders.json``, read by
+    ``fixtures_loader.load_orders``): the store connector's own ``translate`` turns each ``OrderNode`` into a
+    ``zbm_schema.Order``; every one must be analysed (none excluded) or generation fails."""
+    nodes = [connector_models.OrderNode.model_validate_json(json.dumps(o)) for o in orders]
+    analysed, counts = translate(nodes)
+    if counts["orders_excluded"]:
+        raise ConfigError(f"generated orders were excluded by the connector: {counts['orders_excluded']}")
+    return [{"_fixture_note": "FAKE order generated by sandbox_store.generator (ZBM Lane D).",
+             **order.model_dump(mode="json")} for order in analysed]
 
 
 def generate(config: GeneratorConfig) -> GeneratedStore:
@@ -602,7 +620,7 @@ def generate(config: GeneratorConfig) -> GeneratedStore:
     client, shop = _fake_parties(rng, config.seed)
     plan = _Plan(rng)
     _plant_all(plan, config)
-    built = _materialize(plan)
+    built = _materialize(plan, shop["primaryDomainHost"])
     orders = _orders(rng, built, config.orders)
     store = {"_fixture_note": FIXTURE_NOTE, "format": sm.STORE_FORMAT, "seed": config.seed, "client": client,
              "shop": shop, **built.catalog, "orders": orders}
@@ -612,25 +630,30 @@ def generate(config: GeneratorConfig) -> GeneratedStore:
     sm.StoreSnapshot.model_validate_json(store_bytes)
     sm.StoreHistory.model_validate_json(history_bytes)
     leaks, controls = _plant_records(built, plan, orders)
+    orders_bytes = canonical.dumps(_fixture_orders(orders))
     manifest = {"_fixture_note": FIXTURE_NOTE + " Ground truth for graders: never give it to a detector.",
                 "format": sm.MANIFEST_FORMAT, "leak_family": sm.LEAK_FAMILY, "seed": config.seed,
                 "config": config.as_record(), "store_sha256": canonical.sha256_hex(store_bytes),
-                "history_sha256": canonical.sha256_hex(history_bytes), "leaks": leaks, "controls": controls,
+                "history_sha256": canonical.sha256_hex(history_bytes),
+                "orders_sha256": canonical.sha256_hex(orders_bytes), "leaks": leaks, "controls": controls,
                 "counts": _counts(store, history, leaks, controls)}
     manifest_bytes = canonical.dumps(manifest)
     sm.Manifest.model_validate_json(manifest_bytes)
-    return GeneratedStore(store_json=store_bytes, history_json=history_bytes, manifest_json=manifest_bytes)
+    return GeneratedStore(store_json=store_bytes, history_json=history_bytes, manifest_json=manifest_bytes,
+                          orders_json=orders_bytes)
 
 
-STORE_FILE, HISTORY_FILE, MANIFEST_FILE = "store.json", "history.json", "manifest.json"
+STORE_FILE, HISTORY_FILE = "store.json", "history.json"
+MANIFEST_FILE, ORDERS_FILE = "manifest.json", "orders.json"
 
 
 def write_store(config: GeneratorConfig, out_dir: Path) -> GeneratedStore:
-    """Generate and write ``store.json``, ``history.json`` and ``manifest.json`` into ``out_dir`` (created if
-    missing; the three files are replaced atomically, nothing else in the directory is touched)."""
+    """Generate and write ``store.json``, ``history.json``, ``manifest.json`` and ``orders.json`` (the fixture pool
+    format) into ``out_dir`` (created if missing; each file is replaced atomically, nothing else is touched)."""
     generated = generate(config)
     out_dir.mkdir(parents=True, exist_ok=True)
     canonical.write_atomic(out_dir / STORE_FILE, generated.store_json)
     canonical.write_atomic(out_dir / HISTORY_FILE, generated.history_json)
+    canonical.write_atomic(out_dir / ORDERS_FILE, generated.orders_json)
     canonical.write_atomic(out_dir / MANIFEST_FILE, generated.manifest_json)
     return generated

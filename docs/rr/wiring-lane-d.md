@@ -50,6 +50,9 @@ options, same bytes. Money is a string with two decimals (`"24.99"`), computed i
     `requiresSellingPlan`, `sellingPlanGroupsCount`, `publishedAt`, `price`, `compareAtPrice`,
     `availableForSale`, `inventoryPolicy`, `inventoryQuantity`, `inventoryItem.tracked`, `selectedOptions`,
     `Collection.products.nodes`, `MenuItem.type/url/resourceId/tags/items`).
+  - `onlineStoreUrl` (Shopify's field, null unless the product is visible on the Online Store) is set for ACTIVE,
+    published products to `https://<fake host>/products/<handle>`. The catalog read path proposed in the
+    broken-store-flows lane (eng-leak-1, not merged here) reads this field as its publication signal.
   - ZBM's own names: `publishedOnOnlineStore` is the alias a reader should use for
     `publishedOnPublication(publicationId: <Online Store publication>)`; `productOptions` mirrors
     `ProductCreateInput.productOptions`.
@@ -58,8 +61,12 @@ options, same bytes. Money is a string with two decimals (`"24.99"`), computed i
     discounts). Order line prices are each SKU's price before any planted fault.
 - `history.json` (`zbm-sandbox-history/v1`): products that were linked from a menu and then deleted. The plan needs
   them to reproduce the dead link. **A detector must not read this file**: a real store read cannot see them.
+- `orders.json`: the same orders in the shared fixture pool format (`fixtures/orders.json`, `zbm_schema.Order`,
+  each with a `_fixture_note`), produced by the store connector's own `translate()`. `fixtures_loader.load_orders()`
+  reads it when its fixtures directory points at the output directory.
 - `manifest.json` (`zbm-sandbox-manifest/v1`): ground truth for graders. **Never give it to a detector.** Holds the
-  config, the sha256 of `store.json` and `history.json`, every leak (`L001`...) with its kind, subtype, entities
+  config, the sha256 of `store.json`, `history.json` and `orders.json`, every leak (`L001`...) with its kind,
+  subtype, entities
   (gids, handles, SKUs), the objects that link to it, the affected SKUs, how many orders carried them and their
   historic revenue, every control (`C001`...) with why it is not a leak, and counts.
 
@@ -89,6 +96,12 @@ Controls (must not be flagged): `draft_product_unlinked`, `archived_product_unli
   shops, look-alike characters and non-strings. `validate_plan` refuses a plan for any other shop as well.
 - Inputs must be generator fake data (products titled `FAKE ...` and tagged `zbm-fake`, shop host under
   example.com). When `manifest.json` is present, its hashes must match `store.json` and `history.json`.
+- `--out` may not be one of the generator's files in `--store` (`store.json`, `history.json`, `manifest.json`,
+  `orders.json`); that is refused.
+- Orders are NOT in the plan. Broken store flows are catalog faults (products, variants, collections, menus), so the
+  sandbox needs no orders to show them. After an approved apply the sandbox has no orders, so the manifest's
+  `orders_with_affected_skus` and `historic_revenue_usd` stay fixture-only context and cannot be read back from the
+  sandbox. Creating orders on the sandbox would be a separate, founder-approved addition.
 - `executes: false`, `requires_human_approval: true`, `api_version: "2026-10"`, `sources` (input hashes),
   `plan_sha256` (canonical hash of everything else).
 - `steps`, in order: `locations` lookup; `publications` lookup; `collectionCreate` per collection;
@@ -137,7 +150,7 @@ No operation has been run against any store. These are assumptions about Shopify
 CLI devtools/sandbox_store.py generate
   -> sandbox_store.generator.generate (random.Random(seed); store_connector.shopify_models.OrderNode validates
      orders; sandbox_store.models validates every file)
-  -> files: <out>/store.json, history.json, manifest.json (local disk only; no database, no ledger)
+  -> files: <out>/store.json, history.json, orders.json, manifest.json (local disk only; no database, no ledger)
   -> next: the Revenue Recovery broken-store-flow detector (the eng-leak lane) reads store.json as its fixture input;
      graders compare its findings with manifest.json (leaks must be found, controls must not be flagged)
 

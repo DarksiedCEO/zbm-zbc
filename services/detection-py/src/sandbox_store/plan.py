@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from store_connector.shop_domain import ShopDomainError, shop_handle
 
@@ -108,8 +108,8 @@ class _Steps:
         self.items: list[dict] = []
         self._keys: set[str] = set()
 
-    def add(self, key: str, operation: str, variables: dict, captures: Optional[dict] = None,
-            errors_path: Optional[str] = None) -> None:
+    def add(self, key: str, operation: str, variables: dict, captures: dict | None = None,
+            errors_path: str | None = None) -> None:
         if key in self._keys:
             raise PlanRefused(f"duplicate step {key!r}: the store holds two objects with one handle")
         self._keys.add(key)
@@ -230,7 +230,7 @@ def _menus(steps: _Steps, store: sm.StoreSnapshot, products: list[sm.Product]) -
 
 
 def build_plan(store: sm.StoreSnapshot, history: sm.StoreHistory, target_shop: object,
-               sources: Optional[dict] = None) -> dict:
+               sources: dict | None = None) -> dict:
     """The plan for loading ``store`` (and reproducing ``history``) into the allowed sandbox shop. Pure."""
     target = check_target(target_shop)
     _require_fake(store, history)
@@ -306,6 +306,8 @@ def validate_plan(plan: dict) -> None:
 
 
 MAX_INPUT_BYTES = 64 * 1024 * 1024
+# The generator's files (sandbox_store.generator writes these names); a plan is never written over one of them.
+INPUT_FILES = ("store.json", "history.json", "manifest.json", "orders.json")
 
 
 def _read(path: Path) -> bytes:
@@ -337,6 +339,9 @@ def write_plan(store_dir: Path, target_shop: object, out_path: Path) -> dict:
     """Build the plan for the store in ``store_dir`` and write it to ``out_path``. The target is checked before
     any input is read. Returns the plan."""
     check_target(target_shop)
+    inputs = {(store_dir / name).resolve() for name in INPUT_FILES}
+    if out_path.resolve() in inputs:
+        raise PlanRefused(f"output refused: {out_path} is one of the generator's files")
     store, history, sources = load_inputs(store_dir)
     plan = build_plan(store, history, target_shop, sources)
     out_path.parent.mkdir(parents=True, exist_ok=True)
