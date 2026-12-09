@@ -136,12 +136,12 @@ def test_zero_day_rules_low_volume_and_closed_weekdays_never_fire():
 
 def test_order_and_sales_drop_needs_both_the_percentage_and_the_z_threshold():
     counts = {d: 20 + _wobble(i) for i, d in enumerate(U_DAYS)}
-    counts[U_DAYS[25]] = 14                                # 70% of median 20: below the 30% drop threshold
+    counts[U_DAYS[25]] = 14                    # 70% of median 20 and 78% of its weekday's 18: z and weekday say no
     assert _detect(_daily(counts)) == []
     counts[U_DAYS[25]] = 6
     found = {f.entity_id for f in _detect(_daily(counts))}
     assert found == {"store-daily-orders", "store-daily-net-sales"}
-    lenient = RevenueAnomalyRules(drop_min_percent=25, z_threshold_tenths=20)
+    lenient = RevenueAnomalyRules(drop_min_percent=20, z_threshold_tenths=20)
     counts[U_DAYS[25]] = 14
     assert {f.entity_id for f in _detect(_daily(counts), rules=lenient)} == {"store-daily-orders",
                                                                             "store-daily-net-sales"}
@@ -192,6 +192,55 @@ def test_lm1_first_sale_on_a_store_that_never_discounts_is_found_not_a_500(clien
     r = client.post(ROUTE, json=body, headers=AUTH)
     assert r.status_code == 200, r.text
     assert [x["methodology_id"] for x in r.json()["findings"]] == ["ra_discount_share"]
+
+
+def test_lm3_a_weekly_rhythm_is_not_an_anomaly_but_a_drop_on_that_weekday_still_is():
+    """LM-3 (tester, round 2): quiet Sundays used to be flagged every week (RA-1 and RA-2)."""
+    days = [date(2026, 8, 1) + timedelta(days=i) for i in range(61)]
+    asof, cfrom = datetime(2026, 10, 1, 6, tzinfo=timezone.utc), datetime(2026, 8, 1, tzinfo=timezone.utc)
+    for quiet in (1, 2, 5, 6):
+        counts = {d: (quiet if d.weekday() == 6 else 10 + i % 3) for i, d in enumerate(days)}
+        assert _detect(_daily(counts), as_of=asof, cfrom=cfrom) == [], quiet
+    counts = {d: (6 if d.weekday() == 6 else 10 + i % 3) for i, d in enumerate(days)}
+    counts[date(2026, 9, 27)] = 1                          # a Sunday far below the store's usual Sunday
+    found = {(f.entity_id, f.period_label) for f in _detect(_daily(counts), as_of=asof, cfrom=cfrom)}
+    assert found == {("store-daily-orders", "2026-09-27"), ("store-daily-net-sales", "2026-09-27")}
+    # a weekly sale day: every Tuesday 30% off is the store's rhythm, not a spike
+    orders = []
+    for i, d in enumerate(days):
+        disc = "15.00" if d.weekday() == 1 else "0.00"
+        orders += [_rec(d, oid=f"o-{i}-{j}", hour=1 + j, gross="50.00", disc=disc) for j in range(10 + i % 3)]
+    assert [f.entity_id for f in _detect(orders, as_of=asof, cfrom=cfrom)] == []
+
+
+def test_lm2_a_read_that_lets_no_day_be_judged_is_not_covered(tmp_path):
+    """LM-2 (tester, round 2): a capped read of a busy store, and a store below every volume minimum."""
+    busy = []
+    for k in range(1200):                                  # 80 a day for 15 days: the 1,000-order cap cuts it
+        placed = NOW - timedelta(minutes=18 * (k + 1))
+        busy.append(order(k + 1, created=placed))
+    svc = _service(tmp_path, busy, enabled=True)
+    svc.sync("acme")
+    snap = json.loads(svc.snapshot("acme"))
+    rev, agent = snap["coverage"]["revenue"], snap["coverage"]["agents"][ra.AGENT_ID]
+    assert agent["covered"] is False and rev["reason_not_judged"] == "too_few_complete_days"
+    assert rev["days_judged"] == 0 and "max orders limit" in agent["why"]
+    low = _expand({**_fixture("revenue_anomalies_steady.json"),
+                   "base": {**_fixture("revenue_anomalies_steady.json")["base"], "orders": 4,
+                            "weekly": [0] * 7, "five_day": [0] * 5}})
+    sub = tmp_path / "low"
+    sub.mkdir()
+    svc = _service(sub, low, enabled=True)
+    svc.sync("acme")
+    cov = json.loads(svc.snapshot("acme"))["coverage"]
+    assert cov["agents"][ra.AGENT_ID]["covered"] is False and cov["revenue"]["reason_not_judged"] == "low_volume"
+    scan = {"scan_id": "1" * 32, "client_id": "acme", "data_source": "shopify:snap-x", "as_of": NOW.isoformat(),
+            "findings": [], "overlapping_claims": {}, "non_live_data_source": False, "ledger_events_created": 2,
+            "ledger_events_already_present": 0, "ledger_verify": {"valid": True}, "store_snapshot_id": "snap-x",
+            "store_coverage": cov}
+    md = rr_report.render_markdown(rr_report.build_report(scan))
+    assert "| Revenue and order-volume anomalies | NOT COVERED — the store's median day has 4 counted orders" in md
+    assert "It judged no store day" in md
 
 
 def test_too_little_history_and_partial_days_are_never_judged():
@@ -360,6 +409,7 @@ def test_switch_on_adds_records_counts_and_coverage(tmp_path):
     assert rev["by_status"] == {"cancelled": 2, "counted": len(raw) - 2}
     assert (rev["store_timezone"], rev["timezone_source"], rev["timezone_resolved"]) == (LA, "registration", True)
     assert rev["complete_from"] == START.isoformat()
+    assert (rev["complete_days"], rev["days_judged"], rev["reason_not_judged"]) == (59, 45, None)
     assert out["snapshot_id"] == snap["snapshot_id"]
     done = [e for e in on._ledger.events if e["event_type"] == "rr_store_read_completed"]
     assert done[0]["payload"]["revenue"]["orders_recorded"] == len(raw)
@@ -442,7 +492,8 @@ def test_planted_store_end_to_end_finds_every_planted_anomaly(client, tmp_path, 
     md = rr_report.render_markdown(rep)
     assert "| Revenue and order-volume anomalies | yes | 7 | — | — | — |" in md
     assert ("### Revenue and order-volume anomalies — store days from 2026-09-30 (`store-zero-order-day`)" in md)
-    assert "judged whole store days in time zone America/Los\\_Angeles (registered for the store)" in md
+    assert ("store days in time zone America/Los\\_Angeles (registered for the store). "
+            "It judged 45 whole store days") in md
 
 
 def test_steady_store_end_to_end_gives_zero_findings(client, tmp_path, monkeypatch):

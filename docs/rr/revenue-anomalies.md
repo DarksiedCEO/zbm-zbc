@@ -99,6 +99,11 @@ default 60-day lookback that leaves about 45 judged days).
 - **Two thresholds, both required** (except RA-4): the change must be material (a percentage) AND unusual for this
   store (the z-score). The percentage alone would flag every routine swing of a small store; the z-score alone would
   flag tiny moves of a very steady one.
+- **Same-weekday check (every rule; tester LM-3)**: the percentage change must ALSO hold against the median of the
+  same weekday in the baseline (at least 2 such days must have the metric, else the day is not judged). Four quiet
+  Sundays in a 28-day window move neither the median nor the MAD, so without this every quiet Sunday was flagged
+  (measured: 14 findings on a perfectly regular store); with it, a weekly rhythm (quiet Sundays, a weekly sale day,
+  bigger weekend baskets) is never a finding, while a Sunday far below the store's usual Sunday still is.
 - **Episodes**: consecutive days on which one rule fired in one direction are one finding (`period_label` = the first
   day; the text names the whole run and the most extreme day). A three-day outage is one finding, not three.
 
@@ -108,11 +113,11 @@ All arithmetic is `Decimal` (money sums exact in cents; ratios and logs at 50 si
 
 | Rule | Finding `entity_id` / `methodology_id` | Fires on day D when | Guards |
 |---|---|---|---|
-| RA-1 net sales drop | `store-daily-net-sales` / `ra_net_sales_drop` | net sales <= median x (100 - `drop_min_percent`)% AND log z <= -`z` | baseline median orders >= `min_baseline_median_orders`; at least `min_baseline_days` baseline days with sales; D has at most 10% of its counted orders without an exact amount |
-| RA-2 orders drop | `store-daily-orders` / `ra_orders_drop` | orders <= median x (100 - `drop_min_percent`)% AND log z <= -`z` | baseline median orders >= `min_baseline_median_orders` |
-| RA-3 average order value shift (both ways) | `store-average-order-value` / `ra_aov_shift` | AOV moved >= `aov_min_change_percent`% from the median AND log abs z >= `z` | D has >= `aov_min_orders` exact orders; baseline median orders >= `aov_min_orders`; baseline = days with >= `aov_min_orders` exact orders, at least `min_baseline_days` of them |
+| RA-1 net sales drop | `store-daily-net-sales` / `ra_net_sales_drop` | net sales <= median x (100 - `drop_min_percent`)% AND <= same-weekday median x the same AND log z <= -`z` | baseline median orders >= `min_baseline_median_orders`; at least `min_baseline_days` baseline days with sales; D has at most 10% of its counted orders without an exact amount |
+| RA-2 orders drop | `store-daily-orders` / `ra_orders_drop` | orders <= median x (100 - `drop_min_percent`)% AND <= same-weekday median x the same AND log z <= -`z` | baseline median orders >= `min_baseline_median_orders` |
+| RA-3 average order value shift (both ways) | `store-average-order-value` / `ra_aov_shift` | AOV moved >= `aov_min_change_percent`% from the median AND, the same way, from the same-weekday median AND log abs z >= `z` | D has >= `aov_min_orders` exact orders; baseline median orders >= `aov_min_orders`; baseline = days with >= `aov_min_orders` exact orders, at least `min_baseline_days` of them |
 | RA-4 zero orders on a normally active day | `store-zero-order-day` / `ra_zero_orders` | no counted orders on D | the empty days just before D (the same outage) are not baseline; at least `min_baseline_days` remain; the store had orders on **every same weekday** in them; their median day >= `zero_min_baseline_median_orders` orders. RA-1/2/3/5 are not evaluated on an empty day |
-| RA-5 discount share spike | `store-discount-share` / `ra_discount_share` | share >= median + `discount_share_min_increase_points` points AND z >= `z` | D has gross sales and >= `min_baseline_median_orders` exact orders; baseline median orders >= that; at least `min_baseline_days` baseline days with sales |
+| RA-5 discount share spike | `store-discount-share` / `ra_discount_share` | share >= median + `discount_share_min_increase_points` points AND >= same-weekday median + the same AND z >= `z` | D has gross sales and >= `min_baseline_median_orders` exact orders; baseline median orders >= that; at least `min_baseline_days` baseline days with sales |
 
 Revenue and order **spikes** are not reported: a busy day is not a leak. An AOV rise is reported (RA-3 is two-way, as
 asked) because unusually large baskets can be a pricing or quantity error, and the text says both readings.
@@ -126,7 +131,7 @@ correlation check never mistakes two of this check's findings for a double count
 
 | Field | Default | Range | Why this default |
 |---|---|---|---|
-| `baseline_days` | 28 | 7-90 | four whole weeks: every weekday appears four times, so a weekly rhythm widens the spread instead of biasing the median |
+| `baseline_days` | 28 | 7-90 | four whole weeks: every weekday appears four times (the same-weekday check needs at least two) |
 | `min_baseline_days` | 14 | 7-90, <= `baseline_days` | two whole weeks; a median of fewer days is one week's pattern |
 | `z_threshold_tenths` | 35 (3.5) | 20-100 | the cut-off Iglewicz and Hoaglin recommend for the MAD-based modified z-score (recalled, not re-checked tonight: **unverified, needs a docs check**); about 1 in 4,000 days one-sided for normal data |
 | `drop_min_percent` | 30 | 5-95 | a smaller drop is routine day-to-day for small stores (assumption from the fixture's own 15-30% swings; tune per client) |
@@ -146,14 +151,32 @@ Unknown fields, out-of-range values and `min_baseline_days > baseline_days` are 
 | Launches, sales, influencer spikes | spikes are not reported (RA-1/RA-2 are drops only). A planned sale raises the discount share (RA-5 fires) and may lower AOV (RA-3): stated as possible causes in the text. The day after a big launch is judged against a baseline the launch hardly moves (median). |
 | Low-volume stores | RA-1/2/3/5 need a baseline median of 5+ orders a day (AOV: 10+); RA-4 needs 8+. A store below these gets no finding at all from those rules, rather than noise. |
 | Stores closed on certain weekdays (B2B, Sunday closure) | RA-4 needs orders on every same weekday in the baseline, so a regular closed day is never flagged; the log baseline ignores the zero days. |
+| Weekly rhythm (quiet Sundays, a weekly sale day, bigger weekend baskets) | every rule's change must also hold against the same weekday's median (LM-3), so a regular pattern is never flagged. A weekday with fewer than 2 baseline days that have the metric is not judged. |
 | A previous outage in the baseline | the median and MAD barely move; RA-4 still fires on a later empty day of a weekday that had orders. The days of the current outage are not used as its own baseline. |
 | A sustained level change (the store got smaller) | fires for the first days, then stops once half the baseline is at the new level (about two weeks): one episode, not a daily alarm forever. |
 | Orders left out of the read (test, cancelled, voided, expired, non-USD) | not counted; an all-cancelled day can show as zero orders: RA-4's text gives how many orders were placed but not counted. |
 | Read cut short at the order cap | only days after the oldest order read are judged (`complete_from`); older days are not read, never "zero". |
+| A read that lets no day be judged (tester LM-2) | fewer complete days than `min_baseline_days` + 1, or a median day under `min_baseline_median_orders` orders: the coverage note marks the check NOT COVERED with the reason (`coverage.revenue.reason_not_judged` = `too_few_complete_days` / `low_volume`, `days_judged` 0), and the report says it judged no store day. Never a clean zero. |
 | Partial days (first day of the window, today) | never judged. |
 | Wrong or missing registered time zone | days are UTC (said in the report and in every finding); a wrong zone shifts orders across days and can make an evening look like a drop: register the zone. |
 | Daylight-saving days | one day each (23 or 25 hours), not scaled. |
 | A day's money not exact for many orders (edited orders) | RA-1 skips a day with more than 10% of counted orders without an exact amount; RA-3/RA-5 use the exact orders only. |
+
+## Coverage note (what the report states)
+
+At sync, with the default rules, the connector records in `coverage.revenue`: `complete_from`, `store_timezone`,
+`timezone_source`, `timezone_resolved`, `complete_days`, `days_judged`, `median_orders_per_day`, `min_history_days`,
+`min_median_orders`, `reason_not_judged` (null, `too_few_complete_days`, `low_volume` or `timezone_unresolved`) plus
+the record counts. The check is listed as covered only when the zone resolves and at least one store day can be
+judged; otherwise NOT COVERED with a reason in plain words. The report's line says how many store days were judged
+and in which zone. (A caller that passes stricter `rules` to the detect route can judge fewer days than the note says;
+orchestrator-go will use the defaults.)
+
+**Order-cap limit.** The connector reads at most 1,000 orders (`HARD_MAX_ORDERS`, ADR 0020). Judging one day needs
+`min_baseline_days` + 1 = 15 complete days, so a store above about 60-66 orders a day is never judged: it is reported
+NOT COVERED ("only N complete store days were read (the read stopped at the max orders limit)"), not clean. Judging
+large stores needs daily aggregates instead of orders (ShopifyQL, a new scope) or a higher cap: both are ADR 0020
+decisions for Andre (Q-M6).
 
 ## Proposed, not built
 
