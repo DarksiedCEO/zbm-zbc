@@ -19,10 +19,10 @@ Read by the store connector with the query constants in `store_connector/shopify
 
 | Field | From Shopify (Admin GraphQL 2026-10) | Kept as |
 |---|---|---|
-| product id | `Product.legacyResourceId` | `shopify-product-<id>` |
+| product id | `Product.legacyResourceId` | `shopify-product-<id>`, `<id>` canonical (leading zeros dropped; zero refused) |
 | product handle | `Product.handle` | the handle if it is 1-128 of `[a-z0-9-]`, else null |
 | product status | `Product.status` (`ACTIVE`, `ARCHIVED`, `DRAFT`, `UNLISTED`) | as is |
-| published to Online Store | `Product.onlineStoreUrl` ("null if the product isn't published to the online store") | boolean only; the URL is not kept |
+| published to Online Store | `Product.onlineStoreUrl` ("null if the product isn't published to the online store") | boolean only; the URL is not kept. Null **or blank** (`""`, spaces) is NOT published (round 2, R4): a blank URL is no page a shopper can open |
 | variants | `Product.variants(first: 50)` | up to 50; `variants_complete` false when `pageInfo.hasNextPage` |
 | variant id | `ProductVariant.legacyResourceId` | `shopify-variant-<id>` |
 | variant availability | `ProductVariant.availableForSale` ("Whether the variant is available for sale") | as is |
@@ -30,12 +30,19 @@ Read by the store connector with the query constants in `store_connector/shopify
 | variant inventory policy | `ProductVariant.inventoryPolicy` (`CONTINUE`, `DENY`) | as is |
 | collection id / handle | `Collection.legacyResourceId`, `Collection.handle` | `shopify-collection-<id>`, handle as above |
 | collection size | `Collection.productsCount { count precision }` (`EXACT`, `AT_LEAST`) | count and `products_count_exact` |
-| menu item | `Menu.handle`, `MenuItem { id title type resourceId }`, nested up to the 3 levels Shopify allows | `shopify-menu-item-<id>`, menu handle, title (first 64 printable characters), type, depth |
+| menu item | `Menu.handle`, `MenuItem { id title type resourceId }`, nested up to the 3 levels Shopify allows | `shopify-menu-item-<id>`, menu handle, title (non-printable characters, including bidi and zero-width, become spaces; first 64 kept), type, depth |
 | menu item target | `MenuItem.resourceId` (`gid://shopify/Product/<n>` or `gid://shopify/Collection/<n>`) | `shopify-product-<n>` / `shopify-collection-<n>`; any other or malformed id: null |
 | completeness | every connection read to its end, within the caps | `products_complete`, `collections_complete`, `menus_complete` |
 
 Caps (hard, config cannot raise them): 500 products, 50 variants per product, 250 collections, 50 menus, 500 menu
 items in all. A cap reached sets the matching `*_complete` flag false; nothing is guessed past it.
+
+One shape on both ways in (round 2, AEGIS Gremlin R2/R3): the connector's output and the detect route's body are
+the same strict model (`zbm_schema.catalog.StoreCatalog`): strict types (a bool is a JSON boolean, an int a JSON
+integer), canonical numeric ids only (`shopify-product-01` is refused; the connector turns Shopify's `"0001"` and
+`gid://shopify/Product/0001` into `1`, so string equality is numeric equality), titles through the one label
+normaliser (`printable_label`), and the route refuses (422) a `PRODUCT` item whose target is a collection or a
+`COLLECTION` item whose target is a product.
 
 ## The checks
 
@@ -71,6 +78,8 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
 
 - **Inputs:** menu items of type `COLLECTION`; the target collection's `productsCount`.
 - **Rule:** the target collection was read, its count is `0` and its precision is `EXACT`.
+- **Not evaluated:** a link to a collection whose `productsCount` is null, or `0` with precision `AT_LEAST`
+  (counted per link in `collection_links_without_count`, named under "Not checked" and in the coverage reason).
 - **Why it loses revenue:** the store's own navigation sends shoppers to a page with nothing on it to buy.
 - **False positives:** a collection being filled right now ("A write may not be reflected instantaneously" -
   Shopify on `EXACT`); a placeholder collection for a launch. A collection whose products are all unpublished or
@@ -88,7 +97,8 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
   soon", SEO); a product whose stock is being received. The finding states the fact and leaves the judgement to
   the merchant.
 - **Not evaluated:** products with more than 50 variants (`variants_complete` false; counted in
-  `products_variants_over_cap`) — one unread variant could be buyable.
+  `products_variants_over_cap`) — one unread variant could be buyable. A product in scope whose variants were all
+  read but are none (Shopify products always have one) is counted in `products_without_variants`.
 
 ### BSF-4 Buyable variant priced at $0.00 (`bsf_zero_price_variant`, entity `product_variant`)
 
@@ -112,6 +122,14 @@ to their end**. If any part was cut short (the 500/250/50/500 caps or the connec
 orders read spends first), the check is **NOT COVERED** with a reason naming the parts not read and saying that no
 finding does not mean no leak. Findings produced from what was read are still real and still listed, and the
 report's table shows their count on the NOT COVERED row.
+
+Items no check could judge inside a read that was complete (round 2, R1) are never silent: `CATALOG_GAPS` in
+`zbm_schema/catalog.py` is the one list of gap counters (`menu_items_unresolved`, `menu_items_bad_id`,
+`products_variants_over_cap`, `collection_links_without_count`, `products_without_variants`, and the truncation
+flags). Every non-zero one is named in the coverage reason and in the report's "- Not checked:" line, both built
+from that list; the connector refuses to emit a counter that is neither in it nor in `CATALOG_READ_STATS`, and the
+report discloses an unrecognised non-zero counter as a gap. The check stays "covered" (the lists were read to the
+end) but is never shown clean while a gap exists.
 
 ## Why no dollar figure (evidence class UNKNOWN)
 

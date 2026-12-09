@@ -27,6 +27,8 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+from zbm_schema.catalog import catalog_gaps
+
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
     "affiliate-coupon-extension-v1": "Affiliate commission on coupon-driven orders",
@@ -325,7 +327,10 @@ def render_markdown(rep: dict) -> str:
 
 
 def _catalog_lines(cc: dict | None) -> list[str]:
-    """What was read of the catalog (only when the snapshot carried one). Numbers only: no store text."""
+    """What was read of the catalog (only when the snapshot carried one). Numbers only: no store text.
+
+    The "Not checked" line is built from ``zbm_schema.catalog.catalog_gaps``, the one list of gap counters the
+    connector's coverage reason also uses (AEGIS Gremlin ec2abca R1): a counter cannot be counted and not shown."""
     if not cc:
         return []
 
@@ -335,17 +340,9 @@ def _catalog_lines(cc: dict | None) -> list[str]:
 
     line = (f"- Catalog read for the store-flow checks: {n('products_read')} products, {n('collections_read')} "
             f"collections, {n('menu_items_read')} navigation links in {n('menus_read')} menus.")
-    gaps = []
-    if cc.get("products_truncated_by") or cc.get("collections_truncated_by"):
-        gaps.append("the product or collection list was not read to its end, so dead links were not checked")
-    if cc.get("menus_truncated_by") or cc.get("menu_items_capped") is True:
-        gaps.append("not every navigation link was read")
-    if n("products_variants_over_cap"):
-        gaps.append(f"{n('products_variants_over_cap')} products have more variants than were read and were not "
-                    "checked for being unbuyable")
-    if n("menu_items_unresolved"):
-        gaps.append(f"{n('menu_items_unresolved')} product/collection links name no target we could read and were "
-                    "not checked")
+    if n("collections_without_count"):
+        line += f" {n('collections_without_count')} collections came back without a product count."
+    gaps = catalog_gaps(cc)
     return [line] + ([f"- Not checked: {'; '.join(gaps)}."] if gaps else [])
 
 

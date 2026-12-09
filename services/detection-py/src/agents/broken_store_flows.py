@@ -81,8 +81,8 @@ def _link_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
         if target is None or item.type not in ("PRODUCT", "COLLECTION"):
             continue
         is_product = target.startswith("shopify-product-")
-        if (item.type == "PRODUCT") != is_product:
-            continue                            # a type/target mismatch is not a shape the connector produces
+        if item.target_kind_mismatch:
+            continue                            # never from the connector; the detect route refuses it (R3)
         if is_product:
             p = products.get(target)
             if p is None:
@@ -112,11 +112,12 @@ def _link_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
 def _product_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
     """BSF-3 per product, then BSF-4 per variant, in read order. BSF-3 covers live products and (LA-03) UNLISTED
     products the store's own navigation links to: both are pages shoppers are sent to."""
-    linked = {i.target_id for i in catalog.menu_items if i.type == "PRODUCT" and i.target_id}
+    linked = catalog.linked_product_ids()
     unbuyable: list[Finding] = []
     zero_price: list[Finding] = []
     for p in catalog.products:
-        shown = p.live or (p.reachable_by_link and p.product_id in linked)
+        # a shown product with no variant is not judged here; StoreCatalog.unchecked_counts discloses it (R4)
+        shown = catalog.shown_to_shoppers(p, linked)
         if shown and p.variants_complete and p.variants and not any(v.available_for_sale for v in p.variants):
             why = ("every variant is sold out with continue-selling off"
                    if all(v.inventory_policy == "DENY" for v in p.variants)

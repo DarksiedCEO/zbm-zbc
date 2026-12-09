@@ -23,7 +23,7 @@ from typing import Callable, TypeVar
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from agents import (
@@ -421,6 +421,14 @@ class FindingsResponse(BaseModel):
 class BrokenStoreFlowsRequest(BaseModel):
     client_id: ClientId
     catalog: StoreCatalog
+
+    @model_validator(mode="after")
+    def _links_match_their_kind(self):
+        """AEGIS Gremlin ec2abca R3: a PRODUCT link whose target is a collection (or the reverse) is a shape the
+        connector never produces; the agent could only skip it without a word, so the route refuses it (422)."""
+        if any(item.target_kind_mismatch for item in self.catalog.menu_items):
+            raise ValueError("a PRODUCT or COLLECTION menu item's target is of the other kind")
+        return self
 
 
 # ADR 0020: a store sync or snapshot read names only the tenant.

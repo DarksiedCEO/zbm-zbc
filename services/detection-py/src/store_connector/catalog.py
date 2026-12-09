@@ -9,6 +9,19 @@ points at. Nothing about a customer exists in this data.
 Conservative by rule, like the order translation: a part that was not read to its end is marked incomplete, never
 padded; a value the schema cannot hold (a non-USD or over-precise price) refuses the whole read
 (STORE_RESPONSE_INVALID), because a catalog with a hole in it would turn into wrong findings.
+
+Ids (AEGIS Gremlin ec2abca R2): every Shopify numeric id, from ``legacyResourceId`` or from a gid, goes through
+``zbm_schema.catalog.canonical_numeric_id`` (leading zeros dropped), so ``"0001"`` and ``gid://.../Product/1`` are
+one product. A ``legacyResourceId`` that is not a positive number refuses the read; a gid that is not becomes an
+unresolved target (or, for the menu item's own id, a dropped item that marks the menus incomplete).
+
+Published (R4): ``onlineStoreUrl`` null OR blank counts as NOT published to the Online Store. Shopify documents null
+for an unpublished product; a blank string is not a page a shopper can open, so it is treated the same way (a link
+to it is a BSF-1 dead link) rather than as published.
+
+Gaps (R1/R4): every counter is classified in ``zbm_schema.catalog`` (``CATALOG_GAPS`` / ``CATALOG_READ_STATS``),
+including the gaps the catalog itself shows (``StoreCatalog.unchecked_counts``), and the translation refuses to
+emit an unclassified one, so the coverage reason and the report's "Not checked" line cannot miss a counter.
 """
 
 from __future__ import annotations
@@ -16,7 +29,6 @@ from __future__ import annotations
 import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
-from typing import Optional
 
 from zbm_schema.catalog import (
     HANDLE_MAX_CHARS,
@@ -27,6 +39,9 @@ from zbm_schema.catalog import (
     CatalogProduct,
     CatalogVariant,
     StoreCatalog,
+    canonical_numeric_id,
+    check_counts_classified,
+    printable_label,
 )
 
 from . import shopify_models as m
@@ -34,12 +49,12 @@ from .reasons import StoreError
 from .shopify_client import CatalogRead
 
 _HANDLE = re.compile(r"[a-z0-9][a-z0-9-]*")
-_MENU_ITEM_GID = re.compile(r"gid://shopify/MenuItem/([0-9]{1,20})")
+_MENU_ITEM_GID = re.compile(r"gid://shopify/MenuItem/([0-9]{1,20})")       # digits canonicalised after the match
 _TARGET_GID = {"PRODUCT": (re.compile(r"gid://shopify/Product/([0-9]{1,20})"), "shopify-product-"),
                "COLLECTION": (re.compile(r"gid://shopify/Collection/([0-9]{1,20})"), "shopify-collection-")}
 
 
-def _handle(raw: str) -> Optional[str]:
+def _handle(raw: str) -> str | None:
     return raw if len(raw) <= HANDLE_MAX_CHARS and _HANDLE.fullmatch(raw) else None
 
 
@@ -56,7 +71,26 @@ def _price(raw: str) -> Decimal:
 
 def _title(raw: str) -> str:
     """A display label: control and other non-printable characters become spaces, then the first 64 kept."""
-    return "".join(ch if ch.isprintable() else " " for ch in raw)[:MENU_ITEM_TITLE_MAX_CHARS]
+    return printable_label(raw)[:MENU_ITEM_TITLE_MAX_CHARS]
+
+
+def _legacy_id(raw: str) -> str:
+    """A ``legacyResourceId`` in canonical form; one that names no positive number refuses the read."""
+    canonical = canonical_numeric_id(raw)
+    if canonical is None:
+        raise StoreError("STORE_RESPONSE_INVALID")
+    return canonical
+
+
+def _gid_number(pattern: re.Pattern[str], raw: str | None) -> str | None:
+    """The canonical number of a gid of the pattern's kind, or None."""
+    match = pattern.fullmatch(raw or "")
+    return canonical_numeric_id(match.group(1)) if match else None
+
+
+def _published(url: str | None) -> bool:
+    """Published to the Online Store: a non-blank onlineStoreUrl (module docstring, R4)."""
+    return url is not None and url.strip() != ""
 
 
 def _products(nodes: list[m.ProductNode]) -> tuple[list[CatalogProduct], int]:
@@ -66,11 +100,12 @@ def _products(nodes: list[m.ProductNode]) -> tuple[list[CatalogProduct], int]:
         complete = not n.variants.pageInfo.hasNextPage
         if not complete:
             over_cap += 1
-        variants = [CatalogVariant(variant_id=f"shopify-variant-{v.legacyResourceId}",
+        variants = [CatalogVariant(variant_id=f"shopify-variant-{_legacy_id(v.legacyResourceId)}",
                                    available_for_sale=v.availableForSale, price_usd=_price(v.price),
                                    inventory_policy=v.inventoryPolicy) for v in n.variants.nodes]
-        out.append(CatalogProduct(product_id=f"shopify-product-{n.legacyResourceId}", handle=_handle(n.handle),
-                                  status=n.status, online_store_published=n.onlineStoreUrl is not None,
+        out.append(CatalogProduct(product_id=f"shopify-product-{_legacy_id(n.legacyResourceId)}",
+                                  handle=_handle(n.handle), status=n.status,
+                                  online_store_published=_published(n.onlineStoreUrl),
                                   variants_complete=complete, variants=variants))
     return out, over_cap
 
@@ -84,7 +119,7 @@ def _collections(nodes: list[m.CollectionNode]) -> tuple[list[CatalogCollection]
             count, exact = 0, False
         else:
             count, exact = n.productsCount.count, n.productsCount.precision == "EXACT"
-        out.append(CatalogCollection(collection_id=f"shopify-collection-{n.legacyResourceId}",
+        out.append(CatalogCollection(collection_id=f"shopify-collection-{_legacy_id(n.legacyResourceId)}",
                                      handle=_handle(n.handle), products_count=count, products_count_exact=exact))
     return out, no_count
 
@@ -94,22 +129,22 @@ def _flatten(menus: list[m.MenuNode]) -> tuple[list[CatalogMenuItem], Counter, b
     items: list[CatalogMenuItem] = []
     counts: Counter = Counter()
 
-    def visit(item, menu_handle: Optional[str], depth: int) -> bool:
+    def visit(item, menu_handle: str | None, depth: int) -> bool:
         if len(items) >= MAX_CATALOG_MENU_ITEMS:
             return False
-        idm = _MENU_ITEM_GID.fullmatch(item.id)
-        if idm is None:
+        item_number = _gid_number(_MENU_ITEM_GID, item.id)
+        if item_number is None:
             counts["menu_items_bad_id"] += 1
         else:
             target = None
             if item.type in _TARGET_GID:
                 pattern, prefix = _TARGET_GID[item.type]
-                tm = pattern.fullmatch(item.resourceId or "")
-                if tm is None:
+                number = _gid_number(pattern, item.resourceId)
+                if number is None:
                     counts["menu_items_unresolved"] += 1
                 else:
-                    target = prefix + tm.group(1)
-            items.append(CatalogMenuItem(menu_item_id=f"shopify-menu-item-{idm.group(1)}", menu_handle=menu_handle,
+                    target = prefix + number
+            items.append(CatalogMenuItem(menu_item_id=f"shopify-menu-item-{item_number}", menu_handle=menu_handle,
                                          title=_title(item.title), type=item.type, depth=depth, target_id=target))
         return all(visit(child, menu_handle, depth + 1) for child in getattr(item, "items", []))
 
@@ -147,5 +182,7 @@ def translate_catalog(read: CatalogRead) -> tuple[StoreCatalog, dict]:
         "menu_items_capped": items_capped,
         "menu_items_unresolved": menu_counts["menu_items_unresolved"],
         "menu_items_bad_id": menu_counts["menu_items_bad_id"],
+        **catalog.unchecked_counts(),
     }
+    check_counts_classified(counts)
     return catalog, counts
