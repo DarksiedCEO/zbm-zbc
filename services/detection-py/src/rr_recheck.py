@@ -41,18 +41,38 @@ Money is ``Decimal`` only: every figure string the modules return is parsed as D
 not negative, and written back with two decimals.
 
 Idempotency: one result per (finding_id, fix_id, snapshot_id). The same key with the same request (the finding's
-``detected_at`` aside) returns the stored result (``replayed``); with a different request it is
-``RECHECK_KEY_CONFLICT``.
-A fix id belongs to one finding and a snapshot id to one snapshot content (``FIX_ID_CONFLICT``,
-``SNAPSHOT_ID_CONFLICT``). One re-check of a (finding, fix) runs at a time (``RECHECK_IN_PROGRESS``). The result is
-recorded on the ledger (department ``rr_recheck``, deterministic event id, so a retry is the ledger's identical 200)
-BEFORE it is stored; an unrecorded result is ``LEDGER_UNAVAILABLE`` (503) and nothing is stored.
+``detected_at`` aside; every time compared as its UTC instant, so the same instant with another UTC offset is the same
+request) returns the stored result (``replayed``); with a different request it is ``RECHECK_KEY_CONFLICT``.
+A fix id is bound to one finding and to its content (mode, plan steps, applied by, applied at): the same fix id with
+any other content is ``FIX_ID_CONFLICT``, always. A snapshot id is bound to one snapshot content
+(``SNAPSHOT_ID_CONFLICT``). One re-check of a (finding, fix) runs at a time in a process (``RECHECK_IN_PROGRESS``).
 
-Disclosed limits: the store of results is process memory, capped at ``MAX_RECORDS_PER_CLIENT`` per client and
-``MAX_RECORDS`` in all with no eviction (evicting would break idempotency): a full client gets 503
-``RECHECK_STORE_FULL`` until restart, other clients are unaffected until the global cap. The store is lost on
-restart: a replay after a restart recomputes the same result and the ledger answers 200, but an earlier ``fixed`` is
-forgotten, so a recurrence then reads ``not_fixed``. Times later than now + 60 s (``CLOCK_SKEW``) are refused at
+The evidence ledger is the system of record (``rr_recheck_ledger``): each result is recorded (department
+``rr_recheck``, event ``rr_recheck_recorded``, deterministic id ``rrc.<key>.result``) BEFORE it is stored, with a
+summary that carries every fact a later re-check needs (the bindings, the request hash, the snapshot time, the
+evidence time, the decision). Before each re-check the service reads the rr_recheck entries it has not read yet
+(``GET /ledger/entries``), so the guards, the recurrence history and replays survive a restart and see other
+processes' writes. A ledger that cannot be read, or an entry this build cannot read, is 503 (``LEDGER_UNAVAILABLE``,
+``LEDGER_STATE_UNREADABLE``) and nothing is computed or stored. An unrecorded result is ``LEDGER_UNAVAILABLE`` (503)
+and nothing is stored. A replay is recomputed and checked against the ledger; when the ledger answers 409 for this
+re-check's event (a write whose answer was lost, another process), the stored event is read back: if it is this
+request's result, that is the replay; otherwise ``RECHECK_RESULT_CONFLICT`` (409), never a 503.
+
+Ordering rule (one rule, whatever order snapshots arrive in): a status is computed against the full history of the
+finding and fix, every other stored re-check of it. A stored leak-present result (``not_fixed``, ``recurred``) that an
+earlier-dated ``fixed`` re-check recorded later would change is superseded by a new ledger event
+(``rr_recheck_superseded``, id ``rrc.<key>.v<n>``) that names the event it supersedes; the original is never
+rewritten. A replay answers the current version, with a ``supersession`` block naming it. ``fixed`` and
+``inconclusive`` never depend on history, so they are never superseded.
+
+Disclosed limits: process memory holds an index of the ledger's rr_recheck records (and a cache of results), capped
+at ``MAX_RECORDS_PER_CLIENT`` per client and ``MAX_RECORDS`` in all for NEW re-checks, with no eviction (evicting
+would break idempotency): a full client gets 503 ``RECHECK_STORE_FULL`` (also after a restart, since the index is read
+back), other clients are unaffected until the global cap. Two processes racing on one new fix id or snapshot id with
+different content can both be recorded (the ledger has no binding event of its own); the first in ledger order then
+binds every later request. A replay after a code change that changes a result's bytes is ``RECHECK_RESULT_CONFLICT``.
+A snapshot taken at or before the fix was applied is not refused: it is ``inconclusive`` ``snapshot_not_after_fix``
+(rule 1). Times later than now + 60 s (``CLOCK_SKEW``) are refused at
 parsing (the one clock read, in the request models; ``evaluate`` itself reads none). RR-P1
 (``agents.fix_verifier``) is not in this chain: its replay registry holds only RR-S3 page renders, not store
 snapshots; the monitor's ``RECOVERY_GRACE`` is its own UNVERIFIED guess; live Shopify snapshots do
@@ -66,15 +86,16 @@ import hashlib
 import json
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Annotated, Callable, Optional
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+import rr_recheck_ledger as rl
 from agents import abandoned_cart_coverage, dollar_range, recovery_reconciler, recurrence_monitor
-from store_connector.ledger import Ledger, LedgerNotRecorded
+from store_connector.ledger import Ledger, LedgerConflict, LedgerNotRecorded, LedgerUnreadable, payload_sha256
 from zbm_schema import (
     AffiliateAttribution,
     DiscountApplication,
@@ -374,15 +395,41 @@ def _usd(text: object) -> str:
     return str(d.quantize(CENT))
 
 
+def _utc_plain(v: object) -> object:
+    """A python-mode model dump as plain JSON values, every time as its UTC instant (one instant, one text: the same
+    time sent with another UTC offset hashes the same)."""
+    if isinstance(v, dict):
+        return {k: _utc_plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_utc_plain(x) for x in v]
+    if isinstance(v, datetime):
+        return v.astimezone(timezone.utc).isoformat()
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return str(v)
+    if isinstance(v, Enum):
+        return v.value
+    if v is None or isinstance(v, (str, int, bool, float)):
+        return v
+    raise TypeError(f"no canonical form for {type(v).__name__}")
+
+
 def request_sha256(req: RecheckRequest) -> str:
     """The request's content hash for idempotency: the finding's ``detected_at`` is left out (a detector stamps it
-    with its own clock, so the same finding can carry two)."""
-    return _sha(req.model_dump(mode="json", exclude={"finding": {"detected_at"}}))
+    with its own clock, so the same finding can carry two); times count as UTC instants."""
+    return _sha(_utc_plain(req.model_dump(mode="python", exclude={"finding": {"detected_at"}})))
 
 
 def snapshot_sha256(snap: RecheckSnapshot) -> str:
-    """The snapshot's content hash: one snapshot id names one content."""
-    return _sha(snap.model_dump(mode="json"))
+    """The snapshot's content hash: one snapshot id names one content (times as UTC instants)."""
+    return _sha(_utc_plain(snap.model_dump(mode="python")))
+
+
+def fix_sha256(req: RecheckRequest) -> str:
+    """The fix record's content hash, bound to its fix id for good: the finding it fixes, mode, plan steps, who
+    applied it and when (as a UTC instant)."""
+    return _sha(["fix", req.client_id, _utc_plain(req.fix.model_dump(mode="python"))])
 
 
 def recheck_key(req: RecheckRequest) -> str:
@@ -448,24 +495,44 @@ REDETECTORS: dict[str, Callable[[RecheckRequest], Redetection]] = {
 }
 
 
+def evidence_at(red: Redetection) -> rl.EvidenceAt:
+    """When the leak evidence happened, for the recurrence rule: None (no leak seen), UNKNOWN (a piece of evidence
+    carries no time) or the earliest evidence time."""
+    if red.present is not True:
+        return None
+    if not red.seen_at or len(red.seen_at) != len(red.evidence):
+        return rl.UNKNOWN
+    return min(red.seen_at)
+
+
+def present_decision(at: rl.EvidenceAt, taken_at: datetime, history: tuple) -> tuple[str, str, Optional[Prior]]:
+    """The status of a leak seen on a snapshot taken at ``taken_at``, against the FULL history of the same finding and
+    fix (every other stored re-check, whatever order they arrived in): (status, code, the earlier fixed re-check a
+    recurrence counts after). Codes: P no earlier fixed (the re-detector's own reason), U evidence time unknown,
+    M evidence from before the last earlier fixed (that re-check missed it), B back after it (recurred)."""
+    earlier = sorted((p for p in history if p.taken_at < taken_at and p.status == "fixed"),
+                     key=lambda p: (p.taken_at, p.snapshot_id))
+    if not earlier:
+        return "not_fixed", "P", None
+    last = earlier[-1]
+    # Recurred only when the leak is seen after the last re-check that said fixed. Evidence from before it (a cart
+    # that synced late) means that re-check missed the leak: not fixed. Evidence with no time proves neither.
+    if isinstance(at, rl.Unknown) or at is None:
+        return "not_fixed", "U", None
+    if at <= last.taken_at:
+        return "not_fixed", "M", None
+    return "recurred", "B", last
+
+
 def _status(red: Redetection, req: RecheckRequest, history: tuple) -> tuple[str, str, Optional[str]]:
     """(status, reason, the earlier snapshot that said fixed when it recurred)."""
     if red.present is None:
         return "inconclusive", red.reason, None
     if red.present is False:
         return "fixed", red.reason, None
-    earlier = sorted((p for p in history if p.taken_at < req.snapshot.taken_at and p.status == "fixed"),
-                     key=lambda p: (p.taken_at, p.snapshot_id))
-    if not earlier:
-        return "not_fixed", red.reason, None
-    last = earlier[-1]
-    # Recurred only when the leak is seen after the last re-check that said fixed. Evidence from before it (a cart
-    # that synced late) means that re-check missed the leak: not fixed. Evidence with no time proves neither.
-    if not red.seen_at or len(red.seen_at) != len(red.evidence):
-        return "not_fixed", "leak_present_time_unknown", None
-    if any(t <= last.taken_at for t in red.seen_at):
-        return "not_fixed", "leak_missed_by_earlier_recheck", None
-    return "recurred", "leak_back_after_fixed_recheck", last.snapshot_id
+    status, code, last = present_decision(evidence_at(red), req.snapshot.taken_at, history)
+    reason = red.reason if code == "P" else rl.REASON_OF_CODE[code]
+    return status, reason, None if last is None else last.snapshot_id
 
 
 # ------------------------------------------------------------------ dollars
@@ -555,8 +622,12 @@ def _observed(status: str) -> dict:
 
 # ------------------------------------------------------------------ the pure evaluation
 def evaluate(req: RecheckRequest, history: tuple = ()) -> dict:
-    """The re-check result for one request, given the earlier stored re-checks of the same finding and fix.
+    """The re-check result for one request, given the other stored re-checks of the same finding and fix.
     Deterministic: no clock, no randomness, no network. Malformed module input raises ValueError."""
+    return _evaluate(req, history)[0]
+
+
+def _evaluate(req: RecheckRequest, history: tuple) -> tuple[dict, Redetection]:
     if req.snapshot.taken_at <= req.fix.applied_at:
         red = Redetection(None, "snapshot_not_after_fix")
     elif req.finding.agent_id not in REDETECTORS:
@@ -575,8 +646,9 @@ def evaluate(req: RecheckRequest, history: tuple = ()) -> dict:
         "finding_id": f.finding_id, "fix_id": fix.fix_id, "snapshot_id": snap.snapshot_id,
         "detector_id": f.agent_id, "leak_category": f.leak_category.value,
         "fix": {"mode": fix.mode.value, "applied_by_human": True, "applied_by": fix.applied_by,
-                "applied_at": fix.applied_at.isoformat(), "plan_sha256": _sha(list(fix.plan_steps))},
-        "snapshot": {"taken_at": snap.taken_at.isoformat(), "orders": len(snap.orders),
+                "applied_at": fix.applied_at.astimezone(timezone.utc).isoformat(),
+                "plan_sha256": _sha(list(fix.plan_steps))},
+        "snapshot": {"taken_at": snap.taken_at.astimezone(timezone.utc).isoformat(), "orders": len(snap.orders),
                      "sha256": snapshot_sha256(snap)},
         "status": status, "reason": reason, "recurred_after_snapshot_id": recurred_after,
         "redetection": {"method": red.method, "detector_calls": red.detector_calls,
@@ -584,76 +656,265 @@ def evaluate(req: RecheckRequest, history: tuple = ()) -> dict:
         "recovered": recovered,
         "note": "Figures of different evidence classes are never added together; there is no total.",
         "request_sha256": request_sha256(req), "external_calls": 0,
-    }
+    }, red
 
 
 # ------------------------------------------------------------------ the service (idempotency + ledger)
+READ_PAGE = 1000
+SUPERSEDE_EVENT_TYPE = rl.EVENT_SUPERSEDED
+SUPERSEDE_RULE = ("A re-check's status is computed against the full ordered history of its finding and fix. A stored "
+                  "result that an earlier-dated fixed re-check, recorded later, changes is superseded by this event; "
+                  "the original event stays on the ledger unchanged.")
+
+
 @dataclass(frozen=True)
-class _Stored:
-    request_sha256: str
-    result_json: str            # the result as canonical JSON: every caller gets its own copy
-    finding_id: str
-    fix_id: str
-    prior: Prior
+class _Ids:
+    """The hashes one request is filed under (rr_recheck_ledger: summary fields)."""
+    key: str
+    key40: str
+    client: str
+    fix_key: str            # (client, fix id): one (finding, fix) pair
+    fix_content: str
+    snapshot: tuple         # (client hash, snapshot id)
+    snapshot_content: str
+    request: str
+
+    @classmethod
+    def of(cls, req: RecheckRequest) -> "_Ids":
+        """The ids of ``req``."""
+        key, client = recheck_key(req), rl.sha(["client", req.client_id])[:16]
+        return cls(key, key[:40], client, rl.sha(["fix", req.client_id, req.fix.fix_id])[:16], fix_sha256(req)[:32],
+                   (client, req.snapshot.snapshot_id), snapshot_sha256(req.snapshot)[:32], request_sha256(req)[:32])
+
+
+def _code(result: dict) -> str:
+    """The summary's decision code of a result (rr_recheck_ledger)."""
+    if result["status"] not in rl.PRESENT_STATUSES:
+        return "-"
+    return rl.CODE_OF_REASON.get(result["reason"], "P")
+
+
+def _decision(result: dict) -> tuple[str, str, str]:
+    return result["status"], _code(result), rl.after_hash(result["recurred_after_snapshot_id"])
 
 
 @dataclass
 class RecheckService:
-    """Runs re-checks: idempotency on (finding_id, fix_id, snapshot_id), record-first on the evidence ledger."""
+    """Runs re-checks: idempotency on (finding_id, fix_id, snapshot_id), record-first on the evidence ledger, which is
+    the system of record. Before each re-check the service reads the ledger's rr_recheck entries it has not read yet
+    (when the ledger client can read: ``read_events``), so the conflict guards, the recurrence history and earlier
+    results survive a restart and see every other process's writes. Process memory only caches what the ledger says."""
     ledger: Ledger
     max_records: int = MAX_RECORDS
     max_records_per_client: int = MAX_RECORDS_PER_CLIENT
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    _records: dict = field(default_factory=dict, repr=False)        # key hash -> _Stored
-    _fix_owner: dict = field(default_factory=dict, repr=False)      # (client, fix_id) -> finding_id
-    _snapshots: dict = field(default_factory=dict, repr=False)      # (client, snapshot_id) -> content sha256
-    _running: set = field(default_factory=set, repr=False)          # (finding_id, fix_id) in flight
-    _per_client: dict = field(default_factory=dict, repr=False)     # client_id -> records stored
+    _sync_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _index: rl.Index = field(default_factory=rl.Index, repr=False)
+    _cache: dict = field(default_factory=dict, repr=False)          # key40 -> (version event id, result JSON)
+    _running: set = field(default_factory=set, repr=False)          # fix keys ((finding, fix) pairs) in flight
+    _reserved: dict = field(default_factory=dict, repr=False)       # (client, snapshot id) -> [content, requests]
 
     def run(self, req: RecheckRequest) -> tuple[dict, bool]:
         """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it."""
         _check_references(req)
-        key, req_sha, snap_sha = recheck_key(req), request_sha256(req), snapshot_sha256(req.snapshot)
-        pair = (req.finding.finding_id, req.fix.fix_id)
+        ids = _Ids.of(req)
+        self._sync()
         with self._lock:
-            stored = self._records.get(key)
-            if stored is not None:
-                if stored.request_sha256 != req_sha:
-                    raise RecheckError(409, "RECHECK_KEY_CONFLICT", "this finding, fix and snapshot were already "
-                                       "re-checked with a different request")
-                return json.loads(stored.result_json), True
-            self._admit(req, pair, snap_sha)
-            history = tuple(s.prior for s in self._records.values() if (s.finding_id, s.fix_id) == pair)
-            self._running.add(pair)
+            rec = self._index.records.get(ids.key40)
+            if rec is not None:
+                cached = self._cached_replay(rec, ids)
+                if cached is not None:
+                    return cached, True
+            self._admit(ids, new=rec is None)
+            history = self._history(ids.fix_key, ids.key40)
         try:
-            result = _evaluate_or_refuse(req, history)
-            _record(self.ledger, key, result)
-            with self._lock:
-                self._records[key] = _Stored(req_sha, _canonical(result), pair[0], pair[1],
-                                             Prior(req.snapshot.snapshot_id, req.snapshot.taken_at, result["status"]))
-                self._fix_owner[(req.client_id, req.fix.fix_id)] = req.finding.finding_id
-                self._snapshots[(req.client_id, req.snapshot.snapshot_id)] = snap_sha
-                self._per_client[req.client_id] = self._per_client.get(req.client_id, 0) + 1
-            return result, False
+            if rec is not None:
+                return self._replay(req, ids), True
+            return self._new(req, ids, history)
         finally:
             with self._lock:
-                self._running.discard(pair)
+                self._release(ids, new=rec is None)
 
-    def _admit(self, req: RecheckRequest, pair: tuple, snap_sha: str) -> None:
-        """Refusals decided under the lock before any work: in flight, id reuse, capacity."""
-        if pair in self._running:
+    # -------------------------------------------------------------- admission (under the lock)
+    def _cached_replay(self, rec: rl.Record, ids: _Ids) -> Optional[dict]:
+        if rec.facts.request != ids.request:
+            raise RecheckError(409, "RECHECK_KEY_CONFLICT", "this finding, fix and snapshot were already re-checked "
+                               "with a different request")
+        hit = self._cache.get(ids.key40)
+        if hit is None or hit[0] != rec.current.event_id or self._pending(ids.fix_key):
+            return None
+        return json.loads(hit[1])
+
+    def _admit(self, ids: _Ids, new: bool) -> None:
+        """Refusals decided under the lock before any work: in flight, id reuse, capacity; then claim the pair."""
+        if ids.fix_key in self._running:
             raise RecheckError(409, "RECHECK_IN_PROGRESS", "a re-check of this finding and fix is running")
-        owner = self._fix_owner.get((req.client_id, req.fix.fix_id))
-        if owner is not None and owner != req.finding.finding_id:
-            raise RecheckError(409, "FIX_ID_CONFLICT", "this fix id is recorded for another finding")
-        seen = self._snapshots.get((req.client_id, req.snapshot.snapshot_id))
-        if seen is not None and seen != snap_sha:
-            raise RecheckError(409, "SNAPSHOT_ID_CONFLICT", "this snapshot id is recorded with other content")
-        if self._per_client.get(req.client_id, 0) >= self.max_records_per_client:
-            raise RecheckError(503, "RECHECK_STORE_FULL", "this client's re-check store is full; no new re-check is "
-                               "taken for it")
-        if len(self._records) >= self.max_records:
-            raise RecheckError(503, "RECHECK_STORE_FULL", "the re-check store is full; no new re-check is taken")
+        if new:
+            bound = self._index.fix_content.get(ids.fix_key)
+            if bound is not None and bound != ids.fix_content:
+                raise RecheckError(409, "FIX_ID_CONFLICT", "this fix id is recorded for another finding or with "
+                                   "other content (finding, mode, plan, applied by, applied at)")
+            seen = self._index.snapshots.get(ids.snapshot)
+            held = self._reserved.get(ids.snapshot)
+            if (seen is not None and seen != ids.snapshot_content) or (held and held[0] != ids.snapshot_content):
+                raise RecheckError(409, "SNAPSHOT_ID_CONFLICT", "this snapshot id is recorded with other content")
+            if self._index.per_client.get(ids.client, 0) >= self.max_records_per_client:
+                raise RecheckError(503, "RECHECK_STORE_FULL", "this client's re-check store is full; no new re-check "
+                                   "is taken for it")
+            if len(self._index.records) >= self.max_records:
+                raise RecheckError(503, "RECHECK_STORE_FULL", "the re-check store is full; no new re-check is taken")
+            self._reserved.setdefault(ids.snapshot, [ids.snapshot_content, 0])[1] += 1
+        self._running.add(ids.fix_key)
+
+    def _release(self, ids: _Ids, new: bool) -> None:
+        self._running.discard(ids.fix_key)
+        if new:
+            held = self._reserved[ids.snapshot]
+            held[1] -= 1
+            if held[1] == 0:
+                del self._reserved[ids.snapshot]
+
+    def _history(self, fix_key: str, exclude: str) -> tuple:
+        """Every other stored re-check of the same (finding, fix), with its current status."""
+        return tuple(Prior(r.facts.snapshot_id, r.facts.taken_at, r.current.status)
+                     for r in self._index.pair_records(fix_key) if r.facts.key40 != exclude)
+
+    def _pending(self, fix_key: str) -> list:
+        """Stored leak-present results of the pair that the full history now decides otherwise (to supersede)."""
+        out = []
+        for rec in self._index.pair_records(fix_key):
+            if rec.current.status not in rl.PRESENT_STATUSES:
+                continue
+            history = self._history(fix_key, rec.facts.key40)
+            status, code, last = present_decision(rec.facts.evidence_at, rec.facts.taken_at, history)
+            if code == "P":         # no earlier fixed re-check: the re-detector's own decision stands
+                continue
+            after = None if last is None else last.snapshot_id
+            if (status, code, rl.after_hash(after)) != rec.current.decision():
+                out.append((rec, status, code, after))
+        return out
+
+    # -------------------------------------------------------------- the ledger
+    def _sync(self) -> None:
+        """Read every rr_recheck ledger entry not read yet. Fails closed: a ledger that cannot be read, or an entry
+        this build cannot read, refuses the re-check (503) before anything is computed or stored."""
+        read = getattr(self.ledger, "read_events", None)
+        if read is None:
+            return                  # a ledger client that cannot read (tests' memory ledger): process memory only
+        with self._sync_lock:
+            while True:
+                with self._lock:
+                    after = self._index.cursor
+                try:
+                    page = read(after, READ_PAGE)
+                except (LedgerUnreadable, LedgerNotRecorded):
+                    raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger could not be read; nothing "
+                                       "was stored") from None
+                with self._lock:
+                    for entry in page:
+                        try:
+                            self._index.apply_entry(entry)
+                        except rl.LedgerStateError:
+                            raise RecheckError(503, "LEDGER_STATE_UNREADABLE", "the evidence ledger holds a "
+                                               "re-check record this build cannot read; nothing was stored") from None
+                if len(page) < READ_PAGE:
+                    return
+
+    def _new(self, req: RecheckRequest, ids: _Ids, history: tuple) -> tuple[dict, bool]:
+        result, red = _evaluate_or_refuse(req, history)
+        facts = rl.Facts(ids.key40, req.finding.finding_id, ids.client, ids.fix_key, ids.fix_content,
+                         ids.snapshot_content, ids.request, req.snapshot.taken_at, evidence_at(red),
+                         req.snapshot.snapshot_id)
+        status, code, after = _decision(result)
+        summary = rl.result_summary(facts, status, code, after)
+        event_id = rl.result_event_id(ids.key40)
+        try:
+            self.ledger.record(event_id, EVENT_TYPE, req.finding.finding_id, result, summary)
+        except LedgerConflict:
+            # The ledger already holds a result for this re-check: another process, or our own earlier write whose
+            # answer was lost. Read it; if it is this request's result, this is a replay.
+            self._sync()
+            with self._lock:
+                rec = self._index.records.get(ids.key40)
+                if rec is not None and rec.facts.request != ids.request:
+                    raise RecheckError(409, "RECHECK_KEY_CONFLICT", "this finding, fix and snapshot were already "
+                                       "re-checked with a different request") from None
+            if rec is None:
+                raise _result_conflict() from None
+            return self._replay(req, ids), True
+        except LedgerNotRecorded:
+            raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger did not record the re-check; nothing "
+                               "was stored") from None
+        with self._lock:
+            self._index.add_result(facts, rl.Version(event_id, payload_sha256(result), status, code, after),
+                                   summary=summary)
+            self._cache[ids.key40] = (event_id, _canonical(result))
+        self._reconcile(ids.fix_key, strict=False)
+        return result, False
+
+    def _replay(self, req: RecheckRequest, ids: _Ids) -> dict:
+        """The stored result of this exact request, recomputed and checked against the ledger: the payload hash of
+        an original, the decision of a supersession. Anything else is a 409, never a silent second answer."""
+        self._reconcile(ids.fix_key, strict=True)
+        with self._lock:
+            rec = self._index.records[ids.key40]
+            history = self._history(ids.fix_key, ids.key40)
+            cur, first = rec.current, rec.versions[0]
+        result, _ = _evaluate_or_refuse(req, history)
+        if len(rec.versions) == 1:
+            same = payload_sha256(result) == cur.payload_sha256
+        else:
+            same = _decision(result) == cur.decision()
+            result["supersession"] = {"event_id": cur.event_id, "version": len(rec.versions),
+                                      "original_event_id": first.event_id, "rule": SUPERSEDE_RULE}
+        if not same:
+            raise _result_conflict()
+        with self._lock:
+            self._cache[ids.key40] = (cur.event_id, _canonical(result))
+        return result
+
+    def _reconcile(self, fix_key: str, strict: bool) -> None:
+        """Supersede every stored result of the pair that the full history now decides otherwise. Strict (a replay):
+        a failure refuses the request. Not strict (just after a new result was recorded): a failure leaves the
+        supersession to the next request for this pair, which reconciles before it answers."""
+        for attempt in range(2):
+            with self._lock:
+                todo = self._pending(fix_key)
+            try:
+                for rec, status, code, after in todo:
+                    self._supersede(rec, status, code, after)
+                return
+            except LedgerConflict:
+                if attempt == 0:
+                    self._sync()
+                    continue
+                if strict:
+                    raise _result_conflict() from None
+            except LedgerNotRecorded:
+                if strict:
+                    raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger did not record a "
+                                       "supersession this re-check needs; retry") from None
+                return
+
+    def _supersede(self, rec: rl.Record, status: str, code: str, after: Optional[str]) -> None:
+        f, cur = rec.facts, rec.current
+        n = len(rec.versions) + 1
+        event_id = rl.version_event_id(f.key40, n)
+        payload = {"agent_id": AGENT_ID, "recheck_id": "rrc-" + f.key40[:32], "finding_id": f.subject_id,
+                   "snapshot_id": f.snapshot_id, "version": n, "original_event_id": rec.versions[0].event_id,
+                   "supersedes_event_id": cur.event_id, "superseded_payload_sha256": cur.payload_sha256,
+                   "status": status, "reason": rl.REASON_OF_CODE[code], "recurred_after_snapshot_id": after,
+                   "rule": SUPERSEDE_RULE}
+        summary = rl.supersede_summary(n, status, code, rl.after_hash(after))
+        self.ledger.record(event_id, SUPERSEDE_EVENT_TYPE, f.subject_id, payload, summary)
+        with self._lock:
+            self._index.add_version(f.key40, n, rl.Version(event_id, payload_sha256(payload), status, code,
+                                                           rl.after_hash(after)), summary=summary)
+
+
+def _result_conflict() -> RecheckError:
+    return RecheckError(409, "RECHECK_RESULT_CONFLICT", "the evidence ledger holds another result for this "
+                        "finding, fix and snapshot; nothing was stored")
 
 
 def _check_references(req: RecheckRequest) -> None:
@@ -663,22 +924,12 @@ def _check_references(req: RecheckRequest) -> None:
         raise RecheckError(422, "FIX_OF_ANOTHER_FINDING", "the fix record names another finding")
 
 
-def _evaluate_or_refuse(req: RecheckRequest, history: tuple) -> dict:
+def _evaluate_or_refuse(req: RecheckRequest, history: tuple) -> tuple[dict, Redetection]:
     try:
-        return evaluate(req, history)
+        return _evaluate(req, history)
     except ValueError as exc:
         raise RecheckError(422, "RECHECK_INPUT_REFUSED", _bounded(str(exc))) from None
 
 
 def _bounded(text: str) -> str:
     return "".join(ch if " " <= ch <= "~" else "?" for ch in text)[:300]
-
-
-def _record(ledger: Ledger, key: str, result: dict) -> None:
-    summary = (f"rrc {result['status']} finding={result['finding_id']} fix={result['fix_id']} "
-               f"snap={result['snapshot_id']}")[:SUMMARY_MAX]
-    try:
-        ledger.record(f"rrc.{key[:40]}.result", EVENT_TYPE, result["finding_id"], result, summary)
-    except LedgerNotRecorded:
-        raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger did not record the re-check; nothing "
-                           "was stored") from None
