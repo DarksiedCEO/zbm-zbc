@@ -708,8 +708,9 @@ def store_snapshot(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Resp
 # After a person applied a recorded dry-run fix (ADR 0020: ZBM never writes to a store), re-detect the finding's leak
 # on a later snapshot: fixed / not_fixed / recurred / inconclusive, with recovered dollars per evidence class (never
 # summed). Idempotent on (finding_id, fix_id, snapshot_id): a replay answers the stored result with
-# ``Idempotent-Replay: true``. Record-first on the evidence ledger, department rr_recheck: with no ledger configured
-# every re-check is 503 LEDGER_UNAVAILABLE (fail closed).
+# ``Idempotent-Replay: true``. Record-first on the evidence ledger, department rr_recheck, which is the system of
+# record: the service reads its rr_recheck entries back before each re-check (guards, history and replays survive a
+# restart). With no ledger configured, or one that cannot be read, every re-check is 503 (fail closed).
 
 RECHECK = rr_recheck.RecheckService(ledger=ledger_from_env(os.environ, department=rr_recheck.DEPARTMENT))
 

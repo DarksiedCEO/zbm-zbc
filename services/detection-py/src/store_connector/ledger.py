@@ -40,6 +40,17 @@ class LedgerNotRecorded(Exception):
     pass
 
 
+class LedgerConflict(LedgerNotRecorded):
+    """The ledger holds this event id with other content (ledger-rust 409): not recorded, and a retry never will be."""
+
+
+class LedgerUnreadable(Exception):
+    """The ledger's entries could not be read (unreachable, refused, or an answer that is not an entry list)."""
+
+
+READ_PAGE_MAX = 10_000                        # ledger-rust MAX_PAGE (server.rs)
+
+
 def payload_sha256(payload: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
                           .encode("utf-8")).hexdigest()
@@ -84,9 +95,40 @@ class HttpLedger:
                 continue
             if r.status_code in (200, 201):
                 return
+            if r.status_code == 409:
+                raise LedgerConflict("the ledger holds this event id with other content")
             if r.status_code < 500:
                 break
         raise LedgerNotRecorded("the ledger did not record the event")
+
+    def read_events(self, after_seq: Optional[int], limit: int) -> list:
+        """One page of this client's department: ``GET /ledger/entries?department=&limit=[&after_seq=]`` (ledger-rust
+        sweep F-2: entries with seq > after_seq, in seq order; fewer than ``limit`` means the end). LedgerUnreadable
+        on anything but a 200 with a JSON list."""
+        if type(limit) is not int or not 1 <= limit <= READ_PAGE_MAX:
+            raise ValueError("limit must be 1-10000")
+        if after_seq is not None and (type(after_seq) is not int or after_seq < 0):
+            raise ValueError("after_seq must be a non-negative integer")
+        params = {"department": self._department, "limit": str(limit)}
+        if after_seq is not None:
+            params["after_seq"] = str(after_seq)
+        for _ in range(2):                        # a read has no side effect: one retry on a transport error
+            try:
+                with httpx.Client(timeout=self._timeout, transport=self._transport, trust_env=False) as c:
+                    r = c.get(f"{self._base}/ledger/entries", params=params,
+                              headers={"Authorization": f"Bearer {self._token.reveal()}"})
+            except httpx.HTTPError:
+                continue
+            if r.status_code != 200:
+                break
+            try:
+                page = r.json()
+            except ValueError:
+                break
+            if isinstance(page, list):
+                return page
+            break
+        raise LedgerUnreadable("the ledger's entries could not be read")
 
 
 class UnconfiguredLedger:
@@ -95,6 +137,10 @@ class UnconfiguredLedger:
 
     def record(self, event_id, event_type, subject_id, payload, summary) -> None:
         raise LedgerNotRecorded("evidence ledger not configured")
+
+    def read_events(self, after_seq: Optional[int], limit: int) -> list:
+        """No ledger, nothing can be read (fail closed)."""
+        raise LedgerUnreadable("evidence ledger not configured")
 
 
 def ledger_from_env(env, department: str = DEPARTMENT) -> Ledger:
