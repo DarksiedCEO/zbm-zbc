@@ -1,0 +1,29 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "4efb92201b492982005a3fcce3fdea0a7b99413a",
+  "min_timeout": 60,
+  "modules": [
+   "src/sandbox_store/generator.py",
+   "src/sandbox_store/plan.py",
+   "src/sandbox_store/models.py",
+   "src/sandbox_store/canonical.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_sandbox_store.py",
+   "tests/test_lane_d_mutation_kills.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
