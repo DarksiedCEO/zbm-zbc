@@ -967,5 +967,102 @@ class ReportAllowlist(Base):
         self.assertBlocked(r.check(), PY, 6)
 
 
+
+# ---------------------------------------------------------------------------------------------------------------
+# Round 2: aliasing by assignment, more TLS/manifest forms, the count ratchet
+# ---------------------------------------------------------------------------------------------------------------
+class Round2(Base):
+    def test_class_alias_by_assignment(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import datetime
+            dt = datetime.datetime
+            STAMP = dt.utcnow()
+        """)}), PY)
+
+    def test_module_alias_by_assignment_requests(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import requests
+            http = requests
+            R = http.get("https://example.com")
+        """)}), PY)
+
+    def test_module_alias_by_assignment_hashlib(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import hashlib
+            h = hashlib
+            SIG = h.md5(b"secret").hexdigest()
+        """)}), PY)
+
+    def test_computed_getattr_name(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import datetime
+            STAMP = getattr(datetime.datetime, "utc" + "now")()
+        """)}), PY)
+
+    def test_urllib3_cert_none(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import urllib3
+            POOL = urllib3.PoolManager(cert_reqs="CERT_NONE", timeout=5.0)
+        """)}), PY, 3)
+
+    def test_pyproject_range_dependency(self) -> None:
+        path = "services/demo-py/pyproject.toml"
+        self.assertBlocked(self.head({path: '[project]\nname = "demo"\nversion = "0.1.0"\n'
+                                            'dependencies = ["requests>=2.31"]\n'}), path)
+
+    def test_pyproject_optional_dependency_unpinned(self) -> None:
+        path = "services/demo-py/pyproject.toml"
+        self.assertBlocked(self.head({path: '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n'
+                                            '[project.optional-dependencies]\ndev = ["pytest"]\n'}), path)
+
+    def test_uv_git_source_on_branch_not_commit(self) -> None:
+        path = "services/demo-py/pyproject.toml"
+        self.assertBlocked(self.head({path: '[project]\nname = "demo"\nversion = "0.1.0"\n'
+                                            'dependencies = ["lib"]\n[tool.uv.sources]\n'
+                                            'lib = { git = "https://example.com/lib.git", branch = "main" }\n'}),
+                           path)
+
+    def test_duplicate_debt_inside_renamed_file_blocks(self) -> None:
+        r = self.repo({PY: LEGACY})
+        new = "services/demo-py/src/renamed_mod.py"
+        r.git("mv", PY, new)
+        r.write({new: LEGACY + "\n\ndef legacy2() -> datetime:\n    return datetime.utcnow()\n"})
+        r.commit("rename + copy the debt line")
+        self.assertBlocked(r.check(), new)
+
+    def test_debt_copied_into_another_file_blocks(self) -> None:
+        r = self.repo({PY: LEGACY})
+        other = "services/demo-py/src/other_mod.py"
+        r.write({other: LEGACY})
+        r.commit("copy a file with debt")
+        self.assertBlocked(r.check(), other)
+
+    def test_fixing_one_debt_does_not_buy_a_new_different_one(self) -> None:
+        """Count ratchet must be per rule and text, not a per-file total."""
+        before = py("""
+            import tempfile
+            from datetime import datetime
+            STAMP = datetime.utcnow()
+        """)
+        after = py("""
+            import tempfile
+            from datetime import datetime, timezone
+            STAMP = datetime.now(timezone.utc)
+            TMP = tempfile.mktemp()
+        """)
+        self.assertBlocked(self.head({PY: after}, base_files={PY: before}), PY, 5)
+
+    def test_random_choice_of_existing_ids_for_sampling_does_not_alarm(self) -> None:
+        """Picking an existing record at random is not generating a secret (false-alarm probe)."""
+        self.assertClean(self.head({PY: py("""
+            import random
+
+
+            def sample_for_qa(user_ids: list[str]) -> str:
+                picked_user_id = random.choice(user_ids)
+                return picked_user_id
+        """)}))
+
+
 if __name__ == "__main__":
     unittest.main()
