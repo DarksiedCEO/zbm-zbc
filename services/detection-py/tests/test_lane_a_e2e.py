@@ -125,8 +125,8 @@ def test_report_shape_and_evidence_classes_kept_apart(tmp_path, monkeypatch, cli
 
 def test_report_rows_render_the_detector(tmp_path, monkeypatch, client):
     _snap, findings, rep, md = _planted(tmp_path, monkeypatch, client)
-    title = rr_report.AGENT_TITLES.get(S.AGENT_ID)
-    assert title, "detector not registered in rr_report.AGENT_TITLES"
+    title = rr_report.AGENT_TITLES.get(S.AGENT_ID) or getattr(rr_report, "CATALOG_AGENT_TITLES", {}).get(S.AGENT_ID)
+    assert title, "detector has no client-facing title in rr_report"
     row = next((x for x in md.splitlines() if x.startswith(f"| {title} |")), None)
     assert row is not None and " | yes | " in row, row
     assert md.count("### ") >= len(findings)

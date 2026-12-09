@@ -142,7 +142,13 @@ def test_hostile_titles_and_handles(tmp_path, monkeypatch, client, title):
         return
     md = rr_report.render_markdown(rep)
     assert len(md) < 2_000_000, "report size not bounded by the hostile title"
-    assert "<img" not in md and "](https://evil.example)" not in md.replace("\\](", "")
+    import re
+    code_span = re.compile(r"(`+) .*? \1")
+    for line in md.splitlines():
+        outside = code_span.sub("", line)
+        assert re.search(r"(?<!\\)[<>\[\]]", outside) is None or not any(
+            t in line for t in ("evil", "injected", "onerror")), line   # store text: nothing unescaped outside spans
+        assert "://" not in outside or "evil" not in outside, line
     for line in md.splitlines():
         if line.startswith("| ") and "injected" in line:
             pytest.fail(f"table row injected: {line}")

@@ -257,11 +257,11 @@ DETECT_ROUTE = "/agents/broken-store-flows/detect"
 AGENT_ID = "broken-store-flows-v1"
 
 
-def install(tmp_path, monkeypatch, fake: FakeShopify, catalog_enabled: bool = True) -> StoreService:
+def install(tmp_path, monkeypatch, fake: FakeShopify, catalog_enabled: bool = True, **budget: Any) -> StoreService:
     """Swap the real app's StoreService for one wired to the fakes. Catalog reads need BOTH switches (amendment
     draft section 3): the service flag (env RR_STORE_CATALOG_READS_ENABLED=1) and the connection's catalog_reads."""
     tmp_path.mkdir(parents=True, exist_ok=True)
-    c = conn(CLIENT, SHOP, write_secret(tmp_path, "t", TOKEN))
+    c = conn(CLIENT, SHOP, write_secret(tmp_path, "t", TOKEN), **budget)
     if catalog_enabled:
         c["catalog_reads"] = True
     svc = StoreService.from_env({"RR_STORE_CONNECTIONS_FILE": write_connections(tmp_path, [c]),
