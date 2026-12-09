@@ -21,7 +21,8 @@ Andre/ops ── POST /stores/sync {"client_id"} ──▶ detection-py api.stor
         ├─ translate(orders)                      — unchanged: discount-misuse orders, same bytes
         ├─ store_connector.margins.build_margins  — records (rule-selected) + counts (one gap list)
         ├─ snapshot (process memory only): "margins": {"variants", "order_lines"}, coverage.margins (counts),
-        │                                  coverage.agents["margin-leaks-v1"] (covered / NOT COVERED + why)
+        │                                  coverage.agents["margin-leaks-v1"] (covered / partly / NOT COVERED + why;
+        │                                  NOT COVERED always with no record)
         └─ ledger rr_store_read_completed + "margins": counts (numbers and reason codes only)
 
 orchestrator-go POST /revenue-recovery/scan?client_id=<tenant>
@@ -35,7 +36,8 @@ orchestrator-go POST /revenue-recovery/scan?client_id=<tenant>
       rr_scan_* records (unchanged formats), scan result with store_coverage
 
 devtools/rr_report.py SCAN.json ──▶ rr_report.build_report / render_markdown
-   ├─ coverage row "Prices and sales below cost" (covered / NOT COVERED — why)
+   ├─ coverage row "Prices and sales below cost" (yes / partly — why / NOT COVERED — why); a "partly" sentence under
+   │  the table only when a row is partly (absent for every main check, so main reports keep their bytes)
    ├─ "- Prices and costs read for the margin check: ..." and "- Not checked (margin check): ..." (margin_gaps)
    ├─ findings: "product variant `shopify-variant-<id>`" / "order `shopify-order-<id>`"; overlaps "do not add"
    └─ no projection for margin-leaks-v1 (NO_PROJECTION_AGENTS)
@@ -70,7 +72,12 @@ Andre sends it by hand). Fix planning (Lane B) has no margin fix kind; a margin 
 - **Lane O / other lanes that also derive an orders query by string replacement:** each lane's `ORDERS_QUERY_*`
   is `ORDERS_QUERY` plus its own selection. With two lanes switched on for one connection, only one form is sent
   today; a merge needs one composed query (order-level selections + line-level `variant { legacyResourceId }`).
-- **Lane L coupon leaks:** money overlap not flagged by correlation (different entity types). Q-R4.
+- **Lane L coupon leaks:** money overlap not flagged by correlation (different entity types). Q-R4 (open).
+- **Q-R3 (open):** a cost edit changes the MR-3 figure under the same finding id; options in
+  `docs/rr/margin-leaks.md` "Open for Andre". Not implemented.
+- **AEGIS Lane R round 1 (Dec 9 2026):** `ORDERS_QUERY_MARGINS` pages are parsed as `OrdersDataMarginsAnswer`
+  (margins form, else today's form = orders kept, margin check NOT COVERED); margin order ids are `translate()`'s;
+  regressions in `tests/test_lane_r_aegis_r1.py`.
 - **`tests/test_dollar_range.py::test_class_names_are_the_detectors_own`** (main) fails on any new LeakCategory.
   Q-R1; not edited.
 - **RR-P3 benchmark pricing** (`agents/dollar_range.py`): margin-leaks is not added to `CLASSES` (no loss model;

@@ -25,7 +25,8 @@ Read by the store connector with two query constants in `store_connector/shopify
 | price | `ProductVariant.price` (Money scalar, shop currency; the preflight checks USD) | Decimal, 2 places |
 | compare-at price | `ProductVariant.compareAtPrice` (Money, nullable) | Decimal or null |
 | unit cost | `ProductVariant.inventoryItem.unitCost { amount currencyCode }` (MoneyV2, nullable) | Decimal if USD with at most 2 decimals; else counted as unusable |
-| order line's variant | `LineItem.variant { legacyResourceId }` (nullable: custom item or deleted variant), read with `ORDERS_QUERY_MARGINS` | `shopify-variant-<id>` |
+| order line's variant | `LineItem.variant { legacyResourceId }` (nullable: custom item or deleted variant), read with `ORDERS_QUERY_MARGINS`. The key is **required** (AEGIS MRG-T2): a page whose lines carry no `variant` key at all is today's `ORDERS_QUERY` answer (the selection did not go out): orders kept, margin check NOT COVERED (`orders_read_without_variant`); a page mixing the two forms is refused (`STORE_RESPONSE_INVALID`, whole sync) | `shopify-variant-<id>` |
+| order id | `Order.legacyResourceId` | `shopify-order-<id>` **exactly as `translate()` names it** (digits as read, no leading-zero stripping; AEGIS MRG-T4), so discount-misuse and MR-3 name one order with one id |
 | order line money | `originalUnitPriceSet`, `discountAllocations { allocatedAmountSet discountApplication { index } }`, `quantity`, `currentQuantity` — already read by `ORDERS_QUERY` | units, unit price, the line-level discount total |
 
 Queries: `RrMarginVariants` (`productVariants(first: 50, after:)`, flat pagination, halved on `MAX_COST_EXCEEDED`, at
@@ -79,7 +80,9 @@ product is published to the Online Store (non-blank `onlineStoreUrl`).
 - **Per order (the finding):** the sum of its lines' shortfalls. Lines are never netted (a line above cost never
   offsets one below). Exact cents (`Decimal`).
 - **Order-level discounts are never attributed to a line.** Allocations from `targetSelection ALL` applications are
-  not subtracted; a line that carried one is marked and the cause says "the figure is a floor". An allocation that
+  not subtracted; when **any** line of the order carried one, every record of that order is marked and the cause
+  says "the figure is a floor" (AEGIS MRG-T3: the money may sit on a line that is not itself below cost).
+  `lines_with_order_discount_not_counted` still counts the lines that carried one. An allocation that
   names no single application of the order, or a shipping application, makes the line not checked
   (`lines_discount_unreadable`); so does a line discount above the line's price.
 - **Evidence ESTIMATED, labels attributed/low.** Assumption, stated in every cause: the unit cost is the value
@@ -97,11 +100,28 @@ product is published to the Online Store (non-blank `onlineStoreUrl`).
 
 ## Coverage and gaps
 
-The coverage note marks `margin-leaks-v1` **covered only when the variant read finished**: a failed read
-(`read_failed`, e.g. `STORE_AUTH_REFUSED`, `STORE_COST_BUDGET_EXHAUSTED` — the orders read spends the budget first)
-or a read cut short (`variants_truncated_by`: `max_variants`, `cost_budget`, `max_pages`) is **NOT COVERED** with a
-reason saying no finding does not mean no leak. A failed variant read keeps nothing from it and never fails the
-orders sync. The kill switch during the variant read stops the whole sync (no snapshot).
+The coverage note's row for `margin-leaks-v1` has three states (AEGIS Lane R round 1):
+
+- **NOT COVERED, no record kept** (so the report row never shows a figure under it, and the report's sentence "it
+  found nothing because it could not look" holds): a failed variant read (`read_failed`, e.g. `STORE_AUTH_REFUSED`,
+  `STORE_COST_BUDGET_EXHAUSTED` — the orders read spends the budget first); a variant read cut short
+  (`variants_truncated_by`: `max_variants`, `cost_budget`, `max_pages`) — **decision (review, truncated read): no
+  finding is emitted from a partial read** rather than "partly covered" with figures, because an order's lines whose
+  variant was not read would make its figure partial and the spec promises no partial order figure; the counts keep
+  `variants_read` only; an orders answer without the line `variant` key (`orders_read_without_variant`); and a
+  complete read in which **no rule judged anything** (no variant on sale online with a readable price, no order line
+  checked).
+- **Partly** (`"covered": true, "partly": true`; report row "partly — <reason>" and one sentence under the table):
+  at least one rule judged items while another rule, which had items, judged none — e.g. no unit cost recorded on any
+  variant (MRG-T1): MR-2 judged the prices, MR-1 and MR-3 judged nothing. The reason names the rules not checked.
+  Read statistics `variants_checked` (MR-2), `variants_checked_against_cost` (MR-1) and `lines_checked` (MR-3) say what
+  each rule judged.
+- **Covered** ("yes"): every rule that had items judged some; any remaining gap is named under "Not checked".
+
+A failed or truncated variant read, or an orders answer without the variant key, never fails the orders sync: the
+orders still serve the order checks. The store **refusing** `ORDERS_QUERY_MARGINS` (a GraphQL error) fails the whole
+sync closed (assumption 1 below; the `shopify_models.py` comment now says so). The kill switch during the variant
+read stops the whole sync (no snapshot).
 
 Items no rule could judge inside a complete read are never silent: `MARGIN_GAP_SPECS` in `zbm_schema/margins.py`
 is the one list. Each gap names the rules it disables; the report's "- Not checked (margin check):" line and the
@@ -113,6 +133,7 @@ non-zero counter.
 |---|---|---|
 | `read_failed` | reason | MR-1, MR-2, MR-3 |
 | `variants_truncated_by` | reason | MR-1, MR-2, MR-3 |
+| `orders_read_without_variant` | reason | MR-1, MR-2, MR-3 |
 | `variants_bad_record` | count | MR-1, MR-2 |
 | `variants_cost_missing` | count | MR-1 |
 | `variants_cost_unusable` | count | MR-1 |
@@ -121,7 +142,8 @@ non-zero counter.
 | `lines_units_removed`, `lines_no_variant`, `lines_variant_not_read`, `lines_cost_missing`, `lines_cost_unusable`, `lines_discount_unreadable`, `lines_bad_record` | count | MR-3 |
 | `line_records_over_cap` | count | MR-3 |
 
-Read statistics (no gap): `variants_read`, `variants_offered_online`, `variants_with_cost`, `variant_records`,
+Read statistics (no gap): `variants_read`, `variants_offered_online`, `variants_with_cost`, `variants_checked`,
+`variants_checked_against_cost`, `variant_records`,
 `orders_read`, `orders_checked`, `orders_out_of_scope` (test, cancelled, or not PAID in full: `AUTHORIZED`,
 `EXPIRED`, `PARTIALLY_PAID`, `PENDING`, `REFUNDED`, `VOIDED` — no money kept for the items), `lines_checked`,
 `line_records`, `lines_with_order_discount_not_counted`.
@@ -145,14 +167,33 @@ Read statistics (no gap): `variants_read`, `variants_offered_online`, `variants_
 - Findings come in a fixed order (variant records in read order, then orders in first-appearance order, lines by
   position); no clock, no randomness, no network.
 - Known drift: an order's MR-3 figure is computed from the cost read at each sync. If the merchant changes a cost,
-  the same finding id comes back with a different figure (Q-R3).
+  the same finding id comes back with a different figure (Q-R3, open; see "Open for Andre").
+
+## Open for Andre (after AEGIS Lane R round 1, Dec 9 2026)
+
+- **Q-R3 — a cost edit changes the figure under the same finding id** (AEGIS reproduced: $6.00 at cost $12.00, then
+  $15.00 under the same `rrf1-...` id at cost $15.00, no sale changed; the orchestrator's ledger ids are per scan, so
+  both figures sit under one finding id). Not implemented. Options: (a) put the cost basis in the finding id
+  (`period_label` = a short hash of the order's (variant, unit cost) pairs): a cost edit then makes a *new* finding and
+  the old one stops recurring — safe and stateless, but tracking by finding id sees one leak "fixed" and another
+  "found"; (b) record cost-at-first-sight per variant on the ledger and use it for later scans (needs state; the
+  builder's preferred option before any billing); (c) accept and say it in the cause (as built). Recommendation: (b)
+  before any client is billed on MR-3, (a) as a cheap interim if billing keys on finding id earlier. No billing path
+  keys on finding id at this SHA.
+- **Q-R4 — overlap with Lane L coupon leaks not flagged** (different entity types). Unchanged; options in the
+  questions brief ((a) MR-3 subtracts only non-code line discounts).
+- **Q-R6 — merging two lanes' orders queries.** MRG-T2 now makes a merged query that drops `variant
+  { legacyResourceId }` fail safe (orders kept, margin check NOT COVERED, never "no variant"), and a mixed answer fail
+  closed; the composed query itself is still a merge-time decision.
 
 ## Assumptions and unverified facts (no web access on Dec 9 2026)
 
 1. Field names and types in the table above: **unverified: needs a docs check** (`productVariants`,
    `ProductVariant.compareAtPrice`, `ProductVariant.inventoryItem.unitCost`, `InventoryItem.unitCost` as MoneyV2,
    `LineItem.variant`). A wrong name fails closed: the variants read is refused (NOT COVERED, orders kept) or the
-   orders read is refused (the whole sync fails, as today for any invalid answer).
+   orders read is refused (the whole sync fails, as today for any invalid answer; AEGIS "ordq" confirmed this is the
+   behaviour, and the misleading `shopify_models.py` comment was corrected, behaviour unchanged). An answer that simply
+   lacks the line `variant` key is not a refusal: orders kept, margin check NOT COVERED (MRG-T2).
 2. Which scope covers `InventoryItem.unitCost`: assumed `read_inventory` (with `read_products` for variants,
    products and `LineItem.variant`). **Unverified: needs a docs check.**
 3. `unitCost` is the merchant's per-unit cost as entered in Shopify; it is not a landed cost and is not historical.

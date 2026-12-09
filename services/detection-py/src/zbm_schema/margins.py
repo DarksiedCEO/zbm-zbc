@@ -35,7 +35,10 @@ MAX_LINE_UNITS = 1_000_000
 
 VARIANT_ID_PATTERN = r"^shopify-variant-[1-9][0-9]{0,19}$"
 PRODUCT_ID_PATTERN = r"^shopify-product-[1-9][0-9]{0,19}$"
-ORDER_ID_PATTERN = r"^shopify-order-[1-9][0-9]{0,19}$"
+# Order ids are the order agents' own form (translate(): "shopify-order-" + legacyResourceId as read, no leading-zero
+# stripping), so one order is one correlation entity across checks (AEGIS MRG-T4). Variant and product ids stay
+# canonical (Lane A's form).
+ORDER_ID_PATTERN = r"^shopify-order-[0-9]{1,20}$"
 VARIANT_PREFIX = "shopify-variant-"
 PRODUCT_PREFIX = "shopify-product-"
 ORDER_PREFIX = "shopify-order-"
@@ -83,7 +86,8 @@ class OrderLineCostRecord(_Strict):
 
     ``line_discount_usd`` is the sum of the line's discount allocations from LINE-level discount applications only
     (Shopify ``targetSelection`` ENTITLED or EXPLICIT). Allocations of ORDER-level discounts (``targetSelection`` ALL)
-    are not in it, and ``order_discount_not_counted`` says one was on the line: the figure is then a floor."""
+    are not in it, and ``order_discount_not_counted`` says one was on the order (on this line or on any other line of
+    it, AEGIS MRG-T3): the order's figure is then a floor."""
 
     order_id: OrderId
     line_position: int = Field(ge=0, lt=MAX_LINE_ITEMS_PER_ORDER)
@@ -182,6 +186,8 @@ class MarginGap:
 MARGIN_GAP_SPECS: dict[str, MarginGap] = {
     "read_failed": MarginGap("reason", "the variant and cost read stopped before it finished", _ALL_CHECKS),
     "variants_truncated_by": MarginGap("reason", "the variant list was not read to its end", _ALL_CHECKS),
+    "orders_read_without_variant": MarginGap("reason", "the orders were answered without each line's product "
+                                                       "variant", _ALL_CHECKS),
     "variants_bad_record": MarginGap("count", "{n} variants came back with an id, price or status we could not read",
                                      _VARIANT_CHECKS),
     "variants_cost_missing": MarginGap("count", "{n} variants on sale online have no unit cost recorded in Shopify",
@@ -224,6 +230,7 @@ MARGIN_GAP_SPECS: dict[str, MarginGap] = {
 # cancelled, unpaid or fully refunded order kept no money, so there is nothing to check on it).
 MARGIN_READ_STATS = frozenset({
     "variants_read", "variants_offered_online", "variants_with_cost", "variant_records",
+    "variants_checked", "variants_checked_against_cost",
     "orders_read", "orders_checked", "orders_out_of_scope", "lines_checked", "line_records",
     "lines_with_order_discount_not_counted",
 })

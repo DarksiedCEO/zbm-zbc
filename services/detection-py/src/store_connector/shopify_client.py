@@ -314,9 +314,11 @@ class ShopifySession:
                     max_pages: int = 1000) -> OrdersRead:
         """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
 
-        A session with ``margin_reads`` sends ``ORDERS_QUERY_MARGINS`` and parses ``OrderNodeMargins`` nodes;
-        otherwise the request is exactly today's."""
-        query, model = ((m.ORDERS_QUERY_MARGINS, m.OrdersDataMargins) if self.margin_reads
+        A session with ``margin_reads`` sends ``ORDERS_QUERY_MARGINS`` and parses each page as
+        ``OrdersDataMarginsAnswer``: ``OrderNodeMargins`` nodes, or today's ``OrderNode`` nodes when the page carries
+        no line ``variant`` key (the margin builder then marks the margin check NOT COVERED; MRG-T2). Otherwise the
+        request is exactly today's."""
+        query, model = ((m.ORDERS_QUERY_MARGINS, m.OrdersDataMarginsAnswer) if self.margin_reads
                         else (m.ORDERS_QUERY, m.OrdersData))
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
@@ -341,7 +343,7 @@ class ShopifySession:
                 self.stats.page_size_final = size
                 continue
             self.stats.pages += 1
-            conn = data.orders
+            conn = data.root.orders if self.margin_reads else data.orders
             if len(conn.nodes) > want:
                 raise StoreError("STORE_RESPONSE_INVALID")
             orders.extend(conn.nodes)

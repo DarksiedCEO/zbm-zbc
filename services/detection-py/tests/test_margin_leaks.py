@@ -298,6 +298,7 @@ def test_switch_on_builds_records_counts_coverage_and_ledger(tmp_path):
                  "lines_with_order_discount_not_counted": 1, "orders_checked": 10, "orders_edited": 1,
                  "orders_out_of_scope": 2, "orders_partially_refunded": 1, "orders_read": 15,
                  "orders_refund_recorded": 1, "variant_records": 4, "variants_cost_missing": 1,
+                 "variants_checked": 8, "variants_checked_against_cost": 6,
                  "variants_cost_unusable": 1, "variants_offered_online": 8, "variants_read": 10,
                  "variants_truncated_by": None, "variants_with_cost": 8}
     assert snap["coverage"]["agents"][ml.AGENT_ID]["covered"] is True

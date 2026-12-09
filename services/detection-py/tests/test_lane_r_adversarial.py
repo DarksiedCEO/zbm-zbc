@@ -255,10 +255,7 @@ def test_order_level_discount_is_never_subtracted_and_the_line_says_floor(tmp_pa
     assert snap["coverage"]["margins"]["lines_with_order_discount_not_counted"] == 2
 
 
-@pytest.mark.xfail(strict=True, reason="MRG-T3 (Low): an order-level discount on ANOTHER line of the same order "
-                   "(that line not below cost before it) leaves the order's figure a floor, but the cause says "
-                   "'line by line' with no floor wording; the spec says the figure is a floor whenever order-level "
-                   "money was not attributed")
+# AEGIS Lane R r1: xfail removed (fixed); see tests/test_lane_r_aegis_r1.py
 def test_floor_wording_when_an_order_level_discount_sits_on_another_line(tmp_path, client, monkeypatch):
     variants = [vnode(1, 11, price="10.00", cost_amount="12.00"), vnode(2, 12, price="30.00", cost_amount="25.00")]
     # line 0: $10.00 vs $12.00 -> $2.00 below (no order-level money on it). line 1: $30.00 with an $8.00 ALL
@@ -559,9 +556,7 @@ def test_throttled_until_failure_is_not_covered(tmp_path, client, monkeypatch):
 
 # ---- 9. coverage honesty -----------------------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="MRG-T1 (Medium): a store with NO unit cost recorded on any variant gets the "
-                   "margin check 'covered: yes, 0 findings' although MR-1 and MR-3 judged nothing (variants_with_cost "
-                   "0, lines_checked 0); the gap is disclosed under Not checked but the coverage row reads clean")
+# AEGIS Lane R r1: xfail removed (fixed); see tests/test_lane_r_aegis_r1.py
 def test_a_store_with_no_cost_recorded_anywhere_is_not_reported_as_covered(tmp_path, client, monkeypatch):
     variants = [vnode(n, 10 + n, price="10.00", cost_amount=None) for n in range(1, 6)]
     orders = [order(n, lines=[line(n, 4, "10.00")]) for n in range(1, 6)]
@@ -572,11 +567,7 @@ def test_a_store_with_no_cost_recorded_anywhere_is_not_reported_as_covered(tmp_p
     assert "| Prices and sales below cost | yes |" not in md
 
 
-@pytest.mark.xfail(strict=True, reason="MRG-T2 (Medium, Q-R6): a margins-form orders answer whose lines carry NO "
-                   "'variant' key (what Shopify returns if the composed query lost the selection, e.g. Lane O's "
-                   "ORDERS_QUERY_DISPUTES winning a merge) is accepted: every line becomes 'names no product "
-                   "variant (a custom item or a deleted variant)' and the check stays covered with 0 lines checked. "
-                   "Expected: the key is required-but-nullable, so the read is refused (STORE_RESPONSE_INVALID)")
+# AEGIS Lane R r1: xfail removed (fixed); see tests/test_lane_r_aegis_r1.py
 def test_a_margins_answer_missing_the_variant_selection_is_refused(tmp_path, client, monkeypatch):
     variants = [vnode(1, 11, price="10.00", cost_amount="30.00")]
     orders = [order(n, lines=[line(1, 3, "10.00")]) for n in range(1, 4)]
@@ -586,8 +577,17 @@ def test_a_margins_answer_missing_the_variant_selection_is_refused(tmp_path, cli
     svc = _svc(tmp_path, MarginShopify(orders=orders, variants=variants), [_conn(tmp_path)])
     monkeypatch.setattr(api, "STORE", svc)
     r = client.post("/stores/sync", json={"client_id": "acme"}, headers=AUTH)
-    # today: 200, 3 x $60.00 = $180.00 of below-cost sales silently reported as "no variant", check covered
-    assert r.status_code != 200 or svc.status("acme")["snapshot_id"] is None
+    # was: 200, 3 x $60.00 = $180.00 of below-cost sales silently reported as "no variant", check covered.
+    # Lane expectation changed in AEGIS r1 (dispatch: "a missing key refuses that read (margin check NOT COVERED,
+    # orders kept)"): the orders still sync for the order checks; the margin read is refused (no record, NOT COVERED,
+    # the lines are never called "no variant").
+    assert r.status_code == 200, r.text
+    snap = client.post("/stores/snapshot", json={"client_id": "acme"}, headers=AUTH).json()
+    assert len(snap["orders"]) == 3
+    assert snap["margins"] == {"variants": [], "order_lines": []}
+    assert snap["coverage"]["margins"] == {"orders_read_without_variant": "variant_key_missing"}
+    assert snap["coverage"]["agents"][ml.AGENT_ID]["covered"] is False
+    assert "| Prices and sales below cost | yes |" not in _md(client, snap)
 
 
 # ---- 10. the gap list and the report --------------------------------------------------------------------------
@@ -720,11 +720,7 @@ def test_discount_misuse_and_mr3_on_one_order_are_marked_do_not_add(tmp_path, cl
     assert "do not add the two figures together" in sec
 
 
-@pytest.mark.xfail(strict=True, reason="MRG-T4 (Low): order ids are canonicalised (leading zeros stripped, '0' "
-                   "dropped) by the margin connector but not by translate(): an order read as '05001' is "
-                   "'shopify-order-05001' to discount-misuse and 'shopify-order-5001' to MR-3, so correlation does "
-                   "not mark the two figures 'do not add'; an order id '0' is dropped from the margin read with no "
-                   "counter. Shopify ids never have leading zeros (unverified: needs a docs check), so Low")
+# AEGIS Lane R r1: xfail removed (fixed); see tests/test_lane_r_aegis_r1.py
 def test_margin_and_order_agents_name_one_order_with_one_id(tmp_path, client, monkeypatch):
     variants = [vnode(1, 11, price="10.00", cost_amount="12.00")]
     orders = [order(1, codes=[app(0, sel="ALL", pct=10.0), app(1, sel="ALL", pct=10.0)],
@@ -733,8 +729,16 @@ def test_margin_and_order_agents_name_one_order_with_one_id(tmp_path, client, mo
               order(2, lines=[line(1, 1, "10.00")], extra={"legacyResourceId": "0"})]
     snap = _store(client, monkeypatch, tmp_path, orders, variants)
     scan = _scan(client, snap)
-    ids = {f["entity_id"] for f in scan["findings"] if f["entity_type"] == "order"}
-    assert len(ids) == 1, ids
+    # Lane expectation changed in AEGIS r1 (dispatch: "normalise order ids exactly like translate() does (same
+    # string, no leading-zero stripping); never drop id '0' silently"): order '05001' is ONE entity to both checks
+    # (paired "do not add"), and order '0' is read and checked under translate()'s id, not dropped.
+    by_id: dict[str, set] = {}
+    for f in scan["findings"]:
+        if f["entity_type"] == "order":
+            by_id.setdefault(f["entity_id"], set()).add(f["agent_id"])
+    assert by_id["shopify-order-05001"] == {"discount-misuse-v1", ml.AGENT_ID}, by_id
+    assert set(by_id) == {"shopify-order-05001", "shopify-order-0"}, by_id
+    assert {o["order_id"] for o in snap["orders"]} >= set(by_id)
     assert snap["coverage"]["margins"]["orders_read"] == 2
 
 

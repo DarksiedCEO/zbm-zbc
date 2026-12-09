@@ -8,11 +8,16 @@ The snapshot carries only the records a rule selects (``zbm_schema.margins.varia
 ``line_shortfall``, the functions the agent itself applies), so one request carries them; the
 counts say how many were looked at. Honesty rules (AEGIS lessons from Lanes A, I, J, L and N, Dec 8-9 2026):
   - a failed variant read makes every margin check NOT COVERED and keeps nothing from it; a read cut short (a cap or
-    the cost budget) is NOT COVERED too, because a line whose variant was not read cannot be judged;
+    the cost budget) is NOT COVERED too and keeps no record either (AEGIS Lane R round 1: a NOT COVERED row never
+    carries a figure), and so is an orders answer whose lines came back without the variant key (MRG-T2);
+  - the check is covered only when a rule actually judged something: nothing judged is NOT COVERED, and a rule that
+    had items but judged none makes the row "partly" (MRG-T1);
   - every item no rule could judge is counted under a key of ``zbm_schema.margins.MARGIN_GAP_SPECS`` and disclosed;
   - an order the store did not keep in full (refund, edit, partial refund) is left out and counted, never valued;
   - order-level discounts are never attributed to a line: only allocations of line-level discount applications are
-    subtracted, and a line that also carried an order-level discount is marked so its figure reads as a floor.
+    subtracted, and every line of an order where any line carried an order-level discount is marked so the order's
+    figure reads as a floor (MRG-T3);
+  - order ids are the order agents' own (translate(): the legacyResourceId as read), never rewritten (MRG-T4).
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from decimal import Decimal
 from pydantic import ValidationError
 
 from zbm_schema.margins import (
+    MARGIN_CHECKS,
     MARGIN_GAP_SPECS,
     MAX_LINE_RECORDS,
     MAX_VARIANT_RECORDS,
@@ -38,6 +44,7 @@ from zbm_schema.margins import (
 )
 from zbm_schema.money import MAX_MONEY
 
+from . import shopify_models as m
 from .shopify_client import MarginVariantsRead
 
 AGENT_ID = "margin-leaks-v1"
@@ -47,6 +54,11 @@ _LINE_SELECTIONS = frozenset({"ENTITLED", "EXPLICIT"})
 # are out of scope by definition (a read statistic, not a gap): the store did not keep the money for the items.
 
 _COST_OK, _COST_MISSING, _COST_UNUSABLE = "ok", "missing", "unusable"
+# The read statistic that says how many items each rule judged (MARGIN_CHECKS keys).
+_JUDGED_BY = {"margin_below_cost": "variants_checked_against_cost", "margin_compare_at": "variants_checked",
+              "margin_line_below_cost": "lines_checked"}
+VARIANT_KEY_MISSING = "variant_key_missing"
+_NO_LEAK = "so no finding does not mean no leak"
 
 
 def _usd_text(amount: str) -> Decimal | None:
@@ -78,15 +90,36 @@ def _offered_online(node) -> bool:
 
 
 def coverage_entry(counts: dict) -> dict:
-    """The agent's row in the coverage note. A failed or truncated variant read is NOT COVERED; a complete one is
-    covered, and any gap is named under "Not checked" in the report (built from the same counts)."""
+    """The agent's row in the coverage note.
+
+    NOT COVERED (no record is carried, so the row never shows a figure): a failed or truncated variant read, an
+    orders answer without the line variant key, or a complete read in which no rule judged anything. Partly (covered,
+    ``"partly": True``): some rule judged items while another, which had items, judged none (e.g. no unit cost
+    recorded: MR-1 and MR-3 judged nothing, MR-2 judged the prices). Covered otherwise, and any gap is named under
+    "Not checked" in the report (built from the same counts)."""
     if counts.get("read_failed"):
         return {"covered": False, "why": f"the variant and cost read could not be completed ({counts['read_failed']}); "
-                                         "no margin check ran, so no finding does not mean no leak"}
+                                         f"no margin check ran, {_NO_LEAK}"}
+    if counts.get("orders_read_without_variant"):
+        return {"covered": False, "why": "the orders were answered without each line's product variant (the query "
+                                         "that went out lacked the selection); no margin check ran, " + _NO_LEAK}
     if counts.get("variants_truncated_by"):
         return {"covered": False,
-                "why": f"the variant list was cut short ({counts['variants_truncated_by']}): prices and sales of "
-                       "variants not read were not checked, so no finding does not mean no leak"}
+                "why": f"the variant list was cut short ({counts['variants_truncated_by']}): no margin check ran on "
+                       f"the partial read, {_NO_LEAK}"}
+    judged = [c for c, stat in _JUDGED_BY.items() if counts.get(stat)]
+    if not judged:
+        return {"covered": False, "why": "no margin rule could judge anything in this read (no variant on sale online "
+                                         "with a readable price and no order line checked; see Not checked), "
+                                         + _NO_LEAK}
+    skipped = {c for gap_key, gap in MARGIN_GAP_SPECS.items() if counts.get(gap_key) for c in gap.skips}
+    unjudged = [c for c in _JUDGED_BY if c not in judged and c in skipped]
+    if unjudged:
+        def phrase(cs: list[str]) -> str:
+            return " or ".join(f"{MARGIN_CHECKS[c][1]} ({MARGIN_CHECKS[c][0]})" for c in cs)
+        return {"covered": True, "partly": True,
+                "why": f"nothing could be checked for {phrase(unjudged)} (see Not checked), {_NO_LEAK} there; "
+                       f"checked for {phrase(judged)}"}
     why = ("variants on sale online with their prices and recorded unit costs, and order lines the store kept in "
            "full: prices below cost, compare-at prices below the price, sales below cost")
     if any(counts.get(k) for k in MARGIN_GAP_SPECS):
@@ -97,19 +130,33 @@ def coverage_entry(counts: dict) -> dict:
 def build_margins(orders: list, read: MarginVariantsRead) -> tuple[dict, dict]:
     """({"variants": [...], "order_lines": [...]} as JSON-ready dicts, counts). Rule-selected records only."""
     counts: Counter = Counter()
+    empty: dict = {"variants": [], "order_lines": []}
     if read.failed:
         out_counts = {"read_failed": read.failed}
         check_margin_counts(out_counts)
-        return {"variants": [], "order_lines": []}, out_counts
+        return empty, out_counts
+    if any(not isinstance(node, m.OrderNodeMargins) for node in orders):
+        # MRG-T2: a page came back in today's ORDERS_QUERY form (no line carries ``variant``): a line's variant is
+        # unknown, not absent, so no line can be judged; nothing is kept (the orders still serve the order checks).
+        out_counts = {"orders_read_without_variant": VARIANT_KEY_MISSING}
+        check_margin_counts(out_counts)
+        return empty, out_counts
+    if read.truncated_by:
+        # Review (truncated read): the spec marks it NOT COVERED, so no record is kept and the row carries no figure
+        # (a figure under a NOT COVERED row contradicts the report's "found nothing because it could not look").
+        out_counts = {"variants_truncated_by": read.truncated_by, "variants_read": len(read.variants)}
+        check_margin_counts(out_counts)
+        return empty, out_counts
     costs, variant_records = _variants(read.variants, counts)
     line_records = _order_lines(orders, costs, counts)
     counts["variant_records"] = len(variant_records)
     counts["line_records"] = len(line_records)
     out_counts: dict = {k: v for k, v in sorted(counts.items()) if v}
     out_counts.update({k: counts.get(k, 0) for k in ("variants_read", "variants_offered_online", "variants_with_cost",
+                                                      "variants_checked", "variants_checked_against_cost",
                                                       "orders_read", "orders_checked", "lines_checked",
                                                       "variant_records", "line_records")})
-    out_counts["variants_truncated_by"] = read.truncated_by
+    out_counts["variants_truncated_by"] = None
     out_counts = dict(sorted(out_counts.items()))
     check_margin_counts(out_counts)
     return {"variants": [r.model_dump(mode="json") for r in variant_records],
@@ -139,6 +186,8 @@ def _variants(nodes: list, counts: Counter) -> tuple[dict, list[VariantPriceReco
         if record is None:
             counts["variants_bad_record"] += 1
             continue
+        counts["variants_checked"] += 1
+        counts["variants_checked_against_cost"] += state == _COST_OK
         counts["variants_cost_missing"] += state == _COST_MISSING
         counts["variants_cost_unusable"] += state == _COST_UNUSABLE
         if not variant_rules(record):
@@ -197,8 +246,8 @@ def _order_lines(orders: list, costs: dict, counts: Counter) -> list[OrderLineCo
     seen: set[str] = set()
     full = False
     for node in orders:
-        oid = canonical_numeric_id(node.legacyResourceId)
-        if oid is None or oid in seen:
+        oid = node.legacyResourceId                    # translate()'s id, as read (MRG-T4): never rewritten
+        if oid in seen:
             continue                                   # the same order twice in the read: its first copy stands
         seen.add(oid)
         counts["orders_read"] += 1
@@ -235,6 +284,8 @@ def _line_discount(li, apps: dict) -> tuple[Decimal | None, bool]:
 def _below_cost_lines(node, order_id: str, costs: dict, counts: Counter) -> list[OrderLineCostRecord]:
     indexes = [app.index for app in node.discountApplications.nodes]
     apps = {app.index: app for app in node.discountApplications.nodes} if len(set(indexes)) == len(indexes) else {}
+    # MRG-T3: an order-level allocation on ANY line of the order leaves the order's figure a floor.
+    on_order = any(_order_level(al, apps) for li in node.lineItems.nodes for al in li.discountAllocations)
     out: list[OrderLineCostRecord] = []
     for position, li in enumerate(node.lineItems.nodes):
         if li.quantity == 0:
@@ -242,19 +293,27 @@ def _below_cost_lines(node, order_id: str, costs: dict, counts: Counter) -> list
         if li.currentQuantity != li.quantity:
             counts["lines_units_removed"] += 1
             continue
-        record = _line_record(li, position, order_id, costs, apps, counts)
-        if record is None:
+        got = _line_record(li, position, order_id, costs, apps, counts, on_order)
+        if got is None:
             continue
+        record, line_order_level = got
         counts["lines_checked"] += 1
-        counts["lines_with_order_discount_not_counted"] += record.order_discount_not_counted
+        counts["lines_with_order_discount_not_counted"] += line_order_level
         if line_shortfall(record) > 0:
             out.append(record)
     return out
 
 
-def _line_record(li, position: int, order_id: str, costs: dict, apps: dict,
-                 counts: Counter) -> OrderLineCostRecord | None:
-    """The line's record, or None with the reason counted."""
+def _order_level(al, apps: dict) -> bool:
+    """Whether an allocation comes from an order-level (``targetSelection`` ALL) line-item discount application."""
+    app = apps.get(al.discountApplication.index)
+    return app is not None and app.targetType == "LINE_ITEM" and app.targetSelection not in _LINE_SELECTIONS
+
+
+def _line_record(li, position: int, order_id: str, costs: dict, apps: dict, counts: Counter,
+                 order_level_on_order: bool) -> tuple[OrderLineCostRecord, bool] | None:
+    """(the line's record, whether this line itself carried an order-level allocation), or None with the reason
+    counted. The record is marked whenever the ORDER carried one (MRG-T3)."""
     vid = canonical_numeric_id(li.variant.legacyResourceId) if li.variant is not None else None
     if vid is None:
         counts["lines_no_variant"] += 1
@@ -275,7 +334,8 @@ def _line_record(li, position: int, order_id: str, costs: dict, apps: dict,
     try:
         return OrderLineCostRecord(order_id=order_id, line_position=position, variant_id=variant_id,
                                    units=li.quantity, unit_price_usd=price, line_discount_usd=discount,
-                                   unit_cost_usd=cost, order_discount_not_counted=order_level)
+                                   unit_cost_usd=cost,
+                                   order_discount_not_counted=order_level or order_level_on_order), order_level
     except (ValidationError, ValueError):
         counts["lines_bad_record"] += 1               # more units or larger totals than the record holds
         return None

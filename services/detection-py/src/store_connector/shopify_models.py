@@ -10,9 +10,9 @@ The queries are constants; nothing a client or caller supplies is ever interpola
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, model_validator
 
 API_VERSION = "2026-10"          # ADR 0020 S4: "Latest stable" on Oct 24 2026; supported at least 12 months
 
@@ -49,8 +49,13 @@ ORDERS_QUERY = (
 # Sent only when detection-py runs with RR_STORE_MARGIN_CHECKS_ENABLED=1 AND the connection says
 # "margin_reads": true. ORDERS_QUERY_MARGINS is ORDERS_QUERY with one more selection per line item (the variant's
 # id, to join the line to the variant's recorded cost); ORDERS_QUERY itself is unchanged (a test pins its SHA-256).
-# Field names unverified: needs a docs check (no web access on Dec 9 2026); a wrong one fails closed (the read is
-# refused, the check is NOT COVERED, the orders still sync).
+# Field names unverified: needs a docs check (no web access on Dec 9 2026); a wrong one fails closed. The store
+# refusing ORDERS_QUERY_MARGINS (a GraphQL error, e.g. a wrong field name or a missing scope) fails the WHOLE sync
+# (STORE_RESPONSE_INVALID / STORE_AUTH_REFUSED, as today for any refused orders read: no snapshot, so the order
+# checks do not run either; docs/rr/margin-leaks.md "Assumptions" 1). Only the variants read fails soft (margin check
+# NOT COVERED, orders kept). An answer whose pages carry no line ``variant`` key at all (the query that went out
+# lacked the selection) is read as today's ORDERS_QUERY answer: orders kept, margin check NOT COVERED
+# (``OrdersDataMarginsAnswer``).
 _LINE_NODE_HEAD = "nodes { sku quantity "
 if ORDERS_QUERY.count(_LINE_NODE_HEAD) != 1:
     raise RuntimeError("ORDERS_QUERY no longer has exactly one line item node selection")
@@ -197,8 +202,9 @@ class LineVariantRef(_Node):
 
 class LineItemNodeMargins(LineItemNode):
     """A line read with ORDERS_QUERY_MARGINS: today's fields plus the variant's id (null: a custom item, or a
-    variant deleted since the order)."""
-    variant: Optional[LineVariantRef] = None
+    variant deleted since the order). Required but nullable (AEGIS MRG-T2): a line WITHOUT the key is not a line with
+    no variant, so it never parses as one."""
+    variant: Optional[LineVariantRef]
 
 
 class LineItemsMargins(_Node):
@@ -219,6 +225,14 @@ class OrdersConnectionMargins(_Node):
 class OrdersDataMargins(_Node):
     """The answer to ORDERS_QUERY_MARGINS."""
     orders: OrdersConnectionMargins
+
+
+class OrdersDataMarginsAnswer(RootModel[Annotated[Union[OrdersDataMargins, OrdersData],
+                                                  Field(union_mode="left_to_right")]]):
+    """One page of the answer to ORDERS_QUERY_MARGINS: the margins form (every line carries ``variant``), else
+    today's ORDERS_QUERY form (no line carries the key: the selection did not go out, e.g. a merged query lost it).
+    The second keeps the orders for the order checks and the session marks the margin read incomplete (MRG-T2). A
+    page mixing the two forms is neither and is refused (STORE_RESPONSE_INVALID), as any invalid answer."""
 
 
 class InventoryItemCost(_Node):

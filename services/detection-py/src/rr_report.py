@@ -219,6 +219,8 @@ def build_report(scan: dict) -> dict:
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
                  "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
+        if c.get("partly") is True and entry["covered"]:     # Lane R: only the margin check sets it (absent on main)
+            entry["partly"] = True
         agents.append(entry)
         if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
@@ -268,6 +270,12 @@ def _margin_lines(mc: dict | None) -> list[str]:
         v = mc.get(key)
         return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
+    if any(mc.get(k) for k in ("read_failed", "variants_truncated_by", "orders_read_without_variant")):
+        # An incomplete read keeps no record and no judged count (store_connector/margins.py): say so, not "0 read".
+        lines = ["- Prices and costs read for the margin check: the read did not complete, so no margin rule was "
+                 "applied."]
+        gaps = margin_gaps(mc)
+        return lines + ([f"- Not checked (margin check): {'; '.join(gaps)}."] if gaps else [])
     lines = [f"- Prices and costs read for the margin check: {n('variants_read')} variants "
              f"({n('variants_offered_online')} on sale online, {n('variants_with_cost')} with a unit cost recorded); "
              f"{n('orders_read')} orders read, "
@@ -330,12 +338,18 @@ def render_markdown(rep: dict) -> str:
           "Estimated in window | Modeled in window |", "|---|---|---|---|---|---|"]
     for a in rep["agents"]:
         cov = "yes" if a["covered"] else f"NOT COVERED — {_md(a['why'])}"
+        if a["covered"] and a.get("partly"):
+            cov = f"partly — {_md(a['why'])}"
         obs = _fmt(Decimal(a["observed_usd_in_window"])) if a["observed_usd_in_window"] else "—"
         est = f"est. {_fmt(Decimal(a['estimated_usd_in_window']))}" if a["estimated_usd_in_window"] else "—"
         mod = f"est. {_fmt(Decimal(a['modeled_usd_in_window']))}" if a.get("modeled_usd_in_window") else "—"
         L.append(f"| {a['title']} | {cov} | {a['findings'] if a['covered'] else '—'} | {obs} | {est} | {mod} |")
     L += ["", "A check marked NOT COVERED had no data from this source: it found nothing because it could not look, "
-          "not because there is nothing there.", "", "## Findings", ""]
+          "not because there is nothing there.", ""]
+    if any(a.get("partly") for a in rep["agents"]):
+        L += ["A check marked partly could look at only part of what it checks: the reason names what it could not "
+              "check, and finding nothing there does not mean there is nothing there.", ""]
+    L += ["## Findings", ""]
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
