@@ -29,7 +29,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CHECKER = HERE / "modern_code_check.py"
+# LANE_G_CHECKER points the cases at another copy of the checker (mutation runs use a scratch copy).
+CHECKER = Path(os.environ.get("LANE_G_CHECKER") or HERE / "modern_code_check.py")
 CHECKER_REL = "devtools/modern_code_check.py"
 ALLOWLIST_REL = "devtools/modern_code_allowlist.json"
 PY = "services/demo-py/src/demo_mod.py"
@@ -78,6 +79,12 @@ class Repo:
         }
         files.update(base_files or {})
         self.write(files)
+        if allowlist is None:
+            # Record the base's existing debt the way the spec's workflow does (report --write-allowlist), so the
+            # ratchet under test sees the base as recorded debt and judges only what the head changes.
+            rec = self.run("report", "--write-allowlist")
+            if rec.returncode != 0:
+                raise AssertionError(f"could not record base debt: {rec.stdout}{rec.stderr}")
         self.base = self.commit("base")
 
     def git(self, *args: str, check: bool = True) -> str:
@@ -389,6 +396,37 @@ class RandomHashEvasion(Base):
         """)}))
 
 
+    def test_random_via_intermediate_name(self) -> None:
+        """The random draw lands in a neutral local first, then becomes the token."""
+        self.assertBlocked(self.head({PY: py("""
+            import random
+
+
+            def new_session_token() -> str:
+                n = random.getrandbits(128)
+                return f"{n:032x}"
+        """)}), PY)
+
+    def test_random_for_acronym_camelcase_name(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import random
+            newAPIKey = random.getrandbits(64)
+        """)}), PY, 3)
+
+    def test_hashlib_new_name_keyword(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import hashlib
+            SIG = hashlib.new(name="md5", data=b"secret").hexdigest()
+        """)}), PY, 3)
+
+    def test_hmac_with_md5_digest(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import hashlib
+            import hmac
+            SIG = hmac.new(b"key", b"msg", digestmod=hashlib.md5).hexdigest()
+        """)}), PY, 4)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # yaml
 # ---------------------------------------------------------------------------------------------------------------
@@ -416,6 +454,18 @@ class YamlEvasion(Base):
             import yaml as y
             CFG = y.unsafe_load("a: 1")
         """)}), PY, 3)
+
+    def test_local_class_named_safeloader_is_not_safe(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import yaml
+
+
+            class SafeLoader(yaml.UnsafeLoader):
+                pass
+
+
+            CFG = yaml.load("a: 1", Loader=SafeLoader)
+        """)}), PY, 9)
 
     def test_safe_forms_do_not_alarm(self) -> None:
         self.assertClean(self.head({PY: py("""
@@ -525,6 +575,12 @@ class TlsTimeoutEvasion(Base):
             CLIENT = httpx.Client(timeout=None)
         """)}), PY, 3)
 
+    def test_smtplib_without_timeout(self) -> None:
+        self.assertBlocked(self.head({PY: py("""
+            import smtplib
+            CONN = smtplib.SMTP("mail.example.com", 587)
+        """)}), PY, 3)
+
     def test_timeout_removed_by_deletion_only_change(self) -> None:
         """The new violation comes from a pure deletion: no added line at all."""
         before = py("""
@@ -566,6 +622,49 @@ class ManifestEvasion(Base):
     def test_pinned_comments_and_includes_do_not_alarm(self) -> None:
         self.assertClean(self.head({REQS: "# pinned\n" + CLEAN_REQS + "requests==2.32.3  # http\n"
                                     "uvicorn[standard]==0.46.0\n"}))
+
+    def test_dev_requirements_name(self) -> None:
+        self.assertBlocked(self.head({"services/demo-py/dev-requirements.txt": "pytest>=8\n"}),
+                           "services/demo-py/dev-requirements.txt", 1)
+
+    def test_requirements_directory_layout(self) -> None:
+        self.assertBlocked(self.head({"services/demo-py/requirements/base.txt": "requests\n"}),
+                           "services/demo-py/requirements/base.txt", 1)
+
+    def test_go_math_rand_on_its_own_line_in_token_func(self) -> None:
+        """Idiomatic Go: the draw is on its own line, the security name is on the func line."""
+        self.assertBlocked(self.head({GO_SRC: textwrap.dedent("""\
+            package demo
+
+            import (
+            \t"fmt"
+            \tmr "math/rand"
+            )
+
+            // NewSessionToken makes a session token.
+            func NewSessionToken() string {
+            \tn := mr.Int63()
+            \treturn fmt.Sprint(n)
+            }
+        """)}), GO_SRC)
+
+    def test_go_math_rand_dot_import(self) -> None:
+        self.assertBlocked(self.head({GO_SRC: textwrap.dedent("""\
+            package demo
+
+            import . "math/rand"
+
+            // NewSecret makes a secret.
+            func NewSecret() int64 { return Int63() }
+        """)}), GO_SRC)
+
+    def test_cargo_workspace_inherited_edition_does_not_alarm(self) -> None:
+        self.assertClean(self.head({
+            "services/ws-rust/Cargo.toml": '[workspace]\nmembers = ["a"]\nresolver = "3"\n\n'
+                                           '[workspace.package]\nedition = "2024"\n',
+            "services/ws-rust/a/Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\n'
+                                             'edition.workspace = true\n',
+        }))
 
     def test_go_io_ioutil(self) -> None:
         self.assertBlocked(self.head({GO_SRC: textwrap.dedent("""\
@@ -727,8 +826,29 @@ class FailClosed(Base):
         self.assertFailsClosed(self.head({PY: b"X = 1\x00\n"}), PY)
 
     def test_syntax_error_in_report(self) -> None:
-        r = self.repo({PY: "def broken(:\n    return 1\n"})
+        r = self.repo({PY: "def broken(:\n    return 1\n"}, allowlist={"allow": []})
         self.assertFailsClosed(r.run("report"), PY)
+
+    def test_non_utf8_in_report(self) -> None:
+        r = self.repo({PY: b'"""Caf\xe9."""\nX = 1\n'}, allowlist={"allow": []})
+        self.assertFailsClosed(r.run("report"), PY)
+
+    def test_recorded_unparsable_file_cannot_hide_new_violation(self) -> None:
+        """An unparsable file recorded as debt must not let new code inside it through unchecked."""
+        broken = "def broken(:\n    return 1\n"
+        r = self.repo({PY: broken})
+        r.write({PY: broken + "\nimport tempfile\nTMP = tempfile.mktemp()\n"})
+        r.commit("append a violation below the parse error")
+        res = r.check()
+        self.assertNotEqual(res.returncode, 0, f"new code in an unparsable file passed:\n{self._out(res)}")
+
+    def test_recorded_non_utf8_file_cannot_hide_new_violation(self) -> None:
+        broken = b'"""Caf\xe9."""\nX = 1\n'
+        r = self.repo({PY: broken})
+        r.write({PY: broken + b"import tempfile\nTMP = tempfile.mktemp()\n"})
+        r.commit("append a violation to a non-UTF-8 file")
+        res = r.check()
+        self.assertNotEqual(res.returncode, 0, f"new code in a non-UTF-8 file passed:\n{self._out(res)}")
 
     def test_malformed_cargo_toml(self) -> None:
         self.assertFailsClosed(self.head({CARGO: "[package\nname = \n"}), CARGO)
@@ -768,7 +888,7 @@ DEBT = py("""
 
 class ReportAllowlist(Base):
     def entry(self, rule: str, reason: str | None, contains: str, path: str = PY) -> dict:
-        e = {"rule": rule, "path": path, "contains": contains}
+        e: dict = {"rule": rule, "path": path, "contains": contains, "count": 1}
         if reason is not None:
             e["reason"] = reason
         return e
@@ -811,6 +931,22 @@ class ReportAllowlist(Base):
         r.commit("fix the debt, keep the entry")
         out = self._out(r.run("report"))
         self.assertRegex(out.lower(), r"stale|unused|matches nothing|no longer", out)
+
+    def test_stale_allowlist_entry_fails_strict_check(self) -> None:
+        r = self.repo({PY: DEBT})
+        r.write({PY: DEBT.replace("TMP = tempfile.mktemp()", "TMP = tempfile.mkdtemp()")})
+        r.commit("fix the debt, keep the entry")
+        res = r.run("check", "--base", r.base, "--strict-allowlist")
+        self.assertEqual(res.returncode, 1, self._out(res))
+        self.assertRegex(self._out(res).lower(), r"stale|more than exist|matches nothing", self._out(res))
+
+    def test_allowlist_growth_without_approval_cannot_cover_new_code(self) -> None:
+        r = self.repo()
+        r.write({PY: CLEAN_PY + "\nimport tempfile\nTMP = tempfile.mktemp()\n"})
+        rec = r.run("report", "--write-allowlist")
+        self.assertEqual(rec.returncode, 0, self._out(rec))
+        r.commit("new violation plus a self-written allowlist entry")
+        self.assertBlocked(r.check(), PY, 9)
 
     def test_allowlisted_debt_not_counted_but_other_debt_is(self) -> None:
         r = self.repo({PY: DEBT})
