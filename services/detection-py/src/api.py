@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import hmac
+import logging
 import os
 
 from datetime import datetime, timedelta, timezone
@@ -23,7 +24,16 @@ from typing import Callable, TypeVar
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from starlette.concurrency import run_in_threadpool
 
 from agents import (
@@ -397,12 +407,17 @@ class SubscriptionsRequest(BaseModel):
 
 # docs/rr/revenue-anomalies.md: the read may span at most this long (a store read's lookback is at most 365 days).
 REVENUE_MAX_SPAN = timedelta(days=366)
+# Gremlin year1_500: no instant of the request may be earlier than this (the agent refuses it too).
+REVENUE_EARLIEST_INSTANT = revenue_anomalies.EARLIEST_INSTANT
 
 
 class RevenueAnomaliesRequest(BaseModel):
     """docs/rr/revenue-anomalies.md: a store snapshot's ``revenue_orders``, the snapshot's taken_at as ``as_of``, its
     ``coverage.revenue.complete_from`` (from when every order was read) and ``store_timezone``, and the thresholds
-    (defaults when absent)."""
+    (defaults when absent). Unknown keys are refused (gremlin misspelled_tz_key: a misspelled ``store_timezone`` was
+    dropped and the days judged in UTC)."""
+    model_config = ConfigDict(extra="forbid")
+
     client_id: ClientId
     as_of: AwareDatetime
     revenue_orders: list[RevenueOrder] = Field(max_length=MAX_BATCH_ITEMS)
@@ -432,6 +447,8 @@ class RevenueAnomaliesRequest(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> "RevenueAnomaliesRequest":
+        if self.complete_from < REVENUE_EARLIEST_INSTANT:
+            raise ValueError(f"complete_from is before {REVENUE_EARLIEST_INSTANT.isoformat()}")
         if self.complete_from > self.as_of:
             raise ValueError("complete_from is after as_of")
         if self.as_of - self.complete_from > REVENUE_MAX_SPAN:
@@ -564,9 +581,13 @@ def fixtures_contract_terms() -> list[ContractTerm]:
 #     <index>], "msg": ...}) and NO findings. Deliberately not a partial 200:
 #     the orchestrator writes every returned finding to the evidence ledger,
 #     and a silently shortened list would be recorded as a complete scan.
-# Any other exception is a bug and still surfaces as a 500.
+# Any other exception is a bug. It used to surface as a 500 (gremlin flat_store_500: a decimal.InvalidOperation from
+# revenue-anomalies-v1). It now fails closed: 503 with one detail entry per item of the failed group
+# ({"type": "agent_internal_error", ...}, a fixed message naming only the exception class) and NO findings, for the
+# same reason as the 422; the exception class and field are logged, never the input.
 
 _T = TypeVar("_T")
+_LOG = logging.getLogger("detection.api")
 
 # LOW-C (fix wave 1): the response JSON is built HERE, in the route's
 # threadpool thread. Returning a model made FastAPI validate it in the
@@ -612,6 +633,7 @@ def _run_agent(detect: Callable[[list[_T]], list[Finding]], items: list[_T], fie
 
     findings: list[Finding] = []
     errors: list[dict] = []
+    internal: list[dict] = []
     # E-10 / probe P8: the same input row sent twice used to produce the same
     # finding twice. One finding per finding_id: an exact repeat (the same
     # leak found again; detected_at aside) is dropped; two DIFFERENT findings
@@ -624,6 +646,12 @@ def _run_agent(detect: Callable[[list[_T]], list[Finding]], items: list[_T], fie
         except ValueError as err:
             msg = _agent_error_message(members[0], err)
             errors.extend({"type": "agent_value_error", "loc": ["body", field, i], "msg": msg} for i in indexes)
+            continue
+        except Exception as err:  # noqa: BLE001 - fail closed: an agent bug is a closed 503, never a 500
+            kind = type(err).__name__
+            _LOG.error("agent raised %s on %s; answered 503 agent_internal_error", kind, field)
+            msg = f"the check failed inside on {_item_label(members[0])} ({kind}); no findings were returned"
+            internal.extend({"type": "agent_internal_error", "loc": ["body", field, i], "msg": msg} for i in indexes)
             continue
         for f in produced:
             content = f.model_dump(mode="json", exclude={"detected_at"})
@@ -638,6 +666,8 @@ def _run_agent(detect: Callable[[list[_T]], list[Finding]], items: list[_T], fie
                             f"as item {prior[0]} ({f.entity_type.value} {f.entity_id[:64]}): two different "
                             f"input rows share one identifier"),
                 })
+    if internal:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=internal + errors)
     if errors:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors)
     return findings

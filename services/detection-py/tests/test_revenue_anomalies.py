@@ -415,7 +415,8 @@ def test_switch_off_keeps_the_snapshot_exactly_as_before(tmp_path):
     snap = json.loads(off.snapshot("acme"))
     assert set(snap) == {"client_id", "snapshot_id", "data_source", "orders", "coverage"}
     assert "revenue" not in snap["coverage"] and ra.AGENT_ID not in snap["coverage"]["agents"]
-    assert off.status("acme")["revenue_anomaly_checks"] is False
+    # AEGIS gremlin off_bytes (fix round 1, ordered by the coordinator): switch OFF, status has main's keys only
+    assert "revenue_anomaly_checks" not in off.status("acme")
     # the same read with no store_timezone registered: the snapshot bytes do not depend on the new optional field
     sub = tmp_path / "bare"
     sub.mkdir()
@@ -451,11 +452,15 @@ def test_store_timezone_registration_unset_bad_form_and_unknown_zone(tmp_path):
     unknown.sync("acme")
     cov = json.loads(unknown.snapshot("acme"))["coverage"]
     assert cov["agents"][ra.AGENT_ID]["covered"] is False and cov["revenue"]["timezone_resolved"] is False
+    # AEGIS gremlin cfg_tz_probe (fix round 1, ordered by the coordinator): a malformed name no longer invalidates the
+    # connections file; only this client's revenue check is off, with the reason, and the name is not echoed
     for bad in ("../etc/passwd", "/etc/localtime", "America/../../x", "a" * 65):
         svc = _service(tmp_path, raw, enabled=True, tz=bad)
-        with pytest.raises(Exception) as e:
-            svc.sync("acme")
-        assert getattr(e.value, "code", None) == "STORE_CONFIG_INVALID"
+        svc.sync("acme")
+        cov = json.loads(svc.snapshot("acme"))["coverage"]
+        assert cov["agents"][ra.AGENT_ID]["covered"] is False
+        assert cov["revenue"]["reason_not_judged"] == "timezone_malformed"
+        assert cov["revenue"]["store_timezone"] == "(malformed)" and bad not in json.dumps(cov)
 
 
 # ---- the route and the end-to-end path ---------------------------------------------------------------------

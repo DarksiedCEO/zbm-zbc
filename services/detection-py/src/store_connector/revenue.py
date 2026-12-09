@@ -22,7 +22,13 @@ from pydantic import ValidationError
 from agents.revenue_anomalies import judgement_facts   # the check's own day rules decide what it can judge
 
 from zbm_schema.money import MAX_MONEY
-from zbm_schema.revenue import DEFAULT_TIMEZONE, RevenueOrder, RevenueStatus, resolve_timezone
+from zbm_schema.revenue import (
+    DEFAULT_TIMEZONE,
+    MALFORMED_TIMEZONE,
+    RevenueOrder,
+    RevenueStatus,
+    resolve_timezone,
+)
 
 from . import shopify_models as m
 
@@ -44,7 +50,8 @@ def _usd(money: m.MoneyV2) -> Decimal | None:
         return None
     if not d.is_finite() or d < 0 or d.as_tuple().exponent < -2:
         return None
-    return d.quantize(CENT)
+    # gremlin neg_zero_discount: "-0.00" is zero, as translate() counts it; the record holds 0.00, never a signed zero
+    return d.copy_abs().quantize(CENT) if d.is_zero() else d.quantize(CENT)
 
 
 def _amounts(n: m.OrderNode) -> tuple[Decimal | None, Decimal | None, str | None]:
@@ -125,9 +132,11 @@ def translate_revenue(nodes: list) -> tuple[list[RevenueOrder], dict]:
 
 def complete_from(read) -> datetime:
     """The earliest instant from which the read holds every order: the requested window start, or, when the read
-    stopped at a limit, the oldest order it did read (older orders exist but were not read)."""
+    stopped at a limit, the oldest order it did read (older orders exist but were not read). Never before the window
+    start (gremlin sync_probe: an order dated outside the requested window, e.g. 2020 or year 1, said nothing about
+    which window days were read in full, and moved the read's start out of every bound)."""
     if read.truncated_by and read.orders:
-        return min(n.createdAt for n in read.orders)
+        return max(read.window_start, min(n.createdAt for n in read.orders))
     return read.window_start
 
 
@@ -138,6 +147,10 @@ def revenue_facts(records: list[RevenueOrder], *, as_of: datetime, complete_from
     minimum) is NOT covered, with the reason, so its silence is never shown as a clean result."""
     tz = timezone_facts(registered)
     facts = {**tz, "complete_from": complete_from.isoformat()}
+    if registered == MALFORMED_TIMEZONE:
+        return {**facts, "covered": False, "days_judged": 0, "reason_not_judged": "timezone_malformed",
+                "why": "the registered store time zone is not a well-formed IANA time zone name, so store days "
+                       "cannot be drawn; fix the registration's store_timezone"}
     if not tz["timezone_resolved"]:
         return {**facts, "covered": False, "days_judged": 0, "reason_not_judged": "timezone_unresolved",
                 "why": "the registered store time zone is not in this service's time zone database, so store days "
@@ -156,6 +169,16 @@ def revenue_facts(records: list[RevenueOrder], *, as_of: datetime, complete_from
                f"orders on a median day; this store's median day over the read: {judged['median_orders_per_day']}), "
                f"so no day was judged")
     return {**facts, "covered": False, "why": why}
+
+
+def unusable_facts(*, registered: str | None, error: str) -> dict:
+    """The coverage facts when the revenue records or their facts could not be built at all (gremlin sync_probe: an
+    optional check never takes the other checks' snapshot away). ``error`` is a closed name (an exception class);
+    the check is NOT COVERED with the reason and the snapshot carries no revenue records."""
+    return {**timezone_facts(registered), "covered": False, "days_judged": 0,
+            "reason_not_judged": "revenue_records_unusable", "error": error,
+            "why": "the revenue records of this read could not be built, so no store day was judged; the other "
+                   "checks of this read are unaffected"}
 
 
 def timezone_facts(registered: str | None) -> dict:

@@ -53,7 +53,7 @@ from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .revenue import AGENT_ID as REVENUE_AGENT_ID
-from .revenue import complete_from, revenue_facts, translate_revenue
+from .revenue import complete_from, revenue_facts, translate_revenue, unusable_facts
 from .shopify_client import ShopifySession
 from .translate import agent_coverage, translate
 
@@ -181,8 +181,10 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
+        # gremlin off_bytes: the key exists only when the revenue switch is on, so a switch-OFF status is main's
+        revenue = {"revenue_anomaly_checks": True} if self._revenue_enabled else {}
         return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "revenue_anomaly_checks": self._revenue_enabled,
+                "budget": conn.budget.model_dump(), **revenue,
                 "snapshot_id": snap.snapshot_id if snap else None,
                 "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
 
@@ -277,7 +279,7 @@ class StoreService:
                                        max_orders=conn.budget.max_orders,
                                        max_cost_points=conn.budget.max_cost_points)
             orders, counts = translate(read.orders)
-            revenue = translate_revenue(read.orders) if self._revenue_enabled else None
+            revenue = self._revenue(conn, now, read) if self._revenue_enabled else None
             snap = self._build(conn, now, orders, counts, read, revenue)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
@@ -329,8 +331,24 @@ class StoreService:
         except Exception:  # noqa: BLE001, S110 - best effort: the sync already failed; its requested record stands
             pass
 
+    @staticmethod
+    def _revenue(conn: Connection, now: datetime, read) -> tuple[list, dict, dict]:
+        """(revenue records, their counts for the ledger and the coverage note, the check's coverage facts with
+        ``covered`` and ``why``). Gremlin sync_probe: an optional check never takes the other checks' snapshot away,
+        so anything that fails here marks only revenue-anomalies-v1 NOT COVERED, with the reason, and the snapshot
+        carries no revenue records."""
+        try:
+            records, counts = translate_revenue(read.orders)
+            facts = revenue_facts(records, as_of=now, complete_from=complete_from(read),
+                                  registered=conn.store_timezone, truncated_by=read.truncated_by)
+        except Exception as e:  # noqa: BLE001 - fail closed for this one check only; the class name is the reason
+            error = type(e).__name__
+            return [], {"orders_recorded": 0, "error": error}, unusable_facts(registered=conn.store_timezone,
+                                                                              error=error)
+        return records, counts, facts
+
     def _build(self, conn: Connection, now: datetime, orders: list[Order], counts: dict, read,
-               revenue: Optional[tuple[list, dict]] = None) -> Snapshot:
+               revenue: Optional[tuple[list, dict, dict]] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -348,9 +366,8 @@ class StoreService:
         hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
                   "coverage": coverage}
         if revenue is not None:
-            records, revenue_counts = revenue
-            facts = revenue_facts(records, as_of=now, complete_from=complete_from(read), registered=conn.store_timezone,
-                                  truncated_by=read.truncated_by)
+            records, revenue_counts, facts = revenue
+            facts = dict(facts)
             coverage["agents"][REVENUE_AGENT_ID] = {"covered": facts.pop("covered"), "why": facts.pop("why")}
             coverage["revenue"] = {**revenue_counts, **facts}
             hashed["revenue_orders"] = [r.model_dump(mode="json") for r in records]

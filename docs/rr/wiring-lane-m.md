@@ -11,7 +11,9 @@ POST /stores/sync {client_id}                         detection-py api.py store_
   -> StoreService.sync -> _sync_locked                store_connector/service.py (all ADR 0020 gates unchanged)
      -> ShopifySession.read_orders                    same ORDERS_QUERY, same scopes (read_orders [+ read_all_orders])
      -> translate(read.orders)                        orders for the order agents (unchanged)
-     -> translate_revenue(read.orders)                store_connector/revenue.py, ONLY when the switch is on
+     -> StoreService._revenue: translate_revenue      store_connector/revenue.py, ONLY when the switch is on; any
+        + revenue_facts                               failure marks only revenue-anomalies-v1 NOT COVERED
+                                                      (revenue_records_unusable), never the sync
      -> _build: snapshot["revenue_orders"], coverage["revenue"] (counts, complete_from, store_timezone,
                 timezone_source, timezone_resolved, complete_days, days_judged, reason_not_judged: computed by
                 revenue_facts -> agents/revenue_anomalies.judgement_facts with the default rules),
@@ -27,12 +29,16 @@ POST /agents/revenue-anomalies/detect                 api.py detect_revenue_anom
   -> RevenueAnomaliesRequest                          body limit computed from the model (request_limits); 422 on a
                                                       future as_of, complete_from after as_of or > 366 days before it,
                                                       an unresolvable zone, two different records under one id
+                                                      ; unknown keys (extra="forbid") and instants before 1970 are 422
   -> _run_agent(revenue_anomalies.detect, one group)  agents/revenue_anomalies.py: store days -> baselines -> rules
-                                                      -> episodes
+                                                      -> episodes; a ValueError is 422 agent_value_error, any other
+                                                      exception (every agent) a closed 503 agent_internal_error
   -> findings (leak_category revenue_anomaly, entity platform/<rule series>, period = first day, evidence UNKNOWN,
                no figure, cause UNCERTAIN)
 
-rr_report.build_report(scan) / render_markdown        rr_report.py: "Revenue and order-volume anomalies" row (covered
+rr_report.build_report(scan) / render_markdown        rr_report.py: refuses (ReportInputError) a revenue-anomaly
+                                                      finding with a dollar figure or evidence other than UNKNOWN;
+                                                      "Revenue and order-volume anomalies" row (covered
                                                       when the coverage note lists it), no figure, no projection; one
                                                       line with the record counts and the time zone; finding headings
                                                       "store days from <date> (`<series>`)"
@@ -47,6 +53,7 @@ rr_report.build_report(scan) / render_markdown        rr_report.py: "Revenue and
 | Detect route (auth, 422s, duplicate ids, exact repeats) | same file, through the real FastAPI app |
 | Fake Shopify -> `/stores/sync` -> `/stores/snapshot` -> detect route -> `rr_report` (planted: all 7 expected findings, nothing else; steady: 0) | same file, `test_planted_store_end_to_end...`, `test_steady_store_end_to_end...`; plans in `tests/fixtures/revenue_anomalies_{planted,steady}.json` |
 | Worst-case legal body is accepted and inside the route's computed limit | `test_body_limits.py` (helper branch added for `revenue_orders`) |
+| AEGIS rt-gremlin fix round 1 (flat baseline, year 1, out-of-window order at sync, per-client time zone, report figure, skipped date, unknown key, `-0.00`, switch-OFF status keys, 503 guard) | `test_lane_m_gremlin_r1.py` |
 
 ## NOT wired (needs a decision or another lane)
 

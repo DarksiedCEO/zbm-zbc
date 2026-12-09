@@ -184,6 +184,10 @@ def build_report(scan: dict) -> dict:
         ev = f["evidence_class"]
         if (rv is None) != (ev == "UNKNOWN"):
             raise ReportInputError("evidence class and figure disagree")
+        if f.get("agent_id") in REVENUE_AGENT_TITLES and (rv is not None or ev != "UNKNOWN"):
+            # gremlin report_figure: an anomaly is never a measured loss (docs/rr/revenue-anomalies.md); a figure on
+            # one is refused here too, so it can never be shown, summed or projected
+            raise ReportInputError("a revenue-anomaly finding carries a dollar figure; it never has one")
         amount = _money(rv["amount_usd"]) if rv else None
         row = {"finding_id": f["finding_id"], "agent_id": f["agent_id"], "entity_id": f["entity_id"],
                "entity_type": f.get("entity_type", "order"), "period_label": f.get("period_label"),

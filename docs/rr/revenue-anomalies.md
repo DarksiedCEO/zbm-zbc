@@ -62,16 +62,22 @@ exact amount), **discount share** (recorded discounts / gross, over the same ord
 - **Time zone**: day boundaries are the store's. The connector does not read the shop's time zone (that would be a
   query change, see "Proposed"), so it comes from the connection registration: the optional `store_timezone` field
   (an IANA name such as `America/Los_Angeles`) in the connections file Andre writes when he approves a client. Unset:
-  UTC days, and the report says "none registered: UTC". The name's form is checked when the file is read
+  UTC days, and the report says "none registered: UTC". The name is checked per client and never fatally (AEGIS
+  gremlin cfg_tz_probe, fix round 1): a value that is not a well-formed name
   (`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`, at most 64 characters: no `.`, so no path can reach the tz
-  database loader); a well-formed name the tz database cannot resolve turns only this check off for that client
-  (`coverage.agents["revenue-anomalies-v1"].covered = false` with the reason), never the whole connections file.
+  database loader) is held as `(malformed)` and never echoed (`reason_not_judged: timezone_malformed`); a well-formed
+  name the tz database cannot resolve is `timezone_unresolved`. Either turns only this check off for that client
+  (`coverage.agents["revenue-anomalies-v1"].covered = false` with the reason), never the whole connections file and
+  never another client.
 - **Why it matters**: for a Los Angeles store, a UTC "day" is 17:00 to 17:00 local, so one evening's orders land on the
   next day. The planted test shows the difference: the same store judged on UTC days produces different findings
   (`tests/test_revenue_anomalies.py`, and the exploration in the wiring map).
 - **Daylight saving**: days come from `createdAt` converted to the zone (`zoneinfo`), so a 23-hour or 25-hour day is
   one day. Counts are not scaled for the day's length (a 23-hour day has about 4% fewer orders, well inside every
   threshold).
+- **Dates a zone skipped** (gremlin apia_skipped_day): a calendar date with no instant in the zone (Pacific/Apia
+  skipped 2011-12-30) is no store day, so it can never be an empty day. A date is a store day when its start or end,
+  read before or after a transition, maps back to it; a daylight-saving gap at midnight keeps the day.
 - **Complete days only**: the read is complete from `complete_from`: the requested window start, or, when the read
   stopped at a limit (`truncated_by`: `max_orders`, `cost_budget`, `max_pages`), the oldest order it did read. The
   first judged day is the first whole store day at or after `complete_from`; the last is the day before the snapshot
@@ -79,6 +85,11 @@ exact amount), **discount share** (recorded discounts / gross, over the same ord
   day would look like a drop. Every store day in that range is listed, including days with no orders (that is what
   makes a zero-order day visible).
 - **Span limit**: `as_of - complete_from` at most 366 days (the connector's lookback is at most 365); more is 422.
+  Neither instant may be before 1970-01-01T00:00Z (gremlin year1_500): 422 at the route, ValueError in the agent.
+- **Read start at sync**: `complete_from` is never before the requested window start, even when an order dated
+  outside the window is in the read (gremlin sync_probe). If the revenue records or their facts cannot be built at
+  all, only this check is NOT COVERED (`reason_not_judged: revenue_records_unusable`, the exception class as `error`)
+  and the snapshot's other checks are untouched; `revenue_orders` is then empty.
 
 ## Baseline (robust, deterministic)
 
@@ -95,7 +106,10 @@ default 60-day lookback that leaves about 45 judged days).
   drop to 20% of normal is z about -8. A value of zero on a log scale is beyond any threshold. The discount share is
   a proportion and is compared on its plain scale.
 - **Robust z-score**: `(value - centre) / spread` on that scale. When the spread is zero (the baseline did not vary),
-  the percentage threshold alone decides and the text says so.
+  the percentage threshold alone decides and the text says so. Equal baseline values have a spread of exactly zero
+  (compared as raw values, before any log; two equal middle values are their own median), and a spread below
+  `1e-12` is zero (gremlin flat_store_500: a flat store's log-scale spread used to come out as rounding residue,
+  about 1e-49, giving a z of about 1e49 and a 500). Bounded so, every z-score is below 1e15.
 - **Two thresholds, both required** (except RA-4): the change must be material (a percentage) AND unusual for this
   store (the z-score). The percentage alone would flag every routine swing of a small store; the z-score alone would
   flag tiny moves of a very steady one.
@@ -167,7 +181,8 @@ Unknown fields, out-of-range values and `min_baseline_days > baseline_days` are 
 At sync, with the default rules, the connector records in `coverage.revenue`: `complete_from`, `store_timezone`,
 `timezone_source`, `timezone_resolved`, `complete_days`, `days_judged` (days the rules' own guards can judge, LM-4),
 `median_orders_per_day` (over the whole read, for the reader), `min_history_days`,
-`min_median_orders`, `reason_not_judged` (null, `too_few_complete_days`, `low_volume` or `timezone_unresolved`) plus
+`min_median_orders`, `reason_not_judged` (null, `too_few_complete_days`, `low_volume`, `timezone_malformed`,
+`timezone_unresolved` or `revenue_records_unusable`) plus
 the record counts. The check is listed as covered only when the zone resolves and at least one store day can be
 judged; otherwise NOT COVERED with a reason in plain words. The report's line says how many store days were judged
 and in which zone. (A caller that passes stricter `rules` to the detect route can judge fewer days than the note says;

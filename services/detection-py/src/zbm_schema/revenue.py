@@ -26,13 +26,22 @@ TIMEZONE_PATTERN = r"^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$"
 TIMEZONE_MAX_CHARS = 64
 _TIMEZONE_RE = re.compile(TIMEZONE_PATTERN)
 DEFAULT_TIMEZONE = "UTC"
+# Gremlin cfg_tz_probe: what a connection registration holds in place of a store_timezone that is not a well-formed
+# name (any type, any text). It is not well-formed itself, so it never resolves: only that client's revenue check is
+# off, with the reason; the name as written is never kept or echoed.
+MALFORMED_TIMEZONE = "(malformed)"
+
+
+def timezone_well_formed(name: object) -> bool:
+    """Whether ``name`` has the form of an IANA time zone name (TIMEZONE_PATTERN, at most TIMEZONE_MAX_CHARS)."""
+    return isinstance(name, str) and len(name) <= TIMEZONE_MAX_CHARS and _TIMEZONE_RE.fullmatch(name) is not None
 
 
 @lru_cache(maxsize=256)
 def resolve_timezone(name: str) -> tzinfo | None:
     """The tzinfo for an IANA name, or None when the name is malformed or not in the tz database (callers refuse
     it). "UTC" never needs the tz database. Bounded cache: zoneinfo keeps only a few zones strongly cached."""
-    if not isinstance(name, str) or len(name) > TIMEZONE_MAX_CHARS or not _TIMEZONE_RE.fullmatch(name):
+    if not timezone_well_formed(name):
         return None
     if name == DEFAULT_TIMEZONE:
         return timezone.utc

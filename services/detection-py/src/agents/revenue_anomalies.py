@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from enum import Enum
 
@@ -44,6 +44,16 @@ CUSTOMER_NOT_COLLECTED = "not-collected"  # the store connector collects no cust
 DEFAULT_RULES = RevenueAnomalyRules()
 # 1 / Phi^-1(3/4): makes the median absolute deviation a consistent estimate of a normal spread.
 MAD_SCALE = Decimal("1.4826")
+# Gremlin flat_store_500: a robust spread below this is zero ("the baseline did not vary"). Logs and ratios are rounded
+# at 50 significant digits, so a spread that is truly zero can come out as a rounding residue (about 1e-49) and turn a
+# z-score into about 1e49. The smallest real spread of a store's days is far above it: two different cent amounts
+# up to 10^15 dollars differ by more than 1e-17 relative, and the share or a log of real days moves by far more than
+# 1e-12 unless the days are, to the cent, the same. Bounded by it, a z-score is below 1e15 (every log here is within
+# +-100 and every share within 0..1), which every text quantizes exactly.
+SPREAD_TOLERANCE = Decimal("1e-12")
+# Gremlin year1_500: instants before this are refused (no store order predates it; date arithmetic near year 1
+# overflows). The route refuses them as 422 before the agent runs.
+EARLIEST_INSTANT = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # A store read covers at most 365 days of lookback (store_connector.config.HARD_MAX_LOOKBACK_DAYS); a request that
 # spans more is refused rather than walked day by day.
 MAX_DAYS = 400
@@ -154,18 +164,27 @@ class Hit:
 
 
 def _median(values: list[Decimal]) -> Decimal:
+    """The median. Two equal middle values return that value itself (gremlin flat_store_500: ``(a + a) / 2`` is
+    rounded at 50 digits and can differ from ``a`` in its last digit, which made a flat baseline's spread non-zero)."""
     s = sorted(values)
     mid = len(s) // 2
-    return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2
+    if len(s) % 2 or s[mid - 1] == s[mid]:
+        return s[mid]
+    return (s[mid - 1] + s[mid]) / 2
 
 
 def _baseline(values: list[Decimal], *, log: bool) -> Baseline:
     """The baseline of ``values``; on the log scale only positive values can take part (the caller checks how many
-    did)."""
+    did). Equal values have a spread of exactly zero (compared as raw values, before any log), and a spread below
+    SPREAD_TOLERANCE is zero, so the "baseline did not vary" path decides."""
     used = [v for v in values if v > 0] if log else list(values)
     scaled = [v.ln() for v in used] if log else used
     centre = _median(scaled) if scaled else ZERO
-    spread = MAD_SCALE * _median([abs(v - centre) for v in scaled]) if scaled else ZERO
+    spread = ZERO
+    if len(set(used)) > 1:
+        spread = MAD_SCALE * _median([abs(v - centre) for v in scaled])
+        if spread < SPREAD_TOLERANCE:
+            spread = ZERO
     return Baseline(median=_median(used) if used else ZERO, centre=centre, spread=spread, days=len(used), log=log)
 
 
@@ -189,6 +208,30 @@ def _first_day(complete_from: datetime, tz: tzinfo) -> date:
     return local.date() if local.time() == time(0) else local.date() + timedelta(days=1)
 
 
+def _is_store_day(d: date, tz: tzinfo) -> bool:
+    """Whether calendar date ``d`` happens in ``tz`` at all (gremlin apia_skipped_day: Pacific/Apia skipped
+    2011-12-30; such a date has no instant, so it is no store day and can never be an empty day). The date exists
+    when the start or the end of it, read before or after a transition, maps back to it: a daylight-saving gap at
+    midnight shortens a day but leaves its end, so only a skipped date fails all four."""
+    for clock in (time(0), time(23, 59, 59, 999999)):
+        for fold in (0, 1):
+            local = datetime.combine(d, clock, tzinfo=tz).replace(fold=fold)
+            if local.astimezone(timezone.utc).astimezone(tz).date() == d:
+                return True
+    return False
+
+
+def _check_instants(as_of: datetime, complete_from: datetime) -> None:
+    """Both instants aware, in order, and not before EARLIEST_INSTANT (ValueError otherwise)."""
+    for name, t in (("as_of", as_of), ("complete_from", complete_from)):
+        if t.tzinfo is None or t.utcoffset() is None:
+            raise ValueError(f"{name} must be timezone-aware")
+        if t < EARLIEST_INSTANT:
+            raise ValueError(f"{name} is before {EARLIEST_INSTANT.isoformat()}")
+    if complete_from > as_of:
+        raise ValueError("complete_from is after as_of")
+
+
 def _unique(orders: list[RevenueOrder]) -> list[RevenueOrder]:
     """One record per order id; an exact repeat is dropped, two different records under one id are refused."""
     by_id: dict[str, RevenueOrder] = {}
@@ -201,15 +244,17 @@ def _unique(orders: list[RevenueOrder]) -> list[RevenueOrder]:
 
 def build_days(orders: list[RevenueOrder], *, as_of: datetime, complete_from: datetime, tz: tzinfo) -> list[DayStats]:
     """Every complete store day from the first full day after ``complete_from`` to the day before ``as_of`` (store
-    time), including days with no orders. Orders on partial days are not used."""
+    time), including days with no orders, and only dates that happen in the zone (a skipped date is no day). Orders
+    on partial days are not used."""
+    _check_instants(as_of, complete_from)
     first = _first_day(complete_from, tz)
     last = as_of.astimezone(tz).date() - timedelta(days=1)
     if last < first:
         return []
     if (last - first).days >= MAX_DAYS:
         raise ValueError(f"the read spans more than {MAX_DAYS} days")
-    acc = {first + timedelta(days=i): [0, 0, Decimal("0.00"), Decimal("0.00"), 0]
-           for i in range((last - first).days + 1)}
+    calendar = (first + timedelta(days=i) for i in range((last - first).days + 1))
+    acc = {d: [0, 0, Decimal("0.00"), Decimal("0.00"), 0] for d in calendar if _is_store_day(d, tz)}
     for o in orders:
         if o.placed_at < complete_from or o.placed_at >= as_of:
             continue
@@ -492,11 +537,7 @@ def detect(orders: list[RevenueOrder], *, client_id: str, as_of: datetime, compl
            store_timezone: str, rules: RevenueAnomalyRules = DEFAULT_RULES) -> list[Finding]:
     """Findings for the anomalous store days in the read (docs/rr/revenue-anomalies.md). One finding per episode:
     consecutive days on which one rule fired in one direction."""
-    for name, t in (("as_of", as_of), ("complete_from", complete_from)):
-        if t.tzinfo is None or t.utcoffset() is None:
-            raise ValueError(f"{name} must be timezone-aware")
-    if complete_from > as_of:
-        raise ValueError("complete_from is after as_of")
+    _check_instants(as_of, complete_from)
     tz = resolve_timezone(store_timezone)
     if tz is None:
         raise ValueError("store_timezone is not a time zone this service can resolve")
