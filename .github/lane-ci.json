@@ -1,0 +1,30 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "3c25f95c8fe5a5c3d70c4c4294b13a678903f6d7",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/fba_reimbursement.py",
+   "src/agents/_fba_rows.py",
+   "src/zbm_schema/fba.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_fba_reimbursement.py",
+   "tests/test_lane_p_adversarial.py",
+   "tests/test_lane_p_aegis_r1.py",
+   "tests/test_lane_p_aegis_r2.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
