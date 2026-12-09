@@ -467,7 +467,6 @@ def test_report_totals_match_the_route_and_are_not_added_to_other_classes(on, sc
 
 # ---- defects found (pinned; see /home/claude/briefs/fba-findings.md) ---------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="FBA-T1 High: two partial refund lines of ONE unit count as two refunded units")
 def test_fba_t1_partial_refund_in_two_lines_of_one_returned_unit_is_not_a_leak(on):
     rows = [refunded("f-1", "2026-09-01", oid(1), "TST-A", 1, "20.00"),
             refunded("f-2", "2026-09-03", oid(1), "TST-A", 1, "10.00"),
@@ -476,7 +475,6 @@ def test_fba_t1_partial_refund_in_two_lines_of_one_returned_unit_is_not_a_leak(o
     assert figures(answer, P2) == {}  # actual: {oid(1): "15.00"}
 
 
-@pytest.mark.xfail(strict=True, reason="FBA-T2 Medium: a clean FBA answer of another client attaches to the report")
 def test_fba_t2_another_clients_clean_answer_is_refused_by_the_report(on, scan):
     other = post(payload([lost("a-1", "2026-09-01", "X00TST1", 1), paid("T-1", "2026-09-02", "X00TST1", 1, 0,
                                                                          "5.00")], client="bravo"))
@@ -485,7 +483,6 @@ def test_fba_t2_another_clients_clean_answer_is_refused_by_the_report(on, scan):
         rr_report.build_report(scan, fba_reimbursement=other)
 
 
-@pytest.mark.xfail(strict=True, reason="FBA-T3 Medium: a reversal in another currency is subtracted from USD money")
 def test_fba_t3_reversal_in_another_currency_never_makes_a_usd_shortfall(on):
     rows = [paid("T-1", "2026-09-01", "X00TST1", 2, 0, "18.00"),
             paid("T-2", "2026-09-10", "X00TST1", 1, 0, "1000.00", original="T-1", currency="JPY"),
@@ -494,7 +491,6 @@ def test_fba_t3_reversal_in_another_currency_never_makes_a_usd_shortfall(on):
     assert figures(answer, P3) == {}  # actual: {"T-1": "9.00"} (USD 18.00 - JPY 1000 clamped to 0)
 
 
-@pytest.mark.xfail(strict=True, reason="FBA-T4 Medium: a units-only reversal doubles the P1 unit amount")
 def test_fba_t4_p1_unit_amount_never_above_what_amazon_paid_per_unit(on):
     rows = [lost("a-1", "2026-09-01", "X00TST1", 3), paid("T-1", "2026-09-05", "X00TST1", 2, 0, "15.00"),
             paid("T-2", "2026-09-10", "X00TST1", 1, 0, "0.00", original="T-1")]
@@ -502,7 +498,6 @@ def test_fba_t4_p1_unit_amount_never_above_what_amazon_paid_per_unit(on):
     assert Decimal(figures(answer, P1)["X00TST1"]) <= Decimal("15.00")  # actual 30.00 (2 x $15.00 net per unit)
 
 
-@pytest.mark.xfail(strict=True, reason="FBA-T5 Medium: an empty returns report makes every refund a covered leak")
 def test_fba_t5_an_empty_returns_report_is_disclosed(on):
     rows = [refunded("f-1", "2026-09-01", oid(1), "TST-A", 1, "30.00")]
     answer = post(payload(rows))
@@ -519,7 +514,6 @@ def test_qp5_a_unit_lost_in_the_returns_flow_is_claimed_once(on):
     assert total(answer) <= Decimal("30.00")  # actual 37.00 (P1 7.00 + P2 30.00)
 
 
-@pytest.mark.xfail(strict=True, reason="FBA-T6 Low: SKU text compared case- and form-sensitively between reports")
 def test_fba_t6_a_return_under_the_same_sku_in_another_case_is_matched(on):
     rows = [refunded("f-1", "2026-09-01", oid(1), "TST-A", 1, "30.00"),
             returned("r-1", "2026-09-05", oid(1), "tst-a", 1)]

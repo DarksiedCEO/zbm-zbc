@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
@@ -40,6 +40,7 @@ from agents._fba_rows import (
     ReportRead,
     SkuValue,
     read_reports,
+    sku_key,
 )
 from zbm_schema import (
     MAX_MONEY,
@@ -87,24 +88,30 @@ CHECK_TITLES = {
     METHOD_BELOW: "P3 reimbursements below the recorded unit value",
 }
 
+EMPTY_RETURNS = ("PARTLY COVERED: the customer returns report holds no row (the export declared 0), so no refund "
+                 "could be matched to a return; an empty or failed export cannot be told from no returns")
+
 METHODOLOGY_LOST = (
     "From the merchant's exported FBA inventory adjustments and reimbursements: units of this FNSKU recorded lost or "
     "damaged in a fulfilment centre at least the waiting period before the files end, minus every unit of it recorded "
     "found again and every unit of it Amazon reimbursed (cash or inventory, any reason, net of reversals). Figure: "
-    "the units left x the lowest amount per unit Amazon paid in cash for this FNSKU in the file, rounded down. "
-    "ESTIMATED: assumes Amazon would pay that again."
+    "the units left x the lowest USD amount per unit Amazon paid in cash for this FNSKU in the file (each the lower "
+    "of before and after reversals; none reversed in another currency), rounded down. ESTIMATED: assumes Amazon "
+    "would pay that again."
 )
 METHODOLOGY_LOST_NO_FIGURE = (
     "From the merchant's exported FBA inventory adjustments and reimbursements: units of this FNSKU recorded lost or "
     "damaged in a fulfilment centre at least the waiting period before the files end, minus every unit of it recorded "
     "found again and every unit of it Amazon reimbursed (cash or inventory, any reason, net of reversals). No figure: "
-    "Amazon paid no cash for this FNSKU in the file, so no amount per unit is documented."
+    "no USD cash amount per unit that Amazon kept paid for this FNSKU is documented in the file."
 )
 METHODOLOGY_REFUND = (
     "From the merchant's exported refunds, FBA customer returns and reimbursements: units of a SKU refunded on this "
-    "order at least the waiting period before the files end, minus units of it received back and units Amazon "
-    "reimbursed for this order (net of reversals). Figure: the principal refunded x units left / units refunded, per "
-    "SKU, rounded down; never above the money refunded. ESTIMATED: assumes Amazon reimburses the refunded principal."
+    "order at least the waiting period before the files end, minus units received back and units Amazon reimbursed "
+    "for this order (net of reversals). Refund lines whose amounts per unit differ are partial refunds of the same "
+    "units: only lines at the highest amount per unit add units. Figure: units left x the lowest amount per unit of "
+    "any refund line, per SKU, rounded down; never above the money refunded. ESTIMATED: assumes Amazon reimburses "
+    "the refunded principal."
 )
 METHODOLOGY_REFUND_NO_FIGURE = (
     "From the merchant's exported refunds, FBA customer returns and reimbursements: units of a SKU refunded on this "
@@ -128,11 +135,23 @@ class NetReimbursement:
     cash: int
     inventory: int
     amount: Decimal
+    # False when a reversal of it is in another currency: what Amazon kept paid is then not known, and ``amount``
+    # (0) must never be used as money (AEGIS round 1, FBA-T3 / NEW-1). Units are netted either way.
+    money_known: bool = True
 
     @property
     def units(self) -> int:
         """Cash and inventory units together."""
         return self.cash + self.inventory
+
+    def cash_unit_amount(self) -> Decimal | None:
+        """The USD amount per cash unit this reimbursement documents, rounded down: the LOWER of what it paid per
+        unit before its reversals and what it kept per unit after them, so a reversal that takes units without
+        (all of) their money can never raise it (FBA-T4). None when no USD cash amount per unit is known."""
+        if not self.record.usd or not self.money_known or self.cash < 1 or self.record.quantity_cash < 1:
+            return None
+        with money_context():
+            return min(_floor_cent(self.record.amount / self.record.quantity_cash), _floor_cent(self.amount / self.cash))
 
 
 @dataclass
@@ -172,7 +191,9 @@ def _sku_text(sku: str) -> str:
 def net_reimbursements(records: list[Reimbursement], counts: Counter) -> list[NetReimbursement]:
     """Each reimbursement net of the reversals in the file that name it (never below zero). A reversal whose
     original is not in the file is counted and otherwise ignored: the original's units then still count as
-    reimbursed, which can only hide a finding, never make one."""
+    reimbursed, which can only hide a finding, never make one. Money is never netted across currencies: a reversal
+    in another currency than its original nets the units only and makes the original's money unknown (counted as
+    ``reversal_currency_differs``)."""
     originals = [r for r in records if r.original_id is None]
     by_id = {r.record_id: r for r in originals}
     taken: dict[str, list[Reimbursement]] = defaultdict(list)
@@ -188,12 +209,17 @@ def net_reimbursements(records: list[Reimbursement], counts: Counter) -> list[Ne
         rev = taken.get(r.record_id, [])
         cash = r.quantity_cash - sum(x.quantity_cash for x in rev)
         inventory = r.quantity_inventory - sum(x.quantity_inventory for x in rev)
-        with money_context():
-            amount = r.amount - sum((x.amount for x in rev), Decimal(0))
+        foreign = sum(1 for x in rev if x.currency != r.currency)
+        if foreign:
+            counts["reversal_currency_differs"] += foreign
+            amount = Decimal(0)
+        else:
+            with money_context():
+                amount = r.amount - sum((x.amount for x in rev), Decimal(0))
         if cash < 0 or inventory < 0 or amount < 0:
             counts["reversal_exceeds_original"] += 1
         out.append(NetReimbursement(record=r, cash=max(cash, 0), inventory=max(inventory, 0),
-                                    amount=max(amount, Decimal(0))))
+                                    amount=max(amount, Decimal(0)), money_known=not foreign))
     return out
 
 
@@ -211,9 +237,8 @@ def _window(reads: dict[FbaReport, ReportRead], method: str) -> tuple[datetime, 
 
 
 def _lowest_cash_unit(nets: list[NetReimbursement]) -> Decimal | None:
-    """The lowest cash amount per unit Amazon kept paid among these reimbursements (USD), rounded down."""
-    with money_context():
-        per_unit = [_floor_cent(n.amount / n.cash) for n in nets if n.cash > 0 and n.record.usd]
+    """The lowest USD cash amount per unit among these reimbursements (``NetReimbursement.cash_unit_amount``)."""
+    per_unit = [u for u in (n.cash_unit_amount() for n in nets) if u is not None]
     return min(per_unit) if per_unit else None
 
 
@@ -229,32 +254,38 @@ def lost_unreimbursed(reads: dict[FbaReport, ReportRead], nets: list[NetReimburs
         return RuleResult([], FbaCheckCoverage(
             covered=False, why=f"the files cover {(end - start).days} days, less than the {rules.lost_wait_days}-day "
                                f"waiting period"))
+    # Every FNSKU is matched under ``sku_key`` (lost, found and reimbursed alike), so a unit P3 claims through a
+    # reimbursement is always subtracted here; the finding names the FNSKU as first written (lowest spelling).
     lost: Counter = Counter()
     found: Counter = Counter()
+    shown: dict[str, str] = {}
     for a in reads[FbaReport.INVENTORY_ADJUSTMENTS].records:
+        key = sku_key(a.fnsku)
         if a.kind is AdjustmentKind.FOUND:
-            found[a.fnsku] += a.quantity
+            found[key] += a.quantity
         elif a.kind is not AdjustmentKind.OTHER and start <= a.at <= cutoff:
-            lost[a.fnsku] += a.quantity
+            lost[key] += a.quantity
+            shown[key] = min(shown.get(key, a.fnsku), a.fnsku)
     reimbursed: Counter = Counter()
     by_fnsku: dict[str, list[NetReimbursement]] = defaultdict(list)
     for n in nets:
-        reimbursed[n.record.fnsku] += n.units
-        by_fnsku[n.record.fnsku].append(n)
+        reimbursed[sku_key(n.record.fnsku)] += n.units
+        by_fnsku[sku_key(n.record.fnsku)].append(n)
     findings = []
-    for fnsku in sorted(lost):
-        left = lost[fnsku] - found[fnsku] - reimbursed[fnsku]
+    for key in sorted(lost, key=lambda k: shown[k]):
+        left = lost[key] - found[key] - reimbursed[key]
         if left < 1:
             continue
-        findings.append(_lost_finding(client_id, fnsku, left, (lost[fnsku], found[fnsku], reimbursed[fnsku]),
-                                      _lowest_cash_unit(by_fnsku[fnsku]), (start, cutoff, end)))
+        unknown = any(not n.money_known for n in by_fnsku[key])
+        findings.append(_lost_finding(client_id, shown[key], left, (lost[key], found[key], reimbursed[key]),
+                                      _lowest_cash_unit(by_fnsku[key]), (start, cutoff, end), unknown))
     why = (f"judged units lost or damaged from {_day(start)} to {_day(cutoff)} (files end {_day(end)}; "
            f"{rules.lost_wait_days}-day wait)")
     return RuleResult(findings, FbaCheckCoverage(covered=True, why=why))
 
 
 def _lost_finding(client_id: str, fnsku: str, left: int, tally: tuple[int, int, int], unit: Decimal | None,
-                  dates: tuple[datetime, datetime, datetime]) -> Finding:
+                  dates: tuple[datetime, datetime, datetime], money_unknown: bool = False) -> Finding:
     lost, found, reimbursed = tally
     start, cutoff, end = dates
     cause = (f"{_units(left)} of FNSKU {fnsku} recorded lost or damaged in an Amazon fulfilment centre between "
@@ -267,8 +298,14 @@ def _lost_finding(client_id: str, fnsku: str, left: int, tally: tuple[int, int, 
         if amount > MAX_MONEY:
             amount = None
     if amount is None:
-        cause += (" No dollar figure: Amazon paid no cash for this FNSKU in the file." if unit is None or unit <= 0
-                  else " No dollar figure: the amount is beyond the money range.")
+        if unit is not None and unit > 0:
+            cause += " No dollar figure: the amount is beyond the money range."
+        elif money_unknown:
+            cause += (" No dollar figure: a reimbursement of this FNSKU was reversed in another currency, so the "
+                      "money Amazon kept paid for it is not known, and no other USD cash payment for it is in the "
+                      "file.")
+        else:
+            cause += " No dollar figure: Amazon paid no cash for this FNSKU in the file."
         return _finding(client_id, EntityType.FNSKU, fnsku, cause, None, METHOD_LOST, METHODOLOGY_LOST_NO_FIGURE,
                         CauseCertainty.UNCERTAIN)
     cause += (f" Estimated at ${format_money(amount)}: ${format_money(unit)} a unit, the lowest Amazon paid per "
@@ -289,36 +326,72 @@ def _finding(client_id: str, entity_type: EntityType, entity_id: str, cause: str
 
 @dataclass
 class _Pair:
-    refunded: int = 0
-    money: Decimal = Decimal(0)
+    """One (order, SKU key): its judged refund lines, units received back and units reimbursed."""
+
+    lines: list[Refund] = field(default_factory=list)
     returned: int = 0
     reimbursed: int = 0
+
+    @property
+    def sku(self) -> str:
+        """The SKU as first written (lowest spelling among the refund lines)."""
+        return min(r.sku for r in self.lines)
+
+    @property
+    def money(self) -> Decimal:
+        """The principal refunded on these lines."""
+        with money_context():
+            return sum((r.amount for r in self.lines), Decimal(0))
+
+    @property
+    def split(self) -> bool:
+        """True when the lines' amounts per unit differ: at least one line is a partial refund."""
+        with money_context():
+            return len({r.amount / r.quantity for r in self.lines}) > 1
+
+    @property
+    def refunded(self) -> int:
+        """Units refunded, never counting a unit twice (FBA-T1). One order sells one SKU at one price, so lines
+        whose amounts per unit differ cannot all be full refunds of different units: only the lines at the highest
+        amount per unit add units, and never fewer than the largest single line. Lines with one amount per unit add
+        up (a partial refund split into equal parts is not told apart: unverified, see the spec)."""
+        with money_context():
+            top = max(r.amount / r.quantity for r in self.lines)
+            full = sum(r.quantity for r in self.lines if r.amount / r.quantity == top)
+        return max(full, max(r.quantity for r in self.lines))
+
+    def share(self, left: int) -> Decimal:
+        """Money for ``left`` units: the LOWEST amount per unit of any line x left, rounded down. Never above what
+        was refunded for those units, whichever line they were on."""
+        with money_context():
+            return min(_floor_cent(r.amount * left / r.quantity) for r in self.lines)
 
 
 def _refund_pairs(reads: dict[FbaReport, ReportRead], nets: list[NetReimbursement], start: datetime,
                   cutoff: datetime, counts: Counter) -> dict[tuple[str, str], _Pair]:
+    # SKUs of refunds, returns and reimbursements are matched under the one ``sku_key`` (NEW-7 / FBA-T6), the key P3
+    # never claims a unit through unless P2 subtracted it here; order ids are compared exactly.
     pairs: dict[tuple[str, str], _Pair] = defaultdict(_Pair)
     refund: Refund
     for refund in reads[FbaReport.REFUNDS].records:
         if not refund.usd:
             counts["not_usd"] += 1
         elif start <= refund.at <= cutoff:
-            p = pairs[(refund.order_id, refund.sku)]
-            p.refunded += refund.quantity
-            with money_context():
-                p.money += refund.amount
+            pairs[(refund.order_id, sku_key(refund.sku))].lines.append(refund)
     back: CustomerReturn
     for back in reads[FbaReport.CUSTOMER_RETURNS].records:
-        if (back.order_id, back.sku) in pairs:
-            pairs[(back.order_id, back.sku)].returned += back.quantity
+        key = (back.order_id, sku_key(back.sku))
+        if key in pairs:
+            pairs[key].returned += back.quantity
     for n in nets:
         order = n.record.order_id
         if order is None:
             continue
-        for (o, sku), p in pairs.items():
+        reimbursed_key = sku_key(n.record.sku) if n.record.sku is not None else None
+        for (o, key), p in pairs.items():
             # A reimbursement for the order with no SKU counts against every SKU of the order: it can only hide a
             # finding, never make one.
-            if o == order and (n.record.sku is None or n.record.sku == sku):
+            if o == order and (reimbursed_key is None or reimbursed_key == key):
                 p.reimbursed += n.units
     return pairs
 
@@ -340,13 +413,19 @@ def refund_not_returned(reads: dict[FbaReport, ReportRead], nets: list[NetReimbu
                                 f"they end")))
     pairs = _refund_pairs(reads, nets, start, cutoff, reads[FbaReport.REFUNDS].left_out)
     by_order: dict[str, list[tuple[str, _Pair, int]]] = defaultdict(list)
-    for (order, sku), p in sorted(pairs.items()):
+    for (order, _key), p in sorted(pairs.items()):
         left = p.refunded - p.returned - p.reimbursed
         if left >= 1:
-            by_order[order].append((sku, p, min(left, p.refunded)))
+            by_order[order].append((p.sku, p, min(left, p.refunded)))
     findings = [_refund_finding(client_id, order, lines, (start, cutoff, end)) for order, lines in by_order.items()]
     why = (f"judged refunds from {_day(start)} to {_day(cutoff)} (files end {_day(end)}; "
            f"{rules.refund_return_wait_days}-day wait)")
+    returns = reads[FbaReport.CUSTOMER_RETURNS]
+    if pairs and returns.header is not None and returns.header.row_count == 0:
+        # FBA-T5: a returns export declared with no row cannot be told from a blank or failed export, and then
+        # every judged refund counts as not returned. The rule ran, but only partly: said here and in the check's
+        # overall reason (never "every rule ran").
+        why += f"; {EMPTY_RETURNS}"
     return RuleResult(findings, FbaCheckCoverage(covered=True, why=why))
 
 
@@ -356,7 +435,7 @@ def _refund_finding(client_id: str, order: str, lines: list[tuple[str, _Pair, in
     shares = []
     with money_context():
         for _sku, p, left in lines:
-            shares.append(_floor_cent(p.money * left / p.refunded))
+            shares.append(p.share(left))
         total = sum(shares, Decimal(0))
     figure = 0 < total <= MAX_MONEY
     parts = []
@@ -365,8 +444,10 @@ def _refund_finding(client_id: str, order: str, lines: list[tuple[str, _Pair, in
         if figure and share > 0:
             money = (f"; ${format_money(share)} of ${format_money(p.money)} refunded" if p.money <= MAX_MONEY
                      else f"; ${format_money(share)} refunded for them")
+        lines_note = (f", refunded in {len(p.lines)} lines whose amounts per unit differ, counted once"
+                      if p.split else "")
         parts.append(f"{left} of {_units(p.refunded)} of SKU {_sku_text(sku)} ({p.returned} returned, "
-                     f"{p.reimbursed} reimbursed{money})")
+                     f"{p.reimbursed} reimbursed{money}{lines_note})")
     listed = "; ".join(parts[:MAX_LISTED])
     if len(parts) > MAX_LISTED:
         listed += f"; and {len(parts) - MAX_LISTED} more SKUs"
@@ -389,16 +470,16 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], nets: list[NetReimb
     missing = _not_covered(METHOD_BELOW, reads)
     if missing:
         return RuleResult([], missing)
-    values: dict[str, SkuValue] = {v.sku: v for v in reads[FbaReport.SKU_VALUES].records}
+    values: dict[str, SkuValue] = {sku_key(v.sku): v for v in reads[FbaReport.SKU_VALUES].records}
     findings = []
     for n in sorted(nets, key=lambda x: x.record.record_id):
         if n.cash < 1:
             continue
-        reason = _value_left_out(n, values.get(n.record.sku or ""), rules)
-        if reason:
-            reads[FbaReport.REIMBURSEMENTS].left_out[reason] += 1
+        value = values.get(sku_key(n.record.sku)) if n.record.sku is not None else None
+        reason = _value_left_out(n, value, rules)
+        if reason is not None or value is None:
+            reads[FbaReport.REIMBURSEMENTS].left_out[reason or "no_recorded_value"] += 1
             continue
-        value = values[n.record.sku]
         with money_context():
             owed = value.value * n.cash
             shortfall = owed - n.amount
@@ -421,10 +502,15 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], nets: list[NetReimb
 def _value_left_out(n: NetReimbursement, value: SkuValue | None, rules: FbaReimbursementRules) -> str | None:
     if not n.record.usd:
         return "reimbursement_not_usd"
+    if not n.money_known:
+        return "reimbursement_money_unknown"
     if n.record.sku is None:
         return "reimbursement_without_sku"
     if value is None:
         return "no_recorded_value"
+    if value.sku != n.record.sku:
+        # Matched only under sku_key: if Amazon SKUs are case-sensitive (unverified) this is another product's value.
+        return "recorded_value_sku_spelled_differently"
     if not value.usd:
         return "recorded_value_not_usd"
     if value.basis not in rules.value_bases:
@@ -441,9 +527,9 @@ def _report_counts(read: ReportRead) -> FbaReportCounts:
         left_out=dict(sorted(read.left_out.items())))
 
 
-def switched_off(why: str) -> FbaCoverage:
+def switched_off(why: str, *, client_id: str) -> FbaCoverage:
     """The coverage note when the check did not run at all (switch off): every rule NOT COVERED, nothing read."""
-    return FbaCoverage(agent_id=AGENT_ID, covered=False, why=why,
+    return FbaCoverage(agent_id=AGENT_ID, client_id=client_id, covered=False, why=why,
                        checks={m: FbaCheckCoverage(covered=False, why=why) for m in NEEDS}, reports={})
 
 
@@ -461,13 +547,14 @@ def detect(rows: list[FbaRow], *, client_id: str, headers: list[FbaReportHeader]
     checks = {m: r.coverage for m, r in results.items()}
     ran = [m for m, c in checks.items() if c.covered]
     skipped = [f"{CHECK_TITLES[m]}: NOT COVERED ({c.why})" for m, c in checks.items() if not c.covered]
+    skipped += [f"{CHECK_TITLES[m]}: {EMPTY_RETURNS}" for m, c in checks.items() if c.covered and EMPTY_RETURNS in c.why]
     if not ran:
         why = "no rule could run: " + "; ".join(skipped)
     elif skipped:
         why = "partly covered: " + "; ".join(skipped)
     else:
         why = "every rule ran"
-    coverage = FbaCoverage(agent_id=AGENT_ID, covered=bool(ran), why=why, checks=checks,
+    coverage = FbaCoverage(agent_id=AGENT_ID, client_id=client_id, covered=bool(ran), why=why, checks=checks,
                            reports={k.value: _report_counts(reads[k]) for k in FbaReport})
     findings = [f for r in results.values() for f in r.findings]
     return findings, coverage

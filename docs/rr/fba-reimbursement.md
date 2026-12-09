@@ -75,6 +75,17 @@ How each cell is read:
 - Ids (`record_id`, `fnsku`, `amazon_order_id`, `original_reimbursement_id`): the repo's identifier charset
   (`zbm_schema.limits.ID_PATTERN`). `sku`: any text up to 64 characters; shown in finding text as written only when
   it is an identifier, else as `sha256-<16 hex>` (so SKU text never carries a `$` figure, markup or a link).
+- `amazon_order_id` holding an `@` (the shape of an e-mail address, i.e. customer data) is a **422** naming
+  `rows.<n>.amazon_order_id`, never echoing the value, whatever the switch (AEGIS round 1, FBA-T7). Only the `@` is
+  refused at the envelope; any other non-identifier text makes the row unreadable as before (so the route's
+  worst-case body is unchanged). Amazon order ids are digits and dashes (`3-7-7`, from memory).
+- **SKU key** (AEGIS round 1, NEW-7 / FBA-T6): every seller SKU and FNSKU is matched under one key in every rule and
+  every report: Unicode NFKC, then case-folded (`_fba_rows.sku_key`; cells are already trimmed). **Whether Amazon
+  treats seller SKUs as case-sensitive is UNVERIFIED (needs a docs check).** The key can only make more rows match:
+  a return or reimbursement matched under it is subtracted (hides a finding, never makes one); two recorded values
+  under one key make `sku_values` ambiguous (P3 NOT COVERED); a recorded value whose SKU is spelled differently from
+  the reimbursement's is never used for a figure (`left_out.recorded_value_sku_spelled_differently`). A finding names
+  the FNSKU / SKU as first written (lowest spelling). Order ids are compared exactly.
 - Counts: digits only, up to 9. Amounts: digits with at most two decimals, never negative, at most the money bound.
 - `currency`: compared case-insensitively with `USD`. A non-USD row is read (its units still count) but its money is
   never used (`left_out.not_usd` for refunds; `reimbursement_not_usd` for P3).
@@ -86,6 +97,10 @@ How each cell is read:
 - **Reversals** (this file's convention): a `reimbursements` row with `original_reimbursement_id` is a reversal of
   that reimbursement, its quantities and amount being what was taken back, as positive values. How Seller Central
   shows a reversal (negative values? its own reason?) is unverified; the converter must produce this form.
+  A reversal's money is netted only in its original's **currency** (code as written, upper-cased): a reversal in
+  another currency nets the units only, and makes that reimbursement's money **unknown** (no P1 unit amount from it,
+  no P3 figure; counted `left_out.reversal_currency_differs` per reversal row and
+  `left_out.reimbursement_money_unknown` when P3 leaves it out). AEGIS round 1, FBA-T3 / NEW-1.
 - `reason` of `sku_values`: the basis of the value: `manufacturing_cost`, `replacement_cost`, `sale_price`, `other`.
 
 ## Overlap analysis (done before building)
@@ -137,11 +152,14 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   (unverified: needs a docs check).
 - Per FNSKU: left = lost/damaged judged - found (all dates) - units reimbursed (cash + inventory, net of reversals,
   all dates, any reason). Flag when left >= 1.
-- Figure: left x the **lowest** amount per unit Amazon kept paid in cash for that FNSKU in the file (each net
-  reimbursement's amount / cash units, rounded down to the cent; USD only). **ESTIMATED**, labels attributed/low,
+- Figure: left x the **lowest** amount per unit Amazon paid in cash for that FNSKU in the file. Per reimbursement
+  the amount per unit is the **lower** of (original amount / original cash units) and (net amount / net cash units),
+  each rounded down to the cent, so a reversal that takes units without (all of) their money can never raise it
+  (AEGIS round 1, FBA-T4); USD only; a reimbursement whose money is unknown (reversed in another currency) gives none. **ESTIMATED**, labels attributed/low,
   cause UNCERTAIN. Assumption (in the text): Amazon would pay that again. Never above money that moved: the unit
   amount is Amazon's own lowest payment. When Amazon paid no cash for the FNSKU in the file (or every payment was
-  reversed), or the product is beyond the money bound: **UNKNOWN**, no figure, no dollar amount in the text, and the
+  reversed, or its money is unknown because of a reversal in another currency), or the product is beyond the money
+  bound: **UNKNOWN**, no figure, no dollar amount in the text, and the
   text says which.
 - False positives: units reimbursed under another FNSKU, or before the reimbursements report starts; units found
   after the files end; an adjustment code mapped wrongly by the converter.
@@ -154,13 +172,25 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   send an item back **before** the refund: a refund is judged only if the returns report covers 30 days before it.
   45 days stands for the time a customer has to send the item back after a refund (unverified: needs a docs check).
   Empty range: NOT COVERED.
-- Per (order, SKU): left = units refunded (judged) - units received back (all dates) - units reimbursed for that
-  order with that SKU or no SKU (net of reversals). Flag the order when any SKU has left >= 1.
-- Figure: per SKU, principal refunded (judged rows) x left / units refunded, rounded down to the cent; summed over
-  the order's SKUs. **ESTIMATED**, attributed/low, cause UNCERTAIN. Never above the principal refunded on the order
+- Per (order, SKU key): left = units refunded (judged) - units received back (all dates) - units reimbursed for
+  that order with that SKU or no SKU (net of reversals). Flag the order when any SKU has left >= 1.
+- **Units refunded** (AEGIS round 1, FBA-T1): a unit refunded in several lines is never counted twice. One order
+  sells one SKU at one price, so lines whose amounts per unit differ cannot all be full refunds of different units:
+  only the lines at the **highest** amount per unit add units, and never fewer than the largest single line. Lines
+  that all have one amount per unit add up. **Residual, unverified:** a refund split into equal parts per unit (two
+  lines of $15.00 for one $30.00 unit) cannot be told from two units refunded in full; how Seller Central shows a
+  partial refund is unverified (Q-P4, needs a docs check).
+- Figure: per SKU, units left x the **lowest** amount per unit of any judged refund line, rounded down to the cent
+  (one line: principal x left / units, as before); summed over the order's SKUs. Never above what was refunded for
+  those units, whichever line they were on. **ESTIMATED**, attributed/low, cause UNCERTAIN. Never above the principal refunded on the order
   (seeded-grid test). Assumption: Amazon reimburses the refunded principal. **UNKNOWN** (no figure, no amount in the
   text) when the principal refunded for those units is $0.00 or the order's sum is beyond the money bound (the text
   says which). Non-USD refunds: not judged, counted.
+- **Empty returns report** (AEGIS round 1, FBA-T5): when the `customer_returns` header declares 0 rows and at least
+  one refund is judged, P2 still runs but is **partly covered**: its reason and the check's reason say "PARTLY
+  COVERED: the customer returns report holds no row ...", the overall reason starts "partly covered" (never "every
+  rule ran"), and the client report marks the check "partly". (NOT COVERED was not chosen: existing tests require
+  P2 figures for files whose only refunds have no return rows; founder call, see Q-P6.)
 - False positives: a refund given deliberately without a return (a seller-granted "returnless" refund, which Amazon
   does not reimburse); a return received under another order id; a return still in transit.
 
@@ -175,9 +205,11 @@ of those reports' periods, so a reimbursement or return outside what was exporte
 - Figure: the shortfall, exact. **ESTIMATED**, attributed/low, cause NAMED. Assumption: Amazon's policy pays the
   recorded value on that basis. The recorded value is the merchant's, not Amazon's: this is the one figure in this
   check that is not bounded by money Amazon moved, only by the merchant's own documented value (question Q-P3).
-- Left out, counted under `reimbursements.left_out`: `reimbursement_not_usd`, `reimbursement_without_sku`,
-  `no_recorded_value`, `recorded_value_not_usd`, `value_basis_not_compared`, and `beyond_money_range` (recorded
-  value x units above the money bound: never a failed request, never silently dropped).
+- Left out, counted under `reimbursements.left_out`: `reimbursement_not_usd`, `reimbursement_money_unknown`
+  (reversed in another currency), `reimbursement_without_sku`, `no_recorded_value`,
+  `recorded_value_sku_spelled_differently`, `recorded_value_not_usd`, `value_basis_not_compared`, and
+  `beyond_money_range` (recorded value x units above the money bound: never a failed request, never silently
+  dropped).
 
 ### Dollar figures, all rules
 
@@ -189,14 +221,16 @@ as it does for every check; nothing is ever added across classes and nothing is 
 ## Coverage note (in the route's answer)
 
 ```json
-"coverage": {"agent_id": "fba-reimbursement-v1", "covered": true, "why": "partly covered: P2 ...: NOT COVERED (...)",
+"coverage": {"agent_id": "fba-reimbursement-v1", "client_id": "acme", "covered": true, "why": "partly covered: P2 ...: NOT COVERED (...)",
   "checks":  {"fba_lost_unreimbursed": {"covered": true, "why": "judged units lost or damaged from ... to ..."}, ...},
   "reports": {"refunds": {"declared": 7, "received": 7, "read": 7, "usable": true, "why": "...",
                           "period_start": "...", "period_end": "...", "left_out": {"not_usd": 1}}, ...}}
 ```
 
 `covered` is true when at least one rule ran; the report then shows "partly — ..." when another did not. When no rule
-ran, the check is NOT COVERED with every reason.
+ran, the check is NOT COVERED with every reason. `client_id` is the tenant the file was read for (also when the switch
+is off): `rr_report` refuses an answer whose `client_id` is not the report's client, even with no finding (AEGIS
+round 1, FBA-T2).
 
 ## In the client report
 
@@ -226,6 +260,15 @@ whose `covered` disagrees with them, a finding listed twice, or a scan whose cov
   not run this check; its `ledger_record.go` entity types do not list `amazon_order`, `fnsku` or `reimbursement`).
 - `zbm_schema.LeakCategory` gains `fba_reimbursement`, which fails the existing test
   `tests/test_dollar_range.py::test_class_names_are_the_detectors_own` (question Q-P1; the test is not edited).
+
+- **AEGIS round 1 residuals** (Dec 9 2026): (a) equal-part partial refunds are read as separate units (P2 units);
+  (b) a reimbursement that names no order is not subtracted by P2, so P2 and P3 could both touch one unit if Amazon
+  reimburses a customer-return unit without the order id (pre-existing design; whether Seller Central ever omits it
+  is unverified); (c) Q-P5 (P1 + P2 on one unit lost in the returns flow) is **not** closed by the SKU key: P1 is
+  keyed by FNSKU warehouse adjustments and P2 by order refunds, and nothing in the file links the two; (d) only an
+  `@` is refused in `amazon_order_id`; other id cells and `sku` are not checked for e-mail shape. Q-P6: should an
+  empty returns report make P2 NOT COVERED instead of partly covered (and should an empty reimbursements report do
+  the same for P2)?
 
 ## Worked example (the planted file)
 

@@ -11,6 +11,7 @@ Pure functions; no I/O. Money is Decimal (two decimals at most), counts are ints
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -29,6 +30,16 @@ _SLUG_SEPARATORS = re.compile(r"[\s-]+")
 CELLS = ("record_id", "date", "fnsku", "sku", "amazon_order_id", "quantity", "quantity_cash", "quantity_inventory",
          "amount", "currency", "reason", "original_reimbursement_id")
 MAX_REASONS_SHOWN = 3
+
+
+def sku_key(text: str) -> str:
+    """The one key every SKU-like text (seller SKU and FNSKU) is matched under, in every rule and every report
+    (AEGIS round 1, NEW-7 / FBA-T6): Unicode NFKC, then case-folded (cells are already trimmed). Whether Amazon
+    treats seller SKUs as case-sensitive is UNVERIFIED (needs a docs check). This key can only make MORE rows match:
+    a return or reimbursement matched under it is subtracted (hides a finding, never makes one); two recorded values
+    under one key make the value report ambiguous (P3 NOT COVERED); and a recorded value whose SKU is spelled
+    differently from the reimbursement's is never used for a figure (``fba_reimbursement``)."""
+    return unicodedata.normalize("NFKC", text).casefold()
 
 
 class AdjustmentKind(str, Enum):
@@ -90,6 +101,7 @@ class Reimbursement:
     amount: Decimal
     usd: bool
     original_id: str | None
+    currency: str  # the currency code as written (upper case): a reversal is netted only in the same currency
 
 
 @dataclass(frozen=True)
@@ -245,12 +257,13 @@ def _reimbursement(row: FbaRow) -> Reimbursement:
     if amount > 0 and cash == 0:
         raise RowError("money reimbursed for no cash unit")
     reason = _opt(row, "reason")
+    currency = _cell(row, "currency").upper()
     return Reimbursement(
         record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(_cell(row, "date")),
         fnsku=_ident(_cell(row, "fnsku"), "fnsku"), sku=_opt(row, "sku"),
         order_id=_ident(_opt(row, "amazon_order_id"), "amazon_order_id"),
         reason=_slug(reason) if reason else None, quantity_cash=cash, quantity_inventory=inventory, amount=amount,
-        usd=_cell(row, "currency").upper() == "USD",
+        usd=currency == "USD", currency=currency,
         original_id=_ident(_opt(row, "original_reimbursement_id"), "original_reimbursement_id"))
 
 
@@ -331,9 +344,9 @@ def read_reports(rows: list[FbaRow], headers: list[FbaReportHeader]) -> dict[Fba
 
 
 def _sku_value_conflicts(read: ReportRead) -> None:
-    """Two recorded values for one SKU make the value report ambiguous: it is not used at all."""
+    """Two recorded values for one SKU (under ``sku_key``) make the value report ambiguous: it is not used at all."""
     seen: dict[str, SkuValue] = {}
     for value in read.records:
-        prior = seen.setdefault(value.sku, value)
+        prior = seen.setdefault(sku_key(value.sku), value)
         if (prior.value, prior.usd, prior.basis) != (value.value, value.usd, value.basis):
             read.conflicts.append(value.record_id)

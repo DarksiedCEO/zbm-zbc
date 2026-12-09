@@ -681,7 +681,8 @@ def detect_fba_reimbursement(req: FbaReimbursementRequest = Depends(wire_body(Fb
     file, so the rows are one item to the agent runner (an error names every row)."""
     if not fba_enabled(os.environ):
         coverage = fba_reimbursement.switched_off(
-            f"the FBA reimbursement check is switched off ({fba_reimbursement.SWITCH_ENV} is not 1)")
+            f"the FBA reimbursement check is switched off ({fba_reimbursement.SWITCH_ENV} is not 1)",
+            client_id=req.client_id)
         return Response(_FBA_RESPONSE.dump_json(FbaReimbursementResponse(findings=[], coverage=coverage)),
                         media_type="application/json")
     held: dict[str, FbaCoverage] = {}

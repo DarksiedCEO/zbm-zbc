@@ -37,6 +37,10 @@ rr_report.build_report(scan, fba_reimbursement=answer) rr_report.py _fba_part: r
      on the wiring branch says no receiver exists yet)
 ```
 
+AEGIS round 1 (Dec 9 2026): the coverage note carries `client_id` (both switch states) and `rr_report._fba_part`
+refuses it when it is not the report's client; an `@` in `amazon_order_id` is a 422 at `wire_body` in both switch
+states; tests in `tests/test_lane_p_aegis_r1.py`.
+
 ## What is NOT wired (open seams)
 
 | Seam | State |

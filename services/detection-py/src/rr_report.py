@@ -206,10 +206,16 @@ def _fba_part(fba: dict, client: str, listed: set[str]) -> tuple[dict, list[dict
         raise ReportInputError("the FBA coverage note has no reason")
     checks = _fba_checks(cov)
     rows = [_fba_row(f, client, checks) for f in findings]
+    if cov.get("client_id") != client:
+        # FBA-T2: checked on the coverage note too, so a clean answer of another client (no finding to carry the
+        # tenant) never lends its rules, periods and row counts to this client's report.
+        raise ReportInputError("the FBA answer belongs to another client")
     if len({r["finding_id"] for r in rows}) != len(rows):
         raise ReportInputError("an FBA finding is listed twice")
     estimated = [Decimal(r["amount_usd"]) for r in rows if r["amount_usd"] is not None]
-    partial = cov["covered"] and not all(c["covered"] for c in checks.values())
+    # FBA-T5: a rule that ran on an empty report it subtracts from says "partly covered" in the note's reason too.
+    partial = cov["covered"] and (not all(c["covered"] for c in checks.values())
+                                  or cov["why"].startswith("partly covered"))
     entry = {"agent_id": FBA_AGENT_ID, "title": FBA_AGENT_TITLES[FBA_AGENT_ID], "covered": cov["covered"],
              "why": cov["why"], "partial": partial, "findings": len(rows), "observed_usd_in_window": None,
              "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,

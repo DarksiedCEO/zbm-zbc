@@ -22,7 +22,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from zbm_schema.money import Money
 
@@ -101,6 +101,17 @@ class FbaRow(BaseModel):
     reason: ReasonCell | None = None
     original_reimbursement_id: IdCell | None = None
 
+    @field_validator("amazon_order_id")
+    @classmethod
+    def _order_id_is_not_an_email(cls, value: str | None) -> str | None:
+        """AEGIS round 1, FBA-T7: an Amazon order id is digits and dashes; a cell holding an "@" has the shape of
+        an e-mail address (customer data) and is refused with a 422 naming the field, never echoing the value. Only
+        the "@" is refused here: any other non-identifier text makes the row unreadable (``_fba_rows``), so the
+        route's worst-case body (``request_limits``) is unchanged."""
+        if value is not None and "@" in value:
+            raise ValueError("amazon_order_id must be an Amazon order id, not an e-mail address")
+        return value
+
 
 class FbaReimbursementRules(BaseModel):
     """The check's waiting periods and thresholds (the spec gives the reason for each default; the Amazon policy
@@ -156,6 +167,9 @@ class FbaCoverage(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     agent_id: str
+    # The tenant the file was read for (AEGIS round 1, FBA-T2): rr_report refuses an answer of another client even
+    # when it holds no finding (its rules, periods and row counts are that client's).
+    client_id: str
     covered: bool
     why: str
     checks: dict[str, FbaCheckCoverage]
