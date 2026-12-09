@@ -400,3 +400,14 @@ def test_lm3_a_routine_quiet_weekday_is_not_an_anomaly_every_week(client, quiet)
     counts = {d: (quiet if d.weekday() == 6 else 10 + (i % 3)) for i, d in enumerate(days)}
     got = keyset(post(client, body(Recs().days(days, counts).rows, cfrom=datetime(2026, 8, 1, tzinfo=timezone.utc))))
     assert got == set(), sorted(got)
+
+
+@pytest.mark.parametrize("bd", [7, 10, 13])
+def test_lm5_an_accepted_short_baseline_still_judges_or_is_refused(client, bd):
+    """LM-5: baseline_days 7..13 is accepted (range 7-90), but the same-weekday check needs 2 same weekdays in the
+    baseline, so RA-1/2/3/5 can never fire: a 80% drop is silently missed. Either judge it or refuse the rules."""
+    counts = {d: 10 for d in SEP}
+    counts[SEP[25]] = 2
+    b = body(Recs().days(SEP, counts).rows, rules={"baseline_days": bd, "min_baseline_days": 7})
+    r = client.post(ROUTE, json=b, headers=AUTH)
+    assert r.status_code == 422 or ("ra_orders_drop", "2026-09-26") in keyset(r.json()["findings"]), r.text[:300]

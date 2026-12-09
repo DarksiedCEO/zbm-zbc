@@ -338,3 +338,24 @@ def test_lm2_low_volume_store_is_not_shown_as_a_clean_result(client, tmp_path, m
     md = rr_report.render_markdown(rep).lower()
     assert findings or row["covered"] is False or "too few orders" in md or "low volume" in md \
         or "no rule could" in md, [ln for ln in md.splitlines() if "anomal" in ln]
+
+
+def test_lm4_coverage_note_and_findings_never_contradict_each_other(client, tmp_path, monkeypatch):
+    """LM-4: a store that grew (2 orders a day for 40 days, then 20 a day) with an empty day 2026-10-21. The coverage
+    note is decided from the whole window's median (2) but the rules use a rolling 28-day baseline (median 20). The
+    report must not say 'NOT COVERED ... no day was judged' and list a finding from that same check."""
+    p = Plan()
+    p.base_pct = 5
+    counts = {LA_FIRST + timedelta(days=i): (2 if i < 40 else 20) for i in range(60)}
+    p.steady(LA_FIRST, LA_LAST, counts=counts, skip=(date(2026, 10, 21),))
+    snap = sync_and_snapshot(client, monkeypatch, make_service(tmp_path, p.nodes, enabled=True))
+    findings = detect(client, snap)
+    rep = rr_report.build_report(scan_dict(snap, findings))
+    row = next(a for a in rep["agents"] if a["agent_id"] == AGENT)
+    judged = snap["coverage"]["revenue"]["days_judged"]
+    if findings:
+        assert row["covered"] and judged > 0, (row, judged, keyset(findings))
+    if not row["covered"]:
+        assert findings == []
+    # the empty day after two busy weeks is exactly what the check exists for
+    assert ("ra_zero_orders", "2026-10-21") in keyset(findings)
