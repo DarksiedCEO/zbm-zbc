@@ -77,6 +77,8 @@ GOOD_VARIANT = 7100011
 DRAFT_PRODUCT = 7100002            # unpublished draft with a $0 unavailable variant: not on sale, not a leak
 DRAFT_VARIANT = 7100021
 GOOD_COLLECTION = 7300001
+MIXED_PRODUCT = 7100003            # one variant sold out, one on sale: buyable, never "cannot be bought"
+MIXED_VARIANTS = (7100031, 7100032)
 # Planted leaks.
 NO_BUYABLE_PRODUCT = 7200001       # published, every variant unavailable for sale
 NO_BUYABLE_VARIANTS = (7200011, 7200012)
@@ -89,12 +91,16 @@ UNPUBLISHED_COLLECTION = 7300009   # a menu links to it; it exists but is unpubl
 LINK_TO_DELETED = 7400002          # the menu item ids of the broken links
 LINK_TO_UNPUBLISHED_COLLECTION = 7400003
 LINK_TO_DRAFT_PRODUCT = 7400004
+UNLISTED_ZERO_PRODUCT = 7200004    # UNLISTED (opens by direct link), published, a $0.00 variant on sale
+UNLISTED_ZERO_VARIANT = 7200041
 
 
 def clean_catalog() -> dict:
     """A store whose flows all work: zero findings expected."""
     return {
         "products": [product(GOOD_PRODUCT, [variant(GOOD_VARIANT)]),
+                     product(MIXED_PRODUCT, [variant(MIXED_VARIANTS[0], available=False),
+                                             variant(MIXED_VARIANTS[1])]),
                      product(DRAFT_PRODUCT, [variant(DRAFT_VARIANT, price="0.00", available=False)],
                              status="DRAFT", published=False)],
         "collections": [collection(GOOD_COLLECTION)],
@@ -110,6 +116,7 @@ def planted_catalog() -> dict:
     cat["products"] += [
         product(NO_BUYABLE_PRODUCT, [variant(v, available=False) for v in NO_BUYABLE_VARIANTS]),
         product(ZERO_PRICE_PRODUCT, [variant(ZERO_PRICE_VARIANT, price="0.00")]),
+        product(UNLISTED_ZERO_PRODUCT, [variant(UNLISTED_ZERO_VARIANT, price="0.00")], status="UNLISTED"),
     ]
     cat["collections"] += [collection(UNPUBLISHED_COLLECTION, published=False)]
     cat["menus"][0]["items"] += [
@@ -127,11 +134,12 @@ def planted_catalog() -> dict:
 PLANTED = {
     "published_product_without_purchasable_variant": {NO_BUYABLE_PRODUCT},
     "sellable_variant_zero_price": {ZERO_PRICE_VARIANT, ZERO_PRICE_PRODUCT},
+    "unlisted_variant_zero_price": {UNLISTED_ZERO_VARIANT},
     "menu_link_to_deleted_product": {DELETED_PRODUCT, LINK_TO_DELETED},
     "menu_link_to_unpublished_collection": {UNPUBLISHED_COLLECTION, LINK_TO_UNPUBLISHED_COLLECTION},
     "menu_link_to_unpublished_product": {LINK_TO_DRAFT_PRODUCT},
 }
-CLEAN_IDS = {GOOD_PRODUCT, GOOD_VARIANT, GOOD_COLLECTION}
+CLEAN_IDS = {GOOD_PRODUCT, GOOD_VARIANT, GOOD_COLLECTION, MIXED_PRODUCT, *MIXED_VARIANTS}
 
 
 def findings_mentioning(findings: list[dict], ids: set[int]) -> list[dict]:
