@@ -54,6 +54,7 @@ UNREAD_DISPUTE_REASONS = {
     "order_mismatch": "naming another order",
     "unknown_value": "an unknown status, type or date",
     "schema_refused": "a record the check could not hold",
+    "summary_unreadable": "listed on the order in a form the check does not know",
 }
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
@@ -347,6 +348,9 @@ def _dispute_lines(dc: dict | None) -> list[str]:
         why = ", ".join(f"{v} {UNREAD_DISPUTE_REASONS.get(k, 'unreadable')}" for k, v in sorted(unread.items()))
         lines.append(f"- NOT COVERED: {sum(unread.values())} disputes could not be read in full ({why}); any leak "
                      "among them is not in the findings.")
+    if _count(dc.get("orders_dispute_list_unreadable")):
+        lines.append(f"- NOT COVERED: the dispute list of {_count(dc['orders_dispute_list_unreadable'])} orders could "
+                     "not be read; any leak among their disputes is not in the findings.")
     if _count(dc.get("without_exact_amount")):
         lines.append(f"- {_count(dc['without_exact_amount'])} disputes read have no amount in US dollars and get no "
                      "dollar figure.")

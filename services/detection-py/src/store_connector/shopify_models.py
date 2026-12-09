@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 API_VERSION = "2026-10"          # ADR 0020 S4: "Latest stable" on Oct 24 2026; supported at least 12 months
 
@@ -180,25 +180,91 @@ DISPUTE_GID = r"^gid://shopify/ShopifyPaymentsDispute/[0-9]{1,20}$"
 
 
 class OrderDisputeSummaryNode(_Node):
-    """``Order.disputes`` (Lane O). Enum values are kept as text: an unknown one makes the dispute unread (disclosed),
-    never the whole read invalid."""
+    """One ``Order.disputes`` entry the connector can read (Lane O). Never parsed as part of the order page: see
+    ``OrderDisputes``."""
     id: str = Field(max_length=128)
     initiatedAs: str = Field(pattern=_ENUM_TEXT)
     status: str = Field(pattern=_ENUM_TEXT)
 
 
-class TrackingInfoNode(_Node):
-    number: Optional[str] = Field(default=None, max_length=255)
+class OrderDisputes(_Node):
+    """What ``Order.disputes`` said, with no store text kept but the readable entries (AEGIS round 1, CB-T2).
+
+    One odd order never fails the orders page (and with it the whole sync): ``readable`` False when the field is
+    missing or not a list; ``listed`` the number of entries; ``entries`` (only when ``listed`` is at most
+    ``MAX_DISPUTES_PER_ORDER_READ``) one per entry, None for an entry the connector cannot read (an unknown status
+    text such as a new enum value, a missing or extra field, not an object). The odd value itself is dropped, never
+    echoed. ``chargebacks.translate_disputes`` turns these into disclosed unread counts."""
+    readable: bool
+    listed: int = Field(ge=0)
+    entries: list[OrderDisputeSummaryNode | None]
+
+    @classmethod
+    def from_raw(cls, raw: Any) -> "OrderDisputes":
+        if not isinstance(raw, list):
+            return cls(readable=False, listed=0, entries=[])
+        if len(raw) > MAX_DISPUTES_PER_ORDER_READ:
+            return cls(readable=True, listed=len(raw), entries=[])
+        return cls(readable=True, listed=len(raw), entries=[_summary_or_none(x) for x in raw])
 
 
-class FulfillmentNode(_Node):
-    trackingInfo: list[TrackingInfoNode] = Field(max_length=1)
+def _summary_or_none(raw: Any) -> OrderDisputeSummaryNode | None:
+    try:
+        return OrderDisputeSummaryNode.model_validate(raw)
+    except (ValidationError, ValueError):
+        return None
+
+
+FulfilmentState = Literal["tracked", "untracked", "unfulfilled", "unknown"]
+
+
+class OrderFulfilments(_Node):
+    """What ``Order.fulfillments { trackingInfo { number } }`` said about tracking, as one word (AEGIS round 1,
+    CB-T2): the tracking number is looked at only to learn whether one exists and is dropped here, at parse time, so
+    no model, snapshot, log or error ever holds it, whatever its length. ``tracked``: some fulfilment has a non-blank
+    number. ``unfulfilled``: an empty list. ``unknown``: the field is missing or in a form the connector does not
+    know, or the read holds the cap of fulfilments and none is tracked (a later one might be). ``untracked``
+    otherwise."""
+    state: FulfilmentState
+
+    @classmethod
+    def from_raw(cls, raw: Any) -> "OrderFulfilments":
+        if not isinstance(raw, list):
+            return cls(state="unknown")
+        if not raw:
+            return cls(state="unfulfilled")
+        odd = len(raw) > FULFILLMENTS_PER_ORDER
+        for f in raw:
+            infos = f.get("trackingInfo") if isinstance(f, dict) and set(f) == {"trackingInfo"} else None
+            if not isinstance(infos, list) or len(infos) > 1:
+                odd = True
+                continue
+            for t in infos:
+                number = t.get("number") if isinstance(t, dict) and set(t) <= {"number"} else 0
+                if isinstance(number, str) and number.strip():
+                    return cls(state="tracked")
+                if number is not None and not isinstance(number, str):
+                    odd = True
+        if odd or len(raw) >= FULFILLMENTS_PER_ORDER:
+            return cls(state="unknown")
+        return cls(state="untracked")
 
 
 class OrderNodeDisputes(OrderNode):
-    """An order read with ORDERS_QUERY_DISPUTES: today's fields plus the Lane O fields, nothing else."""
-    disputes: list[OrderDisputeSummaryNode] = Field(max_length=MAX_DISPUTES_PER_ORDER_READ)
-    fulfillments: list[FulfillmentNode] = Field(max_length=FULFILLMENTS_PER_ORDER)
+    """An order read with ORDERS_QUERY_DISPUTES: today's fields (as strict as main's) plus the two Lane O fields,
+    parsed leniently into value-free summaries so that one odd order costs only its own dispute coverage."""
+    disputes: OrderDisputes = Field(default=None, validate_default=True)
+    fulfillments: OrderFulfilments = Field(default=None, validate_default=True)
+
+    @field_validator("disputes", mode="before")
+    @classmethod
+    def _disputes(cls, raw: Any) -> OrderDisputes:
+        return raw if isinstance(raw, OrderDisputes) else OrderDisputes.from_raw(raw)
+
+    @field_validator("fulfillments", mode="before")
+    @classmethod
+    def _fulfillments(cls, raw: Any) -> OrderFulfilments:
+        return raw if isinstance(raw, OrderFulfilments) else OrderFulfilments.from_raw(raw)
 
 
 class DisputeReasonDetails(_Node):

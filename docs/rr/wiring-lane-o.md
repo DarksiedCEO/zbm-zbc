@@ -67,7 +67,32 @@ rr_report.build_report(scan) / render_markdown        rr_report.py: "Chargebacks
 Not run: orchestrator-go against a live detection-py process (each side is tested against a fake of the other), and
 anything against a real Shopify store (none in scope; the GraphQL field names are unverified).
 
+## Runbook: switching off and rolling back (AEGIS round 1, NEW-7 / CB-T6)
+
+Main's excess-scope check is deliberately unchanged: with either switch off, a token must hold exactly the order
+scopes, as on main. Two operational consequences, both recorded as questions for Andre (Q-O7, Q-O8):
+
+1. **Switching the check off while the merchant's token still holds the disputes scope disconnects the store.**
+   Turning off `RR_STORE_DISPUTE_CHECKS_ENABLED` (or setting `"dispute_reads": false`) for a client whose token was
+   granted `read_shopify_payments_disputes` (switch-on requires it) makes every sync of that client fail with
+   `STORE_TOKEN_EXCESS_SCOPE` (no order scan, every check NOT_SYNCED) until the token is re-scoped. Order of steps to
+   switch off: (a) have the merchant re-scope the app's token to the order scopes only (remove
+   `read_shopify_payments_disputes`), (b) then turn the switch off. To stop dispute reads at once without waiting,
+   use the store kill switch (`RR_STORE_KILL_SWITCH_FILE` / `RR_STORE_READS_DISABLED=1`), which stops all reads for
+   every client, and re-scope before re-enabling. Tested: `test_lane_o_aegis_r1.py::
+   test_p11_switch_off_with_the_dispute_scope_still_granted_is_refused_as_on_main`.
+2. **Rolling the code back to main needs the connections file cleaned first.** Main's `Connection` refuses unknown
+   keys: a connections entry with `"dispute_reads"` makes main's `load_connections` fail with `STORE_CONFIG_INVALID`,
+   so every client in that file is NOT_CONNECTED. Before deploying main: remove "dispute_reads" from every entry of the
+   connections file (and re-scope the tokens as in step 1, since main also refuses the disputes scope). Then deploy.
+
 ## Merge notes
+
+- Q-O9 (open, integration): Lane J's `refund-anomalies-v1` emits SKU- and discount-code-level figures built from the
+  same `totalRefundedSet` money. Correlation keys on the entity, so a Lane J SKU finding that includes a CB-2 order's
+  refund is not marked "do not add" against this check's ORDER finding. CB-2 now carries no figure, so no dollar can
+  be added twice through CB-2, but CB-1 / CB-3 figures on an order that Lane J also prices at SKU level are not marked.
+  Not changed here (Lane J untouched); decide at merge whether correlation needs an order-to-SKU link.
 
 - Lanes A, I, J, N edit the same spots: `zbm_schema.LeakCategory`, `api.py` route table and imports,
   `rr_report.py` (`_title`, title maps, `NO_PROJECTION_AGENTS`, the "What we looked at" lines),

@@ -13,13 +13,13 @@ lane, so it is built, switched off; whether it ships is Andre's call (Q-O2).
 
 | Existing / planned | What it covers | Overlap with this check | Decision |
 |---|---|---|---|
-| `refund-anomalies-v1` (Lane J, branch `claude/rr-leak-15-20261208`, not in base 87e98a58) | refunds from `totalRefundedSet` / refund records: over-refunds, refund patterns | A chargeback is not a refund in Shopify's order data (unverified: needs a docs check whether a lost chargeback moves `totalRefundedSet`). The one shared case is an order that is refunded AND has a lost chargeback | Built here as CB-2 (the double loss), capped at the refund. If Lane J also flags that order, the two findings share the correlation key and the report marks them "do not add" |
+| `refund-anomalies-v1` (Lane J, branch `claude/rr-leak-15-20261208`, not in base 87e98a58) | refunds from `totalRefundedSet` / refund records: over-refunds, refund patterns | A chargeback is not a refund in Shopify's order data (unverified: needs a docs check whether a lost chargeback moves `totalRefundedSet`). The one shared case is an order that is refunded AND has a lost chargeback | Built here as CB-2 (the possible double loss), with **no figure** (AEGIS round 1). If Lane J flags the same ORDER, the two findings share the correlation key and the report marks them "do not add". **Open (Q-O9):** Lane J also emits SKU- and discount-code-level figures built from the same refund money; those do not share the order key, so they are NOT marked "do not add" against this check. Not changed here (Lane J untouched); an integration question for the merge |
 | `failed-payments-v1` (Lane I, branch `claude/rr-leak-13-20261208`) | orders whose payment never completed | None: a dispute is on a captured payment | Nothing shared |
 | `shipping-fee-leaks-v1` (Lane N) | shipping charged below floor, FX | None | Nothing shared |
 | `discount-misuse-v1` (main) | stacked codes | Only by sharing an order (a stacked-code order later disputed): different money | Correlation flags the order; figures are never added (tested: planted order 5014) |
 | ADR 0001 Tier 3 "Chargeback & Dispute" | planned, never scoped | This is it | Q-O2 |
 | ADR 0009 Finance F7/F7l | ZBM's own Stripe disputes (ZBM as merchant) | Different subject: Finance books ZBM's disputes; this reads a client's store | Nothing shared |
-| ADR 0020 order fields | `totalRefundedSet`, line items | Reused: refund cap (CB-2), SKUs for the repeat pattern | Reused, not re-read |
+| ADR 0020 order fields | `totalRefundedSet`, line items | Reused: whether CB-2 applies (no figure), SKUs for the repeat pattern | Reused, not re-read |
 
 What is new: the dispute summaries on orders, the dispute details, and whether a fulfilment carries tracking.
 
@@ -30,7 +30,7 @@ What is new: the dispute summaries on orders, the dispute details, and whether a
 | `Order.disputes { id initiatedAs status }` | which orders have disputes; the GIDs to read |
 | `Order.fulfillments(first: 5) { trackingInfo(first: 1) { number } }` | `tracked` / `untracked` / `unfulfilled` / `unknown`; the number is dropped at once |
 | `ShopifyPaymentsDispute { id legacyResourceId status type initiatedAt evidenceDueBy evidenceSentOn finalizedOn amount reasonDetails { reason } order { legacyResourceId } }` | the record (via `nodes(ids:)`) |
-| `Order.totalRefundedSet`, `lineItems.sku` (already read) | the CB-2 cap; the repeated-SKU count |
+| `Order.totalRefundedSet`, `lineItems.sku` (already read) | whether CB-2 applies (a refund above zero; never a figure); the repeated-SKU count |
 
 The disputes read are those on **orders created in the read window** (default 60 days; `read_all_orders` for more).
 A dispute usually arrives weeks after the order, so a short window misses disputes on older orders; the report says
@@ -45,21 +45,33 @@ under_review, charge_refunded, accepted, won, lost), `reason` (Shopify's reason,
 
 Left out and counted (`coverage.disputes.left_out`): disputes on test orders; a second copy of an order in one read.
 Unread and disclosed (`coverage.disputes.unread`, report NOT COVERED line): `read_failed`, `over_cap` (more than 250
-per sync), `too_many_on_order` (more than 20 on one order), `id_not_readable`, `not_returned` (null or another type
-from `nodes`), `order_mismatch` (the dispute names another order, or none), `unknown_value` (status, type or date the
-connector does not know), `schema_refused`.
+per sync), `too_many_on_order` (more than 20 on one order, any number: the order page is never refused for it),
+`id_not_readable`, `not_returned` (null or another type from `nodes`), `order_mismatch` (the dispute names another
+order, or none), `unknown_value` (status, type or date the connector does not know), `schema_refused`,
+`summary_unreadable` (an `Order.disputes` entry in a form the connector does not know: an unknown status text such as
+`LOST_V2`, a missing or extra field, not an object). An order whose `disputes` field is missing or not a list is
+counted in `coverage.disputes.orders_dispute_list_unreadable` and printed as NOT COVERED.
+
+**One odd order never fails the sync** (AEGIS round 1, CB-T2). The two Lane O order fields are parsed leniently into
+value-free summaries (`shopify_models.OrderDisputes`, `OrderFulfilments`): the odd value is dropped at parse time and
+never echoed; every order is kept; only that order's disputes are disclosed as not covered. The tracking number is
+reduced to `tracked` / `untracked` / `unfulfilled` / `unknown` inside the order model, whatever its length (a
+non-blank number is `tracked`; a fulfilment list in an unknown form is `unknown`). An odd field that main itself reads
+still refuses the page exactly as on main. A dispute listed twice on one order is one dispute: one record, counted
+once in `disputes_seen` / `disputes_read`, the repeat counted in `left_out.listed_twice_on_order` (CB-T5).
 
 ## Rules (deterministic; `as_of` = the snapshot's `coverage.taken_at`; one finding per order at most)
 
-An order's disputes are judged together. The first rule that applies decides the finding; every other dispute on the
+An order's disputes are judged together. A rule whose dispute has a USD amount wins over one that has none (CB-3,
+then CB-1); otherwise the first rule that applies decides the finding; every other dispute on the
 order is named in the cause ("not counted again"; two ids, then a count). Disputes initiated after `as_of` are ignored.
 
 | Rule (`methodology_id`) | Fires when (on the order's disputes) | Evidence | Figure | Labels |
 |---|---|---|---|---|
-| CB-2 `cb_refunded_and_lost` | a **chargeback** is `lost` and the order's recorded refund is above zero | ESTIMATED | min(largest lost amount, recorded refund) | attributed / low |
 | CB-3 `cb_inr_untracked` | a **chargeback** for `product_not_received` is `lost` and the order's fulfilments carry no tracking number (`untracked`; not `unknown` or `unfulfilled`), evidence sent or not | ESTIMATED | the largest such lost amount | attributed / low |
 | CB-1 `cb_lost_uncontested` | a **chargeback** is `lost` and no evidence was ever sent | ESTIMATED | the largest such lost amount | attributed / low |
-| `cb_lost_no_amount` | CB-1..3 apply but the chosen dispute's amount is not readable USD | UNKNOWN | none | — |
+| `cb_lost_no_amount` | CB-3 or CB-1 applies but no such dispute has an amount in readable USD | UNKNOWN | none | — |
+| CB-2 `cb_refunded_and_lost` | no rule above; a **chargeback** is `lost` and the order's recorded refund is above zero | UNKNOWN | **none** (see "CB-2 rule" below) | — |
 | CB-4 `cb_response_overdue` | no rule above; a dispute (either kind) `needs_response`, no evidence sent, due date before `as_of`'s UTC date | UNKNOWN | none | — |
 | CB-5 `cb_response_due` | the same, due date on or after it (or none) | UNKNOWN | none | — |
 
@@ -68,6 +80,23 @@ refunded; a lost **inquiry** (an inquiry takes no money back; unverified: needs 
 sent and still open. Cause certainty is always NAMED. Every finding: `leak_category` `chargeback_dispute`, entity
 `order`, `customer_id` `not-collected`, no period label.
 
+### CB-2 rule: no figure unless the refund is tied to the disputed money (AEGIS round 1, CB-T1 / CB-T3)
+
+"Paid back twice" is money that moved twice. The check reads only the order's refund TOTAL; it does not read refund
+line items, the refunded transaction, or the disputed charge's transaction. So it cannot tell (a) a refund for the
+same charge (a real double payment), (b) a refund for another item on the order (nothing paid twice: AEGIS p1, a
+$50.00 figure on $0.00 paid twice), or (c) the lost chargeback's own debit recorded in the refund total (unverified
+Shopify semantics: AEGIS p2, $500.00 on a store that answered every dispute). Therefore:
+
+- CB-2 **never carries a dollar figure** in v1 (UNKNOWN). Its cause says why: "the refund is not tied to the disputed
+  charge (refund line items and the disputed transaction are not read), so it may be for another item."
+- CB-2 is reported only when neither CB-3 nor CB-1 applies on the order. A lost chargeback with no
+  evidence sent (CB-1) or item-not-received shipped untracked (CB-3) on the same order is the order's finding, with
+  its figure; the possible double payment is named in that cause without a figure. Figures are still one dispute's
+  amount, never summed.
+- Which evidence would allow a CB-2 figure is **Q-O5, open for Andre** (e.g. refund line items matched to the
+  disputed charge's transaction, or a refund transaction whose parent is the disputed charge). Until then: no figure.
+
 ### Money rules (Andre's, and what AEGIS caught in Lanes I, J and N)
 
 - **Never above money that moved.** Only a LOST chargeback carries a figure: its disputed amount was taken back. An
@@ -75,8 +104,8 @@ sent and still open. Cause certainty is always NAMED. Every finding: `leak_categ
 - **Never a sum.** One figure per order: the largest qualifying dispute, so an inquiry that became a chargeback, or
   two disputes of one charge, are never counted twice (Lane I "one cart" lesson). Two genuinely separate lost
   chargebacks on one order are under-counted; the cause gives the count.
-- **Refunded orders are capped, not scored** (Lane N lesson): CB-2's figure is at most the order's recorded refund,
-  the most that can have been paid twice. A refunded order is never scored at its full value.
+- **Refunded orders get no double-payment figure** (AEGIS round 1): CB-2 is UNKNOWN (see above). A refunded order
+  is never scored at its full value, and a refund never creates a figure.
 - **No per-line attribution** (Lane J lesson): a dispute is on an order, not a line. The repeated-SKU pattern is a
   count of disputed orders with no dollar figure.
 - **ESTIMATED, not OBSERVED.** The lost amount is read off the record, but calling it a leak assumes a response, a
@@ -100,14 +129,16 @@ sent and still open. Cause certainty is always NAMED. Every finding: `leak_categ
 
 | Case | Handling |
 |---|---|
-| Merchant refunded BEFORE the dispute, bank still ruled for the customer | CB-2 at min(refund, lost amount): the double payment |
-| Merchant refunded AFTER losing (goodwill) | still CB-2: stated assumption "the refund and the chargeback cover the same charge"; may overstate when the refund was for something else (capped at the refund) |
-| Partial refund for one item, chargeback for another | CB-2 may say "paid twice" for money that was not; capped at the smaller amount; Q-O5 |
+| Merchant refunded BEFORE the dispute, bank still ruled for the customer | CB-2, no figure: the double payment is named, not priced (under-statement accepted; Q-O5) |
+| Merchant refunded AFTER losing (goodwill) | still CB-2, no figure |
+| Partial refund for one item, chargeback for another | CB-2 says "may have been" with no figure and says why (AEGIS p1); Q-O5 |
+| A lost chargeback recorded in the order's refund total (unverified) | CB-2 with no figure on every such order (AEGIS p2): a "may have been" line, never a dollar claim |
+| Lost uncontested AND a refund on the order | CB-1 with its figure; the refund named without a figure (AEGIS p3) |
 | Fraud chargeback (stolen card) lost uncontested | CB-1: evidence rarely wins fraud cases; the cause says it is the most a response could have saved |
 | Tracking added after the dispute | the read shows `tracked`: CB-3 does not fire (false negative accepted) |
 | Fulfilled by a third party that adds tracking elsewhere | `untracked` in Shopify: CB-3 may fire; stated assumption |
 | More than 5 fulfilments, none tracked in the first 5 | `unknown`: CB-3 does not fire |
-| Due date time zone | compared as a calendar date in UTC; a dispute due "today" is `cb_response_due`. Unverified: needs a docs check |
+| Due date time zone | compared with `as_of`'s UTC date (`as_of.astimezone(UTC).date()`), whatever `as_of`'s offset (AEGIS round 1, CB-T4); a dispute due "today" is `cb_response_due`. The due date's own zone is unverified: needs a docs check |
 | Dispute on an order older than the window | not read; the report says so |
 | Store not on Shopify Payments | no dispute objects: no records, check covered with 0 disputes read (the report line says "found 0 disputes") |
 
@@ -123,6 +154,10 @@ sent and still open. Cause certainty is always NAMED. Every finding: `leak_categ
 Every field and scope name above is from memory: **unverified: needs a docs check**.
 
 ## Tests
+
+AEGIS round 1 (Dec 9 2026): `services/detection-py/tests/test_lane_o_aegis_r1.py` holds one regression per fix and
+per AEGIS probe (p1..p11), each through `/stores/sync -> /stores/snapshot -> /agents/chargeback-leaks/detect ->
+rr_report` with the fake Shopify.
 
 `services/detection-py/tests/test_chargeback_leaks.py` (48): every rule and its edges, permutation-stable choice,
 400 random orders (no figure above the largest lost amount, CB-2 never above the refund, hallucination check clean,

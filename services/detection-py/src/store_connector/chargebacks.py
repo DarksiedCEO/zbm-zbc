@@ -10,7 +10,10 @@ Honesty rules (AEGIS lessons from Lanes I, J and N, Dec 8-9 2026):
   - a failed details read makes the whole check NOT COVERED (no record is kept from a read that stopped);
   - nothing is attributed to a line or a SKU as money: the repeated-SKU pattern is a count of disputed orders, with
     no dollar figure;
-  - the tracking number is read only to learn whether one exists; it is never kept.
+  - the tracking number is read only to learn whether one exists; it is never kept (the order model drops it);
+  - one odd order (too many disputes, an unknown summary form, a long tracking number) costs only that order's
+    disputes, disclosed as unread; it never fails the orders read (AEGIS round 1, CB-T2);
+  - a dispute listed twice on one order is one dispute: one record, counted once (CB-T5).
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ UNREAD_REASONS = {
     "order_mismatch": "a dispute that names another order",
     "unknown_value": "a status, type or date the connector does not know",
     "schema_refused": "a dispute the record model refuses",
+    "summary_unreadable": "a dispute listed on its order in a form the connector does not know",
 }
 
 
@@ -56,26 +60,52 @@ def coverage_entry(counts: dict) -> dict:
         return {"covered": False,
                 "why": f"the dispute details could not be read ({counts['read_failed']}); no dispute was checked"}
     unread = sum(counts.get("unread", {}).values())
+    lists = counts.get("orders_dispute_list_unreadable", 0)
     why = ("disputes on orders created in the window: lost without a response, refunded and also lost, "
            "item-not-received on an order shipped without tracking, responses due; dispute fees are not read")
     if unread:
         why += f"; partly: {unread} of {counts.get('disputes_seen', 0)} disputes could not be read and are not checked"
+    if lists:
+        why += f"; partly: the dispute list of {lists} orders could not be read, so their disputes are not checked"
     return {"covered": True, "why": why}
 
 
 def dispute_ids(orders: list) -> list[str]:
     """The dispute GIDs to read, in read order (first copy of each order, test orders left out), each once. Ids the
-    connector does not recognise and orders with too many disputes are left for ``translate_disputes`` to count."""
+    connector does not recognise, unreadable entries and orders with too many disputes are left for
+    ``translate_disputes`` to count."""
     out: list[str] = []
     seen: set[str] = set()
     for node in _first_copies(orders):
-        if node.test or len(node.disputes) > MAX_DISPUTES_PER_ORDER:
+        if node.test:
             continue
-        for d in node.disputes:
-            if _GID.match(d.id) and d.id not in seen:
+        summaries, _ = _order_summaries(node)
+        if summaries is None:
+            continue
+        for d in summaries:
+            if d is not None and _GID.match(d.id) and d.id not in seen:
                 seen.add(d.id)
                 out.append(d.id)
     return out
+
+
+def _order_summaries(node) -> tuple[list | None, int]:
+    """(the order's dispute entries with a repeated id kept once, the number of repeats dropped); entries None when
+    the order lists more than ``MAX_DISPUTES_PER_ORDER`` (or its list could not be read). An unreadable entry
+    (None) is kept: it is one dispute the connector could not read."""
+    disputes = node.disputes
+    if not disputes.readable or disputes.listed > len(disputes.entries):
+        return None, 0
+    unique: list = []
+    ids: set[str] = set()
+    for d in disputes.entries:
+        if d is not None:
+            if d.id in ids:
+                continue
+            ids.add(d.id)
+        unique.append(d)
+    repeats = len(disputes.entries) - len(unique)
+    return (None if len(unique) > MAX_DISPUTES_PER_ORDER else unique), repeats
 
 
 def _first_copies(orders: list) -> list:
@@ -98,21 +128,31 @@ def translate_disputes(orders: list, read: DisputesRead | None) -> tuple[list[Di
     left_out: Counter = Counter()
     records: list[DisputeRecord] = []
     disputed_skus: list[set] = []
+    lists_unreadable = 0
     left_out["duplicate_in_read"] = len(orders) - len(_first_copies(orders))
     for node in _first_copies(orders):
         counts["orders_read"] += 1
-        if not node.disputes:
+        if not node.disputes.readable:
+            lists_unreadable += 0 if node.test else 1
             continue
+        if not node.disputes.listed:
+            continue
+        summaries, repeats = _order_summaries(node)
+        listed = node.disputes.listed - repeats
         if node.test:
-            left_out["test_order"] += len(node.disputes)
+            left_out["test_order"] += listed
             continue
         counts["orders_with_disputes"] += 1
-        counts["disputes_seen"] += len(node.disputes)
+        counts["disputes_seen"] += listed
+        left_out["listed_twice_on_order"] += repeats
         disputed_skus.append(_order_skus(node))
-        if len(node.disputes) > MAX_DISPUTES_PER_ORDER:
-            unread["too_many_on_order"] += len(node.disputes)
+        if summaries is None:
+            unread["too_many_on_order"] += listed
             continue
-        for summary in node.disputes:
+        for summary in summaries:
+            if summary is None:
+                unread["summary_unreadable"] += 1
+                continue
             rec, why = _record(node, summary, read)
             if rec is None:
                 unread[why] += 1
@@ -121,6 +161,8 @@ def translate_disputes(orders: list, read: DisputesRead | None) -> tuple[list[Di
     _tally(records, counts)
     counts["unread"] = {k: v for k, v in sorted(unread.items()) if v}
     counts["left_out"] = {k: v for k, v in sorted(left_out.items()) if v}
+    if lists_unreadable:
+        counts["orders_dispute_list_unreadable"] = lists_unreadable
     counts["repeat_skus"], counts["repeat_skus_more"] = _repeat_skus(disputed_skus)
     return records, counts
 
@@ -193,13 +235,8 @@ def _usd(money, *, allow_zero: bool = False) -> Decimal | None:
 
 
 def _fulfilment(node) -> Fulfilment:
-    if not node.fulfillments:
-        return Fulfilment.UNFULFILLED
-    if any(t.number and t.number.strip() for f in node.fulfillments for t in f.trackingInfo):
-        return Fulfilment.TRACKED
-    if len(node.fulfillments) >= m.FULFILLMENTS_PER_ORDER:
-        return Fulfilment.UNKNOWN
-    return Fulfilment.UNTRACKED
+    """The order model already reduced the fulfilments to one word (the tracking number is never held)."""
+    return Fulfilment(node.fulfillments.state)
 
 
 def _order_skus(node) -> set:

@@ -6,8 +6,15 @@ order of precedence; every other dispute on the order is named in the cause as e
 
 Money rules (Andre's, and the AEGIS lessons of Lanes I, J and N):
   - a figure never exceeds money that actually moved: only a LOST chargeback carries one (its disputed amount was
-    taken back), the refunded-and-lost figure is capped at the order's recorded refund, and an order's figure is ONE
-    dispute's amount (the largest), never a sum, so two disputes of one charge are never counted twice;
+    taken back), and an order's figure is ONE dispute's amount (the largest), never a sum, so two disputes of one
+    charge are never counted twice;
+  - refunded-and-lost (CB-2) carries NO figure (UNKNOWN; AEGIS round 1, CB-T1): "paid back twice" needs the refund to
+    be tied to the disputed charge, and nothing read ties them (no refund line items, no disputed transaction; the
+    order's refund total may be for another item, or may even be the chargeback's own debit: unverified). Q-O5 asks
+    Andre which evidence would allow a figure;
+  - CB-2 never hides a loss that has a figure (CB-T3): a lost chargeback with no evidence sent (CB-1) or item not
+    received shipped untracked (CB-3) on the same order is the order's finding, with its figure, and the possible
+    double payment is named in its cause without a figure;
   - every figure is ESTIMATED (labels attributed / low): the money moved, but that a response or a tracking number
     would have won it back is an assumption, stated next to the figure;
   - open disputes (a response due or overdue) carry no figure: the outcome is not decided and whether the money was
@@ -17,7 +24,7 @@ Money rules (Andre's, and the AEGIS lessons of Lanes I, J and N):
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from zbm_schema import (
@@ -41,9 +48,10 @@ MAX_NAMED_OTHERS = 2
 _METHODS = {
     "cb_refunded_and_lost": (
         "A chargeback on this order was lost while the order also has a refund recorded: the customer may have been "
-        "paid back twice. Figure: the smaller of the lost dispute's amount and the order's recorded refund (the most "
-        "that can have been paid twice). Assumes the refund and the chargeback cover the same charge; whether Shopify "
-        "or the bank reversed either is not read."),
+        "paid back twice. No figure: the refund is not tied to the disputed charge (refund line items and the "
+        "disputed transaction are not read), so it may be for another item, or the order's refund total may include "
+        "the chargeback itself (unverified). Reported only when neither the item-not-received rule nor the "
+        "lost-uncontested rule applies on the order."),
     "cb_inr_untracked": (
         "A chargeback for item not received was lost on an order whose fulfilments carry no tracking number. Figure: "
         "the lost dispute's amount (the money taken back). Assumes a tracking number would have given evidence to win "
@@ -61,7 +69,9 @@ _METHODS = {
         "A dispute needs a response and no evidence has been sent yet: respond before the due date. No figure: the "
         "outcome is not decided yet."),
 }
-FIGURE_METHODS = ("cb_refunded_and_lost", "cb_inr_untracked", "cb_lost_uncontested")
+FIGURE_METHODS = ("cb_inr_untracked", "cb_lost_uncontested")
+# Rules that report a lost chargeback (with or without a figure): an open dispute on the order is named in the cause.
+LOST_METHODS = FIGURE_METHODS + ("cb_refunded_and_lost", "cb_lost_no_amount")
 
 
 def detect(records: list[DisputeRecord], *, client_id: str, as_of: datetime) -> list[Finding]:
@@ -72,7 +82,7 @@ def detect(records: list[DisputeRecord], *, client_id: str, as_of: datetime) -> 
     for r in records:
         if r.initiated_at <= as_of:
             by_order[r.order_id].append(r)
-    today = as_of.date()
+    today = as_of.astimezone(timezone.utc).date()          # the spec's "as_of's UTC date", whatever its offset
     out: list[Finding] = []
     for order_id in sorted(by_order):
         found = _order_finding(order_id, by_order[order_id], client_id=client_id, today=today)
@@ -90,14 +100,25 @@ def _lost_chargebacks(recs: list[DisputeRecord]) -> list[DisputeRecord]:
     return [r for r in recs if r.kind == DisputeKind.CHARGEBACK and r.status == DisputeStatus.LOST]
 
 
+def _refunded_and_lost(recs: list[DisputeRecord]) -> list[DisputeRecord]:
+    """Lost chargebacks on an order whose recorded refund is above zero (CB-2: a possible double payment)."""
+    return [r for r in sorted(_lost_chargebacks(recs), key=_sort_key)
+            if r.order_refunded_usd is not None and r.order_refunded_usd > 0]
+
+
 def _choose(recs: list[DisputeRecord]) -> tuple[str, DisputeRecord] | None:
-    """(rule, the dispute the order is reported by), by precedence; None when no rule applies."""
+    """(rule, the dispute the order is reported by), by precedence; None when no rule applies.
+
+    The rules that can carry a figure come first (CB-3, then CB-1), so CB-2, which never carries one, can never hide a
+    loss that has one (CB-T3); CB-2 is then named in that finding's cause."""
     lost = sorted(_lost_chargebacks(recs), key=_sort_key)
-    refunded = [r for r in lost if r.order_refunded_usd is not None and r.order_refunded_usd > 0]
     inr = [r for r in lost if r.reason == DisputeReason.PRODUCT_NOT_RECEIVED and r.fulfilment == Fulfilment.UNTRACKED]
     uncontested = [r for r in lost if r.evidence_sent_on is None]
-    for rule, group in (("cb_refunded_and_lost", refunded), ("cb_inr_untracked", inr),
-                        ("cb_lost_uncontested", uncontested)):
+    with_figure = (("cb_inr_untracked", inr), ("cb_lost_uncontested", uncontested))
+    for rule, group in with_figure:         # a rule whose dispute has a USD amount first: a figure is never hidden
+        if group and group[0].amount_usd is not None:
+            return rule, group[0]
+    for rule, group in with_figure + (("cb_refunded_and_lost", _refunded_and_lost(recs)),):
         if group:
             return rule, group[0]
     open_ = sorted((r for r in recs if r.status == DisputeStatus.NEEDS_RESPONSE and r.evidence_sent_on is None),
@@ -117,10 +138,10 @@ def _order_finding(order_id: str, recs: list[DisputeRecord], *, client_id: str, 
         overdue = d.evidence_due_by is not None and d.evidence_due_by < today
         rule = "cb_response_overdue" if overdue else "cb_response_due"
         figure = None
+    elif rule == "cb_refunded_and_lost":
+        figure = None                       # never tied to the disputed charge: no figure (see the module docstring)
     else:
         figure = d.amount_usd
-        if figure is not None and rule == "cb_refunded_and_lost":
-            figure = min(figure, d.order_refunded_usd)
         if figure is None:
             why_no_figure = _rule_sentence(rule)
             rule = "cb_lost_no_amount"
@@ -147,9 +168,7 @@ def _cause(rule: str, d: DisputeRecord, figure: Decimal | None, recs: list[Dispu
            why_no_figure: str) -> str:
     head = {
         "cb_refunded_and_lost": (f"Chargeback {d.dispute_id} ({_reason(d)}) was lost on an order that also has a "
-                                 f"refund recorded: the customer may have been paid back twice. At most "
-                                 f"{_usd(figure)} can have been paid twice (the smaller of the lost amount and the "
-                                 f"refund). Estimate: assumes the refund and the chargeback cover the same charge."),
+                                 f"refund recorded: the customer may have been paid back twice. {_CB2_NO_FIGURE}"),
         "cb_inr_untracked": (f"Chargeback {d.dispute_id} for item not received was lost; the order was shipped without "
                              f"a tracking number. {_usd(figure)} was taken back. Estimate: assumes a tracking number "
                              f"would have won it. Ship with tracking to answer these disputes."),
@@ -168,6 +187,9 @@ def _cause(rule: str, d: DisputeRecord, figure: Decimal | None, recs: list[Dispu
     if rule in ("cb_response_due", "cb_response_overdue") and d.reason == DisputeReason.PRODUCT_NOT_RECEIVED \
             and d.fulfilment == Fulfilment.UNTRACKED:
         parts.append("The order was shipped without a tracking number.")
+    if rule != "cb_refunded_and_lost" and rule in LOST_METHODS and _refunded_and_lost(recs):
+        parts.append("The order also has a refund recorded, so the customer may have been paid back twice; "
+                     + _CB2_NO_FIGURE)
     others = sorted((r for r in recs if r.dispute_id != d.dispute_id), key=_sort_key)
     if others:
         named = ", ".join(f"{r.dispute_id} ({r.status.value})" for r in others[:MAX_NAMED_OTHERS])
@@ -176,10 +198,15 @@ def _cause(rule: str, d: DisputeRecord, figure: Decimal | None, recs: list[Dispu
                      + "; they are not counted again.")
     due = [r for r in others if r.status == DisputeStatus.NEEDS_RESPONSE and r.evidence_sent_on is None
            and r.evidence_due_by is not None and r.evidence_due_by >= today]
-    if due and rule in FIGURE_METHODS + ("cb_lost_no_amount",):
+    if due and rule in LOST_METHODS:
         first = min(due, key=lambda r: (r.evidence_due_by, r.dispute_id))
         parts.append(f"Dispute {first.dispute_id} on this order still needs a response by {first.evidence_due_by}.")
     return " ".join(parts)
+
+
+_CB2_NO_FIGURE = ("No figure is given for that: the refund is not tied to the disputed charge (refund line items and "
+                  "the disputed transaction are not read), so it may be for another item. Check the order's refunds "
+                  "in Shopify.")
 
 
 def _reason(d: DisputeRecord) -> str:

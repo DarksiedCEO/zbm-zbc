@@ -68,11 +68,12 @@ def test_lost_with_evidence_and_tracking_is_not_a_leak():
     assert _detect([_rec(sent=date(2026, 10, 5))]) == []
 
 
-@pytest.mark.parametrize("refunded,amount,want", [("30.00", "80.00", "30.00"), ("200.00", "80.00", "80.00"),
-                                                  ("80.00", "80.00", "80.00")])
-def test_refunded_and_lost_is_capped_at_the_smaller_of_refund_and_lost_amount(refunded, amount, want):
+@pytest.mark.parametrize("refunded,amount", [("30.00", "80.00"), ("200.00", "80.00"), ("80.00", "80.00")])
+def test_refunded_and_lost_has_no_figure_because_the_refund_is_not_tied_to_the_dispute(refunded, amount):
+    """AEGIS round 1 (CB-T1 / Q-O5): was "capped at the smaller of refund and lost amount"; now no figure at all."""
     (f,) = _detect([_rec(amount=amount, refunded=refunded, sent=date(2026, 10, 5))])
-    assert f.methodology_id == "cb_refunded_and_lost" and f.recoverable_value.amount_usd == Decimal(want)
+    assert f.methodology_id == "cb_refunded_and_lost" and f.recoverable_value is None
+    assert f.evidence_class == EvidenceClass.UNKNOWN and "$" not in f.cause_description
     assert hallucination_check(f) is None
 
 
@@ -412,17 +413,17 @@ def test_planted_store_end_to_end_finds_every_planted_case(tmp_path, client, mon
     rep = rr_report.build_report(scan)
     row = next(a for a in rep["agents"] if a["agent_id"] == cb.AGENT_ID)
     assert row["covered"] and row["findings"] == 8 and row["observed_usd_in_window"] is None
-    assert row["estimated_usd_in_window"] == "290.50" and row["findings_without_figure"] == 3
+    assert row["estimated_usd_in_window"] == "260.50" and row["findings_without_figure"] == 4
     assert not [p for p in rep["projections"] if p["agent_id"] == cb.AGENT_ID]
     assert "shopify-order-5014" in rep["overlapping_entities"]
     md = rr_report.render_markdown(rep)
-    assert "| Chargebacks and disputes | yes | 8 | — | est. $290.50 | — |" in md
+    assert "| Chargebacks and disputes | yes | 8 | — | est. $260.50 | — |" in md
     assert "### Chargebacks and disputes — order `shopify-order-5001`" in md
     assert "**est. $120.00** · evidence ESTIMATED · labels attributed/low" in md
     assert "The chargeback check found 18 disputes on 17 orders in the window and read 18 of them." in md
     assert "SKU SKU-HOT on 3 disputed orders" in md and "Dispute fees are not read" in md
     assert "2 item-not-received disputes are on orders shipped without a tracking number." in md
-    assert "$290.50" not in md.split("## Findings")[1]          # the column total is never a headline figure
+    assert "$260.50" not in md.split("## Findings")[1]          # the column total is never a headline figure
 
 
 def test_clean_store_end_to_end_gives_zero_findings(tmp_path, client, monkeypatch):

@@ -29,7 +29,6 @@ from agents import chargeback_leaks as cb
 from conftest import TEST_SERVICE_TOKEN
 from safety.hallucination_check import check as hallucination_check
 from store_connector import shopify_models as m
-from store_connector.reasons import StoreError
 from store_connector.service import StoreService
 from zbm_schema import EntityType, EvidenceClass, LabeledValue, LeakCategory, ValueClassification, new_finding
 from zbm_schema import CauseCertainty, DecisionConfidence
@@ -127,18 +126,20 @@ def test_three_lost_chargebacks_on_one_order_never_sum():
 
 def test_refunded_and_lost_figure_is_capped_at_refund_even_when_lost_is_bigger_qo5():
     """Q-O5: $100 order of two $50 items; a $50 refund for item A; a $50 chargeback for item B lost. Nothing was paid
-    twice, yet CB-2 fires; the cap keeps the figure at $50.00 (not $100). Recorded as CB-T1 (dollars), Q-O5 open."""
+    twice. Was CB-T1 (est. $50.00); after AEGIS round 1 CB-2 gives no figure (UNKNOWN) and says why. Q-O5 open."""
     (f,) = detect([rec(1, amount="50.00", refunded="50.00", sent=date(2026, 10, 5))])
     assert f.methodology_id == "cb_refunded_and_lost"
-    assert f.recoverable_value.amount_usd == Decimal("50.00")
-    assert "may have been paid back twice" in f.cause_description and "Estimate" in f.cause_description
+    assert f.recoverable_value is None and f.evidence_class == EvidenceClass.UNKNOWN
+    assert "may have been paid back twice" in f.cause_description and "not tied" in f.cause_description
 
 
 def test_a_tiny_refund_turns_a_100_dollar_uncontested_loss_into_a_one_cent_figure():
     """CB-2 outranks CB-1: a lost, never-answered $100.00 chargeback on an order with a $0.01 refund is reported as
     'paid twice, at most $0.01', and the uncontested loss is not mentioned (CB-T3, Low: under-statement)."""
     (f,) = detect([rec(1, amount="100.00", refunded="0.01")])
-    assert f.methodology_id == "cb_refunded_and_lost" and f.recoverable_value.amount_usd == Decimal("0.01")
+    # was CB-T3 (est. $0.01, the loss unmentioned); after AEGIS round 1 the uncontested loss is the finding
+    assert f.methodology_id == "cb_lost_uncontested" and f.recoverable_value.amount_usd == Decimal("100.00")
+    assert "paid back twice" in f.cause_description
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -191,7 +192,6 @@ def test_a_dispute_initiated_after_the_snapshot_is_ignored():
     assert detect([rec(1, initiated=NOW + timedelta(seconds=1))]) == []
 
 
-@pytest.mark.xfail(strict=True, reason="CB-T4: overdue is judged on as_of's own calendar date, not its UTC date")
 def test_overdue_uses_the_utc_date_of_as_of_even_when_as_of_has_another_offset():
     """Spec: 'due date before as_of's UTC date'. 2026-10-23T20:00-08:00 is 2026-10-24T04:00Z, so a response due
     2026-10-23 is overdue."""
@@ -305,7 +305,6 @@ def test_unknown_dispute_status_is_disclosed_and_the_check_says_partly(tmp_path,
     assert "partly: 1 of 2 disputes" in s["store_coverage"]["agents"][cb.AGENT_ID]["why"]
 
 
-@pytest.mark.xfail(strict=True, reason="CB-T2: one order with 51+ disputes fails the whole orders read (no scan)")
 def test_an_order_with_51_disputes_does_not_stop_the_orders_from_syncing(tmp_path):
     orders = [dorder(1, disputes=[summary(10 + i) for i in range(51)]), dorder(2, disputes=[summary(99)])]
     details = {gid(99): detail(99, 2)}
@@ -315,7 +314,6 @@ def test_an_order_with_51_disputes_does_not_stop_the_orders_from_syncing(tmp_pat
     assert len(snap["orders"]) == 2 and snap["coverage"]["disputes"]["unread"] == {"too_many_on_order": 51}
 
 
-@pytest.mark.xfail(strict=True, reason="CB-T2: an unexpected dispute summary status text fails the whole orders read")
 def test_an_odd_dispute_summary_status_does_not_stop_the_orders_from_syncing(tmp_path):
     orders, details = _many_orders(2)
     orders[1]["disputes"][0]["status"] = "LOST_V2"          # an enum value with a digit is legal GraphQL
@@ -324,7 +322,6 @@ def test_an_odd_dispute_summary_status_does_not_stop_the_orders_from_syncing(tmp
     assert len(json.loads(svc.snapshot("acme"))["orders"]) == 2
 
 
-@pytest.mark.xfail(strict=True, reason="CB-T2: a tracking number over 255 characters fails the whole orders read")
 def test_a_long_tracking_number_does_not_stop_the_orders_from_syncing(tmp_path):
     orders, details = _many_orders(2)
     orders[0]["fulfillments"] = tracked("Z" * 256)
@@ -334,17 +331,17 @@ def test_a_long_tracking_number_does_not_stop_the_orders_from_syncing(tmp_path):
 
 
 def test_a_failed_sync_caused_by_a_tracking_number_never_records_it(tmp_path, caplog):
+    # AEGIS round 1 (CB-T2): a 270-char tracking number no longer fails the sync; it is still never recorded
     orders, details = _many_orders(1)
-    orders[0]["fulfillments"] = tracked(PII_TRACKING * 15)          # 270 chars: refused by the order model
+    orders[0]["fulfillments"] = tracked(PII_TRACKING * 15)          # 270 chars: was refused by the order model
     svc, _ = service(tmp_path, orders, details)
     caplog.set_level(logging.DEBUG)
-    with pytest.raises(StoreError) as e:
-        svc.sync("acme")
-    assert PII_TRACKING not in str(e.value) and PII_TRACKING not in repr(e.value)
+    answer = svc.sync("acme")
+    snap = svc.snapshot("acme")
+    assert PII_TRACKING not in json.dumps(answer) and PII_TRACKING not in snap.decode()
     assert PII_TRACKING not in json.dumps(svc._ledger.events) and PII_TRACKING not in caplog.text
 
 
-@pytest.mark.xfail(strict=True, reason="CB-T5: a dispute listed twice on one order is kept and counted twice")
 def test_a_dispute_listed_twice_on_one_order_is_one_record(tmp_path):
     orders, details = _many_orders(1)
     orders[0]["disputes"] = [summary(1001), summary(1001)]
@@ -404,7 +401,8 @@ def test_a_refunded_and_lost_order_also_flagged_by_refunds_is_marked_do_not_add(
     assert client.post("/stores/sync", json={"client_id": "acme"}, headers=AUTH).status_code == 200
     s = scan(client, extra_findings=[_lane_j_finding("shopify-order-5002", "30.00")])
     cb2 = mine(s)["shopify-order-5002"]
-    assert cb2["methodology_id"] == "cb_refunded_and_lost" and cb2["recoverable_value"]["amount_usd"] == "30.00"
+    # AEGIS round 1 (CB-T1): CB-2 carries no figure now; the overlap is still marked
+    assert cb2["methodology_id"] == "cb_refunded_and_lost" and cb2["recoverable_value"] is None
     rep = rr_report.build_report(s)
     flagged = [r for r in rep["findings"] if r["entity_id"] == "shopify-order-5002"]
     assert len(flagged) == 2 and all(r["also_claimed_by_another_agent"] for r in flagged)

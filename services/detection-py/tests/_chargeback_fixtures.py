@@ -116,7 +116,8 @@ def planted_store() -> tuple[list, dict, dict]:
 
     # CB-1 lost, no evidence sent: est. $120.00
     add(1, [dd(101, 1, amount="120.00")])
-    # CB-2 lost on a refunded order: min($80.00 lost, $30.00 refunded) = est. $30.00
+    # CB-2 lost on a refunded order (contested, tracked): UNKNOWN, no figure (AEGIS r1 CB-T1: the $30.00 refund is
+    # not tied to the disputed charge, so "paid twice" has no figure)
     add(2, [dd(102, 2, amount="80.00", sent="2026-10-05")], refunded="30.00", status="PARTIALLY_REFUNDED")
     # CB-3 item not received, lost although evidence was sent, shipped without tracking: est. $45.50
     add(3, [dd(103, 3, amount="45.50", reason="PRODUCT_NOT_RECEIVED", sent="2026-10-05")], fulfillments=UNTRACKED)
@@ -147,7 +148,7 @@ def planted_store() -> tuple[list, dict, dict]:
         add(n, [dd(x, n, status="WON", sent="2026-10-05")], lines=[_line("SKU-HOT", 1, "40.00")])
     expected = {
         "shopify-order-5001": ("ESTIMATED", "120.00", "cb_lost_uncontested"),
-        "shopify-order-5002": ("ESTIMATED", "30.00", "cb_refunded_and_lost"),
+        "shopify-order-5002": ("UNKNOWN", None, "cb_refunded_and_lost"),
         "shopify-order-5003": ("ESTIMATED", "45.50", "cb_inr_untracked"),
         "shopify-order-5004": ("ESTIMATED", "70.00", "cb_lost_uncontested"),
         "shopify-order-5005": ("UNKNOWN", None, "cb_response_due"),
