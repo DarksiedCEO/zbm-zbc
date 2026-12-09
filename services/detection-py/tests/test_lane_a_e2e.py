@@ -1,0 +1,130 @@
+"""Lane A tester (eng-leak-2): broken store flows, end to end from the real HTTP app.
+
+Path under test (brief): api.app -> POST /stores/sync (fake Shopify serving catalog fixtures) -> POST
+/stores/snapshot -> the broken-store-flows detect route -> rr_report.build_report / render_markdown.
+Expectations come from the brief's spec, not from the builder's code.
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+
+import api
+import rr_report
+import test_lane_a_support as S
+
+
+@pytest.fixture
+def client() -> TestClient:
+    return TestClient(api.app)
+
+
+def _planted(tmp_path, monkeypatch, client):
+    S.install(tmp_path, monkeypatch, S.CatalogShopify(S.planted_catalog(), scopes=S.CATALOG_SCOPES))
+    return S.run_pipeline(client)
+
+
+def test_every_planted_leak_is_found_with_evidence(tmp_path, monkeypatch, client):
+    _snap, findings, _rep, _md = _planted(tmp_path, monkeypatch, client)
+    missing = [k for k, ids in S.PLANTED.items() if not S.findings_mentioning(findings, ids)]
+    assert missing == [], f"planted leaks not found: {missing}; findings: {json.dumps(findings)[:2000]}"
+    for f in findings:
+        assert f["agent_id"] == S.AGENT_ID
+        assert f["client_id"] == S.CLIENT
+        assert f["cause_description"].strip() and f["methodology"].strip() and f["methodology_id"]
+        assert f["evidence_class"] in {"OBSERVED", "ESTIMATED", "MODELED", "UNKNOWN"}
+        assert (f["recoverable_value"] is None) == (f["evidence_class"] == "UNKNOWN")
+
+
+def test_clean_entities_are_never_flagged(tmp_path, monkeypatch, client):
+    _snap, findings, _rep, _md = _planted(tmp_path, monkeypatch, client)
+    flagged = {f["entity_id"] for f in findings}
+    for i in S.CLEAN_IDS | {S.DRAFT_PRODUCT}:
+        assert not any(str(i) in e for e in flagged), (i, flagged)
+
+
+def test_one_finding_per_leak_no_duplicates(tmp_path, monkeypatch, client):
+    _snap, findings, _rep, _md = _planted(tmp_path, monkeypatch, client)
+    ids = [f["finding_id"] for f in findings]
+    assert len(ids) == len(set(ids))
+    keys = [(f["entity_id"], f["cause_description"]) for f in findings]
+    assert len(keys) == len(set(keys))
+    assert len(findings) <= 2 * len(S.PLANTED), "far more findings than planted leaks"
+
+
+def test_clean_store_gives_zero_findings_and_a_report_that_says_so(tmp_path, monkeypatch, client):
+    S.install(tmp_path, monkeypatch, S.CatalogShopify(S.clean_catalog(), scopes=S.CATALOG_SCOPES))
+    _snap, findings, rep, md = S.run_pipeline(client)
+    assert findings == []
+    a = next(x for x in rep["agents"] if x["agent_id"] == S.AGENT_ID)
+    assert a["covered"] is True and a["findings"] == 0
+    assert rep["findings"] == [] and "No findings in the covered checks" in md
+
+
+def test_report_shape_and_evidence_classes_kept_apart(tmp_path, monkeypatch, client):
+    _snap, findings, rep, md = _planted(tmp_path, monkeypatch, client)
+    for key in ("report_version", "client_id", "shop", "snapshot_id", "agents", "findings", "projections",
+                "evidence_counts", "ledger"):
+        assert key in rep, key
+    assert rep["client_id"] == S.CLIENT and rep["shop"] == S.SHOP
+    assert sum(rep["evidence_counts"].values()) == len(findings)
+    a = next(x for x in rep["agents"] if x["agent_id"] == S.AGENT_ID)
+    assert a["covered"] is True and a["findings"] == len(findings)
+    assert a["title"] != S.AGENT_ID, "the detector has no human title in rr_report.AGENT_TITLES"
+    # per-class columns are each the sum of that class only
+    for cls, col in (("OBSERVED", "observed_usd_in_window"), ("ESTIMATED", "estimated_usd_in_window"),
+                     ("MODELED", "modeled_usd_in_window")):
+        amounts = [Decimal(r["amount_usd"]) for r in rep["findings"]
+                   if r["agent_id"] == S.AGENT_ID and r["evidence_class"] == cls]
+        assert a[col] == (str(sum(amounts, Decimal(0)).quantize(Decimal("0.01"))) if amounts else None)
+    # never a figure summed across classes, anywhere in the report
+    per_class = [Decimal(a[c]) for c in ("observed_usd_in_window", "estimated_usd_in_window",
+                                         "modeled_usd_in_window") if a[c]]
+    if len(per_class) > 1:
+        total = str(sum(per_class, Decimal(0)).quantize(Decimal("0.01")))
+        assert total not in json.dumps(rep) and f"${Decimal(total):,.2f}" not in md
+    for r in rep["findings"]:
+        assert r["quotable"] == (r["evidence_class"] == "OBSERVED" and r["amount_usd"] is not None)
+    for p in rep["projections"]:
+        assert p["evidence_class"] == "ESTIMATED" and p["base_evidence_class"] in {"OBSERVED", "ESTIMATED",
+                                                                                    "MODELED"}
+    S.assert_no_float_money(rep)
+    S.assert_no_float_money(findings)
+    assert "grand total" not in md.lower().replace("no grand total", "")
+
+
+def test_report_rows_render_the_detector(tmp_path, monkeypatch, client):
+    _snap, findings, rep, md = _planted(tmp_path, monkeypatch, client)
+    title = rr_report.AGENT_TITLES.get(S.AGENT_ID)
+    assert title, "detector not registered in rr_report.AGENT_TITLES"
+    row = next((x for x in md.splitlines() if x.startswith(f"| {title} |")), None)
+    assert row is not None and " | yes | " in row, row
+    assert md.count("### ") >= len(findings)
+
+
+def test_snapshot_coverage_marks_the_detector_covered_and_names_the_catalog_read(tmp_path, monkeypatch, client):
+    S.install(tmp_path, monkeypatch, S.CatalogShopify(S.planted_catalog(), scopes=S.CATALOG_SCOPES))
+    snap = S.sync_and_snapshot(client)
+    agents = snap["coverage"]["agents"]
+    assert agents[S.AGENT_ID]["covered"] is True
+    assert snap["coverage"]["customer_data"].startswith("none")
+
+
+def test_detect_route_needs_auth(client):
+    assert client.post(S.DETECT_ROUTE, json={}).status_code == 401
+
+
+def test_catalog_off_means_detector_not_covered_and_no_findings(tmp_path, monkeypatch, client):
+    """Config OFF (the default): the order-only sync still works, the catalog is not read, and the detector is
+    reported NOT COVERED rather than as a clean result."""
+    fake = S.CatalogShopify(S.planted_catalog(), scopes=("read_orders",))
+    S.install(tmp_path, monkeypatch, fake, catalog_enabled=False)
+    snap = S.sync_and_snapshot(client)
+    cov = snap["coverage"]["agents"].get(S.AGENT_ID)
+    assert cov is None or cov["covered"] is False
+    sent = json.dumps([b["query"] for b in fake.graphql_bodies])
+    assert "variants" not in sent and "menus" not in sent and "collections" not in sent
