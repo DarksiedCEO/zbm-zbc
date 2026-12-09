@@ -224,6 +224,25 @@ func (c *DetectionClient) DetectAbandonedCartCoverage(ctx context.Context, clien
 	return c.detectOrders(ctx, "/agents/abandoned-cart-coverage/detect", clientID, orders)
 }
 
+// shippingFeeLeaksRequest carries a store snapshot's shipping-fee records and
+// the client's rules unchanged (Lane N, docs/rr/shipping-and-fee-leaks.md).
+type shippingFeeLeaksRequest struct {
+	ClientID    string          `json:"client_id"`
+	ShippingFee json.RawMessage `json:"shipping_fee"`
+	Rules       json.RawMessage `json:"rules,omitempty"`
+}
+
+// DetectShippingFeeLeaks runs the shipping-fee agent on a snapshot's records
+// (at most 1,000, the snapshot's own order cap) with the client's rules (nil:
+// detection-py's defaults, under which no rule is configured). One request:
+// the free-shipping-threshold rule counts a pattern over the whole read.
+func (c *DetectionClient) DetectShippingFeeLeaks(ctx context.Context, clientID string, records, rules json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.doJSON(ctx, http.MethodPost, "/agents/shipping-fee-leaks/detect",
+		shippingFeeLeaksRequest{ClientID: clientID, ShippingFee: records, Rules: rules}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).

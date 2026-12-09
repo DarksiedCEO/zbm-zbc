@@ -7,7 +7,8 @@ Rules:
   - host: only ``https://<handle>.myshopify.com`` (shop_domain.py); addresses must be public (net.py); no proxy from
     the environment, no redirects followed, ``Accept-Encoding: identity`` (a compressed answer is refused, so the
     size cap counts the bytes received);
-  - read-only: the only operations sent are the two query constants in shopify_models.py and the token exchange;
+  - read-only: the only operations sent are the query constants in shopify_models.py (preflight, and the orders query
+    or, with the Lane N switch on, its shipping-fee form) and the token exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
     ``read_orders`` / ``read_all_orders`` is refused;
   - bounded: per-response size cap, per-request timeout within the deadline, at most ``max_throttle_retries`` waits
@@ -292,8 +293,13 @@ class ShopifySession:
         return data
 
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
-                    max_pages: int = 1000) -> OrdersRead:
-        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run."""
+                    max_pages: int = 1000, shipping_fee: bool = False) -> OrdersRead:
+        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
+
+        ``shipping_fee`` (Lane N, default off): send ``ORDERS_QUERY_SHIPPING_FEE`` and parse ``OrderNodeShipFee``
+        nodes instead of ``ORDERS_QUERY`` / ``OrderNode``. Off, the request is exactly today's."""
+        query, model = ((m.ORDERS_QUERY_SHIPPING_FEE, m.OrdersDataShipFee) if shipping_fee
+                        else (m.ORDERS_QUERY, m.OrdersData))
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -309,7 +315,7 @@ class ShopifySession:
             self._check_alive()
             want = min(size, max_orders - len(orders))
             try:
-                data, cost = self._graphql(m.ORDERS_QUERY, {"first": want, "after": after, "q": q}, m.OrdersData)
+                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model)
             except _TooCostly:
                 if size == 1:
                     raise StoreError("STORE_QUERY_TOO_COSTLY") from None

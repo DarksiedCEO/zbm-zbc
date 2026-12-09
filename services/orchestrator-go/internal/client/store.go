@@ -21,6 +21,13 @@ type StoreSnapshot struct {
 	DataSource string          `json:"data_source"`
 	Orders     []Order         `json:"orders"`
 	Coverage   json.RawMessage `json:"coverage"`
+	// ShippingFee and ShippingFeeRules (Lane N, docs/rr/shipping-and-fee-leaks.md)
+	// are present only when detection-py runs with
+	// RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1: the store's shipping-fee records
+	// and the client's rules. The orchestrator does not interpret them: they
+	// go, unchanged, to /agents/shipping-fee-leaks/detect, which validates them.
+	ShippingFee      json.RawMessage `json:"shipping_fee,omitempty"`
+	ShippingFeeRules json.RawMessage `json:"shipping_fee_rules,omitempty"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
@@ -125,5 +132,34 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 	if snap.Orders == nil {
 		snap.Orders = []Order{}
 	}
+	if err := checkShippingFee(&snap); err != nil {
+		return nil, err
+	}
 	return &snap, nil
+}
+
+// checkShippingFee validates the shape the scan relies on when a snapshot
+// carries shipping-fee records (Lane N): a JSON array of at most
+// MaxSnapshotOrders items, and rules that are absent, null or an object.
+// Rules without records are dropped (nothing runs on them). The records and
+// rules themselves are detection-py's to check.
+func checkShippingFee(snap *StoreSnapshot) error {
+	if string(snap.ShippingFeeRules) == "null" {
+		snap.ShippingFeeRules = nil
+	}
+	if len(snap.ShippingFee) == 0 || string(snap.ShippingFee) == "null" {
+		snap.ShippingFee, snap.ShippingFeeRules = nil, nil
+		return nil
+	}
+	var items []json.RawMessage
+	if snap.ShippingFee[0] != '[' || json.Unmarshal(snap.ShippingFee, &items) != nil {
+		return fmt.Errorf("%w: shipping_fee is not a list", ErrBadSnapshot)
+	}
+	if len(items) > MaxSnapshotOrders {
+		return fmt.Errorf("%w: %d shipping-fee records", ErrBadSnapshot, len(items))
+	}
+	if len(snap.ShippingFeeRules) > 0 && snap.ShippingFeeRules[0] != '{' {
+		return fmt.Errorf("%w: shipping_fee_rules is not an object", ErrBadSnapshot)
+	}
+	return nil
 }

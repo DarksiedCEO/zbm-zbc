@@ -264,6 +264,9 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane N, Dec 9 2026 (docs/rr/shipping-and-fee-leaks.md): shipping charged below the client's floor, a gamed
+    # free-shipping threshold, a foreign-currency order converted below the reference rate
+    SHIPPING_FEE_LEAK = "shipping_fee_leak"
 
 
 class EntityType(str, Enum):

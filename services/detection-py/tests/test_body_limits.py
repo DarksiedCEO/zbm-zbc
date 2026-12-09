@@ -122,6 +122,15 @@ def worst_item(field: str) -> dict:
         return {"term_id": ident(L.ID_MAX_CHARS), "client_id": TENANT_WORST, "term_type": "overage_rate",
                 "contracted_value_usd": "999999999999999.99", "actual_billed_value_usd": "999999999999999.99",
                 "period_label": ident(L.PERIOD_LABEL_MAX_CHARS)}
+    if field == "shipping_fee":
+        # Lane N (docs/rr/shipping-and-fee-leaks.md): every list full, every string at its limit, the largest numbers
+        big = "999999999999999.99"
+        return {"order_id": ident(L.ID_MAX_CHARS), "placed_at": DT, "financial_status": "partially_refunded",
+                "cancelled": False, "edited": False, "refunded_usd": big, "lines_complete": True,
+                "item_value_usd": big, "line_discounts_usd": big, "kept_item_value_usd": big,
+                "units_ordered": 10**11, "units_kept": 10**11, "shipping_complete": True,
+                "shipping_lines": [{"code": s(64), "original_usd": big, "charged_usd": big}] * 5,
+                "presentment_currency": "EUR", "total_shop_usd": big, "total_presentment": "1" * 15 + "." + "1" * 6}
     if field == "findings":
         agent, entity, period = ident(L.AGENT_ID_MAX_CHARS), ident(L.ID_MAX_CHARS), ident(L.PERIOD_LABEL_MAX_CHARS)
         return {"finding_id": compute_finding_id(TENANT_WORST, agent, "contract_term", entity, period),
@@ -140,6 +149,17 @@ def worst_item(field: str) -> dict:
     raise AssertionError(field)
 
 
+def worst_shipping_fee_rules() -> dict:
+    """Lane N: every rules list full of distinct entries at their longest (codes of escaped characters)."""
+    big = "999999999999999.99"
+    floors = [{"code": "\x01" * i + "\x1f" * (64 - i), "floor_usd": big} for i in range(50)]
+    rates = [{"currency": f"{chr(65 + i // 100 % 26)}{chr(65 + i // 10 % 10)}{chr(66 + i % 10)}",
+              "date": "2026-01-01", "usd_per_unit": "999999.9999999999"} for i in range(1000)]
+    return {"paid_rate_floors": floors, "free_shipping_threshold_usd": big, "threshold_band_usd": big,
+            "threshold_min_orders": 1_000_000, "standard_shipping_usd": big, "fx_reference_rates": rates,
+            "fx_min_loss_usd": big, "fx_min_loss_bps": 10_000}
+
+
 FIELD_OF = {model: next(f for f in model.model_fields if f not in ("client_id", "as_of"))
             for model in set(ROUTE_REQUEST_MODELS.values())}
 _BODY_CACHE: dict[str, bytes] = {}
@@ -150,6 +170,8 @@ def worst_body(field: str) -> bytes:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
         if field == "subscriptions":
             head["as_of"] = DT
+        if field == "shipping_fee":
+            head["rules"] = worst_shipping_fee_rules()
         _BODY_CACHE[field] = compact({**head, field: [worst_item(field)] * MAX_BATCH_ITEMS})
     return _BODY_CACHE[field]
 

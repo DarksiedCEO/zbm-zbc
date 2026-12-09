@@ -26,6 +26,7 @@ from typing import Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from zbm_schema.limits import CLIENT_ID_PATTERN
+from zbm_schema.shipping_fee import ShippingFeeRules
 
 from .reasons import StoreError
 from .shop_domain import ShopDomainError, shop_handle
@@ -126,6 +127,10 @@ class Connection(_Strict):
     credential: Union[StaticTokenRef, ClientCredentialsRef] = Field(discriminator="kind")
     approval: Approval
     budget: Budget = Budget()
+    # Lane N (docs/rr/shipping-and-fee-leaks.md): the client's shipping floors, free-shipping threshold and reference
+    # FX rates. Used only when RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1; part of the registration a snapshot is read
+    # under, so changing them drops the held snapshot.
+    shipping_fee_rules: Optional[ShippingFeeRules] = None
 
     @field_validator("shop")
     @classmethod
