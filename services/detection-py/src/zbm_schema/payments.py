@@ -38,6 +38,8 @@ class AmountBasis(str, Enum):
     MONEY_FORMAT = "money_format"
     NO_DISCOUNT_TOTAL = "no_discount_total"
     NOT_POSITIVE = "not_positive"
+    # FP-T1 (tester, round 1): above zbm_schema.money.MAX_MONEY, which no money field can hold
+    OUT_OF_RANGE = "out_of_range"
 
 
 class OrderPaymentState(BaseModel):

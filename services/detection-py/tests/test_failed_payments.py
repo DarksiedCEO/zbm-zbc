@@ -318,3 +318,44 @@ def test_two_different_rows_with_one_order_id_are_refused(client):
     assert r.status_code == 200 and len(r.json()["findings"]) == 1
     r = client.post(ROUTE, json={**body, "payments": [a, b]}, headers=AUTH)
     assert r.status_code == 422 and r.json()["detail"][0]["type"] == "duplicate_entity"
+
+
+# ---- round 1 (tester findings /home/claude/briefs/failedpay-findings.md) ----------------------------------
+
+def test_fp_t1_an_amount_beyond_max_money_gets_no_figure_and_the_read_still_succeeds(tmp_path):
+    huge = order(1, status="AUTHORIZED", created=NOW - timedelta(days=5),
+                 lines=[_line("BIG", 2, "999999999999999.99")])
+    many = order(2, status="AUTHORIZED", created=NOW - timedelta(days=5),
+                 lines=[_line("MANY", 1_000_000_000, "999999999999999.99")] * 50)
+    small = order(3, status="AUTHORIZED", created=NOW - timedelta(days=5), lines=[_line("S", 1, "10.00")])
+    records, counts = translate_payments(_nodes([huge, many, small]))
+    basis = {r.order_id: (r.amount_basis.value, r.merchandise_net_usd) for r in records}
+    assert basis == {"shopify-order-5001": ("out_of_range", None), "shopify-order-5002": ("out_of_range", None),
+                     "shopify-order-5003": ("exact", Decimal("10.00"))}
+    svc = _service(tmp_path, [huge, many, small], enabled=True)
+    svc.sync("acme")
+    snap = json.loads(svc.snapshot("acme"))
+    found = fp.detect([OrderPaymentState.model_validate(p) for p in snap["payments"]], client_id="acme", as_of=NOW)
+    assert {f.entity_id: f.evidence_class.value for f in found} == {
+        "shopify-order-5001": "UNKNOWN", "shopify-order-5002": "UNKNOWN", "shopify-order-5003": "OBSERVED"}
+
+
+def test_fp_t2_the_first_copy_of_an_order_read_twice_decides_its_status():
+    paid_first = [order(1, status="PAID", created=NOW - timedelta(days=5)),
+                  order(1, status="AUTHORIZED", created=NOW - timedelta(days=5))]
+    records, counts = translate_payments(_nodes(paid_first))
+    assert records == [] and counts["left_out"] == {"duplicate_in_read": 1}
+    auth_first = list(reversed(paid_first))
+    records, counts = translate_payments(_nodes(auth_first))
+    assert [r.order_id for r in records] == ["shopify-order-5001"] and counts["left_out"] == {}
+    assert records[0].same_items_paid_at is None          # its own second copy is not a re-order
+
+
+def test_a_record_the_model_refuses_is_counted_not_fatal(monkeypatch):
+    import store_connector.payments as sp
+
+    def refuse(*_a, **_k):
+        raise ValueError("refused")
+    monkeypatch.setattr(sp, "OrderPaymentState", refuse)
+    records, counts = sp.translate_payments(_nodes([order(1, status="PENDING")]))
+    assert records == [] and counts["left_out"] == {"schema_refused": 1}
