@@ -101,7 +101,9 @@ non-ASCII token 403. Approval also requires: the plan exists for this client, ha
 `plan_id`, `plan_sha256`, `client_id`, `approver`, `approved_at` (server clock).
 
 Voiding: a new plan for the same finding supersedes the current one; its approval is voided on the ledger first
-(`rr_fix_approval_voided`), and recording it applied is then 409 `APPROVAL_VOID`. A plan is immutable once stored
+(`rr_fix_approval_voided`), and recording it applied is then 409 `APPROVAL_VOID`. Going back to an earlier choice
+(the same request as a superseded plan) re-selects that plan (`rr_fix_plan_reselected`): it is current again, in
+state `ready`, and needs a fresh approval; its voided approvals stay in `voided_approvals` (F-B2, round 1). A plan is immutable once stored
 (its id is its hash); `applied` re-checks the stored plan still hashes to the approved hash.
 
 ## Idempotency
@@ -125,7 +127,9 @@ taken after the fix (the fields at their post-fix values), else `PLAN_STALE`. Re
 ## Audit trail (record-first)
 
 Department `rr_fix`, actor `detection_py`, subject the client id. Event ids are deterministic
-(`rrx.<plan_id>.created|approved|applied|voided`), so a retried append is the ledger's identical 200.
+(`rrx.<plan_id>.created`, `.approved.<n>`, `.voided.<n>`, `.reselected.<n>`, `.applied`; `<n>` counts that plan's
+approvals or re-selections), so a retried append is the ledger's identical 200 and a second approval of a re-selected
+plan never collides with the first.
 
 | Event type | When | Payload (the ledger stores only its SHA-256 and the summary) |
 |---|---|---|
@@ -134,6 +138,7 @@ Department `rr_fix`, actor `detection_py`, subject the client id. Event ids are 
 | `rr_fix_plan_approved` | approval stored | the approval record |
 | `rr_fix_plan_applied_by_human` | applied record stored | plan id and hash, approval id, step keys, `applied_by`, `applied_at` |
 | `rr_fix_approval_voided` | a newer plan superseded an approved one | plan id, approval id, superseding plan id |
+| `rr_fix_plan_reselected` | a superseded plan was chosen again | plan id and hash, source snapshot id, re-selection count |
 
 A record the ledger refuses is 503 `LEDGER_UNAVAILABLE` and nothing changes. Each record is also appended to the
 client's in-process audit chain (`seq`, event, plan id, time, ledger event id, payload SHA-256, `prev_sha256`,
@@ -178,4 +183,6 @@ yet (orchestrator-go has no fix step).
   client (10,000) and in all (50,000), no eviction (`FIX_STORE_FULL`).
 - Approvals do not expire; the approval token is one shared secret, not a per-person signature.
 - Re-applying a fix after its undo: the same request replays the old (undone) plan, which cannot be approved again.
+- The per-client state map holds only clients whose held snapshot was read (F-B1, round 1); it has no cap of its own
+  beyond the store connector's registered clients.
 - Partial application (a person applied some changes of a step) cannot be recorded: the record is all step keys.

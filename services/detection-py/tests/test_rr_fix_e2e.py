@@ -506,3 +506,22 @@ def test_unknown_client_ids_leave_no_state(world):
         world.http.post("/revenue-recovery/fix-plans", headers=AUTH,
                         json={"client_id": f"ghost-{i}", "finding_id": "rrf1-" + "0" * 40})
     assert set(world.fixer._clients) <= {"acme"}
+
+
+def test_going_back_to_an_earlier_choice_revives_it_for_a_fresh_approval(world):
+    fid = world.findings()["shopify-menu-item-4005"]["finding_id"]
+    a = world.plan(fid, {"s1": "set_status_active"})["plan"]
+    first = world.approve(a)["approval"]
+    b = world.plan(fid, {"s1": "set_status_unlisted"})["plan"]
+    again = world.plan(fid, {"s1": "set_status_active"})                # the reviewer goes back to A
+    assert again["plan"] == a and again["state"] == "ready" and again["approval_void"] is True
+    assert world.approve(b, expect=409)["detail"]["code"] == "PLAN_STATE"   # B is superseded now
+    view = world.approve(a, approver="op-b")
+    assert view["state"] == "approved" and view["approval_void"] is False
+    assert view["voided_approvals"] == [first] and view["approval"]["approver"] == "op-b"
+    ids = [e["event_id"] for e in world.ledger.events]
+    assert len(ids) == len(set(ids))                                   # no ledger event id is reused
+    assert [e["event_type"] for e in world.ledger.events if a["plan_id"] in e["event_id"]] == [
+        "rr_fix_plan_created", "rr_fix_plan_approved", "rr_fix_approval_voided", "rr_fix_plan_reselected",
+        "rr_fix_plan_approved"]
+    world.applied(a)
