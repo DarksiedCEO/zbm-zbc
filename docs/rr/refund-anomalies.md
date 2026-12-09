@@ -226,7 +226,7 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
   Alternative, measured by the same formulas: flag any refund above the order's total (needs the order total, a
   query field outside this lane, which could sit behind the default-off switch): 0 false flags on the 770 legitimate
   refunds, $0.00 hidden on the 540 cases. Not changed without Andre's decision.
-- **RQ-3 (body limit).** Carrying each line's discount adds one money field per line, so the detect route's
+- **RQ-3 (body limit) — APPROVED by Andre 2026-12-09: 37 MiB.** Carrying each line's discount adds one money field per line, so the detect route's
   computed worst-case body (1,000 orders x 50 lines) is 37 MiB, above the 35 MiB that
   `tests/test_request_limits.py::test_limits_are_the_documented_values` pins for the service. That test is not
   edited: it needs Andre's approval (37 MiB), or ASCII-only SKUs in refund records. One discount total per order

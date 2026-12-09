@@ -47,7 +47,9 @@ def test_limits_are_the_documented_values():
     # which refused 1,000 orders of 30 line items.
     # Oct 6 2026: 35 MiB — identifier fields are now ASCII-safe (E-12), one byte per character in
     # the worst case instead of six (request_limits.ASCII_SAFE_PATTERNS).
-    assert MAX_BODY_BYTES == 35 * 1024 * 1024
+    # Dec 9 2026: 37 MiB — approved by Andre (RQ-3): the refund-anomalies route carries each
+    # line's discount, so its worst-case legal body (1,000 orders x 50 lines) is 37 MiB.
+    assert MAX_BODY_BYTES == 37 * 1024 * 1024
     assert MAX_BATCH_ITEMS == 1000
 
 
