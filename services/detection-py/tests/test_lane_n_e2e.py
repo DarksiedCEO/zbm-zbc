@@ -283,14 +283,17 @@ def test_clean_store_gives_zero_findings_and_says_it_looked(client, make_store):
     assert row["findings"] == 0 and row["observed_usd_in_window"] is None and row["estimated_usd_in_window"] is None
 
 
-def test_no_rules_means_not_covered_never_a_clean_result(client, make_store):
-    make_store(planted_nodes(), rules=None)
+@pytest.mark.parametrize("rules", [None, {}, {"threshold_band_usd": "5.00"}])
+def test_no_configured_rule_means_the_check_does_not_run_for_that_client(client, make_store, rules):
+    """Builder head 80631f3 (second switch): no floor, threshold or reference rate -> main's query, no records, no
+    agent row, and the report does not claim the check ran (it is neither clean nor listed)."""
+    svc = make_store(planted_nodes(), rules=rules)
     s = scan(client)
-    assert s["findings"] == []
-    cov = s["_snapshot"]["coverage"]["agents"][AGENT]
-    assert cov["covered"] is False and cov["why"]
+    assert s["findings"] == [] and "shipping_fee" not in s["_snapshot"]
+    assert AGENT not in s["_snapshot"]["coverage"]["agents"]
+    assert {b["query"] for b in svc.fake.graphql_bodies} == {m.PREFLIGHT_QUERY, m.ORDERS_QUERY}
     md = rr_report.render_markdown(rr_report.build_report(s))
-    assert "NOT COVERED" in next(line for line in md.splitlines() if "Shipping and currency" in line)
+    assert "Shipping and currency" not in md and "shipping and currency" not in md
 
 
 def test_gateway_fee_check_is_reported_as_not_checked(client, make_store):

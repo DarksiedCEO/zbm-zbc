@@ -76,7 +76,7 @@ def _probe(out_path: str, with_rules: str) -> None:
 
     tmp = tempfile.mkdtemp(prefix="lane-n-off-")
     nodes = _fixed_nodes()
-    if os.environ.get(SWITCH) == "1":       # the ON control: answer the shipping-fee query's extra selections
+    if os.environ.get(SWITCH) == "1" and with_rules == "1":    # both switches on: answer the extra selections
         for n in nodes:
             n.update({"presentmentCurrencyCode": "USD",
                       "totalPriceSet": {"shopMoney": {"amount": "100.00", "currencyCode": "USD"},
@@ -155,11 +155,20 @@ def test_switch_off_query_sent_and_constant_are_mains(tmp_path, value):
 def test_switch_on_is_really_read_by_the_probe(tmp_path):
     """Control: the probe is not vacuous. With the switch on, the shipping-fee query is sent and the snapshot
     differs from main's (so the OFF tests above would see a leak of the ON path)."""
-    got = _run_probe(tmp_path, "1")
+    got = _run_probe(tmp_path, "1", with_rules="1")
     assert got["sync_status"] == 200, got["sync_body"]
     assert MAIN_QUERY not in got["queries_sent"]
     assert got["snapshot_sha256"] != MAIN_SNAPSHOT_SHA256
     assert "shipping_fee" in got["snapshot_keys"]
+
+
+def test_env_switch_on_but_no_rules_for_the_client_is_mains_bytes(tmp_path):
+    """The second switch (builder head 80631f3): no configured rule for the client, nothing changes for it."""
+    got = _run_probe(tmp_path, "1", with_rules="0")
+    assert got["sync_status"] == 200, got["sync_body"]
+    assert MAIN_QUERY in got["queries_sent"] and got["orders_query_constant"] == MAIN_QUERY
+    assert got["snapshot_sha256"] == MAIN_SNAPSHOT_SHA256
+    assert got["ledger_completed_keys"] == MAIN_LEDGER_COMPLETED_KEYS
 
 
 @pytest.mark.parametrize("value", [None, "0"])
