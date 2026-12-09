@@ -83,8 +83,9 @@ class RevenueAnomalyRules(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    baseline_days: int = Field(default=28, ge=7, le=90)
-    min_baseline_days: int = Field(default=14, ge=7, le=90)
+    # LM-5: at least 14, so every weekday appears twice (the same-weekday check needs two of them)
+    baseline_days: int = Field(default=28, ge=14, le=90)
+    min_baseline_days: int = Field(default=14, ge=14, le=90)
     z_threshold_tenths: int = Field(default=35, ge=20, le=100)
     drop_min_percent: int = Field(default=30, ge=5, le=95)
     min_baseline_median_orders: int = Field(default=5, ge=1, le=100_000)

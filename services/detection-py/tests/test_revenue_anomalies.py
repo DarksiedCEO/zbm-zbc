@@ -239,8 +239,34 @@ def test_lm2_a_read_that_lets_no_day_be_judged_is_not_covered(tmp_path):
             "ledger_events_already_present": 0, "ledger_verify": {"valid": True}, "store_snapshot_id": "snap-x",
             "store_coverage": cov}
     md = rr_report.render_markdown(rr_report.build_report(scan))
-    assert "| Revenue and order-volume anomalies | NOT COVERED — the store's median day has 4 counted orders" in md
+    assert ("| Revenue and order-volume anomalies | NOT COVERED — no store day had a baseline busy enough to judge "
+            "(at least 5 counted orders on a median day; this store's median day over the read: 4)") in md
     assert "It judged no store day" in md
+
+
+def test_lm4_coverage_counts_the_days_the_rules_could_judge():
+    """LM-4 (tester, round 3): a store that grew from 2 to 20 orders a day, then had an empty day. The finding and the
+    coverage note must agree: covered, with the judged days counted by the rules' own rolling guards."""
+    days = [date(2026, 8, 1) + timedelta(days=i) for i in range(61)]
+    asof, cfrom = datetime(2026, 10, 1, 6, tzinfo=timezone.utc), datetime(2026, 8, 1, tzinfo=timezone.utc)
+    counts = {d: (2 if i < 40 else 20 + _wobble(i)) for i, d in enumerate(days)}
+    counts[days[59]] = 0
+    found = _detect(_daily(counts), as_of=asof, cfrom=cfrom)
+    assert [(f.entity_id, f.period_label) for f in found] == [("store-zero-order-day", days[59].isoformat())]
+    facts = ra.judgement_facts(_daily(counts), as_of=asof, complete_from=cfrom, store_timezone="UTC")
+    assert facts["reason_not_judged"] is None and facts["median_orders_per_day"] == "2"
+    # judged: the days whose 28-day baseline median reached 5 orders (from day 54 on) and the empty day 59
+    assert facts["days_judged"] == 7
+    shrunk = {d: (20 + _wobble(i) if i < 30 else 2) for i, d in enumerate(days)}
+    facts = ra.judgement_facts(_daily(shrunk), as_of=asof, complete_from=cfrom, store_timezone="UTC")
+    assert 0 < facts["days_judged"] < 61 - 14
+
+
+def test_lm5_a_baseline_too_short_for_the_weekday_check_is_refused():
+    for bad in ({"baseline_days": 13}, {"baseline_days": 7, "min_baseline_days": 7}, {"min_baseline_days": 13}):
+        with pytest.raises(ValueError):
+            RevenueAnomalyRules(**bad)
+    assert RevenueAnomalyRules(baseline_days=14, min_baseline_days=14).baseline_days == 14
 
 
 def test_too_little_history_and_partial_days_are_never_judged():
