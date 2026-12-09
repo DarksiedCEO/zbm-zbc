@@ -449,8 +449,9 @@ def test_a_partial_break_of_half_is_found_and_a_third_is_not(client, make_store)
 
 
 def test_exactly_half_and_exactly_30_points_is_a_break(client, make_store):
-    """60% -> 30% of web orders with visit data: exactly half and exactly 30 points (both 'at most' / 'at least')."""
-    now = datetime(2026, 10, 24, 12, tzinfo=timezone.utc)
+    """60% -> 30% of web orders with visit data: exactly half and exactly 30 points (both 'at most' / 'at least').
+    Read at midnight so every day is whole and every share is exact."""
+    now = datetime(2026, 10, 24, 0, 0, tzinfo=timezone.utc)
     brk = datetime(2026, 10, 10, tzinfo=timezone.utc)
     make_store(series(now - timedelta(days=59), now, 10, tracked_until(brk, 6, 3)), now=now)
     assert [p for _, p, _ in labels(scan(client, now))] == ["2026-10-10"]
