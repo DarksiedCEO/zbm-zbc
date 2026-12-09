@@ -20,6 +20,7 @@ import re
 import shlex
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -182,6 +183,97 @@ def unknown_dates(pins: list, dates: dict[tuple[str, str], str], ci: bool) -> li
                              f"{prefix}{p.name}=={p.version} has no release date in uv.lock or {SNAPSHOT_REL} "
                              "(run `devtools/release_dates.py generate` in the CI job that has network)"))
     return found
+
+
+PIN_KINDS = ("req", "pyproject", "go.mod", "cargo.lock", "npm.lock", "uv.lock")
+
+
+def undated_split(pins: list, dates: dict[tuple[str, str], str], base_pins: Counter,
+                  changed: set[str]) -> tuple[list, list]:
+    """(undated pins ADDED or CHANGED since the base, undated pins that already existed there). A pin is pre-existing
+    when its file did not change, or when the base version of its file (its base path when renamed) pinned the same
+    name at the same version (``base_pins``: (HEAD path, name, version) -> count; a copy beyond that count is new)."""
+    left = Counter(base_pins)
+    new, old, seen = [], [], set()
+    for p in pins:
+        key = (p.name, p.version, p.path, p.line)
+        if (p.name, p.version) in dates or key in seen:
+            continue
+        seen.add(key)
+        if p.path in changed:
+            if left[(p.path, p.name, p.version)] > 0:
+                left[(p.path, p.name, p.version)] -= 1
+                old.append(p)
+            else:
+                new.append(p)
+        else:
+            old.append(p)
+    return new, old
+
+
+def pin_date_problems(new: list, old: list, changed: set[str], base_undated: int | None,
+                      ci: bool) -> tuple[list[str], list, str]:
+    """(failure lines, warnings, summary note) for undated pins (round harness-4, AEGIS rr-supply-chain-a1805e2).
+
+    * An undated pin ADDED or CHANGED since the base fails in EVERY mode (local, Lane CI, CI): a new pin must be
+      dated by uv.lock or the snapshot, so ``requests==2.22.0`` (2019) cannot slip in as a warning. Not
+      allowlistable.
+    * Pre-existing undated pins are warnings (printed for changed files) until the Q-G7 snapshot is committed. In CI
+      mode they are a RATCHET: their number may not grow past the base's (``base_undated``), so a date removed or a
+      uv.lock entry dropped cannot add one either."""
+    fails = [f"HYGIENE M41-date-unknown {p.path}:{p.line}: {p.name}=={p.version} was added or changed since the base "
+             f"and has no release date in uv.lock or {SNAPSHOT_REL} [a new pin must be dated, in every mode: "
+             "run `devtools/release_dates.py generate` in the CI job that has network, or pin a dated release]"
+             for p in new]
+    warns = [Finding("M41-date-unknown", p.path, p.line, p.line, "", f"warn: {p.name}=={p.version} has no release "
+                     f"date (pre-existing at the base; ratchet until {SNAPSHOT_REL} is generated, Q-G7)")
+             for p in old if p.path in changed]
+    total = len(new) + len(old)
+    if ci and base_undated is not None and total > base_undated:
+        fails.append(f"HYGIENE M41-date-unknown {SNAPSHOT_REL}: {total} undated pin(s) in the tree, {base_undated} at "
+                     "the base: the undated-pin ratchet may not grow (a date removed or a uv.lock entry dropped)")
+    base = "not counted" if base_undated is None else str(base_undated)
+    note = (f"modern_code_check: M41 undated pins: {len(new)} added/changed (fail), {len(old)} pre-existing "
+            f"(warn; ratchet {'enforced' if ci else 'not enforced off CI'}: base {base})")
+    return fails, warns, note
+
+
+def _pins_at(m: ModuleType, rel: str, kind: str, text: str, read) -> list:
+    """The exact pins of one lock/requirements file (uv.lock included); [] when it does not parse."""
+    try:
+        return m.uv_lock_dates(rel, text)[1] if kind == "uv.lock" else m.check_text(rel, kind, text, read)[1]
+    except (tomllib.TOMLDecodeError, ValueError):
+        return []
+
+
+def pin_dates(m: ModuleType, repo: Path, base: str, res, ch, ci: bool) -> tuple[list[str], list, str]:
+    """``pin_date_problems`` (``m``: the checker module) over HEAD's pins, the base versions of the changed lock
+    files and (CI mode) the number of undated pins in the whole base tree (the ratchet)."""
+    read = m._base_reader(repo, base)
+    base_pins: Counter = Counter()
+    for path in ch.lines:
+        kind, src = m._kind(path), ch.renames.get(path, path)
+        text = read(src) if kind in PIN_KINDS else None
+        for p in _pins_at(m, src, kind, text, read) if text is not None else []:
+            base_pins[(path, p.name, p.version)] += 1
+    new, old = undated_split(res.pins, res.dates, base_pins, set(ch.lines))
+    base_undated = None
+    if ci:
+        pins, dates = [], {}
+        snap = read(SNAPSHOT_REL)
+        if snap:
+            dates.update(snapshot_dates(parse_snapshot(snap, f"{base[:12]}:{SNAPSHOT_REL}")))
+        for rel in m.git(repo, "ls-tree", "-r", "-z", "--name-only", base).split("\0"):
+            kind = m._kind(rel) if rel else None
+            text = read(rel) if kind in PIN_KINDS else None
+            if text is not None and kind == "uv.lock":
+                try:
+                    dates.update(m.uv_lock_dates(rel, text)[0])
+                except tomllib.TOMLDecodeError:
+                    pass
+            pins += _pins_at(m, rel, kind, text, read) if text is not None else []
+        base_undated = sum(len(x) for x in undated_split(pins, dates, Counter(), set()))
+    return pin_date_problems(new, old, set(ch.lines), base_undated, ci)
 
 
 # ================================================================================================== Dockerfiles

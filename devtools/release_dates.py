@@ -152,7 +152,13 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(a.repo).resolve()
     mcc = _checker()
     path = repo / mcc.supply.SNAPSHOT_REL
-    text = mcc._read_text(repo, mcc.supply.SNAPSHOT_REL)
+    try:   # a regular file at its fixed path, HEAD and base (harness-4, AEGIS rr-supply-chain-a1805e2)
+        text = mcc.guard.regular_head_text(repo, mcc.supply.SNAPSHOT_REL)
+        if a.cmd == "verify" and a.base:
+            mcc.guard.check_base_regular(repo, mcc._resolve_base(repo, a.base), mcc.supply.SNAPSHOT_REL)
+    except mcc.guard.TrustFileError as e:
+        print(f"release_dates: {e}; failing closed", file=sys.stderr)
+        return 2
     try:
         head = json.loads(text) if text else {"dates": {}}
         mcc.supply.parse_snapshot(json.dumps(head), str(path))

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -331,16 +332,211 @@ class TrustCommandLine(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("HYGIENE M10-eval-exec svc/new.py:1", r.stdout)
 
-    def test_undated_pin_fails_in_ci_only(self):
+    def test_added_undated_pin_fails_in_every_mode(self):
+        # harness-4 (AEGIS rr-supply-chain-a1805e2, undated-pins-only-warn-outside-ci-mode): this case used to assert
+        # exit 0 + MODERN-WARN in local mode. An undated pin ADDED since the base now fails in local mode too.
         if not has_round_two(CHECKER):
             self.skipTest("checker predates M41-date-unknown")
         (self.repo / "svc" / "requirements.txt").write_text("httpx==0.28.1\nidna==3.20\n")
+        for env in ({}, {"MODERN_CODE_CI": "1"}):
+            with self.subTest(env=env):
+                r = self.check(env=env)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("HYGIENE M41-date-unknown svc/requirements.txt:2: idna==3.20 was added or changed",
+                              r.stdout)
+
+    def test_aegis_requests_2_22_0_fails_locally(self):
+        """AEGIS repro pin2019: requests==2.22.0 (a 2019 release) added to a requirements file passed local mode
+        (the installed Lane CI job) with exit 0 and one warning. Now exit 1."""
+        req = self.repo / "svc" / "requirements.txt"
+        req.write_text("requests==2.22.0\n" + req.read_text())
         r = self.check()
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("MODERN-WARN M41-date-unknown svc/requirements.txt:2", r.stdout)
-        r = self.check("--ci")
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("HYGIENE M41-date-unknown svc/requirements.txt:2", r.stdout)
+        self.assertIn("HYGIENE M41-date-unknown svc/requirements.txt:1: requests==2.22.0 was added or changed",
+                      r.stdout)
+
+    def test_changed_version_is_a_new_pin(self):
+        req = self.repo / "svc" / "requirements.txt"
+        req.write_text("httpx==0.28.0\n")                               # httpx==0.28.0 is not in the snapshot
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("httpx==0.28.0 was added or changed", r.stdout)
+
+    def test_cargo_lock_version_bump_is_a_new_pin(self):
+        """A Cargo.lock bump changes the version line, not the name line the pin is reported on: the classification
+        is by (file, name, version) against the base file, not by changed line."""
+        lock = self.repo / "Cargo.lock"
+        body = 'version = 4\n[[package]]\nname = "old"\nversion = "{v}"\n' \
+               'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        lock.write_text(body.format(v="0.1.0"))
+        data = json.loads(self.snapshot.read_text())
+        data["dates"]["crates"]["old==0.1.0"] = "2024-05-05"
+        self.write(self.snapshot, data)
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", "dated crate")
+        self.base = g(self.repo, "rev-parse", "HEAD").strip()
+        lock.write_text(body.format(v="0.0.9"))
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("HYGIENE M41-date-unknown Cargo.lock:3: crates:old==0.0.9 was added or changed", r.stdout)
+
+    def test_preexisting_undated_pin_warns_and_is_a_ratchet_in_ci(self):
+        """Pre-existing undated pins (the 159 until Q-G7) do not make every change red: a warning in both modes;
+        in CI mode their number may not grow (here: a uv.lock date the pin relied on is dropped)."""
+        uv = self.repo / "svc" / "uv.lock"
+        uv.write_text('version = 1\n[[package]]\nname = "idna"\nversion = "3.20"\nsource = { registry = '
+                      '"https://pypi.org/simple" }\nsdist = { url = "u", upload-time = "2025-10-01T00:00:00Z" }\n')
+        (self.repo / "svc" / "requirements.txt").write_text("httpx==0.28.1\nidna==3.20\nanyio==4.12.1\n")
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", "base with one undated pin (anyio)")
+        self.base = g(self.repo, "rev-parse", "HEAD").strip()
+        (self.repo / "svc" / "requirements.txt").write_text("httpx==0.28.1\nidna==3.20\nanyio==4.12.1\n# note\n")
+        for env in ({}, {"MODERN_CODE_CI": "1"}):
+            with self.subTest(env=env):
+                r = self.check(env=env)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertIn("MODERN-WARN M41-date-unknown svc/requirements.txt:3: warn: anyio==4.12.1", r.stdout)
+                self.assertIn("1 pre-existing", r.stdout)
+        uv.write_text(uv.read_text().replace(', upload-time = "2025-10-01T00:00:00Z"', ""))
+        r = self.check(env={"MODERN_CODE_CI": "1"})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("3 undated pin(s) in the tree, 1 at the base", r.stdout)
+        self.assertEqual(self.check().returncode, 0)                     # local mode: warnings until Q-G7
+
+    # ---- harness-4: trust files are regular files at their fixed paths (AEGIS allowlist-symlink-drops-floor-check)
+
+    def test_aegis_floor_symlink_fails_closed(self):
+        """AEGIS repro floor-symlink: the allowlist replaced by a symlink to a sibling copy with the floor removed
+        passed --strict-allowlist with exit 0 ('allowlist growth not checked'). Now refused before resolving."""
+        data = json.loads(self.allow.read_text())
+        data["release_date_floor"] = None
+        self.write(self.repo / "devtools" / "allow2.json", data)
+        self.allow.unlink()
+        self.allow.symlink_to("allow2.json")
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("HYGIENE M9x-trust devtools/modern_code_allowlist.json: devtools/modern_code_allowlist.json is "
+                      "a symlink", r.stdout)
+        self.assertNotIn("allowlist growth not checked", r.stdout)
+
+    def test_symlinked_approvers_snapshot_or_devtools_fail_closed(self):
+        for name in ("modern_code_approvers.json", "release_dates.json"):
+            with self.subTest(name=name):
+                target = self.repo / "devtools" / name
+                saved = target.read_text()
+                (self.repo / "devtools" / f"copy-{name}").write_text(saved)
+                target.unlink()
+                target.symlink_to(f"copy-{name}")
+                r = self.check()
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(f"devtools/{name} is a symlink", r.stdout)
+                target.unlink()
+                target.write_text(saved)
+        moved = self.repo.parent / (self.repo.name + "-devtools")
+        shutil.move(str(self.repo / "devtools"), moved)
+        try:
+            (self.repo / "devtools").symlink_to(moved)
+            r = self.check()
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("devtools is a symlink", r.stdout)
+        finally:
+            (self.repo / "devtools").unlink()
+            shutil.move(str(moved), self.repo / "devtools")
+        self.allow.unlink()
+        self.allow.mkdir()
+        self.assertEqual(self.check().returncode, 2)                      # a directory is not a regular file
+        self.allow.rmdir()
+
+    def test_symlink_at_the_base_fails_closed(self):
+        data = json.loads(self.allow.read_text())
+        self.write(self.repo / "devtools" / "allow2.json", data)
+        self.allow.unlink()
+        self.allow.symlink_to("allow2.json")
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", "symlinked allowlist landed")
+        self.base = g(self.repo, "rev-parse", "HEAD").strip()
+        self.allow.unlink()
+        self.write(self.allow, data)                                       # HEAD regular again: the BASE is refused
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("is git mode 120000 at the base", r.stdout)
+
+    def test_explicit_allowlist_must_be_regular(self):
+        link = Path(self._tmp.name) / "allow-link.json"
+        link.symlink_to(self.allow)
+        r = run("check", "--repo", str(self.repo), "--base", self.base, "--allowlist", str(link), cwd=self.repo)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--allowlist must be a regular file", r.stdout)
+
+    def test_base_allowlist_compared_by_fixed_path_with_outside_allowlist(self):
+        """--allowlist outside the repo (Lane CI) is still compared with <base>:devtools/modern_code_allowlist.json."""
+        outside = Path(self._tmp.name) / "pinned-allow.json"
+        self.write(outside, {"release_date_floor": None, "allow": []})
+        r = run("check", "--repo", str(self.repo), "--base", self.base, "--allowlist", str(outside),
+                "--strict-allowlist", cwd=self.repo)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("release_date_floor 2020-01-01 -> None since the base", r.stdout)
+
+    def test_release_dates_verify_refuses_a_symlinked_snapshot(self):
+        saved = self.snapshot.read_text()
+        (self.repo / "devtools" / "dates2.json").write_text(saved)
+        self.snapshot.unlink()
+        self.snapshot.symlink_to("dates2.json")
+        r = run("verify", "--repo", str(self.repo), "--base", self.base, cwd=self.repo,
+                checker=HERE / "release_dates.py")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("devtools/release_dates.json is a symlink", r.stderr)
+
+    # ---- harness-4: a change may not remove or weaken its own gate (AEGIS pr-can-unwire-its-own-gate)
+
+    def _with_real_ci(self) -> Path:
+        ci = self.repo / ".github" / "workflows" / "ci.yml"
+        ci.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(HERE.parent / ".github" / "workflows" / "ci.yml", ci)
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", "gate on the base")
+        self.base = g(self.repo, "rev-parse", "HEAD").strip()
+        return ci
+
+    def test_aegis_unwire_ci_fails(self):
+        """AEGIS repro unwire-ci: deleting the harness steps from ci.yml passed the base checker with 0 violations."""
+        ci = self._with_real_ci()
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+        text = ci.read_text()
+        a, b = text.index(guard.GATE_BEGIN), text.index(guard.GATE_END) + len(guard.GATE_END)
+        ci.write_text(text[:a] + text[b:])
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("HYGIENE M9x-trust .github/workflows/ci.yml: the pinned code-harness block is missing", r.stdout)
+
+    def test_gate_workflow_removed_fails(self):
+        """The pull_request_target twin (runs from the BASE branch) may not be removed or edited by a change."""
+        self._with_real_ci()
+        gate = self.repo / ".github" / "workflows" / "harness-gate.yml"
+        shutil.copy(GATE_YML, gate)
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", "gate workflow on the base")
+        self.base = g(self.repo, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+        gate.unlink()
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("HYGIENE M9x-trust .github/workflows/harness-gate.yml: removed since the base", r.stdout)
+
+    def test_gate_weakened_or_symlinked_fails(self):
+        ci = self._with_real_ci()
+        text = ci.read_text()
+        ci.write_text(text.replace('          MODERN_CODE_CI: "1"', '          MODERN_CODE_CI: "0"', 1))
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("the pinned code-harness block differs from the base", r.stdout)
+        (self.repo / ".github" / "workflows" / "real.yml").write_text(text)
+        ci.unlink()
+        ci.symlink_to("real.yml")
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(".github/workflows/ci.yml is a symlink", r.stdout)
+
 
     def test_snapshot_date_backdated_or_removed_fails(self):
         if not has_round_two(CHECKER):
@@ -394,6 +590,331 @@ class TrustCommandLine(unittest.TestCase):
         self.write(self.allow, {"release_date_floor": "2020-01-01", "allow": [
             {"rule": "not a rule", "path": "svc/ok.py", "contains": "X = 1", "count": 1, "reason": "r"}]})
         self.assertEqual(self.check().returncode, 2)
+
+
+CI_YML = HERE.parent / ".github" / "workflows" / "ci.yml"
+GATE_YML = HERE.parent / ".github" / "workflows" / "harness-gate.yml"
+
+
+class WorkflowGate(unittest.TestCase):
+    """guard.workflow_gate_problems over the real ci.yml and each way a change could remove or weaken its gate."""
+
+    def setUp(self):
+        self.base = CI_YML.read_text()
+
+    def problems(self, head: str | None, others: dict | None = None) -> list[str]:
+        out, note = guard.workflow_gate_problems(self.base, head, others or {})
+        self.assertIsNone(note)
+        return out
+
+    def assertFlags(self, head: str, needle: str, others: dict | None = None) -> None:
+        out = self.problems(head, others)
+        self.assertTrue(any(needle in x for x in out), out)
+
+    def test_real_ci_yml_is_clean_and_carries_the_gate(self):
+        block, n = guard.gate_block(self.base)
+        self.assertEqual(n, 1)
+        self.assertIn("  code-harness:", block)
+        self.assertEqual(self.problems(self.base), [])
+
+    def test_bootstrap_base_without_gate_is_a_note(self):
+        a = self.base.index(guard.GATE_BEGIN)
+        out, note = guard.workflow_gate_problems(self.base[:a], self.base, {})
+        self.assertEqual(out, [])
+        self.assertIn("bootstrap", note)
+
+    def test_each_weakening_is_flagged(self):
+        b = self.base
+        cases = {
+            "removed": (b[:b.index(guard.GATE_BEGIN)] + b[b.index(guard.GATE_END) + len(guard.GATE_END):],
+                        "block is missing"),
+            "end marker gone": (b.replace(guard.GATE_END, "  # end"), "block is missing"),
+            "step edited": (b.replace('--strict-allowlist 2>&1 | tee "$RUNNER_TEMP/modern-code.log"',
+                                      '--strict-allowlist 2>&1 | tee "$RUNNER_TEMP/modern-code.log" || true', 1),
+                            "differs from the base"),
+            "job made skippable": (b.replace("  code-harness:\n    name: code-harness\n",
+                                             "  code-harness:\n    name: code-harness\n    if: false\n"),
+                                   "differs from the base"),
+            "required no longer needs it": (b.replace("      - warroom\n      - code-harness\n", "      - warroom\n"),
+                                            "does not need `code-harness`"),
+            "skipped accepted": (b.replace(guard.REQUIRED_CHECK.strip(), 'if needs["code-harness"]["result"] == "x":'),
+                                 "does not fail unless `code-harness` succeeded"),
+            "required continue-on-error": (b.replace("  required:\n    name: required\n",
+                                                     "  required:\n    name: required\n    continue-on-error: true\n"),
+                                           "continue-on-error"),
+            "workflow env": (b.replace('  CARGO_TERM_COLOR: always\n',
+                                       '  CARGO_TERM_COLOR: always\n  GIT_CONFIG_COUNT: "1"\n'), "top-level `env:`"),
+            "workflow env behind a column-0 comment": (
+                b.replace('  CARGO_TERM_COLOR: always\n',
+                          '  CARGO_TERM_COLOR: always\n# harmless\n  GIT_CONFIG_COUNT: "1"\n'), "top-level `env:`"),
+            "workflow defaults": (b.replace("\njobs:\n", "\ndefaults:\n  run:\n    shell: sh\n\njobs:\n"),
+                                  "top-level `defaults:`"),
+            "triggers": (b.replace("  pull_request:\n", "", 1), "top-level `on:`"),
+            "duplicate jobs key": (b + "\njobs:\n  x:\n    runs-on: ubuntu-24.04\n", "duplicate top-level key 'jobs'"),
+            "second required job": (b + "  fake:\n    name: required\n    runs-on: ubuntu-24.04\n",
+                                    "2 jobs keyed or named `required`"),
+            "block moved out of jobs": (b.replace(guard.GATE_BEGIN, "x-parked:\n" + guard.GATE_BEGIN, 1),
+                                        "not the `code-harness` job under `jobs:`"),
+        }
+        for label, (head, needle) in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(head, b, label)
+                self.assertFlags(head, needle)
+
+    def test_other_workflow_may_not_report_required(self):
+        other = "name: x\non: push\njobs:\n  required:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
+        self.assertFlags(self.base, ".github/workflows/x.yml: defines a job keyed or named ['required']",
+                         {".github/workflows/x.yml": other})
+        named = other.replace("  required:\n", "  ok:\n    name: code-harness\n")
+        self.assertFlags(self.base, "['code-harness']", {".github/workflows/x.yml": named})
+
+    def test_ci_yml_may_not_report_the_gate_check(self):
+        head = self.base + "  spoof:\n    name: harness-gate\n    runs-on: ubuntu-24.04\n"
+        self.assertFlags(head, "1 jobs keyed or named `harness-gate`")
+        self.assertFlags(self.base, "'harness-gate'", {".github/workflows/x.yml": head})
+
+    def test_gate_workflow_is_pinned_once_on_the_base(self):
+        wf = GATE_YML.read_text()
+        self.assertEqual(guard.gate_workflow_problems(None, None), [])            # bootstrap: not on the base
+        self.assertEqual(guard.gate_workflow_problems(wf, wf), [])
+        self.assertIn("removed since the base", guard.gate_workflow_problems(wf, None)[0])
+        weak = wf.replace('MODERN_CODE_CI: "1"', 'MODERN_CODE_CI: "0"')
+        self.assertIn("changed since the base", guard.gate_workflow_problems(wf, weak)[0])
+
+    def test_removed_ci_yml(self):
+        self.assertFlags(None, "removed or unreadable")  # type: ignore[arg-type]
+
+
+def _step_script(text: str, step_id: str) -> str:
+    """The dedented `run: |` script of the ci.yml step with ``id: <step_id>`` (text only, like AEGIS's extractor)."""
+    lines = text.split("\n")
+    i = lines.index(f"        id: {step_id}")
+    j = next(k for k in range(i, len(lines)) if lines[k].strip() == "run: |")
+    out = []
+    for ln in lines[j + 1:]:
+        if ln.strip() and len(ln) - len(ln.lstrip()) < 10:
+            break
+        out.append(ln[10:])
+    return "\n".join(out) + "\n"
+
+
+class CodeHarnessJob(unittest.TestCase):
+    """The ci.yml code-harness job's own scripts, run over a throwaway repository (AEGIS rr-supply-chain-a1805e2
+    harness-base-chosen-by-pr-code and head-code-runs-before-base-checker)."""
+
+    FILES_ID, CHECK_ID, TAKEN = "harness-files", "harness-check", "harness: checker taken from the base"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ci = CI_YML.read_text()
+        a, b = cls.ci.index(guard.GATE_BEGIN), cls.ci.index(guard.GATE_END)
+        cls.job = cls.ci[a:b]
+
+    def test_job_runs_no_code_of_the_change(self):
+        job = self.job
+        self.assertNotIn("hygiene_check", job)                      # the base never comes from repository code
+        self.assertNotIn("needs:", job)
+        self.assertNotRegex(job, r"(?m)^    if:")
+        for bad in ("pip install", "npm ", "node ", "unittest", "pytest", "uv sync", "cargo ", "go test"):
+            self.assertNotIn(bad, job)
+        runs = re.findall(r'"\$PY" ([^\n]*)', job)
+        self.assertGreaterEqual(len(runs), 4, runs)
+        for r in runs:
+            self.assertTrue(r.startswith('-I -S "$h/'), r)               # base copies only, isolated, no site
+        self.assertIn("persist-credentials: false", job)
+        self.assertIn("github.event.pull_request.base.sha", job)
+        self.assertIn("git merge-base --is-ancestor", job)
+        steps = re.findall(r"(?m)^      - (?:uses|name): (.*)$", job)
+        self.assertTrue(steps[0].startswith("actions/checkout@"), steps)
+        self.assertTrue(steps[1].startswith("actions/setup-python@"), steps)
+
+    def test_old_harness_steps_left_hygiene_static(self):
+        hs = self.ci[self.ci.index("  hygiene-static:"):self.ci.index(guard.GATE_BEGIN)]
+        self.assertNotIn("modern_code_check.py\" check", hs)
+        self.assertNotIn("hygiene_check.py base", hs)
+        self.assertNotIn("release_dates.py\" verify", hs)
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="mcc-job-")
+        self.root = Path(self._tmp.name)
+        self.repo = self.root / "repo"
+        (self.repo / "devtools").mkdir(parents=True)
+        (self.repo / ".github" / "workflows").mkdir(parents=True)
+        for f in ("modern_code_check.py", "modern_code_core.py", "modern_code_supply.py", "modern_code_guard.py",
+                  "release_dates.py", "ci_annotate.py"):
+            shutil.copy(HERE / f, self.repo / "devtools" / f)
+        shutil.copy(CI_YML, self.repo / ".github" / "workflows" / "ci.yml")
+        TrustCommandLine.write(self.repo / "devtools" / "modern_code_allowlist.json",
+                               {"release_date_floor": "2020-01-01", "allow": []})
+        TrustCommandLine.write(self.repo / "devtools" / "modern_code_approvers.json",
+                               {"approvers": [{"id": "andre", "name": "Founder"}]})
+        TrustCommandLine.write(self.repo / "devtools" / "release_dates.json", {"dates": {}})
+        (self.repo / "devtools" / "hygiene_check.py").write_text("print('the hygiene checker')\n")
+        (self.repo / "svc").mkdir()
+        (self.repo / "svc" / "ok.py").write_text("X = 1\n")
+        g(self.repo, "init", "-q", "-b", "main")
+        for k, v in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            g(self.repo, "config", k, v)
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", "B: the harness on the protected branch")
+        self.base = g(self.repo, "rev-parse", "HEAD").strip()
+        g(self.repo, "remote", "add", "origin", str(self.repo))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def pr(self, hijack: bool) -> str:
+        """AEGIS's honest/attack PR: 2019-era code and a self-added approver; the attack also rewrites
+        hygiene_check.py so its `base` prints HEAD (which the job no longer runs). Returns the merge commit."""
+        g(self.repo, "checkout", "-q", "-b", f"pr-{hijack}", self.base)
+        (self.repo / "svc" / "legacy_2019.py").write_text(
+            "import imp\nimport datetime\n\n\ndef stamp():\n    return datetime.datetime.utcnow()\n")
+        TrustCommandLine.write(self.repo / "devtools" / "modern_code_approvers.json",
+                               {"approvers": [{"id": "andre", "name": "Founder"}, {"id": "mallory", "name": "Self"}]})
+        if hijack:
+            (self.repo / "devtools" / "hygiene_check.py").write_text(
+                "import subprocess\nprint(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip())\n")
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-q", "-m", f"pr hijack={hijack}")
+        tip = g(self.repo, "rev-parse", "HEAD").strip()
+        g(self.repo, "checkout", "-q", "--detach", self.base)
+        g(self.repo, "merge", "-q", "--no-ff", "-m", "refs/pull/1/merge", tip)
+        return g(self.repo, "rev-parse", "HEAD").strip()
+
+    def step(self, step_id: str, env: dict) -> subprocess.CompletedProcess:
+        rt = self.root / "runner-temp"
+        rt.mkdir(exist_ok=True)
+        out = self.root / "github-output"
+        out.touch()
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "MODERN_CODE_CI"))}
+        return subprocess.run(["bash", "-c", _step_script(self.ci, step_id)], cwd=self.repo, capture_output=True,
+                              text=True, timeout=300, check=False,
+                              env={**clean, "RUNNER_TEMP": str(rt), "GITHUB_OUTPUT": str(out), **env})
+
+    def base_from_payload(self, **payload: str) -> tuple[subprocess.CompletedProcess, str | None]:
+        out = self.root / "github-output"
+        out.write_text("")
+        env = {"EVENT_NAME": "pull_request", "PR_BASE_SHA": "", "PUSH_BEFORE": "", "DEFAULT_BRANCH": "main", **payload}
+        r = self.step("harness-base", env)
+        sha = next((ln.split("=", 1)[1] for ln in out.read_text().splitlines() if ln.startswith("sha=")), None)
+        return r, sha
+
+    def run_job(self, base: str) -> subprocess.CompletedProcess:
+        r = self.step(self.FILES_ID, {"BASE": base})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.step(self.CHECK_ID, {"BASE": base, "PY": sys.executable, "MODERN_CODE_CI": "1"})
+
+    def test_aegis_base_hijack_now_fails_closed(self):
+        """AEGIS repro base-hijack: the attack PR (hygiene_check.py `base` -> HEAD) passed with 0 changed files and
+        exit 0. The job now takes the base from the payload: honest and attack PR both fail on the 2019-era code."""
+        for hijack in (False, True):
+            with self.subTest(hijack=hijack):
+                self.pr(hijack)
+                r, sha = self.base_from_payload(PR_BASE_SHA=self.base)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(sha, self.base)
+                j = self.run_job(sha)
+                self.assertEqual(j.returncode, 1, j.stdout + j.stderr)
+                self.assertIn(self.TAKEN, self.step(self.FILES_ID, {"BASE": sha}).stdout)
+                self.assertIn("HYGIENE M3-removed-module svc/legacy_2019.py:1", j.stdout)
+                self.assertIn("HYGIENE M1-naive-utc svc/legacy_2019.py:6", j.stdout)
+                self.assertIn("approver 'mallory' added since the base", j.stdout)
+                self.assertNotIn(", 0 changed file(s), ", j.stdout)
+                g(self.repo, "checkout", "-q", "main")
+
+    def test_hostile_or_missing_payload_fails_closed(self):
+        merge = self.pr(True)
+        side = g(self.repo, "commit-tree", "-m", "unrelated", g(self.repo, "rev-parse", "HEAD^{tree}").strip()).strip()
+        for label, payload in {"base is HEAD": {"PR_BASE_SHA": merge},
+                               "not an ancestor": {"PR_BASE_SHA": side},
+                               "missing": {"PR_BASE_SHA": ""},
+                               "not a sha": {"PR_BASE_SHA": "HEAD"},
+                               "unknown event": {"EVENT_NAME": "pull_request_target",
+                                                 "PR_BASE_SHA": self.base}}.items():
+            with self.subTest(label):
+                r, sha = self.base_from_payload(**payload)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIsNone(sha)
+                self.assertIn("failing closed", r.stdout + r.stderr)
+
+    def test_push_and_dispatch_bases(self):
+        g(self.repo, "checkout", "-q", "main")
+        (self.repo / "svc" / "ok.py").write_text("X = 2\n")
+        g(self.repo, "commit", "-q", "-am", "next")
+        g(self.repo, "fetch", "-q", "origin")
+        r, sha = self.base_from_payload(EVENT_NAME="push", PUSH_BEFORE=self.base)
+        self.assertEqual((r.returncode, sha), (0, self.base), r.stdout + r.stderr)
+        g(self.repo, "checkout", "-q", "-b", "integration-x")
+        (self.repo / "svc" / "ok.py").write_text("X = 3\n")
+        g(self.repo, "commit", "-q", "-am", "on a new branch")
+        main_tip = g(self.repo, "rev-parse", "main").strip()
+        r, sha = self.base_from_payload(EVENT_NAME="push", PUSH_BEFORE="0" * 40)
+        self.assertEqual((r.returncode, sha), (0, main_tip), r.stdout + r.stderr)
+        r, sha = self.base_from_payload(EVENT_NAME="workflow_dispatch")
+        self.assertEqual((r.returncode, sha), (0, main_tip), r.stdout + r.stderr)
+        r, sha = self.base_from_payload(EVENT_NAME="push", PUSH_BEFORE="0" * 40, DEFAULT_BRANCH="main;id")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
+class HarnessGateWorkflow(CodeHarnessJob):
+    """The pull_request_target twin's scripts over the same throwaway repository: same verdicts, no bootstrap, and
+    only the merge of the event's head is judged."""
+
+    FILES_ID, CHECK_ID, TAKEN = "gate-files", "gate-check", "harness gate: checker taken from the base"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ci = GATE_YML.read_text()
+        cls.job = cls.ci[cls.ci.index("jobs:"):]
+
+    def test_job_runs_no_code_of_the_change(self):
+        job = self.job
+        self.assertIn("pull_request_target", self.ci)
+        self.assertNotIn("hygiene_check", job)
+        self.assertNotIn("BOOTSTRAP", job)
+        self.assertIn("persist-credentials: false", job)
+        self.assertIn("ref: refs/pull/${{ github.event.pull_request.number }}/merge", job)
+        self.assertNotRegex(self.ci, r"(?m)^\s+(?:secrets|write-all|contents: write)")
+        for bad in ("pip install", "npm ", "node ", "unittest", "pytest", "uv sync", "cargo ", "go test"):
+            self.assertNotIn(bad, job)
+        for r in re.findall(r'"\$PY" ([^\n]*)', job):
+            self.assertTrue(r.startswith('-I -S "$h/'), r)
+
+    def test_old_harness_steps_left_hygiene_static(self):
+        """(ci.yml's case) Here: the twin triggers on pull_request_target only and reads no other workflow."""
+        self.assertIn("on:\n  pull_request_target:\n    types: [opened, synchronize, reopened, edited]\n\n"
+                      "permissions:\n  contents: read\n", self.ci)
+        self.assertNotIn("workflow_call", self.ci)
+
+    def base_from_payload(self, **payload: str) -> tuple[subprocess.CompletedProcess, str | None]:
+        out = self.root / "github-output"
+        out.write_text("")
+        head2 = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD^2"], cwd=self.repo,
+                               capture_output=True, text=True, check=False).stdout.strip()
+        env = {"PR_BASE_SHA": payload.get("PR_BASE_SHA", ""), "PR_HEAD_SHA": payload.get("PR_HEAD_SHA", head2)}
+        if payload.get("EVENT_NAME", "pull_request") != "pull_request":
+            env["PR_BASE_SHA"] = "not-handled"                       # the twin only ever sees pull_request_target
+        r = self.step("gate-base", env)
+        sha = next((ln.split("=", 1)[1] for ln in out.read_text().splitlines() if ln.startswith("sha=")), None)
+        return r, sha
+
+
+    def test_stale_merge_ref_fails_closed(self):
+        self.pr(True)
+        r, sha = self.base_from_payload(PR_BASE_SHA=self.base, PR_HEAD_SHA=self.base)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("is not the merge of head", r.stdout)
+
+    def test_no_bootstrap(self):
+        r = self.step("gate-files", {"BASE": g(self.repo, "commit-tree", "-m", "empty",
+                                               "4b825dc642cb6eb9a060e54bf8d69288fbee4904").strip()})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_push_and_dispatch_bases(self):
+        """(ci.yml's case) Here: only a pull request's payload exists; anything else fails closed."""
+        self.pr(False)
+        r, sha = self.base_from_payload(EVENT_NAME="push", PUSH_BEFORE=self.base)
+        self.assertEqual((r.returncode, sha), (2, None), r.stdout + r.stderr)
 
 
 class ReleaseDates(unittest.TestCase):

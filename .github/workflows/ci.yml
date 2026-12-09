@@ -1123,60 +1123,134 @@ jobs:
           python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/test-modern-supply.log" --code "$code" \
             --suite "devtools:test_modern_code_supply"
           exit "$code"
-      - name: 2026 code harness (M rules; run FROM THE BASE commit; changed code clean, debt and trust only shrink)
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # The 2026 code harness (Lane G; harness-4 round, AEGIS rr-supply-chain-a1805e2). A job of its own that runs BEFORE
+  # and WITHOUT any code of the change: no test, no node, no pip install, no repository script. The base commit comes
+  # from the event payload (pull_request.base.sha; a push's `before`; for a new branch or a dispatch the merge base
+  # with the default branch), is fetched here by git, and must be a proper ancestor of the checked-out commit. The
+  # checker, its companions, release_dates.py and ci_annotate.py are taken from THAT commit (`git show`) and run with
+  # `python -I -S` (no site-packages, no .pth, no PYTHON* variables, no script directory on sys.path). The base
+  # checker also fails a change that edits anything between the two gate markers, the top-level on/env/defaults/
+  # permissions blocks, or the `required` job's dependency on this job (devtools/modern_code_guard.py); docs/ci.md
+  # "2026 code harness". Self-tests of the harness run in hygiene-static (they execute the change's code).
+  # ---------------------------------------------------------------------------------------------------------------
+  # >>> code-harness gate (pinned: the base checker fails a change to anything up to the end marker)
+  code-harness:
+    name: code-harness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: harness-python
+        with:
+          python-version: "3.13"
+      - name: Harness base commit from the event payload (git only; no code of the change runs)
+        id: harness-base
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          REF: ${{ github.ref }}
-          MODERN_CODE_CI: "1"   # fail closed: undated pins fail; no approvers file at the base -> no approval counts
-        run: |
-          set +e
-          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
-          if [ -z "$sha" ]; then echo "no base commit resolved; failing closed"; exit 2; fi
-          # The checker that judges a change must not be the change's own copy (AEGIS rr-supply-chain-8bff96a): take
-          # devtools/modern_code_*.py from the base commit into a directory of their own and run them over this tree.
-          h="$RUNNER_TEMP/harness-base"; mkdir -p "$h"
-          if git cat-file -e "$sha:devtools/modern_code_check.py" 2>/dev/null; then
-            for f in modern_code_check.py modern_code_core.py modern_code_supply.py modern_code_guard.py; do
-              git cat-file -e "$sha:devtools/$f" 2>/dev/null && git show "$sha:devtools/$f" > "$h/$f"
-            done
-            echo "harness: checker taken from the base ${sha:0:12}, not from this change"
-          else
-            echo "::warning::harness BOOTSTRAP: the base ${sha:0:12} has no devtools/modern_code_check.py, so this run uses the change's own copy; review devtools/ by hand"
-            cp devtools/modern_code_check.py devtools/modern_code_core.py devtools/modern_code_supply.py devtools/modern_code_guard.py "$h/"
-          fi
-          python3 -I "$h/modern_code_check.py" check --repo . --base "$sha" --strict-allowlist 2>&1 | tee "$RUNNER_TEMP/modern-code.log"
-          code=${PIPESTATUS[0]}
-          python3 devtools/ci_annotate.py --log "$RUNNER_TEMP/modern-code.log" --code "$code" --suite "harness:modern"
-          python3 -I "$h/modern_code_check.py" report --repo . --summary-only
-          exit "$code"
-      - name: Release dates added to devtools/release_dates.json since the base match the registries (network)
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          sha=$(python3 -I devtools/hygiene_check.py base --event "$EVENT_NAME" --before "$PUSH_BEFORE" --pr-base "$PR_BASE" --ref "$REF")
-          if [ -z "$sha" ]; then echo "no base commit resolved; failing closed"; exit 2; fi
-          if git cat-file -e "$sha:devtools/release_dates.py" 2>/dev/null; then
-            h="$RUNNER_TEMP/release-dates-base"; mkdir -p "$h"
-            for f in release_dates.py modern_code_check.py modern_code_core.py modern_code_supply.py modern_code_guard.py; do
-              git show "$sha:devtools/$f" > "$h/$f"
+          fail() { echo "::error::harness base: $*; failing closed"; exit 2; }
+          is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]] && [ "$1" != 0000000000000000000000000000000000000000 ]; }
+          have() { git cat-file -e "$1^{commit}" 2>/dev/null; }
+          get() { have "$1" || git fetch --no-tags --quiet origin "$1" || true; have "$1"; }
+          default_tip() {
+            [[ "$DEFAULT_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "default branch name ${DEFAULT_BRANCH@Q} is not plain"
+            git fetch --no-tags --quiet origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH" \
+              || fail "cannot fetch the default branch $DEFAULT_BRANCH"
+            git rev-parse --verify --quiet "refs/remotes/origin/$DEFAULT_BRANCH^{commit}" || fail "no default branch tip"
+          }
+          head=$(git rev-parse --verify "HEAD^{commit}")
+          case "$EVENT_NAME" in
+            pull_request)
+              is_sha "$PR_BASE_SHA" || fail "pull_request.base.sha is missing"
+              get "$PR_BASE_SHA" || fail "cannot fetch pull_request.base.sha $PR_BASE_SHA"
+              base=$PR_BASE_SHA ;;
+            push)
+              if is_sha "$PUSH_BEFORE"; then
+                get "$PUSH_BEFORE" || fail "cannot fetch the previous tip $PUSH_BEFORE"
+                base=$PUSH_BEFORE
+              else
+                base=$(git merge-base "$head" "$(default_tip)") || fail "no merge base with $DEFAULT_BRANCH"
+              fi ;;
+            workflow_dispatch)
+              base=$(git merge-base "$head" "$(default_tip)") || fail "no merge base with $DEFAULT_BRANCH"
+              if [ "$base" = "$head" ]; then base=$(git rev-parse --verify "$head^1^{commit}") || fail "no parent"; fi ;;
+            *) fail "event ${EVENT_NAME@Q} is not handled" ;;
+          esac
+          [ "$base" != "$head" ] || fail "the base is the checked-out commit itself"
+          git merge-base --is-ancestor "$base" "$head" || fail "the base $base is not an ancestor of $head"
+          echo "harness base: $EVENT_NAME -> $base (checked-out commit $head)"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Harness files from the base commit (never the change's copy)
+        id: harness-files
+        shell: bash
+        env:
+          BASE: ${{ steps.harness-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          h="$RUNNER_TEMP/harness-base"; rm -rf "$h"; mkdir -p "$h"
+          files=(modern_code_check.py modern_code_core.py modern_code_supply.py modern_code_guard.py release_dates.py ci_annotate.py)
+          if git cat-file -e "$BASE:devtools/modern_code_check.py" 2>/dev/null; then
+            for f in "${files[@]}"; do
+              if git cat-file -e "$BASE:devtools/$f" 2>/dev/null; then git show "$BASE:devtools/$f" > "$h/$f"; fi
             done
+            echo "harness: checker taken from the base ${BASE:0:12}, not from this change"
           else
-            echo "::warning::release-dates BOOTSTRAP: the base has no devtools/release_dates.py; using the change's copy"
-            h=devtools
+            echo "::warning::harness BOOTSTRAP: the base ${BASE:0:12} has no devtools/modern_code_check.py, so this run uses the change's own copy; review devtools/ and this job by hand"
+            for f in "${files[@]}"; do
+              if [ -f "devtools/$f" ] && [ ! -L "devtools/$f" ]; then cp "devtools/$f" "$h/$f"; fi
+            done
           fi
-          python3 -I "$h/release_dates.py" verify --repo . --base "$sha"
+          ls -l "$h"
+      - name: 2026 code harness from the base commit (changed code clean, new pins dated, debt and trust only shrink)
+        id: harness-check
+        shell: bash
+        env:
+          BASE: ${{ steps.harness-base.outputs.sha }}
+          PY: ${{ steps.harness-python.outputs.python-path }}
+          MODERN_CODE_CI: "1"   # fail closed: a new undated pin fails; undated debt may not grow; no base approvers -> no approval counts
+        run: |
+          set +e
+          h="$RUNNER_TEMP/harness-base"
+          "$PY" -I -S "$h/modern_code_check.py" check --repo . --base "$BASE" --strict-allowlist 2>&1 | tee "$RUNNER_TEMP/modern-code.log"
+          code=${PIPESTATUS[0]}
+          if [ -f "$h/ci_annotate.py" ]; then
+            "$PY" -I -S "$h/ci_annotate.py" --log "$RUNNER_TEMP/modern-code.log" --code "$code" --suite "harness:modern"
+          fi
+          "$PY" -I -S "$h/modern_code_check.py" report --repo . --summary-only
+          exit "$code"
+      - name: Release dates added to devtools/release_dates.json since the base match the registries (network)
+        id: harness-release-dates
+        shell: bash
+        env:
+          BASE: ${{ steps.harness-base.outputs.sha }}
+          PY: ${{ steps.harness-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          h="$RUNNER_TEMP/harness-base"
+          if [ ! -f "$h/release_dates.py" ]; then
+            echo "::warning::release-dates: the base ${BASE:0:12} has no devtools/release_dates.py (bootstrap); nothing to verify with"
+            exit 0
+          fi
+          "$PY" -I -S "$h/release_dates.py" verify --repo . --base "$BASE"
+  # <<< code-harness gate
 
   # ---------------------------------------------------------------------------------------------------------------
   # The one check branch protection requires. A skipped upstream job (path filter said its inputs did not change)
-  # is fine; a failed or cancelled one is not.
+  # is fine; a failed or cancelled one is not. code-harness must have SUCCEEDED (it is never path-filtered; skipped
+  # would mean it did not run). The base checker fails a change that drops either of those two lines.
   # ---------------------------------------------------------------------------------------------------------------
   required:
     name: required
@@ -1198,6 +1272,7 @@ jobs:
       - secret-scan
       - hygiene-static
       - warroom
+      - code-harness
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1213,6 +1288,8 @@ jobs:
               print(f"{k:24s} {v['result']}")
           if needs["changes"]["result"] != "success":
               raise SystemExit("the changes job did not succeed; nothing downstream is trustworthy")
+          if needs["code-harness"]["result"] != "success":
+              raise SystemExit("code-harness (the 2026 code harness) did not succeed; skipped does not count")
           if bad:
               raise SystemExit(f"failed or cancelled: {bad}")
           print("all required jobs passed")

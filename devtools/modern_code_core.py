@@ -89,8 +89,9 @@ RULES: dict[str, Rule] = {r.rule_id: r for r in (
          "checked for every lock the repo ships from (uv.lock upload-time; requirements*.txt, Cargo.lock, "
          "package-lock.json and go.mod go/toolchain lines through devtools/release_dates.json)."),
     Rule("M41-date-unknown", ERROR, "A pinned release whose date is neither in uv.lock nor in the committed snapshot "
-         "devtools/release_dates.json cannot be held to the floor: a 2019 release would pass unseen. It fails in CI "
-         "(--ci / MODERN_CODE_CI=1, fail closed) and is a warning on a developer box (no network to look it up)."),
+         "devtools/release_dates.json cannot be held to the floor: a 2019 release would pass unseen. A pin ADDED or "
+         "CHANGED since the base with no date fails in every mode; pre-existing undated pins are warnings (until the "
+         "Q-G7 snapshot), and in CI (--ci / MODERN_CODE_CI=1) their number may not grow past the base's."),
     Rule("M42-image-digest", ERROR, "A Dockerfile FROM image named by tag (python:3.12-slim) is whatever the registry "
          "serves that day: a re-pushed or hijacked tag changes the shipped image with no diff. Pin @sha256:<digest> "
          "(a ${ARG} digest is accepted: the build passes it; an image that is wholly a build arg is not provable)."),

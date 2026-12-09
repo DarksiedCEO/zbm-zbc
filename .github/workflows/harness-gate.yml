@@ -1,0 +1,108 @@
+# The 2026 code harness gate (Lane G harness-4, AEGIS rr-supply-chain-a1805e2 "pr-can-unwire-its-own-gate").
+#
+# ci.yml's `code-harness` job runs the BASE commit's checker, but on `pull_request` GitHub runs the change's OWN copy
+# of ci.yml, so a change that deletes or edits that job (or the `required` job's dependency on it) also deletes the
+# run that would have refused it. This workflow is the same harness on `pull_request_target`: GitHub runs THIS file
+# as it is on the BASE branch, so a change cannot edit the run that judges it. The change's tree is checked out as
+# data only (refs/pull/<n>/merge, persist-credentials: false) and nothing from it is executed: git reads it, and the
+# BASE commit's devtools/modern_code_*.py, release_dates.py and ci_annotate.py (git show) read it under
+# `python -I -S`. The base checker also fails a change that edits this file or ci.yml's gate
+# (devtools/modern_code_guard.py). Token: contents read, no secrets used. There is no bootstrap: a base without the
+# checker fails closed (this file only exists on a base that has the harness).
+#
+# Branch protection must require the check `harness-gate` as well as `required` (docs/ci.md, "Branch protection";
+# PROPOSED for Andre, setting names UNVERIFIED).
+
+name: Harness gate
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  harness-gate:
+    name: harness-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: gate-python
+        with:
+          python-version: "3.13"
+      - name: Base commit from the event payload; the merge commit must be this head's (git only)
+        id: gate-base
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::harness gate: $*; failing closed"; exit 2; }
+          is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
+          is_sha "$PR_BASE_SHA" || fail "pull_request.base.sha is missing"
+          is_sha "$PR_HEAD_SHA" || fail "pull_request.head.sha is missing"
+          head=$(git rev-parse --verify "HEAD^{commit}")
+          git cat-file -e "$PR_BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --quiet origin "$PR_BASE_SHA" \
+            || fail "cannot fetch pull_request.base.sha $PR_BASE_SHA"
+          # refs/pull/<n>/merge is recomputed asynchronously: judge only the merge of THIS head (re-run otherwise)
+          [ "$(git rev-parse --verify --quiet "$head^2" || true)" = "$PR_HEAD_SHA" ] \
+            || fail "refs/pull/<n>/merge ($head) is not the merge of head $PR_HEAD_SHA (stale or conflicting); re-run"
+          [ "$PR_BASE_SHA" != "$head" ] || fail "the base is the checked-out commit itself"
+          git merge-base --is-ancestor "$PR_BASE_SHA" "$head" || fail "the base $PR_BASE_SHA is not an ancestor of $head"
+          echo "harness gate base: $PR_BASE_SHA (merge $head of head $PR_HEAD_SHA)"
+          echo "sha=$PR_BASE_SHA" >> "$GITHUB_OUTPUT"
+      - name: Harness files from the base commit (no bootstrap)
+        id: gate-files
+        shell: bash
+        env:
+          BASE: ${{ steps.gate-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          h="$RUNNER_TEMP/harness-base"; rm -rf "$h"; mkdir -p "$h"
+          for f in modern_code_check.py modern_code_core.py modern_code_supply.py modern_code_guard.py; do
+            git cat-file -e "$BASE:devtools/$f" 2>/dev/null || { echo "::error::the base has no devtools/$f; failing closed"; exit 2; }
+            git show "$BASE:devtools/$f" > "$h/$f"
+          done
+          for f in release_dates.py ci_annotate.py; do
+            if git cat-file -e "$BASE:devtools/$f" 2>/dev/null; then git show "$BASE:devtools/$f" > "$h/$f"; fi
+          done
+          echo "harness gate: checker taken from the base ${BASE:0:12}"
+      - name: 2026 code harness from the base commit (strict, CI mode)
+        id: gate-check
+        shell: bash
+        env:
+          BASE: ${{ steps.gate-base.outputs.sha }}
+          PY: ${{ steps.gate-python.outputs.python-path }}
+          MODERN_CODE_CI: "1"
+        run: |
+          set +e
+          h="$RUNNER_TEMP/harness-base"
+          "$PY" -I -S "$h/modern_code_check.py" check --repo . --base "$BASE" --strict-allowlist 2>&1 | tee "$RUNNER_TEMP/modern-code.log"
+          code=${PIPESTATUS[0]}
+          if [ -f "$h/ci_annotate.py" ]; then
+            "$PY" -I -S "$h/ci_annotate.py" --log "$RUNNER_TEMP/modern-code.log" --code "$code" --suite "harness:gate"
+          fi
+          exit "$code"
+      - name: Release dates added since the base match the registries (network)
+        id: gate-release-dates
+        shell: bash
+        env:
+          BASE: ${{ steps.gate-base.outputs.sha }}
+          PY: ${{ steps.gate-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          h="$RUNNER_TEMP/harness-base"
+          [ -f "$h/release_dates.py" ] || { echo "::error::the base has no devtools/release_dates.py; failing closed"; exit 2; }
+          "$PY" -I -S "$h/release_dates.py" verify --repo . --base "$BASE"

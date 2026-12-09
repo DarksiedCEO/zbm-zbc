@@ -25,7 +25,24 @@ GitHub → repository **Settings → Branches → Add branch ruleset** (or a cla
 5. Block force pushes and deletions of `main` (on by default in a ruleset; tick them in a classic rule).
 
 The `required` job runs `if: always()`, so it reports even when upstream jobs are skipped or failed; branch
-protection sees a single check name regardless of which matrix entries ran.
+protection sees a single check name regardless of which matrix entries ran. It needs `code-harness` and fails unless
+that job SUCCEEDED (skipped does not count); the base checker fails any change that drops either line.
+
+**The 2026 code harness needs these settings (harness-4, Dec 9 2026). PROPOSED for Andre; none is set or verified
+from here.** A change edits `.github/workflows/ci.yml` and GitHub runs the change's copy on `pull_request`, so the
+harness gate (devtools/modern_code_guard.py) can only refuse a change that removes or weakens it if the check it
+reports through is required. The setting names below are as remembered from GitHub's UI and are UNVERIFIED (not read
+from GitHub's docs or the repository's settings page in this round):
+
+- Ruleset (or classic rule) on `main` and on `integration-**`: "Require status checks to pass" with the checks
+  **`required`** AND **`harness-gate`** (`.github/workflows/harness-gate.yml`, below), and, if the UI offers it, the check's source pinned to the GitHub Actions app ("Select the source" /
+  expected source: GitHub Actions) so a check of the same name from another app cannot satisfy it. UNVERIFIED.
+- "Require branches to be up to date before merging" (the check ran on the merge result). UNVERIFIED.
+- "Do not allow bypassing the above settings" / an empty Bypass list. UNVERIFIED.
+- "Require review from Code Owners" with a CODEOWNERS entry for `/.github/workflows/`, `/devtools/modern_code_*`,
+  `/devtools/release_dates*` and `/devtools/ci_annotate.py` owned by Andre's account. UNVERIFIED; needs his account.
+- Settings → Actions → General → "Workflow permissions": read repository contents (the workflows already declare
+  `permissions: contents: read`; a workflow a change adds would otherwise get the repository default). UNVERIFIED.
 
 ## How path filtering works
 
@@ -120,9 +137,10 @@ install stable`, which floats with the stable channel (scout C3-12; a new stable
 | `audit-rust` | `cargo install cargo-audit --locked --version 0.22.2` → `cargo audit` | no RustSec advisory against `Cargo.lock` (70 crates). |
 | `audit-node` | `npm audit --audit-level=high` | no high or critical advisory against `package-lock.json`. |
 | `secret-scan` | gitleaks 8.30.1 release binary (sha256 `551f6fc8…` verified before use) → `gitleaks git --no-banner --redact --exit-code 1 --config .gitleaks.toml .` over the full history | no secret in any commit. `.gitleaks.toml` allowlists exact strings only: four (two fake `AKIA…` shapes, one fake token, one fake cued password) that onboarding-py's redaction tests use as inputs, two fake Stripe test-key shapes used by finance-py's simulated Stripe, the retired test-only PII hash key still in sales-py's history (`tests/helpers.py`, replaced in 6072160), and the fake tax id still in bizdev-py's history (`tests/test_aegis_r1.py` in 22fe413, built from parts since); it exempts no file and no path. |
-| `hygiene-static` | Python 3.13 (setup-python) + `pip install pytest==9.1.1` (the services' pin; the self-test drives a planted pytest suite through the plugin) → `python -B -m unittest devtools/test_hygiene_check.py` (and `devtools/test_ci_docker_args.py`, `devtools/test_deploy_config.py` — the Railway Dockerfiles, lock, entrypoint, IaC, CI job and `docs/deploy/railway.md` agree, including every environment variable the deployed code reads —, `devtools/test_ci_annotate.py`; `-B`: no `devtools/__pycache__/` left in a developer's checkout, F-11) → `python devtools/hygiene_check.py lint --strict-allowlist` → `python devtools/hygiene_check.py counts --check` | the checker's self-test (each rule fails on a planted violation in a throwaway repository, the clean probe passes), then the static hygiene rules over the whole tree (below), then one well-formed row per suite in `docs/test-counts.md` (a format check: the counts there are an informational snapshot, ADR 0054); then the 2026 code harness (`devtools/test_modern_code_check.py` and `devtools/test_modern_code_supply.py`, then the BASE commit's `devtools/modern_code_*.py` run as `check --base <the hygiene base> --strict-allowlist` with `MODERN_CODE_CI=1`, then `devtools/release_dates.py verify` (network), section below); always runs. |
+| `hygiene-static` | Python 3.13 (setup-python) + `pip install pytest==9.1.1` (the services' pin; the self-test drives a planted pytest suite through the plugin) → `python -B -m unittest devtools/test_hygiene_check.py` (and `devtools/test_ci_docker_args.py`, `devtools/test_deploy_config.py` — the Railway Dockerfiles, lock, entrypoint, IaC, CI job and `docs/deploy/railway.md` agree, including every environment variable the deployed code reads —, `devtools/test_ci_annotate.py`; `-B`: no `devtools/__pycache__/` left in a developer's checkout, F-11) → `python devtools/hygiene_check.py lint --strict-allowlist` → `python devtools/hygiene_check.py counts --check` | the checker's self-test (each rule fails on a planted violation in a throwaway repository, the clean probe passes), then the static hygiene rules over the whole tree (below), then one well-formed row per suite in `docs/test-counts.md` (a format check: the counts there are an informational snapshot, ADR 0054); then the 2026 code harness's self-tests (`devtools/test_modern_code_check.py` and `devtools/test_modern_code_supply.py`; the harness itself runs in `code-harness`, below); always runs. |
 | `warroom` | Python 3.13 + the pinned requirements of service-py, sales-py, verification-py, clipper-network-py, onboarding-py, seo-py and ooh-py → `python -B -m unittest devtools/test_warroom.py` → `python devtools/warroom/run.py --all --seed 1 --out $RUNNER_TEMP/warroom` under the hygiene check (`--kind none`) | the war room launch gate (ADR 0018): every seeded public-facing department, driven through its own in-process harness in a sealed sandbox with its scenario library, seeded chaos variants and the replay library, holds every MUST invariant (a triaged known failure in `devtools/warroom/findings.md` excepted) and no case ERRORs; the engine's own self-test passes first. Runs when the Python cluster or a shared path changed. |
-| `required` | reads the result of every job above | one green check for branch protection; red if any job failed or was cancelled; a job skipped by the path filter is fine. |
+| `code-harness` | checkout (`persist-credentials: false`) + setup-python 3.13 → the base commit from the event payload (git only) → `git show <base>:devtools/{modern_code_*,release_dates,ci_annotate}.py` → `python -I -S <copy>/modern_code_check.py check --repo . --base <base> --strict-allowlist` with `MODERN_CODE_CI=1` → `release_dates.py verify` (network) | the 2026 code harness, judged by the BASE commit's checker, before and without any code of the change (section "2026 code harness"); never path-filtered; always runs. |
+| `required` | reads the result of every job above | one green check for branch protection; red if any job failed or was cancelled; a job skipped by the path filter is fine, except `code-harness`, which must have succeeded. |
 
 ## Pins
 
@@ -289,9 +307,19 @@ image) and every other requirements*.txt, `Cargo.lock` (crates.io packages), `pa
 packages) and the `go`/`toolchain` lines of `go.mod`. Release dates come from `uv.lock` (upload-time, in the tree) or
 from `devtools/release_dates.json`, a snapshot only `devtools/release_dates.py generate` writes, in the manual
 `release-dates` workflow (network, read-only token; a human commits its output from the job summary). A pin with no
-date is M41-date-unknown: a failure in CI (`--ci` / `MODERN_CODE_CI=1`: fail closed), a warning on a developer box
-(`check` only; `report` keeps one info line per file). Dates cannot be known offline for a pin the snapshot lacks; the
-snapshot is empty until that workflow first runs, so **CI's harness step fails on every undated pin until then**.
+date is M41-date-unknown (`report` keeps one info line per file). Harness-4 (AEGIS rr-supply-chain-a1805e2):
+
+- A pin ADDED or CHANGED since the base (by file, name and version against the base version of its file, so a
+  `Cargo.lock` version bump counts although its name line did not change) with no date FAILS in every mode: on a
+  developer box, in Lane CI (local mode) and in CI. `requests==2.22.0` (2019) added to a requirements file is exit 1.
+  Not allowlistable. Lock kinds: requirements*.txt, pyproject.toml, uv.lock, Cargo.lock, package-lock.json, go.mod.
+- Pre-existing undated pins (159 on Dec 9 2026: the snapshot is empty) are warnings, printed for changed files, so an
+  honest change is not red. In CI mode (`--ci` / `MODERN_CODE_CI=1`) they are a RATCHET: the number of undated pins in
+  the tree may not exceed the base tree's (a snapshot date removed or a uv.lock date dropped fails). This holds until
+  the Q-G7 snapshot is generated and committed (release-dates workflow, Andre); then the count is 0 and stays 0.
+- A date ADDED to the snapshot by the change is unverified offline; CI re-fetches it (`release_dates.py verify`, the
+  BASE copy). Lane CI pins the snapshot (a lane cannot edit it). A `uv.lock` upload-time is the change's own data
+  and is not re-verified anywhere yet (residual, stated).
 Docker image dates are not checked (a registry manifest lookup; not implemented); M42 requires every Dockerfile `FROM`
 to carry `@sha256:<digest>` (`@sha256:${ARG}` is accepted: the build passes the digest; an image that is wholly a
 build arg without a default is not). Warnings (not failures until the founder rules): M43 a Rust toolchain by channel
@@ -316,14 +344,55 @@ change could set `release_date_floor` to null, and CI ran the change's own copy 
 - `devtools/release_dates.json`: a date changed or removed since the base fails; added dates are re-fetched by the
   `release_dates.py verify --base <sha>` step.
 - CI runs `devtools/modern_code_check.py` and its companions **from the base commit** (`git show
-  <base>:devtools/<file>` into `$RUNNER_TEMP/harness-base`, run with `python3 -I` over the checkout), so a change to
-  the checker is judged by the checker it replaces. When the base has no harness (first merge) the step warns
-  `harness BOOTSTRAP` and runs the change's own copy: that merge needs a human review of `devtools/`. The checker loads
-  its companions by path from its own directory (never `sys.path`) and exits 2 when one is missing.
+  <base>:devtools/<file>` into `$RUNNER_TEMP/harness-base`), so a change to the checker is judged by the checker it
+  replaces. When the base has no harness (first merge) the job warns `harness BOOTSTRAP` and runs the change's own
+  copy: that merge needs a human review of `devtools/` and of the `code-harness` job. The checker loads its companions
+  by path from its own directory (never `sys.path`) and exits 2 when one is missing.
+
+Harness-4 (AEGIS rr-supply-chain-a1805e2, three HIGH and two REVIEW findings):
+
+- **The base never comes from the change's code.** The `code-harness` job resolves it in the workflow from the event
+  payload: `github.event.pull_request.base.sha` for a pull request; `github.event.before` for a push (a new branch:
+  the merge base with the default branch's tip, fetched by name); for `workflow_dispatch` the merge base with the
+  default branch (its first parent when dispatched on the default branch itself). It is fetched by git if missing and
+  must be a PROPER ancestor of the checked-out commit (not HEAD itself); anything else, an unknown event included,
+  fails closed (exit 2). `devtools/hygiene_check.py` is not on this path (its `base` still serves the test-identity
+  steps of the other jobs, ADR 0054). Before: a change that edited `hygiene_check.py base` to print HEAD made the
+  checker diff the change against itself (0 changed files, exit 0).
+- **No code of the change runs before or in the harness job.** `code-harness` is its own job: checkout, setup-python,
+  then git and the base copies only, run with `python -I -S` (no site-packages and no `.pth`, which `-I` alone still
+  runs). The self-tests (`test_modern_code_*.py`, the change's code) stay in `hygiene-static`. `ci_annotate.py` is the
+  base's copy too.
+- **Trust files are regular files at fixed paths.** The allowlist, the approvers file and the snapshot are read at
+  HEAD only after `lstat` of every path component (a symlink anywhere, a directory or a device: exit 2), and at the base
+  only when `git ls-tree` says mode 100644/100755. The base allowlist is always `<base>:devtools/modern_code_allowlist.json`
+  (also with `--allowlist <file>` outside the repo, Lane CI), never where a HEAD path resolves. Before: a symlinked
+  allowlist made the comparison look for the TARGET at the base, find nothing and skip the floor check (exit 0).
+- **A change cannot remove or weaken its own gate.** `check --strict-allowlist` (the BASE copy) compares
+  `.github/workflows/ci.yml` with the base's once the base carries the pinned block between
+  `# >>> code-harness gate` and `# <<< code-harness gate`: the block must be byte-identical and be the `code-harness`
+  job under `jobs:`; the top-level `on:`, `env:`, `defaults:` and `permissions:` blocks must equal the base's (a
+  workflow `env:` such as `GIT_CONFIG_*` reaches the job); `required` must exist once, be `if: always()`, need
+  `code-harness`, fail unless it succeeded, and carry no `continue-on-error`; no other workflow file may define a job
+  keyed or named `required` or `code-harness`; `ci.yml` may not be a symlink; no duplicate top-level key. A change to
+  the gate therefore lands only by a human merging over that red check, like an approver. This holds only while
+  branch protection requires `required` (Branch protection, above: PROPOSED, UNVERIFIED).
+
+- **The run that judges a change is not the change's.** On `pull_request` GitHub runs the change's own ci.yml, so a
+  change that deletes or edits `code-harness` (an `|| true`, an `exit 0`) also deletes or edits the run that would
+  refuse it, and the in-workflow comparison above never fires. `.github/workflows/harness-gate.yml` is the same
+  harness on `pull_request_target`, which GitHub runs from the BASE branch's copy of the file: it checks out
+  `refs/pull/<n>/merge` as data (`persist-credentials: false`, token `contents: read`, no secrets), refuses a merge
+  ref that is not the merge of the event's head (stale) and has no bootstrap. Its base checker fails any change to
+  ci.yml's gate or to `harness-gate.yml` itself, and any other workflow that defines a job named `required`,
+  `code-harness` or `harness-gate` (a spoofed check name). It reports the check `harness-gate`, which branch protection
+  must require (PROPOSED, UNVERIFIED). The workflow exists only once this round lands on the base branch.
 
 What this does not do, stated plainly: it binds approvals to a short list a change cannot extend, not to a person.
-Anyone can type `andre: ...`; and a change can still edit `.github/workflows/ci.yml` itself (the workflow that runs
-on a pull request is the pull request's). PROPOSED, not built (each needs the founder's key or a repository setting):
+Anyone can type `andre: ...`. Until branch protection requires `harness-gate` (and `required`), nothing stops a merge
+over a red or missing check: those settings are Andre's (Branch protection, above). Whether GitHub blocks a merge
+when two check runs share the required name and one is green is not verified here; the guard makes the real one red
+in that case. PROPOSED, not built (each needs the founder's key or a repository setting):
 
 1. CODEOWNERS + branch protection "Require review from Code Owners": `/devtools/modern_code_*`, `/devtools/release_dates*`
    and `/.github/workflows/` owned by the founder's account, so the strings above only land with his review.
@@ -333,8 +402,7 @@ on a pull request is the pull request's). PROPOSED, not built (each needs the fo
    and CI checks it with `git -c gpg.ssh.allowedSignersFile=<base>:devtools/allowed_signers tag -v
    harness-approve-<sha>` (equivalently `ssh-keygen -Y verify -f allowed_signers -I <id> -n git -s <sig> < <msg>`),
    reading `allowed_signers` from the base like the approvers file.
-3. A `pull_request_target` gate workflow (base workflow, `contents: read`, no secrets, PR head checked out with
-   `persist-credentials: false` and only read as data) so the workflow that runs the base checker is also the base's.
+3. (Built in harness-4: `.github/workflows/harness-gate.yml`; it still needs the required-check setting.)
 
 ## Known behaviours worth knowing before you debug a red run
 

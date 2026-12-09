@@ -954,6 +954,8 @@ class Scan:
 
     findings: list[Finding] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
+    pins: list[Pin] = field(default_factory=list)
+    dates: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def check_text(rel: str, kind: str, text: str, read=lambda r: None) -> tuple[list[Finding], list[Pin]]:
@@ -1019,6 +1021,7 @@ def scan(repo: Path, floor: str | None, snapshot: dict[tuple[str, str], str] | N
         res.findings += f
         pins += p
     res.findings += check_release_floor(pins, dates, floor, texts)
+    res.pins, res.dates = pins, dates
     if unknown:
         res.findings += supply.unknown_dates(pins, dates, unknown == "error")
     res.findings += supply.check_go_skew(go_decls, [p for p in pins if p.name == "go"])
@@ -1204,13 +1207,12 @@ def base_allowlist(repo: Path, base: str, allow_path: Path) -> list[dict] | None
     return None if data is None else data["allow"]
 
 
-def base_allowlist_data(repo: Path, base: str, allow_path: Path) -> dict | None:
-    """The whole allowlist at ``base`` (None: not in the repo or absent there; malformed: an empty one with the
-    strictest floor, so a malformed base grants nothing and any floor at HEAD is not a lowering)."""
-    try:
-        rel = allow_path.resolve().relative_to(repo.resolve()).as_posix()
-    except ValueError:
-        return None
+def base_allowlist_data(repo: Path, base: str, allow_path: Path | None = None) -> dict | None:
+    """The whole allowlist at ``base``, always by its FIXED repo path (never where a HEAD path or symlink resolves:
+    AEGIS rr-supply-chain-a1805e2); a symlink or other non-regular entry there raises guard.TrustFileError. None:
+    absent at the base; malformed: an empty one with the strictest floor, so a malformed base grants nothing."""
+    rel = ALLOWLIST_REL
+    guard.check_base_regular(repo, base, rel)
     text = _base_reader(repo, base)(rel)
     if text is None:
         return None
@@ -1342,11 +1344,13 @@ def trust_inputs(repo: Path, base: str, ci: bool) -> tuple[set[str] | None, list
     snapshot dates changed or removed since the base). Approvers None: no approvers file at the base, outside CI
     (free-text approvals, the legacy behaviour); in CI an empty set (fail closed). Malformed files: exit 2."""
     read_base = _base_reader(repo, base)
+    for rel in (guard.APPROVERS_REL, supply.SNAPSHOT_REL):
+        guard.check_base_regular(repo, base, rel)         # TrustFileError: cmd_check fails closed
     try:
-        b_text, h_text = read_base(guard.APPROVERS_REL), _read_text(repo, guard.APPROVERS_REL)
+        b_text, h_text = read_base(guard.APPROVERS_REL), guard.regular_head_text(repo, guard.APPROVERS_REL)
         approvers = guard.parse_approvers(b_text, f"{base[:12]}:{guard.APPROVERS_REL}") if b_text else None
         head_ids = guard.parse_approvers(h_text, guard.APPROVERS_REL) if h_text else set()
-        s_base, s_head = read_base(supply.SNAPSHOT_REL), _read_text(repo, supply.SNAPSHOT_REL)
+        s_base, s_head = read_base(supply.SNAPSHOT_REL), guard.regular_head_text(repo, supply.SNAPSHOT_REL)
         snap_base = supply.parse_snapshot(s_base, f"{base[:12]}:{supply.SNAPSHOT_REL}") if s_base else None
         snap_head = supply.parse_snapshot(s_head, supply.SNAPSHOT_REL) if s_head else {}
     except (guard.ApproversError, supply.SnapshotError) as e:
@@ -1366,26 +1370,38 @@ def trust_inputs(repo: Path, base: str, ci: bool) -> tuple[set[str] | None, list
 def cmd_check(a: argparse.Namespace) -> int:
     """The ratchet (see the module docstring)."""
     repo = Path(a.repo).resolve()
-    allow_path = Path(a.allowlist).resolve() if a.allowlist else repo / ALLOWLIST_REL
-    allow = _load_or_exit(allow_path, required=True)
-    if allow is None:
+    try:
+        if a.allowlist and (Path(a.allowlist).is_symlink() or not Path(a.allowlist).is_file()):
+            raise guard.TrustFileError(f"{guard.TRUST_TAG} {a.allowlist}: --allowlist must be a regular file")
+        if not a.allowlist:
+            guard.regular_head_text(repo, ALLOWLIST_REL)   # refuse a symlinked allowlist before anything resolves
+        allow_path = Path(a.allowlist).resolve() if a.allowlist else repo / ALLOWLIST_REL
+        allow = _load_or_exit(allow_path, required=True)
+        if allow is None:
+            return 2
+        base = _resolve_base(repo, a.base)
+        ci = a.ci or os.environ.get("MODERN_CODE_CI") == "1"
+        approvers, trust_failures, snapshot, snap_failures = trust_inputs(repo, base, ci)
+        base_data = base_allowlist_data(repo, base) if a.strict_allowlist else None
+    except guard.TrustFileError as e:
+        print(f"{e}; failing closed")
         return 2
-    base = _resolve_base(repo, a.base)
-    ci = a.ci or os.environ.get("MODERN_CODE_CI") == "1"
-    approvers, trust_failures, snapshot, snap_failures = trust_inputs(repo, base, ci)
     entries, notes = guard.honoured(allow["allow"], approvers)
     for note in notes:
         print(f"modern_code_check: note: {note}")
     floor = a.release_floor if a.release_floor is not None else allow.get("release_date_floor")
-    res = scan(repo, floor or None, snapshot, "error" if ci else "warn")
+    res = scan(repo, floor or None, snapshot)
     lines, renames = changed_lines(repo, base)
     ch = Changes(lines, renames, base_counts(repo, base, set(lines), renames))
     failures, warnings, unused = judge(res.findings, entries, ch)
+    date_failures, date_warnings, date_note = supply.pin_dates(sys.modules[__name__], repo, base, res, ch, ci)
+    failures, warnings = failures + date_failures, warnings + date_warnings
+    print(date_note)
     if a.strict_allowlist:
-        base_data = base_allowlist_data(repo, base, allow_path)
+        failures += guard.workflow_gate(sys.modules[__name__], repo, base)
         if base_data is None:
-            print(f"modern_code_check: note: {ALLOWLIST_REL} is not in the base {base[:12]} (or is outside the "
-                  "repo): allowlist growth not checked")
+            print(f"modern_code_check: note: {ALLOWLIST_REL} is not in the base {base[:12]}: allowlist growth "
+                  "not checked (bootstrap)")
         failures += strict_allowlist_problems(allow["allow"], unused, base_data and base_data["allow"],
                                               ALLOWLIST_REL)
         failures += guard.allowlist_widening(base_data, allow, approvers, ALLOWLIST_REL)
