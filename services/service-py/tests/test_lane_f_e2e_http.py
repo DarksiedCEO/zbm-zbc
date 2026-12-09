@@ -504,3 +504,68 @@ def test_lane_f_e2e_disclosure_survives_restart_and_recording_still_needs_it(hs)
     h2.clock.advance(seconds=1)
     assert _may_record(h2, "call-7") is True
     assert _may_record(h2, "call-8") is False
+
+
+# ------------------------------------------------------------------------------------------- quiet hours over HTTP
+@pytest.mark.parametrize("utc, texted_now", [
+    ((2026, 11, 1, 9, 30, 0), False),       # 01:30 PST, the repeated hour of the fall-back day
+    ((2026, 11, 1, 15, 59, 59), False),     # 07:59:59 PST
+    ((2026, 11, 1, 16, 0, 0), True),        # 08:00:00 PST
+    ((2026, 11, 2, 4, 59, 29), True),       # 20:59:29 PST, the 30 s deadline lands before 21:00
+    ((2026, 11, 2, 4, 59, 31), False),      # 20:59:31 PST
+    ((2026, 3, 8, 14, 59, 59), False),      # 07:59:59 PDT on the spring-forward day
+    ((2026, 3, 8, 15, 0, 0), True),         # 08:00:00 PDT
+    ((2026, 3, 9, 4, 0, 0), False),         # 21:00 PDT
+])
+def test_lane_f_e2e_quiet_hours_at_dst_changes_and_the_deferred_text_goes_at_0800(hs, utc, texted_now):
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    hs.clock.at = datetime(*utc, tzinfo=timezone.utc)
+    r = _missed(hs)
+    assert r.status_code in (200, 201), r.text
+    assert len(_texts_to(hs, CALLER)) == (1 if texted_now else 0), r.json()
+    if not texted_now:
+        nb = r.json()["not_before"]
+        assert nb is not None, r.json()
+        local = datetime.fromtimestamp(nb, tz=ZoneInfo("America/Los_Angeles"))
+        assert (local.hour, local.minute, local.second) == (8, 0, 0), local
+        assert 0 < nb - hs.clock.at.timestamp() <= 11 * 3600 + 60
+        hs.clock.at = datetime.fromtimestamp(nb - 1, tz=timezone.utc)
+        _tick(hs)
+        assert _texts_to(hs, CALLER) == []                     # not one second early
+        hs.clock.at = datetime.fromtimestamp(nb, tz=timezone.utc)
+        _tick(hs)
+        assert len(_texts_to(hs, CALLER)) == 1
+
+
+# ------------------------------------------------------------------------------------------- each consent layer alone
+def test_lane_f_e2e_the_one_send_path_never_hands_an_opted_out_number_to_the_provider(hs):
+    """The send path is checked on its own (not only behind the text-back's own check)."""
+    _stop(hs, "STOP")
+    hs.clock.advance(seconds=1)
+    out = hs.svc.frontdesk.send(CLIENT, CALLER, "informational", "Sorry we missed your call. Reply STOP to opt out.",
+                                "direct-1", SMS_FROM, "textback")
+    assert out.decision == "block" and hs.sms_out.sent == [], out
+
+
+def test_lane_f_e2e_consent_state_reads_blocked_when_the_store_is_closed(hs):
+    hs.svc.frontdesk.log.close("test: disk error")
+    r = hs.get(f"{BASE}/consent/state", params={"client_id": CLIENT, "number": CALLER})
+    assert r.status_code in (200, 503), r.text
+    if r.status_code == 200:
+        assert r.json()["informational"]["decision"] == "block", r.json()
+    assert hs.svc.frontdesk.blocked(CLIENT, CALLER) is True
+
+
+@pytest.mark.parametrize("ahead", [1, 60, 600, 3000])
+def test_lane_f_e2e_an_opt_in_dated_in_the_future_never_outranks_a_stop(hs, ahead):
+    _stop(hs, "STOP")
+    hs.clock.advance(seconds=1)
+    r = hs.post(f"{BASE}/consent/events", {"event_id": rid(), "kind": "opt_in", "client_id": CLIENT, "number": CALLER,
+                                           "consent": "express_written", "source": "web_form",
+                                           "occurred_at": iso(hs.clock.now() + timedelta(seconds=ahead))},
+                caller="hub")
+    assert r.status_code >= 400, r.text
+    hs.clock.advance(seconds=1)
+    _missed(hs)
+    assert _texts_to(hs, CALLER) == []
