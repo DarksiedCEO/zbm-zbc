@@ -412,3 +412,14 @@ def test_route_needs_auth_and_refuses_bad_input(client):
         r = client.post(ROUTE, json=bad, headers=AUTH)
         assert r.status_code == 422, (bad, r.text)
     assert len(client.post(ROUTE, json={**body, "refunds": [rec, rec]}, headers=AUTH).json()["findings"]) == 1
+
+
+# ---- round 1 (tester findings /home/claude/briefs/refund-findings.md) --------------------------------------
+
+def test_rf1_one_order_counts_once_per_code_whatever_the_spellings():
+    def two(recs):
+        return [r.model_copy(update={"codes": [r.codes[0].upper(), r.codes[0].lower()]}) if r.codes else r
+                for r in recs]
+    assert ra.detect(two(_code_store(4, base_hits=0)), client_id="acme") == []       # 4 refunded orders, not 8
+    (f,) = ra.detect(two(_code_store(6)), client_id="acme")
+    assert "6 of 20 paid orders" in f.cause_description and "(10 of 100)" in f.cause_description

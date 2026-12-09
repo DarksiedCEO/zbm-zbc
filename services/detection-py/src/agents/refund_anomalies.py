@@ -257,11 +257,15 @@ def _code_findings(records: list[OrderRefundRecord], client_id: str, rules: Refu
         refunded = 1 if r.refunded_usd > 0 else 0
         store.total += 1
         store.hit += refunded
+        # RF-1 (tester, round 1): one order counts once per code, however many spellings of it the record lists
+        spellings: dict[str, set[str]] = {}
         for code in r.codes:
-            t = by_code.setdefault(code.casefold(), _Tally())
+            spellings.setdefault(code.casefold(), set()).add(code)
+        for key, written in spellings.items():
+            t = by_code.setdefault(key, _Tally())
             t.total += 1
             t.hit += refunded
-            t.spellings.add(code)
+            t.spellings |= written
     out: list[Finding] = []
     for key in sorted(by_code):
         t = by_code[key]
