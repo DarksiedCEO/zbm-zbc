@@ -688,3 +688,136 @@ def test_write_atomic_never_follows_a_planted_partial_symlink(tmp_path):
     assert target.read_bytes() == b"data\n" and not target.is_symlink()
     assert not victim.exists()
     assert (tmp_path / ".out.json.partial").is_symlink()
+
+
+# ---- AEGIS fix round 2 (Gremlin, 8c9e661): plan accepts only what the generator itself produces --------------------
+
+def _unsold_variant(store: dict) -> dict:
+    sold = {li["sku"] for o in store["orders"] for li in o["lineItems"]["nodes"]}
+    return next(v for p in store["products"] for v in p["variants"] if v["sku"] not in sold)
+
+
+def _r2_vendor(store: dict) -> None:
+    store["products"][0]["vendor"] = "Jane Doe, 1600 Main St, Los Angeles CA, +1 310 867 5309"
+
+
+def _r2_unsold_sku_email(store: dict) -> None:
+    _unsold_variant(store)["sku"] = "jane.doe@gmail.com"
+
+
+def _r2_unsold_sku_card(store: dict) -> None:
+    _unsold_variant(store)["sku"] = "4111111111111111"
+
+
+def _r2_tag_email(store: dict) -> None:
+    store["products"][0]["tags"].append("jane@gmail.com")
+
+
+def _r2_title_phone(store: dict) -> None:
+    store["products"][0]["title"] = "FAKE call +1 310 867 5309"
+
+
+def _r2_title_bidi_nul(store: dict) -> None:
+    store["products"][0]["title"] = "FAKE ‮cod\u0000"
+
+
+def _r2_owner(store: dict) -> None:
+    store["client"]["owner_name"] = "Jane Real Person"
+
+
+def _r2_menu_handle(store: dict) -> None:
+    store["menus"][0]["handle"] = "main-menu"
+
+
+def _r2_price(store: dict) -> None:
+    store["products"][0]["variants"][0]["price"] = "1.00"
+
+
+@pytest.mark.parametrize("edit", [_r2_vendor, _r2_unsold_sku_email, _r2_unsold_sku_card, _r2_tag_email,
+                                  _r2_title_phone, _r2_title_bidi_nul, _r2_owner, _r2_menu_handle, _r2_price])
+def test_plan_refuses_any_store_the_generator_did_not_produce(store_dir, tmp_path, edit, capsys):
+    work = _copy_store(store_dir, tmp_path / "w")
+    store = json.loads((work / "store.json").read_text())
+    edit(store)
+    _rewrite(work, store=store)
+    assert gen_cli("plan", "--store", str(work), "--shop", SHOP, "--out", str(tmp_path / "p.json")) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("refused: input refused:") and "Traceback" not in err, err
+    assert not (tmp_path / "p.json").exists()
+
+
+def test_regeneration_is_what_refuses_a_rehashed_vendor_edit(store_dir, tmp_path):
+    work = _copy_store(store_dir, tmp_path / "w")
+    store = json.loads((work / "store.json").read_text())
+    _r2_vendor(store)
+    _rewrite(work, store=store)
+    with pytest.raises(pl.PlanRefused, match="store.json is not what the generator produces"):
+        pl.write_plan(work, SHOP, tmp_path / "p.json")
+
+
+def _r2_line_currency(store: dict) -> None:
+    store["orders"][0]["lineItems"]["nodes"][0]["originalUnitPriceSet"]["shopMoney"]["currencyCode"] = "EUR"
+
+
+def _r2_line_negative(store: dict) -> None:
+    store["orders"][0]["lineItems"]["nodes"][0]["originalUnitPriceSet"]["shopMoney"]["amount"] = "-5.00"
+
+
+def _r2_duplicate_collection_id(store: dict) -> None:
+    store["collections"].append(dict(store["collections"][0], handle="dup-collection"))
+
+
+@pytest.mark.parametrize("edit", [_r2_line_currency, _r2_line_negative, _r2_duplicate_collection_id])
+def test_store_model_refuses_bad_order_lines_and_duplicate_collections(store_dir, edit):
+    from pydantic import ValidationError
+    from sandbox_store import models as sm
+    store = json.loads((store_dir / "store.json").read_text())
+    edit(store)
+    with pytest.raises(ValidationError):
+        sm.StoreSnapshot.model_validate_json(json.dumps(store))
+
+
+def test_plan_refuses_an_order_line_for_a_sku_no_variant_has(store_dir, tmp_path):
+    work = _copy_store(store_dir, tmp_path / "w")
+    store = json.loads((work / "store.json").read_text())
+    catalog = {v["sku"] for p in store["products"] for v in p["variants"]}
+    store["orders"][0]["lineItems"]["nodes"][0]["sku"] = next(
+        f"FAKE-{n:04d}-9" for n in range(9999, 0, -1) if f"FAKE-{n:04d}-9" not in catalog)
+    _rewrite(work, store=store)
+    with pytest.raises(pl.PlanRefused, match="which no variant has"):
+        pl.write_plan(work, SHOP, tmp_path / "p.json")
+
+
+def _manifest_ghost_entity(manifest: dict) -> None:
+    manifest["leaks"].append(dict(manifest["leaks"][0], leak_id="L999", entities=[
+        {"type": "Product", "id": "gid://shopify/Product/9101999999", "handle": None, "sku": None}]))
+
+
+def _manifest_count_lie(manifest: dict) -> None:
+    manifest["counts"]["products"] *= 1000
+
+
+def _manifest_config_lie(manifest: dict) -> None:
+    manifest["config"]["orders"] += 1
+
+
+def _manifest_why_lie(manifest: dict) -> None:
+    manifest["leaks"][0]["why"] = "made up"
+
+
+@pytest.mark.parametrize("edit,reason", [(_manifest_ghost_entity, "which the store does not have"),
+                                         (_manifest_count_lie, "counts do not match"),
+                                         (_manifest_config_lie, "json is not what the generator produces"),
+                                         (_manifest_why_lie, "manifest.json is not what the generator produces")])
+def test_plan_refuses_a_manifest_that_lies_about_the_store(store_dir, tmp_path, edit, reason):
+    work = _copy_store(store_dir, tmp_path / "w")
+    manifest = json.loads((work / "manifest.json").read_text())
+    edit(manifest)
+    (work / "manifest.json").write_bytes(canonical.dumps(manifest))
+    with pytest.raises(pl.PlanRefused, match=reason):
+        pl.write_plan(work, SHOP, tmp_path / "p.json")
+
+
+def test_plan_out_name_check_ignores_case(store_dir, tmp_path, capsys):
+    assert gen_cli("plan", "--store", str(store_dir), "--shop", SHOP, "--out", str(tmp_path / "Manifest.JSON")) == 2
+    assert "output refused" in capsys.readouterr().err

@@ -254,6 +254,10 @@ class StoreSnapshot(_Strict):
     @model_validator(mode="after")
     def _references_hold(self) -> "StoreSnapshot":
         products = {product.id for product in self.products}
+        if len(products) != len(self.products):
+            raise ValueError("a product id repeats")
+        if len({coll.id for coll in self.collections}) != len(self.collections):
+            raise ValueError("a collection id repeats")
         skus = [variant.sku for product in self.products for variant in product.variants]
         if len(set(skus)) != len(skus):
             raise ValueError("a variant sku repeats across products")
@@ -268,6 +272,10 @@ class StoreSnapshot(_Strict):
             for line in order.lineItems.nodes:
                 if line.sku is None or re.fullmatch(FAKE_SKU_PATTERN, line.sku) is None:
                     raise ValueError(f"order {order.legacyResourceId} has a line whose sku is not a FAKE- sku")
+                price = line.originalUnitPriceSet.shopMoney
+                if price.currencyCode != order.currencyCode or re.fullmatch(MONEY_PATTERN, price.amount) is None:
+                    raise ValueError(f"order {order.legacyResourceId} has a line priced {price.amount} "
+                                     f"{price.currencyCode}; lines are non-negative two-decimal {order.currencyCode}")
             if order.currencyCode != "USD":
                 raise ValueError(f"order {order.legacyResourceId} is not in USD")
         return self
@@ -316,6 +324,25 @@ class ControlRecord(_Strict):
     why_not_a_leak: str = Field(min_length=1)
 
 
+class ManifestLeakCounts(_Strict):
+    """How many leaks of each kind the generator was asked to plant."""
+
+    no_purchasable_variant: int = Field(ge=0, le=10**4)
+    zero_or_missing_price: int = Field(ge=0, le=10**4)
+    dead_link: int = Field(ge=0, le=10**4)
+    unaddable_to_cart: int = Field(ge=0, le=10**4)
+
+
+class ManifestConfig(_Strict):
+    """The generator configuration recorded in the manifest (``GeneratorConfig.as_record``). With the manifest's
+    seed it is enough to regenerate the store byte for byte, which is how ``plan`` proves its input."""
+
+    clean_products: int = Field(ge=0, le=10**6)
+    orders: int = Field(ge=0, le=10**6)
+    controls: bool
+    leaks: ManifestLeakCounts
+
+
 class Manifest(_Strict):
     """``manifest.json``: ground truth for graders and tests. Never given to a detector."""
 
@@ -323,7 +350,7 @@ class Manifest(_Strict):
     format: Literal["zbm-sandbox-manifest/v1"]
     leak_family: Literal["broken_store_flows"]
     seed: int = Field(ge=0, le=2**32 - 1)
-    config: dict
+    config: ManifestConfig
     store_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     history_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     orders_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

@@ -642,7 +642,8 @@ def _fake_parties(rng: random.Random, seed: int) -> tuple[dict, dict]:
     return client, shop
 
 
-def _counts(store: dict, history: dict, leaks: list[dict], controls: list[dict]) -> dict[str, int]:
+def store_counts(store: dict, history: dict, leaks: list[dict], controls: list[dict]) -> dict[str, int]:
+    """The manifest's ``counts``: what the store and history hold and how many leaks and controls were planted."""
     def items(nodes: list[dict]) -> int:
         return sum(1 + items(n["items"]) for n in nodes)
 
@@ -701,7 +702,7 @@ def generate(config: GeneratorConfig) -> GeneratedStore:
                 "config": config.as_record(), "store_sha256": canonical.sha256_hex(store_bytes),
                 "history_sha256": canonical.sha256_hex(history_bytes),
                 "orders_sha256": canonical.sha256_hex(orders_bytes), "leaks": leaks, "controls": controls,
-                "counts": _counts(store, history, leaks, controls)}
+                "counts": store_counts(store, history, leaks, controls)}
     manifest_bytes = canonical.dumps(manifest)
     sm.Manifest.model_validate_json(manifest_bytes)
     return GeneratedStore(store_json=store_bytes, history_json=history_bytes, manifest_json=manifest_bytes,

@@ -114,7 +114,16 @@ Controls (must not be flagged): `draft_product_unlinked`, `archived_product_unli
 - Inputs must be generator fake data (products titled `FAKE ...` and tagged `zbm-fake`, shop host under
   example.com). `store.json`, `history.json` and `manifest.json` are all required and each is validated by its model
   before use (a file that is not JSON, not an object, or has a wrong field is refused, exit 2). The manifest's hashes
-  and seed must match `store.json` and `history.json`.
+  and seed must match `store.json` and `history.json`; every order line's SKU must be a variant (of the store or a
+  deleted product), every manifest entity must exist, and the manifest's counts must be the store's real counts.
+- The manifest's sha256 fields are not a key (anyone can recompute them), so they prove nothing on their own. The
+  proof is regeneration: `plan` regenerates the store from the manifest's `seed` and `config` (typed
+  `ManifestConfig`) and requires `store.json`, `history.json` and `manifest.json` to equal the generator's output
+  byte for byte. Any hand edit (a vendor, a SKU, a tag, a title, a menu handle, a price, a manifest line) is refused,
+  so only generator text can reach a plan step. Cost: one generation, under 2 s at the largest allowed config.
+  A store written by a different generator version is refused the same way; regenerate it with the current one.
+- The store model also refuses order lines priced in another currency than their order or below zero, and two
+  collections with one id.
 - `--out` may not be one of the generator's files in `--store`, nor any file named `store.json`, `history.json`,
   `manifest.json` or `orders.json` anywhere (directly or through a symlink), nor a directory, nor empty; all are
   refused. Files are written through a fresh random temporary name opened with `O_CREAT|O_EXCL|O_NOFOLLOW` and then
@@ -177,7 +186,7 @@ CLI devtools/sandbox_store.py generate
 
 CLI devtools/sandbox_store.py plan --shop ra4p-patbtc-gs.myshopify.com
   -> sandbox_store.plan.check_target (store_connector.shop_domain.shop_handle + exact match)
-  -> sandbox_store.plan.load_inputs (models + manifest hash check) -> build_plan -> validate_plan
+  -> sandbox_store.plan.load_inputs (models, manifest hash, cross-checks, regeneration) -> build_plan -> validate_plan
   -> file: plan.json (local disk only)
   -> next: a founder-approved apply step (NOT BUILT; out of Lane D's scope tonight) would send each step to the
      sandbox's Admin API, substitute $ref values from captures, stop on any userErrors, and record each
