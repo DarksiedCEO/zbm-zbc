@@ -460,3 +460,13 @@ def test_orders_json_loads_through_the_fixture_pool_loader(store_dir, monkeypatc
         lines = [(li["sku"], Decimal(li["originalUnitPriceSet"]["shopMoney"]["amount"]), li["quantity"])
                  for li in node["lineItems"]["nodes"]]
         assert [(li.sku, li.unit_price_usd, li.quantity) for li in order.line_items] == lines
+
+
+@pytest.mark.parametrize("name", ["store.json", "history.json", "manifest.json", "orders.json"])
+def test_plan_never_overwrites_a_generator_file(tmp_path, name, capsys):
+    assert gen_cli("generate", "--seed", "9", "--out", str(tmp_path / "s")) == 0
+    before = (tmp_path / "s" / name).read_bytes()
+    target = tmp_path / "s" / "." / name
+    assert gen_cli("plan", "--store", str(tmp_path / "s"), "--shop", SHOP, "--out", str(target)) == 2
+    assert "output refused" in capsys.readouterr().err
+    assert (tmp_path / "s" / name).read_bytes() == before

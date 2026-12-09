@@ -96,6 +96,12 @@ Controls (must not be flagged): `draft_product_unlinked`, `archived_product_unli
   shops, look-alike characters and non-strings. `validate_plan` refuses a plan for any other shop as well.
 - Inputs must be generator fake data (products titled `FAKE ...` and tagged `zbm-fake`, shop host under
   example.com). When `manifest.json` is present, its hashes must match `store.json` and `history.json`.
+- `--out` may not be one of the generator's files in `--store` (`store.json`, `history.json`, `manifest.json`,
+  `orders.json`); that is refused.
+- Orders are NOT in the plan. Broken store flows are catalog faults (products, variants, collections, menus), so the
+  sandbox needs no orders to show them. After an approved apply the sandbox has no orders, so the manifest's
+  `orders_with_affected_skus` and `historic_revenue_usd` stay fixture-only context and cannot be read back from the
+  sandbox. Creating orders on the sandbox would be a separate, founder-approved addition.
 - `executes: false`, `requires_human_approval: true`, `api_version: "2026-10"`, `sources` (input hashes),
   `plan_sha256` (canonical hash of everything else).
 - `steps`, in order: `locations` lookup; `publications` lookup; `collectionCreate` per collection;

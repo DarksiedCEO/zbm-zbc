@@ -306,6 +306,8 @@ def validate_plan(plan: dict) -> None:
 
 
 MAX_INPUT_BYTES = 64 * 1024 * 1024
+# The generator's files (sandbox_store.generator writes these names); a plan is never written over one of them.
+INPUT_FILES = ("store.json", "history.json", "manifest.json", "orders.json")
 
 
 def _read(path: Path) -> bytes:
@@ -337,6 +339,9 @@ def write_plan(store_dir: Path, target_shop: object, out_path: Path) -> dict:
     """Build the plan for the store in ``store_dir`` and write it to ``out_path``. The target is checked before
     any input is read. Returns the plan."""
     check_target(target_shop)
+    inputs = {(store_dir / name).resolve() for name in INPUT_FILES}
+    if out_path.resolve() in inputs:
+        raise PlanRefused(f"output refused: {out_path} is one of the generator's files")
     store, history, sources = load_inputs(store_dir)
     plan = build_plan(store, history, target_shop, sources)
     out_path.parent.mkdir(parents=True, exist_ok=True)
