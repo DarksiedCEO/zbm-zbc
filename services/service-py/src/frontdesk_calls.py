@@ -7,9 +7,12 @@ gateway asks, and does what the answer says.
 Rules (fail closed):
 - Hours and the on-call list are read from the client's routing record and the clock, never from the request.
   No routing record, an unreadable zone, outside hours or nobody on call: straight to the fallback.
-- A transfer is opened with a deadline (ring timeout, at most 30 s). The gateway reports what happened; if it does
-  not by the deadline, ``transfer_tick`` ends the transfer in the fallback. Every fallback takes a message (the
-  gateway's voicemail) and asks for the text-back, which reads consent from the log at send time (never a copy).
+- A transfer is opened with a deadline (ring timeout, at most 30 s), kept to the microsecond: the ring window is
+  ``[opened, opened + timeout)`` and ``deadline_t`` is its last in-time instant. The gateway reports what happened;
+  if it does not by the deadline, ``transfer_tick`` ends the transfer in the fallback. Both paths judge by one rule
+  (``past_deadline``), from one clock reading taken under the front-desk lock in which the outcome is recorded.
+  Every fallback takes a message (the gateway's voicemail) and asks for the text-back, which reads consent from the
+  log at send time (never a copy); a text-back that fails stays owed and the next tick retries it.
 - A reported outcome is final; a second report, or a report after the tick ended the transfer, returns the outcome
   on file (idempotent).
 - Recording: ``recording_start`` allows recording only when this call has a recorded, completed disclosure for the
@@ -20,7 +23,7 @@ Rules (fail closed):
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import channels
@@ -29,6 +32,36 @@ from frontdesk import FrontDesk, FrontDeskError, epoch
 from frontdesk_store import IdConflict, StoreClosed
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+US = 1_000_000                       # microseconds per second: deadlines are kept at the clock's full resolution
+XFER_PREFIX = "xfer-"                # a fallback text-back's missed_call_id is XFER_PREFIX + case_id
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def instant_us(dt: datetime) -> int:
+    """Microseconds since the epoch, UTC, exactly (a datetime's full resolution; no float rounding)."""
+    return (dt.astimezone(timezone.utc) - _EPOCH) // timedelta(microseconds=1)
+
+
+def _opened_us(opened: dict) -> int:
+    if "opened_us" in opened:
+        return opened["opened_us"]
+    return int(opened["opened_t"]) * US          # a transfer opened before deadlines kept microseconds
+
+
+def deadline_us(opened: dict) -> int:
+    """The last instant (microseconds) at which a report is in time. The ring window is ``[opened, opened +
+    timeout)``, so this is ``opened + timeout`` less one microsecond. A transfer opened before deadlines kept
+    microseconds carries only a whole-second ``deadline_t``; it is read as ending at the start of that second (the
+    earlier of the two old readings, so the caller gets the fallback sooner, never later)."""
+    if "deadline_us" in opened:
+        return opened["deadline_us"]
+    return int(opened["deadline_t"]) * US
+
+
+def past_deadline(now_us: int, opened: dict) -> bool:
+    """The one boundary rule for a transfer, used by ``transfer_result`` and ``transfer_tick`` alike: late exactly
+    when now is after the deadline. At the deadline itself a report is in time and the tick does not end it."""
+    return now_us > deadline_us(opened)
 
 
 def _minutes(hhmm: str) -> int:
@@ -50,6 +83,9 @@ class CallDesk:
         self._transfers: dict[str, dict] = {}
         self._outcomes: dict[str, dict] = {}
         self._disclosures: dict[str, dict] = {}
+        # transfers whose fallback asked for a text-back that has no text-back record yet (rebuilt from the log at
+        # start, so a text-back a failure or a restart left unsent is retried by the next tick)
+        self._fallback_due: set[str] = set()
         with fd._lock:
             try:
                 for rec in fd.log.records():
@@ -66,12 +102,16 @@ class CallDesk:
             self._transfers[d["case_id"]] = d
         elif kind == "transfer_outcome":
             self._outcomes[d["case_id"]] = d
+            if d.get("text_back_requested"):
+                self._fallback_due.add(d["case_id"])
+        elif kind == "textback" and str(d.get("missed_call_id", "")).startswith(XFER_PREFIX):
+            self._fallback_due.discard(d["missed_call_id"][len(XFER_PREFIX):])
         elif kind == "recording_disclosure":
             self._disclosures[d["call_id"]] = d
 
-    def _append(self, kind: str, rid: str, data: dict):
+    def _append(self, kind: str, rid: str, data: dict, at: Optional[int] = None):
         try:
-            return self.fd._append(kind, rid, data)
+            return self.fd._append(kind, rid, data, at=at)
         except StoreClosed:
             raise FrontDeskError(503, "FD_STORE_CLOSED") from None
         except IdConflict:
@@ -93,12 +133,12 @@ class CallDesk:
         out = self._append("routing", f"{client}#{body['request_id']}", {"client_id": client, "config": cfg})
         return {"client_id": client, "duplicate": out.duplicate, "seq": out.record["seq"]}
 
-    def _now_rules(self, cfg: dict) -> tuple[bool, list[str]]:
-        """(inside business hours, staff on call now in roster order) from the record and the clock."""
+    def _now_rules(self, cfg: dict, now_dt: datetime) -> tuple[bool, list[str]]:
+        """(inside business hours, staff on call at ``now_dt`` in roster order) from the record and that reading."""
         z = channels.zone(cfg["time_zone"])
         if z is None:
             return False, []
-        local = self.fd.clock.now().astimezone(z)
+        local = now_dt.astimezone(z)
         day = WEEKDAYS[local.weekday()]
         in_hours = _inside(cfg["business_hours"].get(day, []), local)
         on_call = [s["staff_id"] for s in cfg["on_call"]
@@ -108,80 +148,126 @@ class CallDesk:
     # ------------------------------------------------------------------ RR-F4 warm transfer
     def transfer_start(self, actor: str, body: dict) -> dict:
         """Open a transfer: who to ring now, for how long, the whisper line, and the deadline. Idempotent on case_id.
-        Nobody to ring ends at once in the fallback."""
+        Nobody to ring ends at once in the fallback. The clock is read once, under the front-desk lock, for the
+        hours, the on-call list, the opening time and the deadline (a retried open in the same burst is a duplicate,
+        never a conflict)."""
         if actor != "voice_gateway":
             raise FrontDeskError(403, "FD_CALLER_NOT_ALLOWED")
         case_id = body["case_id"]
-        with self.fd._lock:
-            held = self._transfers.get(case_id)
-        if held is not None:
-            return self._view(case_id, duplicate=True)
         client = self.fd._client(body["client_id"])
-        cfg = self.config(client)
-        in_hours, on_call = self._now_rules(cfg) if cfg else (False, [])
-        case = {"case_id": case_id, "in_business_hours": in_hours, "on_call_order": on_call,
-                "ring_timeout_seconds": cfg["ring_timeout_seconds"] if cfg else tr.MAX_SECONDS,
-                "urgent": body.get("urgent") is True}
-        p = tr.plan(case)
-        now = epoch(self.fd.clock.now())
-        caller = {k: body.get(k) for k in ("caller_id", "line_type", "recipient_time_zone", "recipient_state",
-                                           "spanish")}
-        data = {"case_id": case_id, "client_id": client, "case": case, "ring": list(p.ring),
-                "timeout_seconds": p.timeout_seconds, "reason": p.reason if cfg else "no_routing_config",
-                "opened_t": now, "deadline_t": now + p.timeout_seconds, "caller": caller,
-                "whisper": tr.whisper_line(None, body.get("need"), urgent=body.get("urgent") is True)}
-        self._append("transfer_open", case_id, data)
-        if not p.ring:
-            self._finish(case_id, {}, note=data["reason"])
+        with self.fd._lock:
+            if case_id in self._transfers:
+                return self._view(case_id, duplicate=True)
+            now_dt = self.fd.clock.now()
+            cfg = self._routing.get(client)
+            in_hours, on_call = self._now_rules(cfg, now_dt) if cfg else (False, [])
+            case = {"case_id": case_id, "in_business_hours": in_hours, "on_call_order": on_call,
+                    "ring_timeout_seconds": cfg["ring_timeout_seconds"] if cfg else tr.MAX_SECONDS,
+                    "urgent": body.get("urgent") is True}
+            p = tr.plan(case)
+            opened_us = instant_us(now_dt)
+            deadline_us = opened_us + p.timeout_seconds * US - 1
+            caller = {k: body.get(k) for k in ("caller_id", "line_type", "recipient_time_zone", "recipient_state",
+                                               "spanish")}
+            data = {"case_id": case_id, "client_id": client, "case": case, "ring": list(p.ring),
+                    "timeout_seconds": p.timeout_seconds, "reason": p.reason if cfg else "no_routing_config",
+                    "opened_us": opened_us, "deadline_us": deadline_us,
+                    "opened_t": opened_us / US, "deadline_t": deadline_us / US, "caller": caller,
+                    "whisper": tr.whisper_line(None, body.get("need"), urgent=body.get("urgent") is True)}
+            self._append("transfer_open", case_id, data, at=epoch(now_dt))
+            fallback = False
+            if not p.ring:
+                fallback = self._record_outcome(case_id, {}, data["reason"], None, now_dt)
+        if fallback:
+            self._fallback_textback(case_id)
         return self._view(case_id, duplicate=False)
 
     def transfer_result(self, actor: str, case_id: str, body: dict) -> dict:
-        """The gateway reports what each rung person did; the router turns it into the outcome (final)."""
+        """The gateway reports what each rung person did; the router turns it into the outcome (final).
+
+        The clock is read once, inside the front-desk lock, and that one reading both decides in time or late
+        (``past_deadline``, the rule the tick uses) and stamps the outcome recorded under the same lock: nothing can
+        end the transfer between the decision and the record, and no later reading can stamp it (finding F-06)."""
         if actor != "voice_gateway":
             raise FrontDeskError(403, "FD_CALLER_NOT_ALLOWED")
-        with self.fd._lock:
-            opened, done = self._transfers.get(case_id), self._outcomes.get(case_id)
-        if opened is None:
-            raise FrontDeskError(404, "FD_TRANSFER_NOT_FOUND")
-        if done is not None:
-            return self._view(case_id, duplicate=True)
         behaviour = body.get("behaviour") or {}
-        if epoch(self.fd.clock.now()) > opened["deadline_t"]:
-            # past the deadline the caller is owed the fallback: a late answer is logged, never turned into a
-            # connection (finding F-06)
-            late = sorted(k for k, v in behaviour.items() if v == tr.ANSWERS)
-            self._finish(case_id, {}, note="outcome_reported_after_deadline",
-                         extra=[f"answered_after_deadline:{k}" for k in late])
-        else:
-            self._finish(case_id, behaviour, note=None)
+        with self.fd._lock:
+            opened = self._transfers.get(case_id)
+            if opened is None:
+                raise FrontDeskError(404, "FD_TRANSFER_NOT_FOUND")
+            if case_id in self._outcomes:
+                return self._view(case_id, duplicate=True)
+            now_dt = self.fd.clock.now()
+            if past_deadline(instant_us(now_dt), opened):
+                # past the deadline the caller is owed the fallback: a late answer is logged, never turned into a
+                # connection (finding F-06)
+                late = sorted(k for k, v in behaviour.items() if v == tr.ANSWERS)
+                fallback = self._record_outcome(case_id, {}, "outcome_reported_after_deadline",
+                                                [f"answered_after_deadline:{k}" for k in late], now_dt)
+            else:
+                fallback = self._record_outcome(case_id, behaviour, None, None, now_dt)
+        if fallback:
+            self._fallback_textback(case_id)
         return self._view(case_id, duplicate=False)
 
     def transfer_tick(self) -> dict:
-        """End every open transfer whose deadline has passed without a report: the fallback, never a drop."""
-        now = epoch(self.fd.clock.now())
-        with self.fd._lock:
-            late = [c for c, d in self._transfers.items() if c not in self._outcomes and d["deadline_t"] <= now]
-        for case_id in late:
-            self._finish(case_id, {}, note="outcome_not_reported_by_deadline")
-        return {"ended": len(late), "case_ids": late}
+        """End every open transfer whose deadline has passed without a report: the fallback, never a drop. Then
+        send every fallback text-back still owed (this tick's, and any an earlier failure left unsent).
 
-    def _finish(self, case_id: str, behaviour: dict, note: Optional[str], extra: Optional[list] = None) -> None:
+        The clock is read once, inside the front-desk lock in which each outcome is recorded, and each transfer is
+        judged by ``past_deadline`` (the rule ``transfer_result`` uses). Each transfer and each text-back stands on
+        its own: one that fails is reported and left for the next tick, and the rest still run."""
+        ended: list[str] = []
+        errors: list[dict] = []
+        with self.fd._lock:
+            now_dt = self.fd.clock.now()
+            now_us = instant_us(now_dt)
+            late = sorted(c for c, d in self._transfers.items()
+                          if c not in self._outcomes and past_deadline(now_us, d))
+            for case_id in late:
+                try:
+                    self._record_outcome(case_id, {}, "outcome_not_reported_by_deadline", None, now_dt)
+                except FrontDeskError as exc:
+                    errors.append({"case_id": case_id, "step": "outcome", "code": exc.code})
+                    continue
+                ended.append(case_id)
+            owed = sorted(self._fallback_due)
+        sent = []
+        for case_id in owed:
+            try:
+                self._fallback_textback(case_id)
+            except FrontDeskError as exc:
+                errors.append({"case_id": case_id, "step": "text_back", "code": exc.code})
+                continue
+            sent.append(case_id)
+        return {"ended": len(ended), "case_ids": ended, "text_backs": sent, "errors": errors}
+
+    def _record_outcome(self, case_id: str, behaviour: dict, note: Optional[str], extra: Optional[list],
+                        now_dt: datetime) -> bool:
+        """Record the outcome decided at ``now_dt`` (the caller's one clock reading, taken under the front-desk lock,
+        which the caller still holds). Returns whether the outcome owes the caller a text-back."""
+        opened = self._transfers[case_id]
+        case = dict(opened["case"], staff_behavior=behaviour)
+        o = tr.resolve(case, whisper=opened["whisper"])
+        now_us = instant_us(now_dt)
+        data = {"case_id": case_id, "client_id": opened["client_id"], "path": o.path,
+                "connect_to": o.connect_to, "seconds_to_outcome": min(o.seconds_to_outcome, tr.MAX_SECONDS),
+                "reported_after_seconds": (now_us - _opened_us(opened)) / US, "whisper_played": o.whisper_played,
+                "text_back_requested": o.text_back_requested,
+                "notes": list(o.notes) + ([note] if note else []) + list(extra or []),
+                "t": now_us / US, "t_us": now_us}
+        self._append("transfer_outcome", case_id, data, at=epoch(now_dt))
+        return o.text_back_requested
+
+    def _fallback_textback(self, case_id: str) -> dict:
+        """Ask for the fallback's text-back (idempotent on the transfer: ``xfer-<case_id>``). Never called with the
+        front-desk lock held: the text-back takes the number's lock first. A failure raises and leaves the text-back
+        owed, so the next tick tries it again."""
         with self.fd._lock:
             opened = self._transfers[case_id]
-            if case_id in self._outcomes:
-                return
-            case = dict(opened["case"], staff_behavior=behaviour)
-            o = tr.resolve(case, whisper=opened["whisper"])
-            now = epoch(self.fd.clock.now())
-            data = {"case_id": case_id, "client_id": opened["client_id"], "path": o.path,
-                    "connect_to": o.connect_to, "seconds_to_outcome": min(o.seconds_to_outcome, tr.MAX_SECONDS),
-                    "reported_after_seconds": now - opened["opened_t"], "whisper_played": o.whisper_played,
-                    "text_back_requested": o.text_back_requested,
-                    "notes": list(o.notes) + ([note] if note else []) + list(extra or []), "t": now}
-            self._append("transfer_outcome", case_id, data)
-        if o.text_back_requested:
-            body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=f"xfer-{case_id}")
-            self.fd.textback_request(body, self.config(opened["client_id"]))
+            cfg = self._routing.get(opened["client_id"])
+        body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=f"{XFER_PREFIX}{case_id}")
+        return self.fd.textback_request(body, cfg)
 
     def _view(self, case_id: str, duplicate: bool) -> dict:
         with self.fd._lock:

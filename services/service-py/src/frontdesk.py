@@ -26,6 +26,7 @@ sent (its wording is a counsel item for Andre); a HELP is recorded and flagged `
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from dataclasses import dataclass
@@ -36,7 +37,7 @@ import channels
 import consent_keeper as ck
 import frontdesk_quiet_hours as quiet
 import textback
-from frontdesk_store import FrontDeskLog, IdConflict, StoreClosed
+from frontdesk_store import Appended, FrontDeskLog, IdConflict, StoreClosed
 from ports import Outbound
 
 STATE_KINDS = ("opt_in", "inbound_sms", "carrier_opt_out", "number_reassigned", "staff_review")
@@ -146,12 +147,13 @@ class FrontDesk:
         for listener in self.listeners:
             listener(rec)
 
-    def _append(self, kind: str, rid: str, data: dict):
-        """Append and index under the lock; StoreClosed when the owner closed or the log cannot be written."""
+    def _append(self, kind: str, rid: str, data: dict, at: Optional[int] = None):
+        """Append and index under the lock; StoreClosed when the owner closed or the log cannot be written. ``at``
+        is the record's time when the caller already read the clock for it (one reading per decision); else now."""
         with self._lock:
             if self._owner_closed():
                 self.log.close("the service instance that owns the front-desk log was closed")
-            out = self.log.append(kind, rid, epoch(self.clock.now()), data)
+            out = self.log.append(kind, rid, epoch(self.clock.now()) if at is None else at, data)
             if not out.duplicate:
                 self._index(out.record)
             return out
@@ -234,15 +236,42 @@ class FrontDesk:
 
     def _store_event(self, event_id: str, event: dict, data: dict):
         try:
-            return self._append("consent", event_id, data)
+            return self._append_event(event_id, data)
         except IdConflict:
             if not self._suppressive(event):
                 raise FrontDeskError(409, "FD_EVENT_ID_REUSED") from None
-            # an opt-out under a reused id is kept under a derived id: keeping it can only block more
-            derived = f"{event_id}#conflict-{_hash(repr(sorted(event.items())))[:16]}"
-            return self._append("consent", derived, dict(data, conflicted_id=event_id))
+        # an opt-out under a reused id is kept under a derived id: keeping it can only block more. The id is derived
+        # from the event's own fields, so the same opt-out delivered again lands on the same record
+        derived = f"{event_id}#conflict-{_hash(json.dumps(self._event_fields(data), sort_keys=True))[:16]}"
+        try:
+            return self._append_event(derived, dict(data, conflicted_id=event_id))
+        except IdConflict:
+            raise FrontDeskError(409, "FD_EVENT_ID_REUSED") from None
+
+    def _append_event(self, rid: str, data: dict):
+        """Append a consent record, or return the one held under ``rid`` when it is the same event delivered again
+        (the same sender and the same event fields; the service's own receipt stamps are not compared). Raises
+        IdConflict for a different event under the id, FrontDeskError 503 when the store is closed."""
+        try:
+            try:
+                return self._append("consent", rid, data)
+            except IdConflict:
+                held = self.log.get("consent", rid)
+                if held is not None and self._event_fields(held["data"]) == self._event_fields(data):
+                    return Appended(held, True)
+                raise
         except StoreClosed:
             raise FrontDeskError(503, "FD_STORE_CLOSED") from None
+
+    @staticmethod
+    def _event_fields(data: dict) -> dict:
+        """What a redelivery must repeat to be the same consent event: the sender and the event's own fields. The
+        event time is the sender's only for an opt-in (its capture time); on every other kind the service stamps it
+        on receipt, so it is left out, as are ``received_t`` and ``stamped_t``."""
+        event = dict(data["event"])
+        if event.get("kind") != "opt_in":
+            event.pop("t", None)
+        return {"actor": data.get("actor"), "event": event}
 
     @staticmethod
     def _suppressive(event: dict) -> bool:
