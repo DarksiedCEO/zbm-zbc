@@ -20,7 +20,7 @@ Every input is already selected by `ORDERS_QUERY` (`store_connector/shopify_mode
 | `cancelled` | `cancelledAt` is set |
 | `edited` | `edited` |
 | `refunded_usd` | `totalRefundedSet.shopMoney` (USD only, at most two decimals) |
-| `lines[]` | `lineItems`: `sku`, `quantity`, `currentQuantity`, `originalUnitPriceSet.shopMoney` |
+| `lines[]` | `lineItems`: `sku`, `quantity`, `currentQuantity`, `originalUnitPriceSet.shopMoney`; `line_discount_usd` = the sum of the line's `discountAllocations[].allocatedAmountSet.shopMoney` (already fetched for the discount agents) |
 | `codes[]` | `discountApplications` of type `DiscountCodeApplication`: `code` (case-insensitive, de-duplicated) |
 
 What the brief listed that is **not** fetched: the order's **customer**. The connector forbids it (ADR 0020 S11,
@@ -29,13 +29,16 @@ built (see "Needs a query change").
 
 Left out of the records, and counted in `coverage.refunds.left_out`: test orders, a second copy of an order read
 twice (the first copy decides), non-USD orders or money the connector cannot read exactly, and records the schema
-refuses. Kept but marked: an order with more line items (50) or discount applications (10) than one page holds has
+refuses (a line whose recorded discounts exceed its value is `schema_refused`; a non-USD allocation is
+`money_format_or_currency`). Kept but marked: an order with more line items (50) or discount applications (10) than one page holds has
 `lines_complete` / `codes_complete` false and that list empty, never cut.
 
 Semantics relied on, **unverified tonight (no web; needs a docs check)**: `currentQuantity` is "the number of units
 ordered, excluding refunded and removed units" (the connector's own comment in `shopify_models.py` says so), so on an
-unedited order `quantity - currentQuantity` is the units refunded; and a refund issued as a plain amount, with no line
-selected, leaves `currentQuantity` unchanged.
+unedited order `quantity - currentQuantity` is the units refunded; a refund issued as a plain amount, with no line
+selected, leaves `currentQuantity` unchanged; and a line's `discountAllocations` cover the whole line, refunded units
+included (the connector's comment on `LineItemNode` says so), so a line's net paid value is quantity x original price
+minus their sum.
 
 ## Rules
 
@@ -60,10 +63,15 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   below that a single customer's bulk return can make the rate); 50 baseline units so the baseline itself is not one
   or two orders.
 - Entity: `sku` (the SKU text when it is a valid identifier, else `sha256-<40 hex>` of it; the text is in the cause).
-- Evidence: **ESTIMATED**, labels attributed/low, cause UNCERTAIN. Figure = (refunded units x their original unit
-  price) x (rate - baseline) / rate: the refunds above what the rest-of-store rate would have given. Assumption
-  (stated in the finding): the SKU would refund at the rest of the store's rate. **UNKNOWN** (no figure) when that
-  value is zero or beyond the money range.
+- Evidence: **ESTIMATED**, labels attributed/low, cause UNCERTAIN. Figure = (money refunded for the SKU's units) x
+  (rate - baseline) / rate: the refunds above what the rest-of-store rate would have given. The money refunded for a
+  unit is its **net paid price** (original price minus the line's recorded discounts, per unit), and on each order
+  the units of every line together are **capped at that order's refunded total** (scaled down in proportion when
+  they would exceed it). So units taken off with nothing refunded (an exchange, a removal) count $0, and no SKU's
+  figure can exceed the money refunded on its orders (AEGIS fix round 1: the figure used to be units x original price
+  and gave $760.00 against $400.00 refunded). Exact fractions, cent-quantized once. Assumption (stated in the
+  finding): the SKU would refund at the rest of the store's rate. **UNKNOWN** (no figure) when no money was refunded
+  for those units or the value is beyond the money range.
 - False positives: a product recall or a known defect the store is already handling; a deliberately lenient policy
   on one product (try-on, sizing); a wholesale customer returning a bulk order; seasonal items returned after an
   event. Test orders are already out.
@@ -71,17 +79,24 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
 ### R2 `refund_over_items`: refund above the order's item value plus an allowance
 
 - Input: any order (cancelled included) with complete lines, not edited, with a refund.
-- Rule: refunded > item value + allowance, where allowance = max(`over_refund_allowance_usd` ($50.00),
-  item value x `over_refund_allowance_pct` (20) / 100). The allowance stands for the shipping and tax the connector
-  does not read: US combined sales tax tops out near 11.5%, so 20% covers tax plus ordinary shipping on a mid-size
-  order, and $50 covers shipping on a small one.
+- Rule: refunded > item value + allowance, where allowance = `over_refund_allowance_usd` ($90.00) **plus** item
+  value x `over_refund_allowance_pct` (12) / 100. The allowance stands for the shipping and tax the connector does
+  not read, so it is a sum: shipping is a charge per order (the fixed part) and sales tax is a share of the items (the
+  percent part).
+- Why these defaults (AEGIS fix round 1; was max($50.00, 20%)): the AEGIS grid of 770 legitimate full refunds
+  (items $10-$1,000 + shipping $0-$89.99 + sales tax on items 0-11.5%) flagged 130 as over-refunds ($3,399.85) under
+  the old allowance, all of them express or freight shipping. $90.00 covers shipping up to $89.99; 12% covers US
+  combined sales tax up to 11.5% plus its half-up rounding to the cent. Under them a full refund of items + shipping
+  <= $90.00 + tax <= 12% is never flagged, at any item value (the grid gives 0 flags; test
+  `test_aegis_r2_full_refunds_with_tax_to_11_5_and_shipping_to_89_99_are_never_flagged`). The cost: an over-refund
+  smaller than $90 + 12% is not seen. Both parts stay configurable per request (`rules`). Question RQ-2 below.
 - Entity: `order`.
 - Evidence: **ESTIMATED**, labels attributed/medium, cause NAMED. Figure = refunded - item value - allowance: a
   floor of the over-refund only if shipping and tax were at most the allowance (stated in the finding).
 - Why not "refund above the amount paid": the paid amount is not read (see "Needs a query change"). Item value is
   before discounts, so it is higher than what was paid: the rule is conservative.
-- False positives: very high shipping (freight, express international), duties, tips or gift cards refunded through
-  the order, a refund that deliberately compensates beyond the order (a goodwill gesture recorded as a refund).
+- False positives: shipping above $90.00 (freight, express international), sales tax above 12% or tax on shipping
+  on a large order, duties, tips or gift cards refunded through the order, a refund that deliberately compensates beyond the order (a goodwill gesture recorded as a refund).
 
 ### R3 `refund_code_rate`: refunds concentrated on a discount code
 
@@ -103,19 +118,24 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   `kept_items_min_usd` ($25.00), item value x `kept_items_min_share_pct` (50) / 100). Half the item value is far more
   than a shipping refund or a typical price-match; $25 keeps small-ticket noise out.
 - Entity: `order`.
-- Evidence: **OBSERVED**, labels observed/low, cause UNCERTAIN. Figure = the refunded total, read off the order
-  (exact). What is observed is "this money went back and, by the store's records, every item stayed"; whether that
-  was a leak (an item kept after a complaint, a refund without a return) or a decision (a goodwill credit) is not in
-  the data, which is why the confidence is low and the cause uncertain.
-- False positives: a shipping-only refund on a cheap order (below the share it is not flagged), a price adjustment
-  after a sale, a refund recorded as an amount when the item did come back (the store did not select the line).
+- Evidence: **UNKNOWN**, no figure, cause UNCERTAIN (AEGIS fix round 1; was OBSERVED with the refunded total). The
+  finding is kept as an observation, "refund with no units returned", with no dollar amount in its text. Why no
+  figure: the order's shipping charge is not read in this lane, and a refund with no unit returned cannot be told
+  apart from a shipping refund (the AEGIS grid of 140 shipping-only refunds had 18 marked OBSERVED, every one a
+  $29.99+ shipping refund on a $10-$150 order). OBSERVED would claim money was lost that may only be shipping given
+  back. Question RQ-1 below.
+- False positives: a shipping-only refund (the reason it has no figure), a price adjustment after a sale, a refund
+  recorded as an amount when the item did come back (the store did not select the line).
 
 ### Dollar figures, all rules
 
 Decimal only (`zbm_schema.money`), cent-quantized half-up once per figure. Figures of different evidence classes are
-never added: the report puts OBSERVED (R4) and ESTIMATED (R1, R2) in separate columns, R3 has none. R1 and R2 do not
-count the same dollars (R1 counts refunded units at their price, never more than an order's item value; R2 counts
-only what lies above item value plus the allowance), and R4 orders have no refunded units, so they are not in R1.
+never added: the report keeps its OBSERVED, ESTIMATED and MODELED columns apart; this check fills only ESTIMATED (R1,
+R2), and R3 and R4 have no figure. No figure exceeds the money that moved: on each order, R1 counts refunded units at
+their net paid price capped at what that order refunded, and R2 counts only what lies above the order's item value
+(at original prices, so at least the net paid value R1 can use) plus the allowance. On one order R1's share is at
+most min(refunded, item value) and R2's is refunded - item value - allowance, so together they stay below the
+order's refunded total. R4 orders have no refunded units, so they are not in R1.
 No yearly projection is made for this check (`rr_report.NO_PROJECTION_AGENTS`): an outlier in one window is not a
 rate the store keeps.
 
@@ -147,6 +167,14 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
   1,000 orders), they are dropped whole: `refund-anomalies-v1` is listed NOT COVERED with the reason, the coverage
   note's `refunds` counts carry `records_dropped: snapshot_size_limit`, and the other checks keep their data (RF-2,
   tester round 2). Nothing partial is served: the records are all there or none are.
+- The NOT COVERED note itself adds a few hundred bytes (421 on the planted fixture). AEGIS fix round 1: the drop
+  decision sizes the note too. When even the note does not fit, the snapshot served is byte-for-byte the switch-off
+  one (the check is then not listed in the coverage note at all, so the report has no row for it: absent, never
+  shown as covered), and the `rr_store_read_completed` ledger event's `refunds` counts carry both
+  `records_dropped` and `coverage_note_dropped: snapshot_size_limit`. Turning the switch on can therefore never fail
+  a sync that the switch-off sync would pass.
+- `GET /stores/{client_id}/status` has a `refund_checks: true` key only when the switch is on; off, its keys are
+  exactly main's.
 - Multi-currency stores: only USD orders are read.
 
 ## Worked example (the planted fixture)
@@ -155,14 +183,31 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
 
 - Units on captured, uncancelled, unedited, complete orders: MUG-01 100 (2 refunded), LAMP-9 25 (10), SOCK-3 80 (10),
   PLATE-4 2 (0), BOWL-6 1 (1), GIFT-BOX 1 (1), CHAIR-7 1 (0), RARE-1 3 (3): 213 units, 27 refunded.
-- R1 LAMP-9: 10/25 = 40% vs 17/188 = 9.0% (>= 3x and >= 10 points). Figure = 10 x $80.00 x (1 - (17/188)/(10/25)) =
-  $800.00 x 1455/1880 = **est. $619.15**. SOCK-3 12.5% vs 12.8%: no. RARE-1: 3 units, under 20: no.
+- R1 LAMP-9: 10/25 = 40% vs 17/188 = 9.0% (>= 3x and >= 10 points). Each refunded unit was paid $80.00 (no
+  discount) and $80.00 was refunded on its order, so the money refunded for the units is $800.00. Figure = $800.00 x
+  (1 - (17/188)/(10/25)) = $800.00 x 1455/1880 = **est. $619.15** (unchanged by AEGIS fix round 1). SOCK-3 12.5% vs
+  12.8%: no. RARE-1: 3 units, under 20: no.
 - R3 SPRING50: 10 of 20 orders refunded (50%) vs 18 of 132 without it (13.6%): flagged, no figure.
-- R2 GIFT-BOX order 5151: $140.00 refunded on $40.00 of items, allowance $50.00: **est. $50.00**. Cancelled CANDLE-5
-  order 5152: $120.00 on $30.00: **est. $40.00**. BOWL-6 ($150.00 on $100.00, exactly at the allowance): no.
-- R4 CHAIR-7 order 5153: $150.00 refunded, no unit refunded, item value $200.00 (threshold $100.00): **$150.00
-  OBSERVED**. PLATE-4 ($10.00 on $100.00): under the share: no.
+- R2 GIFT-BOX order 5151: $140.00 refunded on $40.00 of items, allowance $90.00 + $4.80: **est. $5.20** (was $50.00
+  under the old allowance). Cancelled CANDLE-5 order 5152: $120.00 on $30.00 is under $30.00 + $93.60: no finding
+  (was est. $40.00). BOWL-6 ($150.00 on $100.00, allowance $102.00): no.
+- R4 CHAIR-7 order 5153: a refund, no unit refunded, item value $200.00 (threshold $100.00): flagged, **UNKNOWN, no
+  figure** (was $150.00 OBSERVED). PLATE-4 ($10.00 on $100.00): under the share: no.
+- Report row: 4 findings, OBSERVED none, ESTIMATED $624.35, 2 without a figure (was 5 findings, $150.00 OBSERVED,
+  $709.15 ESTIMATED, 1 without a figure).
 - Left out: one test order, one CAD order. The order whose lines did not fit one page (BULK-2, $500.00 refunded) gets
   no R2 (no item value).
 
 `clean()` gives zero findings.
+
+## Questions for Andre (AEGIS fix round 1)
+
+- **RQ-1 (R4 evidence class).** R4 is UNKNOWN with no figure because a refund with no unit returned cannot be told
+  apart from a shipping refund without the order's shipping amount. OBSERVED (refund minus the shipping charged)
+  would need `Order.totalShippingPriceSet` or `shippingLines`, which Lane N's shipping read behind its own switch could
+  supply later. Should R4 take a figure from Lane N's data once that lane is approved, or stay a figure-less
+  observation?
+- **RQ-2 (R2 allowance).** The default allowance is now $90.00 + 12% of the item value, chosen so that no
+  legitimate full refund with shipping up to $89.99 and sales tax up to 11.5% is flagged. Over-refunds smaller than
+  that are not seen. Is $89.99 the right shipping ceiling for the stores ZBM serves, or should a store's own
+  shipping rates (or the shipping and tax fields in "Needs a query change") set it per store?

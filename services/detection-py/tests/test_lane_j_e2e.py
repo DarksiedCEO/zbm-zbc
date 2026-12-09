@@ -19,6 +19,11 @@ refunded (4 + GIFT 1 + RARE 2). Figure = 12 x $40 x (12/30 - 7/230) / (12/30) = 
 R3 LEAKY20: 14/25 = 56% vs 22/136 = 16.2% without it (BASE-A 4, HOT-1 12, GIFT, CHAIR, MUG-2, RARE x2 and the
 over-cap order, whose codes are complete). 12 of 25 would be 2.97x: not flagged.
 R2 GIFT: $200.00 - $30.00 - max($50.00, 20% of $30.00) = $120.00 (est.). R4 CHAIR: $200.00 OBSERVED.
+
+Re-pinned by eng-leak-15 in AEGIS fix round 1 (coordinator's brief items 2, 3, 4): R2's allowance is now $90.00 +
+12% of the item value, so GIFT is $200.00 - $30.00 - $93.60 = $76.40 (est.); R4 is UNKNOWN with no figure (the
+shipping charge is not read, so a refund with no unit returned cannot be told apart from a shipping refund); with the
+switch on, records that do not fit the snapshot are dropped instead of failing the sync (RF-2 as documented).
 """
 
 from __future__ import annotations
@@ -117,11 +122,11 @@ def test_planted_store_end_to_end_finds_each_anomaly_with_evidence(client, tmp_p
 
     (over,) = rules["refund_over_items"]
     assert order_no(over) == ids["gift"] and over["evidence_class"] == "ESTIMATED"
-    assert over["recoverable_value"]["amount_usd"] == "120.00"
+    assert over["recoverable_value"]["amount_usd"] == "76.40"              # re-pinned, AEGIS round 1 item 3
 
     (kept,) = rules["refund_no_units"]
-    assert order_no(kept) == ids["chair"] and kept["evidence_class"] == "OBSERVED"
-    assert kept["recoverable_value"]["amount_usd"] == "200.00"
+    assert order_no(kept) == ids["chair"] and kept["evidence_class"] == "UNKNOWN"   # re-pinned, item 2
+    assert kept["recoverable_value"] is None
 
     for f in findings:              # evidence: a cause and a methodology on every finding
         assert len(f["cause_description"]) > 20 and len(f["methodology"]) > 20
@@ -160,16 +165,17 @@ def test_money_is_decimal_text_per_class_and_never_summed_across_classes(client,
     rep = rr_report.build_report(scan_from(client, snap, findings))
     (row,) = [a for a in rep["agents"] if a["agent_id"] == AGENT]
     assert row["covered"] is True and row["findings"] == 4
-    assert Decimal(row["observed_usd_in_window"]) == sum(per["OBSERVED"]) == Decimal("200.00")
-    assert Decimal(row["estimated_usd_in_window"]) == sum(per["ESTIMATED"]) == Decimal("563.48")
-    assert row["findings_without_figure"] == 1
+    # re-pinned, AEGIS round 1: no OBSERVED figure (R4 is UNKNOWN); ESTIMATED = 443.48 + 76.40
+    assert row["observed_usd_in_window"] is None and per["OBSERVED"] == []
+    assert Decimal(row["estimated_usd_in_window"]) == sum(per["ESTIMATED"]) == Decimal("519.88")
+    assert row["findings_without_figure"] == 2
     assert row["modeled_usd_in_window"] is None
     assert not [p for p in rep["projections"] if p["agent_id"] == AGENT]
     quotable = {r["finding_id"] for r in rep["findings"] if r["quotable"]}
     assert quotable == {f["finding_id"] for f in findings if f["evidence_class"] == "OBSERVED"}
     md = rr_report.render_markdown(rep)
-    assert "763.48" not in md and "$763" not in md            # 200.00 + 563.48 would be a cross-class sum
-    assert "$200.00" in md and "est. $563.48" in md
+    assert "719.88" not in md and "$719" not in md            # 200.00 + 519.88 would be a cross-class sum
+    assert "est. $519.88" in md
 
 
 def test_switch_is_off_by_default_and_off_changes_nothing(client, tmp_path, monkeypatch):
@@ -248,17 +254,26 @@ def test_store_text_in_codes_and_skus_cannot_inject_markdown_into_the_report(cli
         assert raw not in outside, raw
 
 
-def test_switch_on_store_too_large_fails_closed_and_switch_off_still_reads(client, tmp_path, monkeypatch):
+def test_switch_on_store_too_large_drops_the_records_and_switch_off_still_reads(client, tmp_path, monkeypatch):
     """RF-2 (Low, documented limit): 1,000 orders x 50 lines is a 3.1 MB snapshot with the switch off; with it on
-    the refund records push it over the 7 MiB cap and the whole sync fails closed (nothing partial is served)."""
+    the refund records would push it over the 7 MiB cap. Re-pinned by eng-leak-15 (AEGIS fix round 1) from the
+    old fail-closed behaviour to the builder's documented RF-2 behaviour (docs/rr/refund-anomalies.md "Known
+    limits"): the records are dropped whole, the check is NOT COVERED with the reason, and the other checks keep
+    their data. Nothing partial is served."""
     seq = Seq()
     nodes = [node(seq(), [line(f"SKU-{i}-{j}", 3, "19.99") for j in range(50)]) for i in range(1000)]
     (tmp_path / "off").mkdir()
     make_store(tmp_path / "off", monkeypatch, nodes, enabled=False)
-    assert len(sync_and_snapshot(client)["orders"]) == 1000
+    off = sync_and_snapshot(client)
+    assert len(off["orders"]) == 1000
     (tmp_path / "on").mkdir()
     make_store(tmp_path / "on", monkeypatch, nodes, enabled=True)
     r = client.post("/stores/sync", json={"client_id": "acme"}, headers=AUTH)
-    assert r.status_code == 502 and r.json()["detail"]["reason"] == "STORE_SNAPSHOT_TOO_LARGE"
+    assert r.status_code == 200, r.text
     r = client.post("/stores/snapshot", json={"client_id": "acme"}, headers=AUTH)
-    assert r.status_code == 409 and r.json()["detail"]["reason"] == "NOT_SYNCED"
+    assert r.status_code == 200
+    snap = r.json()
+    assert "refunds" not in snap and snap["orders"] == off["orders"]
+    agent = snap["coverage"]["agents"][AGENT]
+    assert agent["covered"] is False and "size limit" in agent["why"]
+    assert snap["coverage"]["refunds"]["records_dropped"] == "snapshot_size_limit"

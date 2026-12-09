@@ -2,9 +2,10 @@
 
 Thresholds are the documented defaults (docs/rr/refund-anomalies.md): R1 SKU >= 20 units, >= 5 refunded, baseline
 >= 50 units; R3 code >= 20 orders, >= 5 refunded, baseline >= 50 orders; outlier = rate >= 3x baseline AND >= 10
-points above it, compared as exact fractions; R2 allowance max($50, 20% of item value); R4 refund >= max($25, 50%
-of item value) with no unit refunded. Every case goes through the real HTTP app (the detect route, or the whole
-/stores path). Fake data only.
+points above it, compared as exact fractions; R2 allowance $90 + 12% of item value (re-pinned by eng-leak-15 in
+AEGIS fix round 1; was max($50, 20%)); R4 refund >= max($25, 50% of item value) with no unit refunded, UNKNOWN with
+no figure since AEGIS fix round 1 (was OBSERVED). Every case goes through the real HTTP app (the detect route, or
+the whole /stores path). Fake data only.
 """
 
 from __future__ import annotations
@@ -145,11 +146,11 @@ def test_code_on_every_order_has_no_baseline(client):
 # ---- R2: refund above item value -------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("price,refunded,figure", [
-    ("30.00", "80.00", None),          # exactly item value + $50: not above
-    ("30.00", "80.01", "0.01"),
-    ("1000.00", "1200.00", None),      # exactly item value + 20%
-    ("1000.00", "1200.01", "0.01"),
-    ("0.00", "50.00", None),           # free item, $50 refund: inside the allowance
+    ("30.00", "123.60", None),         # exactly item value + $90 + 12%: not above (re-pinned, AEGIS round 1)
+    ("30.00", "123.61", "0.01"),
+    ("1000.00", "1210.00", None),      # exactly item value + $90 + 12%
+    ("1000.00", "1210.01", "0.01"),
+    ("0.00", "90.00", None),           # free item, $90 refund: inside the allowance
 ])
 def test_over_refund_allowance_edges(client, price, refunded, figure):
     found = detect(client, [rec([("X", 1, 0, price)], refunded=refunded, status="refunded")])
@@ -164,7 +165,7 @@ def test_refund_far_larger_than_the_order_is_flagged_once(client):
     r = rec([("X", 2, 0, "10.00")], refunded="5000.00", status="refunded")
     (f,) = detect(client, [r])
     assert f["methodology_id"] == "refund_over_items" and f["entity_id"] == r["order_id"]
-    assert f["recoverable_value"]["amount_usd"] == "4930.00"
+    assert f["recoverable_value"]["amount_usd"] == "4887.60"         # 5000 - 20 - (90 + 2.40), AEGIS round 1
 
 
 def test_huge_amounts_never_500_and_stay_in_the_money_range(client):
@@ -188,14 +189,14 @@ def test_huge_amounts_never_500_and_stay_in_the_money_range(client):
     ("50.00", "24.99", False),         # one cent under the $25 floor
     ("200.00", "99.99", False),        # one cent under half the item value
     ("200.00", "100.00", True),        # exactly half: flagged (at least)
-    ("100.00", "150.00", True),        # exactly items + $50 allowance: not R2, so R4 still applies
+    ("100.00", "202.00", True),        # exactly items + $90 + 12% allowance: not R2, so R4 still applies
 ])
 def test_refund_with_no_unit_refunded_edges(client, price, refunded, flag):
     found = detect(client, [rec([("X", 1, 1, price)], refunded=refunded)])
     assert bool(found) is flag
-    for f in found:
-        assert f["methodology_id"] == "refund_no_units" and f["evidence_class"] == "OBSERVED"
-        assert f["recoverable_value"]["amount_usd"] == refunded
+    for f in found:      # re-pinned, AEGIS round 1 item 2: UNKNOWN, no figure (was OBSERVED, the refunded total)
+        assert f["methodology_id"] == "refund_no_units" and f["evidence_class"] == "UNKNOWN"
+        assert f["recoverable_value"] is None
 
 
 def test_cancelled_and_edited_orders_are_not_called_kept_item_refunds(client):

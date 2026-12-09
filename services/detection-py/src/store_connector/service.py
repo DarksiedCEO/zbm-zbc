@@ -184,10 +184,14 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
-        return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "refund_checks": self._refunds_enabled,
-                "snapshot_id": snap.snapshot_id if snap else None,
-                "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        result = {**out, "connected": True, "reason": None, "shop": conn.shop,
+                  "credential_kind": conn.credential.kind, "budget": conn.budget.model_dump(),
+                  "snapshot_id": snap.snapshot_id if snap else None,
+                  "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        if self._refunds_enabled:
+            # AEGIS (Lane J round 1, item 5): the key exists only when the switch is on; off, the shape is main's.
+            result["refund_checks"] = True
+        return result
 
     def snapshot(self, client_id: str) -> bytes:
         if self.killed():
@@ -360,18 +364,30 @@ class StoreService:
             if len(full) <= MAX_SNAPSHOT_BYTES:
                 snapshot_id, body = full_id, full
             else:
-                # RF-2 (tester, round 2): turning the refund check on never costs the store its other checks. When the
-                # records do not fit, they are dropped and the check is listed NOT COVERED with the reason.
-                refund_counts = {**refund_counts, "records_dropped": "snapshot_size_limit"}
-                dropped = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
-                                                  {"covered": False, "why": REFUNDS_TOO_LARGE_WHY}},
-                           "refunds": refund_counts}
-                snapshot_id, body = self._encode(conn, dropped, order_json, None)
+                snapshot_id, body, refund_counts = self._drop_refunds(conn, coverage, order_json, refund_counts,
+                                                                      snapshot_id, body)
         if len(body) > MAX_SNAPSHOT_BYTES:
             raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
                         credential=conn.credential, approval_ref=conn.approval.approval_ref,
                         refund_counts=refund_counts)
+
+    def _drop_refunds(self, conn: Connection, coverage: dict, order_json: list, refund_counts: dict,
+                      off_id: str, off_body: bytes) -> tuple[str, bytes, dict]:
+        """RF-2: the refund records do not fit, so they are dropped and the check is listed NOT COVERED with the
+        reason. AEGIS (Lane J round 1, item 4): the coverage note that says so adds bytes of its own, so it is
+        sized too; when even the note does not fit, the snapshot is exactly the switch-off one (the check is then
+        not listed at all, never listed as covered) and the ledger's refund counts still say what was dropped.
+        Either way the switch can never cost the store its other checks: the result is never larger than the
+        switch-off body unless it fits the cap."""
+        counts = {**refund_counts, "records_dropped": "snapshot_size_limit"}
+        dropped = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
+                                          {"covered": False, "why": REFUNDS_TOO_LARGE_WHY}},
+                   "refunds": counts}
+        snapshot_id, body = self._encode(conn, dropped, order_json, None)
+        if len(body) <= MAX_SNAPSHOT_BYTES:
+            return snapshot_id, body, counts
+        return off_id, off_body, {**counts, "coverage_note_dropped": "snapshot_size_limit"}
 
     @staticmethod
     def _encode(conn: Connection, coverage: dict, order_json: list, refund_json: Optional[list]) -> tuple[str, bytes]:

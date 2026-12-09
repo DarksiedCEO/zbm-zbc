@@ -2,7 +2,8 @@
 
 No new scope, no new query field (ADR 0020): every input is already in ``ORDERS_QUERY`` — ``totalRefundedSet``,
 ``cancelledAt``, ``edited``, ``test``, ``displayFinancialStatus``, the line items' ``sku``, ``quantity``,
-``currentQuantity`` and ``originalUnitPriceSet``, and the discount applications' ``code``. Nothing about a person is
+``currentQuantity``, ``originalUnitPriceSet`` and ``discountAllocations`` (the line's recorded discounts, so the net
+paid price is known), and the discount applications' ``code``. Nothing about a person is
 read or kept (the connector never asks for a customer, ADR 0020 S11).
 
 Unlike ``translate.translate`` (the order agents' view, which leaves out every refunded order), every order read is
@@ -15,6 +16,7 @@ applications than one page holds is kept with that list marked incomplete (and e
 from __future__ import annotations
 
 from collections import Counter
+from decimal import Decimal
 
 from pydantic import ValidationError
 
@@ -51,9 +53,17 @@ def _lines(n: m.OrderNode) -> tuple[bool, list[RefundLine]]:
         price = _usd(li.originalUnitPriceSet.shopMoney)
         if price is None:
             raise _LeftOut("money_format_or_currency")
+        discount = Decimal("0.00")
+        for al in li.discountAllocations:
+            amount = _usd(al.allocatedAmountSet.shopMoney)
+            if amount is None:
+                raise _LeftOut("money_format_or_currency")
+            discount += amount
         sku = li.sku if _text_ok(li.sku, SKU_MAX_CHARS) else ""
+        # A recorded discount above the line's value cannot be represented: RefundLine refuses it, and _record
+        # counts the order as schema_refused (never a line priced below zero).
         out.append(RefundLine(sku=sku, quantity=li.quantity, current_quantity=li.currentQuantity,
-                              unit_price_usd=price))
+                              unit_price_usd=price, line_discount_usd=discount))
     return True, out
 
 
@@ -80,7 +90,10 @@ def _record(n: m.OrderNode) -> OrderRefundRecord:
     refunded = _usd(n.totalRefundedSet.shopMoney)
     if refunded is None:
         raise _LeftOut("money_format_or_currency")
-    lines_complete, lines = _lines(n)
+    try:
+        lines_complete, lines = _lines(n)
+    except (ValidationError, ValueError):
+        raise _LeftOut("schema_refused") from None
     codes_complete, codes = _codes(n)
     status = FinancialStatus((n.displayFinancialStatus or "unknown").lower())
     try:

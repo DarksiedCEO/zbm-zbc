@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from decimal import Decimal
 from enum import Enum
+from fractions import Fraction
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from zbm_schema.limits import DiscountCode, Id, Sku
-from zbm_schema.money import Money
+from zbm_schema.money import Money, money_context
 
 MAX_LINES = 50                  # store_connector.shopify_models.LINE_ITEMS_PER_ORDER
 MAX_CODES = 10                  # store_connector.shopify_models.DISCOUNT_APPLICATIONS_PER_ORDER
@@ -42,7 +43,8 @@ CAPTURED_STATUSES = frozenset({FinancialStatus.PAID, FinancialStatus.PARTIALLY_P
 
 
 class RefundLine(BaseModel):
-    """One line item: what was ordered, what is left after refunds and removals, and its price before discounts."""
+    """One line item: what was ordered, what is left after refunds and removals, its price before discounts, and
+    the discounts Shopify recorded on the whole line (so the price the customer actually paid can be derived)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -50,11 +52,17 @@ class RefundLine(BaseModel):
     quantity: int = Field(ge=0, le=MAX_LINE_QUANTITY)
     current_quantity: int = Field(ge=0, le=MAX_LINE_QUANTITY)
     unit_price_usd: Money
+    # Sum of the line's discountAllocations (Shopify records them for the whole line, refunded units included).
+    # Absent means none was recorded: the net paid price is then the original price.
+    line_discount_usd: Money = Decimal("0.00")
 
     @model_validator(mode="after")
     def _current_not_above_ordered(self) -> "RefundLine":
         if self.current_quantity > self.quantity:
             raise ValueError("current_quantity cannot exceed quantity")
+        with money_context():
+            if self.line_discount_usd > self.unit_price_usd * self.quantity:
+                raise ValueError("line_discount_usd cannot exceed quantity x unit_price_usd")
         return self
 
     @property
@@ -65,7 +73,22 @@ class RefundLine(BaseModel):
     @property
     def value_usd(self) -> Decimal:
         """quantity x unit price, before discounts, tax and shipping. Exact."""
-        return self.unit_price_usd * self.quantity
+        with money_context():
+            return self.unit_price_usd * self.quantity
+
+    @property
+    def net_value_usd(self) -> Decimal:
+        """What the customer paid for the whole line: quantity x unit price minus the line's discounts. Exact."""
+        with money_context():
+            return self.unit_price_usd * self.quantity - self.line_discount_usd
+
+    @property
+    def net_unit_price_usd(self) -> Fraction:
+        """The net paid price of one unit, as an exact fraction (a line discount need not split into whole cents).
+        Zero for a line of zero units."""
+        if self.quantity == 0:
+            return Fraction(0)
+        return Fraction(self.net_value_usd) / self.quantity
 
 
 class OrderRefundRecord(BaseModel):
@@ -121,9 +144,11 @@ class RefundAnomalyRules(BaseModel):
     # R1 and R3: the rate must be at least this many times the baseline (percent) AND this many points above it.
     rate_ratio_pct: int = Field(default=300, ge=101, le=MAX_RULE_PERCENT)
     rate_min_gap_points: int = Field(default=10, ge=1, le=100)
-    # R2: refund above the order's item value plus the larger of these two allowances (shipping and tax, unread).
-    over_refund_allowance_pct: int = Field(default=20, ge=0, le=MAX_RULE_PERCENT)
-    over_refund_allowance_usd: Money = Decimal("50.00")
+    # R2: refund above the order's item value plus an allowance for the shipping and tax the connector does not read:
+    # the fixed amount (shipping) PLUS this share of the item value (sales tax). Defaults: $90.00 covers shipping up
+    # to $89.99 and 12% covers US combined sales tax up to 11.5% with its rounding (docs/rr/refund-anomalies.md R2).
+    over_refund_allowance_pct: int = Field(default=12, ge=0, le=MAX_RULE_PERCENT)
+    over_refund_allowance_usd: Money = Decimal("90.00")
     # R4: a refund with no unit refunded, of at least this share of the item value and at least this amount.
     kept_items_min_share_pct: int = Field(default=50, ge=1, le=100)
     kept_items_min_usd: Money = Decimal("25.00")

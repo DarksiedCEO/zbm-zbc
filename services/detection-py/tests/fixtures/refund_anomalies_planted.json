@@ -7,21 +7,15 @@
       "methodology_id": "refund_sku_rate"
     },
     "shopify-order-5151": {
-      "amount_usd": "50.00",
-      "entity_type": "order",
-      "evidence_class": "ESTIMATED",
-      "methodology_id": "refund_over_items"
-    },
-    "shopify-order-5152": {
-      "amount_usd": "40.00",
+      "amount_usd": "5.20",
       "entity_type": "order",
       "evidence_class": "ESTIMATED",
       "methodology_id": "refund_over_items"
     },
     "shopify-order-5153": {
-      "amount_usd": "150.00",
+      "amount_usd": null,
       "entity_type": "order",
-      "evidence_class": "OBSERVED",
+      "evidence_class": "UNKNOWN",
       "methodology_id": "refund_no_units"
     },
     "spring50": {

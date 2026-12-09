@@ -1,8 +1,8 @@
 """Fake Shopify order nodes for the refund-anomaly check (docs/rr/refund-anomalies.md). Fake data only: no customer,
 no name, no contact detail; order ids are 5000 + n as in _store_fakes.
 
-``planted()`` is a store with five planted anomalies and a set of near misses; ``clean()`` is a store with ordinary
-refunds only. ``EXPECTED_PLANTED`` is worked out by hand in docs/rr/refund-anomalies.md ("Worked example"), not by
+``planted()`` is a store with planted anomalies (four flagged since AEGIS round 1) and a set of near misses;
+``clean()`` is a store with ordinary refunds only. ``EXPECTED_PLANTED`` is worked out by hand in docs/rr/refund-anomalies.md ("Worked example"), not by
 running the detector. tests/fixtures/refund_anomalies_{planted,clean}.json are these lists written out (a test keeps
 them in step) for the tester's own runs.
 
@@ -51,7 +51,7 @@ def _common(s: _Store, *, lamp_refunds: int, code_refunds: int) -> None:
     s.many(25, lamp_refunds, sku="LAMP-9", qty=1, price="80.00", refund_units=1, refund_amount="80.00")
     s.many(20, code_refunds, sku="SOCK-3", qty=4, price="5.00", refund_units=1, refund_amount="4.50",
            codes=[code_app("SPRING50", pct=10)])
-    # near misses: a shipping-size refund with no unit refunded (under the R4 share), a refund exactly at the R2
+    # near misses: a shipping-size refund with no unit refunded (under the R4 share), a refund inside the R2
     # allowance, an edited order with units removed, a test order and a non-USD order with large refunds
     s.add(lines=[_line("PLATE-4", 2, "50.00")], status="PARTIALLY_REFUNDED", refunded="10.00")
     s.add(lines=[_line("BOWL-6", 1, "100.00", 0)], status="REFUNDED", refunded="150.00")
@@ -62,7 +62,7 @@ def _common(s: _Store, *, lamp_refunds: int, code_refunds: int) -> None:
 
 
 def planted() -> list[dict]:
-    """Five planted anomalies (EXPECTED_PLANTED) among ordinary orders and near misses."""
+    """Planted anomalies (EXPECTED_PLANTED) among ordinary orders and near misses."""
     s = _Store()
     _common(s, lamp_refunds=10, code_refunds=10)
     s.add(lines=[_line("GIFT-BOX", 1, "40.00", 0)], status="REFUNDED", refunded="140.00")
@@ -91,11 +91,11 @@ EXPECTED_PLANTED = {
                "methodology_id": "refund_sku_rate"},
     "spring50": {"entity_type": "discount_code", "evidence_class": "UNKNOWN", "amount_usd": None,
                  "methodology_id": "refund_code_rate"},
-    "shopify-order-5151": {"entity_type": "order", "evidence_class": "ESTIMATED", "amount_usd": "50.00",
+    # AEGIS round 1: R2 allowance $90 + 12% ($140.00 - $40.00 - $94.80); CANDLE-5 (5152: $120.00 on $30.00, under
+    # $123.60) is no longer flagged; R4 is UNKNOWN with no figure (the shipping charge is not read).
+    "shopify-order-5151": {"entity_type": "order", "evidence_class": "ESTIMATED", "amount_usd": "5.20",
                            "methodology_id": "refund_over_items"},
-    "shopify-order-5152": {"entity_type": "order", "evidence_class": "ESTIMATED", "amount_usd": "40.00",
-                           "methodology_id": "refund_over_items"},
-    "shopify-order-5153": {"entity_type": "order", "evidence_class": "OBSERVED", "amount_usd": "150.00",
+    "shopify-order-5153": {"entity_type": "order", "evidence_class": "UNKNOWN", "amount_usd": None,
                            "methodology_id": "refund_no_units"},
 }
 

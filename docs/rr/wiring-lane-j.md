@@ -27,8 +27,8 @@ POST /agents/refund-anomalies/detect                   api.py detect_refund_anom
   -> RefundAnomaliesRequest                            body limit computed from the model (request_limits); two
                                                        different records under one order_id -> 422
   -> _run_agent(refund_anomalies.detect, group "store") agents/refund_anomalies.py: R1-R4 over the whole batch
-  -> findings (leak_category refund_anomaly; entity order | sku | discount_code; evidence OBSERVED, ESTIMATED or
-     UNKNOWN)
+  -> findings (leak_category refund_anomaly; entity order | sku | discount_code; evidence ESTIMATED (R1, R2) or
+     UNKNOWN (R3, R4); this check makes no OBSERVED figure since AEGIS fix round 1)
   -> orchestrator-go validates each finding (ledger_record.go: entityTypes now lists sku and discount_code) and
      records it on the evidence ledger
 

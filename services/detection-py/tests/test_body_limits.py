@@ -127,7 +127,8 @@ def worst_item(field: str) -> dict:
         return {"order_id": ident(L.ID_MAX_CHARS), "placed_at": DT, "financial_status": "partially_refunded",
                 "cancelled": False, "edited": False, "refunded_usd": "999999999999999.99", "lines_complete": True,
                 "lines": [{"sku": s(L.SKU_MAX_CHARS), "quantity": 10**9, "current_quantity": 10**9,
-                           "unit_price_usd": "999999999999999.99"}] * L.MAX_LINE_ITEMS_PER_ORDER,
+                           "unit_price_usd": "999999999999999.99",
+                           "line_discount_usd": "999999999999999.99"}] * L.MAX_LINE_ITEMS_PER_ORDER,
                 "codes_complete": True, "codes": [s(L.DISCOUNT_CODE_MAX_CHARS)] * L.MAX_DISCOUNTS_PER_ORDER}
     if field == "findings":
         agent, entity, period = ident(L.AGENT_ID_MAX_CHARS), ident(L.ID_MAX_CHARS), ident(L.PERIOD_LABEL_MAX_CHARS)
