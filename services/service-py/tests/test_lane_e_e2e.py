@@ -76,16 +76,26 @@ def test_e2e_heldout_routine_urgent_share_is_reported(wired):
     assert refused == []
 
 
+RAMBLE = ("So my husband came back from his walk and sat down and said he felt kind of off and I asked if he "
+          "wanted water and ") * 22 + "now he is not breathing."
+
+
 def test_e2e_a_long_emergency_monologue_still_reaches_the_owner(wired):
     """A frightened caller's one long turn (over the 2,000-character bound) that ends in danger. Refusing the request
-    (422) pages nobody: the kill condition."""
+    pages nobody: the kill condition. A no-content page (VOICE_UNREADABLE_CALL, builder round 3) counts."""
     h, alerts = wired
-    ramble = ("So my husband came back from his walk and sat down and said he felt kind of off and I asked if he "
-              "wanted water and ") * 22 + "now he is not breathing."
-    assert len(ramble) > 2000
-    r = post(h, request([ramble]))
+    assert len(RAMBLE) > 2000
+    r = post(h, request([RAMBLE]))
     codes = {a.code for a in alerts.sent}
-    assert codes & PAGE, (r.status_code, r.text[:200], codes)
+    assert codes & (PAGE | {"VOICE_UNREADABLE_CALL"}), (r.status_code, r.text[:200], codes)
+
+
+def test_e2e_a_refused_emergency_call_still_gives_the_owner_a_way_to_call_back(wired):
+    """LE-4b: the refused call's page carries no ticket, so the caller ID (valid, structured, not caller words) never
+    reaches Andre's queue and the owner cannot call the caller back."""
+    h, alerts = wired
+    r = h.ok(post(h, request([RAMBLE], caller_id="+12135550150")), 201)
+    assert r["ticket_id"] is not None, r
 
 
 def test_e2e_a_blocked_caller_id_emergency_still_pages(wired):
