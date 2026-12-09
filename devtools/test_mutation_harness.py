@@ -332,6 +332,20 @@ class Discipline(unittest.TestCase):
             finally:
                 os.close(fd)
 
+    def test_lock_wait_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            lock = str(Path(d) / "suite.lock")
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(mh.HarnessError, "waited over"):
+                    with mh.SuiteLock(lock, 0.3):
+                        self.fail("the lock was taken while another holder had it")
+            finally:
+                os.close(fd)
+            with mh.SuiteLock(lock, 5) as held:   # free again: taken at once
+                self.assertLess(held.waited, 5)
+
     def test_baseline_that_is_not_green_stops_the_run(self) -> None:
         toy = ToyTree()
         self.addCleanup(toy.tmp.cleanup)

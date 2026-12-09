@@ -56,6 +56,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -460,18 +461,40 @@ class SuiteLock:
     def __enter__(self) -> "SuiteLock":
         self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o666)
         began = time.monotonic()
-        while True:
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() - began > self.timeout:
-                    os.close(self.fd)
-                    self.fd = None
-                    raise HarnessError(f"waited over {self.timeout:.0f} s for the lock {self.path}") from None
-                time.sleep(0.5)
+        try:
+            self._acquire()
+        except BaseException:
+            os.close(self.fd)
+            self.fd = None
+            raise
         self.waited = time.monotonic() - began
         return self
+
+    def _acquire(self) -> None:
+        """Blocking flock bounded by an alarm (a polling waiter starves behind ``flock(1)`` waiters on a busy box).
+        Off the main thread, where an alarm cannot be used, it polls instead."""
+        assert self.fd is not None
+        if threading.current_thread() is not threading.main_thread():
+            deadline = time.monotonic() + self.timeout
+            while True:
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        raise HarnessError(f"waited over {self.timeout:.0f} s for the lock {self.path}") from None
+                    time.sleep(0.2)
+
+        def on_alarm(signum: int, frame: object) -> None:
+            raise HarnessError(f"waited over {self.timeout:.0f} s for the lock {self.path}")
+
+        previous = signal.signal(signal.SIGALRM, on_alarm)
+        signal.setitimer(signal.ITIMER_REAL, self.timeout)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
 
     def __exit__(self, *exc: object) -> None:
         if self.fd is not None:
