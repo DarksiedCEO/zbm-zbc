@@ -1,0 +1,31 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "c5c08c0a5893981d605c9bc14203873bf85b25b0",
+  "min_timeout": 60,
+  "modules": [
+   "src/rr_fix/state.py",
+   "src/rr_fix/service.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_rr_fix_e2e.py",
+   "tests/test_rr_fix_ledger_order.py",
+   "tests/test_rr_fix_plan.py",
+   "tests/test_rr_fix_races.py",
+   "tests/test_rr_fix_restart.py",
+   "tests/test_rr_fix_revenant.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
