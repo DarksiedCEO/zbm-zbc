@@ -154,3 +154,22 @@ def test_catalog_off_means_detector_not_covered_and_no_findings(tmp_path, monkey
     assert cov is None or cov["covered"] is False
     sent = json.dumps([b["query"] for b in fake.graphql_bodies])
     assert "variants" not in sent and "menus" not in sent and "collections" not in sent
+
+
+def test_menu_linked_unlisted_product_with_nothing_buyable_is_flagged(tmp_path, monkeypatch, client):
+    """LA-03 (round 1): a navigation link to an UNLISTED product whose variants are all unavailable is a dead end."""
+    cat = S.clean_catalog()
+    cat["products"].append(S.product(7600100, [S.variant(7600101, available=False)], status="UNLISTED"))
+    cat["menus"][0]["items"].append(S.item(7600102, "PRODUCT", S.gid("Product", 7600100)))
+    S.install(tmp_path, monkeypatch, S.CatalogShopify(cat, scopes=S.CATALOG_SCOPES))
+    _snap, findings, _rep, _md = S.run_pipeline(client)
+    assert S.findings_mentioning(findings, {7600100, 7600102}), findings
+
+
+def test_unlinked_unlisted_product_with_nothing_buyable_is_not_flagged(tmp_path, monkeypatch, client):
+    """No link reaches it and it is not browsable: not a flow a shopper can take (rules doc BSF-3)."""
+    cat = S.clean_catalog()
+    cat["products"].append(S.product(7600200, [S.variant(7600201, available=False)], status="UNLISTED"))
+    S.install(tmp_path, monkeypatch, S.CatalogShopify(cat, scopes=S.CATALOG_SCOPES))
+    _snap, findings, _rep, _md = S.run_pipeline(client)
+    assert findings == []

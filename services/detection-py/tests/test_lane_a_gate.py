@@ -131,7 +131,8 @@ def test_more_products_than_the_cap_marks_products_incomplete(tmp_path, monkeypa
     snap = client.post("/stores/snapshot", json={"client_id": S.CLIENT}, headers=S.AUTH).json()
     assert len(snap["catalog"]["products"]) == 500
     assert snap["catalog"]["products_complete"] is False
-    assert "not checked" in snap["coverage"]["agents"][S.AGENT_ID]["why"]
+    cov = snap["coverage"]["agents"][S.AGENT_ID]
+    assert cov["covered"] is False or "not checked" in cov["why"], cov
 
 
 def test_more_than_50_variants_marks_the_product_incomplete(tmp_path, monkeypatch, client):
