@@ -148,7 +148,7 @@ def connect(tmp_path: Path, store: dict, *, client_id: str | None = None, shop: 
     fake = FakeShopify(shops={shop: []}, scopes=scopes, tokens={shop: TOKEN})
     secret_dir = tmp_path / f"secrets-{client_id}"
     secret_dir.mkdir(exist_ok=True)
-    c = conn(client_id, shop, write_secret(secret_dir, "token", TOKEN), syncs_per_day=50)
+    c = conn(client_id, shop, write_secret(secret_dir, "token", TOKEN), syncs_per_day=24)
     c["catalog_reads"] = conn_switch
     clock: dict = {"now": at}
     svc = StoreService(connections_file=write_connections(secret_dir, [c]), ledger=ledger or MemoryLedger(),

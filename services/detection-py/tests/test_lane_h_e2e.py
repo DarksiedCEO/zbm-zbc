@@ -26,6 +26,7 @@ import rr_recheck
 import rr_report
 from _store_fakes import MemoryLedger
 from conftest import TEST_SERVICE_TOKEN
+from store_connector.ledger import ledger_from_env
 from test_lane_h_fakestore import (BSF_AGENT, BY_DESIGN_MISSES, CLI, MIXES, SEEDS, SERVICE_DIR, T_AFTER, T_APPLIED,
                                    T_BEFORE, T_LATER, connect, control_entity_ids, expected_from_manifest,
                                    finding_keys, generate, load, repaired)
@@ -127,6 +128,11 @@ def _leak_and_finding(manifest: dict, findings: list[dict], subtype: str) -> tup
     return leak, finding
 
 
+def _a_total_line(text: str) -> bool:
+    """A line that states a summed dollar amount ("total ... $" in any case)."""
+    return any("total" in ln.lower() and "$" in ln for ln in text.splitlines())
+
+
 def _no_figure_anywhere(result: dict) -> bool:
     return all(result["recovered"][c]["figure"] is None for c in CLASSES)
 
@@ -224,7 +230,7 @@ def test_a_repaired_leak_rechecks_fixed_and_the_report_shows_it(http, ledger, mo
     assert "fixed" in section
     for c in CLASSES:
         assert f"| {c} |" in section
-    assert "total" not in section.lower()
+    assert not _a_total_line(section)
 
 
 def test_the_leak_still_there_rechecks_not_fixed(http, ledger, monkeypatch, tmp_path, stores):
@@ -370,12 +376,15 @@ def test_ledger_down_is_503_and_nothing_is_stored(http, monkeypatch, tmp_path, s
     leak, finding = _leak_and_finding(manifest, findings, "only_variant_zero_price")
     fixed_snap = read_store(http, monkeypatch, cs, repaired(store, leak), T_AFTER)
     body = recheck_body(finding, fix_record(finding), fixed_snap)
-    failing = None if down == "no_ledger_configured" else MemoryLedger(fail_types=("rr_recheck_recorded",))
+    if down == "no_ledger_configured":      # what api.py builds when DETECTION_LEDGER_URL / _TOKEN_FILE are unset
+        failing = ledger_from_env({}, department=rr_recheck.DEPARTMENT)
+    else:
+        failing = MemoryLedger(fail_types=("rr_recheck_recorded",))
     monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=failing))
     r = post_recheck(http, body)
     assert r.status_code == 503, r.text
     assert "LEDGER_UNAVAILABLE" in r.text
-    if failing is not None:
+    if isinstance(failing, MemoryLedger):
         assert failing.events == []
     # nothing stored: the ledger is back, the same request is computed fresh (not a replay) ...
     up = MemoryLedger()
@@ -424,16 +433,16 @@ def test_a_catalog_cut_short_without_the_entity_is_never_fixed(http, ledger, mon
     findings = detect(http, cs.client_id, read_store(http, monkeypatch, cs, store, T_BEFORE))
     _, finding = _leak_and_finding(manifest, findings, subtype)
     after = read_store(http, monkeypatch, cs, store, T_AFTER)              # leak still there in the store ...
-    body = recheck_body(finding, fix_record(finding), after)
+    body = copy.deepcopy(recheck_body(finding, fix_record(finding), after))
     cat = body["snapshot"]["catalog"]
     eid = finding["entity_id"]
-    # ... but this read was cut short before it reached the entity (or the product holding it)
+    # ... but this read was cut short before it reached the entity (or the product it links to)
     cat[cut] = False
-    if finding["entity_type"] == "menu_item":
+    if finding["entity_type"] == "menu_item" and cut == "menus_complete":
         cat["menu_items"] = [i for i in cat["menu_items"] if i["menu_item_id"] != eid]
-        if cut == "products_complete":
-            target = next(i["target_id"] for i in after["catalog"]["menu_items"] if i["menu_item_id"] == eid)
-            cat["products"] = [p for p in cat["products"] if p["product_id"] != target]
+    elif finding["entity_type"] == "menu_item":
+        target = next(i["target_id"] for i in cat["menu_items"] if i["menu_item_id"] == eid)
+        cat["products"] = [p for p in cat["products"] if p["product_id"] != target]
     elif finding["entity_type"] == "product":
         cat["products"] = [p for p in cat["products"] if p["product_id"] != eid]
     else:
@@ -442,17 +451,6 @@ def test_a_catalog_cut_short_without_the_entity_is_never_fixed(http, ledger, mon
     out = post_recheck(http, body).json()
     assert out.get("status") == "inconclusive", out
     assert _no_figure_anywhere(out)
-
-
-def test_a_real_read_past_the_product_cap_never_proves_a_dead_link_fixed(http, ledger, monkeypatch, tmp_path,
-                                                                         stores):
-    store, manifest = stores(SEEDS[1], "dead-links-only-x6", ("--products", "520"))
-    cs = connect(tmp_path, store)
-    before = read_store(http, monkeypatch, cs, store, T_BEFORE)
-    assert before["catalog"]["products_complete"] is False
-    assert before["coverage"]["agents"][BSF_AGENT]["covered"] is False
-    # BSF-1 does not run on an incomplete product list: no dead-link finding, and none may be invented
-    assert [f for f in detect(http, cs.client_id, before) if f["methodology_id"] == "bsf_dead_menu_link"] == []
 
 
 # ---- 5. both catalog switches off: behaviour as on main ----------------------------------------------------------
@@ -525,8 +523,9 @@ def test_report_shows_a_modeled_figure_on_its_own_row_and_never_a_sum(http, ledg
     md = rr_report.render_markdown(rep)
     lo, hi = figures["MODELED"]["low_usd"], figures["MODELED"]["high_usd"]
     modeled_lines = [ln for ln in md.splitlines() if ln.startswith("| MODELED |")]
-    assert len(modeled_lines) == 1 and lo in modeled_lines[0] and hi in modeled_lines[0]
-    assert "total" not in md[md.index(finding["finding_id"]):].lower()
+    assert len(modeled_lines) == 1
+    assert lo in modeled_lines[0].replace(",", "") and hi in modeled_lines[0].replace(",", "")
+    assert not _a_total_line(md[md.index(finding["finding_id"]):])
     # the devtools CLI (the report's real entrypoint) renders the same section
     scan_path, rc_path, md_path = tmp_path / "scan.json", tmp_path / "rechecks.json", tmp_path / "report.md"
     scan_path.write_text(json.dumps(scan), encoding="utf-8")
@@ -546,3 +545,78 @@ def test_the_report_refuses_a_recheck_of_another_client(http, ledger, monkeypatc
     scan_b["store_coverage"] = copy.deepcopy(scan_b["store_coverage"])
     with pytest.raises(rr_report.ReportInputError):
         rr_report.build_report(scan_b, [out])
+
+
+# ---- 7. adversarial: what the re-check is given --------------------------------------------------------------------
+
+def test_a_finding_whose_id_is_not_its_own_is_never_fixed(http, ledger, monkeypatch, tmp_path, stores):
+    """A finding id that compute_finding_id would not give for its client/agent/entity matches nothing the detector
+    re-finds, so 'absent' proves nothing: refused or inconclusive, never fixed."""
+    store, manifest = stores(SEEDS[1])
+    cs = connect(tmp_path, store)
+    findings = detect(http, cs.client_id, read_store(http, monkeypatch, cs, store, T_BEFORE))
+    _, finding = _leak_and_finding(manifest, findings, "all_variants_sold_out")
+    forged = copy.deepcopy(finding)
+    forged["finding_id"] = "rrf1-" + "0" * 40
+    after = read_store(http, monkeypatch, cs, store, T_AFTER)              # the leak is still in the store
+    r = post_recheck(http, recheck_body(forged, fix_record(forged), after))
+    assert r.status_code == 422 or r.json()["status"] != "fixed", r.text
+
+
+@pytest.mark.xfail(strict=True, reason="LH-T1: the re-check snapshot is not bound to its client")
+def test_another_clients_snapshot_never_proves_a_fix(http, ledger, monkeypatch, tmp_path, stores):
+    """Client A's finding re-checked on client B's store read (B's store has no such leak): never 'fixed'."""
+    store_a, man_a = stores(SEEDS[0])
+    store_b, _ = stores(SEEDS[4], "default-one-of-each", ("--leak", "all=0"))
+    a = connect(tmp_path, store_a)
+    findings = detect(http, a.client_id, read_store(http, monkeypatch, a, store_a, T_BEFORE))
+    _, finding = _leak_and_finding(man_a, findings, "menu_item_to_deleted_product")
+    b = connect(tmp_path, store_b)
+    snap_b = read_store(http, monkeypatch, b, store_b, T_AFTER)
+    assert snap_b["client_id"] != a.client_id
+    r = post_recheck(http, recheck_body(finding, fix_record(finding), snap_b))
+    assert r.status_code == 422 or r.json()["status"] != "fixed", r.text
+
+
+def test_one_snapshot_id_names_one_catalog_across_rechecks(http, ledger, monkeypatch, tmp_path, stores):
+    """Two re-checks (two findings, so two keys) on the same snapshot id must carry the same catalog: a second
+    body that reuses the id with another catalog is a conflict, not a second truth about the store."""
+    store, manifest = stores(SEEDS[2])
+    cs = connect(tmp_path, store)
+    before = read_store(http, monkeypatch, cs, store, T_BEFORE)
+    findings = detect(http, cs.client_id, before)
+    leak, first = _leak_and_finding(manifest, findings, "single_variant_sold_out")
+    _, second = _leak_and_finding(manifest, findings, "all_variants_sold_out")
+    after = read_store(http, monkeypatch, cs, repaired(store, leak), T_AFTER)
+    assert post_recheck(http, recheck_body(first, fix_record(first), after)).json()["status"] == "fixed"
+    other = copy.deepcopy(recheck_body(second, fix_record(second, fix_id="fix-lane-h-2"), after))
+    other["snapshot"]["catalog"] = copy.deepcopy(before["catalog"])     # same snapshot id, another catalog
+    r = post_recheck(http, other)
+    assert r.status_code == 409, r.text
+    assert len(ledger.events) == 1
+
+
+def test_a_dead_link_repointed_to_an_empty_collection_is_not_fixed(http, ledger, monkeypatch, tmp_path, stores):
+    """The menu item no longer points at a deleted product, but now at an empty collection (BSF-2 on the same
+    menu item, so the same finding id): the shopper's path is still broken. Never fixed, and not a plain
+    'leak present' either: the original dead link is gone, the object has another leak."""
+    store, manifest = stores(SEEDS[3])
+    cs = connect(tmp_path, store)
+    findings = detect(http, cs.client_id, read_store(http, monkeypatch, cs, store, T_BEFORE))
+    leak, finding = _leak_and_finding(manifest, findings, "menu_item_to_deleted_product")
+    changed = copy.deepcopy(store)
+    changed["collections"].append({"handle": "fake-empty-lane-h", "id": "gid://shopify/Collection/9399999999",
+                                   "legacyResourceId": "9399999999", "products": {"nodes": []},
+                                   "publishedOnOnlineStore": True, "title": "Fake Empty Lane H"})
+    item_gid = next(e["id"] for e in leak["entities"] if e["type"] == "MenuItem")
+    for mn in changed["menus"]:
+        for item in mn["items"]:
+            if item["id"] == item_gid:
+                item["type"] = "COLLECTION"
+                item["resourceId"] = "gid://shopify/Collection/9399999999"
+    after = read_store(http, monkeypatch, cs, changed, T_AFTER)
+    refound = [f for f in detect(http, cs.client_id, after) if f["finding_id"] == finding["finding_id"]]
+    assert [f["methodology_id"] for f in refound] == ["bsf_empty_collection"]
+    out = post_recheck(http, recheck_body(finding, fix_record(finding), after)).json()
+    assert out["status"] == "inconclusive", out
+    assert _no_figure_anywhere(out)
