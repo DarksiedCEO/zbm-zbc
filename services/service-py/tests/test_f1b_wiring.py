@@ -104,18 +104,34 @@ def test_only_the_voice_gateway_may_post_a_call(wired, caller):
     assert not alerts.sent
 
 
-def test_a_transcript_that_disagrees_with_the_call_is_refused_and_records_nothing(wired):
+def test_a_call_nobody_can_read_pages_andre_with_no_content(wired):
+    """LE-4: a refused call (a transcript that disagrees, a bad speaker label, a bad field, an oversized turn) fails
+    closed toward Andre: VOICE_UNREADABLE_CALL on the call id, refused: true, no ticket, no content."""
     h, alerts = wired
+    bad = []
     b = body("Hi, how much is a cleaning?")
     b["transcript"]["turns"][1]["text"] = "My house is on fire."
-    assert h.post(PATH, b, caller="voice_gateway").status_code == 422
+    bad.append(b)
     b = body("Hi, how much is a cleaning?")
     b["transcript"]["turns"][1]["speaker"] = "Caller"
-    assert h.post(PATH, b, caller="voice_gateway").status_code == 422
+    bad.append(b)
     b = body("Hi, how much is a cleaning?")
     b["call"]["language"] = "fr"
-    assert h.post(PATH, b, caller="voice_gateway").status_code == 422
-    assert not alerts.sent and not h.ok(h.get("/svc/v1/alerts"))
+    bad.append(b)
+    bad.append(body("My husband sat down and said he felt off and " * 50 + "now he is not breathing."))
+    for b in bad:
+        r = h.ok(h.post(PATH, b, caller="voice_gateway"), 201)
+        assert r["refused"] is True and r["alerts"] == ["VOICE_UNREADABLE_CALL"] and r["ticket_id"] is None
+        assert alerts.sent[-1].code == "VOICE_UNREADABLE_CALL" and alerts.sent[-1].subject == r["call_id"]
+    assert len(alerts.sent) == len(bad)
+    blob = repr(alerts.sent) + repr(h.ledger.events)
+    assert "fire" not in blob and "breathing" not in blob
+
+
+def test_a_body_that_is_not_the_request_shape_is_still_a_422(wired):
+    h, alerts = wired
+    assert h.post(PATH, {"request_id": rid(), "brand": "zbm", "call": []}, caller="voice_gateway").status_code == 422
+    assert not alerts.sent
 
 
 def test_the_summary_text_is_kept_in_the_body_store_by_hash(wired):

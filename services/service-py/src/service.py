@@ -1971,49 +1971,60 @@ class SupportService:
         """RR-F1b: one answered front-desk call through the voice brain and the call summarizer
         (``voice_pipeline.decide``). The call becomes a phone ticket in Andre's queue (when the caller ID is known),
         the summary text is kept in the body store (the log and the ledger hold its hash only), and every alert the
-        decision raises (a page, a CHECK NOW, an angry caller) is recorded and sent on the alert port. The response
-        holds ids and codes only: no name, number or line of the call. Idempotent on (caller, request_id)."""
+        decision raises (a page, a CHECK NOW, an angry caller) is recorded and sent on the alert port. A call the
+        brain or the summarizer refuses (too long, malformed, a transcript that disagrees with the call) pages Andre
+        with no content (``VOICE_UNREADABLE_CALL``, finding LE-4) and answers ``refused: true``. The response holds
+        ids and codes only: no name, number or line of the call. Idempotent on (caller, request_id)."""
         with self.lock:
             self._gate()
-            brand = body["brand"]
-            target = f"{brand}:voice"
+            target = f"{body['brand']}:voice"
             prev = self._idem(actor, "voice_decision", target, body)
             if prev is not None:
                 return prev
+            cid = self._did("cal", actor, "voice_decision", target, body["request_id"])
             try:
                 decision = voice_pipeline.decide(body["call"], body["transcript"])
             except ValueError:
-                raise Invalid(R("INVALID")) from None
-            rid = body["request_id"]
-            effects: list = []
-            cid = self._did("cal", actor, "voice_decision", target, rid)
-            rec, summ = decision.record, decision.summary
-            voice = {"route": rec.route, "intent": rec.intent, "alerts": list(decision.alerts),
-                     "need": summ.need, "urgency": summ.urgency, "possible_emergency": summ.possible_emergency}
-            summary_sha = self._put_body(summ.text)
-            ticket_id = None
-            caller_id = body["call"]["caller_id"]
-            if caller_id is not None:
-                contact = self._find_or_new_contact(actor, brand, "phone", caller_id, rid, effects)
-                ticket, _ = self._ticket_for(actor, contact, brand, "phone", None, rid, effects, bool(effects))
-                ticket_id = ticket["ticket_id"]
-                effects.append({"op": "call_new", "call_id": cid, "brand": brand, "contact_id": contact["contact_id"],
-                                "ticket_id": ticket_id, "direction": "inbound",
-                                "started_at": body["call"]["started_at"],
-                                "duration_seconds": body["call"]["duration_seconds"], "outcome": "answered",
-                                "voicemail_ref": None, "transcript_ref": None, "voice": voice,
-                                "text_sha256": summary_sha})
-                if ticket["status"] != "escalated":
-                    effects.append({"op": "ticket_status", "ticket_id": ticket_id, "status": "open", "queue": "andre"})
-            for code in decision.alerts:
-                effects.append(self._alert_effect(code, ticket_id or cid, cid))
-            resp = {"call_id": cid, "ticket_id": ticket_id, "route": rec.route, "intent": rec.intent,
-                    "alerts": list(decision.alerts), "paged": decision.paged, "need": summ.need,
-                    "urgency": summ.urgency, "possible_emergency": summ.possible_emergency}
+                decision = None
+            if decision is None:
+                code = voice_pipeline.UNREADABLE
+                effects = [self._alert_effect(code, cid, cid)]
+                resp = {"call_id": cid, "ticket_id": None, "route": None, "intent": None, "alerts": [code],
+                        "paged": True, "need": None, "urgency": None, "possible_emergency": None, "refused": True}
+            else:
+                effects, resp = self._voice_effects(actor, body, cid, decision)
             self._commit("voice_decision", {"effects": effects, "request": self._req(actor, "voice_decision", target,
                                                                                       body), "response": resp}, actor)
         self.dispatch_side_effects()
         return resp
+
+    def _voice_effects(self, actor: str, body: dict, cid: str, decision) -> tuple[list, dict]:
+        """The effects and the response of one decided call (see ``voice_decision``)."""
+        brand, rid = body["brand"], body["request_id"]
+        rec, summ = decision.record, decision.summary
+        effects: list = []
+        voice = {"route": rec.route, "intent": rec.intent, "alerts": list(decision.alerts),
+                 "need": summ.need, "urgency": summ.urgency, "possible_emergency": summ.possible_emergency}
+        summary_sha = self._put_body(summ.text)
+        ticket_id = None
+        caller_id = body["call"]["caller_id"]
+        if caller_id is not None:
+            contact = self._find_or_new_contact(actor, brand, "phone", caller_id, rid, effects)
+            ticket, _ = self._ticket_for(actor, contact, brand, "phone", None, rid, effects, bool(effects))
+            ticket_id = ticket["ticket_id"]
+            effects.append({"op": "call_new", "call_id": cid, "brand": brand, "contact_id": contact["contact_id"],
+                            "ticket_id": ticket_id, "direction": "inbound", "started_at": body["call"]["started_at"],
+                            "duration_seconds": body["call"]["duration_seconds"], "outcome": "answered",
+                            "voicemail_ref": None, "transcript_ref": None, "voice": voice,
+                            "text_sha256": summary_sha})
+            if ticket["status"] != "escalated":
+                effects.append({"op": "ticket_status", "ticket_id": ticket_id, "status": "open", "queue": "andre"})
+        for code in decision.alerts:
+            effects.append(self._alert_effect(code, ticket_id or cid, cid))
+        resp = {"call_id": cid, "ticket_id": ticket_id, "route": rec.route, "intent": rec.intent,
+                "alerts": list(decision.alerts), "paged": decision.paged, "need": summ.need,
+                "urgency": summ.urgency, "possible_emergency": summ.possible_emergency, "refused": False}
+        return effects, resp
 
     def call_handoff(self, actor: str, call_id: str, body: dict) -> dict:
         with self.lock:
