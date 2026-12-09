@@ -1,0 +1,35 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "fixtures"
+  ],
+  "deselect": [
+   "tests/test_voice_brain.py::test_certification_every_field_matches_the_key",
+   "tests/test_voice_brain.py::test_silence_ends_with_a_reprompt",
+   "tests/test_voice_brain.py::test_imports_are_standard_library_plus_the_shared_lookalike_fold_and_nothing_wires_it",
+   "tests/test_voice_brain.py::test_round3_a_cue_on_the_answer_turn_takes_the_full_emergency_path"
+  ],
+  "lane_head": "184c01c33e390ac23547c9c852f78ed11c9be562",
+  "min_timeout": 60,
+  "modules": [
+   "src/frontdesk_lexicon.py",
+   "src/voice_brain.py",
+   "src/call_summarizer.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_voice_brain.py",
+   "tests/test_call_summarizer.py",
+   "tests/test_f1b_paging.py",
+   "tests/test_f1b_wiring.py",
+   "tests/test_caller_brief.py",
+   "tests/test_lane_e_mutation_kills.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "service-py",
+ "shards": 8
+}
