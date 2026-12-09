@@ -211,3 +211,8 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
   legitimate full refund with shipping up to $89.99 and sales tax up to 11.5% is flagged. Over-refunds smaller than
   that are not seen. Is $89.99 the right shipping ceiling for the stores ZBM serves, or should a store's own
   shipping rates (or the shipping and tax fields in "Needs a query change") set it per store?
+- **RQ-3 (body limit).** Carrying each line's discount adds one money field per line, so the detect route's
+  computed worst-case body (1,000 orders x 50 lines) is 37 MiB, above the 35 MiB that
+  `tests/test_request_limits.py::test_limits_are_the_documented_values` pins for the service. That test is not
+  edited: it needs Andre's approval (37 MiB), or one of the alternatives in the lane's questions file (ASCII-only
+  SKUs in refund records, or one discount total per order).
