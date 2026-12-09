@@ -358,8 +358,9 @@ type w2Detection struct {
 
 func newW2Detection() *w2Detection {
 	return &w2Detection{snapshots: map[string]string{}, plans: map[string]w2Plan{},
-		findings: map[string]map[string]any{}, leaks: map[string][]string{}, results: map[string]string{}, snapshotCalls: map[string]int{},
-		hangEnd: make(chan struct{})}
+		findings: map[string]map[string]any{}, leaks: map[string][]string{}, results: map[string]string{},
+		snapshotCalls: map[string]int{},
+		hangEnd:       make(chan struct{})}
 }
 
 // leak registers a broken-store-flow leak the scan finds for client on menu item eid; returns its finding id.
@@ -562,7 +563,8 @@ func (d *w2Detection) recheck(w http.ResponseWriter, r *http.Request) {
 	case 0:
 	case http.StatusConflict:
 		w.WriteHeader(status)
-		_, _ = w.Write([]byte(`{"detail":{"code":"RECHECK_IN_PROGRESS","message":"one re-check of a finding runs at a time"}}`))
+		_, _ = w.Write([]byte(`{"detail":{"code":"RECHECK_IN_PROGRESS",` +
+			`"message":"one re-check of a finding runs at a time"}}`))
 		return
 	case http.StatusUnprocessableEntity:
 		w.WriteHeader(status)
