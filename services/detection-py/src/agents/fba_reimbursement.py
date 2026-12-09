@@ -211,7 +211,9 @@ def _window(reads: dict[FbaReport, ReportRead], method: str) -> tuple[datetime, 
 
 
 def _lowest_cash_unit(nets: list[NetReimbursement]) -> Decimal | None:
-    per_unit = [_floor_cent(n.amount / n.cash) for n in nets if n.cash > 0 and n.record.usd]
+    """The lowest cash amount per unit Amazon kept paid among these reimbursements (USD), rounded down."""
+    with money_context():
+        per_unit = [_floor_cent(n.amount / n.cash) for n in nets if n.cash > 0 and n.record.usd]
     return min(per_unit) if per_unit else None
 
 
@@ -265,7 +267,8 @@ def _lost_finding(client_id: str, fnsku: str, left: int, tally: tuple[int, int, 
         if amount > MAX_MONEY:
             amount = None
     if amount is None:
-        cause += " No dollar figure: Amazon paid no cash for this FNSKU in the file."
+        cause += (" No dollar figure: Amazon paid no cash for this FNSKU in the file." if unit is None or unit <= 0
+                  else " No dollar figure: the amount is beyond the money range.")
         return _finding(client_id, EntityType.FNSKU, fnsku, cause, None, METHOD_LOST, METHODOLOGY_LOST_NO_FIGURE,
                         CauseCertainty.UNCERTAIN)
     cause += (f" Estimated at ${format_money(amount)}: ${format_money(unit)} a unit, the lowest Amazon paid per "
@@ -358,7 +361,10 @@ def _refund_finding(client_id: str, order: str, lines: list[tuple[str, _Pair, in
     figure = 0 < total <= MAX_MONEY
     parts = []
     for (sku, p, left), share in zip(lines, shares):
-        money = f"; ${format_money(share)} of ${format_money(p.money)} refunded" if figure and share > 0 else ""
+        money = ""
+        if figure and share > 0:
+            money = (f"; ${format_money(share)} of ${format_money(p.money)} refunded" if p.money <= MAX_MONEY
+                     else f"; ${format_money(share)} refunded for them")
         parts.append(f"{left} of {_units(p.refunded)} of SKU {_sku_text(sku)} ({p.returned} returned, "
                      f"{p.reimbursed} reimbursed{money})")
     listed = "; ".join(parts[:MAX_LISTED])
@@ -368,7 +374,8 @@ def _refund_finding(client_id: str, order: str, lines: list[tuple[str, _Pair, in
     cause = (f"{_units(units)} refunded to the customer on Amazon order {order} between {_day(start)} and "
              f"{_day(cutoff)} were neither received back nor reimbursed in the files (to {_day(end)}): {listed}.")
     if not figure:
-        cause += " No dollar figure: no principal refunded for these units is in the file."
+        cause += (" No dollar figure: no principal refunded for these units is in the file." if total <= 0
+                  else " No dollar figure: the amount is beyond the money range.")
         return _finding(client_id, EntityType.AMAZON_ORDER, order, cause, None, METHOD_REFUND,
                         METHODOLOGY_REFUND_NO_FIGURE, CauseCertainty.UNCERTAIN)
     cause += f" Estimated at ${format_money(total)}, the principal refunded for them; assumes Amazon reimburses it."
@@ -393,11 +400,13 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], nets: list[NetReimb
             continue
         value = values[n.record.sku]
         with money_context():
-            shortfall = value.value * n.cash - n.amount
-        if shortfall < rules.min_shortfall_usd or shortfall <= 0 or shortfall > MAX_MONEY:
-            continue
-        with money_context():
             owed = value.value * n.cash
+            shortfall = owed - n.amount
+        if owed > MAX_MONEY:
+            reads[FbaReport.REIMBURSEMENTS].left_out["beyond_money_range"] += 1
+            continue
+        if shortfall <= 0 or shortfall < rules.min_shortfall_usd:
+            continue
         cause = (f"Amazon reimbursement {n.record.record_id} ({_day(n.record.at)}, FNSKU {n.record.fnsku}, SKU "
                  f"{_sku_text(n.record.sku)}) kept ${format_money(n.amount)} paid for {_units(n.cash)} in cash; the "
                  f"merchant's recorded {value.basis.value.replace('_', ' ')} is ${format_money(value.value)} a unit, "

@@ -507,3 +507,26 @@ def test_worst_case_legal_body_with_the_switch_on_is_read_and_not_covered(on):
     answer = r.json()
     assert answer["findings"] == [] and answer["coverage"]["covered"] is False
     assert answer["coverage"]["reports"]["inventory_adjustments"]["received"] == 1000
+
+
+def test_amounts_beyond_the_money_range_never_fail_the_request_and_are_disclosed(on):
+    big = "999999999999999.99"
+    rows = [refund("rf-1", "2026-09-01", order_id(1), "FAKE-MUG", 2, big),
+            refund("rf-2", "2026-09-02", order_id(1), "FAKE-MUG", 2, big),
+            ret("rt-1", "2026-09-03", order_id(1), "FAKE-MUG", 3),
+            refund("rf-3", "2026-09-01", order_id(2), "FAKE-MUG", 1, big),
+            refund("rf-4", "2026-09-01", order_id(2), "FAKE-CUP", 1, big),
+            adj("adj-1", "2026-09-01", "X00FAKE001", 999_999_999, "lost_warehouse"),
+            reimb("R-1", "2026-09-02", "X00FAKE001", "FAKE-MUG", 1, 0, big),
+            reimb("R-2", "2026-09-02", "X00FAKE002", "FAKE-MUG", 999_999_999, 0, "1.00"),
+            value("v-1", "FAKE-MUG", big)]
+    answer = detect(body(rows))
+    found = by_entity(answer)
+    one = found[("amazon_order", order_id(1))]                  # 1 of 4 left: a quarter of 2 x the bound
+    assert figure(one) == "499999999999999.99" and "$499999999999999.99 refunded for them" in one["cause_description"]
+    two = found[("amazon_order", order_id(2))]                  # two SKUs at the bound: the sum is out of range
+    assert figure(two) is None and "beyond the money range" in two["cause_description"]
+    lost = found[("fnsku", "X00FAKE001")]
+    assert figure(lost) is None and "beyond the money range" in lost["cause_description"]
+    assert answer["coverage"]["reports"]["reimbursements"]["left_out"] == {"beyond_money_range": 1}
+    assert check_all([Finding.model_validate(f) for f in answer["findings"]]) == []
