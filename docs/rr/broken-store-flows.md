@@ -1,0 +1,130 @@
+# Revenue Recovery leak type: broken store flows (Lane A, first sellable leak type)
+
+Status: **spec for agent `broken-store-flows-v1`** (detection-py `src/agents/broken_store_flows.py`). Founder
+decision Dec 8 2026, 22:15 PT: broken store flows is the first sellable leak type; ADR 0020 stays read-only (no
+write scope). The data these checks need is read only when the scope amendment
+(`docs/adr/0020-amendment-draft-read-catalog.md`, **PROPOSED**) is approved and switched on; until then the agent
+does not run on a connected store and the client report does not list it.
+
+A *broken store flow* is a path a shopper can take on the Online Store that cannot end in a purchase, caused by the
+store's own catalog or navigation set-up. Every check below is **deterministic**: the same catalog snapshot always
+gives the same findings, with no model, sampling, threshold tuning or LLM. Every check reads only catalog and
+navigation data (products, variants, collections, menus); none reads an order, a customer or a theme.
+
+## Inputs (the snapshot's `catalog` object)
+
+Read by the store connector with the query constants in `store_connector/shopify_models.py`
+(`RrProducts`, `RrCollections`, `RrMenus`, API version `2026-10`), minimised by `store_connector/catalog.py` into
+`zbm_schema.catalog.StoreCatalog`:
+
+| Field | From Shopify (Admin GraphQL 2026-10) | Kept as |
+|---|---|---|
+| product id | `Product.legacyResourceId` | `shopify-product-<id>` |
+| product handle | `Product.handle` | the handle if it is 1-128 of `[a-z0-9-]`, else null |
+| product status | `Product.status` (`ACTIVE`, `ARCHIVED`, `DRAFT`, `UNLISTED`) | as is |
+| published to Online Store | `Product.onlineStoreUrl` ("null if the product isn't published to the online store") | boolean only; the URL is not kept |
+| variants | `Product.variants(first: 50)` | up to 50; `variants_complete` false when `pageInfo.hasNextPage` |
+| variant id | `ProductVariant.legacyResourceId` | `shopify-variant-<id>` |
+| variant availability | `ProductVariant.availableForSale` ("Whether the variant is available for sale") | as is |
+| variant price | `ProductVariant.price` (Money, shop currency) | Decimal, 2 places; the shop currency is checked USD by the preflight |
+| variant inventory policy | `ProductVariant.inventoryPolicy` (`CONTINUE`, `DENY`) | as is |
+| collection id / handle | `Collection.legacyResourceId`, `Collection.handle` | `shopify-collection-<id>`, handle as above |
+| collection size | `Collection.productsCount { count precision }` (`EXACT`, `AT_LEAST`) | count and `products_count_exact` |
+| menu item | `Menu.handle`, `MenuItem { id title type resourceId }`, nested up to the 3 levels Shopify allows | `shopify-menu-item-<id>`, menu handle, title (first 64 printable characters), type, depth |
+| menu item target | `MenuItem.resourceId` (`gid://shopify/Product/<n>` or `gid://shopify/Collection/<n>`) | `shopify-product-<n>` / `shopify-collection-<n>`; any other or malformed id: null |
+| completeness | every connection read to its end, within the caps | `products_complete`, `collections_complete`, `menus_complete` |
+
+Caps (hard, config cannot raise them): 500 products, 50 variants per product, 250 collections, 50 menus, 500 menu
+items in all. A cap reached sets the matching `*_complete` flag false; nothing is guessed past it.
+
+## The checks
+
+Every finding: `agent_id` `broken-store-flows-v1`, `leak_category` `broken_store_flow`, `cause_certainty` `named`,
+**evidence class `UNKNOWN`, no dollar figure** (see "Why no dollar figure"). A product is **live** when its status
+is `ACTIVE` and it is published to the Online Store. A product is **reachable by link** when its status is `ACTIVE`
+or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and it is published to the Online Store.
+
+### BSF-1 Dead navigation link (`bsf_dead_menu_link`, entity `menu_item`)
+
+- **Inputs:** menu items of type `PRODUCT` or `COLLECTION` with a parsed target; the full product and collection
+  lists.
+- **Rule:** fires when `products_complete` and `collections_complete` are both true, and the item's target is
+  (a) a product or collection id not among those read (deleted, or never existed), or (b) a product that is not
+  reachable by link (status `DRAFT` or `ARCHIVED`, or not published to the Online Store). Does not run at all when
+  either list is incomplete (a missing id could then be one we did not read).
+- **Why it loses revenue:** a shopper who clicks the store's own navigation lands on a 404 or "product unavailable"
+  page; the session ends without a product page, so it cannot end in a cart.
+- **False positives:** a menu that is not placed in the theme (the Admin API does not say which menus the theme
+  shows; the finding names the menu handle so the merchant can see it); a product published only to another
+  channel on purpose while the menu is unused; a product scheduled to publish later. Collection publication to the
+  Online Store is **not** checked (it needs `read_publications`, not requested): an unpublished collection is not
+  flagged (false negative, stated).
+- **Not evaluated:** a `PRODUCT`/`COLLECTION` item with a null or malformed `resourceId` (counted in
+  `menu_items_unresolved`; whether Shopify keeps such a link working is not documented).
+
+### BSF-2 Navigation link to an empty collection (`bsf_empty_collection_link`, entity `menu_item`)
+
+- **Inputs:** menu items of type `COLLECTION`; the target collection's `productsCount`.
+- **Rule:** the target collection was read, its count is `0` and its precision is `EXACT`.
+- **Why it loses revenue:** the store's own navigation sends shoppers to a page with nothing on it to buy.
+- **False positives:** a collection being filled right now ("A write may not be reflected instantaneously" -
+  Shopify on `EXACT`); a placeholder collection for a launch. A collection whose products are all unpublished or
+  sold out is not caught (false negative: `productsCount` counts products, not buyable ones).
+
+### BSF-3 Live product that cannot be bought (`bsf_unbuyable_product`, entity `product`)
+
+- **Inputs:** live products with `variants_complete` true and at least one variant.
+- **Rule:** no variant has `availableForSale` true. The cause text says "sold out with continue-selling off" when
+  every variant's `inventoryPolicy` is `DENY`, and "no variant is available for sale" otherwise.
+- **Why it loses revenue:** the product page is live (search, collections, ads and links still send traffic) but
+  the add-to-cart is disabled: every visit to it is a dead end.
+- **False positives:** a merchant who keeps sold-out products visible on purpose (back-in-stock capture, "coming
+  soon", SEO); a product whose stock is being received. The finding states the fact and leaves the judgement to
+  the merchant.
+- **Not evaluated:** products with more than 50 variants (`variants_complete` false; counted in
+  `products_variants_over_cap`) — one unread variant could be buyable.
+
+### BSF-4 Buyable variant priced at $0.00 (`bsf_zero_price_variant`, entity `product_variant`)
+
+- **Inputs:** variants of products reachable by link.
+- **Rule:** `availableForSale` is true and `price` is exactly `0.00`.
+- **Why it loses revenue:** a shopper can check out the variant for nothing; every unit sold is a full unit of
+  revenue lost (and a unit of stock given away).
+- **False positives:** free samples, gift-with-purchase products and bundle components priced at zero on purpose;
+  subscription-only products whose selling plan sets the price.
+
+A missing price cannot occur (Shopify's `ProductVariant.price` is non-null `Money!`); a negative or over-precise
+price, or a non-USD shop, is refused by the connector, never shown as a finding.
+
+## Why no dollar figure (evidence class UNKNOWN)
+
+The catalog says a flow is broken; it does not say how many shoppers hit it or what they would have bought. Any
+figure (traffic x conversion x price) would need traffic and conversion data the connector does not read, so by the
+ADR 0001 evidence rules there is no defensible OBSERVED or ESTIMATED amount. The report shows these findings under
+"No dollar figure", never in a total or a projection. A later version may attach an ESTIMATED figure from the
+store's own order history (units of the same variant sold in the window); that is not built.
+
+## Determinism and identity
+
+- One finding per entity: `finding_id = compute_finding_id(client, "broken-store-flows-v1", entity_type,
+  entity_id, None)`. BSF-1 and BSF-2 cannot both fire on one menu item (a target that was not read is never
+  "empty"); BSF-3 is per product and BSF-4 per variant, so the checks never claim the same entity.
+- Findings are produced in a fixed order (menu items in read order, then products, then variants) from inputs only;
+  no clock, no randomness, no network.
+- The catalog must belong to the scanned client (the request names the client; the snapshot is per client).
+
+## Assumptions (stated, not verified against a live store)
+
+1. `Product.onlineStoreUrl` is non-null exactly when the product is published to the Online Store (Shopify's field
+   description); a product published but with the Online Store channel removed is not distinguished.
+2. `ProductVariant.availableForSale` already combines status, inventory tracking, quantity and `inventoryPolicy`
+   the way the storefront does; the checks read it rather than recompute it.
+3. `read_products` covers products, variants and collections, and `read_online_store_navigation` covers menus
+   (Shopify object pages: "Requires `read_products` access scope", "Requires `read_online_store_navigation` access
+   scope"). `onlineStoreUrl` is assumed to need nothing more.
+4. A menu item's `resourceId` for a product or collection is that resource's global id
+   (`gid://shopify/Product/<n>`, `gid://shopify/Collection/<n>`), whose number equals `legacyResourceId`.
+5. Which menus the theme actually renders is unknown to the Admin API; every menu is checked and the finding names
+   its menu handle.
+6. The fixtures in `services/detection-py/tests/fixtures/catalog_*.json` are hand-built in the shape of the
+   documented fields; no real store was read.
