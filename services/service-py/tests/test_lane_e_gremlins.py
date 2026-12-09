@@ -140,10 +140,12 @@ def test_no_then_an_exact_safe_request_does_not_page(answer):
                                   "The gas water heater exploded.", "The fire pit spread to the fence.",
                                   "I smell gas near the gas furnace.", "The gas station next door is on fire.",
                                   "He's on a blood thinner and the cut won't stop.",
-                                  "La presión de mi mamá está bajando mucho.",
-                                  "El calentador de gas está echando humo."))
+                                  "El calentador de gas está echando humo.",
+                                  # round 2 (LE-2 reopened): wordings outside the builder's added word lists
+                                  "Her blood pressure is low.", "The gas fireplace is on and we all feel woozy.",
+                                  "His blood work came back and the doctor said go to the ER now."))
 def test_a_set_aside_phrase_cannot_hide_a_cue_word_even_after_a_plain_no(line):
-    lang = "es" if any(w in line for w in ("presión", "calentador")) else "en"
+    lang = "es" if "calentador" in line else "en"
     rec = brain(line, "No.", lang=lang)
     assert paged(rec), (line, rec.route, rec.alerts)
 
