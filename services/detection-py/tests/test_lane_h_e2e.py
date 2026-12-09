@@ -93,6 +93,7 @@ def recheck_snapshot(snap: dict) -> dict:
     out = {"snapshot_id": snap["snapshot_id"], "taken_at": snap["coverage"]["taken_at"], "orders": snap["orders"]}
     if "catalog" in snap:
         out["catalog"] = snap["catalog"]
+        out["client_id"] = snap["client_id"]        # whose store this is, as /stores/snapshot names it (LH-T1)
     return out
 
 
@@ -563,7 +564,6 @@ def test_a_finding_whose_id_is_not_its_own_is_never_fixed(http, ledger, monkeypa
     assert r.status_code == 422 or r.json()["status"] != "fixed", r.text
 
 
-@pytest.mark.xfail(strict=True, reason="LH-T1: the re-check snapshot is not bound to its client")
 def test_another_clients_snapshot_never_proves_a_fix(http, ledger, monkeypatch, tmp_path, stores):
     """Client A's finding re-checked on client B's store read (B's store has no such leak): never 'fixed'."""
     store_a, man_a = stores(SEEDS[0])
@@ -576,6 +576,13 @@ def test_another_clients_snapshot_never_proves_a_fix(http, ledger, monkeypatch, 
     assert snap_b["client_id"] != a.client_id
     r = post_recheck(http, recheck_body(finding, fix_record(finding), snap_b))
     assert r.status_code == 422 or r.json()["status"] != "fixed", r.text
+    assert ledger.events == []
+    # the same with the snapshot's client id dropped (a caller that strips it): still never fixed
+    body = recheck_body(finding, fix_record(finding), snap_b)
+    del body["snapshot"]["client_id"]
+    r = post_recheck(http, body)
+    assert r.status_code == 422 or r.json()["status"] != "fixed", r.text
+    assert ledger.events == []
 
 
 def test_one_snapshot_id_names_one_catalog_across_rechecks(http, ledger, monkeypatch, tmp_path, stores):
