@@ -8,8 +8,8 @@ deterministic checks:
                                       draft, archived or not on the Online Store (only when the product and
                                       collection lists were read to their end);
   BSF-2 ``bsf_empty_collection`` a navigation link to a collection with exactly zero products;
-  BSF-3 ``bsf_unbuyable_product``     a live product none of whose variants is available for sale (only when every
-                                      variant was read);
+  BSF-3 ``bsf_unbuyable_product``     a live (or menu-linked UNLISTED) product none of whose variants is available
+                                      for sale (only when every variant was read);
   BSF-4 ``bsf_zero_price_variant``    a variant available for sale at $0.00 on a product reachable by link.
 
 No dollar figure (evidence class UNKNOWN): the catalog shows the flow is broken, not how many shoppers hit it. The
@@ -37,8 +37,8 @@ METHODOLOGY = {
                   "published to the Online Store. " + _NO_FIGURE),
     M_EMPTY_COLLECTION: ("BSF-2: a COLLECTION navigation link whose collection has exactly zero products (Shopify "
                          "productsCount, precision EXACT). " + _NO_FIGURE),
-    M_UNBUYABLE: ("BSF-3: an ACTIVE product published to the Online Store, every variant read, none available for "
-                  "sale (Shopify availableForSale). " + _NO_FIGURE),
+    M_UNBUYABLE: ("BSF-3: an ACTIVE product published to the Online Store, or an UNLISTED one the store navigation "
+                  "links to, every variant read, none available for sale (Shopify availableForSale). " + _NO_FIGURE),
     M_ZERO_PRICE: ("BSF-4: a variant available for sale at a price of exactly $0.00, on a product a link can open "
                    "(ACTIVE or UNLISTED, published to the Online Store). " + _NO_FIGURE),
 }
@@ -110,16 +110,20 @@ def _link_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
 
 
 def _product_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
-    """BSF-3 per product, then BSF-4 per variant, in read order."""
+    """BSF-3 per product, then BSF-4 per variant, in read order. BSF-3 covers live products and (LA-03) UNLISTED
+    products the store's own navigation links to: both are pages shoppers are sent to."""
+    linked = {i.target_id for i in catalog.menu_items if i.type == "PRODUCT" and i.target_id}
     unbuyable: list[Finding] = []
     zero_price: list[Finding] = []
     for p in catalog.products:
-        if p.live and p.variants_complete and p.variants and not any(v.available_for_sale for v in p.variants):
+        shown = p.live or (p.reachable_by_link and p.product_id in linked)
+        if shown and p.variants_complete and p.variants and not any(v.available_for_sale for v in p.variants):
             why = ("every variant is sold out with continue-selling off"
                    if all(v.inventory_policy == "DENY" for v in p.variants)
                    else "no variant is available for sale")
+            where = "live on the Online Store" if p.live else "linked from the store navigation"
             unbuyable.append(_finding(client_id, EntityType.PRODUCT, p.product_id, M_UNBUYABLE,
-                                      f"{_product_label(p).capitalize()} is live on the Online Store but cannot be "
+                                      f"{_product_label(p).capitalize()} is {where} but cannot be "
                                       f"added to a cart: {why} ({len(p.variants)} variant(s))."))
         if not p.reachable_by_link:
             continue

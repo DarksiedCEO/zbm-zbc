@@ -69,7 +69,9 @@ navigation menus (no customer data)".
 
 1. Approve or refuse adding `read_products` and `read_online_store_navigation` as optional, per-client read scopes.
 2. If approved: which client(s) get `"catalog_reads": true`, and when the environment switch is set in deployment.
-3. The open test-expectation question Q-A1 (`/home/claude/briefs/leak-questions.md`): a new leak category needs a
+3. Whether to add `read_publications` too (Q-A2): without it, a menu link to an unpublished collection is not
+   detected.
+4. The open test-expectation question Q-A1 (`/home/claude/briefs/leak-questions.md`): a new leak category needs a
    change to `tests/test_dollar_range.py` that only Andre can approve.
 
 ## Unverified

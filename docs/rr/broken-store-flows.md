@@ -54,6 +54,11 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
   either list is incomplete (a missing id could then be one we did not read).
 - **Why it loses revenue:** a shopper who clicks the store's own navigation lands on a 404 or "product unavailable"
   page; the session ends without a product page, so it cannot end in a cart.
+- **False negatives (stated):** an `HTTP` menu item whose URL is a storefront path such as `/products/<handle>`
+  (LA-04) is not checked: `MenuItem.url` is deliberately not requested (an HTTP item's URL can be anything), so a
+  pasted product URL that now 404s is not found. A link to an **unpublished collection** (LA-01) is not found:
+  Shopify's `Collection` has no `onlineStoreUrl`; the publish state needs `read_publications`, which is not
+  requested (an open scope question for Andre).
 - **False positives:** a menu that is not placed in the theme (the Admin API does not say which menus the theme
   shows; the finding names the menu handle so the merchant can see it); a product published only to another
   channel on purpose while the menu is unused; a product scheduled to publish later. Collection publication to the
@@ -73,7 +78,8 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
 
 ### BSF-3 Live product that cannot be bought (`bsf_unbuyable_product`, entity `product`)
 
-- **Inputs:** live products with `variants_complete` true and at least one variant.
+- **Inputs:** live products, and UNLISTED products reachable by link that a navigation `PRODUCT` item links to
+  (round 1, LA-03: the store sends shoppers there too), with `variants_complete` true and at least one variant.
 - **Rule:** no variant has `availableForSale` true. The cause text says "sold out with continue-selling off" when
   every variant's `inventoryPolicy` is `DENY`, and "no variant is available for sale" otherwise.
 - **Why it loses revenue:** the product page is live (search, collections, ads and links still send traffic) but
@@ -94,7 +100,18 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
   subscription-only products whose selling plan sets the price.
 
 A missing price cannot occur (Shopify's `ProductVariant.price` is non-null `Money!`); a negative or over-precise
-price, or a non-USD shop, is refused by the connector, never shown as a finding.
+price, or a non-USD shop, is refused by the connector, never shown as a finding. The refusal is for the whole sync
+and loud (LA-02): `STORE_RESPONSE_INVALID`, recorded on the ledger as `rr_store_read_failed`, no snapshot kept —
+because such a price means the answer is not what the schema says, and a product dropped from the list would turn
+every link to it into a false BSF-1.
+
+## Coverage (round 1, LA-05)
+
+The coverage note marks `broken-store-flows-v1` **covered only when products, collections and menus were all read
+to their end**. If any part was cut short (the 500/250/50/500 caps or the connection's query-cost budget, which the
+orders read spends first), the check is **NOT COVERED** with a reason naming the parts not read and saying that no
+finding does not mean no leak. Findings produced from what was read are still real and still listed, and the
+report's table shows their count on the NOT COVERED row.
 
 ## Why no dollar figure (evidence class UNKNOWN)
 

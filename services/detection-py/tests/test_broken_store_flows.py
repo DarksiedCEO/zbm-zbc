@@ -330,3 +330,43 @@ def test_every_methodology_note_fits_the_schema_and_says_no_figure():
     for mid in bsf.METHODOLOGY_IDS:
         assert len(mid) <= METHODOLOGY_ID_MAX_CHARS and len(bsf.METHODOLOGY[mid]) <= METHODOLOGY_MAX_CHARS
         assert "No dollar figure" in bsf.METHODOLOGY[mid]
+
+
+# ---- round 1 fixes (tester findings in /home/claude/briefs/leak-findings.md) -----------------------------------
+
+def test_la03_menu_linked_unlisted_product_that_cannot_be_bought_is_flagged():
+    sold_out = [_variant(1, False), _variant(2, False)]
+    linked = _cat(products=[_product(1, "UNLISTED", True, sold_out)],
+                  items=[_link(9, "PRODUCT", "shopify-product-1")])
+    assert _ids(linked) == [("bsf_unbuyable_product", "shopify-product-1")]
+    assert "linked from the store navigation" in bsf.detect([linked], client_id="acme")[0].cause_description
+    # not linked: an UNLISTED page nobody is sent to stays out of BSF-3
+    assert _ids(_cat(products=[_product(1, "UNLISTED", True, sold_out)])) == []
+
+
+def test_la05_a_catalog_cut_short_by_the_cost_budget_is_not_covered(client, tmp_path, monkeypatch):
+    fx = load_catalog_fixture("planted")
+    fake = FakeShopify(orders=[order(i) for i in range(1, 251)], scopes=CATALOG_SCOPES,
+                       catalogs={"acme-store": {k: fx[k] for k in ("products", "collections", "menus")}})
+    c = conn("acme", "acme-store", write_secret(tmp_path, "acme.token", TOKEN), max_cost_points=1000)
+    c["catalog_reads"] = True
+    monkeypatch.setattr(api, "STORE", StoreService(
+        connections_file=write_connections(tmp_path, [c]), ledger=MemoryLedger(), transport=fake.transport,
+        monotonic=Clock().monotonic, sleep=Clock().sleep, now=lambda: NOW, compliance=AllowCompliance(),
+        catalog_reads_enabled=True))
+    assert client.post("/stores/sync", json={"client_id": "acme"}, headers=AUTH).status_code == 200
+    scan = scan_like_orchestrator(client, "acme")
+    assert scan["store_coverage"]["catalog"]["products_truncated_by"] == "cost_budget"
+    entry = scan["store_coverage"]["agents"][bsf.AGENT_ID]
+    assert entry["covered"] is False and "no finding does not mean no leak" in entry["why"]
+    rep = rr_report.build_report(scan)
+    agent = next(a for a in rep["agents"] if a["agent_id"] == bsf.AGENT_ID)
+    assert agent["covered"] is False
+    md = rr_report.render_markdown(rep)
+    row = next(line for line in md.splitlines() if line.startswith("| Broken store flows |"))
+    assert " | NOT COVERED — " in row and " | yes | " not in row
+
+
+def test_la05_a_partly_read_catalog_still_reports_what_it_found():
+    cat = _cat(products=[_product(1, variants=[_variant(1, False)])], complete=False)
+    assert _ids(cat) == [("bsf_unbuyable_product", "shopify-product-1")]

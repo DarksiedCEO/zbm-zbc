@@ -356,7 +356,8 @@ class StoreService:
         hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
                   "coverage": coverage}
         if catalog is not None:
-            agents[CATALOG_AGENT_ID] = {"covered": True, "why": _catalog_why(catalog)}
+            complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete
+            agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog)}
             coverage["catalog"] = catalog_counts
             hashed["catalog"] = catalog.model_dump(mode="json")
         digest = hashlib.sha256(_canonical(hashed)).hexdigest()
@@ -370,13 +371,13 @@ class StoreService:
 
 
 def _catalog_why(catalog: StoreCatalog) -> str:
-    """The coverage reason for broken-store-flows-v1: what was read, and which check could not run."""
-    why = "products, variants, collections and navigation menus are read from the store"
-    if not (catalog.products_complete and catalog.collections_complete):
-        why += ("; the product or collection list was not read to its end, so dead navigation links are not "
-                "checked")
-    if not catalog.menus_complete:
-        why += "; not every menu item was read, so links in the unread items are not checked"
-    return why
-
-
+    """The coverage reason for broken-store-flows-v1 (LA-05): the check is covered only when every part of the catalog
+    was read to its end; otherwise it is NOT COVERED and the reason says which part was cut short, so a partial or
+    empty read is never shown as a clean result. Findings from what was read are still real and still reported."""
+    if catalog.products_complete and catalog.collections_complete and catalog.menus_complete:
+        return "products, variants, collections and navigation menus are read from the store"
+    cut = [name for name, done in (("products", catalog.products_complete),
+                                   ("collections", catalog.collections_complete),
+                                   ("navigation menus", catalog.menus_complete)) if not done]
+    return (f"the store's {', '.join(cut)} could not be read to the end (read cap or query-cost budget), so this "
+            "check did not see the whole store; any finding listed is real, but no finding does not mean no leak")
