@@ -45,6 +45,15 @@ from _fx import AS_OF, AS_OF_WIRE, TENANT, make_finding  # noqa: F401
 
 client = TestClient(app, headers={"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"})
 
+
+@pytest.fixture(autouse=True)
+def _recheck_ledger(monkeypatch):
+    """The re-check route records every result on the evidence ledger first (fail closed with none configured):
+    give it the in-memory ledger the store-connector tests use, so its worst case is judged on size and parsing."""
+    import rr_recheck
+    from _store_fakes import MemoryLedger
+    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=MemoryLedger()))
+
 ESC = "\u0001"  # JSON writes it as \u0001: 6 bytes per character, the most any character takes
 DT = "2026-09-24T12:34:56.123456789+05:30"  # RFC3339Nano with offset: the longest canonical datetime
 MAX_PRICE_50 = "19999999999999.99"  # 50 of these (qty 1) stay under the order-subtotal bound
@@ -169,7 +178,39 @@ FIELD_OF = {model: next(f for f in model.model_fields if f not in ("client_id", 
 _BODY_CACHE: dict[str, bytes] = {}
 
 
+def worst_recheck() -> dict:
+    """POST /revenue-recovery/recheck (Lane C) at every field limit, and still a request the re-check pipeline and
+    the modules it runs accept: the finding's agent has no re-detector (inconclusive, no detector is run), its class
+    has no loss model (RR-P3 says person_prices, so no client number is legal: pricing carries none), and the
+    revenue record is a legal RR-P2 store (16 segments x 500 distinct days, every other fix and promotion legal)."""
+    import rr_recheck as rc
+    from datetime import date, timedelta
+    finding = {**worst_item("findings"), "agent_id": "cross-channel-attribution-v1"}
+    finding["finding_id"] = compute_finding_id(TENANT_WORST, finding["agent_id"], "contract_term",
+                                               finding["entity_id"], finding["period_label"])
+    seg = [f"{i:02d}" + "s" * 62 for i in range(rc.MAX_SEGMENTS)]
+    day = [(date(2025, 1, 1) + timedelta(days=d)).isoformat() for d in range(rc.MAX_DAILY_ROWS // rc.MAX_SEGMENTS)]
+    rows = [{"segment": g, "date": d, "revenue_cents": 10 ** 12, "orders": 10 ** 9, "complete": False}
+            for g in seg for d in day]
+    fixes = [{"fix_id": f"{i:02d}" + "f" * 62, "verify_status": "INCONCLUSIVE", "fixed_on": day[i],
+              "segments": seg} for i in range(rc.MAX_OTHER_FIXES)]
+    promos = [{"promo_id": f"{i:03d}" + "p" * 61, "start": day[0], "end": day[300], "segments": seg}
+              for i in range(rc.MAX_PROMOTIONS)]
+    return {
+        "client_id": TENANT_WORST, "finding": finding,
+        "fix": {"fix_id": ident(64), "finding_id": finding["finding_id"], "mode": "dry_run",
+                "plan_steps": [s(rc.MAX_PLAN_STEP_CHARS)] * rc.MAX_PLAN_STEPS, "applied_by_human": True,
+                "applied_by": ident(64), "applied_at": DT},
+        "snapshot": {"snapshot_id": ident(64), "taken_at": DT, "orders": [worst_order()] * rc.MAX_SNAPSHOT_ORDERS},
+        "pricing": {"vertical": "home_services", "numbers_consented": False, "business_numbers": [],
+                    "finding_numbers": []},
+        "revenue": {"segments": seg, "fix_segments": seg, "daily": rows, "other_fixes": fixes, "promotions": promos},
+    }
+
+
 def worst_body(field: str) -> bytes:
+    if field == "finding" and field not in _BODY_CACHE:
+        _BODY_CACHE[field] = compact(worst_recheck())
     if field not in _BODY_CACHE:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
         if field == "subscriptions":

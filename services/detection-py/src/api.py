@@ -38,6 +38,7 @@ from agents import (
     server_side_attribution,
 )
 from request_limits import body_limit_for
+import rr_recheck
 from fixtures_loader import (
     load_channel_touchpoints,
     load_contract_terms,
@@ -51,6 +52,7 @@ from zbm_schema import Finding, Order, Subscription
 from zbm_schema.catalog import StoreCatalog
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
+from store_connector.ledger import ledger_from_env
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
 from zbm_schema.tier2 import (
@@ -442,6 +444,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/contract-pricing-term-drift/detect": ContractTermsRequest,
     "/agents/broken-store-flows/detect": BrokenStoreFlowsRequest,
     "/correlation/overlaps": FindingsRequest,
+    "/revenue-recovery/recheck": rr_recheck.RecheckRequest,
 }
 # Body routes deliberately NOT in the table: they take only {"client_id"} (ADR 0020 /stores routes), so the
 # 64 KiB DEFAULT_BODY_BYTES is their limit (tests/test_body_limits.py checks the two sets cover every POST route).
@@ -690,3 +693,25 @@ def store_snapshot(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Resp
         return Response(STORE.snapshot(req.client_id), media_type="application/json")
     except StoreError as e:
         return _store_error(e)
+
+
+# --- Revenue Recovery re-check (Lane C, Dec 8 2026; docs/rr/wiring-lane-c.md) ----------------------------------------
+#
+# After a person applied a recorded dry-run fix (ADR 0020: ZBM never writes to a store), re-detect the finding's leak
+# on a later snapshot: fixed / not_fixed / recurred / inconclusive, with recovered dollars per evidence class (never
+# summed). Idempotent on (finding_id, fix_id, snapshot_id): a replay answers the stored result with
+# ``Idempotent-Replay: true``. Record-first on the evidence ledger, department rr_recheck: with no ledger configured
+# every re-check is 503 LEDGER_UNAVAILABLE (fail closed).
+
+RECHECK = rr_recheck.RecheckService(ledger=ledger_from_env(os.environ, department=rr_recheck.DEPARTMENT))
+
+
+@app.post("/revenue-recovery/recheck", dependencies=[Depends(require_auth)])
+def revenue_recovery_recheck(req: rr_recheck.RecheckRequest = Depends(wire_body(rr_recheck.RecheckRequest))
+                             ) -> Response:
+    """Re-check one finding after its applied fix, on one later snapshot (rr_recheck module docstring)."""
+    try:
+        result, replayed = RECHECK.run(req)
+    except rr_recheck.RecheckError as e:
+        return JSONResponse(status_code=e.http_status, content={"detail": e.detail()})
+    return JSONResponse(result, headers={"Idempotent-Replay": "true" if replayed else "false"})
