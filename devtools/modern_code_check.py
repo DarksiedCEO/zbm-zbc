@@ -28,12 +28,16 @@ files, CI order); none of them is repeated here, and no rule here is repeated th
 constructs (eval, exec, pickle.loads, shell=True) had no automated check before this file: they are M9-M11 here,
 and the allowlist with ``approved_by`` is the "signed allowlist" the bar names.
 
-What this cannot see (stated, not fixed): calls through an object whose type is not resolvable statically
-(``session = requests.Session(); session.get(url)``, ``rng = random.Random(); rng.choice(...)``) are not checked for
-M4/M8; a call that passes ``**kwargs`` is assumed to carry its timeout; M4 decides "security value" by the name the
-value is bound to; Go rules are line patterns; known-vulnerability lookups (pip-audit, cargo audit, npm audit) need
-the network and run in CI's audit-* jobs, not here; release dates (M41) are known offline only for packages recorded
-in a ``uv.lock`` (its ``upload-time``), so pins elsewhere are counted as "date unknown" in ``report``.
+What this cannot see (stated, not fixed): a receiver whose type is not resolvable statically (an HTTP session
+handed in as a parameter or stored on an attribute; ``rng = random.Random(); rng.choice(...)``) — a name bound in
+the same module to ``requests.Session()`` is followed; a value that reaches a security name through more than one
+local, an attribute or a container (M4); names built at run time for getattr/import; Go rules are line patterns.
+A call whose ``**`` argument is not a dict literal (or a name bound once to one) fails M8 closed. Known-vulnerability
+lookups (pip-audit, cargo audit, npm audit) need the network and run in CI's audit-* jobs, not here; release dates
+(M41) are known offline only for packages recorded in a ``uv.lock`` (its ``upload-time``), so pins elsewhere are
+counted as "date unknown" in ``report``. A finding on a changed line is new unless the base version of the same
+file (or its rename source) had the same rule on the same stripped line text: moving or re-indenting debt is not
+new, editing it or copying it is.
 """
 
 from __future__ import annotations
@@ -156,7 +160,9 @@ TIMEOUT_CALLS: dict[str, int | None] = {f"requests.{v}": None for v in HTTP_VERB
 TIMEOUT_CALLS.update({f"httpx.{v}": None for v in HTTP_VERBS + ("stream",)})
 TIMEOUT_CALLS.update({"httpx.Client": None, "httpx.AsyncClient": None, "urllib.request.urlopen": 2,
                       "socket.create_connection": 1, "http.client.HTTPConnection": 2,
-                      "http.client.HTTPSConnection": None})
+                      "http.client.HTTPSConnection": None, "smtplib.SMTP": 3, "smtplib.SMTP_SSL": None,
+                      "smtplib.LMTP": 3, "ftplib.FTP": 4, "ftplib.FTP_TLS": 4, "poplib.POP3": 2,
+                      "poplib.POP3_SSL": None, "imaplib.IMAP4": 2, "imaplib.IMAP4_SSL": None})
 # verify=False is a TLS switch on these modules' calls, or on a client/session method of these names (an object
 # whose type is not resolvable); on any other call (``h.contact(email, verify=False)``) it is a domain flag.
 HTTP_CLIENT_MODULES = {"requests", "httpx", "aiohttp", "urllib3"}
@@ -208,7 +214,7 @@ def snippet_of(lines: list[str], lineno: int) -> str:
 
 def name_tokens(name: str) -> set[str]:
     """Lower-case words of an identifier: snake_case and camelCase split (``apiKey`` -> {"api", "key", "apikey"})."""
-    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name))
     words = [w.lower() for w in re.split(r"[_\W]+", spaced) if w]
     out = set(words)
     out.update(a + b for a, b in zip(words, words[1:]))
@@ -216,6 +222,25 @@ def name_tokens(name: str) -> set[str]:
 
 
 # ================================================================================================== Python (ast)
+
+# Names a ``from X import *`` brings in that a rule looks at (the rest of X is irrelevant here).
+STAR_EXPORTS: dict[str, set[str]] = {
+    "datetime": {"datetime"}, "hashlib": {"md5", "sha1", "new"}, "pickle": {"load", "loads", "Unpickler"},
+    "subprocess": SUBPROCESS_FUNCS | {"getoutput", "getstatusoutput"}, "random": RANDOM_FUNCS,
+    "tempfile": {"mktemp"}, "os": {"system", "popen"}, "asyncio": {"get_event_loop", "create_subprocess_shell"},
+    "ssl": {"CERT_NONE"}, "typing": TYPING_LEGACY, "socket": {"create_connection"},
+    "yaml": {"load", "load_all", "unsafe_load", "unsafe_load_all", "full_load", "full_load_all"},
+}
+# A reference to one of these (bound to a name, passed as a callback) is the finding, not only a call.
+REFERENCE_RULES: dict[str, str] = {
+    "datetime.datetime.utcnow": "M1-naive-utc", "datetime.datetime.utcfromtimestamp": "M1-naive-utc",
+    "tempfile.mktemp": "M12-mktemp", "os.system": "M9-shell", "os.popen": "M9-shell",
+    **{q: "M11-pickle" for q in PICKLE_FUNCS}, **{q: "M6-unsafe-yaml" for q in YAML_UNSAFE_FUNCS},
+}
+DYNAMIC_IMPORTS = {"builtins.__import__", "importlib.import_module", "importlib.__import__"}
+HMAC_FUNCS = {"hmac.new": 2, "hmac.digest": 2, "hmac.HMAC": 2}
+SESSION_FACTORIES = {"requests.Session", "requests.session", "requests.sessions.Session"}
+
 
 class _PyVisitor(ast.NodeVisitor):
     """Walks one module, resolving import aliases to dotted names, and collects findings."""
@@ -225,21 +250,60 @@ class _PyVisitor(ast.NodeVisitor):
         self.lines = lines
         self.found: list[Finding] = []
         self.aliases: dict[str, str] = {}
+        self.local_defs: set[str] = set()
+        self.star_modules: list[str] = []
         self.parents: dict[ast.AST, ast.AST] = {}
         self.async_depth = 0
+        values: dict[str, list[ast.AST]] = {}
         for node in ast.walk(tree):
             for child in ast.iter_child_nodes(node):
                 self.parents[child] = node
-            if isinstance(node, ast.Import):
-                for a in node.names:
-                    if a.asname:
-                        self.aliases[a.asname] = a.name
-                    else:
-                        top = a.name.split(".")[0]
-                        self.aliases.setdefault(top, top)
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                for a in node.names:
+            self._prepass(node, values)
+        # names whose every binding is the literal False / one dict literal (M7 through a name or **OPTS)
+        self.false_names = {n for n, vs in values.items() if vs and all(_is_const(v, False) for v in vs)}
+        self.dict_names = {n: vs[0] for n, vs in values.items() if len(vs) == 1 and _dict_like(vs[0])}
+        self.session_names: set[str] = set()
+        self.random_names: set[tuple[ast.AST | None, str]] = set()
+        for node in ast.walk(tree):
+            self._bind_pass(node)
+
+    def _prepass(self, node: ast.AST, values: dict[str, list[ast.AST]]) -> None:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname:
+                    self.aliases[a.asname] = a.name
+                else:
+                    top = a.name.split(".")[0]
+                    self.aliases.setdefault(top, top)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for a in node.names:
+                if a.name == "*":
+                    self.star_modules.append(node.module)
+                else:
                     self.aliases[a.asname or a.name] = f"{node.module}.{a.name}"
+        elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            self.local_defs.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(t, ast.Name):
+                    values.setdefault(t.id, []).append(node.value)
+                    self.local_defs.add(t.id)
+
+    def _bind_pass(self, node: ast.AST) -> None:
+        """Names bound to a requests session (M8) and names bound to a random draw, per function (M4)."""
+        pairs: list[tuple[ast.AST, ast.AST]] = []
+        if isinstance(node, ast.Assign):
+            pairs = [(t, node.value) for t in node.targets]
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            pairs = [(i.optional_vars, i.context_expr) for i in node.items if i.optional_vars is not None]
+        for target, value in pairs:
+            if not (isinstance(target, ast.Name) and isinstance(value, ast.Call)):
+                continue
+            q = self.qual(value.func)
+            if q in SESSION_FACTORIES:
+                self.session_names.add(target.id)
+            elif q and q.rpartition(".")[0] == "random" and q.rpartition(".")[2] in RANDOM_FUNCS:
+                self.random_names.add((self._function_of(node), target.id))
 
     # ------------------------------------------------------------------------------------------------ helpers
     def add(self, rule: str, node: ast.AST, detail: str) -> None:
@@ -248,18 +312,67 @@ class _PyVisitor(ast.NodeVisitor):
         end = getattr(node, "end_lineno", None) or line
         self.found.append(Finding(rule, self.path, line, end, snippet_of(self.lines, line), detail))
 
-    def qual(self, node: ast.AST) -> str | None:
+    def qual(self, node: ast.AST | None) -> str | None:
         """Dotted name of a Name/Attribute chain through the import aliases, or None (``D.utcnow`` with ``from
-        datetime import datetime as D`` -> ``datetime.datetime.utcnow``). A bare name that is not imported resolves
-        to ``builtins.<name>``."""
-        parts: list[str] = []
-        while isinstance(node, ast.Attribute):
-            parts.append(node.attr)
-            node = node.value
+        datetime import datetime as D`` -> ``datetime.datetime.utcnow``; ``getattr(hashlib, "md5")`` ->
+        ``hashlib.md5``). A name defined in the module resolves to ``local.<name>``; a name brought in by ``from X
+        import *`` to ``X.<name>`` when X exports it; any other bare name to ``builtins.<name>``."""
+        if isinstance(node, ast.Attribute):
+            head = self.qual(node.value)
+            return f"{head}.{node.attr}" if head else None
+        if isinstance(node, ast.Call) and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
+                and isinstance(node.args[1].value, str) and self.qual(node.func) == "builtins.getattr":
+            head = self.qual(node.args[0])
+            return f"{head}.{node.args[1].value}" if head else None
         if not isinstance(node, ast.Name):
             return None
-        head = self.aliases.get(node.id, f"builtins.{node.id}")
-        return ".".join([head, *reversed(parts)])
+        if node.id in self.aliases:
+            return self.aliases[node.id]
+        if node.id in self.local_defs:
+            return f"local.{node.id}"
+        for mod in self.star_modules:
+            if node.id in STAR_EXPORTS.get(mod, ()):
+                return f"{mod}.{node.id}"
+        return f"builtins.{node.id}"
+
+    def _function_of(self, node: ast.AST) -> ast.AST | None:
+        cur = self.parents.get(node)
+        while cur is not None and not isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            cur = self.parents.get(cur)
+        return cur
+
+    def _is_call_func(self, node: ast.AST) -> bool:
+        parent = self.parents.get(node)
+        return isinstance(parent, ast.Call) and parent.func is node
+
+    def _is_false(self, node: ast.AST) -> bool:
+        return _is_const(node, False) or (isinstance(node, ast.Name) and node.id in self.false_names)
+
+    def _star_kwargs(self, node: ast.Call) -> tuple[dict[str, ast.AST], bool]:
+        """Keywords passed through ``**`` dict literals (directly or by a name bound once to one), and whether some
+        ``**`` argument is opaque."""
+        out: dict[str, ast.AST] = {}
+        opaque = False
+        for k in node.keywords:
+            if k.arg is not None:
+                continue
+            d = k.value if _dict_like(k.value) else None
+            if d is None and isinstance(k.value, ast.Name):
+                d = self.dict_names.get(k.value.id)
+            if isinstance(d, ast.Call):             # dict(a=1, ...): keywords only (_dict_like)
+                out.update({kw.arg: kw.value for kw in d.keywords if kw.arg is not None})
+            elif d is None or any(key is None for key in d.keys):
+                opaque = True
+            else:
+                for key, val in zip(d.keys, d.values):
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                        out[key.value] = val
+        return out, opaque
+
+    def _keywords(self, node: ast.Call) -> tuple[dict[str, ast.AST], bool]:
+        kw, opaque = self._star_kwargs(node)
+        kw.update({k.arg: k.value for k in node.keywords if k.arg is not None})
+        return kw, opaque
 
     # ------------------------------------------------------------------------------------------------ visits
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
@@ -293,14 +406,35 @@ class _PyVisitor(ast.NodeVisitor):
                     self.add("M13-typing-alias", node, f"from typing import {', '.join(legacy)}: use builtin "
                              "generics / collections.abc / X | None")
 
+    def visit_Name(self, node: ast.Name) -> None:
+        """A reference (not a call) to a flagged callable; M4 a random draw reaching a security name."""
+        if isinstance(node.ctx, ast.Load):
+            self._reference(node)
+            if (self._function_of(node), node.id) in self.random_names:
+                name = self._bound_name(node)
+                if name and name_tokens(name) & SECURITY_WORDS:
+                    self.add("M4-insecure-random", node, f"a random-module draw ({node.id}) feeds {name!r}: use "
+                             "secrets / uuid4")
+
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        """M7 on references to ssl's unverified context / CERT_NONE; M13 on ``typing.List``."""
+        """M7 on references to ssl's unverified context / CERT_NONE; M13 on ``typing.List``; flagged references."""
         q = self.qual(node)
         if q in ("ssl._create_unverified_context", "ssl.CERT_NONE", "ssl.VerifyMode.CERT_NONE"):
             self.add("M7-tls-unverified", node, f"{q} disables certificate verification")
         elif q and q.startswith("typing.") and q.split(".", 1)[1] in TYPING_LEGACY:
             self.add("M13-typing-alias", node, f"{q}: use builtin generics / collections.abc / X | None")
+        else:
+            self._reference(node)
         self.generic_visit(node)
+
+    def _reference(self, node: ast.AST) -> None:
+        if self._is_call_func(node):
+            return
+        q = self.qual(node)
+        rule = REFERENCE_RULES.get(q or "")
+        parent = self.parents.get(node)
+        if rule and not (isinstance(parent, ast.Attribute) and parent.value is node):
+            self.add(rule, node, f"{q} referenced (called later through another name): {RULES[rule].why[:80]}...")
 
     def visit_Assign(self, node: ast.Assign) -> None:
         """M7 ``ctx.check_hostname = False``; M14 a float literal bound to a money name."""
@@ -394,13 +528,28 @@ class _PyVisitor(ast.NodeVisitor):
                 return None
             cur = parent
 
+    def _weak_algo(self, node: ast.AST | None) -> str | None:
+        """md5/sha1 when ``node`` names one: a string constant or a hashlib constructor reference."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.lower() in WEAK_HASHES:
+            return node.value.lower()
+        q = self.qual(node) if node is not None else None
+        return q.split(".")[1] if q in ("hashlib.md5", "hashlib.sha1") else None
+
     def _hash(self, node: ast.Call, q: str) -> None:
         algo = None
         if q in ("hashlib.md5", "hashlib.sha1"):
             algo = q.split(".")[1]
-        elif q == "hashlib.new" and node.args and isinstance(node.args[0], ast.Constant) \
-                and isinstance(node.args[0].value, str) and node.args[0].value.lower() in WEAK_HASHES:
-            algo = node.args[0].value.lower()
+        elif q == "hashlib.new":
+            algo = self._weak_algo(next((k.value for k in node.keywords if k.arg == "name"),
+                                        node.args[0] if node.args else None))
+        elif q in HMAC_FUNCS:
+            pos = HMAC_FUNCS[q]
+            mod = next((k.value for k in node.keywords if k.arg == "digestmod"),
+                       node.args[pos] if len(node.args) > pos else None)
+            algo = self._weak_algo(mod)
+            if algo:
+                self.add("M5-weak-hash", node, f"HMAC with {algo}: use sha256 or better")
+            return
         if algo is None:
             return
         if any(k.arg == "usedforsecurity" and _is_const(k.value, False) for k in node.keywords):
@@ -418,7 +567,8 @@ class _PyVisitor(ast.NodeVisitor):
         if loader is None and len(node.args) >= 2:
             loader = node.args[1]
         lq = self.qual(loader) if loader is not None else None
-        if lq is None or lq.rsplit(".", 1)[-1] not in YAML_SAFE_LOADERS:
+        mod, _, cls = (lq or "").rpartition(".")
+        if mod not in ("yaml", "yaml.loader", "yaml.cyaml") or cls not in YAML_SAFE_LOADERS:
             self.add("M6-unsafe-yaml", node, f"{q}() without a safe Loader: use yaml.safe_load / "
                      "Loader=yaml.SafeLoader")
 
@@ -426,22 +576,29 @@ class _PyVisitor(ast.NodeVisitor):
         mod = q.split(".", 1)[0]
         method = q.rsplit(".", 1)[-1]
         http_call = mod in HTTP_CLIENT_MODULES or method in HTTP_CLIENT_METHODS
-        for k in node.keywords:
-            if k.arg in ("verify", "verify_ssl") and _is_const(k.value, False) and http_call:
-                self.add("M7-tls-unverified", node, f"{k.arg}=False disables certificate verification")
-            elif k.arg == "ssl" and _is_const(k.value, False) and q.startswith("aiohttp."):
-                self.add("M7-tls-unverified", node, "ssl=False disables certificate verification")
+        kw, _ = self._keywords(node)
+        for arg in ("verify", "verify_ssl"):
+            if arg in kw and self._is_false(kw[arg]) and http_call:
+                self.add("M7-tls-unverified", node, f"{arg}=False disables certificate verification")
+        if "ssl" in kw and self._is_false(kw["ssl"]) and mod == "aiohttp":
+            self.add("M7-tls-unverified", node, "ssl=False disables certificate verification")
 
     def _timeout(self, node: ast.Call, q: str) -> None:
-        if q not in TIMEOUT_CALLS:
+        func = node.func
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) \
+                and func.value.id in self.session_names and func.attr in HTTP_VERBS:
+            q, pos = f"requests.Session().{func.attr}", None
+        elif q in TIMEOUT_CALLS:
+            pos = TIMEOUT_CALLS[q]
+        else:
             return
-        if any(k.arg is None for k in node.keywords):
-            return                                  # **kwargs: cannot tell; stated in the module docstring
-        kw = next((k for k in node.keywords if k.arg == "timeout"), None)
-        pos = TIMEOUT_CALLS[q]
-        if kw is not None:
-            if _is_const(kw.value, None):
+        kw, opaque = self._keywords(node)
+        if "timeout" in kw:
+            if _is_const(kw["timeout"], None):
                 self.add("M8-no-timeout", node, f"{q}(timeout=None): no deadline")
+            return
+        if opaque:
+            self.add("M8-no-timeout", node, f"{q}(**...): no visible timeout (pass timeout= explicitly)")
             return
         if pos is not None and len(node.args) > pos and not isinstance(node.args[pos], ast.Starred):
             if _is_const(node.args[pos], None):
@@ -463,7 +620,11 @@ class _PyVisitor(ast.NodeVisitor):
             self.add("M9-shell", node, f"subprocess.{func}(shell=...) runs through a shell: pass an argument list")
 
     def _eval_pickle_tmp(self, node: ast.Call, q: str) -> None:
-        if q in ("builtins.eval", "builtins.exec"):
+        if q in DYNAMIC_IMPORTS and node.args and isinstance(node.args[0], ast.Constant) \
+                and isinstance(node.args[0].value, str) and node.args[0].value.split(".")[0] in PY_REMOVED:
+            name = node.args[0].value
+            self.add("M3-removed-module", node, f"dynamic import of {name}: {PY_REMOVED[name.split('.')[0]]}")
+        elif q in ("builtins.eval", "builtins.exec"):
             self.add("M10-eval-exec", node, f"{q.split('.')[1]}() executes its argument as code")
         elif q in PICKLE_FUNCS:
             self.add("M11-pickle", node, f"{q}() executes code chosen by whoever wrote the bytes")
@@ -480,6 +641,14 @@ class _PyVisitor(ast.NodeVisitor):
 
 def _is_const(node: ast.AST | None, value: object) -> bool:
     return isinstance(node, ast.Constant) and node.value is value
+
+
+def _dict_like(node: ast.AST) -> bool:
+    """A dict display, or ``dict(k=v, ...)`` with keywords only."""
+    if isinstance(node, ast.Dict):
+        return True
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict" \
+        and not node.args and all(k.arg is not None for k in node.keywords)
 
 
 def _is_float_lit(node: ast.AST) -> bool:
@@ -538,29 +707,42 @@ def _go_imports(lines: list[str]) -> list[tuple[int, str | None, str]]:
     return out
 
 
+GO_RAND_FUNCS = ("Int", "Intn", "Int31", "Int31n", "Int63", "Int63n", "Int32", "Int32N", "Int64", "Int64N", "IntN",
+                 "N", "Uint", "Uint32", "Uint32N", "Uint64", "Uint64N", "UintN", "Float32", "Float64", "Perm",
+                 "Shuffle", "Read", "NormFloat64", "ExpFloat64")
+GO_FUNC = re.compile(r"^func\s+(?:\([^)]*\)\s*)?(\w+)")
+
+
 def check_go(path: str, text: str) -> list[Finding]:
-    """M21 and M22 for one .go file."""
+    """M21 and M22 for one .go file. M22 looks for a math/rand draw on a line whose identifiers, or the enclosing
+    function's name, look like a security value."""
     lines = text.splitlines()
     found: list[Finding] = []
-    rand_names: set[str] = set()
+    calls: list[re.Pattern] = []
     for i, alias, imp in _go_imports(lines):
         if imp == "io/ioutil":
             found.append(Finding("M21-go-ioutil", path, i, i, snippet_of(lines, i),
                                  "io/ioutil is deprecated since Go 1.16: use io and os"))
-        elif imp in ("math/rand", "math/rand/v2") and alias not in ("_",):
-            rand_names.add(alias or "rand")
-    for name in rand_names:
-        call = re.compile(rf"(?<![\w.]){re.escape(name)}\.\w+\(")
-        for i, raw in enumerate(lines, 1):
-            code = raw.split("//", 1)[0]
-            if not call.search(code):
-                continue
-            idents = set()
-            for ident in re.findall(r"[A-Za-z_]\w*", code):
-                idents |= name_tokens(ident)
-            if idents & SECURITY_WORDS:
-                found.append(Finding("M22-go-math-rand", path, i, i, snippet_of(lines, i),
-                                     "math/rand value used for a security-looking name: use crypto/rand"))
+        elif imp in ("math/rand", "math/rand/v2") and alias == ".":
+            calls.append(re.compile(rf"(?<![\w.])(?:{'|'.join(GO_RAND_FUNCS)})\("))
+        elif imp in ("math/rand", "math/rand/v2") and alias != "_":
+            calls.append(re.compile(rf"(?<![\w.]){re.escape(alias or 'rand')}\.\w+\("))
+    if not calls:
+        return found
+    func_words: set[str] = set()
+    for i, raw in enumerate(lines, 1):
+        code = raw.split("//", 1)[0]
+        m = GO_FUNC.match(code)
+        if m:
+            func_words = name_tokens(m.group(1))
+        if not any(c.search(code) for c in calls):
+            continue
+        idents = set(func_words)
+        for ident in re.findall(r"[A-Za-z_]\w*", code):
+            idents |= name_tokens(ident)
+        if idents & SECURITY_WORDS:
+            found.append(Finding("M22-go-math-rand", path, i, i, snippet_of(lines, i),
+                                 "math/rand value used for a security-looking name: use crypto/rand"))
     return found
 
 
@@ -579,8 +761,27 @@ def check_go_mod(path: str, text: str) -> list[Finding]:
 
 # ================================================================================================== Rust
 
-def check_cargo_toml(path: str, text: str) -> list[Finding]:
-    """M30: edition >= 2021 fails below, 2021 is info, 2024 is clean. A workspace-only manifest is skipped."""
+def _workspace_edition(path: str, read) -> object:
+    """The edition a member inherits: ``[workspace.package].edition`` of the nearest ancestor Cargo.toml."""
+    parts = path.split("/")[:-1]
+    while parts:
+        parts.pop()
+        text = read("/".join([*parts, "Cargo.toml"]))
+        if text is None:
+            continue
+        try:
+            ws = tomllib.loads(text).get("workspace")
+        except tomllib.TOMLDecodeError:
+            return None
+        if isinstance(ws, dict):
+            pkg = ws.get("package", {})
+            return pkg.get("edition") if isinstance(pkg, dict) else None
+    return None
+
+
+def check_cargo_toml(path: str, text: str, read=lambda rel: None) -> list[Finding]:
+    """M30: edition >= 2021 fails below, 2021 is info, 2024 is clean. A workspace-only manifest is skipped; a
+    member with ``edition.workspace = true`` is judged by the workspace's edition (``read`` gives other files)."""
     lines = text.splitlines()
     try:
         data = tomllib.loads(text)
@@ -593,6 +794,8 @@ def check_cargo_toml(path: str, text: str) -> list[Finding]:
     if isinstance(edition, dict) and edition.get("workspace") is True:
         ws = data.get("workspace", {}).get("package", {})
         edition = ws.get("edition") if isinstance(ws, dict) else None
+        if edition is None:
+            edition = _workspace_edition(path, read)
     line = next((i for i, raw in enumerate(lines, 1) if raw.strip().startswith("edition")), 1)
     if edition is None:
         return [Finding("M30-rust-edition", path, line, line, snippet_of(lines, line), "no edition (means 2015)")]
@@ -794,17 +997,24 @@ def check_release_floor(pins: list[Pin], dates: dict[tuple[str, str], str], floo
 # ================================================================================================== the tree
 
 def git(repo: Path, *args: str) -> str:
-    """Run git in ``repo``; raise SystemExit(2) on failure (fail closed)."""
+    """Run git in ``repo`` and return its output (bytes decoded with surrogateescape, so a non-UTF-8 path or line
+    round-trips to the file system); raise SystemExit(2) on any failure, git missing included (fail closed)."""
+    r = _git_raw(repo, *args)
+    if r is None or r.returncode != 0:
+        err = "" if r is None else r.stderr.decode("utf-8", "replace").strip()
+        print(f"modern_code_check: git {' '.join(args)} failed{': ' + err if err else ''}; failing closed",
+              file=sys.stderr)
+        raise SystemExit(2)
+    return r.stdout.decode("utf-8", "surrogateescape")
+
+
+def _git_raw(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
     try:
-        r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=repo, capture_output=True, text=True,
-                           timeout=GIT_TIMEOUT_S, check=False)
+        return subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=repo, capture_output=True,
+                              timeout=GIT_TIMEOUT_S, check=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"modern_code_check: git {' '.join(args)}: {e}", file=sys.stderr)
-        raise SystemExit(2) from e
-    if r.returncode != 0:
-        print(f"modern_code_check: git {' '.join(args)} failed: {r.stderr.strip()}", file=sys.stderr)
-        raise SystemExit(2)
-    return r.stdout
+        return None
 
 
 def tree_files(repo: Path) -> list[str]:
@@ -821,63 +1031,75 @@ class Scan:
     unreadable: list[str] = field(default_factory=list)
 
 
+def check_text(rel: str, kind: str, text: str, read=lambda r: None) -> tuple[list[Finding], list[Pin]]:
+    """Findings and exact pins of one file of a known kind (uv.lock excepted: see ``scan``)."""
+    if kind == "py":
+        return check_python(rel, text), []
+    if kind == "go":
+        return check_go(rel, text), []
+    if kind == "go.mod":
+        return check_go_mod(rel, text), []
+    if kind == "cargo":
+        return check_cargo_toml(rel, text, read), []
+    if kind == "req":
+        return check_requirements(rel, text)
+    if kind == "pyproject":
+        return check_pyproject(rel, text)
+    return [], []
+
+
+def _read_text(repo: Path, rel: str) -> str | None:
+    try:
+        return (repo / rel).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def scan(repo: Path, floor: str | None) -> Scan:
-    """Run every rule over the tree."""
+    """Run every rule over the tree. A file of a checked kind that cannot be read as UTF-8 is an M0 finding."""
     res = Scan()
     pins: list[Pin] = []
     dates: dict[tuple[str, str], str] = {}
     texts: dict[str, list[str]] = {}
     for rel in tree_files(repo):
-        name = rel.rsplit("/", 1)[-1]
-        kind = _kind(name)
+        kind = _kind(rel)
         if kind is None:
             continue
         try:
             text = (repo / rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as e:
             res.unreadable.append(rel)
-            res.findings.append(Finding("M0-parse", rel, 1, 1, "", f"unreadable: {type(e).__name__}"))
+            res.findings.append(Finding("M0-parse", rel, 1, 1, "", f"unreadable as UTF-8: {type(e).__name__}"))
             continue
         texts[rel] = text.splitlines()
-        if kind == "py":
-            res.findings += check_python(rel, text)
-        elif kind == "go":
-            res.findings += check_go(rel, text)
-        elif kind == "go.mod":
-            res.findings += check_go_mod(rel, text)
-        elif kind == "cargo":
-            res.findings += check_cargo_toml(rel, text)
-        elif kind == "uv.lock":
+        if kind == "uv.lock":
             try:
                 d, p = uv_lock_dates(rel, text)
             except tomllib.TOMLDecodeError as e:
-                res.findings.append(Finding("M41-release-floor", rel, 1, 1, "", f"uv.lock does not parse: {e}"))
+                res.findings.append(Finding("M0-parse", rel, 1, 1, "", f"uv.lock does not parse: {e}"))
                 continue
             dates.update(d)
             pins += p
-        else:
-            f, p = check_requirements(rel, text) if kind == "req" else check_pyproject(rel, text)
-            res.findings += f
-            pins += p
+            continue
+        f, p = check_text(rel, kind, text, lambda r: _read_text(repo, r))
+        res.findings += f
+        pins += p
     res.findings += check_release_floor(pins, dates, floor, texts)
     res.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return res
 
 
-def _kind(name: str) -> str | None:
+def _kind(rel: str) -> str | None:
+    name = rel.rsplit("/", 1)[-1]
+    parent = rel.rsplit("/", 2)[-2] if rel.count("/") else ""
+    fixed = {"go.mod": "go.mod", "Cargo.toml": "cargo", "uv.lock": "uv.lock", "pyproject.toml": "pyproject"}
     if name.endswith(".py"):
         return "py"
     if name.endswith(".go"):
         return "go"
-    if name == "go.mod":
-        return "go.mod"
-    if name == "Cargo.toml":
-        return "cargo"
-    if name == "uv.lock":
-        return "uv.lock"
-    if name == "pyproject.toml":
-        return "pyproject"
-    if re.fullmatch(r"requirements[\w.-]*\.txt", name):
+    if name in fixed:
+        return fixed[name]
+    if name.endswith(".txt") and ("requirements" in name.lower() or parent.lower() == "requirements"):
         return "req"
     return None
 
@@ -885,35 +1107,95 @@ def _kind(name: str) -> str | None:
 ALL_LINES = frozenset({-1})
 
 
-def changed_lines(repo: Path, base: str) -> dict[str, frozenset[int]]:
-    """Lines added or changed since ``base`` in the working tree (staged, unstaged and committed), by path;
-    untracked files map to ALL_LINES."""
+def diff_paths(repo: Path, base: str) -> tuple[set[str], dict[str, str]]:
+    """Paths that differ from ``base`` in the working tree, and renames (new path -> base path)."""
+    out = git(repo, "diff", "--no-ext-diff", "--name-status", "-z", "-M", base, "--").split("\0")
+    paths: set[str] = set()
+    renames: dict[str, str] = {}
+    i = 0
+    while i < len(out) and out[i]:
+        status = out[i]
+        if status[:1] in ("R", "C"):
+            old, new = out[i + 1], out[i + 2]
+            paths.add(new)
+            if status[:1] == "R":
+                renames[new] = old
+            i += 3
+        else:
+            paths.add(out[i + 1])
+            i += 2
+    return paths, renames
+
+
+def _diff_target(header: str) -> str | None:
+    """The new path of a ``+++ `` header (``b/<path>``, C-quoted when git had to, a tab after names with spaces)."""
+    target = header[4:].rstrip("\t")
+    if target.startswith('"') and target.endswith('"'):
+        raw = target[1:-1].encode("utf-8", "surrogateescape").decode("unicode_escape").encode("latin-1")
+        target = raw.decode("utf-8", "surrogateescape")
+    return target[2:] if target.startswith("b/") else None
+
+
+def changed_lines(repo: Path, base: str) -> tuple[dict[str, frozenset[int]], dict[str, str]]:
+    """Lines added or changed since ``base`` in the working tree (staged, unstaged and committed), by path,
+    untracked files mapping to ALL_LINES; and the renames. A hunk whose path cannot be matched to git's own list of
+    changed paths stops the check (exit 2): it fails closed rather than miss a file."""
+    paths, renames = diff_paths(repo, base)
     out: dict[str, set[int]] = {}
     diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--unified=0", "-M", "--src-prefix=a/",
                "--dst-prefix=b/", base, "--")
     path = None
     for line in diff.splitlines():
         if line.startswith("+++ "):
-            target = line[4:]
-            path = target[2:] if target.startswith("b/") else None
+            path = _diff_target(line)
+            if path is not None and path not in paths:
+                print(f"modern_code_check: cannot match diff header {line!r} to a changed path; failing closed",
+                      file=sys.stderr)
+                raise SystemExit(2)
             continue
         m = re.match(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
         if m and path:
             start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
             out.setdefault(path, set()).update(range(start, start + count))
-    result = {p: frozenset(s) for p, s in out.items()}
+    result = {p: frozenset(out.get(p, set())) for p in paths}
     for p in git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
         if p:
             result[p] = ALL_LINES
-    return result
+    return result, renames
 
 
 def on_changed(f: Finding, changed: dict[str, frozenset[int]]) -> bool:
-    """Whether any line of the finding's construct was added or changed."""
-    lines = changed.get(f.path)
-    if not lines:
+    """Whether any line of the finding's construct was added or changed; for M0 (the file could not be checked),
+    whether the file changed at all."""
+    if f.path not in changed:
         return False
-    return lines is ALL_LINES or any(n in lines for n in range(f.line, f.end_line + 1))
+    lines = changed[f.path]
+    if f.rule == "M0-parse" or lines is ALL_LINES:
+        return True
+    return any(n in lines for n in range(f.line, f.end_line + 1))
+
+
+def base_counts(repo: Path, base: str, paths: set[str], renames: dict[str, str]) -> Counter:
+    """(path, rule, line text) -> how many findings the base version of each changed file had (under its base
+    name when renamed): a finding on a changed line that the base file already had, word for word, was moved or
+    re-indented, not written."""
+    out: Counter = Counter()
+    for path in paths:
+        kind = _kind(path)
+        src = renames.get(path, path)
+        if kind in (None, "uv.lock"):
+            continue
+        r = _git_raw(repo, "show", f"{base}:{src}")
+        if r is None or r.returncode != 0:
+            continue
+        try:
+            text = r.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for f in check_text(src, kind, text)[0]:
+            if f.rule != "M0-parse":
+                out[(path, f.rule, f.snippet)] += 1
+    return out
 
 
 # ================================================================================================== allowlist
@@ -976,13 +1258,12 @@ def base_allowlist(repo: Path, base: str, allow_path: Path) -> list[dict] | None
         rel = allow_path.resolve().relative_to(repo.resolve()).as_posix()
     except ValueError:
         return None
-    r = subprocess.run(["git", "show", f"{base}:{rel}"], cwd=repo, capture_output=True, text=True,
-                       timeout=GIT_TIMEOUT_S, check=False)
-    if r.returncode != 0:
+    r = _git_raw(repo, "show", f"{base}:{rel}")
+    if r is None or r.returncode != 0:
         return None
     try:
-        return validate_allowlist(json.loads(r.stdout), f"{base}:{rel}")["allow"]
-    except (json.JSONDecodeError, AllowlistError):
+        return validate_allowlist(json.loads(r.stdout.decode("utf-8")), f"{base}:{rel}")["allow"]
+    except (UnicodeDecodeError, json.JSONDecodeError, AllowlistError):
         return []                                    # a malformed base allowlist grants nothing
 
 
@@ -1021,45 +1302,68 @@ def service_of(path: str) -> str:
 
 
 def _resolve_base(repo: Path, base: str) -> str:
-    r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"], cwd=repo,
-                       capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False)
-    if r.returncode != 0 or not r.stdout.strip():
+    r = _git_raw(repo, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
+    if r is None or r.returncode != 0 or not r.stdout.strip():
         print(f"modern_code_check: base {base!r} is not a commit in {repo}; failing closed", file=sys.stderr)
         raise SystemExit(2)
-    return r.stdout.strip()
+    return r.stdout.decode("ascii", "replace").strip()
 
 
-def judge(findings: list[Finding], entries: list[dict],
-          changed: dict[str, frozenset[int]]) -> tuple[list[str], list[Finding], Counter]:
-    """(failure lines, warnings on changed lines, unused allowlist budget) for ``check``."""
+@dataclass
+class Changes:
+    """What changed since the base: lines per path, renames, and the findings the base versions already had."""
+
+    lines: dict[str, frozenset[int]]
+    renames: dict[str, str]
+    carried: Counter
+
+
+def judge(findings: list[Finding], entries: list[dict], ch: Changes) -> tuple[list[str], list[Finding], Counter]:
+    """(failure lines, warnings on changed lines, unused allowlist budget) for ``check``.
+
+    A finding on a changed line is new unless its file's base version had the same finding on the same line text
+    (moved or re-indented; counted, so a copy is new) or an approved entry covers it. A file that changed and
+    cannot be checked (M0) always fails. Every other error-class finding must be covered by the allowlist, under
+    its path or, for a renamed file, its base path."""
     budget, approved = _budgets(entries)
+    carried = Counter(ch.carried)
     failures: list[str] = []
     warnings: list[Finding] = []
     for f in findings:
+        if f.severity == INFO:
+            continue
+        keys = [f.key()] + ([(f.rule, ch.renames[f.path], f.snippet)] if f.path in ch.renames else [])
+        new = on_changed(f, ch.lines) and not any(k in approved for k in keys)
+        if new and f.rule != "M0-parse" and carried[(f.path, f.rule, f.snippet)] > 0:
+            carried[(f.path, f.rule, f.snippet)] -= 1
+            new = False
         if f.severity == WARN:
-            if on_changed(f, changed):
+            if new:
                 warnings.append(f)
             continue
-        if f.severity != ERROR:
+        if new:
+            why = "changed since the base and cannot be checked" if f.rule == "M0-parse" else \
+                "new or changed since the base"
+            failures.append(f"{f.render()} [{why}; {RULES[f.rule].why}]")
             continue
-        key = f.key()
-        if on_changed(f, changed) and key not in approved:
-            failures.append(f"{f.render()} [new or changed since the base; {RULES[f.rule].why}]")
-        elif budget[key] > 0:
+        key = next((k for k in keys if budget[k] > 0), None)
+        if key is not None:
             budget[key] -= 1
         else:
             failures.append(f"{f.render()} [not in the allowlist; {RULES[f.rule].why}]")
     return failures, warnings, budget
 
 
+def stale_entries(unused: Counter, allow_rel: str) -> list[str]:
+    """Allowlist budget left over after every finding was matched: debt that was paid."""
+    return [f"HYGIENE M9x-allowlist {allow_rel}: {k[0]} {k[1]} {k[2]!r}: stale, covers {n} more than exist; shrink "
+            "it with `report --write-allowlist`" for k, n in sorted(unused.items()) if n > 0]
+
+
 def strict_allowlist_problems(entries: list[dict], unused: Counter, base_entries: list[dict] | None,
                               allow_rel: str) -> list[str]:
     """Stale entries (debt paid) and entries grown since the base without approved_by."""
-    out = []
-    for key, n in sorted(unused.items()):
-        if n > 0:
-            out.append(f"HYGIENE M9x-allowlist {allow_rel}: {key[0]} {key[1]} {key[2]!r}: covers {n} more than "
-                       "exist; shrink it with `report --write-allowlist`")
+    out = stale_entries(unused, allow_rel)
     if base_entries is not None:
         before, _ = _budgets(base_entries)
         now, approved = _budgets(entries)
@@ -1070,20 +1374,29 @@ def strict_allowlist_problems(entries: list[dict], unused: Counter, base_entries
     return out
 
 
+def _load_or_exit(path: Path, required: bool) -> dict | None:
+    if not required and not path.exists():
+        return {}
+    try:
+        return load_allowlist(path)
+    except AllowlistError as e:
+        print(f"modern_code_check: allowlist: {e}; failing closed", file=sys.stderr)
+        return None
+
+
 def cmd_check(a: argparse.Namespace) -> int:
     """The ratchet (see the module docstring)."""
     repo = Path(a.repo).resolve()
     allow_path = Path(a.allowlist).resolve() if a.allowlist else repo / ALLOWLIST_REL
-    try:
-        allow = load_allowlist(allow_path)
-    except AllowlistError as e:
-        print(f"modern_code_check: allowlist: {e}; failing closed", file=sys.stderr)
+    allow = _load_or_exit(allow_path, required=True)
+    if allow is None:
         return 2
     base = _resolve_base(repo, a.base)
     floor = a.release_floor if a.release_floor is not None else allow.get("release_date_floor")
     res = scan(repo, floor or None)
-    changed = changed_lines(repo, base)
-    failures, warnings, unused = judge(res.findings, allow["allow"], changed)
+    lines, renames = changed_lines(repo, base)
+    ch = Changes(lines, renames, base_counts(repo, base, set(lines), renames))
+    failures, warnings, unused = judge(res.findings, allow["allow"], ch)
     if a.strict_allowlist:
         base_entries = base_allowlist(repo, base, allow_path)
         if base_entries is None:
@@ -1094,23 +1407,20 @@ def cmd_check(a: argparse.Namespace) -> int:
         print(f"{w.render()} [{RULES[w.rule].why}]")
     for line in failures:
         print(line)
-    n_changed = sum(1 for _ in changed)
     print(f"modern_code_check check: {len(failures)} violation(s), {len(warnings)} warning(s) on changed lines; "
-          f"base {base[:12]}, {n_changed} changed file(s), {len(res.findings)} finding(s) in the tree")
+          f"base {base[:12]}, {len(lines)} changed file(s), {len(res.findings)} finding(s) in the tree")
     return 1 if failures else 0
 
 
 def cmd_report(a: argparse.Namespace) -> int:
-    """The debt list, with counts per rule and per service; optionally regenerate the allowlist."""
+    """The debt list, with counts per rule and per service, and stale allowlist entries; optionally regenerate the
+    allowlist. Exit 1 when a file of a checked kind could not be checked (M0): the list would be incomplete (with
+    --write-allowlist it is recorded instead, exit 0)."""
     repo = Path(a.repo).resolve()
     allow_path = Path(a.allowlist).resolve() if a.allowlist else repo / ALLOWLIST_REL
-    old: dict = {}
-    if allow_path.exists():
-        try:
-            old = load_allowlist(allow_path)
-        except AllowlistError as e:
-            print(f"modern_code_check: allowlist: {e}", file=sys.stderr)
-            return 2
+    old = _load_or_exit(allow_path, required=False)
+    if old is None:
+        return 2
     floor = a.release_floor if a.release_floor is not None else old.get("release_date_floor")
     res = scan(repo, floor or None)
     if not a.summary_only:
@@ -1126,11 +1436,20 @@ def cmd_report(a: argparse.Namespace) -> int:
         print(f"  {svc:32s} {n}")
     totals = Counter(f.severity for f in res.findings)
     print(f"modern_code_check report: {totals[ERROR]} error, {totals[WARN]} warning, {totals[INFO]} info")
+    if old:
+        _, _, unused = judge(res.findings, old["allow"], Changes({}, {}, Counter()))
+        for line in stale_entries(unused, ALLOWLIST_REL):
+            print(line.replace("HYGIENE M9x-allowlist", "MODERN-STALE", 1))
+    unchecked = [f for f in res.findings if f.rule == "M0-parse"]
     if a.write_allowlist:
         base = _resolve_base(repo, a.base)[:8] if a.base else None
         data = build_allowlist(res.findings, old, base, floor or None)
         allow_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"modern_code_check report: wrote {len(data['allow'])} entr(y/ies) to {allow_path}")
+    if unchecked:
+        print(f"modern_code_check report: {len(unchecked)} file(s) could not be checked (M0); the list is incomplete"
+              + ("; recorded, and `check` fails any change to them" if a.write_allowlist else ""), file=sys.stderr)
+        return 0 if a.write_allowlist else 1
     return 0
 
 
@@ -1152,6 +1471,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--write-allowlist", action="store_true", help="regenerate the allowlist from the findings")
     r.add_argument("--summary-only", action="store_true", help="print the counts only")
     a = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     if a.release_floor and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", a.release_floor):
         ap.error("--release-floor must be YYYY-MM-DD")
     return cmd_check(a) if a.cmd == "check" else cmd_report(a)

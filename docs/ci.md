@@ -274,8 +274,8 @@ allowlist entry with `approved_by` covers it, and any finding the allowlist (`de
 does not cover; `--strict-allowlist` also fails an entry that covers more than exists and an entry grown since the
 base without `approved_by`. `report` prints the debt with counts per rule and per service; `report
 --write-allowlist` regenerates the file, keeping reasons and approvals. No rule repeats L1-L5. What it cannot see is
-listed in the module docstring (untyped receivers such as a `requests.Session()` object, `**kwargs` timeouts, name
-heuristics for M4/M22/M14). Known-vulnerability lookups stay in `audit-python`, `audit-rust` and `audit-node`.
+listed in the module docstring (receivers whose type is not resolvable, values that reach a security name through
+more than one step, name heuristics for M4/M22/M14). Moving or re-indenting debt is not new; editing or copying it is. Known-vulnerability lookups stay in `audit-python`, `audit-rust` and `audit-node`.
 
 ## Known behaviours worth knowing before you debug a red run
 
