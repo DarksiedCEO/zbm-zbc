@@ -1,0 +1,145 @@
+# Revenue Recovery, Lane H: integration on fake data (wiring)
+
+Branch `claude/rr-integration-1-20261208` (base `87e98a58`). Built by eng-integration-1; independent testing is the
+tester's (eng-integration-2). Fake data only: nothing here reads a real store, a credential or the network.
+
+Merged, in order, unchanged except where noted below:
+
+| Lane | Branch @ commit | What it brings |
+|---|---|---|
+| D | `claude/rr-sandbox-1-20261208` @ `bd19bc0` | seeded fake store generator + manifest (ground truth) |
+| A | `claude/rr-leak-1-20261208` @ `ec2abca` | catalog read path (two switches, default OFF), `broken-store-flows-v1`, detect route, report, orchestrator-go catalog step |
+| C | `claude/rr-recheck-1-20261208` @ `8d62776` | `POST /revenue-recovery/recheck` (fixed / not_fixed / recurred / inconclusive; dollars per evidence class) |
+| B | `claude/rr-fix-1-20261208` | **not merged** (in progress tonight); its seam is marked below |
+
+Merge conflicts: one, `services/detection-py/src/zbm_schema/limits.py` (A's `HANDLE_PATTERN` and C's `DATE_PATTERN`
+/ `PLAIN_DECIMAL_PATTERN`): both kept, all three in `ASCII_SAFE_PATTERNS`. `api.py` and `tests/test_body_limits.py`
+merged cleanly; both sides' tests kept.
+
+## What Lane H added
+
+1. **Broken-store-flow re-detection** (`src/rr_recheck.py`): `RecheckSnapshot.catalog` (optional
+   `zbm_schema.catalog.StoreCatalog`, exactly what `/stores/snapshot` returns under `catalog`) and the
+   `REDETECTORS["broken-store-flows-v1"]` entry. It re-runs Lane A's detector on the later catalog:
+   - present: the detector gives the same finding id with the same check -> evidence
+     `catalog:<snapshot_id>:<entity_id>`, seen at the snapshot's `taken_at` (so `recurred` works as for carts);
+   - absent AND the catalog was read whole (products, collections and menus complete; the product's variants complete
+     for BSF-3, every variant read for BSF-4 when the variant is gone) -> `fixed` (`leak_absent_catalog_read_whole`);
+   - absent but a part was cut short -> `inconclusive` `catalog_incomplete`; no catalog -> `inconclusive`
+     `no_catalog_in_snapshot`; same object now failing another check -> `inconclusive` `entity_has_another_leak`.
+   `LeakCategory.BROKEN_STORE_FLOW` already came with Lane A. Pricing: RR-P3 has no class for broken store flows
+   (Q-A1), so ESTIMATED gives no figure; MODELED (RR-P2) works for any fix when `revenue` is given.
+   Body limit of the re-check route: 21 -> 25 MiB (computed from the model; the catalog is up to 500 products).
+2. **Re-check results in the client report** (`src/rr_report.py`, `devtools/rr_report.py --rechecks FILE`):
+   `build_report(scan, rechecks=None)`; with re-checks, a `rechecks` list and a "Re-checks after fixes" section: status
+   in words, reason, snapshot, fix (operator ref, time), one row per evidence class (OBSERVED, ESTIMATED, MODELED,
+   UNKNOWN), figure or "no figure" with the reason. Never summed; a result carrying any `total` is refused, as is a
+   result of another client or of a fix that is not a dry-run applied by a person. Without `rechecks` the report is
+   byte-for-byte what it was.
+3. **Repairs in the generator** (`sandbox_store/generator.py`, `generate --repair L00n`): the same seeded store after
+   a person undid that planted leak the way a merchant would (restock, restore the historic price, remove the dead
+   menu link, publish the product or collection, turn off `requiresSellingPlan`). Nothing else changes: no randomness
+   is drawn for it, ids stay put; the manifest records `config.repairs` (absent when there are none, so a store
+   without repairs keeps its exact bytes).
+4. **Grader** (`sandbox_store/grade.py`, `devtools/sandbox_store.py grade --store DIR --findings FILE`): findings vs.
+   manifest, exact or not (exit 0 / 1 / 2). Every detectable unrepaired leak must be reported as the one finding the
+   mapping names; repaired leaks must not; no control may be named; no finding may be unmatched.
+5. **The end-to-end test** `services/detection-py/tests/test_rr_integration_e2e.py` (below) and its test-only fake
+   Shopify view of a generated store, `tests/_sandbox_admin.py`.
+
+## Expected misses (the detector, as built, cannot see these; the grader lists them with the reason)
+
+| Planted subtype | Why `broken-store-flows-v1` cannot report it |
+|---|---|
+| `menu_item_to_unpublished_collection` | no collection publication state in the catalog read (Collection has no `onlineStoreUrl`; needs `read_publications`, Lane A Q-A2); BSF-2 sees only an EMPTY linked collection |
+| `collection_lists_unpublished_product` | the catalog read keeps no collection membership; BSF-3/4 look only at products a link can open |
+| `requires_selling_plan_without_plan` | `requiresSellingPlan` / `sellingPlanGroupsCount` are not requested; the variant is in stock and priced. Unverified: whether Shopify reports `availableForSale` false for it (needs a docs check) |
+
+With the default generator (seed 4242): 9 planted leaks, 6 found exactly (L001-L006), 3 expected misses (L007-L009),
+8 controls, none flagged, no other finding.
+
+## The full path, entrypoint by entrypoint
+
+```
+1. CLI devtools/sandbox_store.py generate --seed N --out DIR [--repair L00n ...]       (Lane D + H)
+     -> sandbox_store.generator.generate -> _apply_repairs -> canonical files
+     storage: DIR/store.json, history.json, orders.json, manifest.json (local disk)
+
+2. Store read (fake Shopify in tests; the real sandbox needs the founder-approved apply step, NOT BUILT)
+   POST /stores/sync {client_id}                         detection-py api.py store_sync (bearer token)
+     -> store_connector.service.StoreService.sync -> ShopifySession (orders; catalog only when
+        RR_STORE_CATALOG_READS_ENABLED=1 AND connection.catalog_reads) -> translate + translate_catalog
+     -> ledger rr_store_read_requested / rr_store_read_completed (department rr_store)
+     storage: snapshot in process memory; events on ledger-rust
+   POST /stores/snapshot {client_id} -> {snapshot_id, orders, coverage{taken_at,...}, catalog?}
+
+3. Scan
+   orchestrator-go POST /revenue-recovery/scan?client_id=X -> Orchestrator.RunFullScan
+     -> POST /stores/snapshot -> GET /ledger/verify -> 8 agent routes
+     -> IF snapshot.catalog: POST /agents/broken-store-flows/detect {client_id, catalog}
+        -> agents.broken_store_flows.detect (BSF-1..4, evidence UNKNOWN)
+     -> POST /correlation/overlaps -> ledger: rr_scan_started, one event per finding, rr_scan_completed
+     storage: ledger-rust (via orchestrator-go)
+
+4. Grade (fake data only)
+   CLI devtools/sandbox_store.py grade --store DIR --findings SCAN.json -> sandbox_store.grade.grade
+
+5. Fix (dry run; ZBM never writes to a store, ADR 0020)
+   LANE B SEAM: Lane B's POST /revenue-recovery/fix-plans -> /approve (X-Andre-Approval-Token) -> person applies in
+   the admin -> POST /revenue-recovery/fix-plans/applied answers `recheck_fix`, which has exactly Lane C's FixRecord
+   shape. Until Lane B is merged the record is supplied directly (tests: human_applied_fix in
+   test_rr_integration_e2e.py, marked LANE B SEAM).
+
+6. Later store read: as 2, at a later time (the store as the person left it)
+
+7. Re-check
+   POST /revenue-recovery/recheck {client_id, finding, fix, snapshot{snapshot_id, taken_at, orders, catalog}}
+     -> rr_recheck.RecheckService.run (idempotent on finding/fix/snapshot; in-flight lock; caps)
+     -> rr_recheck.evaluate -> REDETECTORS["broken-store-flows-v1"] -> agents.broken_store_flows.detect
+     -> dollar_range (ESTIMATED) / recovery_reconciler (MODELED) when their inputs are given
+     -> ledger rr_recheck_recorded (department rr_recheck) BEFORE the result is stored
+     storage: ledger-rust; results in detection-py process memory (lost on restart: Lane C open item)
+
+8. Report
+   CLI devtools/rr_report.py SCAN.json --md OUT.md [--json OUT.json] [--rechecks RECHECKS.json]
+     -> rr_report.build_report(scan, rechecks) -> render_markdown
+     storage: the files written
+
+9. Next department: Delivery / client portal receives the Markdown + dict report (not wired: no delivery call exists
+   on this build). The fix itself is the merchant's, in the Shopify admin.
+```
+
+## The end-to-end test (`tests/test_rr_integration_e2e.py`)
+
+Real entrypoints: the Lane D CLI (subprocess, `generate` and `generate --repair`), `POST /stores/sync` and
+`/stores/snapshot` (real store connector over a fake Shopify transport serving the generated store), the detect
+routes in RunFullScan's order, the grader CLI, `POST /revenue-recovery/recheck`, the report CLI (subprocess). Fakes:
+Shopify transport, in-memory ledgers, Compliance ALLOW.
+
+- scan of the generated store == manifest (6 found, 3 expected misses with reasons, no control, nothing else);
+  the grader fails when a leak is dropped or a control is flagged;
+- fixed: the zero-price finding, human-applied fix record, later store regenerated with `--repair L003` -> `fixed`,
+  ledger event, the later scan grades exact on the repaired manifest, the report CLI shows the re-check per class;
+- not fixed: later store unchanged -> `not_fixed` with catalog evidence; report says so;
+- recurred: fixed on a repaired snapshot, then the planted store again later -> `recurred`, naming the fixed snapshot;
+- each of the six detectable leaks: `fixed` after its repair, `not_fixed` without;
+- repairing an expected-miss leak changes no finding;
+- fail closed: no catalog -> `inconclusive no_catalog_in_snapshot`; menus cut short -> `inconclusive
+  catalog_incomplete`.
+
+## Seams still open
+
+1. **Lane B** (fix plans + approval gate) not merged; plug-in point above. Its branch contains Lane A unchanged, so the
+   merge should touch only Lane B's own files plus `api.py`'s route table.
+2. **orchestrator-go has no re-check step.** A scheduled re-check needs a fix store (which finding, which fix, applied
+   when) that only Lane B provides; adding the step before that would invent one. Not small, so not done: the route is
+   called directly (by an operator or, later, by a scheduler that reads Lane B's applied records).
+3. **orchestrator-go is not run against the real detection-py in one process.** Its catalog step is tested with a
+   fake detection-py (`store_catalog_scan_test.go`); the Python test drives the same routes in the same order.
+4. **Expected misses** (table above): closing them needs the catalog read to request more (publications, selling-plan
+   fields, collection membership) under the PROPOSED ADR 0020 amendment: a founder decision.
+5. **Q-A1**: `tests/test_dollar_range.py::test_class_names_are_the_detectors_own` fails on this branch (a new
+   LeakCategory without an RR-P3 class); needs the founder's named approval to change.
+6. **Delivery**: nothing sends the report anywhere.
+7. **The sandbox apply step** (Lane D plan -> `ra4p-patbtc-gs.myshopify.com`) is not built and needs approval; the
+   grader is ready for a real sandbox read once it exists.

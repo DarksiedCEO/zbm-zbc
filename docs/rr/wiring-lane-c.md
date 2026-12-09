@@ -8,8 +8,8 @@ Branch `claude/rr-recheck-1-20261208`. Chain analysis: [recheck-chain.md](rechec
 
 - Auth: `Authorization: Bearer <ZBM_SERVICE_TOKEN>` (`require_auth`, deny by default; 401 otherwise).
 - Body: JSON, parsed by `wire_body(rr_recheck.RecheckRequest)` (pydantic JSON mode: money must be a JSON string,
-  NaN refused, unknown fields refused). Body limit 21 MiB, computed from the model like every other route
-  (`ROUTE_REQUEST_MODELS`); the snapshot carries at most 500 orders.
+  NaN refused, unknown fields refused). Body limit 25 MiB (21 MiB until Lane H added the snapshot `catalog`),
+  computed from the model like every other route (`ROUTE_REQUEST_MODELS`); the snapshot carries at most 500 orders.
 - Idempotency: (finding_id, fix_id, snapshot_id). A replay of the same request answers the stored result with
   header `Idempotent-Replay: true`.
 

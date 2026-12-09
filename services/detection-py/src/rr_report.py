@@ -163,7 +163,77 @@ def _projection(agent_id: str, ev_class: str, total: Decimal, window_days: int, 
             "basis": basis, "assumption": assumption}
 
 
-def build_report(scan: dict) -> dict:
+RECHECK_STATUSES = ("fixed", "not_fixed", "recurred", "inconclusive")
+RECHECK_CLASSES = ("OBSERVED", "ESTIMATED", "MODELED", "UNKNOWN")
+RECHECK_STATUS_TEXT = {
+    "fixed": "fixed — the leak was not found again on the later snapshot",
+    "not_fixed": "not fixed — the leak is still there on the later snapshot",
+    "recurred": "recurred — the leak came back after an earlier re-check found it fixed",
+    "inconclusive": "inconclusive — the later snapshot cannot show whether the leak is gone",
+}
+
+
+def _recheck_figure(entry: object, ev_class: str) -> dict:
+    """One evidence class of a re-check's ``recovered`` (rr_recheck): a figure in whole cents, or none with a
+    reason. UNKNOWN never carries a figure."""
+    if not isinstance(entry, dict) or entry.get("evidence_class") != ev_class:
+        raise ReportInputError("a re-check's recovered entry is missing or mislabelled")
+    fig = entry.get("figure")
+    out = {"evidence_class": ev_class, "reason": str(entry.get("reason") or ""), "figure": None,
+           "classes_without_figure": [str(c) for c in entry.get("classes") or []] if ev_class == "UNKNOWN" else []}
+    if fig is None:
+        return out
+    if ev_class == "UNKNOWN" or not isinstance(fig, dict):
+        raise ReportInputError("an UNKNOWN re-check entry carries a figure")
+    texts = (fig.get("low_usd"), fig.get("high_usd"))
+    if not all(isinstance(t, str) and re.fullmatch(r"[0-9]{1,15}\.[0-9]{2}", t) for t in texts):
+        raise ReportInputError("a re-check figure is not dollars in whole cents")
+    low, high = Decimal(texts[0]), Decimal(texts[1])
+    if high < low:
+        raise ReportInputError("a re-check figure is not a range of non-negative dollars")
+    out["figure"] = {"low_usd": str(low.quantize(CENT)), "high_usd": str(high.quantize(CENT)),
+                     "unit": str(fig.get("unit") or "")}
+    return out
+
+
+def build_rechecks(results: list, client_id: str) -> list[dict]:
+    """Rows for the re-check section from ``POST /revenue-recovery/recheck`` results (rr_recheck.evaluate). One row
+    per re-check, its recovered dollars per evidence class, never added together (there is no total field, and a
+    result that carries one is refused)."""
+    if not isinstance(results, list):
+        raise ReportInputError("re-checks must be a list of re-check results")
+    rows = []
+    for r in results:
+        if not isinstance(r, dict) or r.get("client_id") != client_id:
+            raise ReportInputError("a re-check belongs to another client")
+        if r.get("status") not in RECHECK_STATUSES:
+            raise ReportInputError("a re-check has an unknown status")
+        if any("total" in str(k).lower() for k in (r.get("recovered") or {})) or "total" in r:
+            raise ReportInputError("a re-check result carries a total; figures of different classes are never added")
+        fix = r.get("fix") or {}
+        if fix.get("mode") != "dry_run" or fix.get("applied_by_human") is not True:
+            raise ReportInputError("a re-check is not of a dry-run fix a person applied")
+        recovered = r.get("recovered") or {}
+        rows.append({"recheck_id": str(r.get("recheck_id")), "finding_id": str(r.get("finding_id")),
+                     "agent_id": str(r.get("detector_id")), "status": r["status"], "reason": str(r.get("reason")),
+                     "snapshot_id": str(r.get("snapshot_id")),
+                     "snapshot_taken_at": str((r.get("snapshot") or {}).get("taken_at")),
+                     "recurred_after_snapshot_id": r.get("recurred_after_snapshot_id"),
+                     "fix_id": str(r.get("fix_id")), "applied_by": str(fix.get("applied_by")),
+                     "applied_at": str(fix.get("applied_at")),
+                     "recovered": [_recheck_figure(recovered.get(c), c) for c in RECHECK_CLASSES]})
+    return rows
+
+
+def build_report(scan: dict, rechecks: list | None = None) -> dict:
+    """The client report for one scan; with ``rechecks`` (re-check results for this client), a re-check section."""
+    rep = _build_scan_report(scan)
+    if rechecks is not None:
+        rep["rechecks"] = build_rechecks(rechecks, rep["client_id"])
+    return rep
+
+
+def _build_scan_report(scan: dict) -> dict:
     src = scan.get("data_source") or ""
     cov = scan.get("store_coverage")
     if not src.startswith("shopify:") or not isinstance(cov, dict) or scan.get("non_live_data_source") is not False:
@@ -309,6 +379,7 @@ def render_markdown(rep: dict) -> str:
         if r["also_claimed_by_another_agent"]:
             L.append("- Also flagged by another check: do not add the two figures together.")
         L.append("")
+    L += _recheck_lines(rep.get("rechecks") or [])
     if rep["projections"]:
         L += ["## Projections (ESTIMATED — not findings)", ""]
         for p in rep["projections"]:
@@ -322,6 +393,42 @@ def render_markdown(rep: dict) -> str:
           f"tied to the store read by snapshot `{rep['snapshot_id']}`.",
           ""]
     return "\n".join(L)
+
+
+def _recheck_figure_text(entry: dict) -> str:
+    fig = entry["figure"]
+    if fig is None:
+        return "no figure"
+    rng = f"{_fmt(Decimal(fig['low_usd']))} to {_fmt(Decimal(fig['high_usd']))}"
+    text = rng if entry["evidence_class"] == "OBSERVED" else f"est. {rng}"
+    return f"{text} ({_md(fig['unit'])})" if fig["unit"] else text
+
+
+def _recheck_lines(rows: list[dict]) -> list[str]:
+    """The re-check section: one block per re-check, each evidence class on its own row, never a total."""
+    if not rows:
+        return []
+    L = ["## Re-checks after fixes", "",
+         "Each fix below is a dry-run change plan a person applied by hand in the store's admin; ZBM made no change "
+         "to the store. A re-check runs the same check again on a later store snapshot. Recovered dollars are shown "
+         "per evidence class and are never added together: there is no total.", ""]
+    for r in rows:
+        L += [f"### Re-check — {_title(r['agent_id'])} finding `{_md(r['finding_id'])}`", "",
+              f"- **{RECHECK_STATUS_TEXT[r['status']]}** (`{_md(r['reason'])}`), on store snapshot "
+              f"`{_md(r['snapshot_id'])}` taken {_md(r['snapshot_taken_at'])}.",
+              f"- Fix `{_md(r['fix_id'])}`: applied by hand by operator `{_md(r['applied_by'])}` at "
+              f"{_md(r['applied_at'])}."]
+        if r["recurred_after_snapshot_id"]:
+            L.append(f"- The earlier re-check that found it fixed was on snapshot "
+                     f"`{_md(str(r['recurred_after_snapshot_id']))}`.")
+        L += ["", "| Evidence class | Recovered | Why |", "|---|---|---|"]
+        for e in r["recovered"]:
+            why = _md(e["reason"])
+            if e["classes_without_figure"]:
+                why += f" (no figure from: {_md(', '.join(e['classes_without_figure']))})"
+            L.append(f"| {e['evidence_class']} | {_recheck_figure_text(e)} | {why} |")
+        L.append("")
+    return L
 
 
 def _catalog_lines(cc: dict | None) -> list[str]:
@@ -349,8 +456,13 @@ def _catalog_lines(cc: dict | None) -> list[str]:
     return [line] + ([f"- Not checked: {'; '.join(gaps)}."] if gaps else [])
 
 
-def report_from_file(path: str) -> tuple[dict, str]:
+def report_from_file(path: str, rechecks_path: str | None = None) -> tuple[dict, str]:
+    """(report, Markdown) from a scan result file and, optionally, a file holding a JSON list of re-check results."""
     with open(path, "rb") as f:
         scan = json.loads(f.read())
-    rep = build_report(scan)
+    rechecks = None
+    if rechecks_path is not None:
+        with open(rechecks_path, "rb") as f:
+            rechecks = json.loads(f.read())
+    rep = build_report(scan, rechecks)
     return rep, render_markdown(rep)

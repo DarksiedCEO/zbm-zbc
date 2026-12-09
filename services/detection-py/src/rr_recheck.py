@@ -13,8 +13,10 @@ later snapshot (``snapshot_id``, ``taken_at``, its orders) and, optionally, the 
 Pipeline, in order (the first rule that decides, decides):
 1. the snapshot was taken at or before the fix was applied -> ``inconclusive`` ``snapshot_not_after_fix``;
 2. the finding's detector has no re-detector on this build (``REDETECTORS``) -> ``inconclusive``
-   ``detector_not_on_build``. On this build that is every detector but ``abandoned-cart-coverage-v1``, the store's
-   abandoned-cart recovery flow; a new detector (Lane A's broken-store-flow detector) joins by adding an entry;
+   ``detector_not_on_build``. On this build re-detectors exist for ``abandoned-cart-coverage-v1`` (the store's
+   abandoned-cart recovery flow) and ``broken-store-flows-v1`` (Lane A's catalog checks, wired by Lane H: re-run on
+   the snapshot's ``catalog``; leak absent only when the catalog was read whole); a new detector joins by adding an
+   entry;
 3. re-detection: the RR-P4 recurrence monitor (``agents.recurrence_monitor``) replays the detector over the snapshot
    for one monthly slot, with the fix as verified at ``applied_at`` (rounded UP to the second; order and snapshot
    times rounded DOWN: both directions can only leave a post-fix order out, never let a pre-fix one in). Its verdict
@@ -73,7 +75,7 @@ from typing import Annotated, Callable, Optional
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from agents import abandoned_cart_coverage, dollar_range, recovery_reconciler, recurrence_monitor
+from agents import abandoned_cart_coverage, broken_store_flows, dollar_range, recovery_reconciler, recurrence_monitor
 from store_connector.ledger import Ledger, LedgerNotRecorded
 from zbm_schema import (
     AffiliateAttribution,
@@ -84,6 +86,7 @@ from zbm_schema import (
     OrderLineItem,
     ValueBasis,
 )
+from zbm_schema.catalog import StoreCatalog
 from zbm_schema.limits import (
     CLIENT_ID_PATTERN,
     DATE_PATTERN,
@@ -234,10 +237,13 @@ class StrictFinding(Finding):
 
 
 class RecheckSnapshot(_Strict):
-    """The later store snapshot: its id, when it was taken and the orders it holds."""
+    """The later store snapshot: its id, when it was taken, the orders it holds and, when the store connector read
+    it (``/stores/snapshot`` ``catalog``), the store's catalog and navigation (Lane H: the broken-store-flow
+    re-detector reads it; absent, a broken-store-flow finding is ``inconclusive`` ``no_catalog_in_snapshot``)."""
     snapshot_id: Ref
     taken_at: AwareDatetime
     orders: list[SnapshotOrder] = Field(max_length=MAX_SNAPSHOT_ORDERS)
+    catalog: StoreCatalog | None = None
 
     @model_validator(mode="after")
     def _orders_not_after_snapshot(self) -> "RecheckSnapshot":
@@ -442,9 +448,50 @@ def _redetect_carts(req: RecheckRequest) -> Redetection:
     return Redetection(None, "fix_not_due_at_snapshot", (), calls, method)
 
 
-# A detector joins the re-check chain by adding its re-detector here (Lane A: the broken-store-flow detector).
+def _catalog_gap(catalog: StoreCatalog, finding: Finding) -> str | None:
+    """Why this catalog cannot show the finding's leak ABSENT, or None. Absence proves a fix only when every part the
+    finding's check reads was read to its end: a link or product the read never reached is unseen, not fixed."""
+    if not (catalog.products_complete and catalog.collections_complete and catalog.menus_complete):
+        return "catalog_incomplete"
+    if finding.methodology_id == broken_store_flows.M_UNBUYABLE:
+        product = next((p for p in catalog.products if p.product_id == finding.entity_id), None)
+        if product is not None and not product.variants_complete:
+            return "catalog_incomplete"         # BSF-3 judges a product only when every variant was read
+    if finding.methodology_id == broken_store_flows.M_ZERO_PRICE:
+        owner = next((p for p in catalog.products if any(v.variant_id == finding.entity_id for v in p.variants)),
+                     None)
+        if owner is None and any(not p.variants_complete for p in catalog.products):
+            return "catalog_incomplete"         # the variant may be among the variants that were not read
+    return None
+
+
+def _redetect_broken_store_flows(req: RecheckRequest) -> Redetection:
+    """Lane A's broken-store-flow detector, re-run on the later snapshot's catalog. The leak is present when the
+    detector gives the same finding again (same finding id, same check); absent when it does not and the catalog was
+    read whole. The catalog is the store's state at ``taken_at``, so that is when the evidence was seen."""
+    catalog = req.snapshot.catalog
+    if catalog is None:
+        return Redetection(None, "no_catalog_in_snapshot")
+    method = f"{broken_store_flows.AGENT_ID} on the snapshot catalog"
+    found = broken_store_flows.detect([catalog], client_id=req.client_id)
+    f = req.finding
+    same = [g for g in found if g.finding_id == f.finding_id]
+    if any(g.methodology_id == f.methodology_id for g in same):
+        evidence = (f"catalog:{req.snapshot.snapshot_id}:{f.entity_id}",)
+        return Redetection(True, "leak_present_after_fix", evidence, 1, method, (req.snapshot.taken_at,))
+    if same:
+        # the same object now fails another check: the original leak is gone but the object is still broken
+        return Redetection(None, "entity_has_another_leak", (), 1, method)
+    gap = _catalog_gap(catalog, f)
+    if gap is not None:
+        return Redetection(None, gap, (), 1, method)
+    return Redetection(False, "leak_absent_catalog_read_whole", (), 1, method)
+
+
+# A detector joins the re-check chain by adding its re-detector here.
 REDETECTORS: dict[str, Callable[[RecheckRequest], Redetection]] = {
     abandoned_cart_coverage.AGENT_ID: _redetect_carts,
+    broken_store_flows.AGENT_ID: _redetect_broken_store_flows,
 }
 
 
