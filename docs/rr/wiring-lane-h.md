@@ -30,6 +30,60 @@ Merge conflicts: `services/detection-py/src/zbm_schema/limits.py` (A's `HANDLE_P
 re-check route and B's fixer routes appended at the same place): both kept. `tests/test_body_limits.py` merged
 cleanly; every side's tests kept.
 
+## Integration 5 (`claude/rr-integration-5-20261209`, eng-integration-5, Dec 9 2026)
+
+Built from `claude/rr-integration-4-20261209` @ `a1805e2` (lanes A, B, C, D, the Lane H seam work, harness-2), base
+main `87e98a5`. Fake data only. Each branch merged with `git merge --no-ff`, every SHA checked with `git rev-parse`
+first, the lane's tests run after each merge. No lane's money rules changed, no main test expectation edited, no
+lane test edited.
+
+| # | Lane | Branch @ SHA merged | Conflicts | Resolution | Lane tests after the merge |
+|---|---|---|---|---|---|
+| 1 | B kill tests | `claude/rr-fix-4-20261209` @ `23b8f31` | none (tests + doc only) | - | pass |
+| 2 | C kill tests | `claude/rr-recheck-4-20261209` @ `ae30e12` | none (tests + doc only) | - | **11 fail** (cross-lane, below: X1); lane stopped there, nothing edited |
+| 3 | J refund anomalies | `claude/rr-leak-15-20261208` @ `cf1d924` | `api.py`, `rr_report.py`, `store_connector/service.py`, `zbm_schema/__init__.py`, orchestrator-go `client.go`, `store.go`, `ledger_record.go`, `orchestrator.go` | both kept; `entityTypes` is the union; `rr_report.ENTITY_LABELS` gains `sku` / `discount_code` so Lane A's unknown-entity check accepts Lane J findings; `service._encode` takes each switch's own part (`extra`), so catalog and refund records hash together and Lane J's over-cap drop keeps the catalog | 1 fail (X2); lane stopped: **J kill tests `claude/rr-leak-25-20261209` @ `4475775` NOT merged** |
+| 4 | L coupon leaks | `claude/rr-leak-11-20261208` @ `8191d59` | `api.py`, `rr_report.py`, `service.py`, `zbm_schema/__init__.py`, `test_body_limits.py` | both kept; `NO_PROJECTION_AGENTS` is the union; Lane L's "code `X` (from date)" heading only for `coupon-leaks-v1` findings, so Lane J's "discount code" heading for its own findings is unchanged; coupon records join the hashed part before Lane J's sizing; status keeps Lane L's `coupon_checks` key | pass (only X2's known test) |
+| 5 | L kill tests | `claude/rr-leak-26-20261209` @ `721b14c` | none | - | pass (23) |
+| 6 | M revenue anomalies | `claude/rr-leak-7-20261208` @ `e2c9230` | `api.py`, `rr_report.py`, `config.py`, `service.py`, `zbm_schema/__init__.py`, `test_body_limits.py` | both kept; the coupon and revenue request models each keep their own `as_of` validator text; Lane M's "store days from ..." heading only for `revenue-anomalies-v1`; `Connection` has `catalog_reads` and `store_timezone`; revenue status key only when on | 1 fail (X2); lane stopped (no further Lane M branch) |
+| 7 | N shipping and fee | `claude/rr-leak-10-20261208` @ `e84fbb3` | `api.py`, `rr_report.py`, `config.py`, `service.py`, `shopify_client.py`, `shopify_models.py`, `zbm_schema/__init__.py`, `limits.py`, `_store_fakes.py`, `test_body_limits.py`, orchestrator-go `client.go`, `store.go`, `orchestrator.go` | both kept. **Orders query: only Lane N replaces it** (`ORDERS_QUERY_SHIPPING_FEE`, switch off by default); Lane A adds separate catalog queries; J, L, M, I read the orders already fetched (`OrderNodeShipFee` subclasses `OrderNode`). No Q-R6-style conflict. `_registration` keeps Lane A's `catalog_reads` plus Lane N's optional rules; `DATE_PATTERN` (C and N, same value) kept once | pass (469) |
+| 8 | I failed payments | `claude/rr-leak-13-20261208` @ `09284a8` (the same commit is the tip of `claude/rr-leak-29-20261209` and `claude/rr-mutation-2-i-20261209`) | `api.py`, `rr_report.py`, `service.py`, `zbm_schema/__init__.py`, `test_body_limits.py`, orchestrator-go `client.go`, `store.go`, `orchestrator.go` | both kept; Lane I's `_unique_rows` kept; payment records join the hashed part; payment status key only when on | 7 fail: 5 reproduce on Lane I's own head (X3), 2 are X2; lane stopped |
+
+With every switch off, `_build` encodes `{client_id, orders, coverage}` exactly as main does (each lane's part is
+added to the hashed object only when its switch is on). Lane N's `test_lane_n_switch_off.py` passes on this tree.
+
+Full detection-py suite on this tree: 3996 passed, 22 failed, 2 xfailed. All 22 are listed:
+
+- **Q-A1** (expected, not fixed): `test_dollar_range.py::test_class_names_are_the_detectors_own`.
+- **X1** (11, Lane C kill tests vs Lane B's test fake): `tests/_store_fakes.MemoryLedger` gained `read_events` with a
+  default `department="rr_fix"` (Lane B, `06eeeaf`). The kill tests build `RecheckService(ledger=MemoryLedger())`,
+  written against Lane C's own fake that cannot read; here the re-check reads back `rr_fix`-department entries and
+  answers 503 `LEDGER_STATE_UNREADABLE`. Lane C's other tests already pass `department=rr_recheck.DEPARTMENT` (added at
+  the Lane B merge, `3280bd6`). A one-argument fixture change in the kill-test file would clear it; not made here.
+- **X2** (4, status shape with every switch off): Lane A's `status()` always returns `catalog_reads` (open item 10,
+  Q-H5) and Lane L's always returns `coupon_checks`; Lanes J, M and I each test that switch-off status keys equal
+  main's (`test_refund_anomalies::test_aegis_status_has_no_refund_key_when_the_switch_is_off`,
+  `test_lane_m_gremlin_r1::test_status_keys_equal_mains_with_the_switch_off_and_name_the_switch_when_on`,
+  `test_failed_payments_aegis_r1::test_status_omits_payment_checks_when_the_switch_is_off`,
+  `test_failed_payments_aegis_r1::test_status_route_with_the_switch_off_equals_main`). Lanes A and L break the
+  "switch off = main" rule for `/stores/{client}/status`; snapshots themselves are unaffected.
+- **X3** (5, Lane I's own branch): `test_failed_payments.py` (4: `same_items_paid_at`, `switch_off_keeps_...`,
+  `switch_on_adds_...`, `planted_store_end_to_end_...`) and `test_body_limits.py[/agents/failed-payments/detect]` fail
+  identically on `09284a8` alone: round-0 tests not updated after AEGIS rounds 1-2 (status key, new record fields,
+  r2 figures).
+- **X4** (1, main test): `test_request_limits.py::test_limits_are_the_documented_values` expects `MAX_BODY_BYTES` 35
+  MiB; Lane J's refund route computes 37 MiB, which is the largest. Reproduces on `cf1d924` alone.
+
+Cross-lane findings (not changed; money rules are the lanes'):
+
+- **One discount code, two entity ids.** Lane J (`refund_anomalies.entity_id_for`: the text as written, else
+  `sha256-<40>`) and Lane L (`coupon_leaks.entity_id_for`: the folded key upper-cased, else `code-sha256-<24>`) name
+  the same code differently (`spring50` vs `SPRING50`). `find_overlapping_entities` keys on (client, entity_type,
+  entity_id), so a code with a Lane J refund figure and a Lane L surge figure is NOT disclosed as an overlap.
+- **One order, several figures.** Lanes I (failed payments), N (shipping fee), J (per-order refund rules) and main's
+  discount-misuse all use `entity_type=order` and the store's order id, so figures on one order are disclosed by the
+  overlap check but not capped across agents (Lane N's open item: per-order cap vs disclosure, Andre's ruling).
+- **Orders query:** no conflict (row 7).
+
 ## What Lane H added
 
 1. **Broken-store-flow re-detection** (`src/rr_recheck.py`): `RecheckSnapshot.catalog` (optional
