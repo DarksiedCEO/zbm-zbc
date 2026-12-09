@@ -711,6 +711,17 @@ def store_snapshot(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Resp
 # ``Idempotent-Replay: true``. Record-first on the evidence ledger, department rr_recheck, which is the system of
 # record: the service reads its rr_recheck entries back before each re-check (guards, history and replays survive a
 # restart). With no ledger configured, or one that cannot be read, every re-check is 503 (fail closed).
+# A snapshot with a catalog is re-checked only when it is the snapshot the store connector holds for the client, with
+# the same content (rr_recheck.bind_to_held): a caller-supplied catalog is never trusted on its word.
+
+class _HeldSnapshots:
+    """The store connector's held snapshot, read through whatever STORE is current (never an outbound call). Lane B's
+    fixer plans from it; the re-check binds a catalog snapshot to it (rr_recheck.bind_to_held)."""
+
+    def snapshot(self, client_id: str) -> bytes:
+        """The held snapshot body ``POST /stores/snapshot`` would serve for ``client_id``."""
+        return STORE.snapshot(client_id)
+
 
 RECHECK = rr_recheck.RecheckService(ledger=ledger_from_env(os.environ, department=rr_recheck.DEPARTMENT))
 
@@ -720,7 +731,7 @@ def revenue_recovery_recheck(req: rr_recheck.RecheckRequest = Depends(wire_body(
                              ) -> Response:
     """Re-check one finding after its applied fix, on one later snapshot (rr_recheck module docstring)."""
     try:
-        result, replayed = RECHECK.run(req)
+        result, replayed = RECHECK.run(req, held=_HeldSnapshots())
     except rr_recheck.RecheckError as e:
         return JSONResponse(status_code=e.http_status, content={"detail": e.detail()})
     return JSONResponse(result, headers={"Idempotent-Replay": "true" if replayed else "false"})
@@ -734,13 +745,6 @@ def revenue_recovery_recheck(req: rr_recheck.RecheckRequest = Depends(wire_body(
 # (X-Andre-Approval-Token, RR_FIX_APPROVAL_TOKEN_FILE; unset = every approval refused). Record-first on the evidence
 # ledger, department rr_fix: with no ledger every state change is 503 LEDGER_UNAVAILABLE and nothing is stored.
 # Replays answer 200 with ``Idempotent-Replay: true``; a new plan or record answers 201.
-
-
-class _HeldSnapshots:
-    """The fixer reads the held store snapshot through whatever STORE is current (never an outbound call)."""
-
-    def snapshot(self, client_id: str) -> bytes:
-        return STORE.snapshot(client_id)
 
 
 FIXER = fix_service.FixPlanService(store=_HeldSnapshots(),

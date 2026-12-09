@@ -126,8 +126,10 @@ store's own order history (units of the same variant sold in the window); that i
 - One finding per entity: `finding_id = compute_finding_id(client, "broken-store-flows-v1", entity_type,
   entity_id, None)`. BSF-1 and BSF-2 cannot both fire on one menu item (a target that was not read is never
   "empty"); BSF-3 is per product and BSF-4 per variant, so the checks never claim the same entity.
-- Findings are produced in a fixed order (menu items in read order, then products, then variants) from inputs only;
-  no clock, no randomness, no network.
+- Findings are produced in a fixed order (menu items in read order, then products, then variants); which findings
+  and their ids come from the inputs only (no randomness, no network), so finding ids are stable. `detected_at` is
+  NOT: it is the wall clock at detection (the `zbm_schema.Finding.detected_at` default), so the same catalog checked
+  twice gives the same finding ids with different `detected_at` (the re-check's request hash leaves it out).
 - The catalog must belong to the scanned client (the request names the client; the snapshot is per client).
 
 ## Assumptions (stated, not verified against a live store)

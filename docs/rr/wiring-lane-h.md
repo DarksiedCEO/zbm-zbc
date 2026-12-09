@@ -27,18 +27,39 @@ cleanly; every side's tests kept.
    - absent AND the catalog was read whole (products, collections and menus complete; the product's variants complete
      for BSF-3, every variant read for BSF-4 when the variant is gone) -> `fixed` (`leak_absent_catalog_read_whole`);
    - absent but a part was cut short -> `inconclusive` `catalog_incomplete`; no catalog -> `inconclusive`
-     `no_catalog_in_snapshot`; same object now failing another check -> `inconclusive` `entity_has_another_leak`.
+     `no_catalog_in_snapshot`; same object now failing another check -> `inconclusive` `entity_has_another_leak`;
+   - absent but the detector did not evaluate an entity the finding depends on -> `inconclusive`
+     `menu_link_not_evaluated` (AEGIS fix round 1, item 2): the finding's own PRODUCT/COLLECTION link now has no
+     resolvable target (`target_id` null, counted in coverage `menu_items_unresolved`) or a target of the other kind
+     (BSF-1/BSF-2 skip such a link), or a BSF-3 finding on an UNLISTED product no resolved link reaches while a
+     PRODUCT link is unresolved (it may be the link). A skipped link is never read as a repaired one.
+     Unverified (needs a docs check): whether Shopify really returns `resourceId` null for a menu link after
+     `productDelete`; the re-check treats it as unseen either way.
    `LeakCategory.BROKEN_STORE_FLOW` already came with Lane A. Pricing: RR-P3 has no class for broken store flows
-   (Q-A1), so ESTIMATED gives no figure; MODELED (RR-P2) works for any fix when `revenue` is given.
+   (Q-A1), so ESTIMATED gives no figure: with `pricing` given, a class RR-P3 does not price is answered with
+   status, MODELED and an ESTIMATED entry with no figure and reason `class_not_priced_by_rr_p3:<class>` (the
+   pricing input is still checked); MODELED (RR-P2) works for any fix when `revenue` is given.
    A snapshot with a catalog must carry its `client_id` (as `/stores/snapshot` gives it) and it must be the
-   request's client, else 422 (tester finding LH-T1: another tenant's catalog could otherwise prove a fix).
+   request's client, else 422 (tester finding LH-T1).
+   **The catalog is bound to what the store connector read** (AEGIS fix round 1, item 1; `rr_recheck.bind_to_held`).
+   A label is not a binding: a NEW re-check whose snapshot carries a catalog runs only when the snapshot is the one
+   the store connector holds for the request's client (`StoreService.snapshot`, read through `api._HeldSnapshots`,
+   the same accessor Lane B's fixer uses) and its content matches: same snapshot id and client, same `taken_at`
+   instant, same catalog and orders (content hashes). Otherwise, before any ledger write: 409 `SNAPSHOT_NOT_HELD`
+   (no held snapshot it may serve - with the store's reason code - or another snapshot id), 422
+   `SNAPSHOT_CONTENT_MISMATCH` (same id, other content), 503 `SNAPSHOT_SOURCE_UNCONFIGURED` (a service run without a
+   store connector). The request schema is unchanged. A replay of an already recorded request (same request hash,
+   so the same snapshot content) is answered as recorded. Limits: only the connector's CURRENT held snapshot can be
+   re-checked (a newer sync, a stale or a deregistered snapshot means: sync and re-check on the new one); an
+   orders-only snapshot (the cart re-detector) is still caller-supplied, not bound (open, see below).
    Body limit of the re-check route: 21 -> 25 MiB (computed from the model; the catalog is up to 500 products).
 2. **Re-check results in the client report** (`src/rr_report.py`, `devtools/rr_report.py --rechecks FILE`):
    `build_report(scan, rechecks=None)`; with re-checks, a `rechecks` list and a "Re-checks after fixes" section: status
    in words, reason, snapshot, fix (operator ref, time), one row per evidence class (OBSERVED, ESTIMATED, MODELED,
-   UNKNOWN), figure or "no figure" with the reason. Never summed; a result carrying any `total` is refused, as is a
-   result of another client or of a fix that is not a dry-run applied by a person. Without `rechecks` the report is
-   byte-for-byte what it was.
+   UNKNOWN), figure or "no figure" with the reason. Never summed. A result is checked against an allowlist of the
+   exact keys a re-check writes, at every depth (`rr_report.RECHECK_RESULT_KEYS`): any other key (a total under any
+   name or case, at any depth) is refused, as is a result of another client or of a fix that is not a dry-run applied
+   by a person. Without `rechecks` the report is byte-for-byte what it was.
 3. **Repairs in the generator** (`sandbox_store/generator.py`, `generate --repair L00n`): the same seeded store after
    a person undid that planted leak the way a merchant would (restock, restore the historic price, remove the dead
    menu link, publish the product or collection, turn off `requiresSellingPlan`). Nothing else changes: no randomness
@@ -165,3 +186,9 @@ Shopify transport, in-memory ledgers, Compliance ALLOW.
    is `fixed` (removing a dead link IS a fix), so a fabricated finding about an object that never existed would also
    read `fixed`. The caller is service-authenticated; checking the finding against the scan's ledger events is a
    follow-up (Lane C's design, unchanged here).
+9. **Orders-only snapshots are not bound to the store connector.** The catalog binding (item 1 above) covers every
+   snapshot that carries a catalog. A cart re-check (`abandoned-cart-coverage-v1`) still takes the orders the caller
+   sends, as Lane C's contract does; binding it would refuse every orders-only snapshot that is not the connector's
+   current one (a contract change for Lane C).
+10. **`StoreService.status()` still shows `catalog_reads: false` with both switches off** (AEGIS A16): an existing
+   test expects the key in that state; founder question Q-H5 in /home/claude/briefs/recheck-questions.md.

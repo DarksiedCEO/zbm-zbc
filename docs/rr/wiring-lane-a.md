@@ -37,7 +37,7 @@ POST /revenue-recovery/scan?client_id=X           orchestrator-go cmd/orchestrat
        -> IF snapshot.catalog present: DetectionClient.DetectBrokenStoreFlows  internal/client/client.go
             POST /agents/broken-store-flows/detect {client_id, catalog}   one request, catalog passed unchanged
               detection-py api.py detect_broken_store_flows
-                -> BrokenStoreFlowsRequest (StoreCatalog validated, body limit 6 MiB from request_limits.py)
+                -> BrokenStoreFlowsRequest (StoreCatalog validated, body limit 5 MiB from request_limits.py)
                 -> _run_agent -> agents/broken_store_flows.detect   BSF-1..4, evidence UNKNOWN
        -> checkFinding (entity types product / product_variant / menu_item allowed)  ledger_record.go
        -> POST /correlation/overlaps

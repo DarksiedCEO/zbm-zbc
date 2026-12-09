@@ -161,11 +161,16 @@ class StoreRig:
         self.approve(plan)
         return plan, self.applied(plan, T_APPLIED)
 
-    def read(self, store_dir: Path, at: datetime) -> dict:
-        """POST /stores/sync then /stores/snapshot for the store in ``store_dir`` as it is at ``at``."""
+    def read(self, store_dir: Path, at: datetime, menus_cut: bool = False) -> dict:
+        """POST /stores/sync then /stores/snapshot for the store in ``store_dir`` as it is at ``at``. ``menus_cut``:
+        the store also answers a menu item whose id is not a MenuItem gid (the connector's read is then cut short)."""
         store = load_store(store_dir)
         self.shopify.shops[SHOP] = admin_orders(store)
         self.shopify.catalogs[SHOP] = admin_catalog(store)
+        if menus_cut:
+            self.shopify.catalogs[SHOP]["menus"][0]["items"].append(
+                {"id": "gid://shopify/Product/9999999", "title": "FAKE odd item", "type": "FRONTPAGE",
+                 "resourceId": None, "items": []})
         self.now = at
         r = self.client.post("/stores/sync", json={"client_id": CLIENT})
         assert r.status_code == 200, r.text
@@ -393,8 +398,10 @@ def test_catalog_cut_short_is_inconclusive_never_fixed(stores, rig):
     leak = leak_of(stores["planted"], "menu_item_to_draft_product")
     scan = rig.scan(rig.read(stores["planted"], T_SCAN))
     finding = finding_for(scan, leak)
-    later = rig.read(stores[leak["leak_id"]], T_RECHECK)
-    later = {**later, "catalog": {**later["catalog"], "menus_complete": False}}
+    # A real cut-short read by the connector (AEGIS fix 1: a hand-edited catalog is no longer accepted): the store
+    # answers one menu item whose id is not a MenuItem gid, so the connector drops it and marks menus incomplete.
+    later = rig.read(stores[leak["leak_id"]], T_RECHECK, menus_cut=True)
+    assert later["catalog"]["menus_complete"] is False
     out = rig.recheck(finding, human_applied_fix(finding, fix_id="fix-short", steps=["Publish it."]), later)
     assert (out["status"], out["reason"]) == ("inconclusive", "catalog_incomplete")
 

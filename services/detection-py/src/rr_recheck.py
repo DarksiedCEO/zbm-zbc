@@ -8,7 +8,9 @@ taken after that time. Nothing here makes an outbound call except the evidence-l
 Request (``RecheckRequest``): the tenant, the finding (``zbm_schema.Finding``, as the detector wrote it), the fix
 record (``mode`` ``dry_run``, ``applied_by_human`` true, ``applied_by`` an operator reference, ``applied_at``), the
 later snapshot (``snapshot_id``, ``taken_at``, its orders) and, optionally, the inputs of the two dollar modules:
-``pricing`` (RR-P3 ``dollar_range``) and ``revenue`` (RR-P2 ``recovery_reconciler``).
+``pricing`` (RR-P3 ``dollar_range``) and ``revenue`` (RR-P2 ``recovery_reconciler``). A snapshot that carries a
+catalog is bound to the store connector's held snapshot of the client (``bind_to_held``: same id, client, time,
+catalog and orders) before anything is computed or recorded; a caller-supplied catalog is never trusted on its word.
 
 Pipeline, in order (the first rule that decides, decides):
 1. the snapshot was taken at or before the fix was applied -> ``inconclusive`` ``snapshot_not_after_fix``;
@@ -33,7 +35,8 @@ Pipeline, in order (the first rule that decides, decides):
    - OBSERVED: no figure on this build. No snapshot record ties revenue to the fix (a recovered cart is not linked to
      the order it became), so nothing recovered can be read off the store;
    - ESTIMATED: RR-P3's priced range for the finding's class (``USD per month``, the leak's price before the fix),
-     when ``pricing`` is given and RR-P3 prices it;
+     when ``pricing`` is given and RR-P3 prices it; a class RR-P3 has no entry for (a broken store flow) gives no
+     figure (``class_not_priced_by_rr_p3:<class>``), whatever the status, and the rest of the result stands;
    - MODELED: RR-P2's measured range (difference-in-differences, ``USD over the post window``), when ``revenue`` is
      given and the fix's unit is ``recovery_measured`` and the fix's own (``sole``); a ``joint`` unit's range is never
      split among its fixes, so it gives no figure here.
@@ -98,6 +101,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 import rr_recheck_ledger as rl
 from agents import abandoned_cart_coverage, broken_store_flows, dollar_range, recovery_reconciler, recurrence_monitor
 from store_connector.ledger import Ledger, LedgerConflict, LedgerNotRecorded, LedgerUnreadable, payload_sha256
+from rr_fix.service import SnapshotSource   # the one held-snapshot accessor type (api._HeldSnapshots)
+from store_connector.reasons import StoreError
 from zbm_schema import (
     AffiliateAttribution,
     DiscountApplication,
@@ -107,7 +112,7 @@ from zbm_schema import (
     OrderLineItem,
     ValueBasis,
 )
-from zbm_schema.catalog import StoreCatalog
+from zbm_schema.catalog import CatalogMenuItem, StoreCatalog
 from zbm_schema.limits import (
     CLIENT_ID_PATTERN,
     DATE_PATTERN,
@@ -508,11 +513,43 @@ def _redetect_carts(req: RecheckRequest) -> Redetection:
     return Redetection(None, "fix_not_due_at_snapshot", (), calls, method)
 
 
+def _link_not_evaluated(item: CatalogMenuItem) -> bool:
+    """True when BSF-1/BSF-2 skip this link without judging it: a PRODUCT or COLLECTION link whose target the read
+    could not resolve (``target_id`` None, counted in ``menu_items_unresolved``) or whose target is of the other
+    kind. A skipped link is not a repaired link."""
+    if item.type not in ("PRODUCT", "COLLECTION"):
+        return False
+    if item.target_id is None:
+        return True
+    return (item.type == "PRODUCT") != item.target_id.startswith("shopify-product-")
+
+
+def _unevaluated_entity(catalog: StoreCatalog, finding: Finding) -> str | None:
+    """Why the detector did not evaluate an entity the finding depends on, or None (rr_recheck, Lane H AEGIS fix 2)."""
+    if finding.methodology_id in (broken_store_flows.M_DEAD_LINK, broken_store_flows.M_EMPTY_COLLECTION):
+        item = next((i for i in catalog.menu_items if i.menu_item_id == finding.entity_id), None)
+        if item is not None and _link_not_evaluated(item):
+            return "menu_link_not_evaluated"
+    if finding.methodology_id == broken_store_flows.M_UNBUYABLE:
+        product = next((p for p in catalog.products if p.product_id == finding.entity_id), None)
+        if product is not None and not product.live and product.reachable_by_link:
+            linked = {i.target_id for i in catalog.menu_items if i.type == "PRODUCT" and i.target_id}
+            unresolved = any(i.type == "PRODUCT" and _link_not_evaluated(i) for i in catalog.menu_items)
+            if product.product_id not in linked and unresolved:
+                return "menu_link_not_evaluated"    # BSF-3 judges an UNLISTED product only when a menu links it
+    return None
+
+
 def _catalog_gap(catalog: StoreCatalog, finding: Finding) -> str | None:
     """Why this catalog cannot show the finding's leak ABSENT, or None. Absence proves a fix only when every part the
-    finding's check reads was read to its end: a link or product the read never reached is unseen, not fixed."""
+    finding's check reads was read to its end, and the detector evaluated every entity the finding depends on: a link
+    or product the read never reached, or one the detector skipped (a link whose target could not be resolved), is
+    unseen, not fixed."""
     if not (catalog.products_complete and catalog.collections_complete and catalog.menus_complete):
         return "catalog_incomplete"
+    unseen = _unevaluated_entity(catalog, finding)
+    if unseen is not None:
+        return unseen
     if finding.methodology_id == broken_store_flows.M_UNBUYABLE:
         product = next((p for p in catalog.products if p.product_id == finding.entity_id), None)
         if product is not None and not product.variants_complete:
@@ -614,6 +651,12 @@ def _estimated(req: RecheckRequest, status: str) -> dict:
     if req.pricing is None:
         return _no_figure("ESTIMATED", "no_pricing_input" if status == "fixed" else f"status_{status}")
     p, f = req.pricing, req.finding
+    if f.leak_category.value not in dollar_range.DETECTOR_OF:
+        # RR-P3 has no loss model for this class (a broken store flow, say): ESTIMATED gives no figure, whatever the
+        # status. The pricing input is still checked, so a malformed one is refused as it is for a priced class.
+        _numbers(p.business_numbers, "business_numbers")
+        _numbers(p.finding_numbers, "finding_numbers")
+        return _no_figure("ESTIMATED", f"class_not_priced_by_rr_p3:{f.leak_category.value}")
     priced = dollar_range.price({
         "client": {"business_id": req.client_id, "vertical": p.vertical.value,
                    "numbers_consented": p.numbers_consented,
@@ -719,6 +762,63 @@ def _evaluate(req: RecheckRequest, history: tuple) -> tuple[dict, Redetection]:
     }, red
 
 
+# ------------------------------------------------------------------ the held snapshot (Lane H AEGIS fix 1)
+def _content_sha(obj: object) -> str:
+    return _sha(_utc_plain(obj))
+
+
+def _catalog_sha(catalog: StoreCatalog) -> str:
+    return _content_sha(catalog.model_dump(mode="python"))
+
+
+def _orders_sha(orders: list) -> str:
+    return _content_sha([o.model_dump(mode="python") for o in orders])
+
+
+def _held_view(held: SnapshotSource, client_id: str) -> dict:
+    """The connector's held snapshot of ``client_id`` as JSON, or a refusal naming the connector's reason code."""
+    try:
+        body = held.snapshot(client_id)
+    except StoreError as e:
+        raise RecheckError(409, "SNAPSHOT_NOT_HELD", f"the store connector holds no snapshot it may serve for this "
+                           f"client ({e.code}); sync the store and re-check on the snapshot it holds") from None
+    try:
+        view = json.loads(body)
+    except (TypeError, ValueError):
+        view = None
+    if not isinstance(view, dict):
+        raise RecheckError(409, "SNAPSHOT_NOT_HELD", "the store connector's held snapshot cannot be read")
+    return view
+
+
+def bind_to_held(req: RecheckRequest, held: Optional[SnapshotSource]) -> None:
+    """A re-check whose snapshot carries a catalog is run only on the snapshot the store connector itself holds for
+    the request's client, with the same content: the snapshot id, the client, the time it was taken, the catalog
+    (content hash) and the orders. A catalog the caller supplies is never trusted on its word (a catalog read whole is
+    proof that a leak is gone). Anything else is refused before any ledger write."""
+    if req.snapshot.catalog is None:
+        return                      # an orders-only snapshot is not bound here (disclosed: docs/rr/wiring-lane-h.md)
+    if held is None:
+        raise RecheckError(503, "SNAPSHOT_SOURCE_UNCONFIGURED", "no store connector is wired to this re-check, so a "
+                           "snapshot with a catalog cannot be checked against what the store connector read")
+    view = _held_view(held, req.client_id)
+    if view.get("client_id") != req.client_id or view.get("snapshot_id") != req.snapshot.snapshot_id:
+        raise RecheckError(409, "SNAPSHOT_NOT_HELD", "this snapshot id is not the snapshot the store connector holds "
+                           "for this client; sync the store and re-check on the snapshot it holds")
+    try:
+        taken = datetime.fromisoformat(str((view.get("coverage") or {}).get("taken_at")))
+        catalog = StoreCatalog.model_validate(view.get("catalog"))
+        orders = [SnapshotOrder.model_validate(o) for o in view.get("orders") or []]
+    except (TypeError, ValueError):
+        raise RecheckError(409, "SNAPSHOT_NOT_HELD", "the store connector's held snapshot cannot be read") from None
+    same = (taken.tzinfo is not None and taken == req.snapshot.taken_at
+            and _catalog_sha(catalog) == _catalog_sha(req.snapshot.catalog)
+            and _orders_sha(orders) == _orders_sha(req.snapshot.orders))
+    if not same:
+        raise RecheckError(422, "SNAPSHOT_CONTENT_MISMATCH", "the snapshot's content (taken_at, catalog or orders) is "
+                           "not what the store connector read under this snapshot id; nothing was stored")
+
+
 # ------------------------------------------------------------------ the service (idempotency + ledger)
 READ_PAGE = 1000
 SUPERSEDE_EVENT_TYPE = rl.EVENT_SUPERSEDED
@@ -774,11 +874,18 @@ class RecheckService:
     _running: set = field(default_factory=set, repr=False)          # fix keys ((finding, fix) pairs) in flight
     _reserved: dict = field(default_factory=dict, repr=False)       # (client, snapshot id) -> [content, requests]
 
-    def run(self, req: RecheckRequest) -> tuple[dict, bool]:
-        """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it."""
+    def run(self, req: RecheckRequest, held: Optional[SnapshotSource] = None) -> tuple[dict, bool]:
+        """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it.
+        ``held`` is the store connector's held snapshot (``bind_to_held``): a NEW re-check whose snapshot carries a
+        catalog must be on that snapshot, with that content; without ``held`` such a re-check is refused. A replay
+        of a recorded request (same request hash, so the same snapshot content) is answered as recorded."""
         _check_references(req)
         ids = _Ids.of(req)
         self._sync()
+        with self._lock:
+            known = ids.key40 in self._index.records
+        if not known:
+            bind_to_held(req, held)
         with self._lock:
             rec = self._index.records.get(ids.key40)
             if rec is not None:

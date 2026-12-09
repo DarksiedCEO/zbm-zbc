@@ -52,7 +52,21 @@ def _recheck_ledger(monkeypatch):
     give it the in-memory ledger the store-connector tests use, so its worst case is judged on size and parsing."""
     import rr_recheck
     from _store_fakes import MemoryLedger
-    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=MemoryLedger(department=rr_recheck.DEPARTMENT)))
+    ledger = MemoryLedger(department=rr_recheck.DEPARTMENT)
+    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=ledger))
+    # AEGIS fix 1 (Lane H): a snapshot with a catalog is re-checked only when it is the store connector's held
+    # snapshot. The worst legal re-check is one on a held snapshot, so the store stand-in holds exactly that one.
+    monkeypatch.setattr(api, "STORE", _HeldWorstSnapshot())
+
+
+class _HeldWorstSnapshot:
+    """A store connector stand-in holding the worst-case re-check's snapshot as /stores/snapshot would serve it."""
+
+    def snapshot(self, client_id: str) -> bytes:
+        snap = worst_recheck()["snapshot"]
+        held = {"client_id": snap["client_id"], "snapshot_id": snap["snapshot_id"], "orders": snap["orders"],
+                "catalog": snap["catalog"], "coverage": {"taken_at": snap["taken_at"]}, "data_source": "shopify"}
+        return json.dumps(held).encode() if client_id == snap["client_id"] else b"null"
 
 ESC = "\u0001"  # JSON writes it as \u0001: 6 bytes per character, the most any character takes
 DT = "2026-09-24T12:34:56.123456789+05:30"  # RFC3339Nano with offset: the longest canonical datetime

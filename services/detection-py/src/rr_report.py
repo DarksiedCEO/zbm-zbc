@@ -196,6 +196,53 @@ def _recheck_figure(entry: object, ev_class: str) -> dict:
     return out
 
 
+# The exact keys a re-check result (rr_recheck.evaluate, plus a replay's ``supersession``) may carry, at every depth.
+# Anything else is refused, whatever its name or case: a total, or any figure rr_recheck does not write, never reaches
+# a client report (AEGIS rt-inquisitor A13). A leaf (``LEAF``) holds a scalar or a list of scalars, never a mapping.
+LEAF = None
+_FIGURE_KEYS = {"low_usd": LEAF, "high_usd": LEAF, "unit": LEAF}
+_SOURCE_KEYS = {"agent_id": LEAF, "method": LEAF, "sources": LEAF, "benchmark_table_sha256": LEAF,
+                "wide_range": LEAF, "unit_id": LEAF, "control": LEAF}
+_CLASS_ENTRY_KEYS = {"evidence_class": LEAF, "figure": _FIGURE_KEYS, "reason": LEAF, "classes": LEAF,
+                     "unit_id": LEAF, "source": _SOURCE_KEYS, "assumptions": [{"id": LEAF, "text": LEAF}]}
+RECHECK_RESULT_KEYS: dict = {
+    "recheck_id": LEAF, "agent_id": LEAF, "client_id": LEAF, "finding_id": LEAF, "fix_id": LEAF, "snapshot_id": LEAF,
+    "detector_id": LEAF, "leak_category": LEAF, "status": LEAF, "reason": LEAF, "recurred_after_snapshot_id": LEAF,
+    "note": LEAF, "request_sha256": LEAF, "external_calls": LEAF,
+    "fix": {"mode": LEAF, "applied_by_human": LEAF, "applied_by": LEAF, "applied_at": LEAF, "plan_sha256": LEAF},
+    "snapshot": {"taken_at": LEAF, "orders": LEAF, "sha256": LEAF},
+    "redetection": {"method": LEAF, "detector_calls": LEAF, "evidence_count": LEAF, "evidence": LEAF},
+    "recovered": {c: _CLASS_ENTRY_KEYS for c in ("OBSERVED", "ESTIMATED", "MODELED", "UNKNOWN")},
+    "supersession": {"event_id": LEAF, "version": LEAF, "original_event_id": LEAF, "rule": LEAF},
+}
+
+
+def _only_known_keys(value: object, spec: object, where: str) -> None:
+    """Refuse a re-check result holding any key ``spec`` does not name, at any depth (an allowlist, not a denylist)."""
+    if spec is LEAF:
+        items = value if isinstance(value, list) else [value]
+        if not all(v is None or isinstance(v, (str, int, float, bool)) for v in items):
+            raise ReportInputError(f"a re-check result holds an unexpected structure at {where or 'its top'}")
+        return
+    if isinstance(spec, list):
+        if not isinstance(value, list):
+            raise ReportInputError(f"a re-check result holds an unexpected structure at {where}")
+        for v in value:
+            _only_known_keys(v, spec[0], where + "[]")
+        return
+    if value is None and where:
+        return                      # an absent optional block (a class entry's figure, say)
+    if not isinstance(value, dict):
+        raise ReportInputError(f"a re-check result holds an unexpected structure at {where or 'its top'}")
+    unknown = sorted(str(k) for k in value if k not in spec)
+    if unknown:
+        if any("total" in k.lower() for k in unknown):
+            raise ReportInputError("a re-check result carries a total; figures of different classes are never added")
+        raise ReportInputError(f"a re-check result carries a field the re-check never writes ({where or 'top'})")
+    for k, v in value.items():
+        _only_known_keys(v, spec[k], f"{where}.{k}" if where else k)
+
+
 def build_rechecks(results: list, client_id: str) -> list[dict]:
     """Rows for the re-check section from ``POST /revenue-recovery/recheck`` results (rr_recheck.evaluate). One row
     per re-check, its recovered dollars per evidence class, never added together (there is no total field, and a
@@ -208,8 +255,7 @@ def build_rechecks(results: list, client_id: str) -> list[dict]:
             raise ReportInputError("a re-check belongs to another client")
         if r.get("status") not in RECHECK_STATUSES:
             raise ReportInputError("a re-check has an unknown status")
-        if any("total" in str(k).lower() for k in (r.get("recovered") or {})) or "total" in r:
-            raise ReportInputError("a re-check result carries a total; figures of different classes are never added")
+        _only_known_keys(r, RECHECK_RESULT_KEYS, "")
         fix = r.get("fix") or {}
         if fix.get("mode") != "dry_run" or fix.get("applied_by_human") is not True:
             raise ReportInputError("a re-check is not of a dry-run fix a person applied")
