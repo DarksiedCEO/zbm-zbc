@@ -246,3 +246,19 @@ def test_store_text_in_codes_and_skus_cannot_inject_markdown_into_the_report(cli
     outside = re.sub(r"(`+) .*? \1", "", md)               # a code span shows its text literally
     for raw in ("<img", "<script>", "](https://", "**SKU**"):
         assert raw not in outside, raw
+
+
+def test_switch_on_store_too_large_fails_closed_and_switch_off_still_reads(client, tmp_path, monkeypatch):
+    """RF-2 (Low, documented limit): 1,000 orders x 50 lines is a 3.1 MB snapshot with the switch off; with it on
+    the refund records push it over the 7 MiB cap and the whole sync fails closed (nothing partial is served)."""
+    seq = Seq()
+    nodes = [node(seq(), [line(f"SKU-{i}-{j}", 3, "19.99") for j in range(50)]) for i in range(1000)]
+    (tmp_path / "off").mkdir()
+    make_store(tmp_path / "off", monkeypatch, nodes, enabled=False)
+    assert len(sync_and_snapshot(client)["orders"]) == 1000
+    (tmp_path / "on").mkdir()
+    make_store(tmp_path / "on", monkeypatch, nodes, enabled=True)
+    r = client.post("/stores/sync", json={"client_id": "acme"}, headers=AUTH)
+    assert r.status_code == 502 and r.json()["detail"]["reason"] == "STORE_SNAPSHOT_TOO_LARGE"
+    r = client.post("/stores/snapshot", json={"client_id": "acme"}, headers=AUTH)
+    assert r.status_code == 409 and r.json()["detail"]["reason"] == "NOT_SYNCED"
