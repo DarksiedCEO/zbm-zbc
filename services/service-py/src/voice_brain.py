@@ -838,14 +838,34 @@ def _sentences(folded: str) -> list[str]:
     return [s.strip() for s in re.findall(r"[^.!?]*[.!?]|[^.!?]+$", folded) if s.strip()]
 
 
+_NOT_ASCII = re.compile(r"[^\x00-\x7f]")
+
+
+def _not_a_figure(m: re.Match) -> str:
+    ch = m.group()
+    figure = unicodedata.digit(ch, None) is not None or unicodedata.numeric(ch, None) is not None \
+        or any(c in "0123456789" for c in unicodedata.normalize("NFKC", ch))
+    return "x" if figure else ch
+
+
+def _callback_text(text: str) -> str:
+    """The turn as a callback number and an extension are read from: every character that is not ASCII but is a
+    digit or reads as one once normalised ("²", "２", "②", "𝟐", "٢", "½") is an "x", which is no figure and no
+    digit word and joins the token around it, so it ends any number. ``fold`` would make "²¹³" the figures "213"
+    (AEGIS rt-gremlin round 2, G3: the spoken callback was read from them). Offsets from ``_numbers`` are offsets in
+    ``_fold(_callback_text(text))``."""
+    return _NOT_ASCII.sub(_not_a_figure, text)
+
+
 def _numbers(text: str) -> list[tuple[int, int, Optional[str], str]]:
-    """Every phone-number attempt in one turn: (start, end, E.164 or None, the digits heard), in folded-text
-    offsets. Figures and spoken digit words count ("two one three", "double five", "fifty-five", "cincuenta y
-    cinco"); English and Spanish digit words are both read whatever the call's language. A run of 10 digits (or 11
-    after a leading 1) is a number. A run of 7 or more digits, or of 3 or more digit words, that is not one is an
-    attempt that could not be read (None). An extension ("ext. 22") is read apart and is never part of a number."""
-    # both rewrites keep the length, so the offsets are offsets in _fold(text)
-    folded = _EXTENSION.sub(lambda m: " " * len(m.group()), _fold(text))
+    """Every phone-number attempt in one turn: (start, end, E.164 or None, the digits heard), in offsets of
+    ``_fold(_callback_text(text))``. ASCII figures and spoken digit words count ("two one three", "double five",
+    "fifty-five", "cincuenta y cinco"); English and Spanish digit words are both read whatever the call's language.
+    A run of 10 digits (or 11 after a leading 1) is a number. A run of 7 or more digits, or of 3 or more digit words,
+    that is not one is an attempt that could not be read (None). An extension ("ext. 22") is read apart and is never
+    part of a number."""
+    # both rewrites keep the length, so the offsets are offsets in _fold(_callback_text(text))
+    folded = _EXTENSION.sub(lambda m: " " * len(m.group()), _fold(_callback_text(text)))
     folded = re.sub(r"[.!?;:](?=\s|$)", "|", folded)       # a sentence end closes a number
     digits_w, tens_w, rep_w = _ALL_DIGITS, _ALL_TENS, _ALL_REPEAT
     out: list[tuple[int, int, Optional[str], str]] = []
@@ -893,7 +913,8 @@ def _numbers(text: str) -> list[tuple[int, int, Optional[str], str]]:
 
 
 def _figures(tok: str) -> bool:
-    """ASCII figures only: "²" and other Unicode digits are never part of a callback number (RR-F1b)."""
+    """ASCII figures only: "²" and other Unicode digits are never part of a callback number (RR-F1b); ``_numbers``
+    reads ``_callback_text``, where they are already gone."""
     return tok.isascii() and tok.isdigit()
 
 
@@ -1303,7 +1324,7 @@ def handle_call(call: dict) -> CallRecord:
     correction_ok = True
     extension = None
     for t in readable_texts:
-        folded = _fold(t)
+        folded = _fold(_callback_text(t))       # ASCII figures only (rt-gremlin round 2, G3)
         found = _numbers(t)
         for i, (pos, _end, n, heard) in enumerate(found):
             if nums and (n is None or n != nums[-1][0]):

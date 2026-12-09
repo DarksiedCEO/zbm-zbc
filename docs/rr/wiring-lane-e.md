@@ -6,12 +6,18 @@ Branch `claude/rr-frontdesk-voice-1-20261208` (builder eng-frontdesk-voice-1). D
 
 ```
 serve.py (uvicorn launcher, 127.0.0.1:8460)
-  -> api.create_app (behind api._wrap: body limits, JSON only, forbidden-key scan)
+  -> api._wrap -> api.InputLimits (body cap 128 KiB; the voice route 7,877,888 bytes with the service bearer token;
+     JSON only; depth / member limits on the decoded text) -> api.NoStore -> api.create_app
      POST /svc/v1/calls/voice-decision            Bearer service token + X-SVC-Caller-Token = voice_gateway only
+       InputLimits, voice route with the bearer token: a body over the cap or with a hostile JSON shape is not read;
+       the route gets only its SHA-256 -> api.unread_voice_request {keyed request_id, unreadable} (rt-gremlin r2)
        api.voice_body: not JSON / no call object / no valid request_id -> 422 (strict checks); any other invalid
-       body (forbidden key, bad brand, transcript not an object, bad byte) -> {request_id, brand, unreadable} only
+       body (forbidden key in any spelling, bad brand, transcript not an object, bad byte), or any exception after
+       the bearer check -> {request_id, brand, unreadable} only
        models.VoiceDecisionIn (strict: request_id, brand, call, transcript)
   -> service.SupportService.voice_decision         idempotent on (voice_gateway, voice_decision, <brand>:voice, request_id)
+  -> service._decided_voice: voice_pipeline.decide (pure) + effects; any exception but a service error (503) ->
+     VOICE_UNREADABLE_CALL page, no content
   -> voice_pipeline.decide (pure)
        -> voice_brain.handle_call(call)            the call's decision: intent, route, alerts (emergency / possible_emergency)
        -> transcript caller turns == call turns    else ValueError -> VOICE_UNREADABLE_CALL page, no content (LE-4)

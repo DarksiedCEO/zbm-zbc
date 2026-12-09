@@ -22,6 +22,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -37,11 +38,13 @@ import triage as triage_mod
 import voice_pipeline
 from clock import Clock, SystemClock, iso, parse_iso
 from config import BRAND_NAMES, PRIORITIES, Settings
-from errors import Conflict, FounderRefused, Invalid, NotFound, Unavailable
+from errors import Conflict, FounderRefused, Invalid, NotFound, SvcError, Unavailable
 from ledger import DEPARTMENT, LedgerConflict, LedgerQueryFailed, LedgerRecordError, Recorder, derived_id, payload_sha256
 from ports import NOT_WIRED, Alert, HandoffRequest, Outbound, Ports
 from reasons import R
 from store import BodyStore, DataDirBusy, RecordLog, StoreCorrupt, StoreWriteError, verify_lines
+
+log = logging.getLogger("service.voice")
 
 INTERNAL = "service_desk"
 INTEGRITY_RETRY_S = 15
@@ -1984,23 +1987,33 @@ class SupportService:
             if prev is not None:
                 return prev
             cid = self._did("cal", actor, "voice_decision", target, body["request_id"])
-            decision = None
-            if not body.get("unreadable"):
-                try:
-                    decision = voice_pipeline.decide(body["call"], body["transcript"])
-                except ValueError:
-                    decision = None
-            if decision is None:
+            decided = None if body.get("unreadable") else self._decided_voice(actor, body, cid)
+            if decided is None:
                 code = voice_pipeline.UNREADABLE
                 effects = [self._alert_effect(code, cid, cid)]
                 resp = {"call_id": cid, "ticket_id": None, "route": None, "intent": None, "alerts": [code],
                         "paged": True, "need": None, "urgency": None, "possible_emergency": None, "refused": True}
             else:
-                effects, resp = self._voice_effects(actor, body, cid, decision)
+                effects, resp = decided
             self._commit("voice_decision", {"effects": effects, "request": self._req(actor, "voice_decision", target,
                                                                                       body), "response": resp}, actor)
         self.dispatch_side_effects()
         return resp
+
+    def _decided_voice(self, actor: str, body: dict, cid: str) -> Optional[tuple[list, dict]]:
+        """The effects and the response of a call the pipeline decided, or None when it could not: a ValueError is a
+        call the brain or the summarizer refused (LE-4), and any other failure of the pure decision or of building
+        its effects (AEGIS rt-gremlin round 2, G1: a RecursionError was a silent 500) is a call nobody read; both
+        page VOICE_UNREADABLE_CALL. A service error (the store or the ledger down: 503) is not swallowed."""
+        try:
+            decision = voice_pipeline.decide(body["call"], body["transcript"])
+            return self._voice_effects(actor, body, cid, decision)
+        except SvcError:
+            raise
+        except Exception as exc:                            # noqa: BLE001 - fail closed toward the owner
+            if not isinstance(exc, ValueError):
+                log.warning("voice decision failed (%s): paged unreadable", type(exc).__name__)
+            return None
 
     def _voice_effects(self, actor: str, body: dict, cid: str, decision) -> tuple[list, dict]:
         """The effects and the response of one decided call (see ``voice_decision``)."""

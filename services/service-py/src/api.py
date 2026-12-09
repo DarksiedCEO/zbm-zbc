@@ -14,8 +14,12 @@ security-py's api.py):
 - every response carries ``Cache-Control: no-store``; /docs, /redoc, /openapi.json disabled; bind 127.0.0.1 unless
   SVC_BIND_ADDR says otherwise; port 8460; hardened launcher (serve.py);
 - request limits before any route: target 4 KiB (414), head 16 KiB (431), body 128 KiB (413), JSON only (415),
-  JSON nesting depth and member count bounded (422), body read deadline (408). Error bodies carry a reason code from
-  reasons.py and never echo request content.
+  JSON nesting depth and member count bounded (422, counted on the DECODED text: UTF-8, -16 or -32, as the parser reads
+  it), body read deadline (408). Error bodies carry a reason code from reasons.py and never echo request content.
+- the voice-decision route alone has a larger cap, derived from the turn and text limits the voice brain and the call
+  summarizer declare (``VOICE_MAX_BODY_BYTES``), and only for a request carrying the service bearer token; a body
+  over it, or with a hostile JSON shape, is never a silent 413 / 422 there: it is a call nobody read and pages
+  VOICE_UNREADABLE_CALL (AEGIS rt-gremlin round 2).
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from typing import Any, Callable, Optional
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
@@ -35,8 +40,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+import call_summarizer
 import config as config_mod
+import lookalikes
 import models as m
+import voice_brain
 from errors import Forbidden, Invalid, SvcError
 from founder import HEADER as FOUNDER_HEADER
 from founder import FounderGate
@@ -62,6 +70,27 @@ ERROR_MAX_STR = 120
 ROUTE_LIMITS: list[tuple[re.Pattern, int]] = []
 DEFAULT_ROUTE_LIMIT = 128 * 1024
 
+# The voice-decision route's body cap, derived from the limits the two readers of the body declare (AEGIS rt-gremlin
+# round 2, G2: a valid long emergency call was refused 413 by the 128 KiB cap before anyone read it). Every caller
+# turn is carried twice: in call.turns (the voice brain: at most 200 turns of 2000 characters) and in
+# transcript.turns (the call summarizer: at most 400 turns of 2000 characters, the receptionist's included). A
+# character is counted at 6 bytes, its widest JSON form in the Basic Multilingual Plane (a "\uXXXX" escape, what
+# Python's json.dumps writes by default; raw UTF-8 needs at most 4), plus 256 bytes of keys and punctuation per turn
+# and 512 KiB for everything else (the pack, the schedule, up to 500 prior records, transcript metadata).
+# 1,200,000 characters -> 7,877,888 bytes. A body over it still pages (VOICE_UNREADABLE_CALL, nothing kept).
+VOICE_DECISION_PATH = "/svc/v1/calls/voice-decision"
+VOICE_TEXT_CHARS = (voice_brain.MAX_TURNS * voice_brain.MAX_TEXT
+                    + call_summarizer.MAX_TURNS * call_summarizer.MAX_TURN_TEXT)
+VOICE_BYTES_PER_CHAR = 6
+VOICE_TURN_OVERHEAD_BYTES = 256
+VOICE_ENVELOPE_BYTES = 512 * 1024
+VOICE_MAX_BODY_BYTES = (VOICE_TEXT_CHARS * VOICE_BYTES_PER_CHAR
+                        + (voice_brain.MAX_TURNS + call_summarizer.MAX_TURNS) * VOICE_TURN_OVERHEAD_BYTES
+                        + VOICE_ENVELOPE_BYTES)
+# the ASGI scope key that carries, to the route, the SHA-256 of a body the input limits did not let the parser read
+# (over the route's raised cap: its first bytes up to the cap; a hostile JSON shape: all of it)
+UNREAD_SCOPE_KEY = "zbm.unread_body_sha256"
+
 # legal-py's i03_acceptance.FORBIDDEN_KEYS: refused anywhere in a body, at any depth (ADR 0014 decision 21)
 FORBIDDEN_KEYS = frozenset({
     "ip", "ip_address", "ipaddress", "ip_addr", "remote_addr", "remote_ip", "client_ip", "x_forwarded_for",
@@ -71,14 +100,38 @@ FORBIDDEN_KEYS = frozenset({
 })
 
 
+FORBIDDEN_COMPACT = frozenset(k.replace("_", "") for k in FORBIDDEN_KEYS)
+_CAMEL_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_KEY_SEPARATORS = re.compile(r"[^a-z0-9]+")
+
+
+def key_forms(key: str) -> tuple[str, str]:
+    """(snake form, compact form) of one body key, the way it is matched against ``FORBIDDEN_KEYS`` (AEGIS rt-gremlin
+    round 2, G5: only case and "-" were folded, so "deviceId", "clientIp", "ｉｐ", "i\u200bp" or "user agent" got
+    through). NFKC (fullwidth letters), invisible and format characters removed, camelCase split, casefolded, every
+    run of other characters one "_"; the compact form drops the "_" too ("devIce_ID" -> "deviceid")."""
+    t = lookalikes.strip_invisible(unicodedata.normalize("NFKC", key))
+    t = _CAMEL_BREAK.sub("_", t).casefold()
+    snake = _KEY_SEPARATORS.sub("_", t).strip("_")
+    return snake, snake.replace("_", "")
+
+
+def forbidden_key(key: Any) -> bool:
+    """The key names a field this service never takes (IP, user agent, device, date of birth, government id, payment
+    data), in any spelling ``key_forms`` folds."""
+    snake, compact = key_forms(str(key))
+    return snake in FORBIDDEN_KEYS or compact in FORBIDDEN_COMPACT
+
+
 def forbidden_keys(obj: Any, path: str = "", depth: int = 0) -> list[str]:
+    """The paths of every forbidden key in a parsed body, at any depth up to 40."""
     out: list[str] = []
     if depth > 40:
         return out
     if isinstance(obj, dict):
         for k, v in obj.items():
             p = f"{path}.{k}" if path else str(k)
-            if str(k).lower().replace("-", "_") in FORBIDDEN_KEYS:
+            if forbidden_key(k):
                 out.append(p[:120])
             out += forbidden_keys(v, p, depth + 1)
     elif isinstance(obj, list):
@@ -92,14 +145,26 @@ MAX_INT_DIGITS = 4300
 _REQUEST_ID = TypeAdapter(m.Id)
 
 
+def decode_json_text(raw: bytes) -> tuple[str, bool]:
+    """(the text, damaged) of one JSON body, decoded the way ``json.loads`` decodes bytes: the encoding from
+    ``json.detect_encoding`` (UTF-8 with or without a BOM, UTF-16 or UTF-32 by the byte pattern), lone surrogates
+    passed through. A byte sequence that does not decode in that encoding is read as U+FFFD and makes the body
+    ``damaged``. The ONE decoder of a body: the shape check and the voice route read the same text (AEGIS
+    rt-gremlin round 2, G1: the shape check read UTF-16 bytes as if they were UTF-8)."""
+    encoding = json.detect_encoding(raw)
+    try:
+        return raw.decode(encoding, "surrogatepass"), False
+    except UnicodeDecodeError:
+        return raw.decode(encoding, "replace"), True
+
+
 def _parse_json(raw: bytes) -> tuple[Any, bool]:
-    """(the JSON value, damaged) for one request body, read as the framework reads it (UTF-8, -16 or -32), except
-    that a body with an invalid UTF-8 byte is read with U+FFFD in its place and an integer longer than
-    ``MAX_INT_DIGITS`` digits is read as text; either one makes the body ``damaged``. ``None`` for an empty body.
-    A body that is not JSON at all raises ``RequestValidationError`` (422)."""
+    """(the JSON value, damaged) for one request body, decoded by ``decode_json_text`` (a byte that does not decode is
+    read as U+FFFD) and with an integer longer than ``MAX_INT_DIGITS`` digits read as text; either one makes the body
+    ``damaged``. ``None`` for an empty body. A body that is not JSON at all raises ``RequestValidationError`` (422)."""
     if not raw:
         return None, False
-    damaged = False
+    text, damaged = decode_json_text(raw)
 
     def bounded_int(digits: str):
         nonlocal damaged
@@ -109,10 +174,7 @@ def _parse_json(raw: bytes) -> tuple[Any, bool]:
         return int(digits)
 
     try:
-        try:
-            return json.loads(raw, parse_int=bounded_int), damaged
-        except UnicodeDecodeError:
-            return json.loads(raw.decode("utf-8", errors="replace"), parse_int=bounded_int), True
+        return json.loads(text, parse_int=bounded_int), damaged
     except json.JSONDecodeError as exc:
         raise RequestValidationError([{"loc": ("body", exc.pos), "msg": "JSON decode error",
                                        "type": "json_invalid"}]) from None
@@ -138,6 +200,29 @@ def unreadable_voice_request(payload: dict) -> dict:
             else None, "unreadable": True}
 
 
+def unread_voice_request(digest: str, key: bytes) -> dict:
+    """What is kept of a voice-decision body the route could not read at all (over ``VOICE_MAX_BODY_BYTES``, a
+    hostile JSON shape, or a parser failure): no request id could be read, so the request id is a digest of the bytes
+    received, keyed with the service's HMAC key (a retry of the same body is the same request; the id cannot be
+    matched against a guessed body). Nothing of the body is kept; the service pages VOICE_UNREADABLE_CALL (AEGIS
+    rt-gremlin round 2, G2)."""
+    keyed = hmac.new(key, digest.encode("ascii"), hashlib.sha256).hexdigest()
+    return {"request_id": "unread:" + keyed[:48], "brand": None, "unreadable": True}
+
+
+def _strict_or_422(strict: Callable[[Any], dict], payload: Any) -> dict:
+    """The strict read of a body that is not a voice-decision request at all: its 422, and never a 500 (a failure
+    other than a validation error is a 422 too)."""
+    try:
+        return strict(payload)
+    except RequestValidationError:
+        raise
+    except Exception as exc:                                # noqa: BLE001 - never a 500 on the voice route
+        log.warning("voice-decision body refused (%s)", type(exc).__name__)
+        raise RequestValidationError([{"loc": ("body",), "msg": "not a voice-decision request",
+                                       "type": "invalid"}]) from None
+
+
 def route_limit(path: str) -> int:
     for rx, limit in ROUTE_LIMITS:
         if rx.match(path):
@@ -149,31 +234,29 @@ def _plain(status_code: int, detail: str, **extra) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"detail": detail, **extra})
 
 
-def json_shape_problem(body: bytes) -> Optional[str]:
-    """Nesting depth and member count of a JSON text, counted outside strings
-    (linear, no parsing). Members = object keys + array items, approximated
-    by separators; enough to refuse a hostile shape before the parser."""
+# a JSON string, closed or running to the end of the text (the unrolled form: linear, no backtracking)
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"?', re.DOTALL)
+_JSON_STRUCTURE = re.compile(r"[\[\]{},]")
+
+
+def json_shape_problem(body: bytes | str) -> Optional[str]:
+    """Nesting depth and member count of a JSON text, counted outside strings on the DECODED text
+    (``decode_json_text``: UTF-8, -16 or -32, as the parser will read it; AEGIS rt-gremlin round 2, G1: a byte scan
+    of a UTF-16 body lost track of its strings at a character whose low byte is a quote, so depth and commas went
+    uncounted). Linear, no parsing. Members = object keys + array items, approximated by separators; enough to refuse
+    a hostile shape before the parser."""
+    text = decode_json_text(body)[0] if isinstance(body, bytes) else body
     depth = members = 0
-    in_str = esc = False
-    for b in body:
-        if in_str:
-            if esc:
-                esc = False
-            elif b == 0x5C:
-                esc = True
-            elif b == 0x22:
-                in_str = False
-            continue
-        if b == 0x22:
-            in_str = True
-        elif b in (0x7B, 0x5B):
+    for found in _JSON_STRUCTURE.finditer(_JSON_STRING.sub("", text)):
+        c = found.group()
+        if c in "{[":
             depth += 1
             members += 1
             if depth > MAX_JSON_DEPTH:
                 return f"JSON nested deeper than {MAX_JSON_DEPTH}"
-        elif b in (0x7D, 0x5D):
+        elif c in "}]":
             depth -= 1
-        elif b == 0x2C:
+        else:
             members += 1
             if members > MAX_JSON_MEMBERS:
                 return f"JSON with more than {MAX_JSON_MEMBERS} members"
@@ -187,25 +270,74 @@ def is_json_content_type(value: Optional[bytes]) -> bool:
     return main == b"application/json" or (main.startswith(b"application/") and main.endswith(b"+json"))
 
 
-class InputLimits:
-    """Outermost ASGI middleware: refuse over-long targets and heads, bodies
-    over the route's cap (by Content-Length and on the bytes received),
-    non-JSON bodies and hostile JSON shapes, before any route sees them."""
+async def _read_body(receive, limit: int) -> tuple[str, bytes]:
+    """Read one request body against its cap and the read deadline: ("ok", the body), ("over", exactly its first
+    ``limit`` bytes; the rest is not read), ("late", b"") when the deadline passed, ("gone", b"") when the client
+    went away."""
+    chunks, size = [], 0
+    deadline = time.monotonic() + BODY_READ_TIMEOUT_S
+    while True:
+        try:
+            message = await asyncio.wait_for(receive(), max(0.0, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            return "late", b""
+        if message["type"] != "http.request":
+            return "gone", b""
+        chunk = message.get("body") or b""
+        if size + len(chunk) > limit:
+            chunks.append(chunk[:limit - size])
+            return "over", b"".join(chunks)
+        size += len(chunk)
+        chunks.append(chunk)
+        if not message.get("more_body"):
+            return "ok", b"".join(chunks)
 
-    def __init__(self, app):
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class InputLimits:
+    """Outermost ASGI middleware: refuse over-long targets and heads, bodies over the route's cap (by Content-Length
+    and on the bytes received), non-JSON bodies and hostile JSON shapes, before any route sees them.
+
+    ``raised`` gives a route a larger cap than the default (the voice-decision route: ``VOICE_MAX_BODY_BYTES``), used
+    only when the request carries the service bearer token ``bearer`` (an unauthenticated body never gets more than
+    the default cap). On such a route a body over the raised cap, or one with a hostile JSON shape, is not refused:
+    the route gets an empty body and the SHA-256 of the bytes read (up to the cap) under ``UNREAD_SCOPE_KEY``, and
+    decides what an unread body means (the voice route pages VOICE_UNREADABLE_CALL; AEGIS rt-gremlin round 2, G1,
+    G2: an emergency is never refused silently by a limit)."""
+
+    def __init__(self, app, bearer: Optional[str] = None, raised: Optional[dict[str, int]] = None):
         self.app = app
+        self._bearer = bearer.encode("utf-8") if bearer else None
+        self._raised = dict(raised or {})
+
+    def _raised_limit(self, path: str, headers) -> Optional[int]:
+        """The path's raised cap when it has one and the request's bearer token is the service token, else None."""
+        limit = self._raised.get(path)
+        if limit is None or self._bearer is None:
+            return None
+        for name, value in headers:
+            if name == b"authorization":
+                ok = value.startswith(b"Bearer ") and hmac.compare_digest(value[7:], self._bearer)
+                return limit if ok else None
+        return None
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
-        target = len(scope.get("raw_path") or path.encode("utf-8", "surrogatepass")) + len(scope.get("query_string") or b"")
+        target = len(scope.get("raw_path") or path.encode("utf-8", "surrogatepass")) \
+            + len(scope.get("query_string") or b"")
         if target > MAX_TARGET_BYTES:
-            return await _plain(414, f"request target longer than {MAX_TARGET_BYTES} bytes; refused")(scope, receive, send)
+            too_long = _plain(414, f"request target longer than {MAX_TARGET_BYTES} bytes; refused")
+            return await too_long(scope, receive, send)
         headers = scope.get("headers") or ()
         if target + sum(len(k) + len(v) + 4 for k, v in headers) > MAX_HEAD_BYTES:
             return await _plain(431, f"request head larger than {MAX_HEAD_BYTES} bytes; refused")(scope, receive, send)
-        limit = min(route_limit(path), MAX_BODY_BYTES)
+        raised = self._raised_limit(path, headers)
+        limit = raised if raised is not None else min(route_limit(path), MAX_BODY_BYTES)
         too_large = _plain(413, f"request body larger than {limit} bytes for this route; refused")
         ctype = None
         declared = None
@@ -215,7 +347,7 @@ class InputLimits:
                 if not value.isdigit():
                     return await _plain(400, "invalid Content-Length")(scope, receive, send)
                 declared = int(value)
-                if declared > limit:
+                if declared > limit and raised is None:
                     return await too_large(scope, receive, send)
             elif name == b"content-type":
                 ctype = value
@@ -223,29 +355,23 @@ class InputLimits:
                 chunked = True
         if (declared or chunked) and not is_json_content_type(ctype):
             return await _plain(415, "request bodies must be application/json")(scope, receive, send)
-        chunks, size = [], 0
-        deadline = time.monotonic() + BODY_READ_TIMEOUT_S
-        while True:
-            try:
-                message = await asyncio.wait_for(receive(), max(0.0, deadline - time.monotonic()))
-            except asyncio.TimeoutError:
-                return await _plain(408, "request body not received in time; refused")(scope, receive, send)
-            if message["type"] != "http.request":
-                return
-            chunk = message.get("body") or b""
-            size += len(chunk)
-            if size > limit:
-                return await too_large(scope, receive, send)
-            chunks.append(chunk)
-            if not message.get("more_body"):
-                break
-        body = b"".join(chunks)
-        if body:
+        state, body = await _read_body(receive, limit)
+        if state == "late":
+            return await _plain(408, "request body not received in time; refused")(scope, receive, send)
+        if state == "gone":
+            return
+        if state == "over" and raised is None:
+            return await too_large(scope, receive, send)
+        if state == "ok" and body:
             if not is_json_content_type(ctype):
                 return await _plain(415, "request bodies must be application/json")(scope, receive, send)
             problem = await run_in_threadpool(json_shape_problem, body)
-            if problem:
+            if problem and raised is None:
                 return await _plain(422, f"request body refused: {problem}")(scope, receive, send)
+            state = "over" if problem else state
+        if state == "over":                     # a raised route: the route decides what an unread body means
+            scope = {**scope, UNREAD_SCOPE_KEY: await run_in_threadpool(_sha256_hex, body)}
+            body = b""
         replayed = False
 
         async def replay():
@@ -403,21 +529,41 @@ def create_app(service: SupportService, settings: config_mod.Settings) -> FastAP
         """The voice-decision route's body (AEGIS rt-gremlin R4; docs/rr/f1b-rebuild.md "Fail closed toward the
         owner"): only a body that is not the request shape at all (not JSON, no call object, no valid request id) is
         a 422, read with the usual strict checks. Any other invalid body (a forbidden key such as ``device``, ``ua`` or
-        ``ip`` anywhere in it, a bad brand, a transcript that is not an object, an invalid UTF-8 byte, an
+        ``ip`` anywhere in it, a bad brand, a transcript that is not an object, a byte that does not decode, an
         over-long integer) is a call nobody read: it becomes ``unreadable_voice_request`` (no content, no forbidden
-        value) and the service pages Andre with VOICE_UNREADABLE_CALL. A refused emergency must never be silent."""
+        value) and the service pages Andre with VOICE_UNREADABLE_CALL. A refused emergency must never be silent.
+
+        AEGIS rt-gremlin round 2 (G1, G2): this runs after the bearer check, and NO exception leaves it as a 500. A
+        body over ``VOICE_MAX_BODY_BYTES`` or nested deeper / wider than the JSON limits (the middleware hands over
+        only its digest), or one the parser fails on
+        (a RecursionError, a MemoryError) becomes ``unread_voice_request`` (an id keyed from the bytes, nothing kept);
+        any failure past the request id (a serializer ValueError on a deep value, anything else) becomes
+        ``unreadable_voice_request``."""
         strict = body(model)
+        key = settings.hmac_key
 
         async def parse(request: Request) -> dict:
+            unread = request.scope.get(UNREAD_SCOPE_KEY)
+            if unread is not None:
+                log.warning("voice-decision body over the input limits: paged unread")
+                return unread_voice_request(unread, key)
             raw = await request.body()
-            payload, damaged = await run_in_threadpool(_parse_json, raw)
-            if not _voice_shaped(payload):
-                return strict(payload)
-            if damaged or forbidden_keys(payload):
-                return unreadable_voice_request(payload)
             try:
+                payload, damaged = await run_in_threadpool(_parse_json, raw)
+            except RequestValidationError:
+                raise                                       # not JSON at all: not the request shape (422)
+            except Exception as exc:                        # noqa: BLE001 - fail closed toward the owner
+                log.warning("voice-decision body not parsed (%s): paged unread", type(exc).__name__)
+                return unread_voice_request(_sha256_hex(raw), key)
+            if not _voice_shaped(payload):
+                return _strict_or_422(strict, payload)
+            try:
+                if damaged or forbidden_keys(payload):
+                    return unreadable_voice_request(payload)
                 return model.model_validate(payload).model_dump(mode="json")
-            except ValidationError:
+            except Exception as exc:                        # noqa: BLE001 - ValidationError, a serializer ValueError
+                if not isinstance(exc, ValidationError):
+                    log.warning("voice-decision body not validated (%s): paged unreadable", type(exc).__name__)
                 return unreadable_voice_request(payload)
         return parse
 
@@ -681,7 +827,10 @@ def create_app(service: SupportService, settings: config_mod.Settings) -> FastAP
 
 
 def _wrap(app: FastAPI):
-    return InputLimits(NoStore(app))
+    """The ASGI app as it is served: input limits (the voice-decision route's raised cap keyed to the service bearer
+    token), then no-store on every answer."""
+    token = app.state.service.settings.service_token
+    return InputLimits(NoStore(app), bearer=token, raised={VOICE_DECISION_PATH: VOICE_MAX_BODY_BYTES})
 
 
 def build_ports(settings: config_mod.Settings) -> Ports:

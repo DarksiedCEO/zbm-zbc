@@ -10,11 +10,12 @@ quantifier can backtrack: each alternation is a fixed word or a bounded run of s
 clock, a file or the network.
 
 Folded text, as the brain and the summarizer read it (ONE function, ``cue_fold``; AEGIS rt-gremlin R5: the two
-modules had drifted apart): a turn outside the readable alphabet has gateway mojibake repaired (UTF-8 read as cp1252
-or Latin-1, ``repair_mojibake``), invisible and format characters removed, Unicode decimal digits read as ASCII and
-look-alike letters folded; then every turn gets NFKC, apostrophe look-alikes as ``'``, casefolding, accents removed,
-"¿" and "¡" dropped and whitespace collapsed (``fold``). A turn's question marks are read before folding drops "¿"
-(``is_question``).
+modules had drifted apart): a turn outside the readable alphabet is read twice, as it came and with gateway mojibake
+repaired (UTF-8 read as cp1252 or Latin-1, ``repair_mojibake``), and the cue text holds both readings (rt-gremlin
+round 2, G4: the repair alone could erase a cue that was spelled right); each reading has invisible and format
+characters removed, Unicode decimal digits read as ASCII and look-alike letters folded; then every turn gets NFKC,
+apostrophe look-alikes as ``'``, casefolding, accents removed, "¿" and "¡" dropped and whitespace collapsed
+(``fold``). A turn's question marks are read before folding drops "¿" (``is_question``).
 """
 
 from __future__ import annotations
@@ -55,6 +56,11 @@ for _b in range(0x80, 0xA0):
         pass
 _CONT = "[" + "".join(re.escape(c) for c, b in _BYTE_OF.items() if 0x80 <= b <= 0xBF) + "]"
 _MOJIBAKE = re.compile(f"[\u00c2-\u00df]{_CONT}|[\u00e0-\u00ef]{_CONT}{{2}}|[\u00f0-\u00f4]{_CONT}{{3}}")
+# readings of an unreadable turn for cue words: as it came, repaired once, repaired twice (a gateway that decoded twice:
+# "monÃƒÂ³xido" -> "monÃ³xido" -> "monóxido")
+MOJIBAKE_PASSES = 2
+# between the two readings of an unreadable turn in its cue text: no cue word, no 911 separator, no sentence mark
+CUE_JOIN = " | "
 
 
 def apostrophes(text: str) -> str:
@@ -77,7 +83,8 @@ def _unmojibake(m: re.Match) -> str:
 def repair_mojibake(text: str) -> str:
     """Every run of characters that is a whole UTF-8 sequence read as cp1252 or Latin-1 put back ("reacciÃ³n" ->
     "reacción"); anything else is left as it is. Deterministic and linear; read only for matching cue words (the turn
-    stays unreadable, so it is never a fact and never a plain no)."""
+    stays unreadable, so it is never a fact and never a plain no). One pass: correct Spanish can look like mojibake
+    ("Ü¿" is also the UTF-8 of a Syriac letter), so a second pass is only ever an extra reading (``cue_fold``)."""
     return _MOJIBAKE.sub(_unmojibake, text)
 
 
@@ -91,14 +98,30 @@ def fold(text: str) -> str:
     return " ".join(t.split())
 
 
+def _cue_reading(text: str) -> str:
+    """One reading of an unreadable turn for cue words: invisible and format characters removed, every Unicode
+    decimal digit as its ASCII figure, look-alike letters folded, then ``fold``."""
+    return fold(_LOOKALIKES.fold_cased(lookalikes.strip_invisible(text).translate(DECIMALS)))
+
+
 def cue_fold(text: str) -> str:
-    """The ONE text both modules read cue words, closers and 911 on. A readable turn: ``fold``. Any other turn: its
-    mojibake repaired, invisible and format characters removed, every Unicode decimal digit as its ASCII figure and
-    look-alike letters folded, then ``fold`` (rt-gremlin R1, R3, R5). Never used for a fact."""
+    """The ONE text both modules read cue words, closers and 911 on. A readable turn: ``fold``. Any other turn: the
+    turn as it came and the turn with its mojibake repaired (once, then twice: ``MOJIBAKE_PASSES``), each read by
+    ``_cue_reading``; the distinct readings are joined by ``CUE_JOIN``, so a cue is found in any reading (rt-gremlin
+    R1, R3, R5; round 2, G4: "SE CAYÓ… UN CABLE DE LUZ" with an emoji had "Ó…" repaired into one Cyrillic letter,
+    erasing the cue). Never used for a fact."""
     if readable(text):
         return fold(text)
-    repaired = lookalikes.strip_invisible(repair_mojibake(text)).translate(DECIMALS)
-    return fold(_LOOKALIKES.fold_cased(repaired))
+    readings = [_cue_reading(text)]
+    for _ in range(MOJIBAKE_PASSES):
+        repaired = repair_mojibake(text)
+        if repaired == text:
+            break
+        text = repaired
+        reading = _cue_reading(text)
+        if reading not in readings:
+            readings.append(reading)
+    return CUE_JOIN.join(readings)
 
 
 def is_question(text: str) -> bool:

@@ -67,6 +67,30 @@ owner alerted = a page or CHECK NOW), cd68237 -> this round:
 The clean sets hold no unreadable turn, so their paging does not move. The cost of the fail-closed rule is on
 damaged calls: every call with a mis-decoded caller turn now pages (`VOICE_UNREADABLE_CALL`), which is the intent.
 
+## AEGIS rt-gremlin round 2 (Dec 9 2026, builder eng-frontdesk-voice-3, on 5538ab8)
+
+| Finding | Fix (at the cause) | Where |
+|---|---|---|
+| G1 HIGH: a UTF-16 body holding U+0122 (bytes `22 01`) desynced the byte-level shape check, so depth and commas went uncounted; the serializer (ValueError) or the parser (RecursionError) then answered 500, no page | ONE decoder for a body (`api.decode_json_text`: the encoding `json.loads` would pick, UTF-8/-16/-32, BOM or not); the shape check counts depth and members on the decoded text, every route (this also fixes the commas a UTF-16 body hid from `MAX_JSON_MEMBERS`). On the voice route, with the service bearer token, a hostile shape is not a 422: the route pages `VOICE_UNREADABLE_CALL` with nothing kept. After the bearer check no exception on the voice route is a 500: a parser failure, a serializer failure, a failure of `voice_pipeline.decide` or of building its effects all page `VOICE_UNREADABLE_CALL` (a 503 from the store or the ledger is still a 503, Q7) | `api.decode_json_text`, `json_shape_problem`, `InputLimits`, `voice_body`, `service._decided_voice` |
+| G2 HIGH: a valid long emergency call (151 caller turns of 560 characters, inside the brain's 200 x 2000 and the summarizer's 400 x 2000) was refused 413 by the 128 KiB cap | The voice route's cap is derived from the declared limits (`api.VOICE_MAX_BODY_BYTES`, below), and only for a request with the service bearer token (an unauthenticated body never gets more than 128 KiB). A body over it is not a 413: the middleware reads it up to the cap, hands the route only a SHA-256 of those bytes, and the route pages `VOICE_UNREADABLE_CALL` under a request id keyed with the service HMAC key (`api.unread_voice_request`; a retry of the same body is the same request; nothing of the body is kept) | `api.VOICE_MAX_BODY_BYTES`, `InputLimits`, `unread_voice_request` |
+| G3: superscript, fullwidth, circled and math digits became the spoken callback number | A callback number and an extension are read from `voice_brain._callback_text`, where every non-ASCII character that is or reads as a digit is an "x" (no figure, no digit word): ASCII figures and digit words only, as documented | `voice_brain._callback_text`, `_numbers` |
+| G4: the mojibake repair of an unreadable turn could erase a cue spelled right ("SE CAYÓ… UN CABLE DE LUZ" + emoji) | `cue_fold` of an unreadable turn holds every reading, joined by " \| ": the turn as it came, repaired once and repaired twice (a gateway that decoded twice); a cue in any reading counts. The repaired readings are still never a fact or a plain no | `frontdesk_lexicon.cue_fold`, `_cue_reading`, `CUE_JOIN`, `MOJIBAKE_PASSES` |
+| G5: the forbidden-key scan folded only case and "-" | A key is matched in its snake and compact forms after NFKC, invisible characters removed and camelCase split ("deviceId", "ｉｐ", "i\u200bp", "user agent", "devIce_ID") on every route | `api.key_forms`, `forbidden_key` |
+
+The voice route's body cap: 200 brain turns x 2000 characters + 400 summarizer turns x 2000 characters = 1,200,000
+characters (every caller turn is carried twice: `call.turns` and `transcript.turns`), at 6 bytes each (the widest JSON
+form of a Basic Multilingual Plane character, a `\uXXXX` escape; raw UTF-8 needs at most 4) = 7,200,000 bytes, plus
+256 bytes of keys per turn (600 turns: 153,600) and 512 KiB for the pack, schedule, prior records and metadata:
+**7,877,888 bytes**. Anything larger (an astral-plane escape is 12 bytes; the summarizer bounds a turn after NFKC, so
+its raw text can be longer; transcript metadata is not bounded) still pages `VOICE_UNREADABLE_CALL` and is not read.
+
+Measured through Gremlin's own probes, 5538ab8 -> this round: repro breaks g1 2 -> 0, g2 1 -> 0, g3 4 -> 0, g4 1 -> 0,
+g5 5 -> 0. corpus2 (21 encodings x 486 tester calls) lost 0 / 10206 -> 0 / 10206 (per-mutation counts unchanged).
+overpage: tester routine 8 / 438 paged -> 8 / 438, the 9-1-1 augmented sets 300 / 360 -> 300 / 360 (unchanged; out of
+this round's class). downgrade (VOICE_EMERGENCY lost to a lesser page): accent_then_quotes 4 -> 2,
+upper_ellipsis_after_accent 4 -> 2, double_cp1252 4 -> 0, fffd 4 -> 4 (the letter is gone), others 0 -> 0. The
+remaining 2 + 2 are a mark inserted inside the cue word ("MONÓ…XIDO"); they still page.
+
 ## Disclosed limits
 
 - Set-aside phrases (tester LE-2, open, question Q6): a service phrase still hides its own cue word unless the turn
