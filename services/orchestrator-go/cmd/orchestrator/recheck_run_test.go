@@ -582,3 +582,44 @@ func TestRecheckRun_ASnapshotLargerThanTheRecheckTakesIsRefusedUpFront(t *testin
 		t.Fatalf("a refused run read plans or wrote")
 	}
 }
+
+// Round 2 (W2-1, W2-2, W2-3/4): the closed reason codes and the resumed run, on the tester's fakes.
+func TestRecheckRun_Round2ReasonCodesAndResume(t *testing.T) {
+	e := newW2Env(t)
+	acme := e.tenant(t, "acme", 2)
+	e.led.mu.Lock()
+	e.led.hideDept = "rr_fix"
+	e.led.mu.Unlock()
+	if code, _, body := e.recheck(t, "acme", acme.findings); code != 503 ||
+		!strings.Contains(body, `"reason":"LEDGER_READ_INCOMPLETE"`) {
+		t.Fatalf("scoped read = %d %s", code, body)
+	}
+	e.led.mu.Lock()
+	e.led.hideDept = ""
+	e.led.mu.Unlock()
+	code, run, body := e.recheck(t, "acme", acme.findings)
+	if code != 200 || len(run.Items) != 2 {
+		t.Fatalf("run = %d %s", code, body)
+	}
+	var again struct {
+		Items []struct {
+			Outcome         string `json:"outcome"`
+			Status          string `json:"status"`
+			AlreadyRecorded bool   `json:"already_recorded"`
+		} `json:"items"`
+	}
+	_, _, body = e.recheck(t, "acme", acme.findings)
+	_ = json.Unmarshal([]byte(body), &again)
+	if len(again.Items) != 2 || !again.Items[0].AlreadyRecorded || again.Items[0].Status != "fixed" ||
+		len(e.det.calls()) != 2 {
+		t.Fatalf("resumed run %s (re-checks sent %d)", body, len(e.det.calls()))
+	}
+	e.led.event("rr_fix", "rr_fix_plan_applied_by_human", "acme", "rrx.bad.applied", "rrx1 applied")
+	if code, _, body := e.recheck(t, "acme", acme.findings); code != 503 ||
+		!strings.Contains(body, `"reason":"LEDGER_STATE_INVALID"`) {
+		t.Fatalf("malformed record = %d %s", code, body)
+	}
+	if n := len(e.runEvents()["rr_recheck_run_aborted"]); n != 1 {
+		t.Fatalf("aborted events %d", n)
+	}
+}

@@ -20,11 +20,13 @@ package orchestrator
 //     as the scan reads it, with its coverage `taken_at`.
 //
 // The re-check itself is detection-py POST /revenue-recovery/recheck (Lane C), idempotent on (finding, fix,
-// snapshot): running the step again on the same snapshot replays every result. Each run is recorded on the ledger,
-// department revenue_recovery, with deterministic ids under its own run id:
+// snapshot). A fix whose re-check on this snapshot is already recorded `rechecked` is not sent again (a run resumes,
+// W2-4). Each run is recorded on the ledger, department revenue_recovery, with deterministic ids (started /
+// completed under the run id; each item under its (client, fix, snapshot) key and outcome, W2-3):
 //
 //	rrk.<run_id>.started              rr_recheck_run_started    subject = client_id
-//	rrk.<run_id>.i.<plan_id>          rr_recheck_run_item       subject = plan_id   (one per applied fix)
+//	rrk.i.<key>.<outcome>             rr_recheck_run_item       subject = plan_id   (one per fix, snapshot and
+//	                                                                                  outcome, whichever run)
 //	rrk.<run_id>.completed            rr_recheck_run_completed  subject = client_id (payload: manifest hash)
 //	rrk.<run_id>.aborted              rr_recheck_run_aborted    best effort, when a run fails after it started
 //
@@ -101,6 +103,10 @@ type RecheckItem struct {
 	Status    string          `json:"status,omitempty"`
 	RecheckID string          `json:"recheck_id,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
+	// AlreadyRecorded: an earlier run recorded this fix's re-check on this snapshot (W2-4: a run resumes; the fix is
+	// not re-checked again). Status and reason are the ledger's; the full result is in that run's answer and is
+	// replayed by detection-py for the same (finding, fix, snapshot).
+	AlreadyRecorded bool `json:"already_recorded,omitempty"`
 }
 
 // RecheckRunResult is the answer of a re-check run. There is no total: each item's result keeps its figures per
@@ -127,9 +133,12 @@ type recheckInputs struct {
 }
 
 // RunRecheck re-checks every fix applied for req.ClientID (see the package comment above for every source).
-// Refused before anything is read or written: a malformed tenant or finding, a store with no fresh snapshot, a ledger
-// whose chain does not verify. A detection-py or ledger failure that is not a closed-code refusal stops the run
-// (recorded aborted); a closed-code refusal of one re-check is that item's outcome and the run goes on.
+// Refused before anything is written: a malformed tenant or finding, a store with no fresh snapshot, a ledger whose
+// chain does not verify, a ledger read that cannot be shown to be whole (W2-1), an applied record this step cannot
+// read (W2-2, recorded aborted). A detection-py or ledger failure that is not a closed-code refusal stops the run
+// (recorded aborted); a closed-code refusal of one re-check is that item's outcome and the run goes on. A fix whose
+// re-check on this snapshot an earlier run recorded is not re-checked again, so a run cut off by the orchestrator's
+// own deadline (503 RUN_DEADLINE_REACHED) is continued by running it again (W2-4).
 func (o *Orchestrator) RunRecheck(ctx context.Context, req RecheckRunRequest) (*RecheckRunResult, error) {
 	if !o.recheckMu.TryLock() {
 		return nil, ErrRecheckInProgress
@@ -151,39 +160,30 @@ func (o *Orchestrator) RunRecheck(ctx context.Context, req RecheckRunRequest) (*
 	if !pre.Valid {
 		return nil, &IntegrityError{When: "before re-check (nothing was run or written)", Verdict: pre.Error}
 	}
-	plans, recorded, err := o.appliedFixes(ctx, in.tenant)
-	if err != nil {
-		return nil, stepErr("ledger entries", err)
-	}
-	in.recorded = recorded
 	runID, err := o.newScanID()
 	if err != nil {
 		return nil, stepErr("re-check run id", err)
 	}
+	view, err := o.readRecheckLedger(ctx, in.tenant, snap.SnapshotID, pre.Entries)
+	if errors.Is(err, ErrLedgerStateInvalid) {
+		o.abortRecheck(ctx, runID, in.tenant, "ledger read", err)
+		return nil, &RequestError{Status: 503, Reason: "LEDGER_STATE_INVALID", Msg: err.Error() +
+			"; nothing was re-checked (the run is recorded aborted)"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	in.recorded = view.recorded
 	res := &RecheckRunResult{RunID: runID, ClientID: in.tenant, SnapshotID: snap.SnapshotID,
-		SnapshotTakenAt: snap.TakenAt, AppliedFixes: len(plans), Items: []RecheckItem{}}
+		SnapshotTakenAt: snap.TakenAt, AppliedFixes: len(view.plans), Items: []RecheckItem{}}
 	w := &runWriter{o: o, res: res}
-	if err := w.write(ctx, recheckStartedEvent(runID, in.tenant, snap, plans)); err != nil {
+	if err := w.write(ctx, recheckStartedEvent(runID, in.tenant, snap, view.plans)); err != nil {
 		o.abortRecheck(ctx, runID, in.tenant, "ledger append re-check started", err)
 		return nil, stepErr("ledger append re-check started", err)
 	}
-	manifest := make([][3]string, 0, len(plans))
-	for _, pid := range plans {
-		item, err := o.recheckOne(ctx, in, pid)
-		if err != nil {
-			o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, err)
-			return nil, stepErr("re-check of "+pid, err)
-		}
-		ev, err := recheckItemEvent(runID, item)
-		if err == nil {
-			err = w.write(ctx, ev)
-		}
-		if err != nil {
-			o.abortRecheck(ctx, runID, in.tenant, "ledger append for "+pid, err)
-			return nil, stepErr("ledger append for "+pid, err)
-		}
-		manifest = append(manifest, [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary})
-		res.Items = append(res.Items, item)
+	manifest, err := o.recheckAll(ctx, in, view, runID, w)
+	if err != nil {
+		return nil, err
 	}
 	if err := w.write(ctx, recheckCompletedEvent(runID, in.tenant, manifest)); err != nil {
 		o.abortRecheck(ctx, runID, in.tenant, "ledger append re-check completed", err)
@@ -198,6 +198,54 @@ func (o *Orchestrator) RunRecheck(ctx context.Context, req RecheckRunRequest) (*
 	}
 	res.LedgerVerify = verify
 	return res, nil
+}
+
+// recheckReserve is the time a run keeps in hand: it starts no further fix once less than this is left before its
+// deadline (one fix is a fix-plan read and a re-check, each bounded by the client's 10 s, plus two ledger writes).
+const recheckReserve = 12 * time.Second
+
+// deadlineStop is the truthful answer of a run that stopped at the orchestrator's own deadline (W2-4).
+func deadlineStop(done, total, earlier int) error {
+	return &RequestError{Status: 503, Reason: "RUN_DEADLINE_REACHED", Msg: fmt.Sprintf("the run stopped at the "+
+		"orchestrator's own time budget after %d of %d applied fixes (%d recorded by earlier runs on this snapshot); "+
+		"every outcome so far is on the ledger: run the step again to continue", done, total, earlier)}
+}
+
+// recheckAll decides every applied fix in ledger order and records each outcome, returning the completion manifest.
+func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *recheckLedger, runID string,
+	w *runWriter) ([][3]string, error) {
+	manifest := make([][3]string, 0, len(view.plans))
+	for i, pid := range view.plans {
+		if prior, ok := view.done[pid]; ok {
+			manifest = append(manifest, prior.event)
+			w.res.Items = append(w.res.Items, prior.item)
+			continue
+		}
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < recheckReserve {
+			o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
+			return nil, deadlineStop(i, len(view.plans), len(view.done))
+		}
+		item, err := o.recheckOne(ctx, in, pid)
+		if err != nil && ctx.Err() != nil {
+			o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
+			return nil, deadlineStop(i, len(view.plans), len(view.done))
+		}
+		if err != nil {
+			o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, err)
+			return nil, stepErr("re-check of "+pid, err)
+		}
+		ev, err := recheckItemEvent(in.tenant, in.snap.SnapshotID, item)
+		if err == nil {
+			err = w.write(ctx, ev)
+		}
+		if err != nil {
+			o.abortRecheck(ctx, runID, in.tenant, "ledger append for "+pid, err)
+			return nil, stepErr("ledger append for "+pid, err)
+		}
+		manifest = append(manifest, [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary})
+		w.res.Items = append(w.res.Items, item)
+	}
+	return manifest, nil
 }
 
 // checkRecheckRequest validates the tenant and every finding sent (the scan contract: checkFinding), refusing 400 /
@@ -255,29 +303,71 @@ func (o *Orchestrator) recheckSnapshot(ctx context.Context, tenant string) (*cli
 		Orders: s.Orders, Catalog: s.Catalog}, nil
 }
 
-// appliedFixes reads the ledger once: the plan ids of the tenant's applied-by-a-person records (ledger order,
-// each once), and, for every finding of every COUNTED scan of the tenant, the payload hashes recorded for it.
-func (o *Orchestrator) appliedFixes(ctx context.Context, tenant string) ([]string, map[string]map[string]bool, error) {
+// ErrLedgerStateInvalid: an rr_fix applied record of this tenant whose event id is not Lane B's
+// rrx.<plan_id>.applied. Lane B never writes one (its ids are deterministic) and its own reader refuses it
+// (LEDGER_STATE_INVALID); the step cannot tell which fix it records, so it re-checks nothing (W2-2).
+var ErrLedgerStateInvalid = errors.New("the ledger holds an rr_fix applied record of this client whose event id " +
+	"is not rrx.<plan_id>.applied")
+
+// errRunDeadline is the abort reason of a run stopped by the orchestrator's own deadline (never "unreachable").
+var errRunDeadline = errors.New("the orchestrator's own time budget ran out; outcomes so far are recorded")
+
+// recordedItem is a re-check outcome an earlier run recorded for this (client, fix, snapshot).
+type recordedItem struct {
+	item  RecheckItem
+	event [3]string // event id, payload hash, summary
+}
+
+// recheckLedger is what one ledger read gives a run.
+type recheckLedger struct {
+	plans    []string                   // the tenant's applied fix plans, ledger order, each once
+	recorded map[string]map[string]bool // finding id -> payload hashes counted scans recorded
+	done     map[string]recordedItem    // plan id -> `rechecked` outcome already recorded on this snapshot
+}
+
+// readRecheckLedger reads the ledger once. The read must be the whole ledger (W2-1): a caller-scoped read (ledger-rust
+// F-4, orchestrator-go's caller without read access to rr_fix) leaves departments out, and "no fix applied" must
+// never be told from "cannot see the fixes" by an empty list. So the entries read must be every seq from 0 with no
+// gap, and at least as many as the ledger's own verify verdict counted before the read; otherwise 503
+// LEDGER_READ_INCOMPLETE and nothing is written.
+func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID string, before int) (*recheckLedger,
+	error) {
 	fold := &ledgerFold{scans: map[string]*scanEvents{}, legacyRows: []client.LegacyFindingEntry{}}
-	plans := []string{}
+	v := &recheckLedger{plans: []string{}, recorded: map[string]map[string]bool{}, done: map[string]recordedItem{}}
 	seen := map[string]bool{}
+	read, gap, malformed := 0, false, false
 	err := o.entryPages(ctx, func(p *client.LedgerEntriesPage) {
 		fold.add(p)
+		read += p.Entries
+		gap = gap || (p.Entries > 0 && uint64(read) != p.LastSeq+1)
 		for _, ev := range p.Events {
-			if ev.Department != fixDepartment || ev.EventType != fixAppliedEventType || ev.SubjectID != tenant {
-				continue
-			}
-			m := appliedEventIDRE.FindStringSubmatch(ev.EventID)
-			if m != nil && !seen[m[1]] {
-				seen[m[1]] = true
-				plans = append(plans, m[1])
+			switch {
+			case ev.Department == fixDepartment && ev.EventType == fixAppliedEventType && ev.SubjectID == tenant:
+				m := appliedEventIDRE.FindStringSubmatch(ev.EventID)
+				if m == nil {
+					malformed = true
+				} else if !seen[m[1]] {
+					seen[m[1]] = true
+					v.plans = append(v.plans, m[1])
+				}
+			case ev.Department == ledgerDepartment && ev.EventType == eventTypeRecheckItem:
+				if it, ok := priorItem(ev, tenant, snapshotID); ok {
+					v.done[ev.SubjectID] = it
+				}
 			}
 		}
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, stepErr("ledger entries", err)
 	}
-	recorded := map[string]map[string]bool{}
+	if gap || read < before {
+		return nil, &RequestError{Status: 503, Reason: "LEDGER_READ_INCOMPLETE", Msg: fmt.Sprintf("the ledger read "+
+			"returned %d entries of a ledger of at least %d (or with gaps): this caller cannot be shown to see every "+
+			"applied fix (department rr_fix), so nothing was re-checked or written", read, before)}
+	}
+	if malformed {
+		return nil, ErrLedgerStateInvalid
+	}
 	for _, id := range fold.order {
 		s := fold.scans[id]
 		sum, _, reason, _ := s.validate()
@@ -285,13 +375,49 @@ func (o *Orchestrator) appliedFixes(ctx context.Context, tenant string) ([]strin
 			continue
 		}
 		for _, ev := range s.findings {
-			if recorded[ev.SubjectID] == nil {
-				recorded[ev.SubjectID] = map[string]bool{}
+			if v.recorded[ev.SubjectID] == nil {
+				v.recorded[ev.SubjectID] = map[string]bool{}
 			}
-			recorded[ev.SubjectID][ev.PayloadSHA256] = true
+			v.recorded[ev.SubjectID][ev.PayloadSHA256] = true
 		}
 	}
-	return plans, recorded, nil
+	return v, nil
+}
+
+// priorItem reads an item event an earlier run recorded for this tenant, fix and snapshot; only a `rechecked`
+// outcome counts as done (a skipped or refused fix is tried again on every run).
+func priorItem(ev client.LedgerEvent, tenant, snapshotID string) (recordedItem, bool) {
+	if !client.ValidPlanID(ev.SubjectID) ||
+		!strings.HasPrefix(ev.EventID, "rrk.i."+itemKey(tenant, ev.SubjectID, snapshotID)+".") {
+		return recordedItem{}, false
+	}
+	f := map[string]string{}
+	parts := strings.Split(ev.Summary, " ")
+	if len(parts) != 7 || parts[0] != recheckSummaryVersion {
+		return recordedItem{}, false
+	}
+	for _, kv := range parts[1:] {
+		k, val, _ := strings.Cut(kv, "=")
+		if val != "-" {
+			f[k] = val
+		}
+	}
+	if f["fix"] != ev.SubjectID || f["o"] != RecheckOutcomeRechecked || !recheckStatuses[f["s"]] {
+		return recordedItem{}, false
+	}
+	return recordedItem{
+		item: RecheckItem{FixID: ev.SubjectID, FindingID: f["finding"], Outcome: RecheckOutcomeRechecked,
+			Status: f["s"], Reason: f["r"], AlreadyRecorded: true},
+		event: [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary},
+	}, true
+}
+
+var recheckStatuses = map[string]bool{"fixed": true, "not_fixed": true, "recurred": true, "inconclusive": true}
+
+// itemKey is the item event's key: (client, fix, snapshot). One outcome of one fix on one snapshot is one event,
+// whichever run writes it (W2-3).
+func itemKey(tenant, planID, snapshotID string) string {
+	return sha256Hex([]byte("rrk-item\n" + tenant + "\n" + planID + "\n" + snapshotID))[:40]
 }
 
 // recheckOne decides one applied fix's outcome. An error is a failure that stops the run (detection-py unreachable,
@@ -383,13 +509,29 @@ func recheckStartedEvent(runID, tenant string, snap *client.RecheckSnapshot, pla
 	}
 }
 
-// recheckItemEvent: payload hash of the item as answered (detection-py's result included); summary
+// recheckItemEvent is keyed on (client, fix, snapshot) and the outcome, never on the run (W2-3):
+//
+//	rrk.i.<itemKey 40 hex>.<outcome 16 hex>   rr_recheck_run_item   subject = plan_id
+//
+// so a re-run that reaches the same outcome is the ledger's identical 200 (recorded once), and a different outcome
+// (a refusal that later succeeded) is its own event. The payload is the outcome's fields, without the run id and
+// without detection-py's result bytes, so it is the same in every run. Summary:
 //
 //	rrk1 fix=<plan_id> finding=<finding_id|-> o=<outcome> s=<status|-> r=<reason|-> c=<code|->
 //
 // at most 4+51+54+12+15+67+67+6 = 276 characters (every value's charset excludes space).
-func recheckItemEvent(runID string, it RecheckItem) (client.EventInput, error) {
-	payload, err := json.Marshal(it)
+func recheckItemEvent(tenant, snapshotID string, it RecheckItem) (client.EventInput, error) {
+	payload, err := json.Marshal(struct {
+		ClientID   string `json:"client_id"`
+		SnapshotID string `json:"snapshot_id"`
+		FixID      string `json:"fix_id"`
+		FindingID  string `json:"finding_id"`
+		Outcome    string `json:"outcome"`
+		Reason     string `json:"reason"`
+		Code       string `json:"code"`
+		Status     string `json:"status"`
+		RecheckID  string `json:"recheck_id"`
+	}{tenant, snapshotID, it.FixID, it.FindingID, it.Outcome, it.Reason, it.Code, it.Status, it.RecheckID})
 	if err != nil {
 		return client.EventInput{}, fmt.Errorf("marshal re-check item %s: %w", it.FixID, err)
 	}
@@ -399,8 +541,9 @@ func recheckItemEvent(runID string, it RecheckItem) (client.EventInput, error) {
 		return client.EventInput{}, fmt.Errorf("re-check item %s: ledger summary is %d characters (max %d)",
 			it.FixID, len(s), maxSummaryChars)
 	}
+	id := "rrk.i." + itemKey(tenant, it.FixID, snapshotID) + "." + sha256Hex(payload)[:16]
 	return client.EventInput{
-		EventID: recheckEventID(runID, "i."+it.FixID), Department: ledgerDepartment, EventType: eventTypeRecheckItem,
+		EventID: id, Department: ledgerDepartment, EventType: eventTypeRecheckItem,
 		Actor: ledgerActor, SubjectID: it.FixID, PayloadSHA256: sha256Hex(payload), Summary: s,
 	}, nil
 }

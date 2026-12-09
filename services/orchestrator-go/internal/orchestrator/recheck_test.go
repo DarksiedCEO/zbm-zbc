@@ -22,7 +22,7 @@ func TestRecheckItemSummary_WorstCaseFitsTheLedger(t *testing.T) {
 		Reason:    strings.Repeat("r", 64),
 		Code:      "C" + strings.Repeat("D", 63),
 	}
-	ev, err := recheckItemEvent(strings.Repeat("0", 32), it)
+	ev, err := recheckItemEvent("c"+strings.Repeat("x", 63), "snap-"+strings.Repeat("0", 24), it)
 	if err != nil {
 		t.Fatal(err)
 	}
