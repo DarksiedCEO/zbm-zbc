@@ -132,10 +132,11 @@ def test_agent_never_imports_the_oracle_or_reads_answers():
 
 # ---------------------------------------------------------------- class names are the detectors' own
 def test_class_names_are_the_detectors_own():
-    from agents import (abandoned_cart_coverage, affiliate_coupon_extension, contract_pricing_term_drift,
-                        cross_channel_attribution, discount_misuse, fix_verifier, form_reply_tester,
-                        gbp_completeness, platform_integration, renewal_never_triggered, review_health,
-                        server_side_attribution, tap_to_call)
+    from agents import (abandoned_cart_coverage, affiliate_coupon_extension, broken_store_flows,
+                        contract_pricing_term_drift, coupon_leaks, cross_channel_attribution, discount_misuse,
+                        failed_payments, fix_verifier, form_reply_tester, gbp_completeness, platform_integration,
+                        refund_anomalies, renewal_never_triggered, revenue_anomalies, review_health,
+                        server_side_attribution, shipping_fee_leaks, tap_to_call)
     from zbm_schema import LeakCategory
     assert set(dr.CLASSES["RR-S1"]) == set(form_reply_tester.CLASSES)
     assert set(dr.CLASSES["RR-S3"]) == set(tap_to_call.FAULTS)
@@ -145,7 +146,9 @@ def test_class_names_are_the_detectors_own():
         assert set(dr.CLASSES[det]) == set(fix_verifier.LEAK_CLASSES[det])
     ecommerce = {m.AGENT_ID for m in (abandoned_cart_coverage, affiliate_coupon_extension, contract_pricing_term_drift,
                                       cross_channel_attribution, discount_misuse, platform_integration,
-                                      renewal_never_triggered, server_side_attribution)}
+                                      renewal_never_triggered, server_side_attribution, broken_store_flows,
+                                      refund_anomalies, coupon_leaks, revenue_anomalies, shipping_fee_leaks,
+                                      failed_payments)}
     assert ecommerce == set(dr.CLASSES) - {"RR-S1", "RR-S2", "RR-S3", "RR-S4", "RR-S5", "RR-S6"}
     assert {c for d in ecommerce for c in dr.CLASSES[d]} == {c.value for c in LeakCategory}
     for d in ecommerce:

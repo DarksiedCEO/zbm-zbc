@@ -105,6 +105,12 @@ CLASSES: dict[str, tuple[str, ...]] = {
     "cross-channel-attribution-v1": ("cross_channel_misattribution_risk",),
     "platform-integration-v1": ("platform_integration_gap",),
     "contract-pricing-term-drift-v1": ("contract_pricing_term_drift",),
+    "broken-store-flows-v1": ("broken_store_flow",),
+    "refund-anomalies-v1": ("refund_anomaly",),
+    "coupon-leaks-v1": ("coupon_leak",),
+    "revenue-anomalies-v1": ("revenue_anomaly",),
+    "shipping-fee-leaks-v1": ("shipping_fee_leak",),
+    "failed-payments-v1": ("failed_payment",),
 }
 DETECTOR_OF = {c: d for d, cs in CLASSES.items() for c in cs}
 

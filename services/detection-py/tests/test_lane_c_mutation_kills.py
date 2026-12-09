@@ -96,7 +96,7 @@ class ReentrantLedger(MemoryLedger):
     same process overlapping this one."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(department=rr_recheck.DEPARTMENT)
         self.during: dict[str, Callable[[], None]] = {}
 
     def record(self, event_id, event_type, subject_id, payload, summary) -> None:
@@ -233,7 +233,8 @@ def ledger_body(entry: dict) -> dict:
 
 # ------------------------------------------------------------------ limit edges (request models)
 def test_plan_steps_32_is_taken_and_33_is_refused_at_the_route(client, monkeypatch):
-    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=MemoryLedger()))
+    monkeypatch.setattr(api, "RECHECK",
+                        rr_recheck.RecheckService(ledger=MemoryLedger(department=rr_recheck.DEPARTMENT)))
     steps = [f"Step {i}: check the recovery e-mail setting." for i in range(rr_recheck.MAX_PLAN_STEPS + 1)]
     at_cap = body_at("snap-s1", S1_TAKEN, FIXED, plan_steps=steps[:32])
     over = body_at("snap-s1", S1_TAKEN, FIXED, plan_steps=steps)
@@ -323,7 +324,8 @@ def test_mut_c_07_a_parsed_request_cannot_be_changed_after_its_ids_are_taken():
 
 
 def test_mut_c_08_an_order_placed_at_the_snapshot_instant_is_in_the_snapshot(client, monkeypatch):
-    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=MemoryLedger()))
+    monkeypatch.setattr(api, "RECHECK",
+                        rr_recheck.RecheckService(ledger=MemoryLedger(department=rr_recheck.DEPARTMENT)))
     edge = {**POST_COMPLETED, "order_id": "ord-2003", "placed_at": S1_TAKEN}
     r = client.post(PATH, json=body_at("snap-s1", S1_TAKEN, FIXED + [edge]))
     assert r.status_code == 200, r.text
@@ -340,7 +342,8 @@ def _one_segment() -> dict:
 def test_mut_c_09_and_12_a_single_segment_store_is_taken_and_modeled_says_why_no_figure(client, monkeypatch):
     """A store with one segment has no same-dates control: RR-P2 leaves the unit unmeasured, and MODELED says so
     with the unit's status and reason (never a figure, never a missing entry)."""
-    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=MemoryLedger()))
+    monkeypatch.setattr(api, "RECHECK",
+                        rr_recheck.RecheckService(ledger=MemoryLedger(department=rr_recheck.DEPARTMENT)))
     r = client.post(PATH, json={**body_at("snap-s2", S2_TAKEN, FIXED), "revenue": _one_segment()})
     assert r.status_code == 200, r.text
     out = r.json()
@@ -353,7 +356,7 @@ def test_mut_c_09_and_12_a_single_segment_store_is_taken_and_modeled_says_why_no
 
 def test_mut_c_10_a_changed_price_under_one_snapshot_id_is_other_content(client, monkeypatch):
     """Prices are Decimal in the parsed request; they must count in the request and snapshot hashes."""
-    mem = MemoryLedger()
+    mem = MemoryLedger(department=rr_recheck.DEPARTMENT)
     monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=mem))
     body = s1_body()
     assert client.post(PATH, json=body).status_code == 200
@@ -370,7 +373,8 @@ def test_mut_c_10_a_changed_price_under_one_snapshot_id_is_other_content(client,
 def test_mut_c_11_a_snapshot_on_day_29_reads_at_the_slot_of_day_28(client, monkeypatch):
     """Applied on the 28th after noon, snapshot on the 29th at noon: the monitor's slot is the 28th at noon, before
     the fix was live, so the fix is not due yet."""
-    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=MemoryLedger()))
+    monkeypatch.setattr(api, "RECHECK",
+                        rr_recheck.RecheckService(ledger=MemoryLedger(department=rr_recheck.DEPARTMENT)))
     cart = {**RECOVERED_CART, "placed_at": "2026-03-28T20:00:00Z"}
     body = body_at("snap-d29", "2026-03-29T12:00:00Z", FIXED[:3] + [cart], applied_at="2026-03-28T13:00:00Z")
     out = client.post(PATH, json=body).json()
@@ -386,7 +390,8 @@ def test_mut_c_13_evaluate_returns_the_result_document():
 
 
 def test_mut_c_14_the_result_says_a_person_applied_the_fix(client, monkeypatch):
-    monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=MemoryLedger()))
+    monkeypatch.setattr(api, "RECHECK",
+                        rr_recheck.RecheckService(ledger=MemoryLedger(department=rr_recheck.DEPARTMENT)))
     out = client.post(PATH, json=s1_body()).json()
     assert out["fix"]["applied_by_human"] is True and out["fix"]["mode"] == "dry_run"
 
@@ -406,7 +411,7 @@ def test_mut_c_04_05_the_default_client_cap_is_ten_thousand_records():
 
 
 def test_mut_c_31_each_result_counts_once_toward_its_clients_cap(client, monkeypatch):
-    mem = MemoryLedger()
+    mem = MemoryLedger(department=rr_recheck.DEPARTMENT)
     monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=mem, max_records_per_client=2))
     assert client.post(PATH, json=s1_body()).status_code == 200
     assert client.post(PATH, json=s2_body()).status_code == 200
@@ -516,7 +521,7 @@ def test_mut_c_18_a_result_superseded_before_it_is_read_back_is_still_this_reque
 def test_mut_c_19_a_failed_supersession_after_a_new_result_does_not_refuse_it(client, monkeypatch):
     """S2 (not_fixed) then S1 (fixed, earlier, recorded later): S1 is recorded, so its answer stands even when the
     supersession of S2 cannot be recorded; S2's replay then needs it (503), and once the ledger takes it, recurred."""
-    mem = MemoryLedger(fail_types=(rl.EVENT_SUPERSEDED,))
+    mem = MemoryLedger(fail_types=(rl.EVENT_SUPERSEDED,), department=rr_recheck.DEPARTMENT)
     monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=mem))
     assert client.post(PATH, json=s2_body()).json()["status"] == "not_fixed"
     r = client.post(PATH, json=s1_body())
@@ -532,7 +537,7 @@ def test_mut_c_19_a_failed_supersession_after_a_new_result_does_not_refuse_it(cl
 def test_mut_c_20_an_entry_that_contradicts_the_index_on_read_back_is_503(client, monkeypatch):
     """Fault injection: the path is reachable only when the index refuses an entry this process just wrote (with a
     ledger client that cannot read). The refusal is 503 LEDGER_STATE_UNREADABLE, as on a read."""
-    mem = MemoryLedger()
+    mem = MemoryLedger(department=rr_recheck.DEPARTMENT)
     monkeypatch.setattr(api, "RECHECK", rr_recheck.RecheckService(ledger=mem))
 
     def refuse(self: rl.Index, entry: object) -> None:

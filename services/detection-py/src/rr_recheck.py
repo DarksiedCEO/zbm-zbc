@@ -37,8 +37,9 @@ Pipeline, in order (the first rule that decides, decides):
    - OBSERVED: no figure on this build. No snapshot record ties revenue to the fix (a recovered cart is not linked to
      the order it became), so nothing recovered can be read off the store;
    - ESTIMATED: RR-P3's priced range for the finding's class (``USD per month``, the leak's price before the fix),
-     when ``pricing`` is given and RR-P3 prices it; a class RR-P3 has no entry for (a broken store flow) gives no
-     figure (``class_not_priced_by_rr_p3:<class>``), whatever the status, and the rest of the result stands;
+     when ``pricing`` is given and RR-P3 prices it; a class RR-P3 has no entry or no loss model for (a broken store
+     flow) gives no figure (``class_not_priced_by_rr_p3:<class>``), whatever the status, and the rest of the result
+     stands;
    - MODELED: RR-P2's measured range (difference-in-differences, ``USD over the post window``), when ``revenue`` is
      given and the fix's unit is ``recovery_measured`` and the fix's own (``sole``); a ``joint`` unit's range is never
      split among its fixes, so it gives no figure here.
@@ -639,6 +640,10 @@ def _estimated(req: RecheckRequest, status: str) -> dict:
         "findings": [{"finding_id": f.finding_id, "detector_id": f.agent_id, "leak_class": f.leak_category.value,
                       "numbers": _numbers(p.finding_numbers, "finding_numbers")}]})
     (line,) = priced["lines"]
+    if f.leak_category.value not in dollar_range.MODELS:
+        # RR-P3 lists the class but has no loss model for it (a broken store flow, say): as above, no figure whatever
+        # the status; the pricing input was checked by RR-P3 itself.
+        return _no_figure("ESTIMATED", f"class_not_priced_by_rr_p3:{f.leak_category.value}")
     if status != "fixed":
         return _no_figure("ESTIMATED", f"status_{status}")
     if line["status"] != "priced":
