@@ -25,7 +25,20 @@ the accepted cost.
 | The summarizer's CHECK NOW net also reads 3 consecutive caller turns together (hesitation-only turns skipped), so "He is not" / "moving" is caught; a turn that is only a plain no or a closer carries nothing | `call_summarizer._possible_emergency` |
 | Silence ends as a missed-call callback: a silent call (or a greeting into silence) with a caller ID takes the message route with the caller ID as the callback and reason `missed_call`; with a blocked caller ID it still ends. Silence after the emergency question still pages | `voice_brain.handle_call` |
 
+## Fail closed toward the owner (tester LE-4)
+
+A call the brain or the summarizer refuses (a turn over 2000 characters after NFKC, over 200 turns, a malformed
+field, a transcript that disagrees with the call) is not a silent 422: the route records `VOICE_UNREADABLE_CALL` on
+the call id, sends it on the alert port (a page with no content) and answers `refused: true`. Only a body that is not
+the request shape at all (no `call` object, no `request_id`) is still a 422.
+
 ## Disclosed limits
+
+- Set-aside phrases (tester LE-2, open, question Q6): a service phrase still hides its own cue word unless the turn
+  holds a danger-context, acute or symptom word or a vital reading; "Her blood pressure is low." followed by a plain
+  "No." takes a message. A stricter allowlist was tried and reverted (it sends 10-17 benign pool calls per seed down
+  the 911 path); the founder decides.
+- With the ledger down a page is refused with 503 and nothing is sent (tester LE-5, question Q7).
 
 - A danger phrase split over 4 or more caller turns with words in between is outside the summary's 3-turn window
   (pinned by `test_disclosed_limit_a_phrase_split_over_four_turns_with_words_is_not_caught`). The brain is not
@@ -81,7 +94,7 @@ comparable to them.
 
 - Base 87e98a58, exported (`git archive` of services/service-py and fixtures, no docs/): 3500 passed, 1 failed
   (`test_env_documented`, which reads docs/ the export did not hold).
-- This branch: see the final report (full suite under the shared flock).
+- This branch: see the final report (full suite under the shared flock; remote_test.sh was not used, see the report).
 - Existing expectations that fail on this branch by design (not edited; founder approval needed):
   `test_certification_every_field_matches_the_key` (6 seeds: only the 8 silence calls per seed, fields route, lead,
   said), `test_silence_ends_with_a_reprompt`, `test_round3_a_cue_on_the_answer_turn_takes_the_full_emergency_path`

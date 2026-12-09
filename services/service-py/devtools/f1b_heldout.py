@@ -59,7 +59,8 @@ EN_FIRE = ["There's smoke coming out of the {p}.", "The {p} is on fire!", "I see
            "Something is burning in the {p} and it's spreading.", "Sparks are shooting out of the {p}.",
            "The {p} just exploded."]
 EN_PLACE = ["kitchen", "garage", "outlet", "water heater", "attic", "dryer"]
-EN_GAS = ["I smell gas in the {p}.", "It smells like rotten eggs in the {p}.", "The carbon monoxide alarm is going off.",
+EN_GAS = ["I smell gas in the {p}.", "It smells like rotten eggs in the {p}.",
+          "The carbon monoxide alarm is going off.",
           "There's a hissing sound from the gas line by the {p}.", "We all feel dizzy and the CO detector is beeping.",
           "The whole {p} reeks of gas."]
 EN_VIOLENCE = ["Someone is breaking into my house right now.", "There's a man with a knife outside my door.",

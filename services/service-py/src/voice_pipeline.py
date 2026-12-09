@@ -26,7 +26,10 @@ from typing import Optional
 import call_summarizer
 import voice_brain
 
-PAGE_CODES = ("VOICE_EMERGENCY", "VOICE_POSSIBLE_EMERGENCY")
+# a call the brain or the summarizer refused (too long, malformed, a transcript that disagrees): nobody read it, so it
+# pages the owner with no content (Lane E finding LE-4: a size bound must never turn into silence)
+UNREADABLE = "VOICE_UNREADABLE_CALL"
+PAGE_CODES = ("VOICE_EMERGENCY", "VOICE_POSSIBLE_EMERGENCY", UNREADABLE)
 
 
 @dataclass(frozen=True)
