@@ -142,10 +142,14 @@ class FixPlanService:
 
     def _catalog(self, client_id: str) -> tuple[StoreCatalog, str]:
         """The held snapshot's catalog and snapshot id. StoreError (from the connector) propagates unchanged."""
-        snap = json.loads(self._store.snapshot(client_id))
-        if snap.get("client_id") != client_id or snap.get("catalog") is None:
-            raise FixError("SNAPSHOT_HAS_NO_CATALOG")
-        catalog = StoreCatalog.model_validate_json(P.canonical(snap["catalog"]))
+        raw = self._store.snapshot(client_id)
+        try:
+            snap = json.loads(raw)
+            if type(snap) is not dict or snap.get("client_id") != client_id or snap.get("catalog") is None:
+                raise ValueError("no catalog for this client")
+            catalog = StoreCatalog.model_validate_json(P.canonical(snap["catalog"]))
+        except ValueError:                      # json and pydantic errors are ValueErrors: refused, never a 500
+            raise FixError("SNAPSHOT_HAS_NO_CATALOG") from None
         return catalog, str(snap.get("snapshot_id"))
 
     @staticmethod

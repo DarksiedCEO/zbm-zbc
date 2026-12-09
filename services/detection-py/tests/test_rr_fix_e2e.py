@@ -485,3 +485,12 @@ def test_fixer_module_has_no_network_or_write_client():
         assert banned not in text, banned
     assert bsf.AGENT_ID == "broken-store-flows-v1"
     assert copy.deepcopy(rr_fix.LIVE_ENABLED) is False
+
+
+@pytest.mark.parametrize("held", [b"not json", b"[]", b'{"client_id": "acme", "catalog": {"products": 1}}',
+                                  b'{"client_id": "someone-else", "catalog": {}}'])
+def test_a_malformed_or_foreign_held_snapshot_is_refused_not_a_500(world, monkeypatch, held):
+    monkeypatch.setattr(world.store, "snapshot", lambda client_id: held)
+    r = world.http.post("/revenue-recovery/fix-plans", headers=AUTH,
+                        json={"client_id": "acme", "finding_id": "rrf1-" + "0" * 40})
+    assert r.status_code == 409 and _code(r) == "SNAPSHOT_HAS_NO_CATALOG"
