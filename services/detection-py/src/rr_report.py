@@ -27,7 +27,7 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from zbm_schema.catalog import CatalogCountsError, catalog_gaps
+from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogCountsError, catalog_gaps
 
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
@@ -224,11 +224,7 @@ def build_report(scan: dict) -> dict:
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
                                                    window_basis, window))
-    if isinstance(cov.get("catalog"), dict):
-        try:
-            catalog_gaps(cov["catalog"])      # round 2: a gap value of the wrong kind refuses the report (fail closed)
-        except CatalogCountsError:
-            raise ReportInputError("catalog counts with a value of the wrong kind") from None
+    _check_catalog_counts(cov)
     unknown_agents = sorted(set(by_agent) - {a["agent_id"] for a in agents})
     if unknown_agents:
         raise ReportInputError("findings from an agent the coverage note does not list")
@@ -246,6 +242,39 @@ def build_report(scan: dict) -> dict:
         "ledger": {"scan_events": scan.get("ledger_events_created", 0) + scan.get("ledger_events_already_present", 0),
                    "verified": True},
     }
+
+
+def _check_catalog_counts(cov: dict) -> None:
+    """Fail closed on catalog counts whose gaps cannot be stated (AEGIS Gremlin 4c9d75a R7).
+
+    Round 2 refused a gap VALUE of the wrong kind; the CONTAINER is held to the same rule: when a catalog check is in
+    the coverage note, or a ``catalog`` key is present at all, the counts must be an object carrying every gap
+    counter the connector emits (``CATALOG_GAP_SPECS``). A list, null, ``{}``, a missing ``catalog`` or a missing
+    counter would otherwise read as "no gap" and the check would render "yes" with no "Not checked" line."""
+    catalog_listed = any(agent_id in CATALOG_AGENT_TITLES for agent_id in (cov.get("agents") or {}))
+    if not catalog_listed and "catalog" not in cov:
+        return
+    counts = cov.get("catalog")
+    if not isinstance(counts, dict) or not counts:
+        raise ReportInputError("catalog counts missing or not an object while a catalog check is reported")
+    missing = sorted(set(CATALOG_GAP_SPECS) - set(counts))
+    if missing:
+        raise ReportInputError(f"catalog counts without the gap counters {missing}")
+    try:
+        catalog_gaps(counts)      # round 2: a gap value of the wrong kind refuses the report (fail closed)
+    except CatalogCountsError:
+        raise ReportInputError("catalog counts with a value of the wrong kind") from None
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    """``json`` object hook: a key given twice is refused, never resolved to its last value (R7: a second
+    ``products_variants_over_cap`` reset the gap to 0)."""
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise ReportInputError(f"the scan repeats the JSON key {key!r}")
+        out[key] = value
+    return out
 
 
 def _amount_text(r: dict) -> str:
@@ -353,6 +382,6 @@ def _catalog_lines(cc: dict | None) -> list[str]:
 
 def report_from_file(path: str) -> tuple[dict, str]:
     with open(path, "rb") as f:
-        scan = json.loads(f.read())
+        scan = json.loads(f.read(), object_pairs_hook=_no_duplicate_keys)
     rep = build_report(scan)
     return rep, render_markdown(rep)

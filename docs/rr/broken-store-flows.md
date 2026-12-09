@@ -131,7 +131,9 @@ gap is named in the coverage reason and in the report's "- Not checked:" line, b
 connector refuses to emit a counter that is neither in it nor in `CATALOG_READ_STATS`, and the report discloses an
 unrecognised non-zero counter as a gap. A value of the wrong kind (a negative or non-integer count, a non-boolean
 flag, a blank reason, a read statistic that is not a count) refuses the counts (fail closed): the sync cannot
-complete and the report is not rendered. The check stays "covered" (the lists were read to the end) but is never
+complete and the report is not rendered. The counts container is held to the same rule (round 3, R7): with a
+catalog check in the coverage note (or a `catalog` key present), counts that are not a non-empty object carrying
+every gap counter, and a scan that repeats any JSON key, refuse the report. The check stays "covered" (the lists were read to the end) but is never
 shown clean while a gap exists.
 
 | Gap counter | Kind | Checks it disables |

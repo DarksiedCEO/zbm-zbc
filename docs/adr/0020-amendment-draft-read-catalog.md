@@ -36,6 +36,9 @@ collections, 50 menus, 500 menu items.
 2. `"catalog_reads": true` on the client's entry in `RR_STORE_CONNECTIONS_FILE` (default false), written by Andre
    when he approves catalog reads for that client. Changing it drops the client's held snapshot.
 
+`GET /stores/{client}/status` carries `catalog_reads` (true only when both switches are on) only while switch 1 is
+on; with it off the status is exactly the pre-amendment one.
+
 ### Section 6 "Minimisation" — what is kept
 
 Per product: id, plain-ASCII handle, status, a boolean "published to the Online Store" (the URL is dropped), up to

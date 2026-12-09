@@ -179,8 +179,11 @@ class StoreService:
             return {**out, "connected": False, "reason": e.code}
         with self._state:
             snap = self._current(client_id, conn)
+        # The catalog_reads key exists only with the global switch on, so switch-off status equals main byte for
+        # byte (integration X2); with the switch on it says whether THIS connection reads its catalog.
+        catalog = {"catalog_reads": self._reads_catalog(conn)} if self._catalog_enabled else {}
         return {**out, "connected": True, "reason": None, "shop": conn.shop, "credential_kind": conn.credential.kind,
-                "budget": conn.budget.model_dump(), "catalog_reads": self._reads_catalog(conn),
+                "budget": conn.budget.model_dump(), **catalog,
                 "snapshot_id": snap.snapshot_id if snap else None,
                 "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
 

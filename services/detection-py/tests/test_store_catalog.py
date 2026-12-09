@@ -131,7 +131,9 @@ def test_without_both_switches_no_catalog_query_is_sent_and_nothing_changes(tmp_
     snap = json.loads(svc.snapshot("acme"))
     assert "catalog" not in snap and "catalog" not in snap["coverage"]
     assert "broken-store-flows-v1" not in snap["coverage"]["agents"]
-    assert svc.status("acme")["catalog_reads"] is False
+    # integration X2: the key exists only with the global switch on, so switch-off status equals main's
+    assert svc.status("acme").get("catalog_reads", False) is False
+    assert ("catalog_reads" in svc.status("acme")) is enabled
 
 
 @pytest.mark.parametrize("enabled,flag", [(False, True), (True, False)])
