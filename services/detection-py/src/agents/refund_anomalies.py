@@ -218,13 +218,12 @@ def _no_units_finding(r: OrderRefundRecord, client_id: str) -> Finding:
 
 # Why an order's refund cannot be attributed to the SKU whose units were taken off (AEGIS Lane J round 2, item 1):
 # the connector reads no per-line refund amount (no refundLineItems), only the order's refunded total.
+# Short labels, in the finding text; the doc ("Which money is the SKU's") gives each in full.
 NOT_ATTRIBUTABLE = {
-    "several_skus": "units of more than one SKU (or an unnamed line) were taken off the same order",
-    "refund_below_price": "the refund is below what those units were paid (a partial refund, or an exchange with "
-                          "another refund such as shipping)",
-    "refund_above_price_and_tax": "the refund is above what those units were paid plus the tax allowance (shipping "
-                                  "or other money in the same refund)",
-    "no_paid_units": "the units taken off were free, so the refund was for something else",
+    "several_skus": "units of more than one SKU taken off",
+    "refund_below_price": "refund below the units' price paid",
+    "refund_above_price_and_tax": "refund above their price plus tax",
+    "no_paid_units": "free units",
 }
 
 
@@ -311,10 +310,9 @@ def _not_attributable_text(t: _Tally) -> str:
     if not t.not_attributable:
         return ""
     n = sum(t.not_attributable.values())
-    why = "; ".join(f"{count} because {NOT_ATTRIBUTABLE[key]}" for key, count in sorted(t.not_attributable.items()))
+    why = "; ".join(f"{NOT_ATTRIBUTABLE[key]}: {count}" for key, count in sorted(t.not_attributable.items()))
     return (f" {n} order{'s' if n != 1 else ''} with this SKU's units taken off {'are' if n != 1 else 'is'} not in "
-            f"any figure: the store records only each order's refunded total, so the money for these units cannot "
-            f"be told apart ({why}).")
+            f"any figure: only each order's refund total is recorded, so their money cannot be told apart ({why}).")
 
 
 def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id: str) -> Finding:

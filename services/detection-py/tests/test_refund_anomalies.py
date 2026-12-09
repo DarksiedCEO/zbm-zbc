@@ -496,7 +496,7 @@ def test_aegis_r1_a_refund_below_the_units_price_is_not_attributed(client):
         (f,) = [f for f in _route(client, _hot_and_base(refunded)) if f["methodology_id"] == "refund_sku_rate"]
         assert f["evidence_class"] == "UNKNOWN" and f["recoverable_value"] is None
         assert "10 orders with this SKU's units taken off are not in any figure" in f["cause_description"]
-        assert "the refund is below what those units were paid" in f["cause_description"]
+        assert "refund below the units' price paid: 10" in f["cause_description"]
 
 
 def test_aegis_r1_a_discounted_unit_is_valued_at_the_price_paid(client):
@@ -535,7 +535,7 @@ def test_aegis_r1_values_units_at_the_net_paid_price_from_the_store(client, tmp_
     (f,) = [f for f in r.json()["findings"] if f["methodology_id"] == "refund_sku_rate"]
     assert f["recoverable_value"]["amount_usd"] == "304.00"               # 8 x $40.00 x 0.95
     assert "2 orders with this SKU's units taken off are not in any figure" in f["cause_description"]
-    assert "above what those units were paid plus the tax allowance" in f["cause_description"]
+    assert "refund above their price plus tax: 2" in f["cause_description"]
 
 
 def test_aegis_r1_units_of_two_skus_on_one_order_are_not_attributed():
@@ -568,7 +568,7 @@ def test_aegis_p7_exchanged_sku_never_takes_money_refunded_for_another_line_or_s
         out += [_rec(f"base-{i}", [("BASE", 1, 0 if i < 2 else 1, "20.00")], refunded="20.00" if i < 2 else "0.00",
                      status="refunded" if i < 2 else "paid") for i in range(100)]
         return out
-    for case, reason in (("X1", "units of more than one SKU"), ("X2", "the refund is below what those units")):
+    for case, reason in (("X1", "units of more than one SKU"), ("X2", "refund below the units' price paid")):
         found = _route(client, store(case))
         assert all(f["recoverable_value"] is None for f in found if f["methodology_id"] == "refund_sku_rate"), case
         (hot,) = [f for f in found if f["entity_id"] == "HOT"]
@@ -748,3 +748,39 @@ def test_aegis_connector_carries_line_discounts_and_refuses_impossible_ones():
     line = records[0].lines[0]
     assert line.line_discount_usd == Decimal("10.00") and line.net_value_usd == Decimal("90.00")
     assert counts["left_out"] == {"money_format_or_currency": 1, "schema_refused": 1}
+
+
+def test_aegis_r1_cause_text_stays_within_its_limit_with_every_reason_and_the_longest_sku():
+    """Found running AEGIS's p8 fuzz in round 2: a finding naming several not-attributable reasons went over the
+    1,024-character cause limit and the whole detect call raised. Worst case: a 64-character SKU, all four reasons,
+    large counts and a figure."""
+    sku = "S" * 64
+    recs = []
+    for i in range(400):
+        hit = i % 2 == 0
+        kind = i % 10
+        if not hit:
+            recs.append(_rec(f"o{i}", [(sku, 1, 1, "999.99")]))
+        elif kind == 0:
+            recs.append(_rec(f"o{i}", [(sku, 1, 0, "999.99")], refunded="999.99", status="refunded"))
+        elif kind == 2:
+            recs.append(_rec(f"o{i}", [(sku, 1, 0, "999.99"), ("Z", 1, 0, "1.00")], refunded="5.00",
+                             status="partially_refunded"))
+        elif kind == 4:
+            recs.append(_rec(f"o{i}", [(sku, 1, 0, "999.99")], refunded="5.00", status="partially_refunded"))
+        elif kind == 6:
+            recs.append(_rec(f"o{i}", [(sku, 1, 0, "999.99")], refunded="1500.00", status="refunded"))
+        else:
+            recs.append(_rec(f"o{i}", [(sku, 1, 0, "0.00")], refunded="5.00", status="partially_refunded"))
+    recs += [_rec(f"b{i}", [("BASE", 1, 1, "1.00")]) for i in range(1000)]
+    (f,) = [f for f in ra.detect(recs, client_id="acme") if f.entity_id == ra.entity_id_for(sku)]
+    assert f.recoverable_value is not None and len(f.cause_description) <= 1024
+    for label in ra.NOT_ATTRIBUTABLE.values():
+        assert label in f.cause_description
+    assert hallucination_check(f) is None
+    # far beyond any real store (1,000 orders a read): every count huge, the largest money, a 64-character SKU
+    from collections import Counter
+    from fractions import Fraction
+    t = ra._Tally(total=10**14, hit=10**14 - 1, value=Fraction(99999999999999999, 100), attributed_orders=10**6,
+                  not_attributable=Counter({k: 10**6 for k in ra.NOT_ATTRIBUTABLE}))
+    assert len(ra._sku_finding("\u00e9" * 64, t, 1, 10**14, "acme").cause_description) <= 1024

@@ -71,8 +71,8 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   units were paid (their **net paid price**: original price minus the line's recorded discounts; less a cent per
   unit for rounding) and that plus the tax share of the R2 allowance (12%). The SKU is then credited with the
   smaller of the two. Units taken off with nothing refunded (an exchange) are credited $0. Every other order
-  credits nothing and is counted, with its reason, in the finding's text as "not in any figure": units of more than
-  one SKU (or an unnamed line) taken off; a refund below what the units were paid (a partial refund, or an exchange
+  credits nothing and is counted, with its reason (a short label), in the finding's text as "not in any figure":
+  units of more than one SKU (or an unnamed line) taken off; a refund below what the units were paid (a partial refund, or an exchange
   plus another refund such as shipping); a refund above their price plus tax (shipping or other money in the same
   refund); free units. Round 1 scaled all units against the order's whole refund, which credited an exchanged SKU
   with money refunded for another line ($361.29 against $0.00) or for shipping ($147.50 against $0.00).
