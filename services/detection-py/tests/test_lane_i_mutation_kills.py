@@ -380,16 +380,18 @@ def _attempt_nodes(rng: random.Random, n: int) -> list[dict]:
     statuses = ["AUTHORIZED", "PENDING", "EXPIRED", "PAID", "PAID", "PARTIALLY_REFUNDED"]
     out = []
     for k in range(1, n + 1):
-        hours = rng.choice([0, 0, 12, 24, 36, 48, 96, 160, 167, 168, 169, 200, 300])
+        # AEGIS r3 F3: 719 / 720 / 721 hours are the edges of the read's 30-day match window (167-169: the 7-day one)
+        hours = rng.choice([0, 0, 12, 24, 36, 48, 96, 160, 167, 168, 169, 200, 300, 719, 720, 721])
         lines = CT if rng.random() < 0.8 else CT_SALE
         out.append(order(k, lines=lines, status=rng.choice(statuses), created=d(14) + timedelta(hours=hours)))
     return out
 
 
-def _reference_matches(nodes: list[dict]) -> dict[str, str]:
+def _reference_matches(nodes: list[dict], days: int = 30) -> dict[str, str]:
     """The spec of _match_paid, written independently: in time order (a paid order before an attempt at the same
     instant; ties by numeric order id), each paid order completes the newest still-unmatched attempt of the same
-    items created strictly before it, if that attempt is at most 7 days older; otherwise nothing."""
+    items created strictly before it, if that attempt is at most ``days`` older; otherwise nothing. AEGIS r3 F3: the
+    store read matches within 30 days (the widest grouping window; it was 7), so the reference's default is 30."""
     def at(n: dict) -> datetime:
         return datetime.fromisoformat(n["createdAt"].replace("Z", "+00:00"))
 
@@ -408,7 +410,7 @@ def _reference_matches(nodes: list[dict]) -> dict[str, str]:
         if not before:
             continue
         newest = max(before, key=lambda a: (at(a), key(a)))
-        if at(p) - at(newest) <= timedelta(days=7):
+        if at(p) - at(newest) <= timedelta(days=days):
             matched[newest["legacyResourceId"]] = p["createdAt"]
     return matched
 

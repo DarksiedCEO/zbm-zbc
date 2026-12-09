@@ -11,6 +11,9 @@ Rules under test (docs/rr/failed-payments.md "Purchase intents", round 2):
 - a paid order completes ONE attempt, the one nearest before it; a paid order before every attempt completes nothing;
 - the OBSERVED column never holds two figures for one purchase (same items: one intent; shared sku within the
   window: the later figure is ESTIMATED), at every allowed age limit (the window follows the limit).
+AEGIS round 3 (Andre's ruling Dec 9 2026): a paid order that may share an item with an attempt inside the grouping
+window, before or after it, makes that attempt's figure ESTIMATED "maybe paid"; three tests below were re-derived by
+hand under that rule and say so ("AEGIS r3 F2").
 """
 
 from __future__ import annotations
@@ -196,14 +199,17 @@ def test_no_not_covered_line_when_nothing_unread_was_left_out(client, tmp_path, 
 def test_u2a_a_paid_order_created_before_the_failure_completes_nothing(client, tmp_path, monkeypatch):
     orders = [order(2, lines=CT, status="AUTHORIZED", created=d(5)), order(1, lines=CT, status="PAID", created=d(6))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5002", "OBSERVED", "120.00")]
+    # AEGIS r3 F2: completes nothing (the paid order is before), but PAID 5001 shares CT one day before 5002 (<= 7),
+    # so the $120 is not hidden and not OBSERVED either: ESTIMATED "maybe paid" (a double submit would be paid).
+    assert summary(findings) == [("shopify-order-5002", "ESTIMATED", "120.00")]
     assert snap["payments"][0]["intent_role"] == "open" and snap["payments"][0]["same_items_paid_at"] is None
 
 
 def test_a_paid_order_at_the_same_instant_is_not_after_the_attempt(client, tmp_path, monkeypatch):
     orders = [order(2, lines=CT, status="PAID", created=d(5)), order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     _, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00")]
+    # AEGIS r3 F2: not completed (same instant is not after), but |d5 - d5| = 0 <= 7: ESTIMATED $120.
+    assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "120.00")]
 
 
 # ---- item 4: customers cannot be separated; one paid order completes one attempt ------------------------------
@@ -241,7 +247,9 @@ def test_u6_the_paid_order_completes_the_attempt_nearest_before_it(client, tmp_p
     orders = [order(3, lines=CT, status="AUTHORIZED", created=d(6)), order(2, lines=CT, status="PAID", created=d(9.5)),
               order(1, lines=CT, status="AUTHORIZED", created=d(13.5))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5003", "OBSERVED", "120.00")]
+    # AEGIS r3 F2: 5002 completes 5001 (4 days before it), not 5003; but PAID 5002 is 3.5 days before 5003 (<= 7),
+    # so 5003's $120 is ESTIMATED.
+    assert summary(findings) == [("shopify-order-5003", "ESTIMATED", "120.00")]
     assert {p["order_id"]: p["intent_role"] for p in snap["payments"]} == {
         "shopify-order-5003": "open", "shopify-order-5001": "completed_by_paid"}
 

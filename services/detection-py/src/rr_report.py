@@ -27,6 +27,8 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+from zbm_schema.payments import MAX_INTENT_WINDOW_DAYS
+
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
     "affiliate-coupon-extension-v1": "Affiliate commission on coupon-driven orders",
@@ -50,6 +52,8 @@ NO_PROJECTION_AGENTS = frozenset({"failed-payments-v1"})
 # duplicate copy is not a failure the store has, so it is only counted).
 UNREAD_PAYMENT_REASONS = {"money_format_or_currency": "non-USD or unreadable money",
                           "schema_refused": "a record the check could not hold"}
+# The widest window in which the store read matches a paid order to an attempt (zbm_schema.payments).
+MATCHED_TO_PAID_MAX_DAYS = MAX_INTENT_WINDOW_DAYS
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
@@ -335,6 +339,21 @@ def _payment_lines(pc: dict | None) -> list[str]:
     if n(pc.get("without_exact_amount")):
         line += f" {n(pc.get('without_exact_amount'))} of them have no exact amount and get no dollar figure."
     lines = [line]
+    # AEGIS r3 (Andre's ruling, Dec 9 2026): attempts a paid order of the same items was matched to are not reported
+    # when that paid order is inside the check's grouping window; how many, and that some may be other customers'
+    # orders, is disclosed, never silent (p9 B1/B2: three such authorizations, $360, vanished without a word).
+    matched = pc.get("matched_to_paid") if isinstance(pc.get("matched_to_paid"), dict) else {}
+    matched = {str(k): n(v) for k, v in sorted(matched.items()) if n(v)}
+    if matched:
+        parts = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in matched.items())
+        auths = matched.get("authorized", 0)
+        lines.append(f"- {sum(matched.values())} of these orders ({_md(parts)}) had a later paid order of the same "
+                     f"items matched to them (up to {MATCHED_TO_PAID_MAX_DAYS} days later). The check treats one whose "
+                     "paid order falls inside its grouping window (7 days by default; it follows the authorization "
+                     "age limit) as completed and does not report it. No customer is read, so a paid order may be "
+                     "another customer's purchase"
+                     + (f": up to {auths} uncaptured authorization{'s' if auths != 1 else ''} among them may still "
+                        "be capturable." if auths else "."))
     # AEGIS r2 item 2: an unpaid order the check could not read is disclosed, never silently dropped.
     left_out = pc.get("left_out") if isinstance(pc.get("left_out"), dict) else {}
     unread = {k: n(left_out.get(k)) for k in UNREAD_PAYMENT_REASONS if n(left_out.get(k))}

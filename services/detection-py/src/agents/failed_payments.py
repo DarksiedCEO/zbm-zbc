@@ -19,16 +19,19 @@ minimum age and the OBSERVED age limit, not completed by a paid order);
 every other attempt is named as evidence and gets no figure. With no
 capturable authorization the newest attempt that is due under its own
 rule is reported, without a figure. A paid order completes ONE attempt
-(the store connector matches it to the attempt nearest before it).
+(the store connector matches it to the attempt nearest before it), and only
+inside the grouping window (AEGIS r3 F3: one window for both).
 
 Evidence (ADR 0001 "Evidence class and methodology"):
   - FP-1, an uncaptured authorization: OBSERVED, one cart's worth per
     intent (a lower bound when the intent holds several authorizations,
     which may be different customers: no customer is read). ESTIMATED
     instead when a paid order of the same items completed another attempt
-    of the intent (the authorization may be that purchase's leftover), or
-    when an earlier intent with a figure shares a sku within the window
-    (it may be the same cart). The figure is the order's
+    of the intent, or when any order in which money moved shares an item
+    with an attempt of the intent inside the grouping window (AEGIS r3 F2,
+    Andre's ruling: the authorization may already be paid for), or when an
+    earlier intent with a figure may share an item (it may be the same
+    cart; an item without a sku may be any item, AEGIS r3 F1). The figure is the order's
     merchandise amount after the discounts Shopify recorded, read off the
     order with exact Decimal arithmetic; capturing it is a step the merchant
     controls. No figure (UNKNOWN) when the amount is not exact, or when the
@@ -58,7 +61,7 @@ from zbm_schema import (
     new_finding,
 )
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
-from zbm_schema.payments import (MIN_INTENT_WINDOW_DAYS, FailedPaymentRules, IntentRole, OrderPaymentState,
+from zbm_schema.payments import (MIN_INTENT_WINDOW_DAYS, UNKNOWN_ITEM_KEY, FailedPaymentRules, OrderPaymentState,
                                  PaymentState)
 
 AGENT_ID = "failed-payments-v1"
@@ -75,9 +78,10 @@ METHOD_AUTH_NET = (
 )
 METHOD_AUTH_MAYBE_PAID = (
     "fp_auth_maybe_paid",
-    "Estimated: the same arithmetic as fp_auth_uncaptured, but a paid order of the same items completed another "
-    "attempt of this purchase, so this authorization may be that purchase's leftover (capturing it would charge the "
-    "customer twice) or another customer's order; no customer is read, so it cannot be told. Check before capturing.",
+    "Estimated: the same arithmetic as fp_auth_uncaptured, but a paid or partly paid order that shares an item with "
+    "this purchase was placed within the grouping window, so this authorization may already be paid for (capturing it "
+    "would charge the customer twice) or may be another customer's order; no customer is read, so it cannot be told. "
+    "Check before capturing.",
 )
 METHOD_AUTH_SAME_CART = (
     "fp_auth_maybe_same_cart",
@@ -144,13 +148,19 @@ def _order_key(p: OrderPaymentState) -> tuple[datetime, int, str]:
     return p.placed_at, len(p.order_id), p.order_id
 
 
-def _completed(p: OrderPaymentState, rules: FailedPaymentRules) -> bool:
-    """A paid order completed this attempt (matched one-to-one by the store connector), or, for a hand-built record,
-    a paid order with the same items was created within the re-order window after it."""
-    if p.intent_role == IntentRole.COMPLETED_BY_PAID:
-        return True
+def _completed(p: OrderPaymentState, window: timedelta) -> bool:
+    """A paid order of the same items, matched to this attempt (one-to-one by the store connector, within the widest
+    window), was created inside the grouping window after it (AEGIS r3 F3: the paid match follows the grouping window,
+    so it follows the age limit too). A hand-built record with ``same_items_paid_at`` is judged the same way."""
     paid = p.same_items_paid_at
-    return paid is not None and paid <= p.placed_at + timedelta(days=rules.reorder_window_days)
+    return paid is not None and paid <= p.placed_at + window
+
+
+def _maybe_paid(p: OrderPaymentState, window: timedelta) -> bool:
+    """AEGIS r3 F2 (Andre's ruling): an order in which money moved and that may share an item with this attempt was
+    created within the grouping window of it, before or after (it may be this purchase, paid)."""
+    paid = p.shared_item_paid_at
+    return paid is not None and abs(paid - p.placed_at) <= window
 
 
 def _due(p: OrderPaymentState, as_of: datetime, rules: FailedPaymentRules) -> bool:
@@ -201,13 +211,15 @@ class _Pick:
     figure: bool                 # rep is a capturable authorization: the intent's figure is its amount
     open_auths: int              # uncaptured authorizations in the intent not completed by a paid order (any age)
     completed: int               # attempts of the intent a paid order completed
+    maybe_paid: bool = False     # AEGIS r3 F2: an order in which money moved may share an item, inside the window
     same_cart_as: str | None = None   # an earlier intent with a figure that may be the same cart (review item)
 
 
-def _pick(members: list[OrderPaymentState], as_of: datetime, rules: FailedPaymentRules) -> _Pick | None:
+def _pick(members: list[OrderPaymentState], as_of: datetime, rules: FailedPaymentRules,
+          window: timedelta) -> _Pick | None:
     """The intent's representative: the largest capturable authorization (newest on a tie); else the newest attempt
     that is due under its own rule; else None (nothing is due yet). Completed attempts are never representatives."""
-    open_ = [m for m in members if not _completed(m, rules)]
+    open_ = [m for m in members if not _completed(m, window)]
     capturable = [m for m in open_ if _capturable(m, as_of, rules)]
     if capturable:
         rep = max(capturable, key=lambda m: (m.merchandise_net_usd, _order_key(m)))
@@ -218,22 +230,34 @@ def _pick(members: list[OrderPaymentState], as_of: datetime, rules: FailedPaymen
         rep = max(due, key=_order_key)
     return _Pick(rep=rep, members=members, figure=bool(capturable),
                  open_auths=sum(1 for m in open_ if m.financial_status == PaymentState.AUTHORIZED),
-                 completed=len(members) - len(open_))
+                 completed=len(members) - len(open_), maybe_paid=any(_maybe_paid(m, window) for m in members))
 
 
-def _mark_same_cart(picks: list[_Pick], window: timedelta) -> None:
-    """Review item (mixed items / changed price): an intent with a figure that starts within ``window`` of the end of
-    an EARLIER intent with a figure sharing any sku may be the same cart; it is marked so its figure is ESTIMATED.
-    The earliest keeps its class, so the OBSERVED column never holds two figures for one purchase."""
-    latest_end: dict[str, tuple[datetime, str]] = {}
+def _mark_same_cart(picks: list[_Pick]) -> None:
+    """Review item (mixed items / changed price) and AEGIS r3 F1 (items without a sku): an intent with a figure that
+    may share an item with an EARLIER intent with a figure (a shared sku, or an item without a sku on either side) may
+    be the same cart; it is marked so its figure is ESTIMATED. The earliest keeps its class, so the OBSERVED column
+    never holds two figures for one purchase.
+
+    No time test is needed (MUT-I-02, AEGIS r3 side note): every intent with a figure is reported by a capturable
+    authorization, aged between authorized_min_age_days (>= 1) and authorized_observed_max_age_days, so a later
+    intent's start (at or before its own representative) is at most max_age - min_age days after an earlier intent's
+    end (at or after its representative), which is always inside the grouping window max(7, max_age). The former
+    comparison with the window could never be false; it was removed rather than kept as a test nothing can fail.
+    The earlier intent named is, as before, the latest-ending one holding the first of this intent's sku keys that an
+    earlier one holds; failing that (an item without a sku on one side only), the latest-ending one."""
+    latest_end: dict[str, tuple[datetime, str]] = {}    # sku key -> (end of the latest such intent, its order id)
     for pick in sorted((p for p in picks if p.figure), key=lambda p: _order_key(p.members[0])):
-        start, end = pick.members[0].placed_at, pick.members[-1].placed_at
-        for sku in pick.rep.sku_keys:
-            seen = latest_end.get(sku)
-            if seen is not None and start - seen[0] <= window:
-                pick.same_cart_as = seen[1]
-                break
-        for sku in pick.rep.sku_keys:
+        end = pick.members[-1].placed_at
+        keys = pick.rep.sku_keys
+        seen = next((latest_end[k] for k in keys if k in latest_end), None)
+        if seen is None and latest_end and UNKNOWN_ITEM_KEY in keys:
+            seen = max(latest_end.values(), key=lambda v: v[0])
+        elif seen is None and UNKNOWN_ITEM_KEY in latest_end and keys:
+            seen = latest_end[UNKNOWN_ITEM_KEY]
+        if seen is not None:
+            pick.same_cart_as = seen[1]
+        for sku in keys:
             if sku not in latest_end or latest_end[sku][0] < end:
                 latest_end[sku] = (end, pick.rep.order_id)
 
@@ -259,6 +283,9 @@ def _intent_text(pick: _Pick, amount: str | None, *, shown: int = 2) -> str:
                  "authorization may be its leftover; check before capturing.")
     elif pick.completed:
         text += f" A paid order of the same items completed {pick.completed} other attempt(s) of this purchase."
+    if pick.maybe_paid and amount and not pick.completed:
+        text += (" A paid or partly paid order sharing an item was placed within the grouping window: this "
+                 "authorization may already be paid for; check before capturing.")
     if pick.same_cart_as is not None and amount:
         same = pick.same_cart_as if shown else "an earlier purchase"
         text += f" May be the same cart as {same} (shares an item): estimated."
@@ -298,8 +325,8 @@ def _value(pick: _Pick) -> tuple[EvidenceClass, LabeledValue | None, tuple[str, 
     """(evidence class, labelled value, methodology) of an intent's finding; no value: the methodology is the
     no-figure one of the attempt's own state, chosen by the caller."""
     p = pick.rep
-    if pick.figure and (pick.completed or pick.same_cart_as is not None):
-        method = METHOD_AUTH_MAYBE_PAID if pick.completed else METHOD_AUTH_SAME_CART
+    if pick.figure and (pick.completed or pick.maybe_paid or pick.same_cart_as is not None):
+        method = METHOD_AUTH_MAYBE_PAID if pick.completed or pick.maybe_paid else METHOD_AUTH_SAME_CART
         return EvidenceClass.ESTIMATED, LabeledValue(amount_usd=p.merchandise_net_usd,
                                                      classification=ValueClassification.ATTRIBUTED,
                                                      confidence=DecisionConfidence.LOW), method
@@ -349,8 +376,9 @@ def detect(payments: list[OrderPaymentState], *, client_id: str, as_of: datetime
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     window = intent_window(rules)
-    picks = [pick for intent in _intents(payments, window) if (pick := _pick(intent, as_of, rules)) is not None]
-    _mark_same_cart(picks, window)
+    picks = [pick for intent in _intents(payments, window)
+             if (pick := _pick(intent, as_of, rules, window)) is not None]
+    _mark_same_cart(picks)
     position: dict[str, int] = {}
     for k, p in enumerate(payments):
         position.setdefault(p.order_id, k)
