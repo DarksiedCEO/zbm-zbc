@@ -264,6 +264,8 @@ class LeakCategory(str, Enum):
     CROSS_CHANNEL_MISATTRIBUTION_RISK = "cross_channel_misattribution_risk"
     PLATFORM_INTEGRATION_GAP = "platform_integration_gap"
     CONTRACT_PRICING_TERM_DRIFT = "contract_pricing_term_drift"
+    # Lane M, Dec 8 2026 (docs/rr/revenue-anomalies.md): a store day far from the store's own recent days
+    REVENUE_ANOMALY = "revenue_anomaly"
 
 
 class EntityType(str, Enum):

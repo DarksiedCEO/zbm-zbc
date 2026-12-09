@@ -1,0 +1,416 @@
+"""
+Agent: Revenue and Order-Volume Anomalies (docs/rr/revenue-anomalies.md)
+Single job: flag store days whose orders, net merchandise sales, average
+order value or discount share moved far from the store's own recent days
+(a robust median/MAD baseline), and days with no orders at all on a store
+that normally has orders every day.
+
+Read-only, from the store connector's per-order revenue records (built
+only when RR_STORE_REVENUE_ANOMALY_CHECKS_ENABLED=1). Deterministic: the
+scan's ``as_of`` (the snapshot's taken_at), the instant from which the read
+is complete and the store's time zone are passed in, never read from a
+clock. No model, no randomness: every rule is a fixed comparison anyone can
+recompute from the records.
+
+Evidence (ADR 0001 "Evidence class and methodology"): every finding is
+UNKNOWN with no dollar figure and cause certainty UNCERTAIN. An anomaly is
+an observation of change, not a proven loss: what the store would have sold
+on that day is not in the data, and the change can have a cause that is not
+a leak (a holiday, a launch, a planned sale). The cause text states counts
+and percentages only, never a dollar amount (the Hallucination Agent
+refuses a dollar amount without a backing figure).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, tzinfo
+from decimal import ROUND_HALF_UP, Decimal, localcontext
+from enum import Enum
+
+from zbm_schema import (
+    CauseCertainty,
+    EntityType,
+    EvidenceClass,
+    Finding,
+    LeakCategory,
+    new_finding,
+)
+from zbm_schema.revenue import RevenueAnomalyRules, RevenueOrder, RevenueStatus, resolve_timezone
+
+AGENT_ID = "revenue-anomalies-v1"
+CUSTOMER_NOT_COLLECTED = "not-collected"  # the store connector collects no customer (ADR 0020 section 6)
+DEFAULT_RULES = RevenueAnomalyRules()
+# 1 / Phi^-1(3/4): makes the median absolute deviation a consistent estimate of a normal spread.
+MAD_SCALE = Decimal("1.4826")
+# A store read covers at most 365 days of lookback (store_connector.config.HARD_MAX_LOOKBACK_DAYS); a request that
+# spans more is refused rather than walked day by day.
+MAX_DAYS = 400
+# A day whose counted orders lack an exact amount for more than this share is not judged on money (RA-1).
+MAX_INEXACT_SHARE = Decimal("0.10")
+HUNDRED = Decimal(100)
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")  # locale-independent
+ZERO = Decimal(0)
+
+
+class Rule(str, Enum):
+    """One rule; its value is the finding's entity_id (the store-level series the rule watches)."""
+
+    REVENUE_DROP = "store-daily-net-sales"
+    ORDERS_DROP = "store-daily-orders"
+    AOV_SHIFT = "store-average-order-value"
+    ZERO_ORDERS = "store-zero-order-day"
+    DISCOUNT_SPIKE = "store-discount-share"
+
+
+METHODS: dict[Rule, tuple[str, str]] = {
+    Rule.REVENUE_DROP: (
+        "ra_net_sales_drop",
+        "RA-1. A day's net merchandise sales (sum over counted orders of line price x quantity minus the discounts "
+        "Shopify recorded) compared with the median of the previous complete store days. Flagged when it is at "
+        "least the set percentage below that median AND at least the set number of robust spreads (1.4826 x the "
+        "median absolute deviation) below it. No dollar figure: what the day would have sold is not in the data.",
+    ),
+    Rule.ORDERS_DROP: (
+        "ra_orders_drop",
+        "RA-2. A day's count of counted orders compared with the median of the previous complete store days. "
+        "Flagged when it is at least the set percentage below that median AND at least the set number of robust "
+        "spreads (1.4826 x the median absolute deviation) below it. No dollar figure.",
+    ),
+    Rule.AOV_SHIFT: (
+        "ra_aov_shift",
+        "RA-3. A day's average order value (net merchandise sales / counted orders with an exact amount) compared "
+        "with the median of the previous complete store days that had enough orders. Flagged in either direction "
+        "when it moved at least the set percentage AND at least the set number of robust spreads. No dollar figure.",
+    ),
+    Rule.ZERO_ORDERS: (
+        "ra_zero_orders",
+        "RA-4. A complete store day with no counted orders, when the store had orders on every same weekday of the "
+        "baseline (empty days just before it, the same outage, are not baseline) and its median day has at least the "
+        "set number of orders, so an empty day is very unlikely by chance. No dollar figure.",
+    ),
+    Rule.DISCOUNT_SPIKE: (
+        "ra_discount_share",
+        "RA-5. A day's discount share (recorded discounts / gross merchandise sales) compared with the median share "
+        "of the previous complete store days. Flagged when it rose at least the set number of percentage points AND "
+        "at least the set number of robust spreads. No dollar figure: a planned sale looks the same.",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class DayStats:
+    """One complete store day: counted orders, how many have an exact amount, their sums, and orders not counted."""
+
+    day: date
+    orders: int
+    exact_orders: int
+    gross: Decimal
+    discounts: Decimal
+    not_counted: int
+
+    @property
+    def net(self) -> Decimal:
+        return self.gross - self.discounts
+
+    @property
+    def aov(self) -> Decimal | None:
+        return self.net / self.exact_orders if self.exact_orders else None
+
+    @property
+    def share(self) -> Decimal | None:
+        return self.discounts / self.gross if self.gross > 0 else None
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """One metric over the baseline days that have it: its median, and the centre and robust spread (1.4826 x the
+    median absolute deviation) of the scale the z-score is taken on (natural log for sales, orders and average
+    order value, whose day-to-day changes are multiplicative; plain for the discount share, a proportion)."""
+
+    median: Decimal
+    centre: Decimal
+    spread: Decimal
+    days: int
+    log: bool
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One rule firing on one day."""
+
+    rule: Rule
+    up: bool
+    day: DayStats
+    value: Decimal
+    base: Baseline
+    orders_median: Decimal
+    baseline_days: int
+
+
+def _median(values: list[Decimal]) -> Decimal:
+    s = sorted(values)
+    mid = len(s) // 2
+    return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2
+
+
+def _baseline(values: list[Decimal], *, log: bool) -> Baseline:
+    """The baseline of ``values``; on the log scale only positive values can take part (the caller checks how many
+    did)."""
+    used = [v for v in values if v > 0] if log else list(values)
+    scaled = [v.ln() for v in used] if log else used
+    centre = _median(scaled) if scaled else ZERO
+    spread = MAD_SCALE * _median([abs(v - centre) for v in scaled]) if scaled else ZERO
+    return Baseline(median=_median(used) if used else ZERO, centre=centre, spread=spread, days=len(used), log=log)
+
+
+def _z(value: Decimal, base: Baseline) -> Decimal | None:
+    """The robust z-score of ``value``; None when the spread is zero, or (log scale) the value is not positive
+    (infinitely far below any positive baseline)."""
+    if base.spread == 0 or (base.log and value <= 0):
+        return None
+    return ((value.ln() if base.log else value) - base.centre) / base.spread
+
+
+def _far(value: Decimal, base: Baseline, z_tenths: int) -> bool:
+    """At least z robust spreads from the centre. A zero spread (the baseline did not vary) leaves the decision to the
+    percentage threshold alone; a value of zero is beyond any log-scale threshold."""
+    z = _z(value, base)
+    return z is None or abs(z) * 10 >= z_tenths
+
+
+def _first_day(complete_from: datetime, tz: tzinfo) -> date:
+    local = complete_from.astimezone(tz)
+    return local.date() if local.time() == time(0) else local.date() + timedelta(days=1)
+
+
+def _unique(orders: list[RevenueOrder]) -> list[RevenueOrder]:
+    """One record per order id; an exact repeat is dropped, two different records under one id are refused."""
+    by_id: dict[str, RevenueOrder] = {}
+    for o in orders:
+        prior = by_id.setdefault(o.order_id, o)
+        if prior != o:
+            raise ValueError(f"two different records share order_id {o.order_id[:64]}")
+    return list(by_id.values())
+
+
+def build_days(orders: list[RevenueOrder], *, as_of: datetime, complete_from: datetime, tz: tzinfo) -> list[DayStats]:
+    """Every complete store day from the first full day after ``complete_from`` to the day before ``as_of`` (store
+    time), including days with no orders. Orders on partial days are not used."""
+    first = _first_day(complete_from, tz)
+    last = as_of.astimezone(tz).date() - timedelta(days=1)
+    if last < first:
+        return []
+    if (last - first).days >= MAX_DAYS:
+        raise ValueError(f"the read spans more than {MAX_DAYS} days")
+    acc = {first + timedelta(days=i): [0, 0, Decimal("0.00"), Decimal("0.00"), 0]
+           for i in range((last - first).days + 1)}
+    for o in orders:
+        if o.placed_at < complete_from or o.placed_at >= as_of:
+            continue
+        slot = acc.get(o.placed_at.astimezone(tz).date())
+        if slot is None:
+            continue
+        if o.status != RevenueStatus.COUNTED:
+            slot[4] += 1
+            continue
+        slot[0] += 1
+        if o.merchandise_gross_usd is not None:
+            slot[1] += 1
+            slot[2] += o.merchandise_gross_usd
+            slot[3] += o.discounts_usd
+    return [DayStats(day=d, orders=a[0], exact_orders=a[1], gross=a[2], discounts=a[3], not_counted=a[4])
+            for d, a in sorted(acc.items())]
+
+
+def _drop(rule: Rule, d: DayStats, value: Decimal, history: list[Decimal], om: Decimal,
+          rules: RevenueAnomalyRules, k: int) -> Hit | None:
+    base = _baseline(history, log=True)
+    if base.days < rules.min_baseline_days or value * 100 > base.median * (100 - rules.drop_min_percent):
+        return None
+    if not _far(value, base, rules.z_threshold_tenths):
+        return None
+    return Hit(rule, False, d, value, base, om, k)
+
+
+def _aov(d: DayStats, prior: list[DayStats], om: Decimal, rules: RevenueAnomalyRules, k: int) -> Hit | None:
+    if d.exact_orders < rules.aov_min_orders or om < rules.aov_min_orders:
+        return None
+    history = [b.aov for b in prior if b.exact_orders >= rules.aov_min_orders]
+    if len(history) < rules.min_baseline_days:
+        return None
+    base = _baseline(history, log=True)
+    value = d.aov
+    if base.days < rules.min_baseline_days:
+        return None
+    if abs(value - base.median) * 100 < base.median * rules.aov_min_change_percent:
+        return None
+    if not _far(value, base, rules.z_threshold_tenths):
+        return None
+    return Hit(Rule.AOV_SHIFT, value > base.median, d, value, base, om, k)
+
+
+def _discount(d: DayStats, prior: list[DayStats], om: Decimal, rules: RevenueAnomalyRules, k: int) -> Hit | None:
+    if d.share is None or d.exact_orders < rules.min_baseline_median_orders:
+        return None
+    history = [b.share for b in prior if b.share is not None]
+    if len(history) < rules.min_baseline_days:
+        return None
+    base = _baseline(history, log=False)
+    if (d.share - base.median) * 100 < rules.discount_share_min_increase_points:
+        return None
+    if not _far(d.share, base, rules.z_threshold_tenths):
+        return None
+    return Hit(Rule.DISCOUNT_SPIKE, True, d, d.share, base, om, k)
+
+
+def _zero(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules) -> Hit | None:
+    """RA-4 on a day with no counted orders. The empty days just before it (the same outage) are not its baseline;
+    the store must have had orders on every earlier same weekday of the baseline (a store closed on Sundays is never
+    flagged on a Sunday) and a median day busy enough that an empty day is very unlikely by chance."""
+    run_free = list(prior)
+    while run_free and run_free[-1].orders == 0:
+        run_free.pop()
+    if len(run_free) < rules.min_baseline_days:
+        return None
+    counts = [Decimal(b.orders) for b in run_free]
+    om = _median(counts)
+    same = [b for b in run_free if b.day.weekday() == d.day.weekday()]
+    if om < rules.zero_min_baseline_median_orders or not same or any(b.orders == 0 for b in same):
+        return None
+    return Hit(Rule.ZERO_ORDERS, False, d, ZERO, _baseline(counts, log=False), om, len(run_free))
+
+
+def _hits_for_day(d: DayStats, prior: list[DayStats], rules: RevenueAnomalyRules) -> list[Hit]:
+    """Every rule that fires on ``d`` against ``prior`` (its baseline days, oldest first)."""
+    if d.orders == 0:
+        zero = _zero(d, prior, rules)
+        return [zero] if zero else []   # no orders: no average or share exists, and a drop would restate RA-4
+    k = len(prior)
+    counts = [Decimal(b.orders) for b in prior]
+    om = _median(counts)
+    if om < rules.min_baseline_median_orders:
+        return []      # a low-volume store: chance alone moves its days by more than any threshold here
+    hits = [_drop(Rule.ORDERS_DROP, d, Decimal(d.orders), counts, om, rules, k)]
+    if (d.orders - d.exact_orders) <= MAX_INEXACT_SHARE * d.orders:
+        hits.append(_drop(Rule.REVENUE_DROP, d, d.net, [b.net for b in prior], om, rules, k))
+    hits.append(_aov(d, prior, om, rules, k))
+    hits.append(_discount(d, prior, om, rules, k))
+    return [h for h in hits if h is not None]
+
+
+def _episodes(hits: list[Hit]) -> list[list[Hit]]:
+    """Hits of one rule and direction on consecutive store days, as one episode each."""
+    out: list[list[Hit]] = []
+    for h in sorted(hits, key=lambda h: (h.rule.value, h.up, h.day.day)):
+        last = out[-1][-1] if out else None
+        if last and (last.rule, last.up) == (h.rule, h.up) and h.day.day == last.day.day + timedelta(days=1):
+            out[-1].append(h)
+        else:
+            out.append([h])
+    return out
+
+
+def _pct(numerator: Decimal, denominator: Decimal) -> str:
+    return str((numerator * HUNDRED / denominator).quantize(Decimal(1), ROUND_HALF_UP))
+
+
+def _num(v: Decimal) -> str:
+    """A count or a median of counts: whole numbers without decimals, halves as .5."""
+    q = v.quantize(Decimal("0.1"), ROUND_HALF_UP)
+    return str(q.to_integral_value()) if q == q.to_integral_value() else str(q)
+
+
+def _z_text(h: Hit, rules: RevenueAnomalyRules) -> str:
+    threshold = Decimal(rules.z_threshold_tenths) / 10
+    if h.base.spread == 0:
+        return "the baseline days did not vary, so the percentage threshold alone decided"
+    z = _z(h.value, h.base)
+    if z is None:
+        return "zero is beyond any log-scale threshold"
+    scale = " on a log scale" if h.base.log else ""
+    return f"robust z-score{scale} {z.quantize(Decimal('0.1'), ROUND_HALF_UP)}, threshold {threshold}"
+
+
+def _worst(ep: list[Hit]) -> Hit:
+    return max(ep, key=lambda h: (abs(h.value - h.base.median) / h.base.median if h.base.median else ZERO,
+                                  -h.day.day.toordinal()))
+
+
+def _span(ep: list[Hit]) -> str:
+    a, b = ep[0].day.day.isoformat(), ep[-1].day.day.isoformat()
+    return a if len(ep) == 1 else f"{a} to {b} ({len(ep)} days)"
+
+
+def _observation(ep: list[Hit], rules: RevenueAnomalyRules) -> str:
+    h = _worst(ep)
+    w, k, om = h.day.day.isoformat(), h.baseline_days, _num(h.orders_median)
+    if h.rule == Rule.ZERO_ORDERS:
+        skipped = sum(x.day.not_counted for x in ep)
+        weekday = WEEKDAYS[ep[0].day.day.weekday()]
+        return (f"No counted orders on {_span(ep)}, although the store had orders on every {weekday} of the "
+                f"previous {k} complete store days (median {om} orders a day). Orders placed on the empty days but "
+                f"not counted (cancelled, payment not completed, other currency or unknown status): {skipped}.")
+    ratio, zt = _pct(h.value, h.base.median), _z_text(h, rules)
+    if h.rule == Rule.ORDERS_DROP:
+        return (f"Orders fell on {_span(ep)}: on {w} the store had {h.day.orders} counted orders against a median of "
+                f"{om} over the previous {k} complete store days ({ratio}% of the median; {zt}).")
+    if h.rule == Rule.REVENUE_DROP:
+        return (f"Net merchandise sales (line prices minus recorded discounts, before tax and shipping) fell on "
+                f"{_span(ep)}: on {w} they were {ratio}% of the median of the previous {k} complete store days "
+                f"({zt}). Counted orders that day: {h.day.orders}, against a median of {om}.")
+    if h.rule == Rule.AOV_SHIFT:
+        way = "rose" if h.up else "fell"
+        return (f"Average order value {way} on {_span(ep)}: on {w} it was {ratio}% of the median of the "
+                f"{h.base.days} previous store days with at least {rules.aov_min_orders} orders ({zt}); "
+                f"{h.day.exact_orders} orders that day. A fall can mean a price or discount error; a rise, unusually "
+                f"large baskets or a price change.")
+    points = ((h.value - h.base.median) * HUNDRED).quantize(Decimal(1), ROUND_HALF_UP)
+    return (f"Discount share rose on {_span(ep)}: on {w} discounts took {_pct(h.value, Decimal(1))}% of gross "
+            f"merchandise sales, against a median of {_pct(h.base.median, Decimal(1))}% over the previous "
+            f"{h.base.days} store days with sales (up {points} points; {zt}). {h.day.exact_orders} orders that day.")
+
+
+def _finding(ep: list[Hit], *, client_id: str, tz_name: str, rules: RevenueAnomalyRules) -> Finding:
+    rule = ep[0].rule
+    method_id, method = METHODS[rule]
+    cause = (_observation(ep, rules) + f" Days are store days in {tz_name}. This is a change against the store's own "
+             "recent days, not a measured loss: its cause is not in the data (a holiday, launch, sale, outage or "
+             "tracking change can do this), so no amount is claimed.")
+    return new_finding(
+        client_id=client_id,
+        agent_id=AGENT_ID,
+        leak_category=LeakCategory.REVENUE_ANOMALY,
+        entity_type=EntityType.PLATFORM,
+        entity_id=rule.value,
+        period_label=ep[0].day.day.isoformat(),
+        customer_id=CUSTOMER_NOT_COLLECTED,
+        cause_certainty=CauseCertainty.UNCERTAIN,
+        cause_description=cause,
+        recoverable_value=None,
+        evidence_class=EvidenceClass.UNKNOWN,
+        methodology_id=method_id,
+        methodology=method,
+    )
+
+
+def detect(orders: list[RevenueOrder], *, client_id: str, as_of: datetime, complete_from: datetime,
+           store_timezone: str, rules: RevenueAnomalyRules = DEFAULT_RULES) -> list[Finding]:
+    """Findings for the anomalous store days in the read (docs/rr/revenue-anomalies.md). One finding per episode:
+    consecutive days on which one rule fired in one direction."""
+    for name, t in (("as_of", as_of), ("complete_from", complete_from)):
+        if t.tzinfo is None or t.utcoffset() is None:
+            raise ValueError(f"{name} must be timezone-aware")
+    if complete_from > as_of:
+        raise ValueError("complete_from is after as_of")
+    tz = resolve_timezone(store_timezone)
+    if tz is None:
+        raise ValueError("store_timezone is not a time zone this service can resolve")
+    with localcontext() as ctx:
+        ctx.prec = 50          # money sums are at most 21 digits; ratios keep 50 significant digits
+        days = build_days(_unique(orders), as_of=as_of, complete_from=complete_from, tz=tz)
+        hits: list[Hit] = []
+        for i in range(rules.min_baseline_days, len(days)):
+            prior = days[max(0, i - rules.baseline_days):i]
+            hits += _hits_for_day(days[i], prior, rules)
+        return [_finding(ep, client_id=client_id, tz_name=store_timezone, rules=rules) for ep in _episodes(hits)]

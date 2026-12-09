@@ -23,7 +23,7 @@ from typing import Callable, TypeVar
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from agents import (
@@ -34,6 +34,7 @@ from agents import (
     discount_misuse,
     platform_integration,
     renewal_never_triggered,
+    revenue_anomalies,
     server_side_attribution,
 )
 from request_limits import body_limit_for
@@ -48,6 +49,14 @@ from fixtures_loader import (
 )
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.limits import ClientId
+from zbm_schema.revenue import (
+    DEFAULT_TIMEZONE,
+    TIMEZONE_MAX_CHARS,
+    TIMEZONE_PATTERN,
+    RevenueAnomalyRules,
+    RevenueOrder,
+    resolve_timezone,
+)
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
@@ -386,6 +395,54 @@ class SubscriptionsRequest(BaseModel):
         return value
 
 
+# docs/rr/revenue-anomalies.md: the read may span at most this long (a store read's lookback is at most 365 days).
+REVENUE_MAX_SPAN = timedelta(days=366)
+
+
+class RevenueAnomaliesRequest(BaseModel):
+    """docs/rr/revenue-anomalies.md: a store snapshot's ``revenue_orders``, the snapshot's taken_at as ``as_of``, its
+    ``coverage.revenue.complete_from`` (from when every order was read) and ``store_timezone``, and the thresholds
+    (defaults when absent)."""
+    client_id: ClientId
+    as_of: AwareDatetime
+    revenue_orders: list[RevenueOrder] = Field(max_length=MAX_BATCH_ITEMS)
+    complete_from: AwareDatetime
+    store_timezone: str = Field(default=DEFAULT_TIMEZONE, min_length=1, max_length=TIMEZONE_MAX_CHARS,
+                                pattern=TIMEZONE_PATTERN)
+    rules: RevenueAnomalyRules = RevenueAnomalyRules()
+
+    @field_validator("as_of")
+    @classmethod
+    def _as_of_not_in_the_future(cls, value: datetime) -> datetime:
+        now = datetime.now(timezone.utc)
+        if value > now + AS_OF_CLOCK_SKEW:
+            raise ValueError(
+                f"as_of is in the future ({value.isoformat()} > now {now.isoformat(timespec='seconds')} "
+                f"+ {int(AS_OF_CLOCK_SKEW.total_seconds())} s clock-skew tolerance): a day not yet over would be "
+                f"judged as complete"
+            )
+        return value
+
+    @field_validator("store_timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        if resolve_timezone(value) is None:
+            raise ValueError("store_timezone is not an IANA time zone this service can resolve")
+        return value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "RevenueAnomaliesRequest":
+        if self.complete_from > self.as_of:
+            raise ValueError("complete_from is after as_of")
+        if self.as_of - self.complete_from > REVENUE_MAX_SPAN:
+            raise ValueError(f"the read spans more than {REVENUE_MAX_SPAN.days} days")
+        seen: dict[str, RevenueOrder] = {}
+        for o in self.revenue_orders:
+            if seen.setdefault(o.order_id, o) != o:
+                raise ValueError(f"two different revenue_orders share order_id {o.order_id}")
+        return self
+
+
 class ServerSideEventsRequest(BaseModel):
     client_id: ClientId
     events: list[ServerSideAttributionEvent] = Field(max_length=MAX_BATCH_ITEMS)
@@ -427,6 +484,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/discount-misuse/detect": OrdersRequest,
     "/agents/abandoned-cart-coverage/detect": OrdersRequest,
     "/agents/renewal-never-triggered/detect": SubscriptionsRequest,
+    "/agents/revenue-anomalies/detect": RevenueAnomaliesRequest,
     "/agents/server-side-attribution/detect": ServerSideEventsRequest,
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
@@ -605,6 +663,15 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
     return _findings_json(_run_agent(
         functools.partial(renewal_never_triggered.detect, client_id=req.client_id, as_of=req.as_of),
         req.subscriptions, "subscriptions"))
+
+
+@app.post("/agents/revenue-anomalies/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_revenue_anomalies(req: RevenueAnomaliesRequest = Depends(wire_body(RevenueAnomaliesRequest))) -> Response:
+    """docs/rr/revenue-anomalies.md: anomalous store days, from a snapshot's ``revenue_orders`` records. One group:
+    the rules compare the store's days with each other, never one order with itself."""
+    detect = functools.partial(revenue_anomalies.detect, client_id=req.client_id, as_of=req.as_of,
+                               complete_from=req.complete_from, store_timezone=req.store_timezone, rules=req.rules)
+    return _findings_json(_run_agent(detect, req.revenue_orders, "revenue_orders", group_by=lambda _o: "store"))
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

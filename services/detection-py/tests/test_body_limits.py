@@ -122,6 +122,11 @@ def worst_item(field: str) -> dict:
         return {"term_id": ident(L.ID_MAX_CHARS), "client_id": TENANT_WORST, "term_type": "overage_rate",
                 "contracted_value_usd": "999999999999999.99", "actual_billed_value_usd": "999999999999999.99",
                 "period_label": ident(L.PERIOD_LABEL_MAX_CHARS)}
+    if field == "revenue_orders":
+        # Lane M (docs/rr/revenue-anomalies.md): the longest legal record carries both amounts (only a counted
+        # order has them; the longer status names have none)
+        return {"order_id": ident(L.ID_MAX_CHARS), "placed_at": DT, "status": "counted",
+                "merchandise_gross_usd": "999999999999999.99", "discounts_usd": "999999999999999.99"}
     if field == "findings":
         agent, entity, period = ident(L.AGENT_ID_MAX_CHARS), ident(L.ID_MAX_CHARS), ident(L.PERIOD_LABEL_MAX_CHARS)
         return {"finding_id": compute_finding_id(TENANT_WORST, agent, "contract_term", entity, period),
@@ -150,6 +155,9 @@ def worst_body(field: str) -> bytes:
         head: dict = {} if field == "findings" else {"client_id": TENANT_WORST}
         if field == "subscriptions":
             head["as_of"] = DT
+        if field == "revenue_orders":
+            # Lane M: the request's other required instant
+            head.update({"as_of": DT, "complete_from": DT, "store_timezone": "UTC"})
         _BODY_CACHE[field] = compact({**head, field: [worst_item(field)] * MAX_BATCH_ITEMS})
     return _BODY_CACHE[field]
 

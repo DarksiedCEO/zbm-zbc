@@ -1,0 +1,174 @@
+# Revenue and order-volume anomalies: Revenue Recovery check `revenue-anomalies-v1` (Lane M)
+
+Status: built on branch `claude/rr-leak-7-20261208`, **off by default** (`RR_STORE_REVENUE_ANOMALY_CHECKS_ENABLED=1`
+on detection-py turns it on). Read-only. No new Shopify scope and no new query field: every input below is a field
+the store connector already fetches under ADR 0020 (`read_orders`, optionally `read_all_orders`), in `ORDERS_QUERY`
+(`services/detection-py/src/store_connector/shopify_models.py`). Deterministic rules, no machine learning, no
+randomness, no clock read inside the check.
+
+Code: `src/store_connector/revenue.py` (snapshot records), `src/zbm_schema/revenue.py` (record, rules, time zones),
+`src/agents/revenue_anomalies.py` (the rules), route `POST /agents/revenue-anomalies/detect` (`src/api.py`), report
+rows in `src/rr_report.py`. Wiring: `docs/rr/wiring-lane-m.md`.
+
+## What an anomaly is, and what it is not
+
+An anomaly here is an **observation of change**: a store day whose numbers sit far from the store's own recent days.
+It is not a proven loss. What the store would have sold on that day is not in the data, and the same change can come
+from causes that are not leaks (a holiday, a product launch, a planned sale, an ad campaign ending, a tracking change).
+So every finding is:
+
+- `evidence_class` **UNKNOWN**, `recoverable_value` **null**: no dollar figure is attached, ever;
+- `cause_certainty` **UNCERTAIN**: the check names the change, not its cause;
+- written with counts and percentages only. The cause text never states a dollar amount (the Hallucination Agent,
+  `safety/hallucination_check.py`, refuses a dollar amount in a finding without a backing figure), and the report
+  never projects the check to a year (there is no figure to project).
+
+A dollar figure would need a counterfactual ("what this day would have sold"), which is a model, not an observation:
+it would be MODELED at best, and no MODELED figure is produced. If Andre later wants one, the honest form is a
+MODELED range ("median day minus this day"), labelled as such; that is a decision for him, not built.
+
+## Inputs (all already fetched)
+
+| Field (Admin GraphQL `Order`, API 2026-10) | Used for |
+|---|---|
+| `legacyResourceId` | the record's id, `shopify-order-<id>`; the first copy of an id in a read is the order (as in `translate`) |
+| `createdAt` | which store day the order falls on |
+| `test` | test orders are dropped (counted in `left_out.test_order`) |
+| `cancelledAt` | cancelled orders are recorded as `cancelled`, not counted |
+| `currencyCode` | non-USD orders are recorded as `not_usd`, not counted (Revenue Recovery is USD-only) |
+| `displayFinancialStatus` | `EXPIRED`, `VOIDED` -> `not_paid` (the sale never completed), absent -> `no_status`; every other status counts |
+| `lineItems { quantity originalUnitPriceSet }`, `pageInfo.hasNextPage` | gross merchandise amount = sum of original unit price x ordered quantity |
+| `totalDiscountsSet` | the discounts Shopify recorded on the order |
+| `edited` | an edited order counts as an order but gets no amount (its quantities may not be what was ordered) |
+
+**Definition of a counted order**: not a test, not cancelled, USD, and a financial status other than `EXPIRED`,
+`VOIDED` or absent. `PAID`, `PARTIALLY_PAID`, `PENDING`, `AUTHORIZED`, `PARTIALLY_REFUNDED` and `REFUNDED` all count:
+the check measures **order-time demand** on the day the order was placed. A later refund does not move an order out
+of its day (refunds are a separate signal, not this check). This differs from Shopify Analytics "total sales" (which
+nets returns and adds shipping and tax): numbers here will not match that dashboard, by design.
+
+**Exact amount**: a counted order gets `merchandise_gross_usd` and `discounts_usd` only when every line price is USD
+with at most two decimals, the lines fit in one page (50), the order is not edited, `totalDiscountsSet` is present,
+the sum stays within `MAX_MONEY`, and the discount total is not larger than the gross (a shipping discount larger than
+the merchandise). Otherwise it still counts as an order, with no amount; the reason is counted in
+`coverage.revenue.counted_without_exact_amount`.
+
+Per store day: **orders** (counted orders), **net merchandise sales** (gross minus recorded discounts over the counted
+orders with an exact amount, before tax and shipping), **average order value** (net sales / counted orders with an
+exact amount), **discount share** (recorded discounts / gross, over the same orders).
+
+## Store time zone and which days are judged
+
+- **Time zone**: day boundaries are the store's. The connector does not read the shop's time zone (that would be a
+  query change, see "Proposed"), so it comes from the connection registration: the optional `store_timezone` field
+  (an IANA name such as `America/Los_Angeles`) in the connections file Andre writes when he approves a client. Unset:
+  UTC days, and the report says "none registered: UTC". The name's form is checked when the file is read
+  (`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`, at most 64 characters: no `.`, so no path can reach the tz
+  database loader); a well-formed name the tz database cannot resolve turns only this check off for that client
+  (`coverage.agents["revenue-anomalies-v1"].covered = false` with the reason), never the whole connections file.
+- **Why it matters**: for a Los Angeles store, a UTC "day" is 17:00 to 17:00 local, so one evening's orders land on the
+  next day. The planted test shows the difference: the same store judged on UTC days produces different findings
+  (`tests/test_revenue_anomalies.py`, and the exploration in the wiring map).
+- **Daylight saving**: days come from `createdAt` converted to the zone (`zoneinfo`), so a 23-hour or 25-hour day is
+  one day. Counts are not scaled for the day's length (a 23-hour day has about 4% fewer orders, well inside every
+  threshold).
+- **Complete days only**: the read is complete from `complete_from`: the requested window start, or, when the read
+  stopped at a limit (`truncated_by`: `max_orders`, `cost_budget`, `max_pages`), the oldest order it did read. The
+  first judged day is the first whole store day at or after `complete_from`; the last is the day before the snapshot
+  time (`as_of`, the snapshot's `coverage.taken_at`). The partial first day and today are never judged: a half-read
+  day would look like a drop. Every store day in that range is listed, including days with no orders (that is what
+  makes a zero-order day visible).
+- **Span limit**: `as_of - complete_from` at most 366 days (the connector's lookback is at most 365); more is 422.
+
+## Baseline (robust, deterministic)
+
+For each judged day D, the baseline is the previous `baseline_days` (default 28) complete store days, oldest first.
+No day is judged with fewer than `min_baseline_days` (default 14) baseline days: **minimum-history guard** (with the
+default 60-day lookback that leaves about 45 judged days).
+
+- **Centre**: the median. **Spread**: 1.4826 x the median absolute deviation (MAD): the robust stand-in for a standard
+  deviation (1.4826 makes it consistent for normally distributed data). One wild day in the baseline moves neither.
+- **Scale**: orders, net sales and average order value change multiplicatively (a busy day is busier in proportion),
+  and are bounded at zero, so their z-score is taken on the **natural log** of the values (baseline days with a zero
+  value take no part there). Measured on the planted fixture: on the plain scale a store whose daily sales vary by
+  about 30% can never reach z 3.5 even at a 100% drop (the median is under 3.5 spreads from zero); on the log scale a
+  drop to 20% of normal is z about -8. A value of zero on a log scale is beyond any threshold. The discount share is
+  a proportion and is compared on its plain scale.
+- **Robust z-score**: `(value - centre) / spread` on that scale. When the spread is zero (the baseline did not vary),
+  the percentage threshold alone decides and the text says so.
+- **Two thresholds, both required** (except RA-4): the change must be material (a percentage) AND unusual for this
+  store (the z-score). The percentage alone would flag every routine swing of a small store; the z-score alone would
+  flag tiny moves of a very steady one.
+- **Episodes**: consecutive days on which one rule fired in one direction are one finding (`period_label` = the first
+  day; the text names the whole run and the most extreme day). A three-day outage is one finding, not three.
+
+All arithmetic is `Decimal` (money sums exact in cents; ratios and logs at 50 significant digits).
+
+## Rules
+
+| Rule | Finding `entity_id` / `methodology_id` | Fires on day D when | Guards |
+|---|---|---|---|
+| RA-1 net sales drop | `store-daily-net-sales` / `ra_net_sales_drop` | net sales <= median x (100 - `drop_min_percent`)% AND log z <= -`z` | baseline median orders >= `min_baseline_median_orders`; at least `min_baseline_days` baseline days with sales; D has at most 10% of its counted orders without an exact amount |
+| RA-2 orders drop | `store-daily-orders` / `ra_orders_drop` | orders <= median x (100 - `drop_min_percent`)% AND log z <= -`z` | baseline median orders >= `min_baseline_median_orders` |
+| RA-3 average order value shift (both ways) | `store-average-order-value` / `ra_aov_shift` | AOV moved >= `aov_min_change_percent`% from the median AND log abs z >= `z` | D has >= `aov_min_orders` exact orders; baseline median orders >= `aov_min_orders`; baseline = days with >= `aov_min_orders` exact orders, at least `min_baseline_days` of them |
+| RA-4 zero orders on a normally active day | `store-zero-order-day` / `ra_zero_orders` | no counted orders on D | the empty days just before D (the same outage) are not baseline; at least `min_baseline_days` remain; the store had orders on **every same weekday** in them; their median day >= `zero_min_baseline_median_orders` orders. RA-1/2/3/5 are not evaluated on an empty day |
+| RA-5 discount share spike | `store-discount-share` / `ra_discount_share` | share >= median + `discount_share_min_increase_points` points AND z >= `z` | D has gross sales and >= `min_baseline_median_orders` exact orders; baseline median orders >= that; at least `min_baseline_days` baseline days with sales |
+
+Revenue and order **spikes** are not reported: a busy day is not a leak. An AOV rise is reported (RA-3 is two-way, as
+asked) because unusually large baskets can be a pricing or quantity error, and the text says both readings.
+
+Every finding: `leak_category` `revenue_anomaly` (new, see Q-M1), `entity_type` `platform` (the store as a whole; no
+new entity type, so orchestrator-go's ledger record check accepts it unchanged), `customer_id` `not-collected`,
+`period_label` the episode's first day (`YYYY-MM-DD`). Different rules have different `entity_id`s, so the
+correlation check never mistakes two of this check's findings for a double count.
+
+## Thresholds (request field `rules`; all integers; defaults and why)
+
+| Field | Default | Range | Why this default |
+|---|---|---|---|
+| `baseline_days` | 28 | 7-90 | four whole weeks: every weekday appears four times, so a weekly rhythm widens the spread instead of biasing the median |
+| `min_baseline_days` | 14 | 7-90, <= `baseline_days` | two whole weeks; a median of fewer days is one week's pattern |
+| `z_threshold_tenths` | 35 (3.5) | 20-100 | the cut-off Iglewicz and Hoaglin recommend for the MAD-based modified z-score (recalled, not re-checked tonight: **unverified, needs a docs check**); about 1 in 4,000 days one-sided for normal data |
+| `drop_min_percent` | 30 | 5-95 | a smaller drop is routine day-to-day for small stores (assumption from the fixture's own 15-30% swings; tune per client) |
+| `min_baseline_median_orders` | 5 | 1-100,000 | below about 5 orders a day chance alone moves a day by 30% or more (Poisson with mean 5: 3 or fewer orders about 27% of days) |
+| `aov_min_change_percent` | 25 | 5-500 | an average of 10+ orders that moved a quarter is outside normal basket mix |
+| `aov_min_orders` | 10 | 1-100,000 | an average of fewer orders is one or two baskets |
+| `zero_min_baseline_median_orders` | 8 | 1-100,000 | Poisson with mean 8 is empty on about 0.034% of days (e^-8), about 1 in 3,000 |
+| `discount_share_min_increase_points` | 10 | 1-100 | ten points of gross going to discounts is a material change for any margin |
+
+Unknown fields, out-of-range values and `min_baseline_days > baseline_days` are 422.
+
+## False positives and how each is handled
+
+| Case | Handling |
+|---|---|
+| Holidays (Thanksgiving, Christmas closures, a quiet holiday Monday) | NOT recognised: reported (a holiday drop is a real change; the text lists holidays as a possible cause). No holiday calendar is built in: which holidays matter is per store and per country. A store closed every Christmas will be flagged on it. |
+| Launches, sales, influencer spikes | spikes are not reported (RA-1/RA-2 are drops only). A planned sale raises the discount share (RA-5 fires) and may lower AOV (RA-3): stated as possible causes in the text. The day after a big launch is judged against a baseline the launch hardly moves (median). |
+| Low-volume stores | RA-1/2/3/5 need a baseline median of 5+ orders a day (AOV: 10+); RA-4 needs 8+. A store below these gets no finding at all from those rules, rather than noise. |
+| Stores closed on certain weekdays (B2B, Sunday closure) | RA-4 needs orders on every same weekday in the baseline, so a regular closed day is never flagged; the log baseline ignores the zero days. |
+| A previous outage in the baseline | the median and MAD barely move; RA-4 still fires on a later empty day of a weekday that had orders. The days of the current outage are not used as its own baseline. |
+| A sustained level change (the store got smaller) | fires for the first days, then stops once half the baseline is at the new level (about two weeks): one episode, not a daily alarm forever. |
+| Orders left out of the read (test, cancelled, voided, expired, non-USD) | not counted; an all-cancelled day can show as zero orders: RA-4's text gives how many orders were placed but not counted. |
+| Read cut short at the order cap | only days after the oldest order read are judged (`complete_from`); older days are not read, never "zero". |
+| Partial days (first day of the window, today) | never judged. |
+| Wrong or missing registered time zone | days are UTC (said in the report and in every finding); a wrong zone shifts orders across days and can make an evening look like a drop: register the zone. |
+| Daylight-saving days | one day each (23 or 25 hours), not scaled. |
+| A day's money not exact for many orders (edited orders) | RA-1 skips a day with more than 10% of counted orders without an exact amount; RA-3/RA-5 use the exact orders only. |
+
+## Proposed, not built
+
+| Signal | Why not built | What it needs |
+|---|---|---|
+| **Conversion rate** (orders / sessions) | **PROPOSED, needs a data source.** The connector reads no sessions or visits: orders alone cannot tell "fewer visitors" from "visitors stopped buying". | A sessions source: Shopify Analytics (ShopifyQL `sessions` dataset; scope believed to be `read_reports`; **unverified: needs a docs check**) or the client's web analytics. A new scope means an ADR 0020 amendment approved by Andre. |
+| The shop's own time zone | it is a field the connector does not ask for | `shop { ianaTimezone }` in `PREFLIGHT_QUERY` (a query change; believed to need no new scope; **unverified: needs a docs check**), replacing the registration field |
+| Revenue including tax and shipping, net of refunds by refund date | not fetched | `Order.currentTotalPriceSet`, `refunds { createdAt totalRefundedSet }` (query changes under `read_orders`; **unverified**) |
+| Holiday calendar | per store and country; a fixed list would be wrong for many clients | a per-client calendar in the registration, approved by Andre |
+| A MODELED dollar range for a drop | a counterfactual, not an observation | Andre's decision on whether any figure belongs on an anomaly |
+
+## Unverified (needs a docs check; no web access tonight)
+
+- The Iglewicz-Hoaglin 3.5 cut-off for the modified z-score (recalled).
+- `shop.ianaTimezone`, ShopifyQL sessions and the `read_reports` scope (recalled field and scope names).
+- That `python:3.12-slim` (detection-py's Dockerfile base) ships the tz database `zoneinfo` needs. If it does not, a
+  registered zone other than `UTC` resolves to nothing and the check reports itself NOT COVERED for that client
+  (fail closed); `UTC` works without it.

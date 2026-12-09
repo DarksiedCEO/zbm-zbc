@@ -26,6 +26,7 @@ from typing import Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from zbm_schema.limits import CLIENT_ID_PATTERN
+from zbm_schema.revenue import TIMEZONE_MAX_CHARS, TIMEZONE_PATTERN
 
 from .reasons import StoreError
 from .shop_domain import ShopDomainError, shop_handle
@@ -126,6 +127,11 @@ class Connection(_Strict):
     credential: Union[StaticTokenRef, ClientCredentialsRef] = Field(discriminator="kind")
     approval: Approval
     budget: Budget = Budget()
+    # The store's IANA time zone, for the revenue-anomaly check's day boundaries (docs/rr/revenue-anomalies.md).
+    # Optional; unset means UTC days. Only the name's form is checked here: a name the tz database cannot resolve
+    # turns that one check off for this client, never the whole connections file.
+    store_timezone: Optional[str] = Field(default=None, min_length=1, max_length=TIMEZONE_MAX_CHARS,
+                                          pattern=TIMEZONE_PATTERN)
 
     @field_validator("shop")
     @classmethod
