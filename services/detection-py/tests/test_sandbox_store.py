@@ -55,7 +55,7 @@ def gen_cli(*argv: str) -> int:
 def test_same_seed_gives_byte_identical_files(tmp_path):
     for name in ("a", "b"):
         assert gen_cli("generate", "--seed", "77", "--out", str(tmp_path / name)) == 0
-    for file in ("store.json", "history.json", "manifest.json"):
+    for file in ("store.json", "history.json", "manifest.json", "orders.json"):
         assert (tmp_path / "a" / file).read_bytes() == (tmp_path / "b" / file).read_bytes()
 
 
@@ -447,3 +447,16 @@ def test_online_store_url_only_on_visible_products(store_dir):
         assert (p["onlineStoreUrl"] is not None) == visible, p["handle"]
         if visible:
             assert p["onlineStoreUrl"] == f"https://{store['shop']['primaryDomainHost']}/products/{p['handle']}"
+
+
+def test_orders_json_loads_through_the_fixture_pool_loader(store_dir, monkeypatch):
+    import fixtures_loader
+    store, _, manifest = _load(store_dir)
+    monkeypatch.setattr(fixtures_loader, "_FIXTURES_DIR", store_dir)
+    orders = fixtures_loader.load_orders()
+    assert [o.order_id for o in orders] == [f"shopify-order-{o['legacyResourceId']}" for o in store["orders"]]
+    assert manifest["orders_sha256"] == canonical.sha256_hex((store_dir / "orders.json").read_bytes())
+    for order, node in zip(orders, store["orders"]):
+        lines = [(li["sku"], Decimal(li["originalUnitPriceSet"]["shopMoney"]["amount"]), li["quantity"])
+                 for li in node["lineItems"]["nodes"]]
+        assert [(li.sku, li.unit_price_usd, li.quantity) for li in order.line_items] == lines

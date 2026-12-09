@@ -253,6 +253,7 @@ class Manifest(_Strict):
     config: dict
     store_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     history_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    orders_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     leaks: list[LeakRecord]
     controls: list[ControlRecord]
     counts: dict[str, int]

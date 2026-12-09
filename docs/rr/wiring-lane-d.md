@@ -61,8 +61,12 @@ options, same bytes. Money is a string with two decimals (`"24.99"`), computed i
     discounts). Order line prices are each SKU's price before any planted fault.
 - `history.json` (`zbm-sandbox-history/v1`): products that were linked from a menu and then deleted. The plan needs
   them to reproduce the dead link. **A detector must not read this file**: a real store read cannot see them.
+- `orders.json`: the same orders in the shared fixture pool format (`fixtures/orders.json`, `zbm_schema.Order`,
+  each with a `_fixture_note`), produced by the store connector's own `translate()`. `fixtures_loader.load_orders()`
+  reads it when its fixtures directory points at the output directory.
 - `manifest.json` (`zbm-sandbox-manifest/v1`): ground truth for graders. **Never give it to a detector.** Holds the
-  config, the sha256 of `store.json` and `history.json`, every leak (`L001`...) with its kind, subtype, entities
+  config, the sha256 of `store.json`, `history.json` and `orders.json`, every leak (`L001`...) with its kind,
+  subtype, entities
   (gids, handles, SKUs), the objects that link to it, the affected SKUs, how many orders carried them and their
   historic revenue, every control (`C001`...) with why it is not a leak, and counts.
 
@@ -140,7 +144,7 @@ No operation has been run against any store. These are assumptions about Shopify
 CLI devtools/sandbox_store.py generate
   -> sandbox_store.generator.generate (random.Random(seed); store_connector.shopify_models.OrderNode validates
      orders; sandbox_store.models validates every file)
-  -> files: <out>/store.json, history.json, manifest.json (local disk only; no database, no ledger)
+  -> files: <out>/store.json, history.json, orders.json, manifest.json (local disk only; no database, no ledger)
   -> next: the Revenue Recovery broken-store-flow detector (the eng-leak lane) reads store.json as its fixture input;
      graders compare its findings with manifest.json (leaks must be found, controls must not be flagged)
 
