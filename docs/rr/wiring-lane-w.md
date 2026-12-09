@@ -1,0 +1,116 @@
+# Revenue Recovery, Lane W: wiring the re-check step and the report hand-off
+
+Branch `claude/rr-wiring-1-20261208` (from the RR integration head `e3f8e43`: Lanes D, A, C, B merged). Built by
+eng-wiring-1; not independently tested yet (no tester assigned). Fake data only.
+
+Closes Lane H's open seam 2 (orchestrator-go has no fix or re-check step) with a real entrypoint, and records seam 6
+(nothing hands the client report onward) as a founder decision: [report-handoff-seam.md](report-handoff-seam.md).
+
+## The re-check step
+
+```
+POST /revenue-recovery/recheck-applied-fixes?client_id=<tenant>        orchestrator-go (operator bearer token)
+  body {"findings": [...]}: the findings exactly as POST /revenue-recovery/scan returned them for the tenant
+  cmd/orchestrator/main.go limitRequests (this route's body read whole, <= 2 MiB, then handed over; every other
+                           route still discards its body) -> recheckHandler
+  -> orchestrator.RunRecheck (internal/orchestrator/recheck.go; one run at a time, else 409 + Retry-After)
+     1. checkRecheckRequest: tenant id; each finding passes the scan contract (checkFinding: this tenant, derived
+        id, fields); <= 1,000; the same id twice only with the same content                    (400 / 422)
+     2. detection-py POST /stores/snapshot (held snapshot; refusal -> 409/429/503 with its reason, nothing written);
+        coverage.taken_at must be RFC 3339; more than 500 orders (the re-check route's cap) -> 422
+     3. ledger-rust GET /ledger/verify (a chain that does not verify: nothing run or written)
+     4. ledger-rust GET /ledger/entries (one read, as RecordedFindings):
+          - applied fixes: events department rr_fix, type rr_fix_plan_applied_by_human, subject = tenant,
+            id rrx.<plan_id>.applied (Lane B; only id/type/department/subject are read, never the summary, whose
+            format Lane B is changing rrx1 -> rrx2 on its AEGIS branch)
+          - recorded findings: payload_sha256 of every rr_finding event of every COUNTED scan of the tenant
+     5. ledger: rrk.<run_id>.started (department revenue_recovery)
+     6. per applied plan, in ledger order:
+          detection-py GET /revenue-recovery/fix-plans/{plan_id}?client_id=   (Lane B: state, plan.kind, recheck_fix)
+            refusal (PLAN_STALE, PLAN_NOT_FOUND, ...)  -> skipped fix_plan_refused (code kept)
+            not the contract                            -> skipped fix_plan_out_of_contract
+            kind undo / state undone / not applied      -> skipped not_a_fix_plan / fix_undone / fix_not_applied
+          the finding: the caller's, used only if sha256(its JSON) is a payload hash a counted scan recorded for it
+            not sent                                    -> skipped finding_not_supplied
+            not what the ledger holds                   -> skipped finding_not_on_ledger (closes Lane H seam 8 here)
+          detection-py POST /revenue-recovery/recheck {client_id, finding, fix: recheck_fix unchanged,
+                                                       snapshot {snapshot_id, taken_at, client_id, orders, catalog}}
+            result (same client, finding, fix, snapshot) -> rechecked, status + reason, result kept unchanged
+            refusal (LEDGER_UNAVAILABLE, RECHECK_IN_PROGRESS, FIX_OF_ANOTHER_FINDING, ...) -> refused (code kept)
+            unreachable / other status / out of contract -> the run stops: rrk.<run_id>.aborted, 502
+          ledger: rrk.<run_id>.i.<plan_id>  rr_recheck_run_item  (subject plan_id; payload hash of the item)
+     7. ledger: rrk.<run_id>.completed (payload: hash of every item event), then GET /ledger/verify
+  storage: ledger-rust (the run's events, department revenue_recovery; each re-check's own rr_recheck event is
+           detection-py's); no process state
+  answer: run_id, snapshot_id, snapshot_taken_at, applied_fixes, items[] (fix_id, finding_id, outcome, reason, code,
+          status, recheck_id, result), ledger counts, ledger_verify. No total: each result keeps its figures per
+          evidence class.
+  next department: the items' `result` objects are exactly the re-check results `devtools/rr_report.py --rechecks`
+          reads; the report itself has no receiver (report-handoff-seam.md).
+```
+
+Idempotency: the run id is random per request (like a scan id); every event id under it is deterministic, so a
+retried append is the ledger's identical 200. Re-running on the same snapshot replays every re-check in detection-py
+(idempotent on finding, fix, snapshot) and writes a new run record. The `rrk.` prefix keeps run events out of the
+scan fold (`recorded.go` reads only `rr.<32 hex>.` ids; unit-tested).
+
+## Decisions and assumptions (stated, not asked: unattended night)
+
+1. **Why the caller sends the findings.** The re-check route needs the finding as the detector wrote it. The ledger
+   keeps only its SHA-256 and a 280-character summary (no cause, no methodology text, no customer id), and no route
+   serves a recorded finding. Rather than invent a finding store or rebuild a finding from its summary, the step
+   takes the findings the scan returned (the operator already keeps that JSON: it is the report CLI's input) and
+   accepts one only when the ledger proves a counted scan recorded exactly it. A durable finding store, if wanted,
+   is a design decision for Andre (it would change what the ledger keeps or add storage).
+2. **The fix record comes from detection-py's GET route**, not the ledger (the ledger has only its hash). On e3f8e43
+   Lane B keeps plans in process memory: after a detection-py restart the GET is `PLAN_NOT_FOUND` and the item is
+   `skipped fix_plan_refused`. Lane B's AEGIS branch (`claude/rr-fix-3-20261208`) rebuilds state from the ledger, but
+   documents that a plan whose content the held snapshot can no longer rebuild is `PLAN_STALE` for every action,
+   GET included - after a restart and a sync of the fixed store, an applied plan may read `PLAN_STALE`. That is
+   Lane B's open item; this step reports it per fix and never guesses the record.
+3. **No sync.** Like the scan, the step reads the held snapshot (`/stores/snapshot`); the sync that makes it fresh
+   (`/stores/sync`, an outbound store read) is the operator's or a scheduler's step, as for scans.
+4. **Body on one route.** The orchestrator's middleware discarded every body; it now hands this one route's body to
+   its handler, read whole and bounded (2 MiB) before the handler runs, exactly as before for the rest.
+
+## Tests (`services/orchestrator-go`)
+
+`cmd/orchestrator/recheck_run_test.go`, through the real routes and the production middleware (`limitRequests`):
+a real scan of a fake connected store records findings; Lane B applied records are put on the ledger as
+detection-py writes them; a fake detection-py answers the fix-plan read and the re-check (refusing unknown fields at
+every level, as Lane C's model does):
+
+- every applied fix found, once, for this tenant only; another tenant's record and a non-applied event type ignored;
+  fixed plan re-checked on the current snapshot (id, taken_at, client, orders, catalog unchanged); undone fix, undo
+  plan and missing finding skipped with their reasons; run recorded started / items / completed; the scan view
+  (`GET /revenue-recovery/findings`) unchanged by the run's events;
+- a finding whose content differs from what the scan recorded is never re-checked (`finding_not_on_ledger`);
+- closed-code refusals (re-check 503 LEDGER_UNAVAILABLE, plan 409 PLAN_STALE) are item outcomes, the run completes;
+- an unreadable re-check answer (500) stops the run: 502 without an address, `aborted` recorded;
+- an answer naming another fix fails the run (contract);
+- a store that is not connected: 409 NOT_CONNECTED, nothing read or written;
+- request rules: 401 (no / wrong token), 400 (no client, extra query, bad client, no body, null findings, unknown
+  field, two objects), 422 (another tenant's finding), 413 (> 2 MiB), a 100 KiB body accepted, GET 405;
+- one run at a time (409 while a run is in flight).
+
+`internal/orchestrator/recheck_test.go`: the worst-case item summary fits 280 characters; run events are not folded
+as scans; the body decoder accepts only `{"findings": [...]}`.
+
+Cross-language check (ad hoc, not committed): a body built by the Go client from real `broken_store_flows.detect`
+output validated against detection-py's real `rr_recheck.RecheckRequest` and evaluated (`not_fixed` on an unchanged
+catalog).
+
+## Open
+
+- Not run against the real detection-py and ledger-rust in one process (as Lane H seam 3). The fix-plan view and the
+  re-check result are read from fakes built from Lane B's and Lane C's code; the request body was validated against
+  the real Python model ad hoc.
+- Snapshot order cap mismatch: `/stores/snapshot` serves up to 1,000 orders, the re-check takes at most 500
+  (`rr_recheck.MAX_SNAPSHOT_ORDERS`). The step refuses a larger snapshot up front (422, nothing run or written)
+  instead of sending re-checks the route would refuse. Raising one cap or the other is Lane C's decision.
+- A run is bounded by the orchestrator's 60 s handler budget; a run cut off is recorded `aborted` and can be re-run
+  (re-checks replay).
+- Deployment: with `LEDGER_CALLERS_FILE`, orchestrator-go's caller needs `read_departments: ["rr_fix"]` to see the
+  applied records (production config, not done here).
+- No pricing / revenue inputs are sent, so ESTIMATED and MODELED give no figure in a run (Lane C's documented
+  behaviour without those inputs).

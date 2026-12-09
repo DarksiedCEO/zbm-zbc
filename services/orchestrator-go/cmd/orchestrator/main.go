@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -96,10 +97,23 @@ const (
 	// maxHeaderBytes: the request line (with its query string) and headers.
 	// Callers send a few short headers (a bearer token is < 100 bytes).
 	maxHeaderBytes = 16 << 10
-	// maxRequestBodyBytes: no route takes a request body; anything a client
-	// does send is read (up to this) and discarded before the handler runs.
+	// maxRequestBodyBytes: no route but recheckRunPath takes a request body;
+	// anything a client does send is read (up to this) and discarded before
+	// the handler runs.
 	maxRequestBodyBytes = 64 << 10
+	// maxRecheckBodyBytes: POST recheckRunPath carries the scan's findings
+	// (orchestrator.MaxRecheckFindings of them, ~1.5 KB each as detection-py
+	// writes them). Read whole, before the handler runs, like every body.
+	maxRecheckBodyBytes = 2 << 20
 )
+
+// recheckRunPath is the re-check step's route (wiring Lane W): the one route that takes a body.
+const recheckRunPath = "/revenue-recovery/recheck-applied-fixes"
+
+// keepsBody: the request whose body is handed to its handler (read whole first); every other body is discarded.
+func keepsBody(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == recheckRunPath
+}
 
 // newServer is the orchestrator's http.Server with every limit set.
 func newServer(addr string, h http.Handler) *http.Server {
@@ -122,13 +136,23 @@ func newServer(addr string, h http.Handler) *http.Server {
 // 413). The handler then gets a context bounded by handlerTimeout.
 func limitRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > maxRequestBodyBytes {
+		keep := keepsBody(r)
+		limit := int64(maxRequestBodyBytes)
+		if keep {
+			limit = maxRecheckBodyBytes
+		}
+		if r.ContentLength > limit {
 			w.Header().Set("Connection", "close")
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		var kept bytes.Buffer
+		sink := io.Discard
+		if keep {
+			sink = &kept
+		}
+		if _, err := io.Copy(sink, r.Body); err != nil {
 			w.Header().Set("Connection", "close")
 			var tooLarge *http.MaxBytesError
 			var timeout interface{ Timeout() bool }
@@ -141,6 +165,9 @@ func limitRequests(next http.Handler) http.Handler {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "could not read request body"})
 			}
 			return
+		}
+		if keep {
+			r.Body = io.NopCloser(bytes.NewReader(kept.Bytes()))
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 		defer cancel()
@@ -341,7 +368,54 @@ func newMux(orch *orchestrator.Orchestrator, orchestratorToken string, allowFixt
 	// without that binding (TestNewMux_OnlyTheOperatorCredentialIsMounted).
 	mux.HandleFunc("GET /revenue-recovery/findings", requireAuth(orchestratorToken, findingsHandler(orch, operatorFindings)))
 
+	mux.HandleFunc("POST "+recheckRunPath, requireAuth(orchestratorToken, recheckHandler(orch))) // recheckHandler
+
 	return mux
+}
+
+// recheckHandler serves POST /revenue-recovery/recheck-applied-fixes?client_id=<tenant> (wiring Lane W,
+// docs/rr/wiring-lane-w.md): re-check every fix a person recorded as applied for the tenant, on its current store
+// snapshot. Body {"findings": [...]}: the findings exactly as the scan returned them (the ledger keeps only their
+// hashes; each is used only if a counted scan of the tenant recorded that exact finding). Operator credential, like
+// the scan. client_id is required (no default tenant: the fixture pool has no
+// store and no fixes). One run at a time: a concurrent request is 409 + Retry-After and runs nothing.
+func recheckHandler(orch *orchestrator.Orchestrator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		for k, vs := range q {
+			if k != "client_id" || len(vs) != 1 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "only client_id may be given, once"})
+				return
+			}
+		}
+		if q.Get("client_id") == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "client_id is required"})
+			return
+		}
+		body, _ := io.ReadAll(r.Body) // already read whole and bounded by limitRequests
+		findings, err := orchestrator.DecodeRecheckBody(body)
+		var result *orchestrator.RecheckRunResult
+		if err == nil {
+			result, err = orch.RunRecheck(r.Context(),
+				orchestrator.RecheckRunRequest{ClientID: q.Get("client_id"), Findings: findings})
+		}
+		var reqErr *orchestrator.RequestError
+		switch {
+		case errors.Is(err, orchestrator.ErrRecheckInProgress):
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		case errors.As(err, &reqErr):
+			out := map[string]string{"error": reqErr.Msg}
+			if reqErr.Reason != "" {
+				out["reason"] = reqErr.Reason
+			}
+			writeJSON(w, reqErr.Status, out)
+		case err != nil:
+			writeUpstreamError(w, "POST "+recheckRunPath, err)
+		default:
+			writeJSON(w, http.StatusOK, result)
+		}
+	}
 }
 
 // findingsAccess is what the credential that mounts findingsHandler may read
