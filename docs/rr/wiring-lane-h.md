@@ -10,11 +10,12 @@ Merged, in order, unchanged except where noted below:
 | D | `claude/rr-sandbox-1-20261208` @ `bd19bc0` | seeded fake store generator + manifest (ground truth) |
 | A | `claude/rr-leak-1-20261208` @ `ec2abca` | catalog read path (two switches, default OFF), `broken-store-flows-v1`, detect route, report, orchestrator-go catalog step |
 | C | `claude/rr-recheck-1-20261208` @ `8d62776` | `POST /revenue-recovery/recheck` (fixed / not_fixed / recurred / inconclusive; dollars per evidence class) |
-| B | `claude/rr-fix-1-20261208` | **not merged** (in progress tonight); its seam is marked below |
+| B | `claude/rr-fix-1-20261208` @ `f183714` | dry-run fix plans, approval gate, applied record answering `recheck_fix` (merged after its tester reported no open findings) |
 
-Merge conflicts: one, `services/detection-py/src/zbm_schema/limits.py` (A's `HANDLE_PATTERN` and C's `DATE_PATTERN`
-/ `PLAIN_DECIMAL_PATTERN`): both kept, all three in `ASCII_SAFE_PATTERNS`. `api.py` and `tests/test_body_limits.py`
-merged cleanly; both sides' tests kept.
+Merge conflicts: `services/detection-py/src/zbm_schema/limits.py` (A's `HANDLE_PATTERN` and C's `DATE_PATTERN` /
+`PLAIN_DECIMAL_PATTERN`): both kept, all three in `ASCII_SAFE_PATTERNS`; `services/detection-py/src/api.py` (C's
+re-check route and B's fixer routes appended at the same place): both kept. `tests/test_body_limits.py` merged
+cleanly; every side's tests kept.
 
 ## What Lane H added
 
@@ -29,6 +30,8 @@ merged cleanly; both sides' tests kept.
      `no_catalog_in_snapshot`; same object now failing another check -> `inconclusive` `entity_has_another_leak`.
    `LeakCategory.BROKEN_STORE_FLOW` already came with Lane A. Pricing: RR-P3 has no class for broken store flows
    (Q-A1), so ESTIMATED gives no figure; MODELED (RR-P2) works for any fix when `revenue` is given.
+   A snapshot with a catalog must carry its `client_id` (as `/stores/snapshot` gives it) and it must be the
+   request's client, else 422 (tester finding LH-T1: another tenant's catalog could otherwise prove a fix).
    Body limit of the re-check route: 21 -> 25 MiB (computed from the model; the catalog is up to 500 products).
 2. **Re-check results in the client report** (`src/rr_report.py`, `devtools/rr_report.py --rechecks FILE`):
    `build_report(scan, rechecks=None)`; with re-checks, a `rechecks` list and a "Re-checks after fixes" section: status
@@ -84,16 +87,23 @@ With the default generator (seed 4242): 9 planted leaks, 6 found exactly (L001-L
 4. Grade (fake data only)
    CLI devtools/sandbox_store.py grade --store DIR --findings SCAN.json -> sandbox_store.grade.grade
 
-5. Fix (dry run; ZBM never writes to a store, ADR 0020)
-   LANE B SEAM: Lane B's POST /revenue-recovery/fix-plans -> /approve (X-Andre-Approval-Token) -> person applies in
-   the admin -> POST /revenue-recovery/fix-plans/applied answers `recheck_fix`, which has exactly Lane C's FixRecord
-   shape. Until Lane B is merged the record is supplied directly (tests: human_applied_fix in
-   test_rr_integration_e2e.py, marked LANE B SEAM).
+5. Fix (dry run; ZBM never writes to a store, ADR 0020)                                   (Lane B)
+   POST /revenue-recovery/fix-plans {client_id, finding_id}            -> decision plan (state draft)
+   POST /revenue-recovery/fix-plans {..., choices: {s1: <option>}}     -> change plan (state ready)
+     -> rr_fix.service.FixPlanService -> api._HeldSnapshots -> STORE.snapshot (held snapshot, no outbound call)
+        -> agents.broken_store_flows.detect (the finding must still be produced) -> rr_fix.plan
+   POST /revenue-recovery/fix-plans/approve  (X-Andre-Approval-Token; secret from RR_FIX_APPROVAL_TOKEN_FILE)
+   a person makes the plan's changes in the store's admin
+   POST /revenue-recovery/fix-plans/applied  (approval token)          -> recheck_fix (Lane C FixRecord shape)
+     storage: ledger-rust (department rr_fix: created / approved / applied_by_human); plans in process memory
+   Findings with no automatable option (zero price, dead link to a deleted product, restock): a person decides and
+   records the hand-applied fix in the same FixRecord shape (tests: human_applied_fix).
 
 6. Later store read: as 2, at a later time (the store as the person left it)
 
 7. Re-check
-   POST /revenue-recovery/recheck {client_id, finding, fix, snapshot{snapshot_id, taken_at, orders, catalog}}
+   POST /revenue-recovery/recheck {client_id, finding, fix, snapshot{snapshot_id, taken_at, client_id, orders,
+                                  catalog}}
      -> rr_recheck.RecheckService.run (idempotent on finding/fix/snapshot; in-flight lock; caps)
      -> rr_recheck.evaluate -> REDETECTORS["broken-store-flows-v1"] -> agents.broken_store_flows.detect
      -> dollar_range (ESTIMATED) / recovery_reconciler (MODELED) when their inputs are given
@@ -118,7 +128,13 @@ Shopify transport, in-memory ledgers, Compliance ALLOW.
 
 - scan of the generated store == manifest (6 found, 3 expected misses with reasons, no control, nothing else);
   the grader fails when a leak is dropped or a control is flagged;
-- fixed: the zero-price finding, human-applied fix record, later store regenerated with `--repair L003` -> `fixed`,
+- through Lane B's routes (plan -> choice -> approve -> a person applies the plan to the store, simulated by
+  `tests/_sandbox_admin.apply_by_hand`, which refuses a change whose current value the store does not show ->
+  applied -> `recheck_fix`): `set_status_active` (draft-product link), `allow_backorder` (both sold-out subtypes),
+  `unpublish_product` -> `fixed`, and the report names the plan as the fix; recorded applied but store unchanged ->
+  `not_fixed`; fixed then set back -> `recurred`; zero-price and deleted-product findings offer no automatable
+  option;
+- fixed (person's decision): the zero-price finding, human-applied fix record, later store regenerated with `--repair L003` -> `fixed`,
   ledger event, the later scan grades exact on the repaired manifest, the report CLI shows the re-check per class;
 - not fixed: later store unchanged -> `not_fixed` with catalog evidence; report says so;
 - recurred: fixed on a repaired snapshot, then the planted store again later -> `recurred`, naming the fixed snapshot;
@@ -129,11 +145,12 @@ Shopify transport, in-memory ledgers, Compliance ALLOW.
 
 ## Seams still open
 
-1. **Lane B** (fix plans + approval gate) not merged; plug-in point above. Its branch contains Lane A unchanged, so the
-   merge should touch only Lane B's own files plus `api.py`'s route table.
-2. **orchestrator-go has no re-check step.** A scheduled re-check needs a fix store (which finding, which fix, applied
-   when) that only Lane B provides; adding the step before that would invent one. Not small, so not done: the route is
-   called directly (by an operator or, later, by a scheduler that reads Lane B's applied records).
+1. **Lane B's unverified operations** (`productUpdate`, `productVariantsBulkUpdate`, and that `availableForSale`
+   turns true after DENY -> CONTINUE) stay unverified: the test's `apply_by_hand` assumes the generator's rule
+   (untracked, in stock or CONTINUE = available), not Shopify's documented behaviour.
+2. **orchestrator-go has no fix or re-check step.** A scheduled re-check needs the applied records Lane B keeps in
+   detection-py process memory (no list route, lost on restart); adding the step would need a durable fix store and
+   a route to list applied fixes. Not small, so not done: the routes are called directly (operator), in this order.
 3. **orchestrator-go is not run against the real detection-py in one process.** Its catalog step is tested with a
    fake detection-py (`store_catalog_scan_test.go`); the Python test drives the same routes in the same order.
 4. **Expected misses** (table above): closing them needs the catalog read to request more (publications, selling-plan
