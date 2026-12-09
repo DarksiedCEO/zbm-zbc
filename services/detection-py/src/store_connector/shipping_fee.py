@@ -138,9 +138,9 @@ def translate_shipping_fee(nodes: list) -> tuple[list[ShipFeeOrderRecord], dict]
 
 
 def coverage_entry(rules: ShippingFeeRules) -> dict:
-    """The coverage note's row for this check: covered only when at least one rule is configured for the client."""
+    """The coverage note's row for this check. The service reads shipping-fee records only for a client with at least
+    one rule configured; rules with none are a caller error."""
     ran = rules.configured()
     if not ran:
-        return {"covered": False, "why": "no shipping floor, free-shipping threshold or reference rate is set for this "
-                                         "client, so no shipping or FX rule ran; " + NOT_CHECKED}
+        raise ValueError("no shipping-fee rule is configured: the check is not run for this client")
     return {"covered": True, "why": "; ".join(RULE_WHY[r] for r in ran) + "; " + NOT_CHECKED}

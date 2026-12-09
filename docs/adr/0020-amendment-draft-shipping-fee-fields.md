@@ -9,8 +9,9 @@ approved today (a test pins its SHA-256).
 ### Section 4 "GraphQL Admin API only, read-only"
 
 A second form of the orders query, `ORDERS_QUERY_SHIPPING_FEE` (`store_connector/shopify_models.py`), sent instead of
-`ORDERS_QUERY` only when detection-py runs with `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1`. It is today's query with
-three more selections on each order:
+`ORDERS_QUERY` only when detection-py runs with `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1` AND the client's connection
+entry configures at least one shipping-fee rule (two switches, both default off). It is today's query with three more
+selections on each order:
 
 - `presentmentCurrencyCode`
 - `totalPriceSet { shopMoney { amount currencyCode } presentmentMoney { amount currencyCode } }`
@@ -44,8 +45,8 @@ snapshot.
 
 ### Section 8 "The scan" — one more agent
 
-`shipping-fee-leaks-v1` runs on a store scan only when the snapshot carries shipping-fee records. Listed as covered
-only when at least one rule is configured.
+`shipping-fee-leaks-v1` runs on a store scan only when the snapshot carries shipping-fee records, i.e. only for a
+client with both switches on; it is then listed as covered, with the rules that ran.
 
 ## Not in this amendment (separate approval each, all PROPOSED)
 

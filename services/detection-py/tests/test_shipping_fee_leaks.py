@@ -27,7 +27,7 @@ from safety.hallucination_check import check as hallucination_check
 from store_connector import shopify_models as m
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService, shipping_fee_checks_enabled
-from store_connector.shipping_fee import translate_shipping_fee
+from store_connector.shipping_fee import coverage_entry, translate_shipping_fee
 from zbm_schema import EvidenceClass, LeakCategory, labels_exceed_evidence
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
 from zbm_schema.shipping_fee import OrderFinancialStatus, ShipFeeOrderRecord, ShippingCharge, ShippingFeeRules
@@ -178,21 +178,32 @@ def _off_snapshot(tmp_path) -> bytes:
     return svc.snapshot("acme")
 
 
-def test_switch_on_without_rules_lists_the_check_as_not_covered(tmp_path):
-    on = _service(tmp_path, sfx.planted(), enabled=True, rules=None)
-    on.sync("acme")
-    snap = json.loads(on.snapshot("acme"))
-    row = snap["coverage"]["agents"][sf.AGENT_ID]
-    assert row["covered"] is False and "no shipping floor" in row["why"]
-    assert snap["shipping_fee_rules"] == ShippingFeeRules().model_dump(mode="json")
+def test_switch_on_but_no_rule_configured_reads_and_serves_exactly_as_off(tmp_path):
+    raw = _without_lane_n(sfx.planted())
+    off_dir = tmp_path / "off"
+    off_dir.mkdir()
+    off = _service(off_dir, raw, enabled=False, rules=None)
+    off.sync("acme")
+    for i, rules in enumerate((None, {}, {"threshold_band_usd": "5.00", "fx_min_loss_bps": 50})):
+        d = tmp_path / f"on{i}"
+        d.mkdir()
+        on = _service(d, raw, enabled=True, rules=rules)
+        on.sync("acme")
+        assert {b["query"] for b in on.fake.graphql_bodies} == {m.PREFLIGHT_QUERY, m.ORDERS_QUERY}, rules
+        assert on.snapshot("acme") == off.snapshot("acme"), rules
+        done = [e for e in on._ledger.events if e["event_type"] == "rr_store_read_completed"]
+        assert "shipping_fee" not in done[0]["payload"]
+    with pytest.raises(ValueError):
+        coverage_entry(ShippingFeeRules())
 
 
 def test_changing_the_rules_drops_the_snapshot_only_when_the_switch_is_on(tmp_path):
-    for enabled, kept in ((True, False), (False, True)):
-        d = tmp_path / str(enabled)
+    cases = ((True, sfx.RULES, False), (True, None, False), (False, sfx.RULES, True), (False, None, True))
+    for i, (enabled, before, kept) in enumerate(cases):
+        d = tmp_path / str(i)
         d.mkdir()
-        raw = sfx.planted() if enabled else _without_lane_n(sfx.planted())
-        svc = _service(d, raw, enabled=enabled)
+        raw = sfx.planted() if enabled and before else _without_lane_n(sfx.planted())
+        svc = _service(d, raw, enabled=enabled, rules=before)
         svc.sync("acme")
         tok = write_secret(d, "t", TOKEN)
         entry = conn("acme", "acme-store", tok)

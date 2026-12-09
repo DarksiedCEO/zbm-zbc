@@ -18,12 +18,14 @@
   under (``status`` drops it the same way).
 
 Shipping-fee checks (Lane N, docs/rr/shipping-and-fee-leaks.md): only when the service was built with
-``shipping_fee_checks_enabled`` (environment ``RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1``; default off). Then the orders
-are read with ``ORDERS_QUERY_SHIPPING_FEE`` (PROPOSED ADR 0020 amendment), each order also becomes a shipping-fee record
+``shipping_fee_checks_enabled`` (environment ``RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1``; default off) AND for a client
+whose connection entry configures at least one shipping-fee rule (the second switch). Then the orders are read with
+``ORDERS_QUERY_SHIPPING_FEE`` (PROPOSED ADR 0020 amendment), each order also becomes a shipping-fee record
 (``store_connector.shipping_fee``), and the snapshot gains ``shipping_fee`` (the records), ``shipping_fee_rules`` (the
-client's rules from its connection entry) and the coverage note ``shipping_fee`` (counts) and the agent's row. The
-rules are then part of the registration a snapshot is read under. Off, the query, snapshot and ledger payload are
-exactly as before.
+client's rules) and the coverage note ``shipping_fee`` (counts) and the agent's row. With the environment switch on,
+the rules are part of the registration a snapshot is read under (adding, changing or removing them drops it). For a
+client without a configured rule, or with the switch off, the query, snapshot and ledger payload are exactly as
+before.
 
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
@@ -282,12 +284,13 @@ class StoreService:
             else:
                 session.exchange_client_credentials(secrets_held[0], secrets_held[1])
             session.preflight()
+            ship_fee_on = self._ship_fee_on(conn)
             read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
                                        max_orders=conn.budget.max_orders,
                                        max_cost_points=conn.budget.max_cost_points,
-                                       shipping_fee=self._ship_fee_enabled)
+                                       shipping_fee=ship_fee_on)
             orders, counts = translate(read.orders)
-            ship_fee = translate_shipping_fee(read.orders) if self._ship_fee_enabled else None
+            ship_fee = translate_shipping_fee(read.orders) if ship_fee_on else None
             snap = self._build(conn, now, orders, counts, read, ship_fee)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
@@ -329,6 +332,12 @@ class StoreService:
                 "orders_excluded": counts["orders_excluded"], "truncated_by": read.truncated_by,
                 "pages": st.pages, "cost_points": round(st.cost_points, 2), "throttle_waits": st.throttle_waits}
 
+    def _ship_fee_on(self, conn: Connection) -> bool:
+        """Both switches: the environment, and at least one shipping-fee rule configured for this client (no rule, no
+        reason to read the extra fields)."""
+        return self._ship_fee_enabled and conn.shipping_fee_rules is not None and bool(
+            conn.shipping_fee_rules.configured())
+
     def _record_failed(self, sync_id: str, conn: Connection, code: str, session: ShopifySession) -> None:
         payload = {"sync_id": sync_id, "client_id": conn.client_id, "reason": code,
                    "requests": session.stats.requests, "pages": session.stats.pages}
@@ -357,7 +366,8 @@ class StoreService:
                     "customer_data": "none collected: no customer, name, email, phone, address or IP was requested"}
         hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
                   "coverage": coverage}
-        rules_key = None
+        # With the environment switch on, the rules (even none) are part of the registration the snapshot holds.
+        rules_key = (conn.shipping_fee_rules,) if self._ship_fee_enabled else None
         if ship_fee is not None:
             records, ship_counts = ship_fee
             rules = conn.shipping_fee_rules or ShippingFeeRules()
@@ -365,7 +375,6 @@ class StoreService:
             coverage["shipping_fee"] = ship_counts
             hashed["shipping_fee"] = [r.model_dump(mode="json") for r in records]
             hashed["shipping_fee_rules"] = rules.model_dump(mode="json")
-            rules_key = (conn.shipping_fee_rules,)
         digest = hashlib.sha256(_canonical(hashed)).hexdigest()
         snapshot_id = f"snap-{digest[:24]}"
         body = _canonical({**hashed, "snapshot_id": snapshot_id, "data_source": DATA_SOURCE})

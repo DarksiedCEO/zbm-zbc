@@ -1,25 +1,25 @@
 # Wiring map, Lane N: shipping-margin and FX leaks (`shipping-fee-leaks-v1`)
 
 Rules: `docs/rr/shipping-and-fee-leaks.md`. Field change: `docs/adr/0020-amendment-draft-shipping-fee-fields.md`
-(PROPOSED). Switch: `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1` on detection-py (default off; off, the orders query is
-byte-for-byte the one at base 87e98a58 — its SHA-256 is pinned in a test — the snapshot and ledger payload are
-unchanged, and orchestrator-go runs the same eight agents).
+(PROPOSED). Switches (both default off): `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1` on detection-py, and at least one rule in the
+client's `shipping_fee_rules`. Either off, the orders query is byte-for-byte the one at base 87e98a58 (its SHA-256 is
+pinned in a test), the snapshot and ledger payload are unchanged, and orchestrator-go runs the same eight agents.
 
 ## Path
 
 ```
 POST /stores/sync {client_id}                          detection-py api.py store_sync (service bearer token)
   -> StoreService.sync -> _sync_locked                 store_connector/service.py (all ADR 0020 gates unchanged)
+     -> StoreService._ship_fee_on(conn)                env switch AND a configured rule for this client
      -> ShopifySession.read_orders(shipping_fee=on)    ORDERS_QUERY_SHIPPING_FEE / OrdersDataShipFee when on;
                                                        ORDERS_QUERY / OrdersData when off. Same scopes.
      -> translate(read.orders)                         orders for the order agents (unchanged)
-     -> translate_shipping_fee(read.orders)            store_connector/shipping_fee.py, ONLY when the switch is on
-     -> _build: snapshot["shipping_fee"], ["shipping_fee_rules"] (the connection entry's rules, else defaults),
-                coverage["shipping_fee"] (counts), coverage.agents["shipping-fee-leaks-v1"] (covered only when a rule
-                is configured)
+     -> translate_shipping_fee(read.orders)            store_connector/shipping_fee.py, ONLY when both are on
+     -> _build: snapshot["shipping_fee"], ["shipping_fee_rules"] (the connection entry's rules),
+                coverage["shipping_fee"] (counts), coverage.agents["shipping-fee-leaks-v1"] (covered; names the rules)
      -> ledger rr_store_read_completed                 payload gains "shipping_fee" counts (no per-order data)
   storage: the in-memory snapshot per client (no disk; dropped on restart, on deregistration, when stale, and — with
-           the switch on — when the client's shipping_fee_rules change)
+           the env switch on — when the client's shipping_fee_rules are added, changed or removed)
 
 POST /revenue-recovery/scan?client_id=...              orchestrator-go (the real scan entrypoint)
   -> DetectionClient.StoreSnapshot                     internal/client/store.go checkShippingFee: shipping_fee a list
@@ -49,7 +49,7 @@ rr_report.build_report(scan) / render_markdown         rr_report.py: "Shipping a
 |---|---|
 | ORDERS_QUERY SHA-256 equals base; switch off sends exactly it; off snapshot/ledger unchanged | `services/detection-py/tests/test_shipping_fee_leaks.py` |
 | Switch on sends ORDERS_QUERY_SHIPPING_FEE; no forbidden or unrequested field; strict parse refuses extras | same file |
-| Records, counts, coverage, rules in the snapshot; rules change drops the snapshot (on only) | same file |
+| Records, counts, coverage, rules in the snapshot; no configured rule = exactly as off; rules change drops the snapshot (env on only) | same file |
 | SF-1 / SF-2 / SF-4 at and past each threshold, classes, precedence, determinism, longest causes | same file |
 | Detect route (auth, 422s, duplicate order ids, exact repeats) | same file, through the real FastAPI app |
 | Fixture-fed sync -> snapshot -> detect -> report (planted: all 7 found with hand-worked figures; clean: 0) | same file, `test_planted_store_end_to_end...`, `test_clean_store_end_to_end...` |
