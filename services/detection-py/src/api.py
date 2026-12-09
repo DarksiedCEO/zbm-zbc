@@ -723,12 +723,22 @@ def store_snapshot(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Resp
 # the same content (rr_recheck.bind_to_held): a caller-supplied catalog is never trusted on its word.
 
 class _HeldSnapshots:
-    """The store connector's held snapshot, read through whatever STORE is current (never an outbound call). Lane B's
-    fixer plans from it; the re-check binds a catalog snapshot to it (rr_recheck.bind_to_held)."""
+    """The store connector's held snapshot, read through whatever STORE is current (no store call; ``snapshot`` makes
+    Compliance's activation check). Lane B's fixer plans from it; the re-check binds a catalog snapshot to it
+    (rr_recheck.bind_to_held) and confirms it is still held around its ledger write (``held_id``)."""
 
     def snapshot(self, client_id: str) -> bytes:
-        """The held snapshot body ``POST /stores/snapshot`` would serve for ``client_id``."""
+        """The held snapshot body ``POST /stores/snapshot`` would serve for ``client_id`` (after Compliance's
+        activation check: one outbound GET when Compliance is configured, ADR 0024)."""
         return STORE.snapshot(client_id)
+
+    def held_id(self, client_id: str) -> str | None:
+        """The held snapshot's id only (process memory and the connections file; no outbound call)."""
+        return STORE.held_snapshot_id(client_id)
+
+    def configured(self) -> bool:
+        """Whether the store connector has a connections file configured."""
+        return STORE.configured
 
 
 RECHECK = rr_recheck.RecheckService(ledger=ledger_from_env(os.environ, department=rr_recheck.DEPARTMENT))

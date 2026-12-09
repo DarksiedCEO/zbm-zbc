@@ -68,6 +68,12 @@ class _HeldWorstSnapshot:
                 "catalog": snap["catalog"], "coverage": {"taken_at": snap["taken_at"]}, "data_source": "shopify"}
         return json.dumps(held).encode() if client_id == snap["client_id"] else b"null"
 
+    configured = True
+
+    def held_snapshot_id(self, client_id: str) -> str | None:
+        snap = worst_recheck()["snapshot"]
+        return snap["snapshot_id"] if client_id == snap["client_id"] else None
+
 ESC = "\u0001"  # JSON writes it as \u0001: 6 bytes per character, the most any character takes
 DT = "2026-09-24T12:34:56.123456789+05:30"  # RFC3339Nano with offset: the longest canonical datetime
 MAX_PRICE_50 = "19999999999999.99"  # 50 of these (qty 1) stay under the order-subtotal bound

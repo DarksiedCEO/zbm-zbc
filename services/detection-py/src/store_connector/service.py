@@ -184,6 +184,23 @@ class StoreService:
                 "snapshot_id": snap.snapshot_id if snap else None,
                 "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
 
+    @property
+    def configured(self) -> bool:
+        """Whether a connections file is configured (unset: every client is NOT_CONNECTED, nothing can be read)."""
+        return self._connections_file is not None
+
+    def held_snapshot_id(self, client_id: str) -> Optional[str]:
+        """The id of the snapshot held for ``client_id`` under its CURRENT registration, or None. Reads process
+        memory and the local connections file only: no Compliance call, no store call, no snapshot data (the
+        re-check uses it to confirm its snapshot is still the held one around its ledger write)."""
+        try:
+            conn = self._connection(client_id)
+        except StoreError:
+            return None
+        with self._state:
+            snap = self._current(client_id, conn)
+            return snap.snapshot_id if snap else None
+
     def snapshot(self, client_id: str) -> bytes:
         if self.killed():
             raise StoreError("STORE_READS_DISABLED")

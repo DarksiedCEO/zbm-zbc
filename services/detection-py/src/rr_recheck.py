@@ -3,7 +3,9 @@ a human applied a recorded dry-run fix, and count the recovered dollars per evid
 
 Fixes are DRY-RUN only (ADR 0020: the store connection is read-only). A fix is therefore a recorded change plan that a
 person applied by hand at ``applied_at``; ZBM never changes the store. A re-check is a re-detection on a snapshot
-taken after that time. Nothing here makes an outbound call except the evidence-ledger record (``ledger``).
+taken after that time. Outbound calls: the evidence-ledger record and read-back (``ledger``) and, for a snapshot
+that carries a catalog, one Compliance activation check when the store connector's held snapshot is read
+(``bind_to_held``; recorded in the result as ``external_calls`` 1).
 
 Request (``RecheckRequest``): the tenant, the finding (``zbm_schema.Finding``, as the detector wrote it), the fix
 record (``mode`` ``dry_run``, ``applied_by_human`` true, ``applied_by`` an operator reference, ``applied_at``), the
@@ -94,10 +96,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import Annotated, Callable, Optional
+from typing import Annotated, Callable, Optional, Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+import rr_recheck_catalog
 import rr_recheck_ledger as rl
 from agents import abandoned_cart_coverage, broken_store_flows, dollar_range, recovery_reconciler, recurrence_monitor
 from store_connector.ledger import Ledger, LedgerConflict, LedgerNotRecorded, LedgerUnreadable, payload_sha256
@@ -112,7 +115,7 @@ from zbm_schema import (
     OrderLineItem,
     ValueBasis,
 )
-from zbm_schema.catalog import CatalogMenuItem, StoreCatalog
+from zbm_schema.catalog import StoreCatalog
 from zbm_schema.limits import (
     CLIENT_ID_PATTERN,
     DATE_PATTERN,
@@ -513,55 +516,6 @@ def _redetect_carts(req: RecheckRequest) -> Redetection:
     return Redetection(None, "fix_not_due_at_snapshot", (), calls, method)
 
 
-def _link_not_evaluated(item: CatalogMenuItem) -> bool:
-    """True when BSF-1/BSF-2 skip this link without judging it: a PRODUCT or COLLECTION link whose target the read
-    could not resolve (``target_id`` None, counted in ``menu_items_unresolved``) or whose target is of the other
-    kind. A skipped link is not a repaired link."""
-    if item.type not in ("PRODUCT", "COLLECTION"):
-        return False
-    if item.target_id is None:
-        return True
-    return (item.type == "PRODUCT") != item.target_id.startswith("shopify-product-")
-
-
-def _unevaluated_entity(catalog: StoreCatalog, finding: Finding) -> str | None:
-    """Why the detector did not evaluate an entity the finding depends on, or None (rr_recheck, Lane H AEGIS fix 2)."""
-    if finding.methodology_id in (broken_store_flows.M_DEAD_LINK, broken_store_flows.M_EMPTY_COLLECTION):
-        item = next((i for i in catalog.menu_items if i.menu_item_id == finding.entity_id), None)
-        if item is not None and _link_not_evaluated(item):
-            return "menu_link_not_evaluated"
-    if finding.methodology_id == broken_store_flows.M_UNBUYABLE:
-        product = next((p for p in catalog.products if p.product_id == finding.entity_id), None)
-        if product is not None and not product.live and product.reachable_by_link:
-            linked = {i.target_id for i in catalog.menu_items if i.type == "PRODUCT" and i.target_id}
-            unresolved = any(i.type == "PRODUCT" and _link_not_evaluated(i) for i in catalog.menu_items)
-            if product.product_id not in linked and unresolved:
-                return "menu_link_not_evaluated"    # BSF-3 judges an UNLISTED product only when a menu links it
-    return None
-
-
-def _catalog_gap(catalog: StoreCatalog, finding: Finding) -> str | None:
-    """Why this catalog cannot show the finding's leak ABSENT, or None. Absence proves a fix only when every part the
-    finding's check reads was read to its end, and the detector evaluated every entity the finding depends on: a link
-    or product the read never reached, or one the detector skipped (a link whose target could not be resolved), is
-    unseen, not fixed."""
-    if not (catalog.products_complete and catalog.collections_complete and catalog.menus_complete):
-        return "catalog_incomplete"
-    unseen = _unevaluated_entity(catalog, finding)
-    if unseen is not None:
-        return unseen
-    if finding.methodology_id == broken_store_flows.M_UNBUYABLE:
-        product = next((p for p in catalog.products if p.product_id == finding.entity_id), None)
-        if product is not None and not product.variants_complete:
-            return "catalog_incomplete"         # BSF-3 judges a product only when every variant was read
-    if finding.methodology_id == broken_store_flows.M_ZERO_PRICE:
-        owner = next((p for p in catalog.products if any(v.variant_id == finding.entity_id for v in p.variants)),
-                     None)
-        if owner is None and any(not p.variants_complete for p in catalog.products):
-            return "catalog_incomplete"         # the variant may be among the variants that were not read
-    return None
-
-
 def _redetect_broken_store_flows(req: RecheckRequest) -> Redetection:
     """Lane A's broken-store-flow detector, re-run on the later snapshot's catalog. The leak is present when the
     detector gives the same finding again (same finding id, same check); absent when it does not and the catalog was
@@ -579,7 +533,7 @@ def _redetect_broken_store_flows(req: RecheckRequest) -> Redetection:
     if same:
         # the same object now fails another check: the original leak is gone but the object is still broken
         return Redetection(None, "entity_has_another_leak", (), 1, method)
-    gap = _catalog_gap(catalog, f)
+    gap = rr_recheck_catalog.catalog_gap(catalog, f)
     if gap is not None:
         return Redetection(None, gap, (), 1, method)
     return Redetection(False, "leak_absent_catalog_read_whole", (), 1, method)
@@ -758,11 +712,35 @@ def _evaluate(req: RecheckRequest, history: tuple) -> tuple[dict, Redetection]:
                         "evidence_count": len(red.evidence), "evidence": list(red.evidence[:MAX_EVIDENCE_REFS])},
         "recovered": recovered,
         "note": "Figures of different evidence classes are never added together; there is no total.",
-        "request_sha256": request_sha256(req), "external_calls": 0,
+        "request_sha256": request_sha256(req),
+        "external_calls": CATALOG_RECHECK_EXTERNAL_CALLS if snap.catalog is not None else 0,
     }, red
 
 
-# ------------------------------------------------------------------ the held snapshot (Lane H AEGIS fix 1)
+# ------------------------------------------------------------------ the held snapshot (Lane H AEGIS fixes 1-2)
+class HeldStore(SnapshotSource, Protocol):
+    """The store connector as the re-check sees it (``api._HeldSnapshots``, the one accessor; Lane B's fixer uses
+    its ``snapshot``). ``snapshot`` serves the held snapshot as ``POST /stores/snapshot`` does, after Compliance's
+    activation check (ADR 0024: ONE outbound call, the activation GET); ``held_id`` names the held snapshot from
+    process memory and the connections file only (no outbound call, no data); ``configured`` is whether a store
+    connections file is configured at all."""
+
+    def held_id(self, client_id: str) -> Optional[str]:
+        """The id of the snapshot held for ``client_id`` under its current registration, or None."""
+
+    def configured(self) -> bool:
+        """Whether the store connector has a connections file configured."""
+
+
+# The store connector's refusal codes the re-check passes on under their own name (never SNAPSHOT_NOT_HELD): the
+# store holds a snapshot, but it cannot be served right now.
+_STORE_REFUSALS = {"COMPLIANCE_UNAVAILABLE": 503, "COMPLIANCE_NOT_ACTIVATED": 409, "STORE_READS_DISABLED": 503,
+                   "STORE_CONFIG_INVALID": 503}
+# Outbound calls a catalog re-check makes besides the ledger: the Compliance activation check of the held read
+# (store_connector.compliance; its client retries a transport error once). An orders-only re-check makes none.
+CATALOG_RECHECK_EXTERNAL_CALLS = 1
+
+
 def _content_sha(obj: object) -> str:
     return _sha(_utc_plain(obj))
 
@@ -780,6 +758,9 @@ def _held_view(held: SnapshotSource, client_id: str) -> dict:
     try:
         body = held.snapshot(client_id)
     except StoreError as e:
+        if e.code in _STORE_REFUSALS:
+            raise RecheckError(_STORE_REFUSALS[e.code], e.code, f"the store connector could not serve its held "
+                               f"snapshot ({e.code}); nothing was stored") from None
         raise RecheckError(409, "SNAPSHOT_NOT_HELD", f"the store connector holds no snapshot it may serve for this "
                            f"client ({e.code}); sync the store and re-check on the snapshot it holds") from None
     try:
@@ -791,16 +772,16 @@ def _held_view(held: SnapshotSource, client_id: str) -> dict:
     return view
 
 
-def bind_to_held(req: RecheckRequest, held: Optional[SnapshotSource]) -> None:
+def bind_to_held(req: RecheckRequest, held: Optional[HeldStore]) -> None:
     """A re-check whose snapshot carries a catalog is run only on the snapshot the store connector itself holds for
     the request's client, with the same content: the snapshot id, the client, the time it was taken, the catalog
     (content hash) and the orders. A catalog the caller supplies is never trusted on its word (a catalog read whole is
     proof that a leak is gone). Anything else is refused before any ledger write."""
     if req.snapshot.catalog is None:
         return                      # an orders-only snapshot is not bound here (disclosed: docs/rr/wiring-lane-h.md)
-    if held is None:
-        raise RecheckError(503, "SNAPSHOT_SOURCE_UNCONFIGURED", "no store connector is wired to this re-check, so a "
-                           "snapshot with a catalog cannot be checked against what the store connector read")
+    if held is None or not held.configured():
+        raise RecheckError(503, "SNAPSHOT_SOURCE_UNCONFIGURED", "no store connector is configured for this re-check, "
+                           "so a snapshot with a catalog cannot be checked against what the store connector read")
     view = _held_view(held, req.client_id)
     if view.get("client_id") != req.client_id or view.get("snapshot_id") != req.snapshot.snapshot_id:
         raise RecheckError(409, "SNAPSHOT_NOT_HELD", "this snapshot id is not the snapshot the store connector holds "
@@ -817,6 +798,27 @@ def bind_to_held(req: RecheckRequest, held: Optional[SnapshotSource]) -> None:
     if not same:
         raise RecheckError(422, "SNAPSHOT_CONTENT_MISMATCH", "the snapshot's content (taken_at, catalog or orders) is "
                            "not what the store connector read under this snapshot id; nothing was stored")
+
+
+def _still_held(req: RecheckRequest, held: Optional[HeldStore]) -> Optional[Callable[[str], None]]:
+    """For a bound (catalog) re-check: a check run just before and just after the ledger write that the snapshot is
+    still the one the connector holds. Snapshot ids are content hashes (StoreService._build), so the same id is the
+    same content. Before the write a change refuses with nothing recorded; after it, the result is on the ledger
+    (immutable, a true statement about that snapshot) and the caller is refused, told to re-check on the held one."""
+    if req.snapshot.catalog is None or held is None:
+        return None
+    client, snapshot_id = req.client_id, req.snapshot.snapshot_id
+
+    def check(when: str) -> None:
+        if held.held_id(client) == snapshot_id:
+            return
+        if when == "before":
+            raise RecheckError(409, "SNAPSHOT_NOT_HELD", "a newer store read replaced this snapshot before the "
+                               "re-check was recorded; nothing was stored; re-check on the snapshot now held")
+        raise RecheckError(409, "SNAPSHOT_CHANGED_DURING_RECHECK", "a newer store read replaced this snapshot while "
+                           "the re-check was being recorded; the recorded result names the earlier snapshot; "
+                           "re-check on the snapshot now held")
+    return check
 
 
 # ------------------------------------------------------------------ the service (idempotency + ledger)
@@ -874,7 +876,7 @@ class RecheckService:
     _running: set = field(default_factory=set, repr=False)          # fix keys ((finding, fix) pairs) in flight
     _reserved: dict = field(default_factory=dict, repr=False)       # (client, snapshot id) -> [content, requests]
 
-    def run(self, req: RecheckRequest, held: Optional[SnapshotSource] = None) -> tuple[dict, bool]:
+    def run(self, req: RecheckRequest, held: Optional[HeldStore] = None) -> tuple[dict, bool]:
         """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it.
         ``held`` is the store connector's held snapshot (``bind_to_held``): a NEW re-check whose snapshot carries a
         catalog must be on that snapshot, with that content; without ``held`` such a re-check is refused. A replay
@@ -897,7 +899,7 @@ class RecheckService:
         try:
             if rec is not None:
                 return self._replay(req, ids), True
-            return self._new(req, ids, history)
+            return self._new(req, ids, history, _still_held(req, held))
         finally:
             with self._lock:
                 self._release(ids, new=rec is None)
@@ -987,7 +989,8 @@ class RecheckService:
                 if len(page) < READ_PAGE:
                     return
 
-    def _new(self, req: RecheckRequest, ids: _Ids, history: tuple) -> tuple[dict, bool]:
+    def _new(self, req: RecheckRequest, ids: _Ids, history: tuple,
+             still_held: Optional[Callable[[str], None]] = None) -> tuple[dict, bool]:
         result, red = _evaluate_or_refuse(req, history)
         facts = rl.Facts(ids.key40, req.finding.finding_id, ids.client, ids.fix_key, ids.fix_content,
                          ids.snapshot_content, ids.request, req.snapshot.taken_at, evidence_at(red),
@@ -995,6 +998,8 @@ class RecheckService:
         status, code, after = _decision(result)
         summary = rl.result_summary(facts, status, code, after)
         event_id = rl.result_event_id(ids.key40)
+        if still_held is not None:
+            still_held("before")
         try:
             self.ledger.record(event_id, EVENT_TYPE, req.finding.finding_id, result, summary)
         except LedgerConflict:
@@ -1017,6 +1022,8 @@ class RecheckService:
                                    summary=summary)
             self._cache[ids.key40] = (event_id, _canonical(result))
         self._reconcile(ids.fix_key, strict=False)
+        if still_held is not None:
+            still_held("after")
         return result, False
 
     def _replay(self, req: RecheckRequest, ids: _Ids) -> dict:

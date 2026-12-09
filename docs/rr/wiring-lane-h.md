@@ -1,7 +1,8 @@
 # Revenue Recovery, Lane H: integration on fake data (wiring)
 
-Branch `claude/rr-integration-1-20261208` (base `87e98a58`). Built by eng-integration-1; independent testing is the
-tester's (eng-integration-2). Fake data only: nothing here reads a real store, a credential or the network.
+Branch `claude/rr-integration-3-20261208` (base `87e98a58`; first built on `claude/rr-integration-1-20261208` by
+eng-integration-1, AEGIS fix rounds by eng-integration-3); independent testing is the tester's (eng-integration-2).
+Fake data only: nothing here reads a real store, a credential or the network.
 
 Merged, in order, unchanged except where noted below:
 
@@ -11,6 +12,9 @@ Merged, in order, unchanged except where noted below:
 | A | `claude/rr-leak-1-20261208` @ `ec2abca` | catalog read path (two switches, default OFF), `broken-store-flows-v1`, detect route, report, orchestrator-go catalog step |
 | C | `claude/rr-recheck-1-20261208` @ `8d62776` | `POST /revenue-recovery/recheck` (fixed / not_fixed / recurred / inconclusive; dollars per evidence class) |
 | B | `claude/rr-fix-1-20261208` @ `f183714` | dry-run fix plans, approval gate, applied record answering `recheck_fix` (merged after its tester reported no open findings) |
+| C | `claude/rr-recheck-3-20261208` @ `7e4cfc5` | AEGIS fix: the ledger is the re-check's system of record (`rr_recheck_ledger`, read back before each re-check) |
+| B | `claude/rr-fix-3-20261208` @ `06eeeaf` | AEGIS fix: ledger-backed fixer state (`rr_fix/state.py`), plan rebuilt from the held snapshot at approve / applied |
+| A | `claude/rr-leak-16-20261209` @ `7d3687d` | AEGIS fix: one catalog gap list (`CATALOG_GAPS`), canonical ids, strict detect route |
 
 Merge conflicts: `services/detection-py/src/zbm_schema/limits.py` (A's `HANDLE_PATTERN` and C's `DATE_PATTERN` /
 `PLAIN_DECIMAL_PATTERN`): both kept, all three in `ASCII_SAFE_PATTERNS`; `services/detection-py/src/api.py` (C's
@@ -28,11 +32,18 @@ cleanly; every side's tests kept.
      for BSF-3, every variant read for BSF-4 when the variant is gone) -> `fixed` (`leak_absent_catalog_read_whole`);
    - absent but a part was cut short -> `inconclusive` `catalog_incomplete`; no catalog -> `inconclusive`
      `no_catalog_in_snapshot`; same object now failing another check -> `inconclusive` `entity_has_another_leak`;
-   - absent but the detector did not evaluate an entity the finding depends on -> `inconclusive`
-     `menu_link_not_evaluated` (AEGIS fix round 1, item 2): the finding's own PRODUCT/COLLECTION link now has no
-     resolvable target (`target_id` null, counted in coverage `menu_items_unresolved`) or a target of the other kind
-     (BSF-1/BSF-2 skip such a link), or a BSF-3 finding on an UNLISTED product no resolved link reaches while a
-     PRODUCT link is unresolved (it may be the link). A skipped link is never read as a repaired one.
+   - absent but the detector did not evaluate an entity the finding depends on, for ANY reason -> `inconclusive`
+     with that reason (AEGIS fix rounds 1-2; `src/rr_recheck_catalog.py`). Built on Lane A's one gap list
+     (`zbm_schema.catalog.CATALOG_GAPS`): every counter is classified there as a whole-part gap (a list or menu not
+     read to its end, a dropped menu item: `catalog_incomplete`) or a per-entity gap, named per entity from the
+     catalog: `menu_items_unresolved` -> `menu_link_not_evaluated` (a PRODUCT/COLLECTION link with no resolvable
+     target or one of the other kind), `collection_links_without_count` -> `collection_count_unknown` (a linked
+     collection whose productsCount is null or 0 AT_LEAST: BSF-2 cannot say it is empty), `products_variants_over_cap`
+     -> `catalog_incomplete`, `products_without_variants` -> `product_variants_missing`. A gap on the finding's own
+     entity (BSF-1, BSF-2, BSF-3), an unresolved PRODUCT link for a BSF-3 finding on an UNLISTED product no resolved
+     link reaches, or a product gap for a BSF-4 variant that is gone, makes the re-check inconclusive. A new
+     `CATALOG_GAPS` counter stops `rr_recheck_catalog` from importing until it is classified (fail closed).
+     A skipped entity is never read as a repaired one.
      Unverified (needs a docs check): whether Shopify really returns `resourceId` null for a menu link after
      `productDelete`; the re-check treats it as unseen either way.
    `LeakCategory.BROKEN_STORE_FLOW` already came with Lane A. Pricing: RR-P3 has no class for broken store flows
@@ -46,10 +57,19 @@ cleanly; every side's tests kept.
    the store connector holds for the request's client (`StoreService.snapshot`, read through `api._HeldSnapshots`,
    the same accessor Lane B's fixer uses) and its content matches: same snapshot id and client, same `taken_at`
    instant, same catalog and orders (content hashes). Otherwise, before any ledger write: 409 `SNAPSHOT_NOT_HELD`
-   (no held snapshot it may serve - with the store's reason code - or another snapshot id), 422
-   `SNAPSHOT_CONTENT_MISMATCH` (same id, other content), 503 `SNAPSHOT_SOURCE_UNCONFIGURED` (a service run without a
-   store connector). The request schema is unchanged. A replay of an already recorded request (same request hash,
-   so the same snapshot content) is answered as recorded. Limits: only the connector's CURRENT held snapshot can be
+   (no held snapshot - NOT_CONNECTED, NOT_SYNCED, SNAPSHOT_STALE, named in the message - or another snapshot id),
+   422 `SNAPSHOT_CONTENT_MISMATCH` (same id, other content), 503 `SNAPSHOT_SOURCE_UNCONFIGURED` (no store connector
+   wired, or one with no connections file configured: `StoreService.from_env({})`). The store's own refusals keep
+   their closed codes, never `SNAPSHOT_NOT_HELD`: 503 `COMPLIANCE_UNAVAILABLE`, 409 `COMPLIANCE_NOT_ACTIVATED`, 503
+   `STORE_READS_DISABLED`, 503 `STORE_CONFIG_INVALID`. Outbound: reading the held snapshot makes Compliance's
+   activation check (ADR 0024, one GET; its client retries a transport error once), so a catalog re-check's result
+   records `external_calls` 1 (0 for an orders-only one). Just before and just after the ledger write the re-check
+   confirms the snapshot is still the one held (`StoreService.held_snapshot_id`: memory and the connections file
+   only, no outbound call; ids are content hashes): replaced before the write -> 409 `SNAPSHOT_NOT_HELD`, nothing
+   recorded; replaced during the write -> 409 `SNAPSHOT_CHANGED_DURING_RECHECK`. In that last case the ledger keeps
+   the result (immutable; it is true of the snapshot it names, now superseded by a newer read); Lane C's ledger format
+   has no event to void it (open item 11). The request schema is unchanged. A replay of an already recorded request
+   (same request hash, so the same snapshot content) is answered as recorded. Limits: only the connector's CURRENT held snapshot can be
    re-checked (a newer sync, a stale or a deregistered snapshot means: sync and re-check on the new one); an
    orders-only snapshot (the cart re-detector) is still caller-supplied, not bound (open, see below).
    Body limit of the re-check route: 21 -> 25 MiB (computed from the model; the catalog is up to 500 products).
@@ -111,12 +131,13 @@ With the default generator (seed 4242): 9 planted leaks, 6 found exactly (L001-L
 5. Fix (dry run; ZBM never writes to a store, ADR 0020)                                   (Lane B)
    POST /revenue-recovery/fix-plans {client_id, finding_id}            -> decision plan (state draft)
    POST /revenue-recovery/fix-plans {..., choices: {s1: <option>}}     -> change plan (state ready)
-     -> rr_fix.service.FixPlanService -> api._HeldSnapshots -> STORE.snapshot (held snapshot, no outbound call)
+     -> rr_fix.service.FixPlanService -> api._HeldSnapshots -> STORE.snapshot (held snapshot; Compliance GET)
         -> agents.broken_store_flows.detect (the finding must still be produced) -> rr_fix.plan
    POST /revenue-recovery/fix-plans/approve  (X-Andre-Approval-Token; secret from RR_FIX_APPROVAL_TOKEN_FILE)
    a person makes the plan's changes in the store's admin
    POST /revenue-recovery/fix-plans/applied  (approval token)          -> recheck_fix (Lane C FixRecord shape)
-     storage: ledger-rust (department rr_fix: created / approved / applied_by_human); plans in process memory
+     storage: ledger-rust (department rr_fix: created / approved / applied_by_human), the system of record;
+              process memory caches it (rr_fix/state.py)
    Findings with no automatable option (zero price, dead link to a deleted product, restock): a person decides and
    records the hand-applied fix in the same FixRecord shape (tests: human_applied_fix).
 
@@ -126,10 +147,13 @@ With the default generator (seed 4242): 9 planted leaks, 6 found exactly (L001-L
    POST /revenue-recovery/recheck {client_id, finding, fix, snapshot{snapshot_id, taken_at, client_id, orders,
                                   catalog}}
      -> rr_recheck.RecheckService.run (idempotent on finding/fix/snapshot; in-flight lock; caps)
+     -> rr_recheck.bind_to_held -> api._HeldSnapshots -> STORE.snapshot (held snapshot; one Compliance GET)
      -> rr_recheck.evaluate -> REDETECTORS["broken-store-flows-v1"] -> agents.broken_store_flows.detect
      -> dollar_range (ESTIMATED) / recovery_reconciler (MODELED) when their inputs are given
-     -> ledger rr_recheck_recorded (department rr_recheck) BEFORE the result is stored
-     storage: ledger-rust; results in detection-py process memory (lost on restart: Lane C open item)
+     -> held_id checked, ledger rr_recheck_recorded (department rr_recheck) BEFORE the result is stored, held_id
+        checked again
+     storage: ledger-rust, the system of record (read back before each re-check: results, guards and history
+              survive a restart); process memory is a cache
 
 8. Report
    CLI devtools/rr_report.py SCAN.json --md OUT.md [--json OUT.json] [--rechecks RECHECKS.json]
@@ -169,9 +193,9 @@ Shopify transport, in-memory ledgers, Compliance ALLOW.
 1. **Lane B's unverified operations** (`productUpdate`, `productVariantsBulkUpdate`, and that `availableForSale`
    turns true after DENY -> CONTINUE) stay unverified: the test's `apply_by_hand` assumes the generator's rule
    (untracked, in stock or CONTINUE = available), not Shopify's documented behaviour.
-2. **orchestrator-go has no fix or re-check step.** A scheduled re-check needs the applied records Lane B keeps in
-   detection-py process memory (no list route, lost on restart); adding the step would need a durable fix store and
-   a route to list applied fixes. Not small, so not done: the routes are called directly (operator), in this order.
+2. **orchestrator-go has no fix or re-check step.** A scheduled re-check needs the applied records Lane B keeps
+   (on the ledger since its AEGIS fix, but with no route to list them); adding the step would need a route to list
+   applied fixes. Not small, so not done: the routes are called directly (operator), in this order.
 3. **orchestrator-go is not run against the real detection-py in one process.** Its catalog step is tested with a
    fake detection-py (`store_catalog_scan_test.go`); the Python test drives the same routes in the same order.
 4. **Expected misses** (table above): closing them needs the catalog read to request more (publications, selling-plan
@@ -192,3 +216,7 @@ Shopify transport, in-memory ledgers, Compliance ALLOW.
    current one (a contract change for Lane C).
 10. **`StoreService.status()` still shows `catalog_reads: false` with both switches off** (AEGIS A16): an existing
    test expects the key in that state; founder question Q-H5 in /home/claude/briefs/recheck-questions.md.
+11. **A result recorded while a newer read lands stays on the ledger.** The re-check answers 409
+   `SNAPSHOT_CHANGED_DURING_RECHECK`, but cannot void the recorded event: Lane C's ledger format has no such event
+   (`rr_recheck_ledger`: a supersession only moves a leak-present result). A replay of that request answers the
+   recorded result. Needs a Lane C format change (a void event) to close.
