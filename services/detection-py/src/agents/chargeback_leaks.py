@@ -188,7 +188,7 @@ def _cause(rule: str, d: DisputeRecord, figure: Decimal | None, recs: list[Dispu
             and d.fulfilment == Fulfilment.UNTRACKED:
         parts.append("The order was shipped without a tracking number.")
     if rule != "cb_refunded_and_lost" and rule in LOST_METHODS and _refunded_and_lost(recs):
-        parts.append("The order also has a refund recorded, so the customer may have been paid back twice; "
+        parts.append("The order also has a refund recorded, so the customer may have been paid back twice. "
                      + _CB2_NO_FIGURE)
     others = sorted((r for r in recs if r.dispute_id != d.dispute_id), key=_sort_key)
     if others:
