@@ -216,7 +216,8 @@ class FakeShopify:
                          m.MENUS_QUERY: "menus"}.get(body["query"])
         if catalog_field is not None:
             return self._page(catalog_field, self.catalogs.get(handle, {}).get(catalog_field, []), body["variables"])
-        assert body["query"] == m.ORDERS_QUERY
+        # Lane N: the shipping-fee form of the orders query is sent only with its switch on (tests check which)
+        assert body["query"] in (m.ORDERS_QUERY, m.ORDERS_QUERY_SHIPPING_FEE)
         nodes = self.shops[handle]
         v = body["variables"]
         start = int(v["after"].split(":")[1]) if v["after"] else 0

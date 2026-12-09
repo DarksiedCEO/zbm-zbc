@@ -49,6 +49,7 @@ from agents import (
     renewal_never_triggered,
     revenue_anomalies,
     server_side_attribution,
+    shipping_fee_leaks,
 )
 from request_limits import body_limit_for
 import rr_recheck
@@ -77,6 +78,7 @@ from zbm_schema.revenue import (
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.ledger import ledger_from_env
 from zbm_schema.refunds import OrderRefundRecord, RefundAnomalyRules
+from zbm_schema.shipping_fee import ShipFeeOrderRecord, ShippingFeeRules
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
 from rr_fix import models as fix_models
@@ -512,6 +514,24 @@ class RevenueAnomaliesRequest(BaseModel):
         return self
 
 
+class ShippingFeeLeaksRequest(BaseModel):
+    """docs/rr/shipping-and-fee-leaks.md: a store snapshot's ``shipping_fee`` records (the whole read: the threshold
+    rule's pattern needs every order) and the client's rules (the snapshot's ``shipping_fee_rules``; absent, no rule is
+    configured and nothing is found). Two different records under one order id are refused."""
+    client_id: ClientId
+    shipping_fee: list[ShipFeeOrderRecord] = Field(max_length=MAX_BATCH_ITEMS)
+    rules: ShippingFeeRules = ShippingFeeRules()
+
+    @field_validator("shipping_fee")
+    @classmethod
+    def _one_record_per_order(cls, value: list[ShipFeeOrderRecord]) -> list[ShipFeeOrderRecord]:
+        seen: dict[str, ShipFeeOrderRecord] = {}
+        for i, r in enumerate(value):
+            if seen.setdefault(r.order_id, r) != r:
+                raise ValueError(f"shipping_fee[{i}]: a different record for an order_id already given")
+        return value
+
+
 class ServerSideEventsRequest(BaseModel):
     client_id: ClientId
     events: list[ServerSideAttributionEvent] = Field(max_length=MAX_BATCH_ITEMS)
@@ -571,6 +591,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/refund-anomalies/detect": RefundAnomaliesRequest,
     "/agents/coupon-leaks/detect": CouponLeaksRequest,
     "/agents/revenue-anomalies/detect": RevenueAnomaliesRequest,
+    "/agents/shipping-fee-leaks/detect": ShippingFeeLeaksRequest,
     "/agents/server-side-attribution/detect": ServerSideEventsRequest,
     "/agents/cross-channel-attribution/detect": ChannelTouchpointsRequest,
     "/agents/platform-integration/detect": PlatformConnectionsRequest,
@@ -797,6 +818,16 @@ def detect_revenue_anomalies(req: RevenueAnomaliesRequest = Depends(wire_body(Re
     detect = functools.partial(revenue_anomalies.detect, client_id=req.client_id, as_of=req.as_of,
                                complete_from=req.complete_from, store_timezone=req.store_timezone, rules=req.rules)
     return _findings_json(_run_agent(detect, req.revenue_orders, "revenue_orders", group_by=lambda _o: "store"))
+
+
+@app.post("/agents/shipping-fee-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
+def detect_shipping_fee_leaks(
+        req: ShippingFeeLeaksRequest = Depends(wire_body(ShippingFeeLeaksRequest))) -> Response:
+    """docs/rr/shipping-and-fee-leaks.md: shipping charged below the client's floors, a gamed free-shipping threshold,
+    foreign-currency orders converted below the reference rate. Read-only, no side effect. One batch: the threshold
+    rule counts a pattern over every record, so the whole list is one item to the agent runner."""
+    detect = functools.partial(shipping_fee_leaks.detect, client_id=req.client_id, rules=req.rules)
+    return _findings_json(_run_agent(detect, req.shipping_fee, "shipping_fee", group_by=lambda _r: "store"))
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

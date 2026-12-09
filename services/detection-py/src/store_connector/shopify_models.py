@@ -79,6 +79,23 @@ MENUS_QUERY = (
 
 CATALOG_QUERIES = (PRODUCTS_QUERY, COLLECTIONS_QUERY, MENUS_QUERY)
 
+# Lane N (docs/rr/shipping-and-fee-leaks.md; PROPOSED docs/adr/0020-amendment-draft-shipping-fee-fields.md): sent
+# INSTEAD of ORDERS_QUERY only when detection-py runs with RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1. It is
+# ORDERS_QUERY with three more selections per order; ORDERS_QUERY itself is unchanged (a test pins its SHA-256).
+# Field names unverified: needs a docs check (no web access on Dec 8-9 2026); a wrong one fails closed.
+SHIPPING_LINES_PER_ORDER = 5
+_SHIP_FEE_FIELDS = (
+    "presentmentCurrencyCode "
+    "totalPriceSet { shopMoney { amount currencyCode } presentmentMoney { amount currencyCode } } "
+    f"shippingLines(first: {SHIPPING_LINES_PER_ORDER}) {{ pageInfo {{ hasNextPage }} "
+    "nodes { code originalPriceSet { shopMoney { amount currencyCode } } "
+    "discountedPriceSet { shopMoney { amount currencyCode } } } } "
+)
+_ORDER_NODE_HEAD = "nodes { legacyResourceId createdAt "
+if ORDERS_QUERY.count(_ORDER_NODE_HEAD) != 1:
+    raise RuntimeError("ORDERS_QUERY no longer has exactly one order node selection")
+ORDERS_QUERY_SHIPPING_FEE = ORDERS_QUERY.replace(_ORDER_NODE_HEAD, _ORDER_NODE_HEAD + _SHIP_FEE_FIELDS, 1)
+
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
 FORBIDDEN_FIELDS = ("email", "phone", "customer", "billingAddress", "shippingAddress", "displayAddress", "firstName",
                     "lastName", "note", "clientIp", "customAttributes", "name")
@@ -183,6 +200,34 @@ class OrderNode(_Node):
     lineItems: LineItems
 
 
+class MoneyBagPresentment(_Node):
+    """A money bag with both currencies (Lane N: the order total in shop and presentment currency)."""
+
+    shopMoney: MoneyV2
+    presentmentMoney: MoneyV2
+
+
+class ShippingLineNode(_Node):
+    """One shipping line (Lane N). ``code`` is the rate's handle; null for custom or manual shipping."""
+
+    code: Optional[str] = Field(default=None, max_length=1024)
+    originalPriceSet: MoneyBag          # the rate's price before shipping discounts
+    discountedPriceSet: MoneyBag        # what was charged for it after shipping discounts
+
+
+class ShippingLines(_Node):
+    pageInfo: HasNext
+    nodes: list[ShippingLineNode] = Field(max_length=SHIPPING_LINES_PER_ORDER)
+
+
+class OrderNodeShipFee(OrderNode):
+    """An order read with ORDERS_QUERY_SHIPPING_FEE: today's fields plus the Lane N fields, nothing else."""
+
+    presentmentCurrencyCode: str = Field(pattern=r"^[A-Z]{3}$")
+    totalPriceSet: MoneyBagPresentment
+    shippingLines: ShippingLines
+
+
 class OrdersPageInfo(_Node):
     hasNextPage: bool
     endCursor: Optional[str] = Field(default=None, max_length=1024)
@@ -195,6 +240,17 @@ class OrdersConnection(_Node):
 
 class OrdersData(_Node):
     orders: OrdersConnection
+
+
+class OrdersConnectionShipFee(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[OrderNodeShipFee] = Field(max_length=250)
+
+
+class OrdersDataShipFee(_Node):
+    """The answer to ORDERS_QUERY_SHIPPING_FEE."""
+
+    orders: OrdersConnectionShipFee
 
 
 class AccessScope(_Node):

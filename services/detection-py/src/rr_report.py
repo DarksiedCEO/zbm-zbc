@@ -69,7 +69,7 @@ COUPON_AGENT_TITLES = {
 # rate the store keeps, and the projection's stated assumption (same codes, same stacking) does not describe it.
 # Coupon leaks: a usage surge is an event in the window, not a rate over it, so "x 365 / window days" would
 # invent revenue. (Revenue anomalies carry no figure, so nothing of them is ever projected.)
-NO_PROJECTION_AGENTS = frozenset({"refund-anomalies-v1", "coupon-leaks-v1"})
+NO_PROJECTION_AGENTS = frozenset({"refund-anomalies-v1", "coupon-leaks-v1", "shipping-fee-leaks-v1"})
 # What a finding's entity is called in the report, by entity type; anything not listed is an order.
 # Integration: Lane L's words apply to Lane L's own findings (coupon-leaks-v1); Lane J's refund findings on a
 # discount code keep Lane J's heading ("discount code", ENTITY_LABELS), so each lane's report text is its own.
@@ -81,6 +81,14 @@ ENTITY_WORDS = {"discount_code": "code"}
 REVENUE_AGENT_TITLES = {
     "revenue-anomalies-v1": "Revenue and order-volume anomalies",
 }
+# Lane N (docs/rr/shipping-and-fee-leaks.md): fed by the shipping-fee records a snapshot carries only when the
+# shipping-fee switch is on. Kept apart from AGENT_TITLES (the checks every store snapshot lists): it appears in a
+# report only when the coverage note lists it.
+SHIPPING_FEE_AGENT_TITLES = {
+    "shipping-fee-leaks-v1": "Shipping and currency-conversion leaks",
+}
+# Never projected to a year (NO_PROJECTION_AGENTS above). Shipping-fee leaks: they rest on the client's own floors,
+# threshold and reference rates, which may change; a window's figures are not a rate the store keeps.
 MIN_PROJECTION_WINDOW_DAYS = 14
 CENT = Decimal("0.01")
 
@@ -93,7 +101,7 @@ def _title(agent_id: str) -> str:
     """The client-facing name of a check."""
     return (AGENT_TITLES.get(agent_id) or CATALOG_AGENT_TITLES.get(agent_id)
             or REFUND_AGENT_TITLES.get(agent_id) or COUPON_AGENT_TITLES.get(agent_id)
-            or REVENUE_AGENT_TITLES.get(agent_id, agent_id))
+            or REVENUE_AGENT_TITLES.get(agent_id) or SHIPPING_FEE_AGENT_TITLES.get(agent_id, agent_id))
 
 
 def _entity_text(r: dict) -> str:
@@ -364,7 +372,7 @@ def _build_scan_report(scan: dict) -> dict:
     agents = []
     projections = []
     order = (list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES) + list(REFUND_AGENT_TITLES)
-             + list(COUPON_AGENT_TITLES) + list(REVENUE_AGENT_TITLES))
+             + list(COUPON_AGENT_TITLES) + list(REVENUE_AGENT_TITLES) + list(SHIPPING_FEE_AGENT_TITLES))
     listed = sorted((cov.get("agents") or {}).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
@@ -401,6 +409,7 @@ def _build_scan_report(scan: dict) -> dict:
         "catalog_counts": cov.get("catalog") if isinstance(cov.get("catalog"), dict) else None,
         "refund_counts": cov.get("refunds") if isinstance(cov.get("refunds"), dict) else None,
         "revenue_counts": cov.get("revenue") if isinstance(cov.get("revenue"), dict) else None,
+        "shipping_fee_counts": cov.get("shipping_fee") if isinstance(cov.get("shipping_fee"), dict) else None,
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -451,7 +460,7 @@ def render_markdown(rep: dict) -> str:
          f"- {c.get('orders_read', 0)} orders read; {c.get('orders_analysed', 0)} analysed; "
          f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
          *_catalog_lines(rep.get("catalog_counts")), *_refund_lines(rep.get("refund_counts")),
-         *_revenue_lines(rep.get("revenue_counts")), ""]
+         *_revenue_lines(rep.get("revenue_counts")), *_shipping_fee_lines(rep.get("shipping_fee_counts")), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]
@@ -598,6 +607,28 @@ def _revenue_lines(rc: dict | None) -> list[str]:
     median_text = f", median {_md(median)} counted orders a day" if isinstance(median, str) else ""
     return [read + f"It judged {judged} whole store days{median_text}. Its findings are changes against the store's "
             f"own recent days, not measured losses, and carry no dollar figure."]
+
+
+def _shipping_fee_lines(sc: dict | None) -> list[str]:
+    """What the shipping-fee check read (only when the snapshot carried its records). Numbers only."""
+    if not sc:
+        return []
+
+    def n(v: object) -> int:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    line = (f"- The shipping and currency-conversion check read {n(sc.get('orders_checked'))} orders: "
+            f"{n(sc.get('orders_with_shipping'))} with shipping, {n(sc.get('orders_foreign_currency'))} paid in "
+            f"another currency.")
+    left = sc.get("left_out") if isinstance(sc.get("left_out"), dict) else {}
+    parts = ", ".join(f"{n(v)} {str(k).replace('_', ' ')}" for k, v in sorted(left.items()) if n(v))
+    if parts:
+        line += f" Left out of it: {_md(parts)}."
+    nc = sc.get("not_checked") if isinstance(sc.get("not_checked"), dict) else {}
+    if n(nc.get("partially_paid_amount_received_not_read")):
+        line += (f" Not checked: {n(nc.get('partially_paid_amount_received_not_read'))} partly paid orders "
+                 f"(the amount received is not read, so no figure could be held to the money that moved).")
+    return [line]
 
 
 def report_from_file(path: str, rechecks_path: str | None = None) -> tuple[dict, str]:

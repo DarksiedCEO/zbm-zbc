@@ -272,6 +272,9 @@ class LeakCategory(str, Enum):
     COUPON_LEAK = "coupon_leak"
     # Lane M, Dec 8 2026 (docs/rr/revenue-anomalies.md): a store day far from the store's own recent days
     REVENUE_ANOMALY = "revenue_anomaly"
+    # Lane N, Dec 9 2026 (docs/rr/shipping-and-fee-leaks.md): shipping charged below the client's floor, a gamed
+    # free-shipping threshold, a foreign-currency order converted below the reference rate
+    SHIPPING_FEE_LEAK = "shipping_fee_leak"
 
 
 class EntityType(str, Enum):

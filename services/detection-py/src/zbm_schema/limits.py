@@ -104,11 +104,18 @@ HANDLE_PATTERN = r"^[a-z0-9][a-z0-9-]*$"
 DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 PLAIN_DECIMAL_PATTERN = r"^[0-9]{1,8}(\.[0-9]{1,4})?$"
 
+# Lane N (zbm_schema/shipping_fee.py): currency codes, decimal amounts and rates, calendar dates (DATE_PATTERN,
+# shared with Lane C above). Digits, ".", "-" and upper-case letters only.
+CURRENCY_PATTERN = r"^[A-Z]{3}$"
+PRESENTMENT_AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,14})(\.[0-9]{1,6})?$"
+FX_RATE_PATTERN = r"^(0|[1-9][0-9]{0,5})\.[0-9]{1,10}$"
+
 # Patterns that admit only printable ASCII no JSON encoder escapes (Python's
 # json and Go's encoding/json alike): a string matching one is at most one
 # byte per character on the wire (request_limits.py).
 ASCII_SAFE_PATTERNS = frozenset({ID_PATTERN, CLIENT_ID_PATTERN, SLUG_PATTERN, AGENT_ID_PATTERN, FINDING_ID_PATTERN,
-                                 RATE_PERCENT_PATTERN, HANDLE_PATTERN, DATE_PATTERN, PLAIN_DECIMAL_PATTERN})
+                                 RATE_PERCENT_PATTERN, HANDLE_PATTERN, DATE_PATTERN, PLAIN_DECIMAL_PATTERN,
+                                 CURRENCY_PATTERN, PRESENTMENT_AMOUNT_PATTERN, FX_RATE_PATTERN})
 
 Id = Annotated[str, StringConstraints(min_length=1, max_length=ID_MAX_CHARS, pattern=ID_PATTERN)]
 ClientId = Annotated[str, StringConstraints(min_length=1, max_length=ID_MAX_CHARS, pattern=CLIENT_ID_PATTERN)]

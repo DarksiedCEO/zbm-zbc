@@ -45,6 +45,16 @@ scope and no new query field: the orders already read are also turned into per-o
 ``revenue-anomalies-v1`` (NOT covered, with the reason, when the registered time zone cannot be resolved or no store
 day can be judged). Off, the snapshot is exactly as before.
 
+Shipping-fee checks (Lane N, docs/rr/shipping-and-fee-leaks.md): only when the service was built with
+``shipping_fee_checks_enabled`` (environment ``RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1``; default off) AND for a client
+whose connection entry configures at least one shipping-fee rule (the second switch). Then the orders are read with
+``ORDERS_QUERY_SHIPPING_FEE`` (PROPOSED ADR 0020 amendment), each order also becomes a shipping-fee record
+(``store_connector.shipping_fee``), and the snapshot gains ``shipping_fee`` (the records), ``shipping_fee_rules`` (the
+client's rules) and the coverage note ``shipping_fee`` (counts) and the agent's row. With the environment switch on,
+the rules are part of the registration a snapshot is read under (adding, changing or removing them drops it). For a
+client without a configured rule, or with the switch off, the query, snapshot and ledger payload are exactly as
+before.
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
@@ -65,6 +75,7 @@ from typing import Callable, Optional
 import httpx
 
 from zbm_schema import Order
+from zbm_schema.shipping_fee import ShippingFeeRules
 
 from . import shopify_models as m
 from .compliance import NotConfiguredCompliance, compliance_from_env
@@ -87,6 +98,9 @@ from .refunds import TOO_LARGE_WHY as REFUNDS_TOO_LARGE_WHY
 from .refunds import translate_refunds
 from .revenue import AGENT_ID as REVENUE_AGENT_ID
 from .revenue import complete_from, revenue_facts, translate_revenue, unusable_facts
+from .shipping_fee import AGENT_ID as SHIPPING_FEE_AGENT_ID
+from .shipping_fee import coverage_entry as shipping_fee_coverage
+from .shipping_fee import translate_shipping_fee
 from .shopify_client import ShopifySession
 from .translate import agent_coverage, translate
 
@@ -120,6 +134,14 @@ def revenue_anomaly_checks_enabled(env) -> bool:
     return (env.get(REVENUE_CHECKS_ENV) or "").strip() == "1"
 
 
+SHIPPING_FEE_CHECKS_ENV = "RR_STORE_SHIPPING_FEE_CHECKS_ENABLED"
+
+
+def shipping_fee_checks_enabled(env) -> bool:
+    """The switch for the shipping-fee query and records (Lane N). Anything but exactly "1" is off."""
+    return (env.get(SHIPPING_FEE_CHECKS_ENV) or "").strip() == "1"
+
+
 @dataclass(frozen=True)
 class Snapshot:
     client_id: str
@@ -135,13 +157,20 @@ class Snapshot:
     # docs/rr/refund-anomalies.md: the refund counts the coverage note carries (None when the switch is off)
     refund_counts: Optional[dict] = None
 
+    # Lane N: the shipping-fee rules the snapshot's records were built for, when the switch was on (None otherwise:
+    # the rules are then not part of the registration).
+    shipping_fee_rules: Optional[tuple] = None
 
-def _registration(conn: Connection) -> tuple:
-    return (conn.shop, conn.credential, conn.approval.approval_ref, conn.catalog_reads)
+
+def _registration(conn: Connection, with_rules: bool = False) -> tuple:
+    base = (conn.shop, conn.credential, conn.approval.approval_ref, conn.catalog_reads)
+    return base + ((conn.shipping_fee_rules,),) if with_rules else base
 
 
 def _same_registration(snap: Snapshot, conn: Connection) -> bool:
-    return (snap.shop, snap.credential, snap.approval_ref, snap.catalog_reads) == _registration(conn)
+    if (snap.shop, snap.credential, snap.approval_ref, snap.catalog_reads) != _registration(conn):
+        return False
+    return snap.shipping_fee_rules is None or snap.shipping_fee_rules == (conn.shipping_fee_rules,)
 
 
 def _canonical(obj) -> bytes:
@@ -158,7 +187,8 @@ class StoreService:
                  sync_deadline_s: float = DEFAULT_SYNC_DEADLINE_S, new_sync_id: Callable[[], str] = None,
                  max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
                  catalog_reads_enabled: bool = False, refund_checks_enabled: bool = False,
-                 coupon_checks_enabled: bool = False, revenue_anomaly_checks_enabled: bool = False):
+                 coupon_checks_enabled: bool = False, revenue_anomaly_checks_enabled: bool = False,
+                 shipping_fee_checks_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -188,6 +218,8 @@ class StoreService:
         self._coupons_enabled = coupon_checks_enabled
         # docs/rr/revenue-anomalies.md: per-order revenue records in the snapshot (default off)
         self._revenue_enabled = revenue_anomaly_checks_enabled
+        # Lane N (docs/rr/shipping-and-fee-leaks.md): shipping-fee query and records (default off)
+        self._ship_fee_enabled = shipping_fee_checks_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -211,7 +243,8 @@ class StoreService:
                    catalog_reads_enabled=catalog_reads_enabled(env),
                    refund_checks_enabled=refund_checks_enabled(env),
                    coupon_checks_enabled=coupon_checks_enabled(env),
-                   revenue_anomaly_checks_enabled=revenue_anomaly_checks_enabled(env))
+                   revenue_anomaly_checks_enabled=revenue_anomaly_checks_enabled(env),
+                   shipping_fee_checks_enabled=shipping_fee_checks_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -255,6 +288,8 @@ class StoreService:
         if self._refunds_enabled:
             # AEGIS (Lane J round 1, item 5): the key exists only when the switch is on; off, the shape is main's.
             result["refund_checks"] = True
+        if self._ship_fee_on(conn):         # either switch off: the same keys and bytes as main (Lane N, SN-4)
+            result["shipping_fee_checks"] = True
         return result
 
     @property
@@ -307,7 +342,8 @@ class StoreService:
             now = load_connections(self._connections_file).get(conn.client_id)
         except StoreError:
             return False
-        return now is not None and _registration(now) == _registration(conn)
+        with_rules = self._ship_fee_enabled
+        return now is not None and _registration(now, with_rules) == _registration(conn, with_rules)
 
     # ---- the sync --------------------------------------------------------------------------------------------
 
@@ -366,9 +402,11 @@ class StoreService:
             else:
                 session.exchange_client_credentials(secrets_held[0], secrets_held[1])
             session.preflight()
+            ship_fee_on = self._ship_fee_on(conn)
             read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
                                        max_orders=conn.budget.max_orders,
-                                       max_cost_points=conn.budget.max_cost_points)
+                                       max_cost_points=conn.budget.max_cost_points,
+                                       shipping_fee=ship_fee_on)
             orders, counts = translate(read.orders)
             catalog = catalog_counts = None
             if with_catalog:
@@ -378,8 +416,9 @@ class StoreService:
             refunds = translate_refunds(read.orders) if self._refunds_enabled else None
             coupons = translate_coupon_uses(read.orders, orders) if self._coupons_enabled else None
             revenue = self._revenue(conn, now, read) if self._revenue_enabled else None
+            ship_fee = translate_shipping_fee(read.orders) if ship_fee_on else None
             snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
-                               revenue)
+                               revenue, ship_fee)
         except StoreError as e:
             self._record_failed(sync_id, conn, e.code, session)
             raise
@@ -404,6 +443,8 @@ class StoreService:
             done["coupon_uses"] = coupons[1]
         if revenue is not None:
             done["revenue"] = revenue[1]
+        if ship_fee is not None:
+            done["shipping_fee"] = ship_fee[1]
         try:
             self._ledger.record(f"rrs.{sync_id}.completed", "rr_store_read_completed", conn.client_id, done,
                                 f"rrs1 completed client={conn.client_id} snap={snap.snapshot_id} "
@@ -426,6 +467,12 @@ class StoreService:
                 "orders_excluded": counts["orders_excluded"], "truncated_by": read.truncated_by,
                 "pages": st.pages, "cost_points": round(st.cost_points, 2), "throttle_waits": st.throttle_waits,
                 **({"catalog": catalog_counts} if catalog_counts is not None else {})}
+
+    def _ship_fee_on(self, conn: Connection) -> bool:
+        """Both switches: the environment, and at least one shipping-fee rule configured for this client (no rule, no
+        reason to read the extra fields)."""
+        return self._ship_fee_enabled and conn.shipping_fee_rules is not None and bool(
+            conn.shipping_fee_rules.configured())
 
     def _record_failed(self, sync_id: str, conn: Connection, code: str, session: ShopifySession) -> None:
         payload = {"sync_id": sync_id, "client_id": conn.client_id, "reason": code,
@@ -457,7 +504,8 @@ class StoreService:
                catalog: Optional[StoreCatalog] = None, catalog_counts: Optional[dict] = None,
                refunds: Optional[tuple[list, dict]] = None,
                coupons: Optional[tuple[list, dict]] = None,
-               revenue: Optional[tuple[list, dict, dict]] = None) -> Snapshot:
+               revenue: Optional[tuple[list, dict, dict]] = None,
+               ship_fee: Optional[tuple[list, dict]] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -492,6 +540,15 @@ class StoreService:
             coverage["agents"][REVENUE_AGENT_ID] = {"covered": facts.pop("covered"), "why": facts.pop("why")}
             coverage["revenue"] = {**revenue_counts, **facts}
             hashed_extra["revenue_orders"] = [r.model_dump(mode="json") for r in records]
+        # Lane N: with the environment switch on, the rules (even none) are part of the registration the snapshot holds.
+        rules_key = (conn.shipping_fee_rules,) if self._ship_fee_enabled else None
+        if ship_fee is not None:
+            ship_records, ship_counts = ship_fee
+            rules = conn.shipping_fee_rules or ShippingFeeRules()
+            coverage["agents"][SHIPPING_FEE_AGENT_ID] = shipping_fee_coverage(rules)
+            coverage["shipping_fee"] = ship_counts
+            hashed_extra["shipping_fee"] = [r.model_dump(mode="json") for r in ship_records]
+            hashed_extra["shipping_fee_rules"] = rules.model_dump(mode="json")
         order_json = [o.model_dump(mode="json") for o in orders]
         refund_counts = None
         snapshot_id, body = self._encode(conn, coverage, order_json, hashed_extra)
@@ -511,7 +568,8 @@ class StoreService:
             raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
                         credential=conn.credential, approval_ref=conn.approval.approval_ref,
-                        catalog_reads=conn.catalog_reads, refund_counts=refund_counts)
+                        catalog_reads=conn.catalog_reads, refund_counts=refund_counts,
+                        shipping_fee_rules=rules_key)
 
     def _drop_refunds(self, conn: Connection, coverage: dict, order_json: list, refund_counts: dict,
                       off_id: str, off_body: bytes, hashed_extra: Optional[dict] = None) -> tuple[str, bytes, dict]:
