@@ -1,0 +1,33 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "65cd0bcc6759165d48bfb89ba70b167b24ce9b53",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/shipping_fee_leaks.py",
+   "src/store_connector/shipping_fee.py",
+   "src/zbm_schema/shipping_fee.py"
+  ],
+  "seed": 1,
+  "shards": 10,
+  "tests": [
+   "tests/test_shipping_fee_leaks.py",
+   "tests/test_lane_n_adversarial.py",
+   "tests/test_lane_n_e2e.py",
+   "tests/test_lane_n_minimums_after_cap.py",
+   "tests/test_lane_n_money_moved.py",
+   "tests/test_lane_n_switch_off.py",
+   "tests/test_lane_n_mutation_kills.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
