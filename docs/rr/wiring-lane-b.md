@@ -51,8 +51,10 @@ api.py fix_plan_* routes
      -> agents.broken_store_flows.detect     (Lane A's detector, re-run on the snapshot's catalog)
      -> rr_fix.plan                         (pure: build_fix_plan / build_undo_plan / seal / stale_changes)
      -> rr_fix.gate.ApprovalGate            (approval token; FounderGate pattern from creative-py / bizdev-py)
-     -> store_connector.ledger.HttpLedger    (department rr_fix) -> ledger-rust POST /ledger/events
-     -> in-process audit chain               (append-only, each entry hashes the previous one)
+     -> rr_fix.state                        (rrx2 event summaries, parse, apply_event: the ONE state transition)
+     -> store_connector.ledger.HttpLedger    (department rr_fix) -> ledger-rust POST /ledger/events (record)
+                                                                -> GET /ledger/entries?department=rr_fix (read back)
+     -> audit chain                          (rebuilt from the ledger; each entry hashes the previous one)
 ```
 
 ## Plan format (`zbm-rr-fix-plan/v1`)
@@ -96,8 +98,12 @@ Reuses the repo's `FounderGate` pattern: a separate secret, `RR_FIX_APPROVAL_TOK
 service token: every approval and applied record is 503 `APPROVAL_NOT_CONFIGURED`. Missing header 401, wrong or
 non-ASCII token 403. Approval also requires: the plan exists for this client, hashes to `plan_sha256`, is `ready`
 (no open decision; else `PLAN_NOT_APPROVABLE`), none of its step keys is already applied under another plan
-(`STEP_ALREADY_APPLIED`), the held snapshot still produces the finding with the same content (`FINDING_GONE`,
-`PLAN_STALE`) and shows every changed field at the plan's `current_value` (`PLAN_STALE`). The record: `approval_id`,
+(`STEP_ALREADY_APPLIED`), and the store matches NOW (AEGIS Revenant fix round 1): a fix plan is rebuilt from the live
+held snapshot with the same choices and must equal the plan being approved, so every option's precondition (an
+`unpublish_product` option exists only while no navigation link targets the product), every touched object and the
+finding are re-checked (`FINDING_GONE`, else `PLAN_STALE`); an undo plan's changed fields must be at its recorded
+values (`PLAN_STALE`). The store check runs before the replay branch: replaying an approval of a stale plan is
+`PLAN_STALE`, never a 200. The record: `approval_id`,
 `plan_id`, `plan_sha256`, `client_id`, `approver`, `approved_at` (server clock), `seq` (the plan's n-th approval;
 part of `approval_id`, so a fresh approval after a re-selection never repeats a voided one's id, F-B3).
 
@@ -105,7 +111,9 @@ Voiding: a new plan for the same finding supersedes the current one; its approva
 (`rr_fix_approval_voided`), and recording it applied is then 409 `APPROVAL_VOID`. Going back to an earlier choice
 (the same request as a superseded plan) re-selects that plan (`rr_fix_plan_reselected`): it is current again, in
 state `ready`, and needs a fresh approval; its voided approvals stay in `voided_approvals` (F-B2, round 1). A plan is immutable once stored
-(its id is its hash); `applied` re-checks the stored plan still hashes to the approved hash.
+(its id is its hash); `applied` re-checks the stored plan still hashes to the approved hash, and re-checks the held
+snapshot: it must be the plan's pre-change store (the approval check again) or show every change already in place
+(the person applied it and the store was synced). Anything else is `PLAN_STALE` and nothing is recorded.
 
 ## Idempotency
 
@@ -134,15 +142,46 @@ plan never collides with the first.
 
 | Event type | When | Payload (the ledger stores only its SHA-256 and the summary) |
 |---|---|---|
-| `rr_fix_plan_created` | fix plan stored | plan id and hash, finding id, kind, case, parent, keys, snapshot hash, source snapshot id, `executes: false` |
+| `rr_fix_plan_created` | fix plan stored | plan id and hash, finding id, kind, case, parent, keys, snapshot hash, `executes: false` (no snapshot id: a retry after a re-sync is the same event) |
 | `rr_fix_undo_planned` | undo plan stored | the same, for the undo plan |
 | `rr_fix_plan_approved` | approval stored | the approval record |
 | `rr_fix_plan_applied_by_human` | applied record stored | plan id and hash, approval id, step keys, `applied_by`, `applied_at` |
-| `rr_fix_approval_voided` | a newer plan superseded an approved one | plan id, approval id, superseding plan id |
-| `rr_fix_plan_reselected` | a superseded plan was chosen again | plan id and hash, source snapshot id, re-selection count |
+| `rr_fix_approval_voided` | a newer plan superseded an approved one | plan id, the voided approval's seq, approver and time, superseding plan id |
+| `rr_fix_plan_reselected` | a superseded plan was chosen again | plan id and hash, re-selection count |
+
+### The ledger is the system of record (AEGIS Revenant fix round 1, Dec 9 2026)
+
+ledger-rust keeps each event's payload SHA-256 and a summary (at most 280 printable ASCII), never the payload. So
+every fact needed to rebuild the guards is in the summary, in a fixed form (`rr_fix/state.py`):
+
+```
+rrx2 created k=<fix|undo> f=<finding_id> o=<option|-> par=<parent plan id|-> ik=<plan idempotency key>
+rrx2 approved n=<n> by=<approver> at=<YYYY-MM-DDTHH:MM:SSZ>
+rrx2 voided n=<n of the voided approval> by=<superseding plan id>
+rrx2 reselected n=<n>
+rrx2 applied by=<applied_by> at=<YYYY-MM-DDTHH:MM:SSZ> sk=<step key>[,...]
+```
+
+Before every action, under the client's lock, the service reads the rr_fix events it has not seen
+(`HttpLedger.read_events`, Lane C's method, copied verbatim from `claude/rr-recheck-3-20261208` 7e4cfc5:
+`GET /ledger/entries?department=rr_fix&after_seq=&limit=`) and applies them with `state.apply_event`; its own records
+go through the same function once the ledger confirms them. State is derived, never stored: undone > applied >
+superseded (a fix plan that is not its finding's current plan) > approved (last approval not voided) > ready/draft.
+So the current plan per finding, the applied-and-not-undone guard (`FINDING_HAS_APPLIED_PLAN`), applied step keys,
+approval and re-selection counts and voided approvals survive a restart and hold across processes. A plan's content is
+not on the ledger: it is rebuilt from the held snapshot with the recorded choice (an undo from its parent) and
+accepted only when its id (its content hash) is the ledger's and every recorded payload hash recomputes from it.
+
+Failures: the ledger cannot be read: 503 `LEDGER_UNAVAILABLE`, nothing changes. A write whose answer is lost, or
+refused 409 because the event id is taken, is read back: the same event is success (the plan is not stuck); another
+event under that id is applied as the ledger holds it and the action is decided again (a replay, or a clear 409 such
+as `APPROVAL_CONFLICT`). A new plan whose `created` is refused after the previous plan's approval was voided is 503
+`PLAN_NOT_STORED_APPROVAL_VOIDED` (the void is real and recorded; the old plan needs a fresh approval). An rr_fix
+event this build cannot read (another summary format, e.g. an `rrx1` event from f183714 or earlier), or one that
+contradicts the state, is 503 `LEDGER_STATE_INVALID` (fail closed; a dev ledger with `rrx1` events must be reset).
 
 A record the ledger refuses is 503 `LEDGER_UNAVAILABLE` and nothing changes. Each record is also appended to the
-client's in-process audit chain (`seq`, event, plan id, time, ledger event id, payload SHA-256, `prev_sha256`,
+client's audit chain (`seq`, event, plan id, time, ledger event id, payload SHA-256, `prev_sha256`,
 `entry_sha256`), returned by `GET`. No store text (titles, handles) and no token goes into a payload, a summary or an
 audit entry (tested).
 
@@ -169,6 +208,12 @@ yet (orchestrator-go has no fix step).
   determinism across services; ledger down at create and at approve stores nothing; unknown finding, other tenant,
   no catalog; strict bodies; caps; no network or write client in the package.
 - `services/detection-py/tests/test_rr_fix_plan.py`: the pure builder (determinism, seal, undo reversal, staleness).
+- `services/detection-py/tests/test_rr_fix_revenant.py`: AEGIS Revenant round 1 regressions through the real routes
+  over a ledger-rust-contract fake (stale option at approve and applied, store moved, restart guards, lost answers,
+  racing writes, refused plan after a void, unreadable ledger, unreadable or contradicting events).
+- `services/detection-py/tests/test_rr_fix_restart.py`: the same guards across REAL process restarts
+  (`tests/_rr_fix_child.py` imports `api` with FIXER from the environment) over Lane C's ledger-rust stand-in
+  (`tests/_ledger_standin.py`, copied unchanged from 7e4cfc5).
 
 ## Unverified (needs a docs check; no web access tonight)
 
@@ -180,8 +225,12 @@ yet (orchestrator-go has no fix step).
 
 ## Open items
 
-- Process memory: plans, approvals and the audit chain are lost on restart (the ledger keeps hashes). Capped per
-  client (10,000) and in all (50,000), no eviction (`FIX_STORE_FULL`).
+- After a restart, a plan whose content the held snapshot can no longer rebuild (the store moved, e.g. a fix plan
+  after the person applied it and the store was synced, before `applied` was recorded) is `PLAN_STALE` for every
+  action, `GET` included: its guards still hold (they come from the ledger), but it cannot be approved or recorded.
+  Capped per client (10,000) and in all (50,000), no eviction (`FIX_STORE_FULL`).
+- Every action reads the ledger once (incremental, by `after_seq`); the read covers every client of department
+  rr_fix and parks other clients' events in memory until that client is touched.
 - Approvals do not expire; the approval token is one shared secret, not a per-person signature.
 - Re-applying a fix after its undo: the same request replays the old (undone) plan, which cannot be approved again.
 - The per-client state map holds only clients whose held snapshot was read (F-B1, round 1); it has no cap of its own

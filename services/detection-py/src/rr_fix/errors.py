@@ -38,7 +38,13 @@ REASONS: dict[str, tuple[int, str]] = {
     "APPLIED_AT_IN_FUTURE": (422, "applied_at is later than now plus 60 seconds of clock skew"),
     "STEP_ALREADY_APPLIED": (409, "a change in this plan was already recorded as applied under another plan"),
     "STEP_KEY_CONFLICT": (409, "a step idempotency key is already recorded with a different body"),
-    "LEDGER_UNAVAILABLE": (503, "the evidence ledger did not record the event: nothing was stored"),
+    "LEDGER_UNAVAILABLE": (503, "the evidence ledger did not record the event, or could not be read: nothing was "
+                                "stored"),
+    "LEDGER_STATE_INVALID": (503, "the evidence ledger holds an rr_fix event this build cannot read, or one that "
+                                  "contradicts the plans it names: nothing was stored"),
+    "PLAN_NOT_STORED_APPROVAL_VOIDED": (503, "the earlier plan's approval was voided (recorded on the ledger), then "
+                                             "the ledger did not record the new plan: the new plan was not stored; "
+                                             "retry it"),
     "FIX_STORE_FULL": (503, "the fix-plan store is full for this client or this process"),
 }
 
