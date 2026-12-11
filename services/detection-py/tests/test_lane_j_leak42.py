@@ -112,7 +112,8 @@ def test_m041_non_usd_adjustment_makes_the_orders_refund_lines_unusable(client, 
     f = r1(detect(client, [r.snapshot_json() for r in records]), "HOT")
     # 9 orders at 40.00: 360 x 0.95 = 342.00; never 36.00 credited for the first (40 - "4.00")
     assert amount(f) == Decimal("342.00")
-    assert "refund lines not read: 1" in f["cause_description"] and "its refund totals $40.00" in f["cause_description"]
+    assert "refund lines not read or not usable: 1" in f["cause_description"]
+    assert "its refund totals $40.00" in f["cause_description"]
     assert "Order adjustments" not in f["cause_description"]
 
 
@@ -409,8 +410,10 @@ def test_p61_compact_wording_keeps_both_adjustment_disclosures_under_the_limit()
     f = ra._sku_finding("S" * 64, t, 1, 10**9, "acme", ra._OneCustomer(10**9 - 1, True, Fraction(MAX_MONEY),
                                                                       Fraction(1, 2)))
     assert len(f.cause_description) <= 1024 and f.recoverable_value is not None
-    assert "($999999999999999.99) were taken off their lines first (this SKU's lines only)." in f.cause_description
-    assert "On 1000000 more, the amount was not recorded." in f.cause_description
+    # compact wording changed in leak-44 (64-character margin under the cap); the same counts and dollars
+    assert "Kept fees or discrepancies off this SKU's lines on 1000000 orders: $999999999999999.99." \
+        in f.cause_description
+    assert "On 1000000 more, not recorded." in f.cause_description
 
 
 def test_p61_switch_off_methodology_says_adjustments_are_subtracted(client):
@@ -457,7 +460,7 @@ def test_p20_orders_left_out_summing_beyond_the_range_degrade_that_sku(client):
     assert r.status_code == 200, r.text[:300]
     f = r1(r.json()["findings"], "HOT")
     assert f["recoverable_value"] is None
-    assert "refund lines not read: 2" in f["cause_description"]
+    assert "refund lines not read or not usable: 2" in f["cause_description"]
     assert "beyond the money range" in f["cause_description"] and BIG not in f["cause_description"]
 
 
@@ -480,4 +483,6 @@ def test_p20_order_sums_beyond_the_range_make_its_refund_lines_unusable_not_the_
     nd = node(1, [line("HOT", 1, "40.00", kept=0)], refunded="40.00", extra={"refunds": refunds})
     (r,), counts = translate_refunds(parsed([nd]))
     assert r.refund_lines_read is False and r.refund_adjustments_usd is None
-    assert counts["left_out"] == {} and counts["orders_refunded_lines_not_read"] == 1
+    # leak-44 (AEGIS rt-counterfeit p66): read but beyond the range is counted apart from 'not read'
+    assert counts["left_out"] == {} and counts["orders_refunded_lines_not_read"] == 0
+    assert counts["orders_refunded_lines_beyond_range"] == 1

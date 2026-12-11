@@ -118,6 +118,11 @@ class LineAdjustment(BaseModel):
     usd: Money
 
 
+def line_has_refund(li: RefundLine) -> bool:
+    """A line a refund line can name: units taken off it, or money refunded on it."""
+    return li.units_refunded_or_removed > 0 or (li.refunded_subtotal_usd or 0) > 0
+
+
 class OrderRefundRecord(BaseModel):
     """One order as of the store read: its refund total, its lines and its discount codes."""
 
@@ -176,6 +181,12 @@ class OrderRefundRecord(BaseModel):
                 raise ValueError("refund_adjustment_lines: distinct indexes of lines, ascending")
             if any(a.usd <= 0 for a in self.refund_adjustment_lines):
                 raise ValueError("refund_adjustment_lines: amounts above 0.00 only")
+            # AEGIS rt-gremlin p64 (Dec 11 2026): an entry is what the record's own adjustments took off one of its
+            # refunded lines, so it is never above refund_adjustments_usd and never on a line with no refund.
+            if any(a.usd > self.refund_adjustments_usd for a in self.refund_adjustment_lines):
+                raise ValueError("refund_adjustment_lines: an amount above the record's refund_adjustments_usd")
+            if not all(line_has_refund(self.lines[a.line]) for a in self.refund_adjustment_lines):
+                raise ValueError("refund_adjustment_lines: a line with no units or money refunded")
         if any((li.refunded_subtotal_usd is not None) != self.refund_lines_read for li in self.lines):
             raise ValueError("refunded_subtotal_usd is given on every line exactly when refund_lines_read is true")
         if not self.codes_complete and self.codes:

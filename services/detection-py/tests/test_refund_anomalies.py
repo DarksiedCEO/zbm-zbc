@@ -512,7 +512,7 @@ def test_aegis_r1_a_refund_below_the_units_price_is_credited_at_most_the_refund(
     (f,) = [f for f in _route(client, not_read) if f["methodology_id"] == "refund_sku_rate"]
     assert f["evidence_class"] == "UNKNOWN" and f["recoverable_value"] is None and "$" not in f["cause_description"]
     assert "10 orders with this SKU's units taken off are not in any figure" in f["cause_description"]
-    assert "refund lines not read: 10" in f["cause_description"]
+    assert "refund lines not read or not usable: 10" in f["cause_description"]
 
 
 def test_aegis_r1_a_discounted_unit_is_valued_at_the_price_paid(client):

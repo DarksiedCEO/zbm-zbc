@@ -31,7 +31,7 @@ from pydantic import ValidationError
 
 from zbm_schema.limits import DISCOUNT_CODE_MAX_CHARS, SKU_MAX_CHARS
 from zbm_schema.money import MAX_MONEY
-from zbm_schema.refunds import MAX_ADJUSTED_LINES, FinancialStatus, OrderRefundRecord, RefundLine
+from zbm_schema.refunds import MAX_ADJUSTED_LINES, FinancialStatus, OrderRefundRecord, RefundLine, line_has_refund
 
 from . import shopify_models as m
 from .translate import _usd
@@ -52,6 +52,11 @@ FIELDS_REFUSED_WHY = ("Shopify refused the refund fields of the orders read (ord
                       "record was kept; the other checks have their data")
 TOO_LARGE_WHY = ("the refund records of this read would not fit the snapshot size limit, so they were left out; "
                  "the other checks have their data")
+
+
+# _refunded_by_line's answer when every refund line WAS read but a sum is beyond the money range: the record says
+# refund_lines_read false like an unread order, and the sync's coverage counts it apart (AEGIS rt-counterfeit p66).
+BEYOND_RANGE = "beyond_range"
 
 
 class _LeftOut(Exception):
@@ -80,12 +85,12 @@ def _usd_abs(money: m.MoneyV2) -> Decimal | None:
     return d.quantize(Decimal("0.01"))
 
 
-def _refunded_by_line(n: m.OrderNode) -> tuple[dict[str, Decimal], Decimal, dict[str, Decimal]] | None:
+def _refunded_by_line(n: m.OrderNode) -> tuple[dict[str, Decimal], Decimal, dict[str, Decimal]] | str | None:
     """({line item id: money refunded on it}, adjustments taken off, {line item id: money adjustments took off it})
     from the order's refund lines, or None when they cannot all be used (not read with the refund form, a page cut,
     money not in USD (an order adjustment included: never subtracted as if USD), a line item the order does not list,
-    two of the order's lines sharing an id, or a sum beyond the money range (AEGIS rt-gremlin p20: the order's lines
-    are then unusable and disclosed, never the whole order refused)).
+    or two of the order's lines sharing an id), or BEYOND_RANGE when all were read but a sum is beyond the money
+    range (AEGIS rt-gremlin p20: the order's lines are then unusable and disclosed, never the whole order refused).
 
     RQ-4: each refund's order adjustments (a restocking fee or refund discrepancy kept, or another adjustment; their
     absolute amounts) are taken off EVERY refund line of that refund, each line floored at $0.00. Which line a fee
@@ -120,7 +125,7 @@ def _refunded_by_line(n: m.OrderNode) -> tuple[dict[str, Decimal], Decimal, dict
             out[rl.lineItem.id] += max(amount - adjust, Decimal("0.00"))
             off[rl.lineItem.id] += min(amount, adjust)          # what the floor at $0.00 let it take off this line
     if taken_off > MAX_MONEY or any(v > MAX_MONEY for v in (*out.values(), *off.values())):
-        return None
+        return BEYOND_RANGE
     return out, taken_off, off
 
 
@@ -133,11 +138,17 @@ def customer_key(key: bytes, client_id: str, shop: str, customer_gid: str) -> st
     return "hmac-sha256-" + hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
-def _lines(n: m.OrderNode) -> tuple[bool, list[RefundLine], bool, Decimal | None, list | None]:
-    """(lines complete, lines, refund lines read, adjustments taken off, per-line adjustments or None)."""
+def _lines(n: m.OrderNode, beyond: list | None = None) -> tuple[bool, list[RefundLine], bool, Decimal | None,
+                                                                  list | None]:
+    """(lines complete, lines, refund lines read, adjustments taken off, per-line adjustments or None). An order
+    whose refund lines were read but whose sums are beyond the money range is appended to ``beyond``."""
     if n.lineItems.pageInfo.hasNextPage:
         return False, [], False, None, None
     by_line = _refunded_by_line(n)
+    if isinstance(by_line, str):        # BEYOND_RANGE
+        if beyond is not None:
+            beyond.append(f"shopify-order-{n.legacyResourceId}")
+        by_line = None
     refunded, taken_off, off = by_line if by_line is not None else (None, None, None)
     out: list[RefundLine] = []
     for li in n.lineItems.nodes:
@@ -158,9 +169,13 @@ def _lines(n: m.OrderNode) -> tuple[bool, list[RefundLine], bool, Decimal | None
                               unit_price_usd=price, line_discount_usd=discount, **extra))
     per_line = None
     if off is not None:
-        per_line = [{"line": i, "usd": off[li.id]} for i, li in enumerate(n.lineItems.nodes) if off[li.id] > 0]
-        if len(per_line) > MAX_ADJUSTED_LINES:
-            per_line = None             # not recorded: each SKU's finding says so, never the order's total as its own
+        # Never above the record's own adjustments (a line named twice in one refund would bear them twice).
+        per_line = [{"line": i, "usd": min(off[li.id], taken_off)} for i, li in enumerate(n.lineItems.nodes)
+                    if off[li.id] > 0]
+        if len(per_line) > MAX_ADJUSTED_LINES or not all(line_has_refund(out[e["line"]]) for e in per_line):
+            # Not recorded (each SKU's finding says so, never the order's total as its own): more lines than the
+            # list holds, or a line the schema would refuse (no units or money left on it); the order is kept.
+            per_line = None
     return True, out, refunded is not None, taken_off, per_line
 
 
@@ -181,14 +196,14 @@ def _codes(n: m.OrderNode) -> tuple[bool, list[str]]:
     return True, codes
 
 
-def _record(n: m.OrderNode, key_of=None) -> OrderRefundRecord:
+def _record(n: m.OrderNode, key_of=None, beyond: list | None = None) -> OrderRefundRecord:
     if n.currencyCode != "USD":
         raise _LeftOut("money_format_or_currency")
     refunded = _usd(n.totalRefundedSet.shopMoney)
     if refunded is None:
         raise _LeftOut("money_format_or_currency")
     try:
-        lines_complete, lines, refund_lines_read, taken_off, per_line = _lines(n)
+        lines_complete, lines, refund_lines_read, taken_off, per_line = _lines(n, beyond)
     except (ValidationError, ValueError):
         raise _LeftOut("schema_refused") from None
     codes_complete, codes = _codes(n)
@@ -232,6 +247,7 @@ def translate_refunds(nodes: list[m.OrderNode], *, refused: str | None = None,
     records: list[OrderRefundRecord] = []
     left_out: Counter = Counter()
     seen: set[str] = set()
+    beyond: list[str] = []
     for n in nodes:
         if n.legacyResourceId in seen:
             left_out["duplicate_in_read"] += 1
@@ -241,9 +257,9 @@ def translate_refunds(nodes: list[m.OrderNode], *, refused: str | None = None,
             left_out["test_order"] += 1
             continue
         try:
-            records.append(_record(n, key_of))
+            records.append(_record(n, key_of, beyond))
         except _LeftOut as e:
-            left_out[e.reason] += 1
+            left_out[e.reason] += 1     # counted once, here (only kept records are counted beyond the range)
     counts = {
         "orders_checked": len(records),
         "orders_refunded": sum(1 for r in records if r.refunded_usd > 0),
@@ -251,10 +267,18 @@ def translate_refunds(nodes: list[m.OrderNode], *, refused: str | None = None,
         "orders_edited": sum(1 for r in records if r.edited),
         "orders_lines_incomplete": sum(1 for r in records if not r.lines_complete),
         "orders_codes_incomplete": sum(1 for r in records if not r.codes_complete),
-        "orders_refunded_lines_not_read": sum(1 for r in records if r.refunded_usd > 0 and not r.refund_lines_read),
+        "orders_refunded_lines_not_read": 0,
         "orders_total_not_read": sum(1 for r in records if r.order_total_usd is None),
         "left_out": dict(sorted(left_out.items())),
     }
+    # Read but beyond the money range is not 'not read' (AEGIS rt-counterfeit p66). Its own count only when there is
+    # one, so every other sync's counts are byte-for-byte what they were.
+    over = frozenset(beyond)
+    unusable = [r for r in records if r.refunded_usd > 0 and not r.refund_lines_read]
+    beyond_n = sum(1 for r in unusable if r.order_id in over)
+    counts["orders_refunded_lines_not_read"] = len(unusable) - beyond_n
+    if beyond_n:
+        counts["orders_refunded_lines_beyond_range"] = beyond_n
     if customer is not None:
         if customer[1] is not None:
             counts["customer_match"] = {"keys_dropped": customer[1]}

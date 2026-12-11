@@ -244,7 +244,8 @@ def test_rq4_adjustments_that_cannot_all_be_used_give_no_money_and_are_disclosed
     f = r1(detect(client, snap["refunds"]), "HOT")
     # 9 orders read at 40.00: 360 x 0.95 = 342.00; the tenth disclosed with its 40.00 refund
     assert amount(f) == Decimal("342.00")
-    assert "refund lines not read: 1" in f["cause_description"] and "its refund totals $40.00" in f["cause_description"]
+    assert "refund lines not read or not usable: 1" in f["cause_description"]
+    assert "its refund totals $40.00" in f["cause_description"]
 
 
 def test_rq4_unknown_field_falls_back_to_the_plain_query_not_covered(client, tmp_path, monkeypatch):
@@ -508,8 +509,8 @@ def test_worst_case_cause_fits_with_every_disclosure(client):
                          "refunded_subtotal_usd": "0.00"}]) for i in range(100)]
     (f,) = [x for x in detect(client, recs) if x["entity_id"] == sku]
     assert f["recoverable_value"] is not None
-    for part in ("refund lines not read: 1", "refund lines above the order's refund: 1",
-                 "were taken off their", "One customer"):
+    for part in ("refund lines not read or not usable: 1", "refund lines above the order's refund: 1",
+                 "discrepancies", "One customer"):
         assert part in f["cause_description"], part
     assert len(f["cause_description"]) <= 1024
 
@@ -528,7 +529,8 @@ def test_extreme_cause_length_with_every_disclosure_fits(still):
     assert len(f.cause_description) <= 1024
     assert "One customer" in f.cause_description and "not in any figure" in f.cause_description
     if still:
-        assert "Kept fees or discrepancies on 1000000 orders' refunds ($999999999999999.99)" in f.cause_description
+        assert "Kept fees or discrepancies off this SKU's lines on 1000000 orders: $999999999999999.99." \
+            in f.cause_description
 
 
 def test_seeded_fuzz_figures_never_above_the_money_back(client, tmp_path, monkeypatch):
@@ -695,7 +697,9 @@ def test_kill_customer_step_with_nothing_refunded_says_so(client):
     assert f["recoverable_value"] is None
     assert "No money was refunded for these units" in f["cause_description"]
     assert "Without that customer" not in f["cause_description"]
-    assert "accounts for 2 of the 10 refunded units; the figure leaves them out." in f["cause_description"]
+    # leak-44 (AEGIS rt-counterfeit p66): no figure, so never 'the figure leaves them out'
+    assert "accounts for 2 of the 10 refunded units; without them the rate is still an outlier." \
+        in f["cause_description"]
 
 
 def test_kill_coverage_counts_of_the_refund_read(client, tmp_path, monkeypatch):

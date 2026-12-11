@@ -121,6 +121,10 @@ OVER_TOTAL_ASSUMPTION = ("Assumption: the order total read is everything the cus
 OVER_ASSUMPTION = ("Assumption: the order's shipping and tax were at most this allowance; the connector does not "
                    "read them.")
 PCT = Decimal("0.1")
+# An R1 cause longer than this is given in its compact form: 64 characters of margin under the schema's cap
+# (AEGIS rt-gremlin p68, Dec 11 2026: the longest route-reachable cause was 1,023 of 1,024).
+CAUSE_MARGIN_CHARS = 64
+CAUSE_SOFT_MAX_CHARS = CAUSE_DESCRIPTION_MAX_CHARS - CAUSE_MARGIN_CHARS
 _ID_RE = re.compile(ID_PATTERN)
 
 
@@ -280,8 +284,11 @@ def _no_units_finding(r: OrderRefundRecord, client_id: str) -> Finding:
 # each line's units and never shipping, tax or fees. Without them the order's refund total cannot be split, so the
 # order gives no money (the old rule that credited a SKU when the order's total landed in its price window took
 # shipping refunds and kept fees for the SKU's money). Short labels, in the finding text; the doc gives each in full.
+# "not read or not usable" (AEGIS rt-counterfeit p66, Dec 11 2026): a record says only refund_lines_read false, which
+# is also what the connector writes when the lines WERE read but a sum is beyond the money range (the sync's
+# coverage counts tell the two apart: orders_refunded_lines_not_read / orders_refunded_lines_beyond_range).
 NOT_ATTRIBUTABLE = {
-    "refund_lines_not_read": "refund lines not read",
+    "refund_lines_not_read": "refund lines not read or not usable",
     "line_refunds_above_order_refund": "refund lines above the order's refund",
 }
 
@@ -348,15 +355,19 @@ def _adjusted_by_sku(r: OrderRefundRecord) -> tuple[dict[str, Fraction], frozens
     """RQ-4 disclosure for one order: ({SKU: money the order adjustments took off its lines}, SKUs whose amount was
     not recorded). From ``refund_adjustment_lines`` when recorded. A record without it (from before the field) that
     has one line: the record's own contract says its adjustments came off that line's refund lines. Several lines
-    and no per-line record: every named line with money or units off is 'not recorded' (no amount is stated)."""
+    and no per-line record: every named line with money or units off is 'not recorded' (no amount is stated).
+    A SKU's amount from one order is never above the record's own refund_adjustments_usd (AEGIS rt-gremlin p64, Dec 11
+    2026): the schema refuses an entry above it or on a line with no refund, and two lines of one SKU in one refund
+    (each bearing the whole adjustment) are stated as the record's amount, never more than the record says."""
     if r.refund_adjustments_usd is None or r.refund_adjustments_usd <= 0:
         return {}, frozenset()
     if r.refund_adjustment_lines is not None:
+        total = Fraction(r.refund_adjustments_usd)
         out: dict[str, Fraction] = {}
         for a in r.refund_adjustment_lines:
             sku = r.lines[a.line].sku
             if sku:
-                out[sku] = out.get(sku, Fraction(0)) + Fraction(a.usd)
+                out[sku] = min(out.get(sku, Fraction(0)) + Fraction(a.usd), total)
         return out, frozenset()
     if len(r.lines) == 1:
         return ({r.lines[0].sku: Fraction(r.refund_adjustments_usd)} if r.lines[0].sku else {}), frozenset()
@@ -431,45 +442,68 @@ class _OneCustomer:
     share: Fraction                     # (rate - baseline) / rate without that customer (0 when not an outlier)
 
 
+def _without(t: _Tally, units: int, hit: int, value: Fraction, rest_hit: int, rest_total: int,
+             rules: RefundAnomalyRules) -> _OneCustomer:
+    """The SKU's tally with one customer's units and money taken out."""
+    total, left = t.total - units, t.hit - hit
+    still = (total >= rules.sku_min_units_sold and left >= rules.sku_min_units_refunded
+             and _outlier(left, total, rest_hit, rest_total, rules))
+    share = Fraction(0)
+    if still:
+        rate = Fraction(left, total)
+        share = (rate - Fraction(rest_hit, rest_total)) / rate
+    return _OneCustomer(units_refunded=hit, still_outlier=still, value=max(t.value - value, Fraction(0)), share=share)
+
+
+def _figure_without(c: _OneCustomer) -> Decimal:
+    """The SKU's figure worked without that customer, exactly as ``_sku_finding`` caps it; 0 means no figure."""
+    if not c.still_outlier or not 0 < c.value <= Fraction(MAX_MONEY):
+        return Decimal(0)
+    return min(quantize_money(_decimal(c.value * c.share)), _cents_down(_decimal(c.value)))
+
+
 def _one_customer(t: _Tally, rest_hit: int, rest_total: int, rules: RefundAnomalyRules) -> _OneCustomer | None:
     """Customer matching (switch on only; docs/rr/refund-anomalies.md "Customer matching"). When one customer, matched
     across orders by the keyed hash of the store's customer id, refunded at least two of the SKU's units, the SKU's
     rate may be that customer's choice (a bulk or repeat return) rather than the SKU's. The figure is then worked
     again without that customer's units and money, and the smaller of the two is used; if without them the SKU is no
     longer an outlier, no figure is given. This only ever lowers or removes a figure. Guest orders (no customer) are
-    never matched to each other. Ties: the customer with more money credited, then the one with fewer units sold
-    (each gives the lower figure), then the first by key."""
-    top = None
+    never matched to each other. The largest refunding customer is the one with the most refunded units of the SKU.
+    Ties (AEGIS rt-counterfeit p62, Dec 11 2026): every tied customer is tried, and the one whose removal gives the
+    lowest figure is used (no figure is the lowest; at an equal figure, 'not an outlier' before 'still an outlier',
+    then the lower exact amount), then the first by key. So the step always gives the lowest figure any tied choice
+    would give."""
+    tied: list[tuple[str, int, int, Fraction]] = []
     for key in sorted(t.by_customer):
         units, hit, value = t.by_customer[key]
         if hit < 2:
             continue                    # one refunded unit is not a pattern (a bulk or repeat return needs two)
-        if top is None or (hit, value, -units) > (top[1], top[2], -top[0]):
-            top = (units, hit, value)
-    if top is None:
-        return None
-    total, hit = t.total - top[0], t.hit - top[1]
-    value = max(t.value - top[2], Fraction(0))
-    still = (total >= rules.sku_min_units_sold and hit >= rules.sku_min_units_refunded
-             and _outlier(hit, total, rest_hit, rest_total, rules))
-    share = Fraction(0)
-    if still:
-        rate = Fraction(hit, total)
-        share = (rate - Fraction(rest_hit, rest_total)) / rate
-    return _OneCustomer(units_refunded=top[1], still_outlier=still, value=value, share=share)
+        if tied and hit < tied[0][2]:
+            continue
+        if tied and hit > tied[0][2]:
+            tied = []
+        tied.append((key, units, hit, value))
+    best = None
+    for _key, units, hit, value in tied:            # sorted by key: the first of equal candidates is kept
+        c = _without(t, units, hit, value, rest_hit, rest_total, rules)
+        rank = (_figure_without(c), c.still_outlier, c.value * c.share)
+        if best is None or rank < best[0]:
+            best = (rank, c)
+    return None if best is None else best[1]
 
 
-def _customer_text(c: _OneCustomer, refunded: int, *, compact: bool = False) -> str:
-    """No key, no name, no amount: counts only (the key never leaves the records)."""
+def _customer_text(c: _OneCustomer, refunded: int, *, figure: bool = True, compact: bool = False) -> str:
+    """No key, no name, no amount: counts only (the key never leaves the records). ``figure``: the finding carries a
+    figure; without one, 'the figure leaves them out' is never said (AEGIS rt-counterfeit p66, Dec 11 2026)."""
     if compact:
-        return (f" One customer (not named) has {c.units_refunded} of the {refunded} refunded units; the figure "
-                f"leaves them out." if c.still_outlier else
-                f" One customer (not named) has {c.units_refunded} of the {refunded} refunded units; without them "
-                f"no outlier.")
+        return (f" One customer (not named) has {c.units_refunded} of the {refunded} refunded units; "
+                + ("the figure leaves them out." if c.still_outlier else "without them no outlier."))
     head = (f" One customer (matched by a keyed hash of the customer id, not named) accounts for {c.units_refunded} "
             f"of the {refunded} refunded units")
     if not c.still_outlier:
         return head + "; without them the rate is not an outlier."
+    if not figure:
+        return head + "; without them the rate is still an outlier."
     return head + "; the figure leaves them out."
 
 
@@ -484,9 +518,11 @@ def _not_attributable_text(t: _Tally, *, dollars: bool, compact: bool = False) -
             f"any figure: the money refunded on its lines cannot be told apart ({why})")
     if not dollars:
         return text + "."
-    whole = "(whole orders)." if compact else "(whole orders: other lines, shipping and tax included)."
-    return (text + f"; {'their refunds total' if n != 1 else 'its refund totals'} "
-            f"${format_money(_cents_down(_decimal(t.not_attributable_usd)))} {whole}")
+    usd = format_money(_cents_down(_decimal(t.not_attributable_usd)))
+    if compact:                         # only on a finding with a figure whose full text would pass the soft cap
+        return f" {n} more order{'s' if n != 1 else ''} not in any figure ({why}): ${usd} refunded (whole orders)."
+    return (text + f"; {'their refunds total' if n != 1 else 'its refund totals'} ${usd} "
+            f"(whole orders: other lines, shipping and tax included).")
 
 
 def _adjustments_text(t: _Tally, *, compact: bool = False) -> str:
@@ -495,14 +531,14 @@ def _adjustments_text(t: _Tally, *, compact: bool = False) -> str:
     text = ""
     if t.adjustments_usd > 0:
         usd = format_money(_cents_down(_decimal(t.adjustments_usd)))
-        text = (f" Kept fees or discrepancies on {t.adjusted_orders} orders' refunds (${usd}) were taken off their "
-                f"lines first (this SKU's lines only)." if compact else
+        text = (f" Kept fees or discrepancies off this SKU's lines on {t.adjusted_orders} orders: ${usd}."
+                if compact else
                 f" Order adjustments (fees or discrepancies kept) on {t.adjusted_orders} of these orders' refunds, "
                 f"${usd}, were taken off their refund lines first. That is the amount off this SKU's lines (an "
                 f"adjustment comes off every line of its refund).")
     if t.adjustments_unrecorded:
         n = t.adjustments_unrecorded
-        text += (f" On {n} more, the amount was not recorded." if compact else
+        text += (f" On {n} more, not recorded." if compact else
                  f" On {n} more of these orders, order adjustments came off refund lines; how much came off this "
                  f"SKU's lines was not recorded.")
     return text
@@ -523,13 +559,10 @@ def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id:
         # Half-up to the cent, but never above the attributed money rounded down: each order's money is credited to
         # one SKU at most, so the figures together never exceed the money refunded (AEGIS round 2, item 2).
         amount = min(quantize_money(_decimal(t.value * share)), _cents_down(_decimal(t.value)))
-    customer = _customer_text(one, t.hit) if one is not None else ""
     if one is not None and amount > 0:
         # Customer matching: never above the figure worked without the largest refunding customer.
-        without = Decimal(0)
-        if one.still_outlier and 0 < one.value <= Fraction(MAX_MONEY):
-            without = min(quantize_money(_decimal(one.value * one.share)), _cents_down(_decimal(one.value)))
-        amount = min(amount, without)
+        amount = min(amount, _figure_without(one))
+    customer = _customer_text(one, t.hit, figure=amount > 0) if one is not None else ""
     if amount <= 0:
         unattributed = _not_attributable_text(t, dollars=False)
         if beyond:
@@ -567,13 +600,14 @@ def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id:
             f"{paid}")
     cause = (f"{lead}{_adjustments_text(t)}{customer} Assumption: this SKU would refund at the rest of the store's "
              f"rate. The cause (a defect, a misleading listing, sizing, abuse) is not in the order data.")
-    if len(cause) > CAUSE_DESCRIPTION_MAX_CHARS:
-        # Only with the RQ-4 / customer disclosures on a long SKU and large counts: the same figures and
-        # disclosures in fewer words (the methodology states the refund-line rule).
-        paid = (f"at most the price paid: ${format_money(_cents_down(_decimal(t.value)))}."
-                f"{_not_attributable_text(t, dollars=True, compact=True)}")
-        cause = (f"{head} Est. ${format_money(amount)} of the refunds are above what the rest-of-store rate would "
-                 f"give. Refunded for these units on {orders}, {paid}{_adjustments_text(t, compact=True)}"
+    if len(cause) > CAUSE_SOFT_MAX_CHARS:
+        # Only with the RQ-4 / customer disclosures on a long SKU and large counts: the same counts, figures and
+        # disclosures in fewer words (the methodology states the refund-line rule). Worst case, every disclosure on,
+        # a 64-character SKU and counts far past the route's reach: test_lane_j_leak44.py pins it with a margin.
+        cause = (f"SKU {sku}: {t.hit} of {t.total} units refunded ({_pct(rate)}); rest of store {_pct(base)} "
+                 f"({rest_hit} of {rest_total}). Est. ${format_money(amount)} above the rest-of-store rate. Refunded "
+                 f"on {orders}: at most ${format_money(_cents_down(_decimal(t.value)))} (price paid)."
+                 f"{_not_attributable_text(t, dollars=True, compact=True)}{_adjustments_text(t, compact=True)}"
                  f"{_customer_text(one, t.hit, compact=True) if one is not None else ''}"
                  f" Assumes the rest-of-store rate; the cause is not in the order data.")
     return new_finding(
