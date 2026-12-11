@@ -11,7 +11,7 @@ import hashlib
 from enum import Enum
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_serializer, model_validator
 
 from zbm_schema.limits import MAX_LINE_ITEMS_PER_ORDER, SLUG_PATTERN, Id
 from zbm_schema.money import PositiveMoney
@@ -110,6 +110,17 @@ class OrderPaymentState(BaseModel):
     # (may_share_an_item; a paid order whose items could not be read may share any). None: there is none. Inside the
     # grouping window the check lowers this attempt's figure to ESTIMATED "maybe paid"; it never completes it.
     shared_item_paid_at: AwareDatetime | None = None
+    # Lane I customer matching (Q-I8b): True when the store read compared customers to match paid orders to attempts
+    # (the switch on and the customer field given on every page); the check's wording then says so. Only True or
+    # absent: it is never serialized unset, so a record built with the switch off is byte-identical to before.
+    customer_compared: bool | None = Field(default=None, strict=True)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_customer_flag(self, handler):
+        out = handler(self)
+        if isinstance(out, dict) and out.get("customer_compared") is None:
+            out.pop("customer_compared", None)
+        return out
 
     @model_validator(mode="after")
     def _consistent(self) -> "OrderPaymentState":
@@ -121,6 +132,8 @@ class OrderPaymentState(BaseModel):
             raise ValueError("completed_by_paid needs same_items_paid_at")
         if self.sku_keys != sorted(set(self.sku_keys)):
             raise ValueError("sku_keys must be sorted and distinct")
+        if self.customer_compared is False:
+            raise ValueError("customer_compared is true or absent")
         return self
 
 

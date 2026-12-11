@@ -52,6 +52,13 @@ NO_PROJECTION_AGENTS = frozenset({"failed-payments-v1"})
 # duplicate copy is not a failure the store has, so it is only counted).
 UNREAD_PAYMENT_REASONS = {"money_format_or_currency": "non-USD or unreadable money",
                           "schema_refused": "a record the check could not hold"}
+# Why the store read gave up the customer field (store_connector.shopify_client._FormRefused / too costly).
+CUSTOMER_MATCHING_REFUSED_REASONS = {
+    "customer_field_access_denied": "Shopify denied access to the customer field",
+    "customer_field_refused": "Shopify answered the customer field with an error",
+    "customer_field_unparsed": "Shopify's answer to the query with the customer field could not be read",
+    "customer_query_too_costly": "the query with the customer field was too costly even one order at a time",
+}
 # The widest window in which the store read matches a paid order to an attempt (zbm_schema.payments).
 MATCHED_TO_PAID_MAX_DAYS = MAX_INTENT_WINDOW_DAYS
 MIN_PROJECTION_WINDOW_DAYS = 14
@@ -366,8 +373,10 @@ def _payment_lines(pc: dict | None) -> list[str]:
         lines.append(f"- {sum(matched.values())} of these orders ({_md(parts)}) had a later paid order of the same "
                      f"items matched to them (up to {MATCHED_TO_PAID_MAX_DAYS} days later). The check treats one whose "
                      "paid order falls inside its grouping window (7 days by default; it follows the authorization "
-                     "age limit) as completed and does not report it. No customer is read, so a paid order may be "
-                     "another customer's purchase"
+                     "age limit) as completed and does not report it. "
+                     + ("Customer ids were not compared (customer matching NOT COVERED, below)"
+                        if pc.get("customer_matching_not_covered") else "No customer is read")
+                     + ", so a paid order may be another customer's purchase"
                      + (f": up to {auths} uncaptured authorization{'s' if auths != 1 else ''} among them may still "
                         "be capturable." if auths else "."))
     # p16 (Andre's ruling for Lane I): cancelled orders still marked paid count as orders in which money moved.
@@ -376,6 +385,13 @@ def _payment_lines(pc: dict | None) -> list[str]:
         lines.append(f"- {k} cancelled order{'s' if k != 1 else ''} that Shopify still marks paid (not refunded) "
                      "counted as orders in which money moved: an authorization sharing an item with one inside the "
                      "grouping window gets an estimated figure, never an observed one. They complete no attempt.")
+    # Lane I customer matching on, but Shopify refused the customer field (store_connector.shopify_client): said, with
+    # the reason (a fixed code of ours; anything else gets the generic sentence). Absent with the switch off.
+    refused = pc.get("customer_matching_not_covered")
+    if isinstance(refused, str) and refused:
+        why = CUSTOMER_MATCHING_REFUSED_REASONS.get(refused, "Shopify refused the customer field")
+        lines.append(f"- Customer matching NOT COVERED: {why}, so no customer was compared in this read; paid orders "
+                     "were matched to attempts as with customer matching off.")
     # AEGIS r2 item 2: an unpaid order the check could not read is disclosed, never silently dropped.
     left_out = pc.get("left_out") if isinstance(pc.get("left_out"), dict) else {}
     unread = {k: n(left_out.get(k)) for k in UNREAD_PAYMENT_REASONS if n(left_out.get(k))}

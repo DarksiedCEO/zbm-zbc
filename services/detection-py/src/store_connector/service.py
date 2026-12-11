@@ -28,7 +28,9 @@ Customer matching for the payment checks (Andre's approval, Dec 9 2026): only wh
 does nothing while the payment checks are off). The orders query then adds ``customer { id }`` and nothing else; the id
 is compared during translation only, so a paid order completes only the same customer's attempt, and is never kept
 (store_connector/payments.py). Off, every request body, the snapshot, the status and the ledger records are exactly as
-before.
+before. If Shopify refuses the customer field (an error answer to the customer form: unverified, needs a docs check
+which), the read goes on with the plain query, no customer is compared for that read, and the payment counts carry
+``customer_matching_not_covered`` with a fixed reason code (the report lists customer matching NOT COVERED).
 
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
@@ -58,6 +60,7 @@ from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .payments import AGENT_ID as PAYMENTS_AGENT_ID
 from .payments import COVERAGE_WHY as PAYMENTS_COVERAGE_WHY
 from .payments import COVERAGE_WHY_CUSTOMER as PAYMENTS_COVERAGE_WHY_CUSTOMER
+from .payments import COVERAGE_WHY_CUSTOMER_REFUSED as PAYMENTS_COVERAGE_WHY_CUSTOMER_REFUSED
 from .payments import translate_payments
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
@@ -76,6 +79,11 @@ CUSTOMER_DATA_ID_ONLY = ("customer id only (Order.customer.id), compared during 
                          "same customer's attempts, then dropped: not kept in the snapshot, the ledger or the "
                          "findings; "
                          "no name, email, phone, address or IP was requested")
+# Customer matching on, but Shopify refused the customer field during the read (shopify_client._FormRefused).
+CUSTOMER_DATA_ID_REFUSED = ("customer id (Order.customer.id) asked for, but Shopify refused it during the read, so no "
+                            "customer was compared; any id received before the refusal was dropped unused: not kept "
+                            "in the snapshot, the ledger or the findings; no name, email, phone, address or IP was "
+                            "requested")
 
 
 def payment_checks_enabled(env) -> bool:
@@ -84,8 +92,9 @@ def payment_checks_enabled(env) -> bool:
 
 
 def payment_customer_matching_enabled(env) -> bool:
-    """The customer-matching switch of the payment checks. Anything but exactly "1" is off."""
-    return (env.get(PAYMENT_CUSTOMER_MATCHING_ENV) or "").strip() == "1"
+    """The customer-matching switch of the payment checks. Anything but exactly "1" is off: unset, "", "0", "false",
+    and also " 1" or "1\n" (no whitespace is stripped, unlike the payment switch: when in doubt the id is not read)."""
+    return env.get(PAYMENT_CUSTOMER_MATCHING_ENV) == "1"
 
 
 @dataclass(frozen=True)
@@ -292,26 +301,19 @@ class StoreService:
         session = ShopifySession(conn.shop, deadline_s=self._deadline, transport=self._transport,
                                  monotonic=self._mono, sleep=self._sleep, resolve=self._resolve,
                                  dns_gate=self._dns_gate, kill_check=self.killed)
+        failure: Optional[str] = None
         try:
-            if isinstance(cred, StaticTokenRef):
-                session.use_static_token(secrets_held[0])
-            else:
-                session.exchange_client_credentials(secrets_held[0], secrets_held[1])
-            session.preflight()
-            read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
-                                       max_orders=conn.budget.max_orders,
-                                       max_cost_points=conn.budget.max_cost_points,
-                                       **({"with_customer": True} if self._customer_matching else {}))
-            orders, counts = translate(read.orders)
-            payments = (translate_payments(read.orders, **({"customers": True} if self._customer_matching else {}))
-                        if self._payments_enabled else None)
-            snap = self._build(conn, now, orders, counts, read, payments)
+            snap, counts, truncated_by, payments = self._read(conn, now, secrets_held, session)
         except StoreError as e:
-            self._record_failed(sync_id, conn, e.code, session)
-            raise
-        except Exception:
-            self._record_failed(sync_id, conn, "STORE_RESPONSE_INVALID", session)
-            raise StoreError("STORE_RESPONSE_INVALID") from None
+            failure = e.code
+        except Exception:  # noqa: BLE001 - anything else from the read is a malformed answer
+            failure = "STORE_RESPONSE_INVALID"
+        if failure is not None:
+            # A NEW error, raised outside the except block: no __cause__ / __context__, and no frame of the read on its
+            # traceback, so nothing the read held (a customer id, a response's text) is reachable from what sync
+            # raises (rt-gremlin, Dec 11 2026: re-raising the client's error kept the pydantic error as __context__).
+            self._record_failed(sync_id, conn, failure, session)
+            raise StoreError(failure)
         if not self._registration_unchanged(conn):
             # AEGIS M1: re-registered (another shop, credential or approval) or deregistered while reading
             self._record_failed(sync_id, conn, "STORE_REGISTRATION_CHANGED", session)
@@ -321,7 +323,7 @@ class StoreService:
                 "orders_read": counts["orders_read"], "orders_analysed": counts["orders_analysed"],
                 "requests": st.requests, "pages": st.pages, "cost_points": round(st.cost_points, 2),
                 "throttle_waits": st.throttle_waits, "granted_scopes": st.granted_scopes,
-                "truncated_by": read.truncated_by}
+                "truncated_by": truncated_by}
         if payments is not None:
             done["payments"] = payments[1]
         try:
@@ -343,8 +345,31 @@ class StoreService:
             raise StoreError("STORE_REGISTRATION_CHANGED")
         return {"client_id": conn.client_id, "sync_id": sync_id, "snapshot_id": snap.snapshot_id,
                 "orders_read": counts["orders_read"], "orders_analysed": counts["orders_analysed"],
-                "orders_excluded": counts["orders_excluded"], "truncated_by": read.truncated_by,
+                "orders_excluded": counts["orders_excluded"], "truncated_by": truncated_by,
                 "pages": st.pages, "cost_points": round(st.cost_points, 2), "throttle_waits": st.throttle_waits}
+
+    def _read(self, conn: Connection, now: datetime, secrets_held: tuple,
+              session: ShopifySession) -> tuple[Snapshot, dict, Optional[str], Optional[tuple[list, dict]]]:
+        """Token, preflight, the orders pages, translation and the snapshot: (snapshot, counts, truncated_by,
+        payments). The nodes read (with a customer id, switch on) live only in this frame."""
+        if isinstance(conn.credential, StaticTokenRef):
+            session.use_static_token(secrets_held[0])
+        else:
+            session.exchange_client_credentials(secrets_held[0], secrets_held[1])
+        session.preflight()
+        read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
+                                   max_orders=conn.budget.max_orders,
+                                   max_cost_points=conn.budget.max_cost_points,
+                                   **({"with_customer": True} if self._customer_matching else {}))
+        orders, counts = translate(read.orders)
+        # Customer matching: only when the read kept the customer form on every page (a refused form: no compare)
+        compare = self._customer_matching and read.customer_form_refused is None
+        payments = (translate_payments(read.orders, **({"customers": True} if compare else {}))
+                    if self._payments_enabled else None)
+        if payments is not None and read.customer_form_refused is not None:
+            payments[1]["customer_matching_not_covered"] = read.customer_form_refused
+        snap = self._build(conn, now, orders, counts, read, payments)
+        return snap, counts, read.truncated_by, payments
 
     def _record_failed(self, sync_id: str, conn: Connection, code: str, session: ShopifySession) -> None:
         payload = {"sync_id": sync_id, "client_id": conn.client_id, "reason": code,
@@ -369,14 +394,19 @@ class StoreService:
             "oldest_order_analysed": min(created).isoformat() if created else None,
             "newest_order_analysed": max(created).isoformat() if created else None,
         }
+        refused = getattr(read, "customer_form_refused", None)
+        customer_data = (CUSTOMER_DATA_NONE if not self._customer_matching
+                         else CUSTOMER_DATA_ID_REFUSED if refused is not None else CUSTOMER_DATA_ID_ONLY)
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agent_coverage(),
-                    "customer_data": CUSTOMER_DATA_ID_ONLY if self._customer_matching else CUSTOMER_DATA_NONE}
+                    "customer_data": customer_data}
         hashed = {"client_id": conn.client_id, "orders": [o.model_dump(mode="json") for o in orders],
                   "coverage": coverage}
         if payments is not None:
             records, payment_counts = payments
-            why = PAYMENTS_COVERAGE_WHY_CUSTOMER if self._customer_matching else PAYMENTS_COVERAGE_WHY
+            why = (PAYMENTS_COVERAGE_WHY if not self._customer_matching
+                   else PAYMENTS_COVERAGE_WHY_CUSTOMER_REFUSED if refused is not None
+                   else PAYMENTS_COVERAGE_WHY_CUSTOMER)
             coverage["agents"][PAYMENTS_AGENT_ID] = {"covered": True, "why": why}
             coverage["payments"] = payment_counts
             hashed["payments"] = [r.model_dump(mode="json") for r in records]

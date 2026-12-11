@@ -40,6 +40,27 @@ shape (`Order.customer` nullable `Customer`, `Customer.id` a `gid://shopify/Cust
 protected-customer-data access level, and any scope, Shopify requires for `Order.customer` (the connector still
 refuses any scope but `read_orders` / `read_all_orders`).
 
+Hardening (Dec 11, eng-leak-41, from the red team on 6e15f3d):
+- The switch is on only for exactly `1`: unset, empty, `0`, `false`, and also ` 1` / `1\n` are off (no whitespace is
+  stripped, unlike the payment switch). Pinned through `StoreService.from_env` and the sync's request bodies.
+- No exception reachable from a failed sync holds a customer id: the client and `StoreService.sync` raise their
+  `StoreError` outside any `except` block (no `__cause__` / `__context__`), and the nodes read live only in the read's
+  own frame, which is not on the error's traceback.
+- If Shopify refuses the customer field (a GraphQL error answer other than throttling, cost, shop state or a server
+  error; an envelope that does not parse; too costly even one order per page) the same page is asked again with
+  `ORDERS_QUERY`, and so is every later page; no customer is compared for that read (ids already received are dropped
+  unused), `coverage.payments.customer_matching_not_covered` carries a fixed reason code
+  (`customer_field_access_denied`, `customer_field_refused`, `customer_field_unparsed`, `customer_query_too_costly`),
+  `customer_data` and the agent's `why` say the id was refused, and the report lists "Customer matching NOT COVERED"
+  with the reason. The records are those of the switch off. HTTP 401/403 (the credential) and SHOP_INACTIVE still fail
+  the read. A customer node of unexpected shape in a data answer still refuses the read (pinned since 6e15f3d).
+  **Unverified, needs a docs check:** how Shopify answers an app without protected-customer-data access for
+  `Order.customer` (assumed: an `ACCESS_DENIED` GraphQL error, possibly with partial data).
+- Wording (Q-I8b): with customers compared, each record carries `customer_compared: true` (the key is never written
+  otherwise, so switch-off records are byte-identical), and the check's text follows it: "possibly different customers
+  (customer ids are compared only to match paid orders)" and, for `fp_auth_maybe_paid`, "the customer's id is compared
+  only to match a paid order to the same customer's attempt, never to clear this, so it cannot be told".
+
 Not fetched, so not used (see "Needs a read-scope or query change" below): the customer (unless the switch above is
 on), the outstanding balance,
 the order total (tax, shipping), payment transactions and gateways, capture deadlines, selling plans and
@@ -133,7 +154,8 @@ attempts paid orders were matched to. No customer identity is used (Q-I4: item m
    customer is compared at the read for paid matches only, never here). When an intent holds several uncaptured
    authorizations, the cause says how many and that they may be different customers, and the figure is one cart, a
    lower bound: "N uncaptured authorizations, possibly different customers (no customer is read); one cart is
-   counted: at least $X for all of them." Evidence OBSERVED.
+   counted: at least $X for all of them." Evidence OBSERVED. (Customers compared at the read: "(customer ids are
+   compared only to match paid orders)" instead.)
 6. **Money that moved near the purchase lowers the class; it never hides it** (Andre's ruling, round 3 F2). The
    figure stays but is **ESTIMATED** (`fp_auth_maybe_paid`, labels attributed/low; the cause says "may already be paid
    for; check before capturing") when a paid order completed another attempt of the intent (round 2), or when any

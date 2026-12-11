@@ -58,6 +58,11 @@ COVERAGE_WHY_CUSTOMER = ("orders in authorized, pending, partially paid, expired
                          "from the store (id, date, status, item prices); the customer's id only, compared during the "
                          "read so a paid order completes only the same customer's attempt, and not kept; the "
                          "outstanding balance, any other customer data and payment attempts are not read")
+# The switch on, but Shopify refused the customer field during the read: the check ran without customers.
+COVERAGE_WHY_CUSTOMER_REFUSED = ("orders in authorized, pending, partially paid, expired and voided payment states are "
+                                 "read from the store (id, date, status, item prices); the customer's id was asked "
+                                 "for but Shopify refused it, so no customer was compared and none is kept; the "
+                                 "outstanding balance, any other customer data and payment attempts are not read")
 
 Signature = tuple[tuple[str, int, str, str], ...]
 
@@ -363,6 +368,9 @@ def translate_payments(nodes: list, *, customers: bool = False) -> tuple[list[Or
     moved = _MoneyMoved(nodes, first)
     unknown_side: set[int] = set()
     records = _complete(built, _paid_by_signature(nodes, first, who), moved, unknown_side)
+    if customers:
+        # Q-I8b: each record says customers were compared (the check's wording follows it); off: the key is absent
+        records = [r.model_copy(update={"customer_compared": True}) for r in records]
     by_status = Counter(r.financial_status.value for r in records)
     counts = {
         "orders_checked": len(records),

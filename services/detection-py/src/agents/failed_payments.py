@@ -84,6 +84,19 @@ METHOD_AUTH_MAYBE_PAID = (
     "would charge the customer twice) or may be another customer's order; no customer is read, so it cannot be told. "
     "Check before capturing.",
 )
+# Q-I8b: the same method when the store read compared customers (records carry customer_compared). The check itself
+# still never sees a customer, and "maybe paid" never looks at customers (they are never used to clear it).
+METHOD_AUTH_MAYBE_PAID_CUSTOMER = (
+    METHOD_AUTH_MAYBE_PAID[0],
+    "Estimated: the same arithmetic as fp_auth_uncaptured, but a paid or partly paid order (a cancelled one that the "
+    "store still marks paid counts: its money was not refunded) that shares an item with "
+    "this purchase was placed within the grouping window, so this authorization may already be paid for (capturing it "
+    "would charge the customer twice) or may be another customer's order; the customer's id is compared only to match "
+    "a paid order to the same customer's attempt, never to clear this, so it cannot be told. Check before capturing.",
+)
+# The note on several open authorizations of one purchase, with the read's customer comparison off / on (Q-I8b).
+OPEN_AUTHS_NOTE = "possibly different customers (no customer is read)"
+OPEN_AUTHS_NOTE_CUSTOMER = "possibly different customers (customer ids are compared only to match paid orders)"
 METHOD_AUTH_SAME_CART = (
     "fp_auth_maybe_same_cart",
     "Estimated: the same arithmetic as fp_auth_uncaptured, but an earlier purchase with a dollar figure shares an item "
@@ -277,7 +290,8 @@ def _intent_text(pick: _Pick, amount: str | None, *, shown: int = 2) -> str:
     if others:
         text += f" Other attempts with the same items, not reported separately: {_ids(others, shown)}."
     if pick.open_auths > 1:
-        text += f" {pick.open_auths} uncaptured authorizations, possibly different customers (no customer is read)"
+        note = OPEN_AUTHS_NOTE_CUSTOMER if pick.rep.customer_compared else OPEN_AUTHS_NOTE
+        text += f" {pick.open_auths} uncaptured authorizations, {note}"
         text += f"; one cart is counted: at least ${amount} for all of them." if amount else "."
     if pick.completed and amount:
         text += (f" A paid order of the same items completed {pick.completed} attempt(s) of this purchase: this "
@@ -339,7 +353,8 @@ def _value(pick: _Pick) -> tuple[EvidenceClass, LabeledValue | None, tuple[str, 
     no-figure one of the attempt's own state, chosen by the caller."""
     p = pick.rep
     if pick.figure and (pick.completed or pick.maybe_paid or pick.same_cart_as is not None):
-        method = METHOD_AUTH_MAYBE_PAID if pick.completed or pick.maybe_paid else METHOD_AUTH_SAME_CART
+        maybe_paid = METHOD_AUTH_MAYBE_PAID_CUSTOMER if p.customer_compared else METHOD_AUTH_MAYBE_PAID
+        method = maybe_paid if pick.completed or pick.maybe_paid else METHOD_AUTH_SAME_CART
         return EvidenceClass.ESTIMATED, LabeledValue(amount_usd=p.merchandise_net_usd,
                                                      classification=ValueClassification.ATTRIBUTED,
                                                      confidence=DecisionConfidence.LOW), method
