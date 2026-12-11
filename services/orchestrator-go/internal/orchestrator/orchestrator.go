@@ -195,6 +195,14 @@ func New(detectionBaseURL, detectionToken, ledgerBaseURL, ledgerToken string) *O
 	}
 }
 
+// NewWithDetectionSigner is New with per-service identity toward detection-py (ADR 0055): every detection call is
+// signed by signer and carries no bearer.
+func NewWithDetectionSigner(detectionBaseURL string, signer *client.Signer, ledgerBaseURL, ledgerToken string) *Orchestrator {
+	o := New(detectionBaseURL, "", ledgerBaseURL, ledgerToken)
+	o.detection = client.NewDetectionClientSigned(detectionBaseURL, signer)
+	return o
+}
+
 func randomScanID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {

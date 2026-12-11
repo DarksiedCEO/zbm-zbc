@@ -14,7 +14,7 @@ One value, three names, three holders:
 | Name | Service | Role | Where |
 |---|---|---|---|
 | `ZBM_SERVICE_TOKEN` | detection-py | **compared** (verifier) | `services/detection-py/src/api.py` `_load_required_token` (read at import, fail closed if unset) and `require_auth` (`hmac.compare_digest`, `TypeError` -> 401) |
-| `DETECTION_SERVICE_TOKEN` | orchestrator-go | **read + forwarded** as `Authorization: Bearer` | `cmd/orchestrator/main.go` (`main`: required, `checkRef`, passed to `checkInboundToken` so the inbound token must differ); `internal/orchestrator/orchestrator.go` `New` -> `internal/client/client.go` `NewDetectionClient` -> `doJSON` sets the header |
+| `DETECTION_SERVICE_TOKEN` | orchestrator-go | **read + forwarded** as `Authorization: Bearer` | `cmd/orchestrator/main.go` (`main`: required, `checkRef`, passed to `checkInboundToken` so the inbound token must differ); `internal/orchestrator/orchestrator.go` `New` -> `internal/client/client.go` `NewDetectionClient` -> `doJSON` sets the header, **and** `internal/client/store.go` `StoreSnapshot` builds its own request and sets it a second time (both now go through one `authorize`) |
 | `DETECTION_SERVICE_TOKEN` | onboarding-py | **read + forwarded** as `Authorization: Bearer` | `services/onboarding-py/src/api.py` (~l.182, only if URL and token both set; else the audit answers 502) -> `src/integrations/revenue_recovery.py` `HttpRevenueRecoveryClient` |
 | `Authorization: Bearer <ZBM_SERVICE_TOKEN>` | Andre (operator, curl over an SSH tunnel) | **forwarded** by hand | `docs/deploy/railway.md` "connecting a real store" steps 10-12 (`~/zbm/det.hdr`) |
 

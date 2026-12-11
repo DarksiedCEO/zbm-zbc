@@ -22,7 +22,8 @@ import (
 type DetectionClient struct {
 	service     string // "detection-py" or "ledger-rust"
 	baseURL     string
-	token       string // bearer token sent as Authorization; empty means "send nothing"
+	token       string  // bearer token sent as Authorization; empty means "send nothing"
+	signer      *Signer // ADR 0055: when set, every request is signed and token is not sent
 	httpClient  *http.Client
 	maxResponse int64 // largest response body accepted from this service
 }
@@ -117,12 +118,14 @@ func (c *DetectionClient) upstreamErr(kind UpstreamFailure, method, path string,
 
 func (c *DetectionClient) doJSON(ctx context.Context, method, path string, body any, out any) error {
 	var reqBody io.Reader
+	var sent []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("marshal request body for %s %s: %w", c.service, path, err)
 		}
 		reqBody = bytes.NewReader(b)
+		sent = b
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reqBody)
@@ -132,8 +135,8 @@ func (c *DetectionClient) doJSON(ctx context.Context, method, path string, body 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if err := c.authorize(req, sent); err != nil {
+		return c.upstreamErr(UpstreamBadRequest, method, path, 0, err.Error())
 	}
 
 	resp, err := c.httpClient.Do(req)

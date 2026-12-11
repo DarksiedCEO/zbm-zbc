@@ -461,8 +461,13 @@ func main() {
 	// process refuses to start at all without both tokens configured,
 	// rather than silently running unauthenticated or unable to reach
 	// its upstream.
+	// ADR 0055: with ORCHESTRATOR_SERVICE_IDENTITY=on detection calls are signed and the shared token is optional.
+	detectionSigner, err := detectionSignerFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("orchestrator-go: REFUSING TO START — %v", err)
+	}
 	detectionToken := os.Getenv("DETECTION_SERVICE_TOKEN")
-	if detectionToken == "" {
+	if detectionToken == "" && detectionSigner == nil {
 		log.Fatal(
 			"DETECTION_SERVICE_TOKEN is not set. orchestrator-go refuses to start " +
 				"without it (fail closed, not open) — detection-py requires this exact " +
@@ -522,6 +527,10 @@ func main() {
 		envOr(authFailMaxEnv, defaultAuthFailMax), envOr(authFailWindowEnv, defaultAuthFailSecs), cfVersion)
 
 	orch := orchestrator.New(detectionURL, detectionToken, ledgerURL, ledgerToken)
+	if detectionSigner != nil {
+		orch = orchestrator.NewWithDetectionSigner(detectionURL, detectionSigner, ledgerURL, ledgerToken)
+		log.Printf("orchestrator-go: detection calls signed (ADR 0055) caller=%s %v", svcidCallerID, detectionSigner)
+	}
 
 	srv := guardServer(newServer(bindAddr+":"+port, newMux(orch, orchestratorToken, allowFixtureScans)), guard)
 	// Bind first, then announce: ORCHESTRATOR_PORT=0 lets the kernel pick a free port, and ORCHESTRATOR_PORT_FILE

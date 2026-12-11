@@ -62,8 +62,8 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 		return nil, c.upstreamErr(UpstreamBadRequest, http.MethodPost, path, 0, err.Error())
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if err := c.authorize(req, b); err != nil {
+		return nil, c.upstreamErr(UpstreamBadRequest, http.MethodPost, path, 0, err.Error())
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
