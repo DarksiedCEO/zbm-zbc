@@ -1,0 +1,147 @@
+# Exact money: inventory and design (Dec 11 2026, lane money-1)
+
+Scope: main at 87e98a5. Task (approved Dec 10): money stored and computed exactly, never as a binary float,
+in the shared schema and everywhere money crosses a service boundary. All examples below are fake data.
+
+## Summary
+
+Main is already exact by design. ADR 0003 (Sep 24 2026) moved Python, Go, Rust and TS off float. Every
+service built since then follows it: Decimal quantized to cents, half-up; money on the wire is a canonical
+two-decimal JSON string. This sweep found **no money field stored or transmitted as a binary float** in
+`src/` of any service. What it did find:
+
+| Class | Count | Converted in this lane | Left (why) |
+|---|---|---|---|
+| A. Exact representation layers (already correct) | 12 | 0 (nothing to convert) | n/a |
+| B. Float *rates* (not money) that feed money math, read via `str(float)` | 4 | 0 | wire-contract change; risk Low (see B) |
+| C. Money arithmetic under the ambient (caller-changeable) Decimal context | 5 sites | 4 | 1: ooh-py `svc_campaigns` sums (next slice, see C) |
+| D. Loose money parsing at a service boundary | 2 sites | 2 | none |
+| E. Intentional sub-cent money (6 places, Decimal, exact) | 1 | 0 | correct as is; it is not a cent amount |
+| F. Persisted float money (legacy) | 1 | 0 | already read hash-exactly by ledger-rust (ADR 0003 §2) |
+| Typed `float` money fields / DB float columns | 0 | n/a | there are no SQL migrations or DB money columns in the repo |
+
+Totals: 25 entries; 6 sites converted, 19 left: 12 already exact, 4 rates, 1 ambient-context sum group (ooh-py),
+1 sub-cent meter, 1 legacy read path.
+
+## A. Exact representation layers (already correct, unchanged)
+
+| file:line | type today | risk |
+|---|---|---|
+| services/detection-py/src/zbm_schema/money.py:124,153,198,208 (`quantize_money`, `to_money`, `format_money`, `percent_of`) | Decimal, cents, ROUND_HALF_UP, MONEY_CONTEXT prec 50; float only via `str()` | none |
+| services/detection-py/src/zbm_schema/__init__.py:100,132,142,149,237,339 (`LabeledValue`, `OrderLineItem`, `DiscountApplication`, `Subscription`, `ValueBasis`) | `Money`/`PositiveMoney` (Decimal) | none |
+| services/fulfillment-py/src/fulfillment_schema/money.py:95,114 | Decimal, half-up, prec 50 | none |
+| services/onboarding-py/src/onboarding_schema/money.py:55,63,87 | Decimal, half-up | none |
+| services/finance-py/src/money.py:44,57,97,105,113 | Decimal, half-up, prec 60 | none |
+| services/bizdev-py/src/money.py:49,62,116,131 | Decimal, half-up, prec 60, no float path at all | none |
+| services/sales-py/src/money.py:45,58 | same | none |
+| services/influencer-py/src/money.py:46,59 | same | none |
+| services/detection-py/src/agents/dollar_range.py:256,457,461 | `fractions.Fraction`, floor/ceil to whole cents, JSON floats refused (:326) | none |
+| services/detection-py/src/agents/recovery_reconciler.py:174,456-511 | integer cents + Decimal under explicit `_STATS` context | none |
+| services/orchestrator-go/internal/client/money.go:24,50,94 | opaque validated string; JSON numbers refused; `UseNumber` on pass-through | none |
+| services/ledger-rust/src/money.rs:40,86,119 ; apps/dashboard-ts/src/lib/money.ts:18-34 | validated string; no arithmetic | none |
+
+## B. Float rates that feed money math (left)
+
+| file:line | type today | risk |
+|---|---|---|
+| services/detection-py/src/zbm_schema/__init__.py:141 `DiscountApplication.percent_off` | `float` (JSON number) | Low |
+| services/detection-py/src/zbm_schema/__init__.py:167 `AffiliateAttribution.commission_rate_percent` | `float` | Low |
+| services/detection-py/src/store_connector/shopify_models.py:106 `PricingPercentageValue.percentage` | `float` from Shopify JSON | Low |
+| services/detection-py/src/zbm_schema/__init__.py:344 `rate_percent_text` | float -> `str()` -> Decimal | Low |
+
+These are percentages, not money. Every money figure computed from them goes through `Decimal(str(rate))`, so
+the rate used is the float's shortest repr. That equals the sent decimal text for any rate with at most 15
+significant digits (every real discount or commission rate). A rate sent with 16 or more significant digits is
+cut to 17 digits by the JSON decoder before we see it. Making rates strings would change the cross-service
+wire contract (orchestrator-go, fixtures, dashboard). That needs a decision; it is not done here.
+
+## C. Money arithmetic under the ambient Decimal context (converted)
+
+ADR 0003 says every money operation runs under an explicit context, never `decimal.getcontext()`. These four
+sites did not. Today nothing in `src/` changes the ambient context, so these are latent bugs, not live ones:
+
+| file:line (before) | what happened if a caller lowered precision (reproduced, prec=5) | risk | now |
+|---|---|---|---|
+| services/finance-py/src/stripe_incoming.py:60 `to_cents` (`int(d * 100)`) | `to_cents("123456.78")` = 12346000 (a $123,460.00 Stripe checkout for $123,456.78) | Medium | exact integer from the canonical string; no Decimal context involved |
+| services/detection-py/src/store_connector/translate.py:61-70 `_usd` (`quantize`) | `decimal.InvalidOperation` raised out of the sync (crash, not an exclusion) | Low | `zbm_schema.money.parse_decimal_amount`, under MONEY_CONTEXT |
+| services/detection-py/src/rr_report.py:56,146,195-197 (`_fmt`, projection, per-agent sums) | rounding/precision taken from the caller's thread | Low | under `money_context()`; sums in integer cents |
+| services/ooh-py/src/policy.py:235,240 (`fmt`, `apply_markup`) | same | Low | explicit local money context |
+| services/ooh-py/src/svc_campaigns.py:550,642-660,691,734,825,843 (quote cost, funds/exposure, authorization sums) | sums of validated two-decimal USD amounts; exact under Python's default 28 digits, but the sum itself reads the ambient context | Low | **left** (next slice): it is OOH lifecycle code and out of this smallest slice; route through a cents-sum helper or `localcontext(P.MONEY_CONTEXT)` |
+
+OOH is USD-only: `policy.CURRENCIES = ("USD",)`, with `CURRENCY_UNSUPPORTED`, `CURRENCY_MISMATCH` and
+`FUNDS_CURRENCY_MISMATCH` refusals. finance-py's Stripe port sends and accepts `usd` only (stripe_incoming.py:211,227,289,319,337).
+
+## D. Loose money parsing at a boundary (converted)
+
+| file:line (before) | accepted | risk | now |
+|---|---|---|---|
+| services/detection-py/src/rr_report.py:48 `_money` (scan file from orchestrator-go -> client report) | `-5.00`, `1E+3`, `1_000.00`, `" 12.30"`, `12.3`; `NaN`/`Infinity` raised `TypeError` instead of `ReportInputError` | Low | canonical wire form only (`WIRE_PATTERN`), anything else `ReportInputError` |
+| services/detection-py/src/rr_report.py:227 `_figure` (`Decimal(r["amount_usd"])`) | same, unchecked | Low | goes through `_money` |
+| services/detection-py/src/store_connector/translate.py:66 (`"-0.00"` from Shopify) | kept a signed zero `Decimal("-0.00")` | Low | normalized to `0.00` (it is still a zero-value line or code, as before) |
+
+## E. Intentional sub-cent money (left)
+
+services/seo-py/src/svc_engines.py:38 (`MICRO = 0.000001`) meters per-call search/LLM engine spend in Decimal at
+6 places. It is exact, and it is a cost meter, not a cent amount on the money wire, so it stays as is.
+
+## F. Persisted legacy float money (left; already handled)
+
+services/ledger-rust/src/money.rs:137,181 read pre-Sep-24 ledger lines whose `amount_usd` is a JSON number with
+the exact old `format!("{:.2}", f64)`. That keeps every old hash valid, and the lines are never rewritten
+(ADR 0003 §2, proven by the fixtures written by the real old binary). No other service persists money as a
+JSON number. The Python stores write money with `default=str` or as canonical strings.
+
+## Design (canonical representation, helpers, rounding)
+
+- **Canonical representation: unchanged from ADR 0003.** On the wire and at rest, money is a canonical string
+  `^(0|[1-9][0-9]{0,14})\.[0-9]{2}$` in USD. In Python it is a `Decimal` quantized to cents. The task suggested
+  integer minor units plus an ISO currency. Changing the wire would break every existing contract and the
+  ledger hash chain. So integer cents are the **internal summing form** (`to_cents` / `from_cents` /
+  `sum_money` in `zbm_schema.money`), and two cent strings are exactly two integers.
+- **Currency.** The money contract is USD-only (`*_usd` fields). `zbm_schema.money.CURRENCY = "USD"`, and
+  `parse_decimal_amount(text, currency)` raises `CurrencyError` for any other ISO code. The Shopify connector
+  already refuses a non-USD shop (`STORE_CURRENCY_UNSUPPORTED`) and excludes any order with a non-USD amount
+  (`money_format_or_currency`). Mixed currencies are never summed, because a non-USD amount never becomes a
+  Decimal.
+- **Rounding rule: ROUND_HALF_UP to the cent.** This is not an assumption. It is the existing repo convention:
+  every Python money module, ADR 0003 (`Decimal("2.675") -> 2.68`, `1.005 -> 1.01`), finance-py's
+  withholding (`pct`), and ooh-py's markup all use it. Stripe amounts are already integer cents, so nothing
+  rounds on that boundary. Rounding happens only when a value is *computed*. Parsing never rounds: a Shopify
+  amount with more than two decimals is refused, not rounded. Range bounds (dollar_range,
+  recovery_reconciler) round outward (floor/ceil) on purpose, and stay that way.
+- **One helper per language.** Go (`client.Money`), Rust (`money::Money`) and TS (`lib/money.ts`) each already
+  have one. Python services are separate deployables with no shared package: each carries its own money
+  module, all half-up, all checked against `fixtures/money_vectors.json` where they take wire input. The
+  shared schema's module (`detection-py/src/zbm_schema/money.py`) is the reference.
+- **Shopify decimal strings.** `parse_decimal_amount` reads Shopify's `Decimal` scalar text (`"10"`, `"10.0"`,
+  `"10.50"`) with `Decimal(str)` only, under MONEY_CONTEXT. It refuses: more than 2 fraction digits, more
+  than 15 integer digits, a sign (a `"-0..."` zero is read as `0.00`), whitespace, exponents, non-ASCII
+  digits, and non-USD. No float is on the path. A test checks this with Decimal's `FloatOperation` trap
+  turned on.
+
+## Data-migration risk
+
+None from this lane. No stored format changes: the wire form, the ledger lines and the snapshots are the same
+bytes. No DB columns exist to migrate. The only behavior changes:
+
+- a scan file with a non-canonical amount is now refused by the report tool (`ReportInputError`) instead of
+  rendered;
+- a Shopify `"-0.00"` is read as `0.00`.
+
+Both are on inputs that the producing services never emit.
+
+## Tests added (this lane)
+
+- services/detection-py/tests/test_exact_money_lane.py:
+  - seeded property tests: round trip, sums never drift, independence from the ambient context;
+  - no float in the helpers (AST check, float inputs refused, FloatOperation trapped);
+  - boundaries: 0.005 half-up, large totals and the bound, negative refunds, signed zero, multi-currency
+    refusal, malformed text;
+  - report boundary checks;
+  - two end-to-end runs: `StoreService.sync` -> snapshot -> agent -> findings under a hostile ambient context,
+    and the HTTP routes -> `rr_report`.
+- services/finance-py/tests/test_exact_money_lane.py: `to_cents` property, shared `fixtures/money_vectors.json`
+  conformance, refusals, and an end-to-end `StripeIncoming.create_checkout` under a hostile context (form
+  `unit_amount`).
+- services/ooh-py/tests/test_exact_money_lane.py: half-up markup, large values, and a property against exact
+  `Fraction` arithmetic under a hostile context.
