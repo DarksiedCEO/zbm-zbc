@@ -160,8 +160,9 @@ class CallDesk:
         """A fallback text-back attempt is on file. A provider failure keeps it owed (with a backoff) until
         FALLBACK_MAX_SENDS sends have failed; any other answer (sent, refused, not to be sent, deferred to the
         text-back tick) settles it."""
-        if d.get("action") == "send_failed" and d.get("reason") in UNKNOWN_OUTCOMES and not self.fd.resend_safe(
-                (d.get("send") or {}).get("send_id", "")):
+        send = d.get("send") or {}
+        if d.get("action") == "send_failed" and send.get("result") in UNKNOWN_OUTCOMES and not self.fd.resend_safe(
+                send.get("send_id", "")):
             pass          # the provider may have it and cannot deduplicate a resend: settled as it stands
         elif d.get("action") == "send_failed":
             failures = self._fallback_failures.get(case_id, 0) + 1

@@ -282,5 +282,5 @@ Records: `send_decision` (now with `dispatch_recorded: true`, meaning its dispat
 A repeated send id answers `duplicate:<result>`, or `duplicate:not_dispatched` (decision on file, dispatch not:
 provably never sent) or `duplicate:unknown` (dispatched, no result). A decision written before this round carries no
 `dispatch_recorded` and a missing dispatch reads as `unknown` (never as provably unsent). A text-back attempt whose
-send answered `sent` or `duplicate:sent` is recorded `sent`; `send_failed` means "not confirmed sent", with the
-send's result as its reason.
+send answered `sent` or `duplicate:sent` is recorded `sent`; `send_failed` means "not confirmed sent" (the send's
+own answer is in the record's `send.result`; the call desk reads that, never the reason text).
