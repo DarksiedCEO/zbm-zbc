@@ -360,3 +360,44 @@ def test_status_counts_deferred_text_backs(tmp_path):
     h.ok(missed(h, "mc-st", CALLER_A), 201)
     st = h.ok(h.get(f"{FD}/status"))
     assert st["deferred_textbacks"] == 1 and st["store_closed"] is False
+
+
+def test_two_missed_calls_from_one_number_never_decide_at_the_same_time(tmp_path, monkeypatch):
+    """The number's lock spans every text-back decision for that number (F-05): while one decision is being made, a
+    second missed call from the same number waits for it, so the second sees the first's allow and does not text."""
+    import threading
+
+    import frontdesk as fdm
+
+    h = make(tmp_path)
+    fd, cfg = h.svc.frontdesk, h.svc.calldesk.config(CLIENT)
+    real = fdm.textback.decide
+    active, overlap, second_in, first = [0], [], threading.Event(), [True]
+    lock = threading.Lock()
+    body = dict(caller(CALLER_A), client_id=CLIENT, spanish=False)
+
+    def watched(*a, **kw):
+        with lock:
+            active[0] += 1
+            if active[0] > 1:
+                overlap.append(True)
+            is_first, first[0] = first[0], False
+        if not is_first:
+            second_in.set()
+        else:
+            t = threading.Thread(target=fd.missed_call, args=("voice_gateway", dict(body, missed_call_id="mc-w2"), cfg))
+            t.start()
+            second_in.wait(0.5)                  # with the lock held the second cannot get here: the wait runs out
+            first.append(t)
+        try:
+            return real(*a, **kw)
+        finally:
+            with lock:
+                active[0] -= 1
+
+    monkeypatch.setattr(fdm.textback, "decide", watched)
+    out = fd.missed_call("voice_gateway", dict(body, missed_call_id="mc-w1"), cfg)
+    first[1].join(10)
+    assert overlap == [] and out["action"] == "sent"
+    assert len(h.ports.senders["sms"].sent) == 1
+    assert [r["action"] for r in records(h, "textback")] == ["sent", "do_not_send"]
