@@ -219,14 +219,15 @@ def test_cost_points_keep_two_decimals(tmp_path):
         fake.graphql_bodies.pop()                        # plain() records this request again
         r = plain(request)
         body = json.loads(r.content)
-        body["extensions"]["cost"]["actualQueryCost"] = 1.25
+        body["extensions"]["cost"]["actualQueryCost"] = 1.125
         return httpx.Response(r.status_code, headers=r.headers, content=json.dumps(body).encode())
 
     fake.script = [fractional_preflight]
     ledger = MemoryLedger()
     out = _service(tmp_path, fake, flag=False, ledger=ledger).sync("acme")
-    assert out["cost_points"] == 51.25                   # 1.25 (preflight) + 50 (one orders page)
-    assert ledger.events[-1]["payload"]["cost_points"] == 51.25
+    # 1.125 (preflight) + 50 (one orders page) = 51.125, reported to exactly two decimals (not 51.1, not 51.125)
+    assert out["cost_points"] == 51.12
+    assert ledger.events[-1]["payload"]["cost_points"] == 51.12
 
 
 # ---- the client report: M004, M022, M034 ----------------------------------------------------------------------
