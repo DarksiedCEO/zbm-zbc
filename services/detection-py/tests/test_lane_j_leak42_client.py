@@ -10,8 +10,8 @@ import json
 import httpx
 import pytest
 
-from _store_fakes import (CC_ID, CC_SECRET, TOKEN, Clock, FakeShopify, code_app, money, order, with_refund_fields,
-                          without_refund_fields)
+from _store_fakes import (CC_ID, CC_SECRET, TOKEN, Clock, FakeShopify, code_app, cost, money, order,
+                          with_refund_fields, without_refund_fields)
 from store_connector import shopify_models as m
 from store_connector.config import Secret
 from store_connector.reasons import StoreError
@@ -120,6 +120,28 @@ def test_pages_without_cost_information_are_read_without_pacing():
     s.preflight()
     r = s.read_orders(now=NOW, lookback_days=30, max_orders=10, max_cost_points=10_000)
     assert [o.legacyResourceId for o in r.orders] == ["5001", "5002"] and clock.sleeps == []
+
+
+def test_kill_switch_during_the_last_pacing_wait_stops_the_read():
+    """max_pages=1: the one page's cost says the bucket is short (requested 1000, available 100, restore 100), so
+    the read paces 9 s before the next page; the kill switch is turned on during that wait. The read stops with
+    STORE_READS_DISABLED, never returned as a read truncated by max_pages."""
+    fake, clock, state = FakeShopify(), Clock(), {"killed": False}
+    nodes = [without_refund_fields(order(i)) for i in (1, 2)]
+    fake.script = [None, fake.json({"data": {"orders": {"pageInfo": {"hasNextPage": True, "endCursor": "c:1"},
+                                                        "nodes": [nodes[0]]}},
+                                    "extensions": cost(requested=1000, available=100, restore=100)})]
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        state["killed"] = True
+    s = ShopifySession("acme-store", deadline_s=60, transport=fake.transport, monotonic=clock.monotonic,
+                       sleep=sleep, kill_check=lambda: state["killed"])
+    s.use_static_token(Secret(TOKEN))
+    s.preflight()
+    assert _err(s.read_orders, now=NOW, lookback_days=30, max_orders=10, max_cost_points=10_000, max_pages=1) == \
+        "STORE_READS_DISABLED"
+    assert clock.sleeps == [9.0]
 
 
 # ---- store_connector.refunds coverage counts and code refusal ---------------------------------------------------
