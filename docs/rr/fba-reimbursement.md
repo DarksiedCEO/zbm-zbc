@@ -204,7 +204,9 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   those units, whichever line they were on. **ESTIMATED**, attributed/low, cause UNCERTAIN. Never above the principal refunded on the order
   (seeded-grid test). Assumption: Amazon reimburses the refunded principal. **UNKNOWN** (no figure, no amount in the
   text) when the principal refunded for those units is $0.00 or the order's sum is beyond the money bound (the text
-  says which). Non-USD refunds: not judged, counted.
+  says which). Non-USD refunds: not judged, counted. A refund line with no unit is refused when the file is read
+  (`quantity must be at least 1`, refunds report partial, P2 NOT COVERED); should one ever reach P2 it is left out
+  and counted `refunds.left_out.refund_without_units`, never divided by (C2, Dec 11 mutation hardening).
 - **Empty returns report** (AEGIS round 1, FBA-T5): when the `customer_returns` header declares 0 rows and at least
   one refund is judged, P2 still runs but is **partly covered**: its reason and the check's reason say "PARTLY
   COVERED: the customer returns report holds no row ...", the overall reason starts "partly covered" (never "every
@@ -225,7 +227,8 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   basis is in `rules.value_bases` (default **manufacturing_cost, replacement_cost**; sale price left out because it
   holds the merchant's margin, which Amazon's policy may not pay; question Q-P3): shortfall = recorded value x cash
   units kept - money kept. Flag when shortfall >= `min_shortfall_usd` (default **$1.00**; a cent of rounding is not a
-  leak).
+  leak). `rules.value_bases` must name at least one basis (an empty list is a 422); rules holding none compare
+  nothing, so P3 is then NOT COVERED ("no recorded-value basis to compare"), never covered (C5, Dec 11).
 - Figure: the shortfall, exact. **ESTIMATED**, attributed/low, cause NAMED. Assumption: Amazon's policy pays the
   recorded value on that basis. The recorded value is the merchant's, not Amazon's: this is the one figure in this
   check that is not bounded by money Amazon moved, only by the merchant's own documented value (question Q-P3).

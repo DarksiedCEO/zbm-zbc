@@ -94,6 +94,7 @@ UNMATCHED_RETURNS = ("PARTLY COVERED: no row of the customer returns report is f
                      "SKU), so no refund could be matched to a return; a returns export of other orders only cannot "
                      "be told from no returns")
 PARTLY = (EMPTY_RETURNS, UNMATCHED_RETURNS)
+NO_VALUE_BASES = "no recorded-value basis to compare: rules.value_bases is empty"
 
 METHODOLOGY_LOST = (
     "From the merchant's exported FBA inventory adjustments and reimbursements: units of this FNSKU recorded lost or "
@@ -442,7 +443,11 @@ def _refund_pairs(reads: dict[FbaReport, ReportRead], nets: list[NetReimbursemen
     pairs: dict[tuple[str, str], _Pair] = defaultdict(_Pair)
     refund: Refund
     for refund in reads[FbaReport.REFUNDS].records:
-        if not refund.usd:
+        if refund.quantity < 1:
+            # C2 (Lane P mutation run MUT-P-17): the reader refuses a 0-unit line; should one ever reach here it is
+            # left out and counted, never divided by (``_Pair.split`` / ``share``).
+            counts["refund_without_units"] += 1
+        elif not refund.usd:
             counts["not_usd"] += 1
         elif start <= refund.at <= cutoff:
             pairs[(refund.order_id, sku_key(refund.sku))].lines.append(refund)
@@ -545,6 +550,10 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], nets: list[NetReimb
     missing = _not_covered(METHOD_BELOW, reads)
     if missing:
         return RuleResult([], missing)
+    if not rules.value_bases:
+        # C5 (Lane P mutation run MUT-P-35): the schema refuses an empty list; rules that hold none compare nothing,
+        # which is never shown as a covered P3.
+        return RuleResult([], FbaCheckCoverage(covered=False, why=NO_VALUE_BASES))
     values: dict[str, SkuValue] = {sku_key(v.sku): v for v in reads[FbaReport.SKU_VALUES].records}
     findings = []
     for n in sorted(nets, key=lambda x: x.record.record_id):

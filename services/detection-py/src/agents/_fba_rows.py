@@ -291,11 +291,18 @@ def _refund(row: FbaRow) -> Refund:
                   usd=_cell(row, "currency").upper() == "USD")
 
 
-def _sku_value(row: FbaRow) -> SkuValue:
+def _basis(row: FbaRow) -> RecordedValueBasis:
+    """The recorded-value basis of a ``sku_values`` row, or a RowError (C2, Lane P mutation run MUT-P-18: the basis
+    is returned from here, never left unbound in the caller, so no reading of this cell can escape as another
+    exception and a 500)."""
     try:
-        basis = RecordedValueBasis(_slug(_cell(row, "reason")))
+        return RecordedValueBasis(_slug(_cell(row, "reason")))
     except ValueError:
         raise RowError("reason is not a recorded-value basis") from None
+
+
+def _sku_value(row: FbaRow) -> SkuValue:
+    basis = _basis(row)
     value = _amount(_cell(row, "amount"), "amount")
     if value <= 0:
         raise RowError("recorded value must be above zero")
