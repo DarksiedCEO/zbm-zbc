@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import random
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -213,3 +213,59 @@ def test_c3_each_replayed_read_is_decomposed_once_however_many_episodes(monkeypa
     found = cl.detect(records, client_id="acme", as_of=NOW, rules=rules)
     assert len(found) >= 100
     assert len(calls) <= len({r.placed_at for r in records}) + 1
+
+
+# ---- the replay's own edges (eng-leak-45 mutation kills; outputs pinned from a seeded generator) -----------------
+
+def _scattered(seed: int) -> tuple[list[CouponUse], CouponLeakRules | None]:
+    """eng-leak-45's search generator: one code, a baseline every 1-3 days and 1-3 surges, uses at random times
+    of day (sometimes several at one instant), random rules half the time."""
+    rnd = random.Random(seed)
+    day0 = NOW.replace(hour=0, minute=0)
+    recs: list[CouponUse] = []
+
+    def add(day: int, n: int, same: bool = False) -> None:
+        h, m = rnd.randint(0, 23), rnd.randint(0, 59)
+        for _ in range(n):
+            if not same:
+                h, m = rnd.randint(0, 23), rnd.randint(0, 59)
+            recs.append(CouponUse(order_id=f"o{len(recs) + 1}", code="Q", sole_code_discount_usd=Decimal("10.00"),
+                                  placed_at=day0 - timedelta(days=day) + timedelta(hours=h, minutes=m)))
+    every, top = rnd.choice([1, 2, 3]), rnd.randint(40, 120)
+    for d in range(rnd.randint(-5, 15), top, every):
+        add(d, rnd.choice([1, 1, 2]), same=rnd.random() < 0.3)
+    for _ in range(rnd.randint(1, 3)):
+        s, length, c = rnd.randint(-10, 40), rnd.randint(1, 14), rnd.randint(2, 10)
+        for d in range(s, s + length):
+            add(d, c, same=rnd.random() < 0.5)
+    rules = None if rnd.random() < 0.5 else CouponLeakRules(
+        surge_window_days=rnd.choice([1, 2, 3, 5, 7]), min_baseline_days=rnd.choice([7, 10, 14, 21]),
+        min_baseline_uses=rnd.choice([1, 2, 5]), min_surge_uses=rnd.choice([2, 4, 10, 20]),
+        min_rate_multiple=rnd.choice([2, 3, 4]))
+    return recs, rules
+
+
+def _labels(seed: int, start: str, as_of: str) -> list[str]:
+    recs, rules = _scattered(seed)
+    lo, hi = datetime.fromisoformat(start), datetime.fromisoformat(as_of)
+    return [f.period_label for f in cl.detect([r for r in recs if lo <= r.placed_at <= hi], client_id="acme",
+                                               as_of=hi, rules=rules)]
+
+
+def test_c8_the_replay_reaches_a_read_whose_first_use_is_exactly_at_the_floor():
+    # A read can touch an episode's days only if its first use is at least min_baseline_days + (the episode's end
+    # day index) back; the replay starting exactly there is the one that withholds 2026-10-17 here. Starting the
+    # replays one day later (floor + 1, or "first-use day > floor") reported it.
+    assert _labels(6415, "2026-08-24T15:31:00+00:00", "2026-10-22T06:15:00+00:00") == []
+
+
+def test_c8_the_replay_never_invents_a_read_that_starts_inside_one_instant():
+    # Several uses at one instant start a read together; a cut between them is not a read anyone can make. Cutting
+    # there anyway withheld 2026-10-26 for a conflict no real read has.
+    assert _labels(516, "2026-09-09T15:52:00+00:00", "2026-11-06T05:28:00+00:00") == ["2026-10-17", "2026-10-26"]
+
+
+def test_c8_the_replay_covers_a_read_that_starts_part_way_through_a_day():
+    # Only a read that starts part-way through its first day gives 2026-09-22's days another id, so it is withheld.
+    # Replaying whole first days only reported it.
+    assert _labels(89, "2026-09-07T09:56:00+00:00", "2026-11-13T00:43:00+00:00") == ["2026-09-18"]

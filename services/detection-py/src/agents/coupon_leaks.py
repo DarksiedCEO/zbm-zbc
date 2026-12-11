@@ -328,9 +328,10 @@ def _certified(per_day: dict[int, list[CouponUse]], counts: list[int], episodes:
     finding goes away. Each replayed read is computed once and checked against every episode still open."""
     timeline = sorted((u.placed_at, i) for i, day in per_day.items() for u in day)
     last_of_day = {i: n for n, (_when, i) in enumerate(timeline)}      # later times never sit on older days
-    # A read whose first use is on day index f judges blocks with onsets up to f - min_baseline_days, and newer data
-    # can start runs only within the newest surge_window_days days: below this floor it cannot touch end..onset.
-    floor = {ep: rules.min_baseline_days + (0 if ep[1] <= rules.surge_window_days - 1 else ep[1]) for ep in episodes}
+    # A read whose first use is on day index f can report, or open later, only runs with onsets up to
+    # f - min_baseline_days (each needs a judged block, min_baseline_days after its first use, holding its onset), so
+    # it touches end..onset only when f >= end + min_baseline_days.
+    floor = {ep: rules.min_baseline_days + ep[1] for ep in episodes}
     open_eps = set(episodes)
     for n, (when, day) in enumerate(timeline):
         if n and when == timeline[n - 1][0]:
