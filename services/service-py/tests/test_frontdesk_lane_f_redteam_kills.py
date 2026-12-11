@@ -497,3 +497,16 @@ def test_the_direct_missed_call_api_drops_a_smuggled_owner_key(tmp_path):
     [rec] = [r["data"] for r in w.fd.log.records() if r["kind"] == "textback"]
     assert "transfer_case_id" not in rec
     assert w.provider.deliveries and len(w.provider.deliveries) == 1
+
+
+def test_a_text_back_record_id_held_by_another_owner_is_refused_not_answered_as_a_duplicate(tmp_path):
+    """rt-mutagen info survivor (frontdesk.py, record-id reuse): a record already under ``<mcid>#<attempt>`` answers
+    a write only when it is the same text-back, owner included; a gateway-shaped record in a transfer's slot is 409."""
+    w = World(tmp_path, DedupingProvider())
+    w.fd._append("textback", "xfer-c1#1", {"missed_call_id": "xfer-c1", "client_id": CLIENT, "number": CALLER_A,
+                                           "attempt": 1, "t": 1, "action": "sent", "reason": "sent"})
+    base = {"missed_call_id": "xfer-c1", "client_id": CLIENT, "number": CALLER_A, "attempt": 1, "t": 2,
+            "transfer_case_id": "c1"}
+    with pytest.raises(FrontDeskError) as exc:
+        w.fd._textback_record(base, "sent", "sent")
+    assert (exc.value.status, exc.value.code) == (409, "FD_EVENT_ID_REUSED")
