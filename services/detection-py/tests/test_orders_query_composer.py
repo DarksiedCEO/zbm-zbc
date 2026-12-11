@@ -507,12 +507,13 @@ class PagedShopify(FakeShopify):
     ``refuse(query, first)`` -> True answers MAX_COST_EXCEEDED; ``shape(query, variables, page, nxt)`` -> the
     connection dict to send (default: a correct page); ``ext(n)`` -> the extensions of the n-th orders answer."""
 
-    def __init__(self, orders, *, refuse=None, shape=None, ext=None):
-        super().__init__(orders=orders, scopes=("read_orders", "read_all_orders"))
+    def __init__(self, orders, *, refuse=None, shape=None, ext=None, scopes=("read_orders", "read_all_orders")):
+        super().__init__(orders=orders, scopes=scopes)
         self.refuse = refuse or (lambda q, first: False)
         self.shape = shape
         self.ext = ext or (lambda n: cost())
         self.sent: list[tuple[str, int, object]] = []     # (query, first, after) of every orders request
+        self.qs: list[str] = []                             # the date filter variable of every orders request
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
@@ -521,6 +522,7 @@ class PagedShopify(FakeShopify):
             return super().handle(request)
         v = body["variables"]
         self.sent.append((query, v["first"], v["after"]))
+        self.qs.append(v["q"])
         if self.refuse(query, v["first"]):
             return self.json({"errors": [{"message": "Query cost exceeds the single query max cost limit.",
                                           "extensions": {"code": "MAX_COST_EXCEEDED"}}],
@@ -729,3 +731,30 @@ def test_a_large_deficit_waits_at_most_the_cap():
     fake = PagedShopify(_orders(15), ext=lambda n: cost(requested=1000, actual=50, available=0, restore=1))
     _read(_session(fake, clock, deadline=300.0))
     assert clock.sleeps == [MAX_THROTTLE_WAIT_S]
+
+
+# the lookback window without read_all_orders (S10) and the max_orders cap
+
+@pytest.mark.parametrize("scopes, lookback, want_days, want_limited", [
+    (("read_orders",), 90, 60, True),                       # longer than 60 days without the scope: cut to 60
+    (("read_orders",), 60, 60, False),                      # exactly 60: not cut
+    (("read_orders",), 30, 30, False),
+    (("read_orders", "read_all_orders"), 90, 90, False),    # the scope allows the whole lookback
+])
+def test_the_lookback_is_cut_to_60_days_only_without_read_all_orders(scopes, lookback, want_days, want_limited):
+    from datetime import timedelta
+    fake = PagedShopify(_orders(3), scopes=scopes)
+    now = NOW.replace(microsecond=123456)
+    read = _read(_session(fake), now=now, lookback_days=lookback)
+    assert read.lookback_days == want_days and read.lookback_limited_by_scope is want_limited
+    assert read.window_start == (now - timedelta(days=want_days)).replace(microsecond=0)
+    assert read.window_start.microsecond == 0
+    start = read.window_start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert fake.qs and set(fake.qs) == {f"created_at:>='{start}'"}
+
+
+def test_reaching_max_orders_exactly_with_more_pages_truncates_by_max_orders():
+    fake = PagedShopify(_orders(25))
+    read = _read(_session(fake), max_orders=20)
+    assert read.truncated_by == "max_orders" and len(read.orders) == 20
+    assert [f for _, f, _ in fake.sent] == [10, 10]

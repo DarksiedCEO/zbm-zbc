@@ -64,6 +64,19 @@ def test_the_composer_accepts_only_a_set_or_frozenset(name, fn):
         target(BAD_GROUP_ARGS[name])
 
 
+@pytest.mark.parametrize("fn", ["group_set", "selections_for", "compose", "orders_form"])
+def test_the_refusal_names_what_is_accepted(fn):
+    target = m.orders_form if fn == "orders_form" else getattr(oq, fn)
+    with pytest.raises(TypeError, match=r"^groups must be a set or frozenset of group names \(a mapping"):
+        target({"customer_id": False})
+
+
+def test_the_discount_allocations_cost_assumption_is_an_open_item():
+    """C5: the load-bearing estimator assumption (rt-siphon) is named in code and contract, with what settles it."""
+    text = oq.OPEN_ITEMS["OQ-COST-DA"]
+    assert "discountAllocations" in text and "ONE object" in text and "Cost-Debug" in text
+
+
 @pytest.mark.parametrize("fn", ["selections_for", "compose", "orders_form"])
 def test_a_mapping_whose_values_say_off_never_yields_the_customer_form(fn):
     """rt-gremlin G1's exact inputs: refused, so no caller can get ``customer { id }`` from an OFF value."""
