@@ -45,6 +45,16 @@ ORDERS_QUERY = (
     "discountApplication { index } } } } } } }"
 )
 
+# Lane I customer matching (Andre's approval, Dec 9 2026): the SAME orders query plus ``customer { id }`` and nothing
+# else, sent only when the payment checks AND their customer-matching switch are on (service.py). Off, ORDERS_QUERY is
+# sent, byte for byte as before. The id is compared at the read only (store_connector/payments.py) and never kept.
+# Field shape (Order.customer: Customer, nullable; Customer.id: ID, a "gid://shopify/Customer/<n>" global id) and the
+# protected-customer-data access it needs: unverified, needs a docs check.
+CUSTOMER_ID_SELECTION = "customer { id } "
+ORDERS_QUERY_WITH_CUSTOMER = ORDERS_QUERY.replace("displayFinancialStatus ",
+                                                  "displayFinancialStatus " + CUSTOMER_ID_SELECTION, 1)
+assert ORDERS_QUERY_WITH_CUSTOMER.count(CUSTOMER_ID_SELECTION) == 1
+
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
 FORBIDDEN_FIELDS = ("email", "phone", "customer", "billingAddress", "shippingAddress", "displayAddress", "firstName",
                     "lastName", "note", "clientIp", "customAttributes", "name")
@@ -149,6 +159,17 @@ class OrderNode(_Node):
     lineItems: LineItems
 
 
+class CustomerRef(_Node):
+    """Order.customer with only its id (customer matching switch on). The id is never shown: hidden from repr, and a
+    parse failure becomes STORE_RESPONSE_INVALID without the input (shopify_client)."""
+    id: str = Field(pattern=r"^gid://shopify/Customer/[0-9]{1,20}$", max_length=64, repr=False)
+
+
+class OrderNodeWithCustomer(OrderNode):
+    # Present in every node of the customer query; null when the order has no customer (e.g. a guest checkout).
+    customer: Optional[CustomerRef]
+
+
 class OrdersPageInfo(_Node):
     hasNextPage: bool
     endCursor: Optional[str] = Field(default=None, max_length=1024)
@@ -161,6 +182,15 @@ class OrdersConnection(_Node):
 
 class OrdersData(_Node):
     orders: OrdersConnection
+
+
+class OrdersConnectionWithCustomer(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[OrderNodeWithCustomer] = Field(max_length=250)
+
+
+class OrdersDataWithCustomer(_Node):
+    orders: OrdersConnectionWithCustomer
 
 
 class AccessScope(_Node):

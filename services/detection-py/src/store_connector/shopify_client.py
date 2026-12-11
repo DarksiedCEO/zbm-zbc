@@ -292,8 +292,12 @@ class ShopifySession:
         return data
 
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
-                    max_pages: int = 1000) -> OrdersRead:
-        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run."""
+                    max_pages: int = 1000, with_customer: bool = False) -> OrdersRead:
+        """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
+        ``with_customer`` (Lane I customer matching switch): the orders query with ``customer { id }`` added; off, the
+        request bodies are exactly what they were."""
+        query, model = ((m.ORDERS_QUERY_WITH_CUSTOMER, m.OrdersDataWithCustomer) if with_customer
+                        else (m.ORDERS_QUERY, m.OrdersData))
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -309,7 +313,7 @@ class ShopifySession:
             self._check_alive()
             want = min(size, max_orders - len(orders))
             try:
-                data, cost = self._graphql(m.ORDERS_QUERY, {"first": want, "after": after, "q": q}, m.OrdersData)
+                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model)
             except _TooCostly:
                 if size == 1:
                     raise StoreError("STORE_QUERY_TOO_COSTLY") from None

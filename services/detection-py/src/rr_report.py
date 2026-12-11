@@ -344,7 +344,23 @@ def _payment_lines(pc: dict | None) -> list[str]:
     # orders, is disclosed, never silent (p9 B1/B2: three such authorizations, $360, vanished without a word).
     matched = pc.get("matched_to_paid") if isinstance(pc.get("matched_to_paid"), dict) else {}
     matched = {str(k): n(v) for k, v in sorted(matched.items()) if n(v)}
-    if matched:
+    if matched and pc.get("customer_compared") is True:
+        # Lane I customer matching on (Andre's approval, Dec 9 2026): a paid order completes only the same customer's
+        # attempt when the store names a customer on both; with no customer on one side it is matched as before.
+        parts = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in matched.items())
+        unknown = pc.get("matched_without_customer") if isinstance(pc.get("matched_without_customer"), dict) else {}
+        unknown = {str(k): n(v) for k, v in sorted(unknown.items()) if n(v)}
+        u_all, u_auths = sum(unknown.values()), unknown.get("authorized", 0)
+        lines.append(f"- {sum(matched.values())} of these orders ({_md(parts)}) had a later paid order of the same "
+                     f"items matched to them (up to {MATCHED_TO_PAID_MAX_DAYS} days later). The check treats one whose "
+                     "paid order falls inside its grouping window (7 days by default; it follows the authorization "
+                     "age limit) as completed and does not report it. The customer's id is compared: a paid order "
+                     "completes only the same customer's attempt when the store names a customer on both orders. "
+                     f"{u_all} of these matches had no customer on one side (for example a guest checkout), so their "
+                     "paid order may be another customer's purchase"
+                     + (f": up to {u_auths} uncaptured authorization{'s' if u_auths != 1 else ''} among them may "
+                        "still be capturable." if u_auths else "."))
+    elif matched:
         parts = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in matched.items())
         auths = matched.get("authorized", 0)
         lines.append(f"- {sum(matched.values())} of these orders ({_md(parts)}) had a later paid order of the same "

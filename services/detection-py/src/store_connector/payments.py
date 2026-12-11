@@ -8,7 +8,11 @@ discounts (or why there is no exact one), opaque keys of its items (the whole si
 item text is kept), when a paid order of the same items created after it was matched to it, that order's created
 time, and the created time of the nearest order in which money moved that may share an item with it (AEGIS r3 F2).
 The check groups attempts into purchase intents from those keys at ``as_of`` (agents/failed_payments.py).
-No customer, name, email, phone or address is read or kept.
+No name, email, phone or address is read or kept. The customer is not read unless the customer-matching switch is on
+(``RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED=1`` with the payment checks on; default off, Andre's approval Dec 9 2026):
+then only ``Order.customer.id`` is read, and only here, to tell whether a paid order and an attempt are the SAME
+customer's (``_match_paid``). It is replaced at once by a small per-read number (``_customer_slots``), is never put in a
+record, count, snapshot, ledger entry, log or error, and so is never kept: no key is persisted, none is needed.
 """
 
 from __future__ import annotations
@@ -49,6 +53,11 @@ AGENT_ID = "failed-payments-v1"
 COVERAGE_WHY = ("orders in authorized, pending, partially paid, expired and voided payment states are read from the "
                 "store (id, date, status, item prices); the outstanding balance, the customer and payment attempts are "
                 "not read")
+# The coverage note when the customer-matching switch is on (off: COVERAGE_WHY, exactly as before).
+COVERAGE_WHY_CUSTOMER = ("orders in authorized, pending, partially paid, expired and voided payment states are read "
+                         "from the store (id, date, status, item prices); the customer's id only, compared during the "
+                         "read so a paid order completes only the same customer's attempt, and not kept; the "
+                         "outstanding balance, any other customer data and payment attempts are not read")
 
 Signature = tuple[tuple[str, int, str, str], ...]
 
@@ -139,6 +148,7 @@ class _Attempt:
     at: datetime
     oid: str
     index: int = -1          # -1 for a paid order
+    who: int | None = None   # the per-read customer number (customer matching on), None: no customer known
 
     @property
     def key(self) -> tuple[datetime, int, str]:
@@ -169,7 +179,20 @@ def _moved_money(n, i: int, first: set[int]) -> bool:
     return i in first and not n.test and (n.displayFinancialStatus or "") in MONEY_MOVED_STATES
 
 
-def _paid_by_signature(nodes: list, first: set[int]) -> dict[Signature, list[_Attempt]]:
+def _customer_slots(nodes: list, enabled: bool) -> list[int | None]:
+    """Per node, a small number standing for its customer (equal ids give equal numbers, within this read only), or
+    None: customer matching off, or the node has no customer. The ids themselves go no further than this function."""
+    if not enabled:
+        return [None] * len(nodes)
+    slots: dict[str, int] = {}
+    out: list[int | None] = []
+    for n in nodes:
+        c = getattr(n, "customer", None)
+        out.append(None if c is None else slots.setdefault(c.id, len(slots)))
+    return out
+
+
+def _paid_by_signature(nodes: list, first: set[int], who: list[int | None]) -> dict[Signature, list[_Attempt]]:
     """Paid orders (PAID or PARTIALLY_REFUNDED; first copies, not test, not cancelled, any currency) per signature.
     A fully REFUNDED order is not one: the money went back (AEGIS r1 item 3c)."""
     paid: dict[Signature, list[_Attempt]] = defaultdict(list)
@@ -178,7 +201,7 @@ def _paid_by_signature(nodes: list, first: set[int]) -> dict[Signature, list[_At
             continue
         sig = _signature(n)
         if sig is not None:
-            paid[sig].append(_Attempt(n.createdAt, n.legacyResourceId))
+            paid[sig].append(_Attempt(n.createdAt, n.legacyResourceId, who=who[i]))
     return paid
 
 
@@ -230,11 +253,18 @@ class _MoneyMoved:
         return min(found, key=lambda t: (abs(t - rec.placed_at), t)) if found else None
 
 
-def _match_paid(attempts: list[_Attempt], paid: list[_Attempt], window: timedelta) -> dict[int, datetime]:
+def _match_paid(attempts: list[_Attempt], paid: list[_Attempt], window: timedelta,
+                unknown_side: set[int] | None = None) -> dict[int, datetime]:
     """Record index -> created time of the paid order matched to that attempt (AEGIS r2 items 3 and 4).
 
     Each paid order completes at most ONE attempt: the unmatched attempt created nearest BEFORE it, within ``window``
-    (inclusive). A paid order created before every attempt completes nothing; one at the same instant as an attempt
+    (inclusive), among those of a COMPATIBLE customer (Lane I customer matching): the same customer number, or no
+    customer known on either side (``who`` None: matching off, or a guest order), which is the behaviour before
+    customer matching. A known different customer's paid order completes nothing of this customer's (it can still
+    lower the class: shared_item_paid_at never looks at customers). ``unknown_side`` (optional) receives the indexes
+    matched with no customer known on one side or both.
+
+    A paid order created before every attempt completes nothing; one at the same instant as an attempt
     is not after it. One linear walk over both lists in time order (paid first on equal times): the stack holds the
     unmatched attempts seen so far, newest on top.
 
@@ -246,39 +276,62 @@ def _match_paid(attempts: list[_Attempt], paid: list[_Attempt], window: timedelt
     could never match again. Checked by a seeded differential test (tests/test_failed_payments_aegis_r3.py)."""
     events = [(a.at, 1, a.key, a) for a in attempts] + [(p.at, 0, p.key, p) for p in paid]
     events.sort(key=lambda t: t[:3])
-    stack: list[_Attempt] = []
+    # Unmatched attempts, newest on top: ``every`` holds all of them; ``by_who`` per customer number (None: no customer
+    # known). A matched attempt is skipped lazily on each stack it is on, so each is pushed and popped at most twice:
+    # linear after the sort. Without customers ``every`` and ``by_who[None]`` hold the same attempts, so the walk is the
+    # one before customer matching. The window argument above holds per compatible set (the candidates within w of an
+    # event are on top of each stack in both walks; a match beyond w takes an attempt no later w-match could take).
+    every: list[_Attempt] = []
+    by_who: dict[int | None, list[_Attempt]] = defaultdict(list)
+    done: set[int] = set()
+
+    def top(stack: list[_Attempt]) -> _Attempt | None:
+        while stack and stack[-1].index in done:
+            stack.pop()
+        return stack[-1] if stack else None
+
     matched: dict[int, datetime] = {}
     for _, is_attempt, _, e in events:
         if is_attempt:
-            stack.append(e)
-        elif stack and stack[-1].at < e.at and e.at - stack[-1].at <= window:
-            matched[stack.pop().index] = e.at
+            every.append(e)
+            by_who[e.who].append(e)
+            continue
+        tops = [top(every)] if e.who is None else [top(by_who[e.who]), top(by_who[None])]
+        cand = max((a for a in tops if a is not None), key=lambda a: a.key, default=None)
+        if cand is not None and cand.at < e.at and e.at - cand.at <= window:
+            done.add(cand.index)
+            matched[cand.index] = e.at
+            if unknown_side is not None and (cand.who is None or e.who is None):
+                unknown_side.add(cand.index)
     return matched
 
 
-def _complete(records: list[tuple[OrderPaymentState, Signature | None]],
-              paid: dict[Signature, list[_Attempt]], moved: _MoneyMoved) -> list[OrderPaymentState]:
+def _complete(records: list[tuple[OrderPaymentState, Signature | None, int | None]],
+              paid: dict[Signature, list[_Attempt]], moved: _MoneyMoved,
+              unknown_side: set[int] | None = None) -> list[OrderPaymentState]:
     """The records with a matched paid order marked (``completed_by_paid`` and its time), and the nearest order in
     which money moved that may share an item (``shared_item_paid_at``). Only records join: an order left out of the
     records (non-USD, test, cancelled, refused) is never an attempt (AEGIS r2 item 2)."""
     window = timedelta(days=PAID_MATCH_WINDOW_DAYS)
     attempts: dict[Signature, list[_Attempt]] = defaultdict(list)
-    for k, (rec, sig) in enumerate(records):
+    for k, (rec, sig, who) in enumerate(records):
         if sig is not None:
-            attempts[sig].append(_Attempt(rec.placed_at, rec.order_id, k))
+            attempts[sig].append(_Attempt(rec.placed_at, rec.order_id, k, who))
     out = [rec.model_copy(update={"shared_item_paid_at": moved.nearest(rec, rec.order_id.removeprefix("shopify-order-"))})
-           for rec, _ in records]
+           for rec, _, _ in records]
     for sig, group in attempts.items():
-        for k, at in _match_paid(group, paid.get(sig, []), window).items():
+        for k, at in _match_paid(group, paid.get(sig, []), window, unknown_side).items():
             out[k] = out[k].model_copy(update={"same_items_paid_at": at,
                                                "intent_role": IntentRole.COMPLETED_BY_PAID})
     return out
 
 
-def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
-    """(one record per order in a checked payment state, aggregate counts for the coverage note)."""
+def translate_payments(nodes: list, *, customers: bool = False) -> tuple[list[OrderPaymentState], dict]:
+    """(one record per order in a checked payment state, aggregate counts for the coverage note). ``customers``: the
+    customer-matching switch (the nodes then carry ``customer``); off, the result is exactly as before."""
     first = _first_copies(nodes)
-    built: list[tuple[OrderPaymentState, Signature | None]] = []
+    who = _customer_slots(nodes, customers)
+    built: list[tuple[OrderPaymentState, Signature | None, int | None]] = []
     left_out: Counter = Counter()
     for i, n in enumerate(nodes):
         state = CHECKED_STATES.get(n.displayFinancialStatus or "")
@@ -306,9 +359,10 @@ def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
         except (ValidationError, ValueError):
             left_out["schema_refused"] += 1      # one order the record cannot hold never fails the whole read
             continue
-        built.append((record, sig))
+        built.append((record, sig, who[i]))
     moved = _MoneyMoved(nodes, first)
-    records = _complete(built, _paid_by_signature(nodes, first), moved)
+    unknown_side: set[int] = set()
+    records = _complete(built, _paid_by_signature(nodes, first, who), moved, unknown_side)
     by_status = Counter(r.financial_status.value for r in records)
     counts = {
         "orders_checked": len(records),
@@ -321,6 +375,12 @@ def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
         "matched_to_paid": dict(sorted(Counter(r.financial_status.value for r in records
                                                if r.intent_role == IntentRole.COMPLETED_BY_PAID).items())),
     }
+    if customers:
+        # Customer matching on: said in the counts (off: these keys are absent). How many matches had no customer on
+        # one side (a guest order: may be another customer's purchase, as before), per status. Numbers only.
+        counts["customer_compared"] = True
+        counts["matched_without_customer"] = dict(sorted(Counter(
+            records[k].financial_status.value for k in unknown_side).items()))
     if moved.cancelled:
         # p16 (Andre's ruling): cancelled orders Shopify still marks paid were counted as orders in which money moved
         # (they can lower a sharing attempt to ESTIMATED, never complete one). Disclosed in the report; absent at 0.

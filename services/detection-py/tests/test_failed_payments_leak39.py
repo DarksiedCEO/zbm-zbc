@@ -266,3 +266,272 @@ def test_p14_longest_cause_still_fits_its_limit(client):
     for f in r.json()["findings"]:
         assert len(f["cause_description"]) <= CAUSE_DESCRIPTION_MAX_CHARS
         assert NO_REORDER not in f["cause_description"]
+
+
+# ==== 3. Customer identity: Order.customer.id only, own switch (default off) ======================================
+# Fake ids only. A distinctive digit run so any leak of it (snapshot, ledger, findings, report, status, logs, errors,
+# reprs) is found by a plain substring search.
+
+ID_A, ID_B = "gid://shopify/Customer/918273645501", "gid://shopify/Customer/918273645502"
+DIGITS = ("918273645501", "918273645502")
+CA, CB = {"id": ID_A}, {"id": ID_B}
+ON = dict(payment_customer_matching_enabled=True)
+
+
+def no_id_anywhere(*blobs: Any) -> None:
+    for b in blobs:
+        text = b if isinstance(b, str) else b.decode() if isinstance(b, bytes) else json.dumps(b, default=str)
+        for dg in DIGITS:
+            assert dg not in text
+
+
+def everything_kept(svc: StoreService, snap: dict, findings: list, row: dict) -> list:
+    """Every place the read or the check writes to: snapshot, status, every ledger event (payload and summary),
+    findings, the report (row and markdown)."""
+    return [json.dumps(snap), svc.status("acme"), svc._ledger.events, findings, row, repr(svc)]
+
+
+def test_customer_switch_on_requests_exactly_customer_id_and_nothing_else(client, tmp_path, monkeypatch):
+    import re
+    added = set(re.findall(r"[A-Za-z_]+", m.ORDERS_QUERY_WITH_CUSTOMER)) - set(re.findall(r"[A-Za-z_]+",
+                                                                                          m.ORDERS_QUERY))
+    assert added == {"customer", "id"}
+    assert m.ORDERS_QUERY_WITH_CUSTOMER.replace(m.CUSTOMER_ID_SELECTION, "") == m.ORDERS_QUERY
+    words = set(re.findall(r"[A-Za-z_]+", m.ORDERS_QUERY_WITH_CUSTOMER))
+    assert not words & (set(m.FORBIDDEN_FIELDS) - {"customer"})
+    orders = [order(1, lines=CT, status="AUTHORIZED", created=d(5))]
+    snap, _, _, svc, fake = run(client, tmp_path, monkeypatch, orders, customers={"5001": CA}, **ON)
+    queries = [b["query"] for b in fake.graphql_bodies]
+    assert queries == [m.PREFLIGHT_QUERY, m.ORDERS_QUERY_WITH_CUSTOMER]
+    assert svc.status("acme")["payment_customer_matching"] is True
+    assert snap["coverage"]["payments"]["customer_compared"] is True
+    assert snap["coverage"]["customer_data"].startswith("customer id only (Order.customer.id)")
+    assert "the customer's id only" in snap["coverage"]["agents"][fp.AGENT_ID]["why"]
+
+
+@pytest.mark.parametrize("payments_on", [False, True])
+def test_customer_switch_off_sends_the_old_query_and_never_customer(client, tmp_path, monkeypatch, payments_on):
+    """Off (or on while the payment checks are off): ORDERS_QUERY exactly; no customer key anywhere."""
+    fake = CustomerShopify(orders=[order(1, lines=CT, status="AUTHORIZED", created=d(5))], customers={"5001": CA})
+    sw = {"payment_checks_enabled": payments_on, "payment_customer_matching_enabled": not payments_on}
+    svc = service(tmp_path, fake, **sw)
+    svc.sync("acme")
+    assert [b["query"] for b in fake.graphql_bodies] == [m.PREFLIGHT_QUERY, m.ORDERS_QUERY]
+    snap = json.loads(svc.snapshot("acme"))
+    assert "payment_customer_matching" not in svc.status("acme")
+    assert snap["coverage"]["customer_data"] == ("none collected: no customer, name, email, phone, address or IP was "
+                                                 "requested")
+    assert "customer_compared" not in json.dumps(snap)
+
+
+def test_a_different_customers_same_price_no_sku_paid_order_does_not_complete_the_attempt(client, tmp_path,
+                                                                                         monkeypatch):
+    """The approved example: an AUTHORIZED $120 no-SKU attempt by customer A; a PAID $120 no-SKU order by customer B
+    one day later. Off: B's order completes A's attempt (no finding). On: it completes nothing; the attempt is reported,
+    and ESTIMATED (B's paid order still shares the unknown item inside the window), never OBSERVED."""
+    orders = [order(2, lines=NO_SKU, status="PAID", created=d(4)),
+              order(1, lines=NO_SKU, status="AUTHORIZED", created=d(5))]
+    off_snap, off, _, _, _ = run(client, tmp_path / "off", monkeypatch, orders, customers={"5001": CA, "5002": CB})
+    assert off == [] and off_snap["coverage"]["payments"]["matched_to_paid"] == {"authorized": 1}
+    snap, findings, row, svc, _ = run(client, tmp_path / "on", monkeypatch, orders,
+                                      customers={"5001": CA, "5002": CB}, **ON)
+    (rec,) = snap["payments"]
+    assert rec["intent_role"] == "open" and rec["same_items_paid_at"] is None
+    assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert MAYBE_PAID in findings[0]["cause_description"] and NO_REORDER in findings[0]["cause_description"]
+    assert snap["coverage"]["payments"]["matched_to_paid"] == {}
+    assert row["observed_usd_in_window"] is None
+    no_id_anywhere(*everything_kept(svc, snap, findings, row))
+
+
+def test_the_same_customers_paid_order_completes_the_attempt(client, tmp_path, monkeypatch):
+    orders = [order(2, lines=NO_SKU, status="PAID", created=d(4)),
+              order(1, lines=NO_SKU, status="AUTHORIZED", created=d(5))]
+    snap, findings, row, svc, _ = run(client, tmp_path, monkeypatch, orders, customers={"5001": CA, "5002": CA}, **ON)
+    assert findings == []
+    pc = snap["coverage"]["payments"]
+    assert pc["matched_to_paid"] == {"authorized": 1} and pc["matched_without_customer"] == {}
+    assert ("The customer's id is compared: a paid order completes only the same customer's attempt when the store "
+            "names a customer on both orders. 0 of these matches had no customer on one side") in row["markdown"]
+    assert "No customer is read" not in row["markdown"]
+    no_id_anywhere(*everything_kept(svc, snap, findings, row))
+
+
+@pytest.mark.parametrize("who", ["guest-paid", "guest-attempt", "both-guest"])
+def test_a_missing_customer_keeps_the_behaviour_before_customer_matching(client, tmp_path, monkeypatch, who):
+    """customer null on one side or both (a guest checkout): the paid order completes the attempt, exactly as with the
+    switch off, and the report says that match may be another customer's purchase."""
+    customers = {"guest-paid": {"5001": CA, "5002": None}, "guest-attempt": {"5001": None, "5002": CB},
+                 "both-guest": {"5001": None, "5002": None}}[who]
+    orders = [order(2, lines=NO_SKU, status="PAID", created=d(4)),
+              order(1, lines=NO_SKU, status="AUTHORIZED", created=d(5))]
+    snap, findings, row, _, _ = run(client, tmp_path, monkeypatch, orders, customers=customers, **ON)
+    assert findings == []
+    pc = snap["coverage"]["payments"]
+    assert pc["matched_to_paid"] == {"authorized": 1} and pc["matched_without_customer"] == {"authorized": 1}
+    assert ("1 of these matches had no customer on one side (for example a guest checkout), so their paid order may be "
+            "another customer's purchase: up to 1 uncaptured authorization among them may still be capturable."
+            ) in row["markdown"]
+
+
+def test_the_paid_order_completes_its_own_customers_attempt_not_the_nearest_one(client, tmp_path, monkeypatch):
+    """A (customer A, 6 days) and B (customer B, 5 days), same items; customer A pays 4 days ago. Off: the paid order
+    completes B (the nearest before it) and A is reported. On: it completes A (its own customer's), and B, another
+    customer's authorization, is reported - ESTIMATED, since a paid order of the same items is inside the window."""
+    orders = [order(3, lines=CT, status="PAID", created=d(4)), order(2, lines=CT, status="AUTHORIZED", created=d(5)),
+              order(1, lines=CT, status="AUTHORIZED", created=d(6))]
+    customers = {"5001": CA, "5002": CB, "5003": CA}
+    off_snap, off, _, _, _ = run(client, tmp_path / "off", monkeypatch, orders, customers=customers)
+    assert {p["order_id"]: p["intent_role"] for p in off_snap["payments"]} == {
+        "shopify-order-5001": "open", "shopify-order-5002": "completed_by_paid"}
+    assert summary(off) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    snap, findings, row, svc, _ = run(client, tmp_path / "on", monkeypatch, orders, customers=customers, **ON)
+    assert {p["order_id"]: p["intent_role"] for p in snap["payments"]} == {
+        "shopify-order-5001": "completed_by_paid", "shopify-order-5002": "open"}
+    assert summary(findings) == [("shopify-order-5002", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert snap["coverage"]["payments"]["matched_without_customer"] == {}
+    no_id_anywhere(*everything_kept(svc, snap, findings, row))
+
+
+def test_customer_matching_never_raises_a_class(client, tmp_path, monkeypatch):
+    """A different customer's paid order of OTHER items that share a sku, 1 day after: the class was ESTIMATED with
+    customer matching off; it stays ESTIMATED on (customers are never used to clear 'maybe paid')."""
+    orders = [order(2, lines=CT_SALE, status="PAID", created=d(4)),
+              order(1, lines=CT, status="AUTHORIZED", created=d(5))]
+    _, off, _, _, _ = run(client, tmp_path / "off", monkeypatch, orders, customers={"5001": CA, "5002": CB})
+    _, on, _, _, _ = run(client, tmp_path / "on", monkeypatch, orders, customers={"5001": CA, "5002": CB}, **ON)
+    assert summary(off) == summary(on) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+
+
+@pytest.mark.parametrize("node", [{"id": "918273645501"}, {"id": "gid://shopify/Customer/918273645501x"},
+                                  {"id": ID_A, "email": "someone@example.com"}, {}],
+                         ids=["bare-number", "bad-shape", "extra-field", "no-id"])
+def test_an_unexpected_customer_node_refuses_the_read_without_showing_it(client, tmp_path, monkeypatch, node, caplog):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    fake = CustomerShopify(orders=[order(1, lines=CT, status="AUTHORIZED", created=d(5))], customers={"5001": node})
+    svc = service(tmp_path, fake, **ON)
+    monkeypatch.setattr(api, "STORE", svc)
+    r = client.post("/stores/sync", json={"client_id": "acme"}, headers=AUTH)
+    assert r.status_code != 200 and "STORE_RESPONSE_INVALID" in r.text
+    no_id_anywhere(r.text, svc._ledger.events, caplog.text)
+    assert "example.com" not in r.text + json.dumps(svc._ledger.events, default=str) + caplog.text
+
+
+def test_a_node_without_the_customer_key_is_refused_when_the_switch_is_on():
+    raw = order(1, lines=CT, status="AUTHORIZED", created=d(5))
+    with pytest.raises(Exception):
+        m.OrderNodeWithCustomer.model_validate_json(json.dumps(raw))
+    ok = m.OrderNodeWithCustomer.model_validate_json(json.dumps({**raw, "customer": CA}))
+    no_id_anywhere(repr(ok), str(ok))
+
+
+def test_the_customer_id_is_never_in_logs_reprs_or_records(client, tmp_path, monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    orders = [order(3, lines=CT, status="PAID", created=d(4)), order(2, lines=CT, status="AUTHORIZED", created=d(5)),
+              order(1, lines=CT, status="PENDING", created=d(9))]
+    snap, findings, row, svc, _ = run(client, tmp_path, monkeypatch, orders,
+                                      customers={"5001": CA, "5002": CB, "5003": CA}, **ON)
+    no_id_anywhere(*everything_kept(svc, snap, findings, row), caplog.text)
+    from store_connector.payments import translate_payments
+    nodes = [m.OrderNodeWithCustomer.model_validate_json(json.dumps({**o, "customer": CA})) for o in orders]
+    recs, counts = translate_payments(nodes, customers=True)
+    no_id_anywhere(repr(nodes), repr(recs), counts, [r.model_dump(mode="json") for r in recs])
+
+
+# ---- the matching, against an independent reference ---------------------------------------------------------------
+
+def _reference(attempts: list[tuple], paid: list[tuple], days: int) -> dict[int, datetime]:
+    """Spec, written apart from _match_paid: events in time order (paid before attempts at the same instant; ties by
+    numeric id). Each paid order completes the newest still-unmatched attempt created strictly before it whose customer
+    is compatible (equal, or None on either side), if that attempt is at most ``days`` older; else nothing."""
+    def k(t: tuple) -> tuple:
+        return t[0], len(t[1]), t[1]
+    done: dict[int, datetime] = {}
+    for p in sorted(paid, key=k):
+        cands = [a for a in attempts if a[2] not in done and a[0] < p[0]
+                 and (a[3] is None or p[3] is None or a[3] == p[3])]
+        if cands:
+            a = max(cands, key=k)
+            if p[0] - a[0] <= timedelta(days=days):
+                done[a[2]] = p[0]
+    return done
+
+
+def test_match_paid_agrees_with_the_reference_on_seeded_random_stores_with_customers():
+    import random
+    from store_connector.payments import _Attempt, _match_paid
+    rng = random.Random(20261211)
+    for case in range(2000):
+        n_att, n_paid = rng.randint(1, 8), rng.randint(0, 8)
+        who = [None, 0, 1, 2]
+        def at() -> datetime:
+            return d(14) + timedelta(hours=rng.choice([0, 24, 48, 167, 168, 169, 200, 300]) + rng.randint(0, 3) * 12)
+        atts = [(at(), str(100 + i), i, rng.choice(who)) for i in range(n_att)]
+        pays = [(at(), str(500 + j), -1, rng.choice(who)) for j in range(n_paid)]
+        for days in (7, 30):
+            got = _match_paid([_Attempt(t, o, i, w) for t, o, i, w in atts],
+                              [_Attempt(t, o, -1, w) for t, o, _, w in pays], timedelta(days=days))
+            assert got == _reference(atts, pays, days), (case, days, atts, pays)
+            # F3 claim, kept with customers: the 30-day walk's matches within 7 days are the 7-day walk's matches
+            if days == 30:
+                wide = got
+        narrow = _match_paid([_Attempt(t, o, i, w) for t, o, i, w in atts],
+                             [_Attempt(t, o, -1, w) for t, o, _, w in pays], timedelta(days=7))
+        assert {i: t for i, t in wide.items() if t - atts[i][0] <= timedelta(days=7)} == narrow, case
+
+
+def test_match_paid_without_customers_is_the_walk_before_customer_matching():
+    """who None everywhere (the switch off, or no customer on any order): the same matches as the 0d645f1 walk,
+    copied here verbatim as the reference."""
+    import random
+    from store_connector.payments import _Attempt, _match_paid
+
+    def old(attempts, paid, window):
+        events = [(a.at, 1, a.key, a) for a in attempts] + [(p.at, 0, p.key, p) for p in paid]
+        events.sort(key=lambda t: t[:3])
+        stack, matched = [], {}
+        for _, is_attempt, _, e in events:
+            if is_attempt:
+                stack.append(e)
+            elif stack and stack[-1].at < e.at and e.at - stack[-1].at <= window:
+                matched[stack.pop().index] = e.at
+        return matched
+
+    rng = random.Random(7)
+    for _ in range(2000):
+        atts = [_Attempt(d(14) + timedelta(hours=rng.randint(0, 400)), str(100 + i), i)
+                for i in range(rng.randint(1, 9))]
+        pays = [_Attempt(d(14) + timedelta(hours=rng.randint(0, 400)), str(500 + j)) for j in range(rng.randint(0, 9))]
+        w = timedelta(days=rng.choice([7, 30]))
+        assert _match_paid(atts, pays, w) == old(atts, pays, w)
+
+
+def test_match_paid_with_many_distinct_customers_stays_linear():
+    """rt-siphon: 40k attempts of 40k customers, 40k paid orders of 40k OTHER customers, one signature. A scan down the
+    stack for a compatible attempt would be quadratic (1.6e9 steps); the lazy per-customer stacks are linear."""
+    import time
+    from store_connector.payments import _Attempt, _match_paid
+    n = 40_000
+    atts = [_Attempt(d(20) + timedelta(seconds=10 * i), str(10**6 + i), i, i) for i in range(n)]
+    pays = [_Attempt(d(20) + timedelta(seconds=10 * i + 5), str(10**7 + i), -1, n + i) for i in range(n)]
+    t = time.perf_counter()
+    assert _match_paid(atts, pays, timedelta(days=30)) == {}
+    assert time.perf_counter() - t < 10
+
+
+# ---- A3 (AEGIS confirm, open): a variant-swap retry that shares no sku -------------------------------------------
+
+def test_a3_state_variant_swap_by_one_customer_is_still_two_observed_figures(client, tmp_path, monkeypatch):
+    """A3 STATE RECORDED, NOT FIXED (failedpay-questions.md Q-I8): one customer authorizes $120 of CAT-TREE, then
+    retries with a $120 CAT-TREE-XL (different sku, nothing shared). Customer matching compares customers only at the
+    read, to match PAID orders; the check groups attempts at as_of with no customer, so both stay OBSERVED: $240 for
+    what may be one cart. Closing A3 needs a decision (Q-I8). When A3 is fixed, this test must change with it."""
+    xl = [{"sku": "CAT-TREE-XL", "quantity": 1, "originalUnitPriceSet": money("120.00")}]
+    orders = [order(2, lines=xl, status="AUTHORIZED", created=d(4)),
+              order(1, lines=CT, status="AUTHORIZED", created=d(5))]
+    _, findings, row, _, _ = run(client, tmp_path, monkeypatch, orders, customers={"5001": CA, "5002": CA}, **ON)
+    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured"),
+                                 ("shopify-order-5002", "OBSERVED", "120.00", "fp_auth_uncaptured")]
+    assert row["observed_usd_in_window"] == "240.00"

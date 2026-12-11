@@ -23,7 +23,25 @@ built; whether it ships is Andre's call (question Q-I2 in `/home/claude/briefs/f
 | `totalDiscountsSet` | subtracted from the merchandise amount |
 | `totalRefundedSet`, `edited` | an order with a refund or an edit has no exact merchandise amount |
 
-Not fetched, so not used (see "Needs a read-scope or query change" below): the customer, the outstanding balance,
+Customer matching (Andre's approval, Dec 9 2026; built Dec 11 by eng-leak-39): behind its OWN switch
+`RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED=1`, default off, effective only while the payment checks are on. On, the
+orders query is `ORDERS_QUERY` plus `customer { id }` and nothing else (`ORDERS_QUERY_WITH_CUSTOMER`). The id is used at
+the read only, to tell whether a paid order and an attempt are the same customer's: a paid order completes only the
+nearest unmatched attempt of a COMPATIBLE customer (the same id, or no customer on either side: a guest order keeps
+the behaviour before). It is replaced at once by a per-read number and is never put in a record, count, snapshot,
+ledger entry, finding, report, log or error (the id's repr is hidden; a node of unexpected shape refuses the read as
+`STORE_RESPONSE_INVALID` without echoing it). Nothing is persisted, so no keyed hash is needed. Customer identity never
+raises a class: `shared_item_paid_at` ("maybe paid") ignores customers. The coverage note says the customer id is read
+(`customer_data`, the agent's `why`), `coverage.payments` gains `customer_compared: true` and
+`matched_without_customer` (per status), and the report's matched line says how many matches had no customer on one
+side. Off: every request body, the snapshot, the status and the ledger records are byte-identical to before (parity
+probe: sha256 of snapshot, GraphQL bodies, status and ledger payload). **Unverified, needs a docs check:** the field
+shape (`Order.customer` nullable `Customer`, `Customer.id` a `gid://shopify/Customer/<n>` global id) and the
+protected-customer-data access level, and any scope, Shopify requires for `Order.customer` (the connector still
+refuses any scope but `read_orders` / `read_all_orders`).
+
+Not fetched, so not used (see "Needs a read-scope or query change" below): the customer (unless the switch above is
+on), the outstanding balance,
 the order total (tax, shipping), payment transactions and gateways, capture deadlines, selling plans and
 subscription contracts.
 
@@ -111,7 +129,8 @@ attempts paid orders were matched to. No customer identity is used (Q-I4: item m
    "a paid order of the same items placed <date> UTC was matched to this attempt, but it is outside the N-day grouping
    window, so it is not counted as completing this purchase", never "no paid order of the same items was matched"
    (AEGIS confirm probe p14: the text contradicted the record and the report's matched line).
-5. **Customers cannot be separated** (ADR 0020 S11: no customer is read). When an intent holds several uncaptured
+5. **Customers cannot be separated** at this step (ADR 0020 S11: no customer is read; with customer matching on, the
+   customer is compared at the read for paid matches only, never here). When an intent holds several uncaptured
    authorizations, the cause says how many and that they may be different customers, and the figure is one cart, a
    lower bound: "N uncaptured authorizations, possibly different customers (no customer is read); one cart is
    counted: at least $X for all of them." Evidence OBSERVED.
@@ -251,7 +270,7 @@ None of these is built. Each needs an ADR 0020 amendment approved by Andre befor
 | Outstanding balance on partly paid and pending orders | `Order.totalOutstandingSet`, `totalReceivedSet` | `read_orders` (query change only) | an OBSERVED figure for FP-3 and the unpaid amount for FP-2 |
 | Exact authorized amount and capture deadline | `Order.totalCapturableSet`, `transactions { kind status authorizationExpiresAt amountSet gateway }` | `read_orders` (query change) | FP-1 figure = the capturable amount (tax and shipping included) and "lapses on <date>" instead of a day threshold |
 | Failed payment attempts (declines) | `transactions(status: FAILURE)` / `OrderTransaction.errorCode` | `read_orders` (query change) | a decline-rate check per gateway |
-| Re-order by the same customer | `Order.customer { id }` | protected customer data, Level 2 review; ADR 0020 S11 deliberately avoids it | exact re-order suppression instead of item matching |
+| Re-order by the same customer | `Order.customer { id }` | BUILT behind its own switch, default off (see "Customer matching" above); access level unverified | a different customer's paid order no longer completes an attempt |
 | Subscription / recurring billing failures | `Order.lineItems.sellingPlan`, `SubscriptionContract`, `SubscriptionBillingAttempt` | `read_own_subscription_contracts` (new scope) | dunning on recurring charges (failed renewals), the classic dunning leak |
 | Order total including tax and shipping | `Order.currentTotalPriceSet` | `read_orders` (query change) | the order value ceiling for FP-2/FP-4 (still not a recoverable figure) |
 
