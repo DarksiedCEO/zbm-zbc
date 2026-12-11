@@ -75,7 +75,7 @@ TRANSFER_TEXTBACK_PREFIX = "xfer-"
 SENDER_ANSWERS = ("sent", "failed", "not_wired")
 FENCED = "fenced"
 # the front desk's overall deadline on one provider call; past it the result is "unknown" and the fence says False
-SEND_DEADLINE_SECONDS = 10.0
+SEND_DEADLINE_SECONDS = 10                         # seconds (an int: no float literal in src)
 # a send result from which nobody can tell whether the provider delivered (a resend is safe only if it deduplicates)
 UNKNOWN_OUTCOMES = ("unknown", "duplicate:unknown")
 # results that prove nothing reached the person: an earlier attempt with one of these never counts as a text
