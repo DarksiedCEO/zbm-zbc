@@ -83,6 +83,45 @@ def _shut(sock: socket.socket) -> None:
         pass
 
 
+class _Watchdog:
+    """One try's deadline: after ``seconds`` it shuts down every socket the try opened, and any socket the try opens
+    later (a connect that completes after the deadline). ``trace`` is httpcore's trace extension (it reports each
+    TCP connection's stream); ``expired`` tells the body reader to stop. ``cancel`` when the try is over."""
+
+    def __init__(self, seconds: float) -> None:
+        self.expired = threading.Event()
+        self._socks: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self.expire)
+        self._timer.daemon = True                  # a pending watchdog never keeps the process alive
+
+    def start(self) -> None:
+        self._timer.start()
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+    def track(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._socks.append(sock)
+            late = self.expired.is_set()
+        if late:
+            _shut(sock)
+
+    def expire(self) -> None:
+        with self._lock:
+            self.expired.set()
+            socks = list(self._socks)
+        for sock in socks:
+            _shut(sock)
+
+    def trace(self, event: str, info: dict) -> None:
+        if event == "connection.connect_tcp.complete" and info.get("return_value") is not None:
+            sock = info["return_value"].get_extra_info("socket")
+            if sock is not None:
+                self.track(sock)
+
+
 class HttpLedger:
     def __init__(self, base_url: str, token: Secret, timeout: float = 5.0,
                  transport: Optional[httpx.BaseTransport] = None, department: str = DEPARTMENT,
@@ -109,32 +148,15 @@ class HttpLedger:
         remaining = end - time.monotonic()
         if remaining <= 0:
             return None
-        socks: list[socket.socket] = []
-        expired = threading.Event()
-
-        def trace(event: str, info: dict) -> None:       # httpcore's trace extension: keep the try's socket
-            if event == "connection.connect_tcp.complete" and info.get("return_value") is not None:
-                sock = info["return_value"].get_extra_info("socket")
-                if sock is not None:
-                    socks.append(sock)
-                    if expired.is_set():
-                        _shut(sock)
-
-        def expire() -> None:
-            expired.set()
-            for sock in list(socks):
-                _shut(sock)
-
-        watchdog = threading.Timer(remaining, expire)
-        watchdog.daemon = True
+        watchdog = _Watchdog(remaining)
         watchdog.start()
         try:
             with httpx.Client(timeout=min(self._timeout, remaining), transport=self._transport,
                               trust_env=False) as c:
-                with c.stream(method, f"{self._base}{path}", extensions={"trace": trace}, **kwargs) as r:
+                with c.stream(method, f"{self._base}{path}", extensions={"trace": watchdog.trace}, **kwargs) as r:
                     body = bytearray()
                     for chunk in r.iter_bytes():
-                        if expired.is_set() or time.monotonic() > end:
+                        if watchdog.expired.is_set() or time.monotonic() > end:
                             return None
                         body += chunk
                     return r.status_code, bytes(body)

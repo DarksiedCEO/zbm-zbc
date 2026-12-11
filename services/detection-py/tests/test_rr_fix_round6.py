@@ -626,3 +626,145 @@ def test_r3_an_applied_claim_whose_step_key_another_plan_holds_is_refused_before
     r = world.applied(x)
     assert r.status_code == 409 and _code(r) == "STEP_ALREADY_APPLIED"
     assert "ledger_event" not in r.json()["detail"] and len(world.ledger.entries) == before
+
+
+# ---- C7: ledger.py changed lines that survived the combined census (run 48884247213), killed by behaviour ---------
+
+@pytest.mark.parametrize("deadline", [0, -1, -0.5])
+def test_r3_a_ledger_deadline_must_be_positive(deadline):
+    with pytest.raises(ValueError):
+        HttpLedger("http://127.0.0.1:9", Secret("t"), deadline=deadline)
+    assert HttpLedger("http://127.0.0.1:9", Secret("t"), deadline=0.001)._deadline == 0.001
+
+
+class _Status(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    code = 201
+    hits: list
+
+    def log_message(self, *a):
+        pass
+
+    def _answer(self, body: bytes) -> None:
+        self.hits.append(self.command)
+        self.send_response(self.code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self._answer(b"{}")
+
+    def do_GET(self):
+        self._answer(b"[]")
+
+
+@pytest.fixture
+def status_server():
+    handler = type("S", (_Status,), {"hits": []})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    srv.daemon_threads, srv.block_on_close = False, True
+    loop = threading.Thread(target=srv.serve_forever)
+    loop.start()
+    yield handler, f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+    srv.server_close()
+    loop.join(5)
+
+
+@pytest.mark.parametrize("code,outcome,tries", [
+    (200, None, 1), (201, None, 1),                              # recorded (200: the same event again)
+    (409, "conflict", 1),                                        # the id holds other content: never retried
+    (400, "not_recorded", 1), (499, "not_recorded", 1),          # a client error is final
+    (500, "not_recorded", 2), (503, "not_recorded", 2)])         # a server error is tried once more
+def test_r3_a_ledger_write_answers_each_status_as_the_contract_says(status_server, code, outcome, tries):
+    from store_connector.ledger import LedgerConflict
+    handler, url = status_server
+    handler.code = code
+    led = HttpLedger(url, Secret("t"), timeout=1.0, deadline=2.0, department="rr_fix")
+    if outcome is None:
+        led.record("rrx.e1", "rr_fix_plan_created", "acme", {"a": 1}, "rrx2 summary")
+    else:
+        with pytest.raises(LedgerConflict if outcome == "conflict" else LedgerNotRecorded) as e:
+            led.record("rrx.e1", "rr_fix_plan_created", "acme", {"a": 1}, "rrx2 summary")
+        assert outcome == "conflict" or not isinstance(e.value, LedgerConflict)
+    assert handler.hits == ["POST"] * tries
+
+
+def test_r3_the_ledger_client_ignores_proxy_settings_in_the_environment(status_server, monkeypatch):
+    """trust_env=False: a proxy in the environment never carries ledger traffic (or its token)."""
+    handler, url = status_server
+    handler.code = 200                                 # a read needs 200; a write takes 200 (the same event) too
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(k, "http://127.0.0.1:9")
+    for k in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    led = HttpLedger(url, Secret("t"), timeout=1.0, deadline=2.0, department="rr_fix")
+    assert led.read_events(None, 10) == []
+    led.record("rrx.e1", "rr_fix_plan_created", "acme", {"a": 1}, "rrx2 summary")
+    assert handler.hits == ["GET", "POST"]
+
+
+class _Sock:
+    def __init__(self) -> None:
+        self.shut = 0
+
+    def shutdown(self, how) -> None:
+        self.shut += 1
+
+
+class _Stream:
+    def __init__(self, sock) -> None:
+        self.sock = sock
+
+    def get_extra_info(self, name):
+        return self.sock if name == "socket" else None
+
+
+def test_r3_the_watchdog_shuts_every_tracked_socket_at_its_deadline_and_any_socket_tracked_after_it():
+    from store_connector.ledger import _Watchdog
+    w = _Watchdog(60)
+    early, late = _Sock(), _Sock()
+    w.trace("connection.connect_tcp.complete", {"return_value": _Stream(early)})
+    w.trace("connection.connect_tcp.started", {"return_value": _Stream(_Sock())})     # not a connection: ignored
+    w.trace("connection.connect_tcp.complete", {"return_value": None})
+    w.trace("connection.connect_tcp.complete", {"return_value": _Stream(None)})
+    assert early.shut == 0 and not w.expired.is_set()
+    w.expire()
+    assert w.expired.is_set() and early.shut == 1
+    w.track(late)                                      # a connect that completed after the deadline
+    assert late.shut == 1
+
+
+def test_r3_the_watchdog_fires_on_its_own_unless_cancelled_and_never_holds_the_process():
+    from store_connector.ledger import _Watchdog
+    fired, quiet = _Watchdog(0.05), _Watchdog(0.05)
+    assert fired._timer.daemon and quiet._timer.daemon
+    s = _Sock()
+    fired.track(s)
+    fired.start()
+    quiet.start()
+    quiet.cancel()
+    assert fired.expired.wait(2) and s.shut == 1
+    time.sleep(0.2)
+    assert not quiet.expired.is_set()
+
+
+def test_r3_a_body_still_arriving_at_the_deadline_is_cut_even_without_a_socket():
+    """The per-chunk clock check (a transport with no socket for the watchdog to shut, e.g. an in-process one)."""
+    import httpx
+
+    def slow():
+        for _ in range(20):
+            time.sleep(0.15)
+            yield b" "
+        yield b"[]"
+
+    led = HttpLedger("http://ledger.example.com", Secret("t"), timeout=5.0, deadline=0.6, department="rr_fix",
+                     transport=httpx.MockTransport(lambda request: httpx.Response(200, content=slow())))
+    t = time.monotonic()
+    with pytest.raises(LedgerUnreadable):
+        led.read_events(None, 10)
+    assert time.monotonic() - t < 1.5
