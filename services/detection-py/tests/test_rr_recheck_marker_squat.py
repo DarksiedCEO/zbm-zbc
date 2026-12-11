@@ -530,3 +530,20 @@ def test_ids_are_frozen_and_the_service_repr_shows_no_result():
 def test_a_refusal_message_is_bounded_to_300_printable_characters():
     assert rr_recheck._bounded("x" * 400) == "x" * 300
     assert rr_recheck._bounded("aé\nb") == "a??b"
+
+
+def test_a_third_version_names_the_original_event_and_the_one_it_supersedes(led):
+    """(rr_recheck.py _supersede ``rec.versions[0]``) v3's payload names the original result, not v2."""
+    from test_lane_c_mutation_kills import _inject, _pending_s2, finding_json
+    _pending_s2(led)
+    p = hook_process(led)
+    k2 = rr_recheck.recheck_key(rr_recheck.RecheckRequest.model_validate(s2_body()))[:40]
+    p.ledger.before[rl.version_event_id(k2, 2)] = _inject(led, 2, "not_fixed", "M")
+    assert run4(p, s1_body())[:2] == (200, "fixed")
+    v3 = next(e for e in led.events(rl.EVENT_SUPERSEDED) if e["event_id"] == rl.version_event_id(k2, 3))
+    expected = {"agent_id": "rr-recheck-v1", "recheck_id": "rrc-" + k2[:32], "finding_id": finding_json()["finding_id"],
+                "snapshot_id": "snap-s2", "version": 3, "original_event_id": f"rrc.{k2}.result",
+                "supersedes_event_id": f"rrc.{k2}.v2", "superseded_payload_sha256": payload_sha256({"injected": 2}),
+                "status": "recurred", "reason": "leak_back_after_fixed_recheck",
+                "recurred_after_snapshot_id": "snap-s1", "rule": SUPERSEDE_RULE_TEXT}
+    assert v3["payload_sha256"] == payload_sha256(expected)
