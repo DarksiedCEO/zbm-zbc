@@ -314,6 +314,54 @@ yet (orchestrator-go has no fix step).
   (`tests/_rr_fix_child.py` imports `api` with FIXER from the environment) over Lane C's ledger-rust stand-in
   (`tests/_ledger_standin.py`, copied unchanged from 7e4cfc5).
 
+## Fix round 6 (Dec 11 2026): AEGIS red team lane-b-26e77d7, the final round
+
+Rules first (falcon doctrine): `tests/test_rr_fix_round6.py` was committed before any fix (4efb678) and failed on
+26e77d7 in 58 of 61 tests; the three that passed are the regression guards. Breaks fixed, by class:
+
+| Break | Class | Cause (one line) | Fix |
+|---|---|---|---|
+| gremlin g1: `applied_at` at the range edge, 500 | C2 | the UTC conversion ran before any check, on any AwareDatetime | `models.UtcInstant` (422 naming the field); service `APPLIED_AT_OUT_OF_RANGE` on every other path |
+| blackout b1: GET after restart, store not synced, 500 | C2 | GET's handler caught FixError only | one error mapping for all five routes (`api._fix_call`) |
+| blackout b2: dripping ledger held a request 60 s under the global lock | C3 | per-operation timeout, no overall deadline; ledger read under `_sync_lock` | `HttpLedger` deadline + watchdog (`_Watchdog`); ledger read off the lock, merged under it |
+| counterfeit c1: success answers for an undone plan | C5 | the replay branches did not ask whether the plan was undone; the doc said otherwise | undone is final: 409 `PLAN_UNDONE`; no `recheck_fix` when undone; doc and contract agree |
+| mutagen: 7 survivors | C7 | no test reached those lines with a distinguishing input | behaviour tests in `test_lane_b_mutation_kills.py` (golden plan id for plan79sort; a forged applied payload on the ledger for state507) |
+| info: seam test copied Lane C's 32; the 500 check could not fail | C7 | Lane C is not on Lane B's branch | Lane C's own `FixRecord` and constants on the Lane H merge; completeness check at the schema's longest ids |
+
+Mutation (pinned harness `devtools/mutation_harness.py` @304f569, sha256 f19a1390; full census, cap 2000, seed 1, on
+GitHub runners through `remote_test.sh` `MUTATION=`). Whole modules (every line is new against main):
+
+| Module | Run | Killed | Survived | Score |
+|---|---|---|---|---|
+| `rr_fix/state.py` | 48884247213 (head 52bb50d) | 231 | 49 | 0.825 |
+| `rr_fix/service.py` | 48884247213 | 245 | 32 | 0.8845 |
+| `rr_fix/plan.py` | 48884247213 | 167 | 28 | 0.8564 |
+
+Round-6 changed lines (against 26e77d7; mutants listed with the harness's `list`, survivors from the census):
+
+| Module | Run | Mutants | Killed | Equivalent | Score |
+|---|---|---|---|---|---|
+| `rr_fix/service.py` | 48884247213 | 23 | 22 | 1 | 0.957 |
+| `rr_fix/plan.py` | 48884247213 | 3 | 1 on this branch, 3 on the Lane H merge | 2 on this branch | 0.333 here, 1.0 on the merge |
+| `store_connector/ledger.py` | 48893599880 (head 66ed527) | 49 | 45, then 46 (cancel test, planted) | 3 | 0.918, then 0.939 |
+| `rr_fix/models.py` | 48884247213 | 2 | 2 | 0 | 1.0 |
+| `api.py` | 48884247213 | 10 | 10 | 0 | 1.0 |
+| `rr_fix/errors.py` | 48884247213 | 4 | 4 | 0 | 1.0 |
+
+Equivalent mutants (argued):
+- service.py `seq > self._cursor` -> `>=` (merge skip): only refolds an already-folded identical event, and
+  `apply_event` returns False for the same id and content.
+- plan.py `RECHECK_MAX_PLAN_STEP_CHARS` 500 -> 499 / 501: no line comes near 500 characters (under 300 at the schema's
+  longest ids, `test_r6_every_recheck_line_is_complete...`), so the cut never fires on this branch; on the Lane H merge
+  both are killed by the equality with Lane C's `MAX_PLAN_STEP_CHARS` (3 seam tests fail for each, planted).
+- ledger.py `remaining <= 0` -> `< 0`: needs a float exactly 0. The chunk check `expired or now > end` -> `and` /
+  `>=`: the watchdog sets `expired` when the deadline passes, so both halves turn true together (timer jitter aside).
+
+Pre-check (falcon section 3), on this branch: every repro of the red team replayed on a fresh export (g1, b1, b2,
+c1: markers gone; every HELD attempt still HELD; the 7 mutant repros kill their mutant with the line found by its text);
+switch-off parity: every main route and every `HttpLedger.record` outcome byte-identical to main (87e98a5) on the
+wire, and 26e77d7 vs this head identical, with the probe shown to fail on a planted one-byte change.
+
 ## Unverified (needs a docs check; no web access tonight)
 
 - `productUpdate` (product status) and `productVariantsBulkUpdate` (variant inventory policy) as the operation names

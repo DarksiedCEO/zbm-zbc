@@ -768,3 +768,20 @@ def test_r3_a_body_still_arriving_at_the_deadline_is_cut_even_without_a_socket()
     with pytest.raises(LedgerUnreadable):
         led.read_events(None, 10)
     assert time.monotonic() - t < 1.5
+
+
+def test_r3_a_finished_ledger_call_leaves_no_watchdog_running(status_server):
+    """Each try cancels its watchdog: a finished call leaves no timer behind (one per call would pile up)."""
+    handler, url = status_server
+    handler.code = 200
+    before = {t.ident for t in threading.enumerate() if isinstance(t, threading.Timer)}
+    led = HttpLedger(url, Secret("t"), timeout=1.0, deadline=30.0, department="rr_fix")
+    assert led.read_events(None, 10) == []
+    led.record("rrx.e1", "rr_fix_plan_created", "acme", {"a": 1}, "rrx2 summary")
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        left = [t for t in threading.enumerate() if isinstance(t, threading.Timer) and t.ident not in before]
+        if not left:
+            break
+        time.sleep(0.05)
+    assert left == []
