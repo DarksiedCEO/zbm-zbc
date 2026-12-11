@@ -48,6 +48,7 @@ from fixtures_loader import (
 )
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.limits import ClientId
+from zbm_schema.money import InexactNumberError, refuse_inexact_json_numbers
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
@@ -330,6 +331,11 @@ def wire_body(model: type[_M]) -> Callable:
         # Size and read deadline are enforced by _BodyLimitMiddleware while
         # this reads; parsing happens off the event loop.
         raw = await request.body()
+        try:
+            # MQ-1 (money lane r2): a JSON number a double cannot hold exactly is refused, never silently cut.
+            await run_in_threadpool(refuse_inexact_json_numbers, raw)
+        except InexactNumberError as e:
+            raise RequestValidationError([{"type": "value_error", "loc": ("body",), "msg": str(e)}]) from None
         try:
             return await run_in_threadpool(model.model_validate_json, raw)
         except ValidationError as e:

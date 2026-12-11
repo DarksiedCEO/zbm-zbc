@@ -85,19 +85,45 @@ def test_policy_helpers_are_exact_and_context_free():
 
 # ---- R2: the class, statically ---------------------------------------------------------------------------------------
 
+MONEY_HELPERS = {"total", "plus", "minus", "apply_markup"}
+
+
+def _is_money_expr(e: ast.AST, money_names: set) -> bool:
+    """The expression reads money: it contains Decimal(...), a policy money helper call, or a name bound to one."""
+    for n in ast.walk(e):
+        if isinstance(n, ast.Call):
+            f = n.func
+            if getattr(f, "id", None) == "Decimal" or (isinstance(f, ast.Attribute) and f.attr in MONEY_HELPERS):
+                return True
+        if isinstance(n, ast.Name) and n.id in money_names:
+            return True
+    return False
+
+
 def money_arithmetic_outside_helpers(source: str) -> list[str]:
-    """Builtin sum() calls, and +/- in any function that reads money (calls Decimal(...)), in the given source."""
+    """Builtin sum() calls, and +/- with a money operand (Decimal(...), a money helper, or a name assigned from
+    either in the same function), anywhere in the given source."""
     tree = ast.parse(source)
     found = []
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        reads_money = any(isinstance(n, ast.Call) and getattr(n.func, "id", None) == "Decimal" for n in ast.walk(fn))
+        money_names: set = set()
+        for _ in range(3):                                # names bound from money, transitively (short chains)
+            for n in ast.walk(fn):
+                if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and n.value is not None \
+                        and _is_money_expr(n.value, money_names):
+                    targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                    money_names |= {t.id for t in targets if isinstance(t, ast.Name)}
         for n in ast.walk(fn):
             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "sum":
                 found.append(f"{fn.name}:{n.lineno} sum()")
-            elif reads_money and isinstance(n, (ast.BinOp, ast.AugAssign)) and isinstance(n.op, (ast.Add, ast.Sub)):
+            elif isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub)) and (
+                    _is_money_expr(n.left, money_names) or _is_money_expr(n.right, money_names)):
                 found.append(f"{fn.name}:{n.lineno} {type(n.op).__name__}")
+            elif isinstance(n, ast.AugAssign) and isinstance(n.op, (ast.Add, ast.Sub)) and (
+                    _is_money_expr(n.target, money_names) or _is_money_expr(n.value, money_names)):
+                found.append(f"{fn.name}:{n.lineno} {type(n.op).__name__}=")
     return found
 
 
@@ -109,9 +135,16 @@ def test_svc_campaigns_has_no_money_arithmetic_outside_the_policy_helpers():
     "def f(c):\n    return sum((Decimal(x) for x in c), Decimal(0))\n",
     "def f(a, b):\n    return Decimal(a) - Decimal(b)\n",
     "def f(a, b):\n    x = Decimal(a)\n    x += b\n    return x\n",
+    "def f(c, b):\n    x = P.total(c)\n    y = x\n    return y - b\n",
+    "def f(a):\n    return P.plus(a, a) + 1\n",
 ])
 def test_the_static_rule_fails_on_each_planted_ambient_sum(planted):
     assert money_arithmetic_outside_helpers(planted)
+
+
+def test_the_static_rule_ignores_non_money_arithmetic():
+    assert money_arithmetic_outside_helpers(
+        "def f(rails, m, now, d):\n    x = Decimal(m)\n    return rails - {m}, now + timedelta(days=d), x\n") == []
 
 
 def test_the_static_rule_passes_helper_calls():

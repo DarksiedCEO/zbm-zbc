@@ -250,7 +250,7 @@ def test_to_cents_answers_at_once_whatever_the_exponent(literal, expect):
         import sys, time
         from decimal import Decimal
         from zbm_schema.money import to_cents, MoneyRangeError
-        v = Decimal(sys.argv[1])
+        v = Decimal(sys.stdin.read())
         t = time.monotonic()
         try:
             out = str(to_cents(v))
@@ -262,7 +262,7 @@ def test_to_cents_answers_at_once_whatever_the_exponent(literal, expect):
     """)
     if literal.startswith("LONG:"):                       # a 200,001-digit coefficient
         literal = "1" + "0" * 200_000 + literal[5:]
-    r = subprocess.run([sys.executable, "-B", "-c", code, literal], capture_output=True, text=True, timeout=10,
+    r = subprocess.run([sys.executable, "-B", "-c", code], input=literal, capture_output=True, text=True, timeout=10,
                        env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stderr[-400:]
     out, seconds = r.stdout.split()

@@ -547,7 +547,7 @@ class CampaignsMixin:
                     raise Conflict(R("UNIT_IN_MULTIPLE_QUOTES"))
                 if any(q["currency"] != body["currency"] for q in qs):
                     raise Conflict(R("CURRENCY_MISMATCH"))
-                cost = sum((Decimal(q["amount"]) for q in qs), Decimal(0))
+                cost = P.total(Decimal(q["amount"]) for q in qs)
                 expected = P.apply_markup(cost, Decimal(cm["markup_pct"]))
                 if Decimal(body["amount"]) != expected:
                     raise Conflict(R("MARKUP_MISMATCH"))
@@ -639,25 +639,23 @@ class CampaignsMixin:
 
     def exposure(self, c: dict) -> dict:
         """The section 11 cash-exposure view, computed from the records (never stored, so it cannot drift)."""
-        received = sum((Decimal(f["amount"]) for f in c["funds"] if f["source"] in P.FUNDS_SOURCES_CONNECTED),
-                       Decimal(0))
+        received = P.total(Decimal(f["amount"]) for f in c["funds"] if f["source"] in P.FUNDS_SOURCES_CONNECTED)
         approved = Decimal(c["client_approval"]["amount"]) if c["client_approval"] else Decimal(0)
         auths = [self.authorizations[a] for a in c["authorization_ids"]]
-        vendor = sum((Decimal(a["authorized_amount"]) for a in auths if a["submission_state"] in P.SUBMISSION_OPEN),
-                     Decimal(0))
-        pending = sum((Decimal(a["authorized_amount"]) for a in auths
-                       if a["status"] == "AUTHORIZED" and a["submission_state"] == "NOT_SUBMITTED"), Decimal(0))
+        vendor = P.total(Decimal(a["authorized_amount"]) for a in auths if a["submission_state"] in P.SUBMISSION_OPEN)
+        pending = P.total(Decimal(a["authorized_amount"]) for a in auths
+                          if a["status"] == "AUTHORIZED" and a["submission_state"] == "NOT_SUBMITTED")
         production = Decimal(0)
         state = "NONE" if received == 0 else ("CLEARED_FULL" if approved > 0 and received >= approved else "PARTIAL")
         return {"funding_policy": P.FUNDING_POLICY, "funding_state": state,
                 "client_funds_received": P.fmt(received),
-                "client_funds_available": P.fmt(received - vendor - production - pending),
+                "client_funds_available": P.fmt(P.minus(received, vendor, production, pending)),
                 "approved_client_commitment": P.fmt(approved),
                 "vendor_commitment": P.fmt(vendor),
                 "authorized_not_submitted": P.fmt(pending),
                 "production_commitment": P.fmt(production), "production_commitment_tracked": False,
                 "cancellation_liability": None, "cancellation_liability_tracked": False,
-                "unsecured_exposure": P.fmt(max(Decimal(0), vendor + production - received)),
+                "unsecured_exposure": P.fmt(max(Decimal(0), P.minus(P.plus(vendor, production), received))),
                 "authorized_exposure_limit": P.fmt(received),
                 "currency": "USD"}
 
@@ -688,7 +686,7 @@ class CampaignsMixin:
                     "method": body["method"], "evidence_ref": body["evidence_ref"], "evidence_key": key,
                     "source": "ANDRE_GATE",
                     "evidence_class": P.EVIDENCE_ALLOWED["funds_andre_gate"][0]}
-            received = Decimal(self.exposure(c)["client_funds_received"]) + Decimal(body["amount"])
+            received = P.plus(Decimal(self.exposure(c)["client_funds_received"]), Decimal(body["amount"]))
             data["clears_in_full"] = received >= Decimal(c["client_approval"]["amount"])
             # AEGIS R3-L: different rails never merge, but the same reference already recorded on another rail is
             # worth Andre's second look: allowed, warned, and the warning is on the ledger and the record
@@ -731,7 +729,7 @@ class CampaignsMixin:
             if body["approved_amount"] != ap["amount"] or body["currency"] != ap["currency"]:
                 self._refuse("CLIENT_APPROVAL_MISMATCH", c, rk)
             x = self.exposure(c)
-            if Decimal(x["client_funds_received"]) - Decimal(x["vendor_commitment"]) < Decimal(ap["amount"]):
+            if P.minus(Decimal(x["client_funds_received"]), Decimal(x["vendor_commitment"])) < Decimal(ap["amount"]):
                 self._refuse("FUNDS_INSUFFICIENT", c, rk)
             data = {"campaign_id": cid, "approval_id": ap["approval_id"], "approved_amount": ap["amount"],
                     "client_funds_received": x["client_funds_received"]}
@@ -822,7 +820,7 @@ class CampaignsMixin:
             if self._face_on_open_order(u, a.get("authorization_id")):
                 return "FACE_ALREADY_ORDERED"
         amount = Decimal(a["authorized_amount"])
-        if amount != sum((Decimal(q["amount"]) for q in qs), Decimal(0)):
+        if amount != P.total(Decimal(q["amount"]) for q in qs):
             return "QUOTE_ORDER_MISMATCH"
         limit = self.prices.get(c["buy_limit_id"] or "")
         if limit is None:
@@ -840,10 +838,11 @@ class CampaignsMixin:
         x = self.exposure(c)
         if x["funding_state"] != "CLEARED_FULL":
             return "FUNDS_NOT_VERIFIED"
-        others = sum((Decimal(o["authorized_amount"]) for o in (self.authorizations[i] for i in c["authorization_ids"])
-                      if o["submission_state"] in P.SUBMISSION_OPEN and o["authorization_id"] != a.get(
-                          "authorization_id")), Decimal(0))
-        if others + amount > Decimal(x["client_funds_received"]):
+        others = P.total(Decimal(o["authorized_amount"])
+                         for o in (self.authorizations[i] for i in c["authorization_ids"])
+                         if o["submission_state"] in P.SUBMISSION_OPEN and o["authorization_id"] != a.get(
+                             "authorization_id"))
+        if P.plus(others, amount) > Decimal(x["client_funds_received"]):
             return "FUNDS_INSUFFICIENT"
         return None
 

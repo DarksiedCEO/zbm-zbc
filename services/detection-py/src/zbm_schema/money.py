@@ -48,6 +48,7 @@ Input rules (`to_money`):
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from contextlib import contextmanager
@@ -224,6 +225,61 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 
 
 # ---------------------------------------------------------------------------
+# Exact rates on the wire (money lane r2, MQ-1). A percentage rate (e.g.
+# DiscountApplication.percent_off) is a JSON number, and every JSON parser
+# here (pydantic's included, even for a Decimal field) decodes it to a binary
+# double before any validator sees it. A rate written with more digits than a
+# double holds was silently cut ("49.9999999999999999" kept as 50.0, so
+# percent_of(0.05) gave 0.03 instead of 0.02). The cut is only visible in the
+# raw text, so it is checked there: a JSON number whose exact decimal value is
+# not the value of the double it decodes to (its shortest repr) is refused.
+# Every rate a double can carry (12.5, 33.333333333333336, 15, 1e-05) is kept
+# exactly as before. Integers (JSON numbers without a fraction or exponent)
+# are not checked: pydantic keeps them exact in int fields, and every float
+# rate field is bounded to [0, 100].
+# ---------------------------------------------------------------------------
+
+# Prefilter, never a false negative: a JSON float token with at most 15
+# digits and no exponent always round-trips through a double (DBL_DIG = 15),
+# so only a 16+-digit run or an exponent can be cut. Hits inside strings are
+# harmless: the full check below parses the JSON and looks at numbers only.
+_SUSPECT_NUMBER_TEXT = re.compile(r"[0-9](?:\.?[0-9]){15}|(?<![A-Za-z0-9_.])-?[0-9]+(?:\.[0-9]+)?[eE]")
+_SUSPECT_NUMBER_BYTES = re.compile(_SUSPECT_NUMBER_TEXT.pattern.encode("ascii"))
+
+
+class InexactNumberError(ValueError):
+    """A JSON number a binary double cannot hold exactly (it would be silently cut)."""
+
+
+def _exact_json_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value) or Decimal(repr(value)) != Decimal(token):  # both constructions are exact
+        raise InexactNumberError("a JSON number has more precision or range than a binary double holds; "
+                                 "it would be silently changed, so it is refused")
+    return value
+
+
+def refuse_inexact_json_numbers(raw: Any) -> None:
+    """Raise InexactNumberError if the JSON text `raw` (str or bytes) holds a
+    number a double cannot hold exactly. Text that is not JSON is left to the
+    model's own parser (which gives its own, clearer error)."""
+    if isinstance(raw, str):
+        if not _SUSPECT_NUMBER_TEXT.search(raw):
+            return
+    elif isinstance(raw, (bytes, bytearray)):
+        if not _SUSPECT_NUMBER_BYTES.search(raw):
+            return
+    else:
+        return
+    try:
+        json.loads(raw, parse_float=_exact_json_float)
+    except InexactNumberError:
+        raise
+    except (ValueError, TypeError, RecursionError):
+        return
+
+
+# ---------------------------------------------------------------------------
 # Exact helpers (Dec 11 2026, lane money-1; docs/money/exact-money-inventory.md)
 #
 # Integer cents are the internal summing form: two cent amounts are exactly two
@@ -260,12 +316,20 @@ def to_cents(value: Decimal) -> int:
         raise ValueError("money must be a finite number (NaN/Infinity rejected)")
     if value.copy_abs() >= _LIMIT:  # exact comparison, no context involved
         raise MoneyRangeError(f"money must be less than 10^{MAX_MONEY_INTEGER_DIGITS} dollars (max {MAX_MONEY})")
+    if value.is_zero():  # 0E-100000000 and 0E+100000000 are zero: no arithmetic on the exponent at all
+        return 0
     sign, digits, exponent = value.as_tuple()
-    coefficient = int("".join(map(str, digits)))  # a finite Decimal always has at least one digit
-    # value * 100 = coefficient * 10^(exponent + 2), in exact integers.
-    cents, remainder = divmod(coefficient * 10 ** max(exponent + 2, 0), 10 ** max(-(exponent + 2), 0))
-    if remainder:
+    # Bounded work (money lane r2, rt-siphon): strip the coefficient's trailing zeros into the exponent first
+    # (linear in the digits the caller built), so no power of ten below is ever computed from a hostile exponent.
+    # Then exponent >= -2 for a whole number of cents, and the _LIMIT check above (|value| < 10^15, so
+    # exponent + end <= 15) bounds 10 ** (exponent + 2) by 10^16.
+    end = len(digits)
+    while digits[end - 1] == 0:  # a non-zero coefficient always has a non-zero digit
+        end -= 1
+    exponent += len(digits) - end
+    if exponent < -2:
         raise ValueError(f"{_preview(value)} is not a whole number of cents")
+    cents = int("".join(map(str, digits[:end]))) * 10 ** (exponent + 2)
     return -cents if sign else cents
 
 

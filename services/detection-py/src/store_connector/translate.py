@@ -114,10 +114,46 @@ def _recorded_by_index(n: m.OrderNode) -> tuple[Optional[dict], Optional[str]]:
             except ValueError:  # the running sum left the money bound (< 10^15 dollars)
                 return None, "money_format_or_currency"
     # L-B: every discount on the order must be accounted for by the allocations read; a discount the list omits
-    # (an order-edit discount) or an allocation that inflates a code would make the sums differ.
-    if sum_money(by_index.values()) != total:
+    # (an order-edit discount) or an allocation that inflates a code would make the sums differ. Compared in
+    # unbounded integer cents (money lane r2, gremlin C2): a total past the money bound is simply a mismatch for
+    # this one order, never an error that fails the whole store read.
+    if sum(to_cents(v) for v in by_index.values()) != to_cents(total):
         return None, "discount_total_mismatch"
     return by_index, None
+
+
+def _order(n: m.OrderNode, oid: str) -> tuple[Optional[Order], Optional[str], int]:
+    """(the Order, None, zero-value lines dropped) or (None, the exclusion reason, zero-value lines dropped)."""
+    zero_lines = 0
+    lines: list[OrderLineItem] = []
+    for li in n.lineItems.nodes:
+        price = _usd(li.originalUnitPriceSet.shopMoney)
+        if price is None:
+            return None, "money_format_or_currency", zero_lines
+        if price <= 0 or li.quantity <= 0:
+            zero_lines += 1
+            continue
+        sku = li.sku if li.sku and len(li.sku) <= 64 and li.sku.isprintable() else ""
+        lines.append(OrderLineItem(sku=sku, unit_price_usd=price, quantity=li.quantity))
+    recorded, reason = _recorded_by_index(n)
+    if reason:
+        return None, reason, zero_lines
+    discounts: list[DiscountApplication] = []
+    for app in n.discountApplications.nodes:
+        d, why = _discount(app)
+        if why:
+            return None, why, zero_lines
+        discounts.append(d.model_copy(update={"recorded_usd": recorded.get(app.index, Decimal("0.00"))}))
+    # Integer cents: exact for any size, whatever the ambient Decimal context.
+    subtotal_cents = sum(to_cents(li.unit_price_usd) * li.quantity for li in lines)
+    if sum(to_cents(d.recorded_usd) for d in discounts) > subtotal_cents:
+        return None, "recorded_discount_exceeds_subtotal", zero_lines
+    try:
+        return Order(order_id=oid, customer_id=CUSTOMER_NOT_COLLECTED, placed_at=n.createdAt,
+                     status=n.displayFinancialStatus.lower(), line_items=lines, discounts=discounts,
+                     affiliate=None, source_platform=SOURCE_PLATFORM, recovery_attempted=False), None, zero_lines
+    except (ValidationError, ValueError):
+        return None, "schema_refused", zero_lines
 
 
 def translate(nodes: list) -> tuple[list[Order], dict]:
@@ -171,43 +207,18 @@ def translate(nodes: list) -> tuple[list[Order], dict]:
             non_code_discounts += non_code
             excluded["non_code_discount_present"] += 1
             continue
-        reason = None
-        lines: list[OrderLineItem] = []
-        for li in n.lineItems.nodes:
-            price = _usd(li.originalUnitPriceSet.shopMoney)
-            if price is None:
-                reason = "money_format_or_currency"
-                break
-            if price <= 0 or li.quantity <= 0:
-                zero_lines += 1
-                continue
-            sku = li.sku if li.sku and len(li.sku) <= 64 and li.sku.isprintable() else ""
-            lines.append(OrderLineItem(sku=sku, unit_price_usd=price, quantity=li.quantity))
-        recorded: dict = {}
-        if reason is None:
-            recorded, reason = _recorded_by_index(n)
-        discounts: list[DiscountApplication] = []
-        if reason is None:
-            for app in n.discountApplications.nodes:
-                d, why = _discount(app)
-                if why:
-                    reason = why
-                    break
-                discounts.append(d.model_copy(update={"recorded_usd": recorded.get(app.index, Decimal("0.00"))}))
-        if reason is None:
-            # Integer cents: exact for any size, whatever the ambient Decimal context.
-            subtotal_cents = sum(to_cents(li.unit_price_usd) * li.quantity for li in lines)
-            if to_cents(sum_money(d.recorded_usd for d in discounts)) > subtotal_cents:
-                reason = "recorded_discount_exceeds_subtotal"
+        # One order's money is translated on its own: whatever it holds, a refusal excludes THAT order under a
+        # disclosed reason and every other order in the read is still analysed (money lane r2, gremlin C2).
+        try:
+            o, reason, dropped = _order(n, oid)
+        except (ValidationError, ValueError):
+            excluded["schema_refused"] += 1
+            continue
+        zero_lines += dropped
         if reason:
             excluded[reason] += 1
             continue
-        try:
-            orders.append(Order(order_id=oid, customer_id=CUSTOMER_NOT_COLLECTED, placed_at=n.createdAt,
-                                status=n.displayFinancialStatus.lower(), line_items=lines, discounts=discounts,
-                                affiliate=None, source_platform=SOURCE_PLATFORM, recovery_attempted=False))
-        except (ValidationError, ValueError):
-            excluded["schema_refused"] += 1
+        orders.append(o)
     counts = {
         "orders_read": len(nodes),
         "orders_analysed": len(orders),

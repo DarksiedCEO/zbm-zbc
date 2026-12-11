@@ -26,9 +26,9 @@ import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 
-from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, field_validator, model_validator
 
 from zbm_schema.limits import (
     MAX_ATTRIBUTION_WINDOW_HOURS,
@@ -59,8 +59,10 @@ from zbm_schema.money import (
     MoneyRangeError as MoneyRangeError,
     format_money as format_money,
     money_context,
+    InexactNumberError,
     percent_of as percent_of,
     quantize_money,
+    refuse_inexact_json_numbers,
     to_money as to_money,
 )
 
@@ -127,13 +129,28 @@ class Customer(BaseModel):
     lifetime_order_count: int = Field(ge=0)
 
 
+class ExactJsonNumbers(BaseModel):
+    """A model that holds a float rate (directly or nested) refuses, when validated from JSON text, any JSON number
+    a binary double cannot hold exactly, instead of keeping a silently cut value (money lane r2, MQ-1; see
+    zbm_schema.money.refuse_inexact_json_numbers). Python-mode validation is unchanged."""
+
+    @classmethod
+    def model_validate_json(cls, json_data: Any, **kwargs: Any):
+        try:
+            refuse_inexact_json_numbers(json_data)
+        except InexactNumberError as e:
+            raise ValidationError.from_exception_data(
+                cls.__name__, [{"type": "value_error", "loc": (), "input": None, "ctx": {"error": e}}]) from None
+        return super().model_validate_json(json_data, **kwargs)
+
+
 class OrderLineItem(BaseModel):
     sku: Sku
     unit_price_usd: PositiveMoney
     quantity: int = Field(gt=0, le=MAX_QUANTITY)
 
 
-class DiscountApplication(BaseModel):
+class DiscountApplication(ExactJsonNumbers):
     code: DiscountCode
     # percent_off is a percentage, not money — it stays a plain number on the
     # wire. Any money computed from it goes through zbm_schema.money.percent_of,
@@ -157,7 +174,7 @@ class DiscountApplication(BaseModel):
         return self
 
 
-class AffiliateAttribution(BaseModel):
+class AffiliateAttribution(ExactJsonNumbers):
     affiliate_id: Id
     # The affiliate program's commission rate for this affiliate, in percent
     # of the order subtotal, when known (E-4, Oct 6 2026). Without it the
@@ -178,7 +195,7 @@ class AffiliateAttribution(BaseModel):
         return 0 <= elapsed_hours <= self.attribution_window_hours
 
 
-class Order(BaseModel):
+class Order(ExactJsonNumbers):
     # Field limits: zbm_schema/limits.py (LOW-C, fix wave 1).
     order_id: Id
     customer_id: Id

@@ -52,7 +52,8 @@ CHECKOUT_METHODS = ("us_bank_account", "card")
 # --- money ------------------------------------------------------------------------------------------------------------
 
 def to_cents(amount: str) -> int:
-    """'1234.50' -> 123450, exactly; anything that is not a canonical positive money string raises ValueError."""
+    """'1234.50' -> 123450, exactly; anything that is not a canonical non-negative money string raises ValueError.
+    ('0.00' -> 0: a zero amount is refused where it would be charged, in create_checkout.)"""
     if not isinstance(amount, str) or not re.fullmatch(r"(0|[1-9][0-9]{0,14})\.[0-9]{2}", amount, re.ASCII):
         raise ValueError("not a canonical money string")
     # Exact integer arithmetic on the canonical text (money lane, Dec 11 2026): `int(Decimal(amount) * 100)` used
@@ -204,6 +205,8 @@ class StripeIncoming:
             cents = to_cents(amount)
         except ValueError:
             return StripeCheckout("rejected", reason="bad amount")
+        if cents <= 0:                                   # money lane r2: never open a page that charges nothing
+            return StripeCheckout("rejected", reason="bad amount")
         meta = {"invoice_id": invoice_id, "entity": "zbm"}
         form = form_pairs({
             "mode": "payment", "client_reference_id": invoice_id, "success_url": self.success_url,
@@ -224,7 +227,9 @@ class StripeIncoming:
                                                      f"{str(code)[:40] if code else 'no code'})")
         sid, url, exp = doc.get("id"), doc.get("url"), doc.get("expires_at")
         if not (isinstance(sid, str) and _SID.fullmatch(sid) and isinstance(url, str) and type(exp) is int
-                and doc.get("livemode") is self.livemode and doc.get("amount_total") == cents
+                and doc.get("livemode") is self.livemode
+                # C1 (money lane r2): a real JSON integer only; `true` == 1 and 12345678.0 == 12345678 in Python
+                and type(doc.get("amount_total")) is int and doc["amount_total"] == cents
                 and doc.get("client_reference_id") == invoice_id and doc.get("currency") == "usd"
                 and (doc.get("adaptive_pricing") or {}).get("enabled") is not True):
             return StripeCheckout("rejected", reason="stripe's session does not match what was asked")

@@ -242,6 +242,28 @@ def fmt(d: Decimal) -> str:
         return str(d.quantize(CENT, rounding=ROUND_HALF_UP))
 
 
+def total(values) -> Decimal:
+    """Exact sum of money amounts under MONEY_CONTEXT (money lane r2, MQ-2: the ambient context used to round it)."""
+    with localcontext(MONEY_CONTEXT):
+        return sum(values, Decimal(0))
+
+
+def plus(a: Decimal, *more: Decimal) -> Decimal:
+    """a + each of `more`, exactly, under MONEY_CONTEXT."""
+    with localcontext(MONEY_CONTEXT):
+        for b in more:
+            a = a + b
+        return a
+
+
+def minus(a: Decimal, *more: Decimal) -> Decimal:
+    """a - each of `more`, exactly, under MONEY_CONTEXT."""
+    with localcontext(MONEY_CONTEXT):
+        for b in more:
+            a = a - b
+        return a
+
+
 def apply_markup(cost: Decimal, markup_pct: Decimal) -> Decimal:
     """The disclosed sell price for a cost: cost x (1 + markup / 100), rounded half up to the cent."""
     with localcontext(MONEY_CONTEXT):
