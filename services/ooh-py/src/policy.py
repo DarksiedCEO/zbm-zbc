@@ -10,7 +10,7 @@ and the section 42 initial cell). What goes beyond the blueprint is marked here 
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal, DivisionByZero, InvalidOperation, Overflow, localcontext
 
 # ---------------------------------------------------------------------------------------------- authority (Oct 16)
 # Andre alone holds these roles at launch. Agents prepare work and never commit.
@@ -231,10 +231,18 @@ def money(s: str) -> Decimal:
     return Decimal(s)
 
 
+# Every money operation runs under this explicit context, never the caller's ambient one (ADR 0003; money lane,
+# Dec 11 2026): 50 digits hold cost (<= 17 digits) x (1 + markup/100) exactly, so the only rounding is the
+# half-up quantize to the cent; a bug that would make NaN/Infinity raises instead.
+MONEY_CONTEXT = Context(prec=50, rounding=ROUND_HALF_UP, traps=[InvalidOperation, DivisionByZero, Overflow])
+
+
 def fmt(d: Decimal) -> str:
-    return str(d.quantize(CENT, rounding=ROUND_HALF_UP))
+    with localcontext(MONEY_CONTEXT):
+        return str(d.quantize(CENT, rounding=ROUND_HALF_UP))
 
 
 def apply_markup(cost: Decimal, markup_pct: Decimal) -> Decimal:
     """The disclosed sell price for a cost: cost x (1 + markup / 100), rounded half up to the cent."""
-    return (cost * (Decimal(1) + markup_pct / Decimal(100))).quantize(CENT, rounding=ROUND_HALF_UP)
+    with localcontext(MONEY_CONTEXT):
+        return (cost * (Decimal(1) + markup_pct / Decimal(100))).quantize(CENT, rounding=ROUND_HALF_UP)
