@@ -404,6 +404,7 @@ def test_one_customer_bulk_return_removes_the_figure(client, tmp_path, monkeypat
     assert "accounts for 8 of the 10 refunded units; without them the rate is not an outlier." in \
         on["cause_description"]
     assert "$" not in on["cause_description"] and "hmac" not in on["cause_description"]
+    assert "gives no figure of a cent" not in on["cause_description"]                 # mutant 495
     assert on["methodology"] == ra.METHODOLOGY_SKU_NO_FIGURE_CUSTOMER
 
 
@@ -601,3 +602,81 @@ def _money_back_bound(nodes: list, sku: str) -> Decimal:
                 others = len(rf["refundLineItems"]["nodes"]) > 1
                 out += sub if others else max(sub - adj, Decimal(0))
     return out
+
+
+# ---- mutation kills (GitHub run 48825643149, seed 1, cap 40; worked by hand) ---------------------------------------
+
+def _r(oid: str, sku: str, qty: int, cur: int, price: str, sub: str, *, key: str | None = None,
+       adj: str | None = None, codes: list | None = None, cancelled: bool = False) -> dict:
+    refunded = Decimal(sub) + (Decimal(adj) if adj else 0) if qty != cur else Decimal("0.00")
+    rec = {"order_id": oid, "placed_at": "2026-11-19T12:00:00+00:00",
+           "financial_status": "partially_refunded" if refunded > 0 else "paid", "cancelled": cancelled,
+           "edited": False, "refunded_usd": str(refunded), "lines_complete": True,
+           "lines": [{"sku": sku, "quantity": qty, "current_quantity": cur, "unit_price_usd": price,
+                      "refunded_subtotal_usd": sub}],
+           "codes_complete": True, "codes": codes or [], "refund_lines_read": True}
+    if adj:
+        rec["refund_adjustments_usd"] = adj
+    if key:
+        rec["customer_key"] = "hmac-sha256-" + key * 64
+    return rec
+
+
+def _base_recs(n: int = 100, hits: int = 2) -> list[dict]:
+    return [_r(f"b-{i}", "BASE", 1, 0 if i < hits else 1, "20.00", "20.00" if i < hits else "0.00") for i in range(n)]
+
+
+def test_kill_top_customer_is_chosen_by_refunded_units_and_named_by_them(client):
+    """Mutants 419 / 431. Customer a: one order of 10 HOT, 2 returned ($80.00). Customer b: three 2-unit orders, one
+    returned each (6 units, 3 refunded, $120.00). Guests: 5 returned, 12 kept. HOT 10 of 33 vs 2/100: share 467/500,
+    $400.00 -> 373.60. Top = b (3 refunded > 2). Without b: 7 of 27, share 323/350, $280.00 -> 258.40 (without a it
+    would be 8 of 23 -> 301.60). Text: 3 of the 10 (b's units, 6, would be wrong)."""
+    recs = [_r("a-1", "HOT", 10, 8, "40.00", "80.00", key="a")]
+    recs += [_r(f"bb-{i}", "HOT", 2, 1, "40.00", "40.00", key="b") for i in range(3)]
+    recs += [_r(f"g-{i}", "HOT", 1, 0, "40.00", "40.00") for i in range(5)]
+    recs += [_r(f"k-{i}", "HOT", 1, 1, "40.00", "0.00") for i in range(12)]
+    f = r1(detect(client, recs + _base_recs()), "HOT")
+    assert amount(f) == Decimal("258.40")
+    assert "accounts for 3 of the 10 refunded units; the figure leaves them out." in f["cause_description"]
+
+
+def test_kill_a_small_adjustment_is_still_disclosed(client):
+    """Mutant 466: ten returned HOT orders, each $39.95 back on its refund line after a $0.05 adjustment: $0.50 in
+    all, disclosed. Figure: 10 x 39.95 = 399.50 x 0.95 = 379.525 -> 379.53."""
+    recs = [_r(f"h-{i}", "HOT", 1, 0 if i < 10 else 1, "40.00", "39.95" if i < 10 else "0.00",
+               adj="0.05" if i < 10 else None) for i in range(25)]
+    f = r1(detect(client, recs + _base_recs()), "HOT")
+    assert amount(f) == Decimal("379.53")
+    assert "on 10 of these orders' refunds, $0.50, were taken off their refund lines first." in f["cause_description"]
+
+
+def test_kill_adjustments_that_take_all_the_money_are_named(client):
+    """Mutant 497: every returned HOT unit's refund line is $0.00 after a $40.00 adjustment: no money to credit, and
+    the text says the adjustments took it (not 'no money was refunded')."""
+    recs = [_r(f"h-{i}", "HOT", 1, 0 if i < 10 else 1, "40.00", "0.00", adj="40.00" if i < 10 else None)
+            for i in range(25)]
+    f = r1(detect(client, recs + _base_recs()), "HOT")
+    assert f["recoverable_value"] is None
+    assert "After the order adjustments on their refunds" in f["cause_description"]
+    assert "No money was refunded" not in f["cause_description"] and "$" not in f["cause_description"]
+
+
+def test_kill_long_sku_entity_id_is_a_40_hex_hash(client):
+    """Mutant 155: a SKU that is not a valid identifier gets 'sha256-' + the first 40 hex of its SHA-256."""
+    sku = "HOT SKU with spaces"
+    recs = [_r(f"h-{i}", sku, 1, 0 if i < 10 else 1, "40.00", "40.00" if i < 10 else "0.00") for i in range(25)]
+    (f,) = [x for x in detect(client, recs + _base_recs()) if x["methodology_id"] == "refund_sku_rate"]
+    assert f["entity_id"] == "sha256-" + hashlib.sha256(sku.encode()).hexdigest()[:40]
+
+
+def test_kill_r3_skips_cancelled_orders_and_checks_every_code(client):
+    """Mutants 545 / 566. Code CXL is only on 20 cancelled, refunded orders: not counted, no finding. Code AAA (3
+    orders) is under the minimum; ZZZ (20 orders, 10 refunded) is flagged: 50% vs 2 of 103 without it."""
+    recs = [_r(f"c-{i}", "CUP", 1, 0, "10.00", "10.00", codes=["CXL"], cancelled=True) for i in range(20)]
+    recs += [_r(f"a-{i}", "CUP", 1, 1, "10.00", "0.00", codes=["AAA"]) for i in range(3)]
+    recs += [_r(f"z-{i}", "CUP", 1, 0 if i < 10 else 1, "10.00", "10.00" if i < 10 else "0.00", codes=["ZZZ"])
+             for i in range(20)]
+    codes = [x for x in detect(client, recs + _base_recs()) if x["methodology_id"] == "refund_code_rate"]
+    assert [x["entity_id"] for x in codes] == ["zzz"]
+    assert "10 of 20 paid orders with it" in codes[0]["cause_description"]
+    assert "(2 of 103)" in codes[0]["cause_description"]
