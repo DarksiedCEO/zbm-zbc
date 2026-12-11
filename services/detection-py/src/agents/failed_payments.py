@@ -293,10 +293,22 @@ def _intent_text(pick: _Pick, amount: str | None, *, shown: int = 2) -> str:
     return text
 
 
-def _cause(p: OrderPaymentState, age_days: int, amount: str | None, *, lapsed: bool) -> str:
+def _paid_match_text(p: OrderPaymentState, window: timedelta) -> str:
+    """What the cause says about a paid order of the same items (AEGIS confirm p14). A reported attempt is never
+    completed, so a ``same_items_paid_at`` it carries is OUTSIDE the grouping window: the read matched a paid order to
+    it (or a hand-built record names one), but the check does not count it as completing the attempt. Saying "no paid
+    order was matched" then would contradict the record and the report's matched disclosure line."""
+    if p.same_items_paid_at is None:
+        return "no paid order of the same items was matched to this attempt"
+    paid = p.same_items_paid_at.astimezone(timezone.utc).date().isoformat()
+    return (f"a paid order of the same items placed {paid} UTC was matched to this attempt, but it is outside the "
+            f"{_days(window)}-day grouping window, so it is not counted as completing this purchase")
+
+
+def _cause(p: OrderPaymentState, age_days: int, amount: str | None, *, lapsed: bool, window: timedelta) -> str:
     placed = p.placed_at.astimezone(timezone.utc).date().isoformat()
     when = f"placed {placed} UTC, {age_days} days before the store read"
-    no_reorder = "no paid order of the same items was matched to this attempt"
+    no_reorder = _paid_match_text(p, window)
     if p.financial_status == PaymentState.AUTHORIZED:
         if lapsed:
             return (f"Payment authorized but never captured ({when}); {no_reorder}. "
@@ -349,7 +361,7 @@ def _finding(pick: _Pick, *, client_id: str, as_of: datetime, rules: FailedPayme
             method = METHOD_NO_FIGURE[p.financial_status]
     amount = format_money(value.amount_usd) if value is not None else None
     certainty = CauseCertainty.UNCERTAIN if p.financial_status == PaymentState.VOIDED else CauseCertainty.NAMED
-    cause = _cause(p, _days(as_of - p.placed_at), amount, lapsed=lapsed)
+    cause = _cause(p, _days(as_of - p.placed_at), amount, lapsed=lapsed, window=intent_window(rules))
     evidence_text = _intent_text(pick, amount)
     if len(cause) + len(evidence_text) > CAUSE_DESCRIPTION_MAX_CHARS:
         evidence_text = _intent_text(pick, amount, shown=0)      # counts only: the text always fits its limit

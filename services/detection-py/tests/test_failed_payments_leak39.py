@@ -190,3 +190,79 @@ def test_p16_what_does_not_lower_the_class(client, tmp_path, monkeypatch, kind):
     assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured")]
     assert snap["coverage"]["payments"].get("cancelled_still_paid") == (1 if kind == "far" else None)
     assert row["observed_usd_in_window"] == "120.00"
+
+
+# ==== 2. p14: an attempt matched to a paid order outside the grouping window ======================================
+
+MATCHED_OUTSIDE = ("a paid order of the same items placed 2026-10-14 UTC was matched to this attempt, but it is outside "
+                   "the 7-day grouping window, so it is not counted as completing this purchase")
+
+
+@pytest.mark.parametrize("status,start", [
+    ("PENDING", "Order still waiting for payment (placed 2026-10-04 UTC, 20 days before the store read); "),
+    ("AUTHORIZED", "Payment authorized but never captured (placed 2026-10-04 UTC, 20 days before the store read); "),
+    ("EXPIRED", "Payment authorization expired without being captured (placed 2026-10-04 UTC, 20 days before the "
+                "store read); the order was not cancelled and "),
+    ("VOIDED", "Payment authorization voided on an order that was not cancelled (placed 2026-10-04 UTC, 20 days "
+               "before the store read); "),
+    ("PARTIALLY_PAID", "Order only partly paid (placed 2026-10-04 UTC, 20 days before the store read); the balance was "
+                       "never collected and "),
+])
+def test_p14_matched_outside_the_window_never_says_no_paid_order_was_matched(client, tmp_path, monkeypatch, status,
+                                                                             start):
+    """p14 repro: a PAID order of the same items 10 days after a 20-day-old attempt. The read matches it (role
+    completed_by_paid, counted in the report's matched line); outside the 7-day window it does not complete the attempt,
+    which is reported - and its cause now says what the record and the report say."""
+    orders = [order(2, lines=CT, status="PAID", created=d(10)), order(1, lines=CT, status=status, created=d(20))]
+    snap, findings, row, _, _ = run(client, tmp_path, monkeypatch, orders)
+    (rec,) = snap["payments"]
+    assert rec["intent_role"] == "completed_by_paid" and datetime.fromisoformat(rec["same_items_paid_at"]) == d(10)
+    assert snap["coverage"]["payments"]["matched_to_paid"] == {status.lower(): 1}
+    (f,) = findings
+    cause = f["cause_description"]
+    assert cause.startswith(start + MATCHED_OUTSIDE + ". ")
+    assert NO_REORDER not in cause
+    assert (f["evidence_class"], f["recoverable_value"]) == ("UNKNOWN", None)
+    assert "had a later paid order of the same items matched to them" in row["markdown"]
+
+
+def test_p14_the_same_match_inside_a_wider_window_completes_the_attempt(client, tmp_path, monkeypatch):
+    """Consistency: with a 30-day grouping window (authorized_observed_max_age_days=30) the same match is inside it, so
+    the attempt is completed and not reported; the report's matched line still discloses it."""
+    orders = [order(2, lines=CT, status="PAID", created=d(10)), order(1, lines=CT, status="PENDING", created=d(20))]
+    snap, findings, row, _, _ = run(client, tmp_path, monkeypatch, orders,
+                                    rules={"authorized_observed_max_age_days": 30})
+    assert findings == [] and snap["coverage"]["payments"]["matched_to_paid"] == {"pending": 1}
+    assert "had a later paid order of the same items matched to them" in row["markdown"]
+
+
+def test_p14_an_unmatched_attempt_keeps_the_original_words(client, tmp_path, monkeypatch):
+    orders = [order(1, lines=CT, status="PENDING", created=d(20))]
+    _, findings, _, _, _ = run(client, tmp_path, monkeypatch, orders)
+    (f,) = findings
+    assert NO_REORDER in f["cause_description"] and "outside the" not in f["cause_description"]
+
+
+def test_p14_hand_built_record_with_a_paid_order_outside_the_window_says_so(client):
+    """Route only (hand-built record, the field's documented use): same_items_paid_at 8 days after, default role."""
+    rec = {"order_id": "shopify-order-1", "placed_at": d(20).isoformat(), "financial_status": "expired",
+           "amount_basis": "money_format", "same_items_paid_at": d(12).isoformat()}
+    r = client.post(ROUTE, json={"client_id": "acme", "as_of": NOW.isoformat(), "payments": [rec]}, headers=AUTH)
+    assert r.status_code == 200, r.text
+    (f,) = r.json()["findings"]
+    assert ("a paid order of the same items placed 2026-10-12 UTC was matched to this attempt, but it is outside the "
+            "7-day grouping window") in f["cause_description"]
+    assert NO_REORDER not in f["cause_description"]
+
+
+def test_p14_longest_cause_still_fits_its_limit(client):
+    """Route only: a 1024-char-limit check with the longer paid-match text, many attempts and the longest ids."""
+    big = "shopify-order-" + "9" * 20
+    recs = [{"order_id": f"{big[:-3]}{k:03d}", "placed_at": (d(20) + timedelta(hours=k)).isoformat(),
+             "financial_status": "authorized", "amount_basis": "money_format", "items_key": "a" * 24,
+             "same_items_paid_at": d(1).isoformat()} for k in range(100)]
+    r = client.post(ROUTE, json={"client_id": "acme", "as_of": NOW.isoformat(), "payments": recs}, headers=AUTH)
+    assert r.status_code == 200, r.text
+    for f in r.json()["findings"]:
+        assert len(f["cause_description"]) <= CAUSE_DESCRIPTION_MAX_CHARS
+        assert NO_REORDER not in f["cause_description"]
