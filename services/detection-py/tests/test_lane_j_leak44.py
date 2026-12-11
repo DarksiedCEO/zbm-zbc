@@ -582,3 +582,11 @@ def test_connector_record_the_schema_refuses_is_left_out_not_raised(monkeypatch)
     seq = Seq()
     records, counts = translate_refunds(parsed([node(seq(), [line("HOT", 1, "40.00")])]))
     assert records == [] and counts["left_out"] == {"schema_refused": 1}
+
+
+def test_a_single_sku_credit_above_the_order_refund_by_under_a_dollar_is_capped():
+    """One $50.00 unit off, its refund line $40.50, the order's refund $40.00 (the lines say 50 cents more than
+    moved): the SKU is credited the order's $40.00, never $40.50."""
+    r = OrderRefundRecord.model_validate(rec("o", [li("A", 1, 0, "50.00", "40.50")], "40.00"))
+    a = ra._attribute(r)
+    assert a.reason is None and a.values == {"A": Fraction(40)}
