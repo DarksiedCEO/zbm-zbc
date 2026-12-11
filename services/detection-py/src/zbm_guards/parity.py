@@ -14,8 +14,9 @@ ledger_events, request_bodies. Then:
 
        assert_switch_off_parity(my_parity.scenario, FIXTURE, switches=("RR_MY_SWITCH",))
 
-   which runs the scenario once per off form (default: the switch absent, then set to "false"; a truthy-coercion bug
-   that treats "false" as on fails here) and compares every channel byte for byte with the baseline.
+   which runs the scenario once per off form (default: the switch absent, then set to "0", the explicit off form of
+   ``zbm_guards.env.env_switch``; a truthy-coercion bug such as ``if env.get(SWITCH):`` fails here) and compares
+   every channel byte for byte with the baseline.
 
 Bytes are kept exactly: ``bytes`` as given, ``str`` as UTF-8, a dict/list as compact JSON in insertion order (so a
 reordered key is a difference). ``record_requests`` wraps any sync httpx transport and records
@@ -60,6 +61,8 @@ CHANNELS: Final = ("status", "snapshot", "report_json", "report_md", "ledger_eve
 FORMAT: Final = "zbm-parity/1"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _CONTEXT: Final = 24
+GIT_TIMEOUT_S: Final = 300
+RECORD_TIMEOUT_S: Final = 600
 
 
 class ParityMismatch(AssertionError):
@@ -169,7 +172,8 @@ def compare(expected: ParityCapture, actual: ParityCapture, *, label: str = "") 
         want, got = expected.channels[ch], actual.channels[ch]
         if len(want) != len(got):
             raise ParityMismatch(f"{tag}: channel {ch!r}: main has {len(want)} item(s), branch has {len(got)} item(s)")
-        for i, (a, b) in enumerate(zip(want, got, strict=True)):
+        for i, a in enumerate(want):
+            b = got[i]
             if a == b:
                 continue
             off = next((k for k, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
@@ -268,7 +272,7 @@ def _off_envs(base_env: Mapping[str, str], switches: tuple[str, ...],
 
 
 def assert_switch_off_parity(scenario: Scenario, fixture: Path | str, *, switches: Sequence[str],
-                             off_forms: Sequence[str | None] = (None, "false"),
+                             off_forms: Sequence[str | None] = (None, "0"),
                              base_env: Mapping[str, str] | None = None, expected_base: str = MAIN_BASE) -> None:
     """Run ``scenario`` once per off form and assert every channel equals the main baseline in ``fixture``.
 
@@ -291,14 +295,15 @@ def assert_switch_off_parity(scenario: Scenario, fixture: Path | str, *, switche
 
 def _git(repo: Path, *args: str) -> bytes:
     try:
-        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, timeout=300).stdout
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                              timeout=GIT_TIMEOUT_S).stdout
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         raise ParityFixtureError(f"git {args[0]} failed: {type(e).__name__}") from None
 
 
 def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: str, scenario_dirs: Iterable[Path | str],
                     out: Path | str, switches: Sequence[str], forbid_dirs: Iterable[Path | str] = (),
-                    extra_paths: Sequence[str] = (), timeout_s: float = 600) -> str:
+                    extra_paths: Sequence[str] = (), timeout_s: float = RECORD_TIMEOUT_S) -> str:
     """Run ``scenario`` on ``ref``'s tree of ``service_dir`` with the switches absent; write the baseline to ``out``.
 
     The child process's import path is: ``ref``'s ``<service_dir>/src``, a copy of this package, then
@@ -319,7 +324,7 @@ def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: s
             tf.extractall(tree, filter="data")
         shutil.copytree(Path(__file__).resolve().parent, guards / "zbm_guards",
                         ignore=shutil.ignore_patterns("__pycache__"))
-        env = {k: v for k, v in os.environ.items() if k not in names and k != "PYTHONPATH"}
+        env = {k: v for k, v in os.environ.items() if k not in names}      # PYTHONPATH is replaced below
         env["PYTHONPATH"] = os.pathsep.join([str(tree / service_dir / "src"), str(guards),
                                              *(str(Path(d).resolve()) for d in scenario_dirs)])
         env["PYTHONDONTWRITEBYTECODE"] = "1"

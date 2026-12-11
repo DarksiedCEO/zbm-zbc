@@ -14,8 +14,8 @@ the message, at WARNING (rules) and ERROR (unknown). Starlette re-raises an unkn
 the server log still gets its traceback; the client never does.
 
 Install refuses: a debug app (Starlette returns a traceback page in debug mode whatever the handler), an app that
-has already served (its middleware stack is built; new handlers would be ignored), a second install, duplicate
-rule types, and overriding a handler the app already has.
+has already served (its middleware stack is built; new handlers would be ignored), duplicate rule types, and
+overriding a handler the app already has (which also refuses a second install: its catch-all is taken).
 
 Not covered: an error raised after a streaming response has started (the status line is already sent).
 """
@@ -114,8 +114,6 @@ def install_error_boundary(app: Starlette, rules: Iterable[ErrorRule] = DEPENDEN
         raise BoundaryMisuse("refusing a debug app: debug mode returns tracebacks whatever the handler")
     if app.middleware_stack is not None:
         raise BoundaryMisuse("install before the app serves its first request; later handlers are ignored")
-    if hasattr(app.state, "zbm_error_boundary"):
-        raise BoundaryMisuse("the error boundary is already installed on this app")
     got = tuple(rules)
     if not all(isinstance(r, ErrorRule) for r in got):
         raise BoundaryMisuse("rules must be ErrorRule instances")

@@ -10,6 +10,8 @@ Pydantic: for JSON body fields use ``StrictBool`` (pydantic's own, re-exported h
 pydantic reports it as a validation error (a 422 on a FastAPI route), never as an unhandled ``TypeError``.
 
 The error text names the field and the refused value's type, never the value itself (it may be a secret).
+
+Environment switches and numbers: ``zbm_guards.env`` (``env_switch``, ``env_number``), built on ``strict_bool``.
 """
 
 from __future__ import annotations
@@ -20,8 +22,7 @@ from typing import Annotated, Any, Final
 
 from pydantic import PlainValidator, StrictBool, WithJsonSchema
 
-__all__ = ["ENV_WIRE", "StrictBool", "StrictBoolError", "WireBool", "WireSpecError", "env_switch", "strict_bool",
-           "wire_bool"]
+__all__ = ["ENV_WIRE", "StrictBool", "StrictBoolError", "WireBool", "WireSpecError", "strict_bool", "wire_bool"]
 
 
 class StrictBoolError(TypeError, ValueError):
@@ -60,18 +61,6 @@ def strict_bool(value: object, *, field: str = "value", wire: Mapping[str, bool]
     if wire is not None and type(value) is str and value in wire:
         return wire[value]
     raise StrictBoolError(field, value)
-
-
-def env_switch(env: Mapping[str, str], name: str, *, wire: Mapping[str, bool] = ENV_WIRE) -> bool:
-    """A feature switch from an environment mapping: absent is OFF; present must be an exact ``wire`` form.
-
-    An empty string, "0", "False" or any other unlisted text raises ``StrictBoolError`` naming the switch, so a
-    mistyped switch fails loudly at startup instead of silently turning a feature on.
-    """
-    raw = env.get(name)
-    if raw is None:
-        return False
-    return strict_bool(raw, field=name, wire=wire)
 
 
 def wire_bool(wire: Mapping[str, bool] = ENV_WIRE) -> Any:
