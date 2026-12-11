@@ -52,6 +52,9 @@ POST /revenue-recovery/scan?client_id=X           orchestrator-go cmd/orchestrat
 scan result JSON -> rr_report.build_report / render_markdown        services/detection-py/src/rr_report.py
                     (CLI: services/detection-py/devtools/rr_report.py)
   - lists "Broken store flows" only when the coverage note lists it (CATALOG_AGENT_TITLES)
+  - refuses (CLI exit 2) a coverage-note entry that is not {covered: JSON boolean, why: string}, for order and
+    catalog checks alike (round 5, _coverage_agents); never coerces "false" to "yes"
+  - refuses catalog counts of the wrong kind whenever a catalog check is listed OR a `catalog` key is present
   - findings under "No dollar figure", headed by entity: navigation link / product / product variant
   - "What we looked at" adds the catalog counts and what was not checked
   - never in a total or projection (UNKNOWN carries no figure)
@@ -69,5 +72,7 @@ holds no write scope. Nothing in this lane calls another department.
   (as orchestrator-go calls them) -> `/correlation/overlaps` -> `rr_report`; planted fixture finds exactly the six
   planted leaks, clean fixture finds zero, catalog-off store does not run or list the check.
 - detection-py: `tests/test_store_catalog.py` — the read path, switches, scopes, caps, strict parsing.
+- detection-py: `tests/test_bsf_aegis_round5.py` — one truncated part at a time through sync -> snapshot -> detect
+  -> CLI (never "yes"), the exact coverage reasons, the default-off switch, strict `covered`/`why` in the report.
 - orchestrator-go: `cmd/orchestrator/store_catalog_scan_test.go` — `POST /revenue-recovery/scan` with a fake
   detection-py: catalog passed unchanged, findings recorded on the (fake) ledger, no catalog means no run.

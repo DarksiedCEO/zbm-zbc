@@ -122,7 +122,16 @@ The coverage note marks `broken-store-flows-v1` **covered only when products, co
 to their end**. If any part was cut short (the 500/250/50/500 caps or the connection's query-cost budget, which the
 orders read spends first), the check is **NOT COVERED** with a reason naming the parts not read and saying that no
 finding does not mean no leak. Findings produced from what was read are still real and still listed, and the
-report's table shows their count on the NOT COVERED row.
+report's table shows their count on the NOT COVERED row. Round 5 pins this per part: any ONE of products,
+collections, menus or menu items one past its cap gives `covered: false`, a reason naming that part (and only the
+cut parts, in read order), and a checks table row that reads NOT COVERED, never "yes". A complete read with no gap
+has the bare reason "products, variants, collections and navigation menus are read from the store".
+
+The report holds every check in the coverage note (order and catalog checks alike) to the strict-type rule (round 5,
+AEGIS 9bef653 g02): `covered` must be a JSON boolean and `why` a string, and each entry an object. A string such as
+`"false"`, a number, a list, null or a missing reason refuses the report (CLI exit 2); it is never coerced with
+`bool()` (which read `"false"` as covered and rendered "yes"). A missing or empty `agents` is still "no checks
+listed", as on main.
 
 Items no check could judge inside a read that was complete (round 2, R1) are never silent: `CATALOG_GAPS` in
 `zbm_schema/catalog.py` is the one list of gap counters. Each declares its value kind and the checks it disables;
@@ -133,7 +142,8 @@ unrecognised non-zero counter as a gap. A value of the wrong kind (a negative or
 flag, a blank reason, a read statistic that is not a count) refuses the counts (fail closed): the sync cannot
 complete and the report is not rendered. The counts container is held to the same rule (round 3, R7): with a
 catalog check in the coverage note (or a `catalog` key present), counts that are not a non-empty object carrying
-every gap counter, and a scan that repeats any JSON key, refuse the report. The check stays "covered" (the lists were read to the end) but is never
+every gap counter, and a scan that repeats any JSON key, refuse the report; a `catalog` key of the wrong kind
+(`[]`, `{}`, null, a string) refuses the report even when no catalog check is listed (round 5 test). The check stays "covered" (the lists were read to the end) but is never
 shown clean while a gap exists.
 
 | Gap counter | Kind | Checks it disables |

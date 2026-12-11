@@ -204,7 +204,7 @@ def build_report(scan: dict) -> dict:
     agents = []
     projections = []
     order = list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES)
-    listed = sorted((cov.get("agents") or {}).items(),
+    listed = sorted(_coverage_agents(cov).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
         a_rows = by_agent.get(agent_id, [])
@@ -212,7 +212,7 @@ def build_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": c["covered"],
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
@@ -385,3 +385,19 @@ def report_from_file(path: str) -> tuple[dict, str]:
         scan = json.loads(f.read(), object_pairs_hook=_no_duplicate_keys)
     rep = build_report(scan)
     return rep, render_markdown(rep)
+
+
+def _coverage_agents(cov: dict) -> dict:
+    """The coverage note's checks, each held to the strict-type rule (AEGIS Gremlin 9bef653, rr_report.py:215).
+
+    ``covered`` must be a JSON boolean and ``why`` a string, for every check (order and catalog checks alike): the
+    connector only ever emits those types. Anything else is refused (exit 2 at the CLI), never coerced: ``bool()``
+    read the STRING "false" (also "no", "0", [false], 1) as covered and rendered "yes" for a check that did not see
+    the whole store. A missing or empty ``agents`` stays "no checks listed" (unchanged from main)."""
+    agents = cov.get("agents") or {}
+    if not isinstance(agents, dict):
+        raise ReportInputError("the coverage note's checks are not an object")
+    for c in agents.values():
+        if not isinstance(c, dict) or not isinstance(c.get("covered"), bool) or not isinstance(c.get("why"), str):
+            raise ReportInputError("a check's coverage is not a boolean with a reason")
+    return agents

@@ -169,7 +169,8 @@ class ConnectionsFile(_Strict):
 
 
 def catalog_reads_enabled(env) -> bool:
-    """The global switch for the PROPOSED catalog-read amendment. Anything but exactly "1" is off."""
+    """The global switch for the PROPOSED catalog-read amendment. On only when the value, with surrounding
+    whitespace stripped (as the other RR_STORE_* switches are), is exactly "1"; anything else is off."""
     return (env.get("RR_STORE_CATALOG_READS_ENABLED") or "").strip() == "1"
 
 
