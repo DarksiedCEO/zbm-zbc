@@ -1,0 +1,36 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 40,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "9dbed24e7bdcb64467a2e91f5adaede12aa57022",
+  "min_timeout": 60,
+  "modules": [
+   "src/agents/refund_anomalies.py",
+   "src/store_connector/refunds.py",
+   "src/store_connector/shopify_client.py"
+  ],
+  "seed": 1,
+  "shards": 12,
+  "tests": [
+   "tests/test_lane_j_leak42.py",
+   "tests/test_lane_j_leak42_client.py",
+   "tests/test_refund_anomalies.py",
+   "tests/test_lane_j_e2e.py",
+   "tests/test_lane_j_adversarial.py",
+   "tests/test_lane_j_support.py",
+   "tests/test_lane_j_mutation_kills.py",
+   "tests/test_lane_j_refund_lines.py",
+   "tests/test_lane_j_rq4_customer.py",
+   "tests/test_store_connector.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
