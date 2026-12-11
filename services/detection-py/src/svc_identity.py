@@ -88,7 +88,17 @@ ROUTE_ALLOWLIST: Mapping[str, frozenset[tuple[str, str]]] = {
         ("POST", "/stores/snapshot"),
     }),
     "onboarding": _AGENT_ROUTES,
-    "operator": frozenset({("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync")}),
+    # The human: store status and sync, and Lane B's fix-plan path (approve/applied also need the approval token).
+    # Call sites: docs/deploy/railway.md "connecting a real store" steps 11, 12 and 15-19.
+    "operator": frozenset({
+        ("GET", "/stores/{client_id}/status"),
+        ("POST", "/stores/sync"),
+        ("POST", "/revenue-recovery/fix-plans"),
+        ("POST", "/revenue-recovery/fix-plans/approve"),
+        ("POST", "/revenue-recovery/fix-plans/applied"),
+        ("POST", "/revenue-recovery/fix-plans/undo"),
+        ("GET", "/revenue-recovery/fix-plans/{plan_id}"),
+    }),
 }
 KNOWN_CALLERS = tuple(ROUTE_ALLOWLIST)
 

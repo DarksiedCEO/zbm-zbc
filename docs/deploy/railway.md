@@ -1645,6 +1645,31 @@ an app that has any other scope.
 14. Read it: the dashboard's Revenue Recovery view (findings recorded on the ledger), and the client-style report
     from a checkout of the commit detection runs: `python3 services/detection-py/devtools/rr_report.py
     ~/zbm/scan-pca.json --md ~/zbm/report-pca.md`. Review before anyone else sees it.
+15. Fix plan for one broken-store-flows finding (Lane B, `docs/rr/wiring-lane-b.md`; a plan is data you apply by hand,
+    ZBM never writes to the store): `curl -sS -X POST -H @$HOME/zbm/det.hdr -H 'Content-Type: application/json' -d
+    '{"client_id": "pca", "finding_id": "<finding_id>"}' http://127.0.0.1:18000/revenue-recovery/fix-plans` → 201, a
+    decision plan (state `draft`). Send it again with `"choices": {"s1": "<option_id>"}` added for the change plan
+    (state `ready`).
+16. Read a plan, its state, approval, applied record and audit entries: `curl -sS -H @$HOME/zbm/det.hdr
+    "http://127.0.0.1:18000/revenue-recovery/fix-plans/<plan_id>?client_id=pca"`.
+17. Approve it. This needs the approval token as well as the service credential: put `X-Andre-Approval-Token: <the
+    secret in detection's RR_FIX_APPROVAL_TOKEN_FILE>` in `~/zbm/approval.hdr` (`chmod 600`), and
+    `{"client_id": "pca", "plan_id": "<plan_id>", "plan_sha256": "<plan_sha256>", "approver": "<your operator
+    reference id>"}` in `~/zbm/approve.json`: `curl -sS -X POST -H @$HOME/zbm/det.hdr -H @$HOME/zbm/approval.hdr -H
+    'Content-Type: application/json' -d @$HOME/zbm/approve.json
+    http://127.0.0.1:18000/revenue-recovery/fix-plans/approve`.
+18. Apply the plan by hand in the store's admin, then record it with `{"client_id", "plan_id", "plan_sha256",
+    "step_keys", "applied_by", "applied_at"}` in `~/zbm/applied.json`: `curl -sS -X POST -H @$HOME/zbm/det.hdr -H
+    @$HOME/zbm/approval.hdr -H 'Content-Type: application/json' -d @$HOME/zbm/applied.json
+    http://127.0.0.1:18000/revenue-recovery/fix-plans/applied` → the `recheck_fix` record.
+19. Undo (optional): `curl -sS -X POST -H @$HOME/zbm/det.hdr -H 'Content-Type: application/json' -d '{"client_id":
+    "pca", "plan_id": "<plan_id>"}' http://127.0.0.1:18000/revenue-recovery/fix-plans/undo` → the reverse plan,
+    approved (17) and recorded (18) like any plan.
+
+The re-check of an applied fix (`POST /revenue-recovery/recheck`) is not one of your calls: the orchestrator's
+re-check step will make it (Lane W, not merged yet). Steps 11, 12 and 15-19 are the operator's call sites for
+detection's per-service identity (ADR 0055): with `DETECTION_SERVICE_IDENTITY=on` each needs a signed request as caller
+`operator` instead of the bearer in `det.hdr`; the signing helper for these commands is not written yet.
 
 What the first run can show: only the discount-misuse check is fed by Shopify orders (seven agents are NOT COVERED by
 this source), and orders with automatic discounts or refunds are left out (ADR 0020 Limitations). A store with few or

@@ -44,7 +44,12 @@
   "operator": {
    "derived_from": "docs/deploy/railway.md (curl lines sending ~/zbm/det.hdr)",
    "routes": [
+    ["GET", "/revenue-recovery/fix-plans/{plan_id}"],
     ["GET", "/stores/{client_id}/status"],
+    ["POST", "/revenue-recovery/fix-plans"],
+    ["POST", "/revenue-recovery/fix-plans/applied"],
+    ["POST", "/revenue-recovery/fix-plans/approve"],
+    ["POST", "/revenue-recovery/fix-plans/undo"],
     ["POST", "/stores/sync"]
    ]
   }

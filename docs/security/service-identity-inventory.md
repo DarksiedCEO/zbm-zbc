@@ -57,10 +57,20 @@ means rotating all.
 | `POST /stores/snapshot` | yes (`store.go` `StoreSnapshot`) | - | - |
 | `GET /stores/{client_id}/status` | - | - | yes (runbook step 11) |
 | `POST /stores/sync` (the only route that reaches Shopify) | - | - | yes (runbook step 12) |
+| `POST /revenue-recovery/fix-plans`, `.../fix-plans/undo`, `GET /revenue-recovery/fix-plans/{plan_id}` | - | - | yes (runbook steps 15, 16, 19; Lane B) |
+| `POST /revenue-recovery/fix-plans/approve`, `.../fix-plans/applied` (also need `X-Andre-Approval-Token`) | - | - | yes (runbook steps 17, 18; Lane B) |
+| `POST /revenue-recovery/recheck` | **no caller yet** (Lane W's orchestrator re-check step will call it, and `GET /revenue-recovery/fix-plans/{plan_id}`: open item C6-04) | - | - |
 
 Least privilege therefore: onboarding never needs fixtures, `/stores/*` or the four store-snapshot agents; the
 orchestrator never needs `/stores/sync`, `/stores/{id}/status`, `/fixtures/customers`, `coupon-leaks` or
-`revenue-anomalies`; the operator needs only the two store routes. Routes with no caller are on no allowlist.
+`revenue-anomalies`; the operator needs the two store routes and the five fix-plan routes of the human approval path
+(Sweep C6-03, Dec 11: until then no caller could reach them with identity on). Routes with no caller are on no
+allowlist.
+
+Open item C6-04: Lane W (`internal/client/recheck.go`) adds orchestrator calls to `GET
+/revenue-recovery/fix-plans/{plan_id}` and `POST /revenue-recovery/recheck`. When W merges, the drift test derives both
+from W's code and fails, naming them, until they are added to the orchestrator's allowlist (and the inventory and the
+pins in the test) at that merge. Whether the orchestrator should read fix plans at all is that merge's decision.
 
 ## 2. Other shared bearers (inventoried, not changed in this slice)
 

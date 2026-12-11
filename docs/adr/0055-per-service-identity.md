@@ -93,7 +93,10 @@ Every failure except steps 5 and 6's 403/503 is the same response: `401 {"detail
 
 The allowlist lives in code (`svc_identity.ROUTE_ALLOWLIST`), not in env, so a configuration change cannot widen
 it. Today's table is in the inventory, section 1: onboarding gets the 8 agent routes and `/correlation/overlaps`;
-operator gets `GET /stores/{client_id}/status` and `POST /stores/sync`; orchestrator gets everything it calls,
+operator gets `GET /stores/{client_id}/status`, `POST /stores/sync` and, since Dec 11 (sweep C6-03), Lane B's
+fix-plan path (`POST /revenue-recovery/fix-plans`, `.../approve`, `.../applied`, `.../undo` and `GET
+/revenue-recovery/fix-plans/{plan_id}`; approve and applied still also need the `X-Andre-Approval-Token`), whose call
+sites are the runbook's steps 15-19; orchestrator gets everything it calls,
 which since Dec 11 includes the four store-snapshot agents `broken-store-flows`, `failed-payments`,
 `refund-anomalies` and `shipping-fee-leaks` (Q-I7-1: the first table, written from main's call sites, lacked them,
 so a signed scan on the integration branch would have been refused 403).
@@ -105,7 +108,10 @@ it cannot read, and fails on any difference in either direction. The rendered in
 `docs/security/service-identity-routes.json` is what orchestrator-go's tests read: `route_inventory_test.go` (the
 routes its client really sends) and `svcid_scan_e2e_test.go` (a signed scan through the real binary reaches all
 four store agents). A route added to a caller therefore fails a test until it is added here, and a call removed
-fails until its route is removed.
+fails until its route is removed. Each caller's set is also pinned literally in that test, so widening or narrowing needs an
+edit there too (sweep C7-01). The Go derivation reads any `DetectionClient` transport declared `(ctx, method, path
+string)` and literal-first concatenated routes, so Lane W's re-check calls (`GET /revenue-recovery/fix-plans/{plan_id}`,
+`POST /revenue-recovery/recheck`, open item C6-04) fail the test, by name, at W's merge.
 
 ### Keys: issuance, storage, rotation, revocation
 
