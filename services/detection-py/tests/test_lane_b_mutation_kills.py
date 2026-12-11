@@ -20,7 +20,9 @@ import pytest
 from test_rr_fix_revenant import APPROVAL, DEAD, World, _code, _fixed
 from test_rr_fix_revenant import A as OPT_A
 from test_rr_fix_revenant import B as OPT_B
+from test_rr_fix_revenant import unbuyable  # noqa: F401  (pytest fixture)
 
+from rr_fix import plan as P
 from rr_fix import service as SVC
 from rr_fix import state as S
 
@@ -357,6 +359,166 @@ def test_a_finding_locked_on_the_ledger_refuses_a_new_plan_after_a_restart(world
     st = world.fixer._clients["acme"]
     assert st.current_fix[f] == a["plan_id"]
     assert {i.reason for i in st.inert.values()} == {"FINDING_HAS_APPLIED_PLAN"}
+
+
+# ---- AEGIS rt-mutagen 2026-12-11 (lane head 26e77d7): the seven survivors, killed by behaviour (fix round 6) ------
+#
+# Each test names the mutant it kills (mut_repro.py key). Each was run against its planted mutant: see the round-6
+# report (docs/rr/wiring-lane-b.md, "Mutation").
+
+def _catalog(title: str = "Mug"):
+    from zbm_schema.catalog import CatalogMenuItem, CatalogProduct, CatalogVariant, StoreCatalog
+    vs = [CatalogVariant(variant_id="shopify-variant-11", available_for_sale=True, price_usd="10.00",
+                         inventory_policy="DENY")]
+    return StoreCatalog(products_complete=True, collections_complete=True, menus_complete=True, collections=[],
+                        products=[CatalogProduct(product_id="shopify-product-1", handle="mug", status="DRAFT",
+                                                 online_store_published=False, variants_complete=True, variants=vs)],
+                        menu_items=[CatalogMenuItem(menu_item_id="shopify-menu-item-5", menu_handle="main-menu",
+                                                    title=title, type="PRODUCT", depth=1,
+                                                    target_id="shopify-product-1")])
+
+
+def _unbuyable(nvar: int):
+    from zbm_schema.catalog import CatalogProduct, CatalogVariant, StoreCatalog
+    vs = [CatalogVariant(variant_id=f"shopify-variant-{11 + i}", available_for_sale=False, price_usd="10.00",
+                         inventory_policy="DENY") for i in range(nvar)]
+    cat = StoreCatalog(products_complete=True, collections_complete=True, menus_complete=True, collections=[],
+                       products=[CatalogProduct(product_id="shopify-product-1", handle="mug", status="ACTIVE",
+                                                online_store_published=True, variants_complete=True, variants=vs)],
+                       menu_items=[])
+    from agents import broken_store_flows as bsf
+    (f,) = [x for x in bsf.detect([cat], client_id="acme") if x.methodology_id == bsf.M_UNBUYABLE]
+    return cat, f
+
+
+def test_state150_an_entry_that_is_not_a_dict_or_not_rr_fix_names_no_client() -> None:
+    """state150 (or -> and): a non-dict entry raised AttributeError and another department's entry was scoped to one
+    client. Both must name no client, so the caller fails closed for every client."""
+    assert S.unreadable_client(1) is None
+    assert S.unreadable_client(["rr_fix"]) is None
+    assert S.unreadable_client({"department": "rr_store", "subject_id": "acme", "seq": 5}) is None
+    assert S.unreadable_client({"department": "rr_fix", "subject_id": "acme", "seq": 5}) == ("acme", 5)
+
+
+@pytest.mark.parametrize("stray", [1, {"kind": "event", "department": "rr_store", "subject_id": "acme", "seq": 9}])
+def test_state150_a_ledger_page_with_such_an_entry_is_503_for_every_client_never_a_500(world: World, stray) -> None:
+    a = world.plan(world.finding(DEAD), OPT_A).json()["plan"]
+    inner = world.ledger.read_events
+    world.ledger.read_events = lambda after, limit: inner(after, limit) + [stray]
+    world.restart()
+    from fastapi.testclient import TestClient
+
+    import api
+    http = TestClient(api.app, raise_server_exceptions=False)
+    r = http.get(f"/revenue-recovery/fix-plans/{a['plan_id']}?client_id=acme", headers=world_auth())
+    assert r.status_code == 503 and _code(r) == "LEDGER_STATE_INVALID"
+
+
+def world_auth() -> dict:
+    from test_rr_fix_revenant import AUTH
+    return AUTH
+
+
+def test_state507_an_applied_event_whose_payload_hash_does_not_match_the_plan_fails_closed(world: World) -> None:
+    """state507 (the applied check in verify() deleted): the guard behind the R3-N1 High. A forged applied payload
+    (an applied record that binds another approval, or any other body) on the ledger must make the plan
+    LEDGER_STATE_INVALID, never be accepted as this plan's applied record."""
+    a = world.plan(world.finding(DEAD), OPT_A).json()["plan"]
+    world.approve(a)
+    assert world.applied(a).status_code == 201
+    applied = next(e for e in world.ledger.entries if ".applied." in e["event_id"])
+    forged = S.applied_record(a, "rrfa1-" + "0" * 40, "op-damon", applied["summary"].split(" at=")[1][:20],
+                              [s["idempotency_key"] for s in P.change_steps(a)])
+    from store_connector.ledger import payload_sha256
+    applied["payload_sha256"] = payload_sha256(forged)           # a well-formed record, bound to another approval
+    world.restart()
+    r = world.get(a["plan_id"])
+    assert r.status_code == 503 and _code(r) == "LEDGER_STATE_INVALID"
+
+
+def test_state507_verify_refuses_a_forged_applied_payload_and_accepts_the_true_one(world: World) -> None:
+    a = world.plan(world.finding(DEAD), OPT_A).json()["plan"]
+    world.approve(a)
+    world.applied(a)
+    e = world.fixer._clients["acme"].plans[a["plan_id"]]
+    S.verify(e)                                                  # the true record verifies
+    e.applied = dataclasses.replace(e.applied, payload_sha256="0" * 64)
+    with pytest.raises(S.LedgerStateError):
+        S.verify(e)
+
+
+def test_service74_applied_at_sixty_seconds_ahead_is_accepted_and_a_moment_more_is_refused(world: World) -> None:
+    """service74 (CLOCK_SKEW 60 -> 61): the future-skew boundary."""
+    from datetime import timedelta
+    a = world.plan(world.finding(DEAD), OPT_A).json()["plan"]
+    world.approve(a)
+    r = world.applied(a, at=world.now + timedelta(seconds=60, milliseconds=500))
+    assert r.status_code == 422 and _code(r) == "APPLIED_AT_IN_FUTURE"
+    assert world.applied(a, at=world.now + timedelta(seconds=60)).status_code == 201
+    assert SVC.CLOCK_SKEW == timedelta(seconds=60)
+
+
+def test_plan79sort_the_plan_id_of_a_fixed_input_is_golden() -> None:
+    """plan79sort (canonical() sort_keys True -> False): plan ids are on the ledger and rebuilt from content after a
+    restart, so ANY change of canonical form re-keys every plan (PLAN_STALE after a deploy). Pinned bytes."""
+    from agents import broken_store_flows as bsf
+    cat = _catalog()
+    (f,) = bsf.detect([cat], client_id="acme")
+    plan = P.build_fix_plan(f, cat, {"s1": "set_status_active"})
+    assert f.finding_id == "rrf1-2138e0076ac276ede19b7d35b80bd3cedd151485"
+    assert plan["plan_id"] == "rrfp1-4f81b43b6c978614348b05e06a3dba0b07f2ead1"
+    assert plan["plan_sha256"] == "4f81b43b6c978614348b05e06a3dba0b07f2ead1636815016fc1b3f1bd419bd1"
+    assert plan["idempotency_key"] == "911a3cc2b9cae594a78df959d680053b"
+    assert plan["steps"][0]["idempotency_key"] == "94053dae177dd701e89007971977164f"
+    assert P.canonical({"b": 1, "a": [2, {"d": 3, "c": 4}]}) == b'{"a":[2,{"c":4,"d":3}],"b":1}'
+
+
+def test_plan79ascii_store_text_outside_ascii_builds_a_plan_with_a_golden_id() -> None:
+    """plan79ascii (ensure_ascii True -> False): a menu title is free store text; 'Café mugs' must build (escaped),
+    never raise UnicodeEncodeError (a 500 at plan time)."""
+    from agents import broken_store_flows as bsf
+    cat = _catalog("Café mugs")
+    (f,) = bsf.detect([cat], client_id="acme")
+    plan = P.build_fix_plan(f, cat, {"s1": "set_status_active"})
+    assert plan["plan_id"] == "rrfp1-0bda5a0f5bef260ed956b53c65776c14163b0890"
+    assert b'"title":"Caf\\u00e9 mugs"' in P.canonical(plan["snapshot"]["objects"])
+    assert P.canonical("é") == b'"\\u00e9"'
+
+
+def test_plan415_a_variant_change_in_place_is_seen_in_place_and_its_undo_is_not_stale() -> None:
+    """plan415 (current_value()'s variant branch -> None): undo and in-place applied of a variant change."""
+    cat, f = _unbuyable(2)
+    fwd = P.build_fix_plan(f, cat, {"s1": "allow_backorder"})
+    undo = P.build_undo_plan(fwd)
+    after = P.with_change_values(cat, fwd, "proposed_value")             # the store with the fix in place
+    assert [P.current_value(after, c) for c in P.change_steps(fwd)[0]["changes"]] == ["CONTINUE", "CONTINUE"]
+    assert P.changes_not_in_place(fwd, after) == [] and P.stale_changes(undo, after) == []
+    assert P.stale_changes(fwd, cat) == [] and P.changes_not_in_place(fwd, cat) == ["shopify-variant-11",
+                                                                                    "shopify-variant-12"]
+    gone = {"object_type": "product_variant", "object_id": "shopify-variant-99", "field": "inventory_policy"}
+    assert P.current_value(cat, gone) == "<missing>"
+
+
+def test_plan439_the_finding_entity_of_an_unbuyable_plan_without_links_is_its_product() -> None:
+    """plan439 (finding_entity index 0 -> 1): an unbuyable product with no menu link has ONE snapshot object; the
+    undo's would-break check of such a plan used it (IndexError -> 500)."""
+    cat, f = _unbuyable(1)
+    fwd = P.build_fix_plan(f, cat, {"s1": "allow_backorder"})
+    assert P.finding_entity(fwd) == f.entity_id == "shopify-product-1"
+    assert P.finding_entity(P.build_undo_plan(fwd)) == "shopify-product-1"
+    from rr_fix.service import FixPlanService
+    after = P.with_change_values(cat, fwd, "proposed_value")
+    FixPlanService._undo_safe("acme", after, P.build_undo_plan(fwd), in_place=False)     # nothing new breaks
+
+
+def test_plan439_undo_of_an_unbuyable_plan_through_the_routes(unbuyable) -> None:  # noqa: F811 (fixture)
+    w, _ = unbuyable
+    f = w.finding("shopify-product-1007")
+    a = w.plan(f, {"s1": "allow_backorder"}).json()["plan"]
+    assert w.approve(a).status_code == 201 and w.applied(a).status_code == 201
+    u = w.undo(a)
+    assert u.status_code == 201 and u.json()["state"] == "ready"
+    assert P.finding_entity(u.json()["plan"]) == "shopify-product-1007"
 
 
 # ---- equivalent mutants (no test can tell them apart) ------------------------------------------------------------
