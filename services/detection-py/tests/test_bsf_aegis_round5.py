@@ -354,3 +354,14 @@ def test_no_catalog_key_and_no_catalog_check_renders_an_orders_only_report(clien
     del s["store_coverage"]["catalog"]
     rc, md = _cli(tmp_path, json.dumps(s))
     assert rc == 0 and _row(md, "Broken store flows") == "" and "- Catalog read" not in md
+
+
+@pytest.mark.parametrize("shape", ["list_of_the_counts", "list_of_the_gap_keys"])
+def test_a_non_empty_catalog_list_is_refused_as_report_input_not_a_crash(client, tmp_path, monkeypatch, shape):  # noqa: F811
+    # build_report's callers catch ReportInputError: a non-empty list must be refused as input, not by a TypeError
+    scan = _clean_scan(client, tmp_path, monkeypatch)
+    cat = scan["store_coverage"]["catalog"]
+    scan["store_coverage"]["catalog"] = [cat] if shape == "list_of_the_counts" else sorted(cat)
+    with pytest.raises(rr_report.ReportInputError, match="not an object"):
+        rr_report.build_report(copy.deepcopy(scan))
+    assert _cli(tmp_path, json.dumps(scan)) == (2, "")
