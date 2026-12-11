@@ -42,6 +42,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/DarksiedCEO/zbm-zbc/services/orchestrator-go/internal/client"
@@ -138,7 +140,9 @@ type recheckInputs struct {
 // read (W2-2, recorded aborted). A detection-py or ledger failure that is not a closed-code refusal stops the run
 // (recorded aborted); a closed-code refusal of one re-check is that item's outcome and the run goes on. A fix whose
 // re-check on this snapshot an earlier run recorded is not re-checked again, so a run cut off by the orchestrator's
-// own deadline (503 RUN_DEADLINE_REACHED) is continued by running it again (W2-4).
+// own deadline (503 RUN_DEADLINE_REACHED) is continued by running it again (W2-4): each re-run takes the fixes with
+// no recorded outcome first, and reads the plans of the recorded ones up to recheckVerifyWorkers at a time, so it
+// reaches fixes the earlier run did not (see recheckAll).
 func (o *Orchestrator) RunRecheck(ctx context.Context, req RecheckRunRequest) (*RecheckRunResult, error) {
 	if !o.recheckMu.TryLock() {
 		return nil, ErrRecheckInProgress
@@ -211,47 +215,146 @@ func deadlineStop(done, total, earlier int) error {
 		"every outcome so far is on the ledger: run the step again to continue", done, total, earlier)}
 }
 
-// recheckAll decides every applied fix in ledger order and records each outcome, returning the completion manifest.
+// recheckVerifyWorkers bounds the fix-plan reads a run makes at once when it checks that fixes an earlier run already
+// re-checked on this snapshot are still applied (W2-5). The reads are GETs with no side effect; the bound keeps a
+// resumed run's load on detection-py small while its cost stays well under the run's budget.
+const recheckVerifyWorkers = 8
+
+// recheckAll decides every applied fix and records each outcome, returning the completion manifest. Items are
+// answered in ledger order. A run must make forward progress when it is run again after a deadline stop (W2-4), so:
+//
+//  1. fixes with no outcome recorded on this snapshot go first, one at a time, in ledger order (a re-run reaches the
+//     fixes the earlier run did not, before it spends time on the ones it did);
+//  2. then each fix an earlier run recorded has its plan read again (W2-5: honoured only while still applied), up to
+//     recheckVerifyWorkers reads at once, so the cost of resuming does not grow one read at a time with the number of
+//     fixes already done.
+//
+// The deadline is checked before every plan read in both phases.
 func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *recheckLedger, runID string,
 	w *runWriter) ([][3]string, error) {
 	manifest := make([][3]string, 0, len(view.plans))
-	for i, pid := range view.plans {
-		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < recheckReserve {
-			o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
-			return nil, deadlineStop(i, len(view.plans), len(view.done))
+	items := make(map[string]RecheckItem, len(view.plans))
+	var pending, earlier []string
+	for _, pid := range view.plans {
+		if _, ok := view.done[pid]; ok {
+			earlier = append(earlier, pid)
+		} else {
+			pending = append(pending, pid)
 		}
-		// W2-5: the plan's state is read before an earlier run's outcome is honoured, so a fix undone after it was
-		// re-checked on this snapshot is skipped fix_undone, never replayed as "already recorded: fixed".
-		var prior *recordedItem
-		if p, ok := view.done[pid]; ok {
-			prior = &p
-		}
-		item, err := o.recheckOne(ctx, in, pid, prior)
-		if err != nil && ctx.Err() != nil {
-			o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
-			return nil, deadlineStop(i, len(view.plans), len(view.done))
-		}
-		if err != nil {
-			o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, err)
-			return nil, stepErr("re-check of "+pid, err)
-		}
-		if item.AlreadyRecorded {
-			manifest = append(manifest, prior.event)
-			w.res.Items = append(w.res.Items, item)
-			continue
-		}
+	}
+	decided := 0
+	stop := func() error {
+		o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
+		return deadlineStop(decided, len(view.plans), len(view.done))
+	}
+	record := func(pid string, item RecheckItem) error {
 		ev, err := recheckItemEvent(in.tenant, in.snap.SnapshotID, item)
 		if err == nil {
 			err = w.write(ctx, ev)
 		}
 		if err != nil {
 			o.abortRecheck(ctx, runID, in.tenant, "ledger append for "+pid, err)
-			return nil, stepErr("ledger append for "+pid, err)
+			return stepErr("ledger append for "+pid, err)
 		}
 		manifest = append(manifest, [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary})
-		w.res.Items = append(w.res.Items, item)
+		items[pid] = item
+		decided++
+		return nil
+	}
+	for _, pid := range pending {
+		if deadlineNear(ctx) {
+			return nil, stop()
+		}
+		item, err := o.recheckOne(ctx, in, pid, nil)
+		if err != nil && ctx.Err() != nil {
+			return nil, stop()
+		}
+		if err != nil {
+			o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, err)
+			return nil, stepErr("re-check of "+pid, err)
+		}
+		if err := record(pid, item); err != nil {
+			return nil, err
+		}
+	}
+	checks := o.verifyEarlier(ctx, in, view, earlier)
+	for i, c := range checks { // a failure that is not the deadline is reported first, whatever its place
+		if c.err != nil && ctx.Err() == nil {
+			pid := earlier[i]
+			o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, c.err)
+			return nil, stepErr("re-check of "+pid, c.err)
+		}
+	}
+	for _, c := range checks {
+		if c.stopped || c.err != nil {
+			return nil, stop()
+		}
+	}
+	for i, c := range checks {
+		pid := earlier[i]
+		if c.item.AlreadyRecorded {
+			manifest = append(manifest, view.done[pid].event)
+			items[pid] = c.item
+			decided++
+			continue
+		}
+		if err := record(pid, c.item); err != nil {
+			return nil, err
+		}
+	}
+	for _, pid := range view.plans {
+		w.res.Items = append(w.res.Items, items[pid])
 	}
 	return manifest, nil
+}
+
+// deadlineNear: less than recheckReserve is left before the run's deadline, so no further plan read is started.
+func deadlineNear(ctx context.Context) bool {
+	dl, ok := ctx.Deadline()
+	return ok && time.Until(dl) < recheckReserve
+}
+
+// earlierCheck is the result of reading again the plan of a fix an earlier run re-checked on this snapshot.
+type earlierCheck struct {
+	item    RecheckItem
+	err     error
+	stopped bool // not read: the deadline was near, or another read of this run failed
+}
+
+// verifyEarlier reads the plan of every fix in pids (each has an outcome an earlier run recorded on this snapshot)
+// with at most recheckVerifyWorkers reads in flight, checking the deadline before each read. It returns once every
+// read it started has answered (nothing is left in flight). It writes nothing.
+func (o *Orchestrator) verifyEarlier(ctx context.Context, in *recheckInputs, view *recheckLedger,
+	pids []string) []earlierCheck {
+	out := make([]earlierCheck, len(pids))
+	var next atomic.Int64
+	var halt atomic.Bool
+	var wg sync.WaitGroup
+	for range min(recheckVerifyWorkers, len(pids)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(pids) {
+					return
+				}
+				if halt.Load() || deadlineNear(ctx) {
+					out[i].stopped = true
+					halt.Store(true)
+					continue
+				}
+				prior := view.done[pids[i]]
+				item, err := o.recheckOne(ctx, in, pids[i], &prior)
+				out[i] = earlierCheck{item: item, err: err}
+				if err != nil {
+					halt.Store(true)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 // checkRecheckRequest validates the tenant and every finding sent (the scan contract: checkFinding), refusing 400 /
