@@ -441,3 +441,92 @@ def test_index_defer_moves_only_an_unmarked_record_to_the_back():
     assert list(idx.unmarked) == ["b", "c", "a"]
     idx.defer("zz")
     assert list(idx.unmarked) == ["b", "c", "a"]
+
+
+# ------------------------------------------------------------------ service-section survivors of run 48848879389
+def test_the_loop_goes_on_after_a_record_marked_meanwhile():
+    """(rr_recheck.py ``continue  # marked since``) the record after it is still marked in the same request."""
+    led = SquatLedger()
+    keys = voids(led, 3)
+    second = {"event_id": rl.void_event_id(keys[1]), "event_type": rl.EVENT_VOIDED, "subject_id": "rrf1-" + "0" * 40,
+              "payload_sha256": "e" * 64, "summary": "rrc2v fix s=snap-l1"}
+    led.before[rl.void_event_id(keys[0])] = lambda: led.append(second)
+    svc = rr_recheck.RecheckService(ledger=led)
+    assert run4(svc, s1_body())[0] == 200
+    assert void_writes(led) == [rl.void_event_id(keys[0]), rl.void_event_id(keys[2])]
+    assert svc._index.unmarked == {}
+
+
+def test_the_loop_goes_on_after_a_conflict_held_by_the_records_own_marker():
+    """(rr_recheck.py ``continue  # the holder is this record's marker``) the next void is still marked."""
+    led = SquatLedger()
+    keys = voids(led, 2)
+    other = {"event_id": rl.void_event_id(keys[0]), "event_type": rl.EVENT_VOIDED, "subject_id": "rrf1-" + "0" * 40,
+             "payload_sha256": "e" * 64, "summary": "rrc2v fix s=snap-l0"}
+    led.before[rl.void_event_id(keys[0])] = lambda: led.append(other)
+    svc = rr_recheck.RecheckService(ledger=led)
+    assert run4(svc, s1_body())[0] == 200
+    assert void_writes(led) == [rl.void_event_id(k) for k in keys] and svc._index.unmarked == {}
+
+
+class DropLedger(ListLedger):
+    """Answers every write as recorded; ``drop`` keeps it off the entries, ``other_payload`` stores another hash."""
+
+    def __init__(self, mode: str) -> None:
+        super().__init__()
+        self.mode = mode
+
+    def record(self, event_id, event_type, subject_id, payload, summary) -> None:
+        self.calls.append((event_id, True))
+        if self.mode == "other_payload":
+            self.append({"event_id": event_id, "event_type": event_type, "subject_id": subject_id,
+                         "payload_sha256": "ab" * 32, "summary": summary})
+
+
+@pytest.mark.parametrize("mode", ["drop", "other_payload"])
+def test_a_result_the_ledger_confirms_but_does_not_hold_is_never_answered(mode):
+    """(rr_recheck.py _new read-back) a 'recorded' answer is not enough: the result must be read back with this
+    payload, else 503 and nothing cached or answered."""
+    led = DropLedger(mode)
+    svc = rr_recheck.RecheckService(ledger=led)
+    assert run4(svc, s1_body())[:2] == (503, "LEDGER_UNAVAILABLE")
+    assert svc._cache == {}
+    assert run4(svc, s1_body())[:2] == ((503, "LEDGER_UNAVAILABLE") if mode == "drop"
+                                        else (409, "RECHECK_RESULT_CONFLICT"))
+
+
+SUPERSEDE_RULE_TEXT = ("A re-check's status is computed against the full ordered history of its finding and fix. A "
+                       "stored result that an earlier-dated fixed re-check, recorded later, changes is superseded by "
+                       "this event; the original event stays on the ledger unchanged.")
+
+
+def test_the_supersession_payload_is_pinned():
+    led = ListLedger()
+    svc = rr_recheck.RecheckService(ledger=led)
+    assert run4(svc, s2_body())[:2] == (200, "not_fixed")
+    assert run4(svc, s1_body())[:2] == (200, "fixed")
+    k2 = rr_recheck.recheck_key(rr_recheck.RecheckRequest.model_validate(s2_body()))[:40]
+    original = next(e for e in led.entries if e["event_id"] == rl.result_event_id(k2))
+    (sup,) = [e for e in led.entries if e["event_type"] == rl.EVENT_SUPERSEDED]
+    expected = {"agent_id": "rr-recheck-v1", "recheck_id": "rrc-" + k2[:32], "finding_id": original["subject_id"],
+                "snapshot_id": "snap-s2", "version": 2, "original_event_id": f"rrc.{k2}.result",
+                "supersedes_event_id": f"rrc.{k2}.result", "superseded_payload_sha256": original["payload_sha256"],
+                "status": "recurred", "reason": "leak_back_after_fixed_recheck",
+                "recurred_after_snapshot_id": "snap-s1", "rule": SUPERSEDE_RULE_TEXT}
+    assert sup["event_id"] == f"rrc.{k2}.v2" and sup["payload_sha256"] == payload_sha256(expected)
+    assert rr_recheck.SUPERSEDE_RULE == SUPERSEDE_RULE_TEXT
+
+
+def test_ids_are_frozen_and_the_service_repr_shows_no_result():
+    import dataclasses
+    ids = rr_recheck._Ids.of(rr_recheck.RecheckRequest.model_validate(s1_body()))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        ids.key40 = "0" * 40
+    svc = rr_recheck.RecheckService(ledger=ListLedger())
+    assert run4(svc, s1_body())[:2] == (200, "fixed")
+    assert svc._cache and '"recovered"' not in repr(svc) and ids.key40 not in repr(svc)
+
+
+def test_a_refusal_message_is_bounded_to_300_printable_characters():
+    assert rr_recheck._bounded("x" * 400) == "x" * 300
+    assert rr_recheck._bounded("aé\nb") == "a??b"
