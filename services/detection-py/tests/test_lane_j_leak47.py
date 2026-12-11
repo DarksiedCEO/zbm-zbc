@@ -568,3 +568,26 @@ def test_property_stated_adjustments_never_exceed_what_the_lines_could_bear(clie
                 assert usd <= bound[f["entity_id"]], (s, f["entity_id"], usd, bound[f["entity_id"]])
                 checked += 1
     assert checked >= 80, checked                                          # seeded: 97
+
+
+# ---- changed-line census survivors (remote run 48897748890 @a9baa17) ---------------------------------------------
+
+def test_census_bound_counts_a_zero_refunded_subtotal_as_zero_not_minus_one():
+    """Schema :194 survivor (`or 0` -> `or (-1)`: a $0.00 subtotal is falsy). A 1 x $10.00 line with units off and
+    $0.00 left on it: an entry of $10.00 is accepted, $10.01 refused (the mutant accepted up to $11.00)."""
+    def r(usd: str) -> dict:
+        return rec("o", [li("Z", 1, 0, "10.00", "0.00")], "0.00", adj="20.00", per_line=[{"line": 0, "usd": usd}])
+    OrderRefundRecord.model_validate(r("10.00"))
+    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
+        OrderRefundRecord.model_validate(r("10.01"))
+
+
+def test_census_a_figure_under_a_dollar_still_says_the_figure_leaves_the_customer_out():
+    """Agent :582 survivor (`amount > 0` -> `> 1`). 10 of 25 refunded vs 2/100, $1.00 credited: share 0.95 -> $0.95.
+    One customer with 2 of the 10, still an outlier, $0.95 without them: the finding carries $0.95 and says the
+    figure leaves them out (never 'still an outlier', which is the no-figure wording)."""
+    t = ra._Tally(total=25, hit=10, value=Fraction(1), attributed_orders=10)
+    one = ra._OneCustomer(2, True, Fraction(1), Fraction(19, 20))
+    f = ra._sku_finding("HOT", t, 2, 100, "acme", one)
+    assert f.recoverable_value.amount_usd == Decimal("0.95")
+    assert "accounts for 2 of the 10 refunded units; the figure leaves them out." in f.cause_description
