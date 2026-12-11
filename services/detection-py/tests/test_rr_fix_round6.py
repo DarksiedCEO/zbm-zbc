@@ -572,3 +572,46 @@ def test_r3_control_a_refused_connection_is_answered_quickly():
     with pytest.raises(LedgerUnreadable):
         led.read_events(None, 10)
     assert time.monotonic() - t < 1.5
+
+
+# ---- C7: the round-6 changed lines that survived the remote census (run 48875767556), killed by behaviour --------
+
+def test_r3_a_page_that_repeats_the_last_seq_it_read_fails_closed(world):
+    """service.py ``seq <= after`` (census survivor ``<``): a page that repeats an entry's seq is out of order."""
+    a = world.plan(world.finding(DEAD), OPT_A).json()["plan"]
+    world.approve(a)
+    inner = world.ledger.read_events
+    world.ledger.read_events = lambda after, limit: (lambda page: page + page[-1:])(inner(after, limit))
+    world.restart()
+    r = world.get(a["plan_id"])
+    assert r.status_code == 503 and _code(r) == "LEDGER_STATE_INVALID"
+
+
+def test_r3_a_ledger_longer_than_one_page_is_read_to_its_end(world, monkeypatch):
+    """service.py ``len(page) < READ_PAGE`` (census survivor ``<=``): a full page is not the end."""
+    from rr_fix import service as SVC
+    a = world.plan(world.finding(DEAD), OPT_A).json()["plan"]
+    world.approve(a)
+    world.applied(a)                                   # three events: created, approved.1, applied.1
+    monkeypatch.setattr(SVC, "READ_PAGE", 1)          # every page is full until the end
+    world.restart()
+    r = world.get(a["plan_id"])
+    assert r.status_code == 200 and r.json()["state"] == "applied"
+
+
+def test_r3_an_applied_claim_whose_step_key_another_plan_holds_is_refused_before_anything_is_written(world):
+    """service.py ``raise FixError("STEP_ALREADY_APPLIED")`` in _record_applied (census survivor raise-remove): refused
+    up front, never written and left to fold inert."""
+    two = copy.deepcopy(world.pre)
+    two["menus"][0]["items"].append({"id": "gid://shopify/MenuItem/4998", "title": "Mug again", "type": "PRODUCT",
+                                     "resourceId": "gid://shopify/Product/1003", "items": []})
+    world.set_catalog(two)
+    a = world.plan(world.finding(DEAD), OPT_A).json()["plan"]
+    x = world.plan(world.finding("shopify-menu-item-4998"), OPT_A).json()["plan"]
+    assert P.change_steps(a)[0]["idempotency_key"] == P.change_steps(x)[0]["idempotency_key"]    # one store change
+    assert world.approve(a).status_code == 201 and world.approve(x).status_code == 201
+    assert world.applied(a).status_code == 201
+    before = len(world.ledger.entries)
+    r = world.applied(x)
+    assert r.status_code == 409 and _code(r) == "STEP_ALREADY_APPLIED"
+    assert "ledger_event" not in r.json()["detail"] and len(world.ledger.entries) == before
