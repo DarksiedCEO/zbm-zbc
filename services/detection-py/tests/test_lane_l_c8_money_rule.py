@@ -1,0 +1,178 @@
+"""Lane L, falcon class C8 (money over-claim), written as rules before the fix (eng-leak-45, Dec 11 2026).
+
+The rule (Andre's standing rule: a dollar figure never exceeds money that moved or was recorded), across a whole
+sequence of daily scans, each a fresh store read:
+
+- for every group of finding ids of one code whose claimed days overlap, the sum of each id's LATEST figure is at
+  most the sole-code dollars recorded on the union of the days those ids claimed (a ledger keeping the latest
+  record per id is never above what was recorded);
+- the same holds for each id's MAXIMUM figure;
+- and the intended behaviour: one id per surge, or the finding goes away (no two ids of one code ever claim a
+  common day).
+
+An id's claimed days are the union of the spans it reported ("<start> to <end>" in its cause) over every scan.
+
+Profiles: the AEGIS rt-revenant / rt-blackout generators (rolling_fuzz.py, fuzzgen.py of the Dec 11 red team on
+c82f4da, copied here so the test owns them): single surge with $10 amounts ("fixer"), mixed and missing amounts
+("mixed"), two surges ("two"); daily reads of 30, 60, 90 and 365 days and truncated reads of 40-60 days ("var").
+Two profiles the red team did not run: scans at random times of day, so a read can start part-way through a day
+("hours"), and the same scans recorded in a shuffled order ("shuffled"). Fake data only.
+"""
+
+from __future__ import annotations
+
+import random
+import re
+from datetime import date, timedelta
+from decimal import Decimal
+
+import pytest
+
+from _store_fakes import NOW
+from agents import coupon_leaks as cl
+from test_lane_l_support import use
+from zbm_schema.coupons import CouponUse
+
+_SPAN = re.compile(r"(\d{4}-\d\d-\d\d) to (\d{4}-\d\d-\d\d)")
+_AMTS = ["10.00", "10.00", "4.99", "12.34", "25.00", "0.01", None]
+
+
+def gen(seed: int, mode: str) -> tuple[list[CouponUse], int]:
+    """The red team's seeded generator (fuzzgen.gen): one code, a baseline every 1-4 days, one surge (two in mode
+    "two") of random daily counts. Day numbers count back from DAY0 (negative = after NOW). Returns the records and
+    the newest surge day."""
+    rnd = random.Random(seed)
+    amt = (lambda: "10.00") if mode == "fixer" else (lambda: rnd.choice(_AMTS))
+    every = rnd.choice([1, 2, 3, 4])
+    lo, hi = rnd.choice([(2, 4), (3, 6), (4, 8), (1, 6), (0, 9)])
+    start = rnd.randint(-30, 10)
+    length = rnd.randint(5, 60)
+    recs = [use("FZ", d, amount=amt(), oid=f"b{d}") for d in range(start + 1, 200, every)]
+    recs += [use("FZ", d, amount=amt(), hour=2, oid=f"s{d}-{i}") for d in range(start - length + 1, start + 1)
+             for i in range(rnd.randint(lo, hi))]
+    if mode == "two":
+        s2 = start - length - rnd.randint(3, 25)
+        l2 = rnd.randint(5, 30)
+        recs += [use("FZ", d, amount=amt(), hour=3, oid=f"t{d}-{i}") for d in range(s2 - l2 + 1, s2 + 1)
+                 for i in range(rnd.randint(lo, hi + 2))]
+    return recs, start - length
+
+
+def scans(seed: int, newest: int, read: str) -> list[tuple]:
+    """(as_of, read start) of every daily scan, in the order they are recorded. ``read``: a number of days, "var"
+    (40-60 days per scan, the red team's truncated reads), "hours" (60 days, scan at a random time of day) or
+    "shuffled" (60 days, scans recorded in a random order)."""
+    out = []
+    for sh in range(0, 90 - newest if newest < 0 else 90):
+        as_of = NOW + timedelta(days=sh)
+        days = 60
+        if read == "var":
+            days = random.Random(seed * 1000 + sh).randint(40, 60)
+        elif read == "hours":
+            as_of = as_of.replace(hour=0) + timedelta(minutes=random.Random(seed * 1000 + sh).randint(0, 1439))
+        elif read.isdigit():
+            days = int(read)
+        out.append((as_of, as_of - timedelta(days=days)))
+    if read == "shuffled":
+        random.Random(seed).shuffle(out)
+    return out
+
+
+def recorded(records: list[CouponUse], days: set[date]) -> Decimal:
+    """Sole-code dollars Shopify recorded on the given UTC days (every record, read or not)."""
+    return sum((r.sole_code_discount_usd or Decimal(0) for r in records if r.placed_at.date() in days), Decimal(0))
+
+
+def ledger(records: list[CouponUse], plan: list[tuple]) -> dict[str, dict]:
+    """{period_label: {"days": claimed days, "latest": last figure recorded, "max": largest figure}}."""
+    held: dict[str, dict] = {}
+    for as_of, start in plan:
+        window = [r for r in records if start <= r.placed_at <= as_of]
+        for f in cl.detect(window, client_id="acme", as_of=as_of):
+            lo, hi = (date.fromisoformat(x) for x in _SPAN.search(f.cause_description).groups())
+            h = held.setdefault(f.period_label, {"days": set(), "max": Decimal(0)})
+            h["days"] |= {lo + timedelta(days=i) for i in range((hi - lo).days + 1)}
+            h["latest"] = f.recoverable_value.amount_usd if f.recoverable_value else Decimal(0)
+            h["max"] = max(h["max"], h["latest"])
+    return held
+
+
+def violations(records: list[CouponUse], held: dict[str, dict]) -> list[str]:
+    """Every breach of the rule: overlapping ids (DOUBLE), and per group of overlapping ids the latest (OVER_LAST)
+    and maximum (OVER_MAX) figures summed above the dollars recorded on the union of their days."""
+    groups: list[list[str]] = []
+    for label in sorted(held, key=lambda k: min(held[k]["days"])):
+        if groups and held[label]["days"] & set().union(*(held[g]["days"] for g in groups[-1])):
+            groups[-1].append(label)
+        else:
+            groups.append([label])
+    out = []
+    for g in groups:
+        days = set().union(*(held[k]["days"] for k in g))
+        rec = recorded(records, days)
+        if len(g) > 1:
+            out.append(f"DOUBLE {g}")
+        for kind in ("latest", "max"):
+            total = sum((held[k][kind] for k in g), Decimal(0))
+            if total > rec:
+                out.append(f"OVER_{kind.upper()} {g} {total} > {rec} (over by {total - rec})")
+    return out
+
+
+def check(mode: str, read: str, seeds) -> tuple[list[str], int]:
+    bad, with_findings = [], 0
+    for seed in seeds:
+        records, newest = gen(seed, mode)
+        held = ledger(records, scans(seed, newest, read))
+        with_findings += bool(held)
+        bad += [f"seed {seed}: {v}" for v in violations(records, held)]
+    return bad, with_findings
+
+
+# ---- the two High repros of the Dec 11 red team, pinned ---------------------------------------------------------
+
+@pytest.mark.parametrize(("mode", "seed"), [("two", 6), ("fixer", 15)])
+def test_c8_red_team_repros_hold_no_over_claim_and_one_id(mode, seed):
+    # rt-revenant: two-surge seed 6, ids 2026-11-29 ($257.71) + 2026-11-30 ($225.61) = $483.32 vs $306.34 recorded.
+    # rt-counterfeit: fixer seed 15, $404.31 vs $360.00 recorded.
+    records, newest = gen(seed, mode)
+    held = ledger(records, scans(seed, newest, "60"))
+    assert violations(records, held) == []
+
+
+# ---- the rule across random sequences of daily scans -------------------------------------------------------------
+
+PROFILES = [
+    ("fixer", "60", range(0, 40)),
+    ("mixed", "60", range(0, 40)),
+    ("two", "60", range(0, 40)),
+    ("mixed", "30", range(0, 20)),
+    ("mixed", "90", range(0, 30)),
+    ("mixed", "365", range(0, 12)),
+    ("mixed", "var", range(0, 40)),
+    ("two", "var", range(100, 130)),
+    ("mixed", "hours", range(200, 230)),
+    ("two", "shuffled", range(300, 330)),
+]
+
+
+@pytest.mark.parametrize(("mode", "read", "seeds"), PROFILES, ids=[f"{m}-r{r}" for m, r, _ in PROFILES])
+def test_c8_no_id_group_ever_holds_more_than_was_recorded_on_its_days(mode, read, seeds):
+    bad, with_findings = check(mode, read, seeds)
+    assert bad == [], "\n".join(bad[:20])
+    assert with_findings >= len(seeds) // 4       # the rule was exercised: surges were reported, not all silenced
+
+
+def test_c8_check_fails_on_a_planted_double_claim():
+    # C7: the checker itself can fail. Two ids over overlapping days whose latest figures add up past the recorded.
+    records = [use("FZ", d, amount="10.00", oid=f"p{d}") for d in range(0, 10)]           # $100.00 recorded
+    day = lambda d: (NOW - timedelta(days=d)).date()                                    # noqa: E731
+    held = {"a": {"days": {day(d) for d in range(5, 10)}, "latest": Decimal("30.00"), "max": Decimal("50.00")},
+            "b": {"days": {day(d) for d in range(3, 8)}, "latest": Decimal("40.00"), "max": Decimal("60.00")}}
+    out = violations(records, held)                       # union = days 3..9 = $70.00 recorded
+    assert out[0] == "DOUBLE ['a', 'b']"
+    assert not any(v.startswith("OVER_LATEST") for v in out)                           # 30 + 40 = 70, not above
+    assert any(v.startswith("OVER_MAX") for v in out)                                  # 50 + 60 > 70
+    held["b"]["latest"] = Decimal("40.01")                                             # 30 + 40.01 > 70
+    assert any(v.startswith("OVER_LATEST") for v in violations(records, held))
+    assert violations(records, {"a": held["a"]}) == []                                 # one id alone: within $50
