@@ -194,8 +194,8 @@ def test_p16_what_does_not_lower_the_class(client, tmp_path, monkeypatch, kind):
 
 # ==== 2. p14: an attempt matched to a paid order outside the grouping window ======================================
 
-MATCHED_OUTSIDE = ("a paid order of the same items placed 2026-10-14 UTC was matched to this attempt, but it is outside "
-                   "the 7-day grouping window, so it is not counted as completing this purchase")
+MATCHED_OUTSIDE = ("a paid order of the same items placed 2026-10-14 UTC was matched to this attempt, but it is "
+                   "outside the 7-day grouping window, so it is not counted as completing this purchase")
 
 
 @pytest.mark.parametrize("status,start", [

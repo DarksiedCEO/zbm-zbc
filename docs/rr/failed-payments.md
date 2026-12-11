@@ -107,6 +107,10 @@ attempts paid orders were matched to. No customer identity is used (Q-I4: item m
 4a. **Completed** (round 3, F3): an attempt whose `same_items_paid_at` is at most the grouping window after it. It is
    never reported and never a figure; the report discloses the matched attempts (item 8). `reorder_window_days` no
    longer decides completion; it only sets when an `expired` / `voided` order is due.
+   A reported attempt that the read DID match to a paid order (outside the grouping window) says so in its cause:
+   "a paid order of the same items placed <date> UTC was matched to this attempt, but it is outside the N-day grouping
+   window, so it is not counted as completing this purchase", never "no paid order of the same items was matched"
+   (AEGIS confirm probe p14: the text contradicted the record and the report's matched line).
 5. **Customers cannot be separated** (ADR 0020 S11: no customer is read). When an intent holds several uncaptured
    authorizations, the cause says how many and that they may be different customers, and the figure is one cart, a
    lower bound: "N uncaptured authorizations, possibly different customers (no customer is read); one cart is
