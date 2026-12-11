@@ -51,6 +51,7 @@ from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
+import svc_identity
 from zbm_schema.tier2 import (
     ChannelTouchpoint,
     ContractTerm,
@@ -89,7 +90,10 @@ def _load_required_token() -> str:
     return token
 
 
-_REQUIRED_TOKEN = _load_required_token()
+# ADR 0055: per-service identity, behind DETECTION_SERVICE_IDENTITY. Unset/off = the bearer path below, unchanged,
+# and no DETECTION_SVCID_* variable is read. on = signed requests only, so the shared token is not required.
+_SVCID_MODE = svc_identity.mode_from_env(os.environ)
+_REQUIRED_TOKEN = _load_required_token() if _SVCID_MODE is not svc_identity.Mode.ON else None
 
 
 def require_auth(authorization: str | None = Header(default=None)) -> None:
@@ -120,6 +124,11 @@ def require_auth(authorization: str | None = Header(default=None)) -> None:
             detail="invalid token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+if _SVCID_MODE is not svc_identity.Mode.OFF:
+    require_auth = svc_identity.build_dependency(  # noqa: F811 (deliberate: every route below picks this one up)
+        _SVCID_MODE, svc_identity.verifier_from_env(os.environ, _SVCID_MODE, _REQUIRED_TOKEN), require_auth)
 
 
 app = FastAPI(
