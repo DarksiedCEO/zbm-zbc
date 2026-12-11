@@ -497,6 +497,33 @@ def test_an_unexpected_schema_refusal_excludes_one_order_and_says_why(monkeypatc
     assert counts["orders_excluded"] == {"schema_refused": 1}
 
 
+@pytest.mark.parametrize("line", [
+    {"sku": "Z", "quantity": 0, "originalUnitPriceSet": money("10.00")},      # zero quantity
+    {"sku": "Z", "quantity": 3, "originalUnitPriceSet": money("0.00")},       # zero price
+])
+def test_a_zero_value_line_is_dropped_and_counted_and_the_order_is_still_analysed(line):
+    node = order(1, lines=[line, {"sku": "A", "quantity": 1, "originalUnitPriceSet": money("10.00")}])
+    orders, counts = _t([node])
+    assert counts["orders_excluded"] == {} and counts["line_items_dropped_zero_value"] == 1
+    assert [li.sku for li in orders[0].line_items] == ["A"]
+
+
+def test_translated_orders_are_never_marked_as_already_recovered():
+    orders, _ = _t([_good(1), order(2)])
+    assert [o.recovery_attempted for o in orders] == [False, False]
+    assert {o.customer_id for o in orders} == {translate_mod.CUSTOMER_NOT_COLLECTED}
+
+
+def test_an_order_the_schema_refuses_is_excluded_and_its_zero_value_lines_still_count():
+    """Order() refuses a subtotal past the money bound: that order is schema_refused (as on a24ca9d), the zero-value
+    line read before it is still counted, and the next order is analysed."""
+    huge = order(1, lines=[{"sku": "Z", "quantity": 1, "originalUnitPriceSet": money("0.00")},
+                           {"sku": "H", "quantity": 2, "originalUnitPriceSet": money("999999999999999.99")}])
+    orders, counts = _t([huge, _good(2)])
+    assert counts["orders_excluded"] == {"schema_refused": 1} and counts["line_items_dropped_zero_value"] == 1
+    assert [o.order_id for o in orders] == ["shopify-order-5002"]
+
+
 # ---- R1: conservation over long random sequences -------------------------------------------------------------------
 
 def _kind(kind: str, n: int) -> tuple[dict, str | None]:
@@ -664,6 +691,16 @@ def test_inexact_number_check_is_not_fooled_by_strings_and_ignores_non_json():
         zm.refuse_inexact_json_numbers('[1e400]')       # overflows a double to infinity
     with pytest.raises(zm.InexactNumberError):
         zm.refuse_inexact_json_numbers('[-1e-400]')     # underflows to zero
+
+
+@pytest.mark.parametrize("raw", ['{"x": 12.5, "y": "abc", "n": [1, 2, 3]}', b'{"x": 12.5, "n": [1, 2.25]}',
+                                 bytearray(b'{"x": 0.1}'), None, {"x": 1}, 12.5])
+def test_a_body_without_a_suspect_number_is_never_parsed_twice(raw, monkeypatch):
+    """The prefilter is the fast path for large bodies (up to 40 MiB): nothing suspect -> no second JSON parse."""
+    def parse_again(*a, **k):
+        raise AssertionError("parsed a body that holds no suspect number")
+    monkeypatch.setattr(zm.json, "loads", parse_again)
+    zm.refuse_inexact_json_numbers(raw)
 
 
 def test_mq1_probe_figure_cannot_be_produced():
