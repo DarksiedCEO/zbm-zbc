@@ -17,10 +17,11 @@ python3 devtools/preflight.py --base 87e98a58 --head HEAD \
 
 - Run it from your worktree, after you commit. It checks the **committed** head only: every check runs on a fresh
   temporary `git worktree` of `--head`. It removes those worktrees when it finishes.
-- `--mutation-lock per-test` (default): the harness takes the suite lock around each test run. That is fair to
-  others, but on a busy box each of the 41 runs (baseline + 40 mutants) can wait behind other jobs that hold the
-  lock for a whole run. `--mutation-lock whole`: preflight holds the suite lock for the whole harness run (bounded
-  by the module's `deadline`) and gives the harness a private lock. That is what `flock <whole mutation run>` does.
+- `--lock-scope per-command` (default): every command takes the suite lock for itself, and the harness takes it
+  around each test run. That is fair to others, but on a busy box each of the many acquisitions can wait behind jobs
+  that hold the lock for a whole run. `--lock-scope run`: preflight takes the suite lock once, holds it for its whole
+  run, and gives the harness a private lock. That is what `flock <whole run>` does. If it cannot get the lock within
+  `--lock-timeout`, every selected check fails with that reason.
 - Do **not** wrap it in `flock /tmp/zbm-suite.lock`. It takes that lock itself around every command (the mutation
   harness takes it around every test run), with a bounded wait (`--lock-timeout`, default 7200 s). If you wrap it,
   it waits for itself until that timeout runs out.

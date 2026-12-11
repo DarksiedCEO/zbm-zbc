@@ -14,7 +14,7 @@
    ],
    "expect": {
     "exit": 0,
-    "regex": "^70 passed"
+    "regex": "^88 passed"
    },
    "timeout": 900,
    "can_fail": {

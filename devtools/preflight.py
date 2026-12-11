@@ -25,8 +25,8 @@ only committed code is judged. Checks (docs/rr/preflight.md has the file formats
   parity    ``pytest -m switch_off_parity`` in each changed service (or the paths the lane file declares).
 
 Every pytest/command run holds the shared suite lock (``--lock``, default /tmp/zbm-suite.lock) with a bounded
-wait; the mutation harness takes the same lock itself around each test command (``--mutation-lock per-test``), or
-preflight holds it for the whole harness run (``--mutation-lock whole``). Do not wrap this script in
+wait; the mutation harness takes the same lock itself around each test command (``--lock-scope per-command``), or
+preflight takes it once and holds it for its whole run (``--lock-scope run``). Do not wrap this script in
 ``flock`` on the same lock: it would wait for itself.
 
 Output: <out>/preflight-report.json and <out>/preflight-report.md (deterministic for the same refs and inputs: no
@@ -365,6 +365,7 @@ class Runner:
     lock_timeout: float
     nice: int
     sanitize: list[tuple[str, str]] = field(default_factory=list)
+    held: bool = False       # --lock-scope run: the suite lock is already held for the whole run
 
     def clean(self, text: str) -> str:
         text = ANSI.sub("", text)
@@ -382,7 +383,7 @@ class Runner:
         e = dict(os.environ)
         e.update(env or {})
         e["PYTHONDONTWRITEBYTECODE"] = "1"
-        lock_cm = SuiteLock(self.lock, self.lock_timeout) if locked else contextlib.nullcontext()
+        lock_cm = SuiteLock(self.lock, self.lock_timeout) if locked and not self.held else contextlib.nullcontext()
         try:
             with lock_cm:
                 return self._spawn(full, cwd, timeout, e)
@@ -863,11 +864,10 @@ def run_local_mutation(ctx: Ctx, tree: Path, module: str) -> dict:
     argv += ["--target", module, "--workdir", spec.workdir, "--test-cmd", shlex.join(test_cmd)]
     for k, v in sorted(spec.env.items()):
         argv += ["--env", f"{k}={v}"]
-    # per-test: the harness takes the shared lock around each test run (fair to others, slow on a busy box).
-    # whole: preflight holds the shared lock for the whole harness run and gives the harness a private lock, so it
-    # cannot wait for itself.
-    whole = ctx.args.mutation_lock == "whole"
-    harness_lock = str(out / "private.lock") if whole else ctx.runner.lock
+    # per-command: the harness takes the shared lock around each test run (fair to others, slow on a busy box).
+    # run: preflight already holds the shared lock for its whole run, so the harness gets a private lock and cannot
+    # wait for itself.
+    harness_lock = str(out / "private.lock") if ctx.runner.held else ctx.runner.lock
     argv += ["--timeout", str(spec.timeout), "--max-mutants", str(MUTATION_CAP), "--seed", str(MUTATION_SEED),
              "--lock", harness_lock, "--lock-timeout", f"{ctx.runner.lock_timeout:g}",
              "--nice", str(ctx.runner.nice), "--report", str(out / "report.json"),
@@ -886,8 +886,8 @@ def run_local_mutation(ctx: Ctx, tree: Path, module: str) -> dict:
         rec.update(status="no-mutants", reasons=[], counts={}, score_raw=None, score_without_equivalents=None)
         return rec
     progress(f"mutation: {module} ({kind}, bar {bar}), lines {lines}; partial report: {out / 'report.json.partial'}")
-    rec["lock_mode"] = ctx.args.mutation_lock
-    res = ctx.runner.run(argv, cwd=tree, timeout=spec.deadline, locked=whole)
+    rec["lock_scope"] = ctx.args.lock_scope
+    res = ctx.runner.run(argv, cwd=tree, timeout=spec.deadline, locked=False)
     report_path = out / "report.json"
     if res.timed_out or res.error or not report_path.is_file():
         why_not = res.error or (f"overall deadline {spec.deadline} s exceeded" if res.timed_out
@@ -1221,9 +1221,27 @@ CHECKS = {"mutation": check_mutation, "lint": check_lint, "repro": check_repro, 
 
 
 def build_report(ctx: Ctx) -> dict:
+    """Run the selected checks; with --lock-scope run, under one hold of the suite lock (a lock not obtained in
+    --lock-timeout fails every selected check)."""
+    if ctx.args.lock_scope != "run":
+        return assemble(ctx, None)
+    try:
+        with SuiteLock(ctx.runner.lock, ctx.runner.lock_timeout):
+            ctx.runner.held = True
+            try:
+                return assemble(ctx, None)
+            finally:
+                ctx.runner.held = False
+    except LockTimeout as exc:
+        return assemble(ctx, str(exc))
+
+
+def assemble(ctx: Ctx, lock_error: str | None) -> dict:
     checks: dict = {}
     for kind in KINDS:
-        if kind in ctx.kinds:
+        if kind in ctx.kinds and lock_error:
+            checks[kind] = {"status": "fail", "reasons": [lock_error]}
+        elif kind in ctx.kinds:
             progress(f"{kind} ...")
             checks[kind] = CHECKS[kind](ctx)
             progress(f"{kind}: {checks[kind]['status']}")
@@ -1304,9 +1322,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--lock", default=DEFAULT_LOCK, help="shared suite lock")
     p.add_argument("--lock-timeout", type=float, default=7200.0, help="seconds to wait for the lock per command")
     p.add_argument("--nice", type=int, default=10)
-    p.add_argument("--mutation-lock", choices=("per-test", "whole"), default="per-test",
-                   help="per-test: the harness locks around each test run; whole: hold the suite lock for the whole "
-                        "harness run (faster when other jobs hold the lock for long runs)")
+    p.add_argument("--lock-scope", choices=("per-command", "run"), default="per-command",
+                   help="per-command: take the suite lock around each command (the harness: each test run); "
+                        "run: take it once and hold it for the whole preflight run (faster when other jobs hold "
+                        "it for long runs)")
     p.add_argument("--ruff", default=RUFF_DEFAULT, help=f"ruff command (default {RUFF_DEFAULT!r})")
     p.add_argument("--gitleaks", default="auto", help="'auto' (PATH, then the tools copy), 'none', or a command")
     p.add_argument("--harness", help="mutation harness file (default: git show of the pinned commit)")

@@ -19,11 +19,13 @@ import fcntl
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -288,6 +290,10 @@ class TestDiff(unittest.TestCase):
         self.assertEqual(got["x.py"], [(4, 5), (12, 12), (22, 22)])
         self.assertEqual(got["y.py"], [(1, 3)])
 
+    def test_path_with_spaces_and_tab(self):
+        d = "--- a/my file.py\t\n+++ b/my file.py\t\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(pf.parse_changed_lines(d), {"my file.py": [(1, 1)]})
+
     def test_merge_adjacent(self):
         self.assertEqual(pf.merge_ranges([(5, 6), (1, 2), (3, 3), (9, 9)]), [(1, 3), (5, 6), (9, 9)])
 
@@ -347,6 +353,28 @@ class TestScore(unittest.TestCase):
     def test_incomplete_or_changed_target_fails(self):
         self.assertEqual(pf.score_module(self.rep(killed=10, complete=False), 0, 0.80)["status"], "fail")
         self.assertEqual(pf.score_module(self.rep(killed=10, unchanged=False), 0, 0.80)["status"], "fail")
+
+    def test_rounding_to_four_places(self):
+        s = pf.score_module(self.rep(killed=2, survived=1), 0, 0.80)
+        self.assertEqual((s["score_raw"], s["score_without_equivalents"]), (0.6667, 0.6667))
+        s = pf.score_module(self.rep(killed=2, survived=0, equivalent=1), 0, 0.80)
+        self.assertEqual(s["score_raw"], 0.6667)
+
+    def test_harness_failure_text_is_reported(self):
+        s = pf.score_module(self.rep(killed=10, failures=["equivalent x was killed"]), 1, 0.80)
+        self.assertIn("equivalent x was killed", s["reasons"][0])
+        s = pf.score_module(self.rep(killed=10), 2, 0.80)
+        self.assertIn("see output", s["reasons"][0])
+
+    def test_not_killed_lists_real_survivors_only(self):
+        rep = self.rep(killed=1, survived=1, equivalent=1)
+        rep["results"] = [
+            {"id": "k", "status": "killed", "marked_equivalent": False, "line": 1},
+            {"id": "s", "status": "survived", "marked_equivalent": False, "line": 2},
+            {"id": "e", "status": "survived", "marked_equivalent": True, "line": 3},
+            {"id": "t", "status": "timeout", "marked_equivalent": False, "line": 4},
+        ]
+        self.assertEqual([r["id"] for r in pf.score_module(rep, 0, 0.7)["not_killed"]], ["s", "t"])
 
     def test_no_mutants_on_changed_lines(self):
         s = pf.score_module(self.rep(), 0, 0.80)
@@ -424,6 +452,133 @@ class TestInputs(TmpCase):
         self.assertEqual(pf.exit_code_for([]), 0)
         self.assertEqual(pf.exit_code_for(["mutation", "claims"]), pf.EXIT_BITS["mutation"] | pf.EXIT_BITS["claims"])
         self.assertLess(pf.exit_code_for(list(pf.KINDS)), 256)
+
+
+# ------------------------------------------------------------------------------------------------ documented values
+
+
+class TestDocumentedValues(TmpCase):
+    """C5: the defaults, bounds and codes docs/rr/preflight.md states are the ones the script uses."""
+
+    def test_codes_and_pins(self):
+        self.assertEqual(pf.EXIT_USAGE, 2)
+        self.assertEqual(pf.EXIT_BITS, {"mutation": 4, "lint": 8, "repro": 16, "claims": 32, "parity": 64})
+        self.assertEqual((pf.MUTATION_SEED, pf.MUTATION_CAP), (1, 40))
+        self.assertEqual(pf.OUTPUT_TAIL_CHARS, 2000)
+        self.assertEqual(pf.MIN_REASON_CHARS, 20)
+        self.assertEqual(pf.PARITY_MARKER, "switch_off_parity")
+        self.assertEqual(pf.RUFF_DEFAULT, "uvx ruff@0.15.11")
+        self.assertEqual(pf.RUFF_ARGS, ("check", "--select", "E,F,W", "--ignore", "E741", "--line-length", "120"))
+
+    def test_cli_defaults(self):
+        a = pf.parser().parse_args(["--base", "b", "--head", "h"])
+        self.assertEqual((a.lock, a.lock_timeout, a.nice, a.gitleaks, a.lock_scope, a.repo),
+                         ("/tmp/zbm-suite.lock", 7200.0, 10, "auto", "per-command", "."))
+
+    def test_tail(self):
+        self.assertEqual(pf.tail("ab"), "ab")
+        self.assertEqual(pf.tail("a" * 3000 + "z" * 2000), "z" * 2000)
+
+    def test_lock_timeout_must_be_positive(self):
+        for bad in ("0", "-1"):
+            self.assertEqual(pf.main(["--base", "x", "--head", "y", "--lock-timeout", bad]), pf.EXIT_USAGE)
+
+    def test_lane_defaults(self):
+        lane = pf.load_lane(None)
+        self.assertEqual((lane.parity_paths, lane.parity_require, lane.parity_timeout), (None, False, 1800))
+        p = self.tmp / "lane.json"
+        p.write_text(json.dumps({"mutation": {}, "parity": {}}))
+        lane = pf.load_lane(p)
+        self.assertEqual((lane.parity_paths, lane.parity_require, lane.parity_timeout), (None, False, 1800))
+        spec = pf.module_spec("services/a-py/src/x.py", {"tests": ["tests/test_x.py"]})
+        self.assertEqual((spec.workdir, spec.copy, spec.env, spec.deselect, spec.timeout, spec.deadline),
+                         ("services/a-py", ["services/a-py"], {"PYTHONPATH": "src:tests"}, [], 300, 7200))
+        spec = pf.module_spec("devtools/tool.py", {"tests": ["devtools/test_tool.py"]})
+        self.assertEqual((spec.workdir, spec.copy, spec.env), (".", ["devtools"], {}))
+
+    def bound(self, make, lo, hi):
+        """make(value) must accept lo and hi and refuse lo - 1, hi + 1, True and a string."""
+        make(lo)
+        make(hi)
+        for bad in (lo - 1, hi + 1, True, str(lo)):
+            with self.assertRaises(pf.UsageError, msg=repr(bad)):
+                make(bad)
+
+    def test_bounds(self):
+        p = self.tmp / "f.json"
+
+        def lane_parity(v):
+            p.write_text(json.dumps({"parity": {"timeout": v}}))
+            pf.load_lane(p)
+
+        def spec(key):
+            return lambda v: pf.module_spec("a.py", {"tests": ["t.py"], key: v})
+
+        def repro(key):
+            def make(v):
+                p.write_text(json.dumps({"repros": [{"id": "r", "cmd": "true", "marker": "M", key: v}]}))
+                pf.load_markers(p)
+            return make
+
+        def claim_timeout(v):
+            p.write_text(json.dumps({"claims": [{"id": "c", "cmd": "true", "expect": {"stdout": "x"}, "timeout": v}]}))
+            pf.load_claims(p)
+
+        self.bound(lane_parity, 10, 14400)
+        self.bound(spec("timeout"), 5, 7200)
+        self.bound(spec("deadline"), 30, 86400)
+        self.bound(repro("timeout"), 1, 7200)
+        self.bound(repro("expect_exit"), 0, 255)
+        self.bound(claim_timeout, 1, 7200)
+        self.bound(lambda v: pf.validate_expect({"exit": v, "stdout": "x"}, "c"), 0, 255)
+
+    def test_marker_and_claim_defaults(self):
+        p = self.tmp / "m.json"
+        p.write_text(json.dumps({"repros": [{"id": "r", "cmd": "python3 x.py", "marker": "M"}]}))
+        self.assertEqual(pf.load_markers(p), [{"id": "r", "cmd": ["python3", "x.py"], "marker": "M", "cwd": "tree",
+                                               "timeout": 600, "expect_exit": None}])
+        c = self.tmp / "c.json"
+        c.write_text(json.dumps({"claims": [{"id": "c", "cmd": ["a"], "expect": {"stdout": "x"}}]}))
+        got = pf.load_claims(c)[0]
+        self.assertEqual((got["timeout"], got["can_fail"], got["expect"]), (600, None, {"stdout": "x"}))
+
+    def test_duplicate_ids_refused(self):
+        p = self.tmp / "m.json"
+        p.write_text(json.dumps({"repros": [{"id": "r", "cmd": "a", "marker": "M"}] * 2}))
+        with self.assertRaises(pf.UsageError):
+            pf.load_markers(p)
+        c = self.tmp / "c.json"
+        c.write_text(json.dumps({"claims": [{"id": "c", "cmd": "a", "expect": {"stdout": "x"}}] * 2}))
+        with self.assertRaises(pf.UsageError):
+            pf.load_claims(c)
+
+    def test_reason_length_edge(self):
+        p = self.tmp / "eq.json"
+        p.write_text(json.dumps({"equivalents": [{"module": "a.py", "id": "i", "reason": "r" * 20}]}))
+        pf.load_equivalents(p)
+        p.write_text(json.dumps({"equivalents": [{"module": "a.py", "id": "i", "reason": "r" * 19}]}))
+        with self.assertRaises(pf.UsageError):
+            pf.load_equivalents(p)
+
+    def test_suite_lock_restores_the_alarm_handler(self):
+        def mine(signum, frame):
+            return None
+        previous = signal.signal(signal.SIGALRM, mine)
+        try:
+            with pf.SuiteLock(str(self.tmp / "l.lock"), 5):
+                pass
+            self.assertIs(signal.getsignal(signal.SIGALRM), mine)
+        finally:
+            signal.signal(signal.SIGALRM, previous)
+
+    def test_remove_tree_falls_back_when_git_cannot(self):
+        fx = Fixture(self.tmp)
+        plain = self.tmp / "not-a-worktree"
+        (plain / "sub").mkdir(parents=True)
+        ctx = types.SimpleNamespace(repo=fx.repo, trees=[plain])
+        pf.remove_tree(ctx, plain)
+        self.assertFalse(plain.exists())
+        self.assertEqual(ctx.trees, [])
 
 
 # ------------------------------------------------------------------------------------------------ end to end
@@ -536,24 +691,30 @@ class TestEndToEnd(TmpCase):
         self.assertEqual(code, pf.EXIT_BITS["parity"])
         self.assertIn("lock", json.dumps(rep["checks"]["parity"]))
 
-    def test_whole_run_lock_mode(self):
+    def test_run_lock_scope(self):
         fx = Fixture(self.tmp)
-        _, rep = fx.run("--mutation-lock", "whole")
+        rdir = self.tmp / "repros"
+        write(rdir, {"r.py": "print('ok')\n"})
+        m = self.tmp / "m.json"
+        m.write_text(json.dumps({"repros": [{"id": "r", "cmd": [PY, "{repros}/r.py"], "marker": "BREAK"}]}))
+        code, rep = fx.run("--lock-scope", "run", "--repros", str(rdir), "--markers", str(m))
+        self.assertEqual(code, 0, rep["failures"])
         mod = rep["checks"]["mutation"]["modules"]["services/demo-py/src/calc.py"]
         argv = mod["harness_argv"]
         harness_lock = argv[argv.index("--lock") + 1]
         self.assertNotEqual(harness_lock, str(fx.lock), "the harness must not wait for the lock preflight holds")
         self.assertTrue(harness_lock.startswith("<work>/"))
-        self.assertEqual((mod["lock_mode"], mod["status"]), ("whole", "pass"))
+        self.assertEqual(mod["lock_scope"], "run")
         fd = os.open(fx.lock, os.O_RDWR | os.O_CREAT, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            code, rep = fx.run("--mutation-lock", "whole", "--lock-timeout", "1", "--only", "mutation")
+            code, rep = fx.run("--lock-scope", "run", "--lock-timeout", "1", "--only", "mutation,parity")
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
-        self.assertEqual(code, pf.EXIT_BITS["mutation"])
-        self.assertIn("suite lock", json.dumps(rep["checks"]["mutation"]))
+        self.assertEqual(code, pf.EXIT_BITS["mutation"] | pf.EXIT_BITS["parity"])
+        self.assertEqual(rep["checks"]["lint"]["status"], "skipped")
+        self.assertIn("suite lock", rep["checks"]["parity"]["reasons"][0])
 
     def test_only_marks_partial(self):
         fx = Fixture(self.tmp)
@@ -725,6 +886,13 @@ class TestClaims(TmpCase):
 
 
 class TestParity(TmpCase):
+    def test_summary_is_pytests_last_line_without_timing(self):
+        fx = Fixture(self.tmp)
+        _, rep = fx.run("--only", "parity")
+        summary = rep["checks"]["parity"]["paths"][0]["summary"]
+        self.assertTrue(summary.startswith("1 passed, 1 deselected"), summary)
+        self.assertNotIn(" in ", summary)
+
     def test_absent_is_reported_not_failed(self):
         fx = Fixture(self.tmp, head_extra={"services/demo-py/tests/test_calc.py":
                                            TEST_CALC.replace("@pytest.mark.switch_off_parity\n", "")})
@@ -783,6 +951,17 @@ class TestLint(TmpCase):
         self.assertEqual(code2, 0)
         self.assertEqual(rep2["checks"]["lint"]["gitleaks"]["status"], "pass")
 
+    def test_lint_does_not_wait_for_the_suite_lock(self):
+        fx = Fixture(self.tmp)
+        fd = os.open(fx.lock, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            code, rep = fx.run("--only", "lint", "--lock-timeout", "1")
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        self.assertEqual(code, 0, rep["checks"]["lint"])
+
     def test_missing_ruff_is_a_failure(self):
         fx = Fixture(self.tmp)
         argv = fx.argv("--only", "lint")
@@ -810,6 +989,11 @@ class TestEveryCheckCanFail(TmpCase):
         for kind in pf.KINDS:
             self.assertEqual(rep["checks"][kind]["status"], "fail", kind)
         self.assertEqual(sorted({f["kind"] for f in rep["failures"]}), sorted(pf.KINDS))
+        md = (fx.out / "preflight-report.md").read_text()
+        self.assertIn("\nFailures:\n", md)
+        for kind in pf.KINDS:
+            self.assertIn(f"| {kind} | fail |", md)
+            self.assertIn(f"- {kind}: ", md)
 
 
 class TestRemoteMutation(TmpCase):
@@ -849,6 +1033,23 @@ class TestRemoteMutation(TmpCase):
         self.assertEqual(mod["score_without_equivalents"], 1.0)
         self.assertEqual(rep["checks"]["mutation"]["remote_run"], "4242")
         self.assertEqual(code, 0)
+
+    def test_remote_shards_never_zero(self):
+        mods = {f"services/demo-py/src/m{i:02d}.py": f"X = {i}\n" for i in range(41)}
+        fx = Fixture(self.tmp, head_extra=mods)
+        fx.lane.write_text(json.dumps({"mutation": {m: {"tests": ["tests/test_calc.py"]}
+                                                    for m in [*mods, "services/demo-py/src/calc.py"]}}))
+        remote = self.tmp / "remote.py"
+        remote.write_text(self.FAKE_REMOTE.replace(
+            'mut = json.loads(Path(os.environ["MUTATION"]).read_text())',
+            'mut = json.loads(Path(os.environ["MUTATION"]).read_text())\n'
+            'if mut["shards"] < 1:\n    sys.exit(3)'))
+        argv = fx.argv("--only", "mutation", "--mutation-remote", "eng-demo-1", "--agent-worktree", str(fx.repo),
+                       "--remote-test", f"{PY} {remote}")
+        pf.main(argv)
+        rep = json.loads((fx.out / "preflight-report.json").read_text())
+        self.assertEqual(rep["checks"]["mutation"]["remote_exit"], 0)
+        self.assertEqual(len(rep["checks"]["mutation"]["modules"]), 42)
 
     def test_remote_refuses_non_service_modules(self):
         fx = Fixture(self.tmp, head_extra={"devtools/tool.py": "X = 1\n"})
