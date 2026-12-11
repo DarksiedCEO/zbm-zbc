@@ -536,6 +536,25 @@ class TestEndToEnd(TmpCase):
         self.assertEqual(code, pf.EXIT_BITS["parity"])
         self.assertIn("lock", json.dumps(rep["checks"]["parity"]))
 
+    def test_whole_run_lock_mode(self):
+        fx = Fixture(self.tmp)
+        _, rep = fx.run("--mutation-lock", "whole")
+        mod = rep["checks"]["mutation"]["modules"]["services/demo-py/src/calc.py"]
+        argv = mod["harness_argv"]
+        harness_lock = argv[argv.index("--lock") + 1]
+        self.assertNotEqual(harness_lock, str(fx.lock), "the harness must not wait for the lock preflight holds")
+        self.assertTrue(harness_lock.startswith("<work>/"))
+        self.assertEqual((mod["lock_mode"], mod["status"]), ("whole", "pass"))
+        fd = os.open(fx.lock, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            code, rep = fx.run("--mutation-lock", "whole", "--lock-timeout", "1", "--only", "mutation")
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        self.assertEqual(code, pf.EXIT_BITS["mutation"])
+        self.assertIn("suite lock", json.dumps(rep["checks"]["mutation"]))
+
     def test_only_marks_partial(self):
         fx = Fixture(self.tmp)
         code, rep = fx.run("--only", "lint")

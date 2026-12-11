@@ -25,7 +25,8 @@ only committed code is judged. Checks (docs/rr/preflight.md has the file formats
   parity    ``pytest -m switch_off_parity`` in each changed service (or the paths the lane file declares).
 
 Every pytest/command run holds the shared suite lock (``--lock``, default /tmp/zbm-suite.lock) with a bounded
-wait; the mutation harness takes the same lock itself around each test command. Do not wrap this script in
+wait; the mutation harness takes the same lock itself around each test command (``--mutation-lock per-test``), or
+preflight holds it for the whole harness run (``--mutation-lock whole``). Do not wrap this script in
 ``flock`` on the same lock: it would wait for itself.
 
 Output: <out>/preflight-report.json and <out>/preflight-report.md (deterministic for the same refs and inputs: no
@@ -862,8 +863,13 @@ def run_local_mutation(ctx: Ctx, tree: Path, module: str) -> dict:
     argv += ["--target", module, "--workdir", spec.workdir, "--test-cmd", shlex.join(test_cmd)]
     for k, v in sorted(spec.env.items()):
         argv += ["--env", f"{k}={v}"]
+    # per-test: the harness takes the shared lock around each test run (fair to others, slow on a busy box).
+    # whole: preflight holds the shared lock for the whole harness run and gives the harness a private lock, so it
+    # cannot wait for itself.
+    whole = ctx.args.mutation_lock == "whole"
+    harness_lock = str(out / "private.lock") if whole else ctx.runner.lock
     argv += ["--timeout", str(spec.timeout), "--max-mutants", str(MUTATION_CAP), "--seed", str(MUTATION_SEED),
-             "--lock", ctx.runner.lock, "--lock-timeout", f"{ctx.runner.lock_timeout:g}",
+             "--lock", harness_lock, "--lock-timeout", f"{ctx.runner.lock_timeout:g}",
              "--nice", str(ctx.runner.nice), "--report", str(out / "report.json"),
              "--summary", str(out / "summary.txt")]
     for lo, hi in lines:
@@ -880,8 +886,8 @@ def run_local_mutation(ctx: Ctx, tree: Path, module: str) -> dict:
         rec.update(status="no-mutants", reasons=[], counts={}, score_raw=None, score_without_equivalents=None)
         return rec
     progress(f"mutation: {module} ({kind}, bar {bar}), lines {lines}; partial report: {out / 'report.json.partial'}")
-    # The harness takes the suite lock itself around each test command; preflight must not hold it here.
-    res = ctx.runner.run(argv, cwd=tree, timeout=spec.deadline, locked=False)
+    rec["lock_mode"] = ctx.args.mutation_lock
+    res = ctx.runner.run(argv, cwd=tree, timeout=spec.deadline, locked=whole)
     report_path = out / "report.json"
     if res.timed_out or res.error or not report_path.is_file():
         why_not = res.error or (f"overall deadline {spec.deadline} s exceeded" if res.timed_out
@@ -1298,6 +1304,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--lock", default=DEFAULT_LOCK, help="shared suite lock")
     p.add_argument("--lock-timeout", type=float, default=7200.0, help="seconds to wait for the lock per command")
     p.add_argument("--nice", type=int, default=10)
+    p.add_argument("--mutation-lock", choices=("per-test", "whole"), default="per-test",
+                   help="per-test: the harness locks around each test run; whole: hold the suite lock for the whole "
+                        "harness run (faster when other jobs hold the lock for long runs)")
     p.add_argument("--ruff", default=RUFF_DEFAULT, help=f"ruff command (default {RUFF_DEFAULT!r})")
     p.add_argument("--gitleaks", default="auto", help="'auto' (PATH, then the tools copy), 'none', or a command")
     p.add_argument("--harness", help="mutation harness file (default: git show of the pinned commit)")
