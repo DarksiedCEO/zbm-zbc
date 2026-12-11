@@ -671,12 +671,46 @@ def test_kill_long_sku_entity_id_is_a_40_hex_hash(client):
 
 def test_kill_r3_skips_cancelled_orders_and_checks_every_code(client):
     """Mutants 545 / 566. Code CXL is only on 20 cancelled, refunded orders: not counted, no finding. Code AAA (3
-    orders) is under the minimum; ZZZ (20 orders, 10 refunded) is flagged: 50% vs 2 of 103 without it."""
+    orders) is under the minimum; ABC (20 orders, 5 refunded: 25% vs 12 of 123 = 9.8%, under 3x) is not an outlier;
+    ZZZ (20 orders, 10 refunded) is flagged: 50% vs 7 of 123 without it (BASE 2, ABC 5)."""
     recs = [_r(f"c-{i}", "CUP", 1, 0, "10.00", "10.00", codes=["CXL"], cancelled=True) for i in range(20)]
     recs += [_r(f"a-{i}", "CUP", 1, 1, "10.00", "0.00", codes=["AAA"]) for i in range(3)]
+    recs += [_r(f"ab-{i}", "CUP", 1, 0 if i < 5 else 1, "10.00", "10.00" if i < 5 else "0.00", codes=["ABC"])
+             for i in range(20)]
     recs += [_r(f"z-{i}", "CUP", 1, 0 if i < 10 else 1, "10.00", "10.00" if i < 10 else "0.00", codes=["ZZZ"])
              for i in range(20)]
     codes = [x for x in detect(client, recs + _base_recs()) if x["methodology_id"] == "refund_code_rate"]
     assert [x["entity_id"] for x in codes] == ["zzz"]
     assert "10 of 20 paid orders with it" in codes[0]["cause_description"]
-    assert "(2 of 103)" in codes[0]["cause_description"]
+    assert "(7 of 123)" in codes[0]["cause_description"]
+
+
+def test_kill_customer_step_with_nothing_refunded_says_so(client):
+    """Mutant 497 (``t.value > 0`` on the customer branch). HOT: 10 of 25 units taken off, every one an exchange
+    ($0.00 on its refund line); customer c has 2 of them, and without c HOT is still an outlier (8 of 23). No money
+    to credit: the text says no money was refunded, not that the customer step removed the figure."""
+    recs = [_r(f"h-{i}", "HOT", 1, 0 if i < 10 else 1, "40.00", "0.00", key="c" if i < 2 else None)
+            for i in range(25)]
+    f = r1(detect(client, recs + _base_recs()), "HOT")
+    assert f["recoverable_value"] is None
+    assert "No money was refunded for these units" in f["cause_description"]
+    assert "Without that customer" not in f["cause_description"]
+    assert "accounts for 2 of the 10 refunded units; the figure leaves them out." in f["cause_description"]
+
+
+def test_kill_coverage_counts_of_the_refund_read(client, tmp_path, monkeypatch):
+    """store_connector/refunds.py survivors 234-238: the coverage note's counts, one order of each kind. A $0.50
+    refund still counts as refunded (not only refunds above $1)."""
+    seq = Seq()
+    nodes = [node(seq(), [line("A", 1, "0.50", kept=0)], refunded="0.50"),
+             node(seq(), [line("A", 1, "10.00")], cancelled=True),
+             node(seq(), [line("A", 1, "10.00")], edited=True),
+             node(seq(), [line("A", 1, "10.00")],
+                  extra={"discountApplications": {"pageInfo": {"hasNextPage": True}, "nodes": []}}),
+             node(seq(), [line("A", 1, "10.00")])]
+    store(tmp_path, monkeypatch, nodes)
+    counts = sync_and_snapshot(client)["coverage"]["refunds"]
+    assert {k: counts[k] for k in ("orders_checked", "orders_refunded", "orders_cancelled", "orders_edited",
+                                   "orders_codes_incomplete", "orders_lines_incomplete")} == {
+        "orders_checked": 5, "orders_refunded": 1, "orders_cancelled": 1, "orders_edited": 1,
+        "orders_codes_incomplete": 1, "orders_lines_incomplete": 0}
