@@ -333,9 +333,12 @@ class StoreService:
         # gremlin off_bytes (Lane M): the key exists only when the revenue switch is on, so a switch-OFF status is
         # main's
         revenue = {"revenue_anomaly_checks": True} if self._revenue_enabled else {}
+        # Lane A (9bef653): the catalog_reads key exists only with the global switch on, so switch-off status equals
+        # main for it (integration X2); with the switch on it says whether THIS connection reads its catalog.
+        catalog = {"catalog_reads": self._reads_catalog(conn)} if self._catalog_enabled else {}
         result = {**out, "connected": True, "reason": None, "shop": conn.shop,
                   "credential_kind": conn.credential.kind, "budget": conn.budget.model_dump(),
-                  "catalog_reads": self._reads_catalog(conn), "coupon_checks": self._coupons_enabled, **revenue,
+                  **catalog, "coupon_checks": self._coupons_enabled, **revenue,
                   "snapshot_id": snap.snapshot_id if snap else None,
                   "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
         if self._refunds_enabled:

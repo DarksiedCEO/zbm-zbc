@@ -27,7 +27,7 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from zbm_schema.catalog import CatalogCountsError, catalog_gaps
+from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogCountsError, catalog_gaps
 from zbm_schema.payments import MAX_INTENT_WINDOW_DAYS
 
 AGENT_TITLES = {
@@ -398,7 +398,7 @@ def _build_scan_report(scan: dict) -> dict:
     order = (list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES) + list(REFUND_AGENT_TITLES)
              + list(COUPON_AGENT_TITLES) + list(REVENUE_AGENT_TITLES) + list(SHIPPING_FEE_AGENT_TITLES)
              + list(PAYMENT_AGENT_TITLES))
-    listed = sorted((cov.get("agents") or {}).items(),
+    listed = sorted(_coverage_agents(cov).items(),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
         a_rows = by_agent.get(agent_id, [])
@@ -406,7 +406,7 @@ def _build_scan_report(scan: dict) -> dict:
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
-        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": bool(c["covered"]),
+        entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": c["covered"],
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
                  "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
@@ -418,11 +418,7 @@ def _build_scan_report(scan: dict) -> dict:
                 if figures:
                     projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
                                                    window_basis, window))
-    if isinstance(cov.get("catalog"), dict):
-        try:
-            catalog_gaps(cov["catalog"])      # round 2: a gap value of the wrong kind refuses the report (fail closed)
-        except CatalogCountsError:
-            raise ReportInputError("catalog counts with a value of the wrong kind") from None
+    _check_catalog_counts(cov)
     unknown_agents = sorted(set(by_agent) - {a["agent_id"] for a in agents})
     if unknown_agents:
         raise ReportInputError("findings from an agent the coverage note does not list")
@@ -444,6 +440,39 @@ def _build_scan_report(scan: dict) -> dict:
         "ledger": {"scan_events": scan.get("ledger_events_created", 0) + scan.get("ledger_events_already_present", 0),
                    "verified": True},
     }
+
+
+def _check_catalog_counts(cov: dict) -> None:
+    """Fail closed on catalog counts whose gaps cannot be stated (AEGIS Gremlin 4c9d75a R7).
+
+    Round 2 refused a gap VALUE of the wrong kind; the CONTAINER is held to the same rule: when a catalog check is in
+    the coverage note, or a ``catalog`` key is present at all, the counts must be an object carrying every gap
+    counter the connector emits (``CATALOG_GAP_SPECS``). A list, null, ``{}``, a missing ``catalog`` or a missing
+    counter would otherwise read as "no gap" and the check would render "yes" with no "Not checked" line."""
+    catalog_listed = any(agent_id in CATALOG_AGENT_TITLES for agent_id in (cov.get("agents") or {}))
+    if not catalog_listed and "catalog" not in cov:
+        return
+    counts = cov.get("catalog")
+    if not isinstance(counts, dict) or not counts:
+        raise ReportInputError("catalog counts missing or not an object while a catalog check is reported")
+    missing = sorted(set(CATALOG_GAP_SPECS) - set(counts))
+    if missing:
+        raise ReportInputError(f"catalog counts without the gap counters {missing}")
+    try:
+        catalog_gaps(counts)      # round 2: a gap value of the wrong kind refuses the report (fail closed)
+    except CatalogCountsError:
+        raise ReportInputError("catalog counts with a value of the wrong kind") from None
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    """``json`` object hook: a key given twice is refused, never resolved to its last value (R7: a second
+    ``products_variants_over_cap`` reset the gap to 0)."""
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise ReportInputError(f"the scan repeats the JSON key {key!r}")
+        out[key] = value
+    return out
 
 
 def _amount_text(r: dict) -> str:
@@ -732,10 +761,26 @@ def _payment_lines(pc: dict | None) -> list[str]:
 def report_from_file(path: str, rechecks_path: str | None = None) -> tuple[dict, str]:
     """(report, Markdown) from a scan result file and, optionally, a file holding a JSON list of re-check results."""
     with open(path, "rb") as f:
-        scan = json.loads(f.read())
+        scan = json.loads(f.read(), object_pairs_hook=_no_duplicate_keys)
     rechecks = None
     if rechecks_path is not None:
         with open(rechecks_path, "rb") as f:
             rechecks = json.loads(f.read())
     rep = build_report(scan, rechecks)
     return rep, render_markdown(rep)
+
+
+def _coverage_agents(cov: dict) -> dict:
+    """The coverage note's checks, each held to the strict-type rule (AEGIS Gremlin 9bef653, rr_report.py:215).
+
+    ``covered`` must be a JSON boolean and ``why`` a string, for every check (order and catalog checks alike): the
+    connector only ever emits those types. Anything else is refused (exit 2 at the CLI), never coerced: ``bool()``
+    read the STRING "false" (also "no", "0", [false], 1) as covered and rendered "yes" for a check that did not see
+    the whole store. A missing or empty ``agents`` stays "no checks listed" (unchanged from main)."""
+    agents = cov.get("agents") or {}
+    if not isinstance(agents, dict):
+        raise ReportInputError("the coverage note's checks are not an object")
+    for c in agents.values():
+        if not isinstance(c, dict) or not isinstance(c.get("covered"), bool) or not isinstance(c.get("why"), str):
+            raise ReportInputError("a check's coverage is not a boolean with a reason")
+    return agents
