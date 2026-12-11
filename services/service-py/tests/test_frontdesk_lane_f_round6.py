@@ -262,3 +262,17 @@ def test_a_plain_sender_is_fenced_by_the_front_desk_right_before_send(tmp_path, 
     monkeypatch.setattr(w.fd, "_fence", fence_after_a_stop)
     out = w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t")
     assert out.result == "withdrawn" and provider.deliveries == [] and _results(w.fd) == ["withdrawn"]
+
+
+def test_the_nonprod_sender_fsyncs_the_line_it_wrote_before_answering_sent(tmp_path, monkeypatch):
+    """Durability, as ``send`` does: the accepted line is fsynced before "sent" is answered."""
+    import nonprod_sender
+
+    synced = []
+    real = nonprod_sender.os.fsync
+    monkeypatch.setattr(nonprod_sender.os, "fsync", lambda fd: synced.append(fd) or real(fd))
+    path = str(tmp_path / "outbox.jsonl")
+    assert NonProdFileSender(path).send_once(_msg(), "k-sync", lambda: True) == "sent"
+    assert len(synced) == 1
+    assert NonProdFileSender(path).send_once(_msg(), "k-sync", lambda: True) == "sent"   # dedupe: nothing written
+    assert len(synced) == 1
