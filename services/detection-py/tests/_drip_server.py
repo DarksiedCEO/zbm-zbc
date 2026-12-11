@@ -56,11 +56,15 @@ class DripServer:
 
     def __exit__(self, et: type[BaseException] | None, ev: BaseException | None, tb: TracebackType | None) -> None:
         self._stop.set()
-        for t in list(self._threads):
-            t.join(timeout=5)
+        # Re-scan until every thread is gone (one overall budget): a connection thread can be registered by the
+        # accept loop after a one-time snapshot of the list was taken.
+        end = time.monotonic() + 5
+        while (pending := [t for t in list(self._threads) if t.is_alive()]) and time.monotonic() < end:
+            for t in pending:
+                t.join(timeout=0.1)
         if self._sock is not None:
             self._sock.close()
-        alive = [t.name for t in self._threads if t.is_alive()]
+        alive = [t.name for t in list(self._threads) if t.is_alive()]
         assert not alive, f"drip server threads still alive: {alive}"
 
     def _accept_loop(self) -> None:
