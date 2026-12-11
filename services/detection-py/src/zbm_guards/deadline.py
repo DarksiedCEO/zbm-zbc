@@ -166,7 +166,9 @@ def bounded_request(method: str, url: str, *, deadline: float | Deadline, max_by
     tr = transport if transport is not None else _deadline_transport(d, resolver)
     body = bytearray()
     try:
-        with httpx.Client(transport=tr, trust_env=False, follow_redirects=False, timeout=None) as client:
+        # The transport is always explicit, so httpx applies no environment proxy (it reads them only when
+        # transport is None); tests/test_guards_deadline.py::test_proxy_settings_in_the_environment_are_ignored.
+        with httpx.Client(transport=tr, follow_redirects=False, timeout=None) as client:
             request = client.build_request(method, url, **request_kwargs)
             response = client.send(request, stream=True)
             try:

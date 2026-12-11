@@ -146,3 +146,8 @@ def test_rules_fail_against_the_planted_bugs():
         _switch_rule(_planted_strip_switch)
     with pytest.raises(pytest.fail.Exception):
         _number_rule(_planted_clamp_number)
+
+
+def test_default_may_sit_on_either_bound():
+    assert env_number({}, N, default=10.0, lo=10.0, hi=600.0) == 10.0
+    assert env_number({}, N, default=600.0, lo=10.0, hi=600.0) == 600.0

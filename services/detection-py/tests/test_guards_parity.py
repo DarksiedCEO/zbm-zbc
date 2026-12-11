@@ -562,7 +562,7 @@ def test_record_into_a_new_nested_dir_and_messages_are_text(tmp_path):
 
 def test_record_reports_a_non_callable_scenario(tmp_path):
     repo, sha, scen = _mini_repo(tmp_path)
-    with pytest.raises(ParityFixtureError, match="is not callable"):
+    with pytest.raises(ParityFixtureError, match="refused: scenario 'demo_scenario:NOT_CALLABLE' is not callable"):
         record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:NOT_CALLABLE",
                         scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",))
     with pytest.raises(ParityFixtureError, match="not found: ModuleNotFoundError"):
@@ -617,3 +617,10 @@ def test_main_needs_a_command_and_has_help(capsys):
     assert e.value.code == 0
     first_line = " ".join(par.__doc__.split("\n")[0].split())
     assert first_line and first_line in " ".join(capsys.readouterr().out.split())
+
+
+def test_base64_with_junk_characters_is_refused_even_when_the_rest_decodes():
+    import hashlib
+    item = {"b64": "QU*JD", "sha256": hashlib.sha256(b"ABC").hexdigest()}      # "QUJD" is b"ABC"
+    with pytest.raises(ParityFixtureError, match="does not decode"):
+        par._item_in(item)

@@ -433,3 +433,14 @@ def test_lock_is_not_held_across_the_wait():
 def test_planted_lock_across_wait_is_detected():
     got, out = _other_thread_gets_the_lock(hold_across_wait=True)
     assert not got and out == {"result": "deadline"}
+
+
+def test_proxy_settings_in_the_environment_are_ignored(monkeypatch):
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(var, "http://proxy.invalid:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    calls = []
+    r = bounded_request("GET", "http://x.example.com/", deadline=2.0,
+                        transport=_mock(lambda req: calls.append(1) or httpx.Response(200, content=b"ok")))
+    assert r.content == b"ok" and calls == [1]       # the call went to our transport, not to an env proxy
