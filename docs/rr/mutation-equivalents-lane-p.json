@@ -1,0 +1,14 @@
+{
+ "module": "services/detection-py/src/agents/fba_reimbursement.py",
+ "note": "Lane P equivalent mutants (Dec 11 2026, eng-leak-46), devtools/mutation_harness.py --equivalents format. Each survives every possible input; the reason says why.",
+ "equivalents": [
+  {"id": "const-tweak:NetReimbursement.cash_unit_amount:530b9aac40",
+   "reason": "record.quantity_cash < 1 -> < 0 (MUT-P-01): the check is reached only with money_known and net cash >= 1; net cash = quantity_cash minus reversal cash units, each >= 0 (the reader's count pattern), so quantity_cash >= 1 there. The reversal-of-reversal branch, which may add units, sets money_known False and returns None earlier."},
+  {"id": "const-tweak:net_reimbursements:d1a03d4463",
+   "reason": "amount=Decimal(0) -> Decimal(1) on a reversal chain (MUT-P-02): the record has money_known=False; its amount is read only by cash_unit_amount (returns None when money is unknown) and by P3 (left out as reimbursement_money_unknown before the amount is read)."},
+  {"id": "const-tweak:_refund_finding:42927f3f47",
+   "reason": "total <= 0 -> total <= 1 (MUT-P-08): the line runs only when figure is False, i.e. total <= 0 or total > MAX_MONEY; total is never in (0, 1] there, so both conditions pick the same text."},
+  {"id": "return-falsy:_value_left_out:ce9a7bc2e4",
+   "reason": "return 'no_recorded_value' -> return '' (MUT-P-11): the only caller tests reason is not None ('' is not None: still left out) and counts reason or 'no_recorded_value', the same key."}
+ ]
+}

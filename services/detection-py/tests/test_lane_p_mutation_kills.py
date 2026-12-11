@@ -119,6 +119,17 @@ def test_a_return_row_with_no_unit_or_a_bad_fnsku_is_refused(on, cells, reason):
     assert answer["coverage"]["checks"][P2]["covered"] is False and answer["findings"] == []
 
 
+@pytest.mark.parametrize(("cash", "inv", "read"), [(0, 0, False), (0, 1, True), (1, 0, True)])
+def test_a_reimbursement_must_reimburse_at_least_one_unit(on, cash, inv, read):
+    # MUT-P-13 / MUT-P-14 (_fba_rows cash + inventory < 1, and its raise): a 0/0 row says nothing was reimbursed.
+    answer = post([lost("a-1", "X00MK1", 1), paid("T-1", "X00MK1", cash, inv, "0.00")])
+    reimb = answer["coverage"]["reports"]["reimbursements"]
+    assert reimb["usable"] is read
+    if not read:
+        assert reimb["why"] == "1 of 1 reimbursements rows could not be read (row 1: no unit reimbursed)"
+        assert answer["coverage"]["checks"][P1]["covered"] is False and answer["findings"] == []
+
+
 @pytest.mark.parametrize(("value", "read"), [("0.00", False), ("0.01", True), ("1.00", True)])
 def test_a_recorded_value_must_be_above_zero(on, value, read):
     # MUT-P-19 (value <= 0 -> < 0) and the 0 -> 1 constant: a cent is a recorded value, $0.00 is not.
@@ -162,6 +173,16 @@ def test_p1_one_cash_unit_kept_gives_its_amount(on):
     # cash_unit_amount bounds (157: cash < 1, quantity_cash < 1).
     answer = post([lost("a-1", "X00MK1", 2), paid("T-1", "X00MK1", 1, 0, "7.00")])
     assert figures(answer, P1) == {"X00MK1": "7.00"}
+
+
+def test_p1_a_reimbursement_whose_cash_units_were_all_taken_back_lends_no_unit_amount(on):
+    # cash_unit_amount 157 (self.cash < 1 -> < 0): Amazon kept $15.00 but no cash unit, so no amount per unit is
+    # documented; never $10.00 a unit from the original, never a division by zero.
+    rows = [lost("a-1", "X00MK1", 2), paid("T-1", "X00MK1", 2, 0, "20.00"),
+            paid("T-2", "X00MK1", 2, 0, "5.00", original="T-1")]
+    f = finding(post(rows), P1)
+    assert f["recoverable_value"] is None and f["entity_id"] == "X00MK1"
+    assert "2 lost or damaged, 0 found again, 0 reimbursed" in f["cause_description"]
 
 
 def test_p1_judges_every_fnsku_after_one_with_nothing_left(on):
