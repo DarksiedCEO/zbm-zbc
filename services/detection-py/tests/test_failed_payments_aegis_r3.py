@@ -176,10 +176,12 @@ def test_f2_paid_order_before_or_after_counts_inside_the_window_only(client, tmp
 
 
 def test_f2_what_does_not_count_as_money_moved(client, tmp_path, monkeypatch):
-    # A fully REFUNDED, a test and a cancelled PAID order, and a PAID order of another sku, all 1 day after: none is
-    # an order in which money moved for this purchase, so 5001 stays OBSERVED $120.
+    # A fully REFUNDED, a test PAID order, and a PAID order of another sku, all 1 day after: none is an order in which
+    # money moved for this purchase, so 5001 stays OBSERVED $120. (Dec 11 2026, Andre-approved Q-I7: a cancelled order
+    # Shopify still marks PAID now counts as money moved, so it was removed from this list; its new behaviour,
+    # ESTIMATED fp_auth_maybe_paid, is pinned in test_failed_payments_leak39.py.)
     others = [dict(status="REFUNDED", refunded="110.00", lines=CT_SALE), dict(status="PAID", test=True, lines=CT_SALE),
-              dict(status="PAID", cancelled=True, lines=CT_SALE), dict(status="PAID", lines=[line("BED", "40.00")])]
+              dict(status="PAID", lines=[line("BED", "40.00")])]
     for k, kw in enumerate(others):
         orders = [order(2, created=d(4), **kw), order(1, lines=CT, status="AUTHORIZED", created=d(5))]
         snap, findings, _ = run(client, tmp_path / str(k), monkeypatch, orders)

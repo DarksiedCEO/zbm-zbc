@@ -349,13 +349,20 @@ def test_mut_i_10_two_paid_orders_at_the_same_instant_complete_two_attempts(clie
     [order(3, lines=CT, status="REFUNDED", created=d(4), refunded="120.00"),
      order(3, lines=CT, status="PAID", created=d(4))],
 ], ids=["test-order", "cancelled", "duplicate-read"])
-def test_mut_i_11_a_test_cancelled_or_duplicate_paid_order_completes_no_attempt(client, tmp_path, monkeypatch, paid):
+def test_mut_i_11_a_test_cancelled_or_duplicate_paid_order_completes_no_attempt(client, tmp_path, monkeypatch, paid,
+                                                                              request):
     orders = [*paid, order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
     (rec,) = snap["payments"]
     assert rec["intent_role"] == "open" and rec["same_items_paid_at"] is None
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured")]
-    assert row["observed_usd_in_window"] == "120.00"
+    if request.node.callspec.id == "cancelled":
+        # Dec 11 2026, Andre-approved Q-I7: a cancelled order Shopify still marks PAID completes nothing (MUT-I-11 still
+        # killed) but counts as money moved, so the sharing authorization is ESTIMATED, never OBSERVED.
+        assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+        assert row["observed_usd_in_window"] is None
+    else:
+        assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured")]
+        assert row["observed_usd_in_window"] == "120.00"
 
 
 # ---- MUT-I-12 / MUT-I-13 (payments.py:183): the window is measured from the attempt that is matched ----------
