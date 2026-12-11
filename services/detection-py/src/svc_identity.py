@@ -68,11 +68,17 @@ _AGENT_ROUTES = frozenset(("POST", f"/agents/{name}/detect") for name in (
     "affiliate-coupon-extension", "discount-misuse", "abandoned-cart-coverage", "renewal-never-triggered",
     "server-side-attribution", "cross-channel-attribution", "platform-integration", "contract-pricing-term-drift",
 )) | {("POST", "/correlation/overlaps")}
+# Store-snapshot agents only orchestrator-go calls (RunFullScan, Q-I7-1); onboarding-py never does.
+_STORE_AGENT_ROUTES = frozenset(("POST", f"/agents/{name}/detect") for name in (
+    "broken-store-flows", "failed-payments", "refund-anomalies", "shipping-fee-leaks",
+))
 
-# caller -> (METHOD, route template). Fixed in code so configuration can never widen it (ADR 0055). Derived from the
-# call sites: docs/security/service-identity-inventory.md section 1.
+# caller -> (METHOD, route template). Fixed in code so configuration can never widen it (ADR 0055). Equal, per caller,
+# to the routes that caller's code calls, no more and no fewer: tests/test_svc_identity_route_drift.py derives them
+# from the call sites and fails on any difference. Inventory: docs/security/service-identity-routes.json (rendered)
+# and docs/security/service-identity-inventory.md section 1.
 ROUTE_ALLOWLIST: Mapping[str, frozenset[tuple[str, str]]] = {
-    "orchestrator": _AGENT_ROUTES | frozenset({
+    "orchestrator": _AGENT_ROUTES | _STORE_AGENT_ROUTES | frozenset({
         ("GET", "/fixtures/orders"),
         ("GET", "/fixtures/subscriptions"),
         ("GET", "/fixtures/tier2/server-side-events"),
