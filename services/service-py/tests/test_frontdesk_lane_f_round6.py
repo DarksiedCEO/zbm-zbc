@@ -1,95 +1,17 @@
-"""Lane F round 6 rules (written before the fix): the AEGIS mutation survivors on 7c84485 as behaviour tests, the
-409-forever case settled and disclosed, and the non-production sender's half of the send contract
-(docs/rr/contracts/frontdesk-send.md section 7). Fake numbers only (555-01xx); no provider, no network."""
+"""Lane F round 6 rules (written before the fix): the 409-forever case settled and disclosed, records read back after
+a restart, and the non-production sender's half of the send contract (docs/rr/contracts/frontdesk-send.md section 7).
+The round-6 survivor kills live in test_frontdesk_lane_f_redteam_kills.py. Fake numbers only; no network."""
 
 from __future__ import annotations
 
 import json
-import threading
-from datetime import datetime, timezone
-
 import pytest
 
-from frontdesk import FrontDesk, FrontDeskError, _LockTable
-from frontdesk_fakes import DedupingProvider, PlainProvider, wait_until
+from frontdesk import FrontDesk, FrontDeskError
+from frontdesk_fakes import DedupingProvider, PlainProvider
 from nonprod_sender import NonProdFileSender
 from ports import Outbound
-from test_frontdesk_lane_f_send_contract import CLIENT, FROM, NUM, VClock, World, caller
-
-
-# ------------------------------------------------------------------- survivor frontdesk.py:127 (lock entry deleted)
-def test_a_key_lock_never_has_two_holders_when_a_newcomer_arrives_while_a_waiter_waits():
-    """A holds the key; B registers and waits; A leaves (B takes the lock); C arrives while B is inside. C must
-    wait: deleting the entry while B still holds it would hand C a fresh lock (two holders of one key)."""
-    table = _LockTable()
-    a_in, a_go, b_in, b_go, c_in = (threading.Event() for _ in range(5))
-    inside, peak, mu = [0], [0], threading.Lock()
-
-    def holder(entered, go):
-        with table.hold("k"):
-            with mu:
-                inside[0] += 1
-                peak[0] = max(peak[0], inside[0])
-            entered.set()
-            go.wait(10)
-            with mu:
-                inside[0] -= 1
-
-    def registered(n):
-        with table._mu:
-            return table._held.get("k", [None, 0])[1] == n
-
-    ta = threading.Thread(target=holder, args=(a_in, a_go))
-    ta.start()
-    assert a_in.wait(10)
-    tb = threading.Thread(target=holder, args=(b_in, b_go))
-    tb.start()
-    wait_until(lambda: registered(2), what="B waits on the key")
-    a_go.set()
-    assert b_in.wait(10)                                     # B is inside, A has left
-    tc = threading.Thread(target=holder, args=(c_in, threading.Event()))
-    tc.daemon = True
-    tc.start()
-    wait_until(lambda: c_in.is_set() or registered(2), what="C either entered or queued")
-    assert not c_in.is_set(), "C entered the key while B was inside it"
-    b_go.set()
-    assert c_in.wait(10)
-    assert peak[0] == 1
-
-
-# ------------------------------------------------------------------- survivor frontdesk.py:686 (tick owner None)
-def test_a_transfer_fallback_deferred_for_quiet_hours_is_sent_by_the_textback_tick(tmp_path):
-    w = World(tmp_path, DedupingProvider())
-    w.clock.at = datetime(2026, 10, 7, 5, 0, 0, 123456, tzinfo=timezone.utc)     # 22:00 in Los Angeles
-    w.prepare("fallback")
-    w.cd.transfer_tick()
-    [d] = [r["data"] for r in w.fd.log.records() if r["kind"] == "textback"]
-    assert (d["action"], d["transfer_case_id"]) == ("defer_until", "c1")
-    w.clock.at = datetime.fromtimestamp(d["not_before"], tz=timezone.utc)
-    out = w.fd.textback_tick(w.cd.config)
-    assert out["errors"] == [] and out["retried"] == 1
-    res = out["results"][0]
-    assert (res["action"], res["attempt"]) == ("sent", 2)
-    assert len(w.provider.deliveries) == 1
-    latest = [r["data"] for r in w.fd.log.records() if r["kind"] == "textback"][-1]
-    assert latest["transfer_case_id"] == "c1"                      # still the transfer's own record
-    assert w.cd._view("c1", False)["text_back"]["action"] == "sent"
-
-
-# ------------------------------------------------------------------- survivor frontdesk.py:525 (owner-key strip)
-def test_the_direct_missed_call_api_drops_a_smuggled_owner_key(tmp_path):
-    w = World(tmp_path, DedupingProvider())
-    cfg = w.cd.config(CLIENT)
-    with pytest.raises(FrontDeskError) as exc:                  # without the strip this would pass as transfer c9's
-        w.fd.missed_call("voice_gateway", dict(caller(), client_id=CLIENT, missed_call_id="xfer-c9",
-                                               transfer_case_id="c9"), cfg)
-    assert (exc.value.status, exc.value.code) == (422, "FD_ID_RESERVED")
-    out = w.fd.missed_call("voice_gateway", dict(caller(), client_id=CLIENT, missed_call_id="mc-s",
-                                                 transfer_case_id="c9"), cfg)
-    assert out["action"] == "sent"
-    [rec] = [r["data"] for r in w.fd.log.records() if r["kind"] == "textback"]
-    assert "transfer_case_id" not in rec
-    assert w.provider.deliveries and len(w.provider.deliveries) == 1
+from test_frontdesk_lane_f_send_contract import CLIENT, FROM, NUM, VClock, World
 
 
 # ------------------------------------------------------------------- blackout: 409 forever -> settled, disclosed
