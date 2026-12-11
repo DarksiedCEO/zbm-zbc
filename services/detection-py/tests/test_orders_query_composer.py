@@ -30,7 +30,10 @@ from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, Memor
                           write_connections, write_secret)
 from store_connector import orders_query as oq
 from store_connector import shopify_models as m
+from store_connector.config import Secret
+from store_connector.reasons import StoreError
 from store_connector.service import StoreService
+from store_connector.shopify_client import MAX_THROTTLE_WAIT_S, ShopifySession
 
 CONTRACT = Path(__file__).resolve().parents[3] / "docs" / "rr" / "contracts" / "orders-query.md"
 
@@ -495,3 +498,234 @@ def test_a_refused_customer_form_drops_only_the_soft_group(ship):
     assert sent[0] == oq.compose(keep | {"customer_id"})
     assert set(sent[1:]) == {oq.compose(keep)}
     assert read.customer_form_refused == "customer_field_access_denied" and read.orders
+
+
+# ---- read_orders behaviour (round 2: rt-mutagen 385, 398, 402 and the E2 survivors) --------------------------------
+
+class PagedShopify(FakeShopify):
+    """Answers any composed orders form with exactly the order-level fields it selects. Hooks:
+    ``refuse(query, first)`` -> True answers MAX_COST_EXCEEDED; ``shape(query, variables, page, nxt)`` -> the
+    connection dict to send (default: a correct page); ``ext(n)`` -> the extensions of the n-th orders answer."""
+
+    def __init__(self, orders, *, refuse=None, shape=None, ext=None):
+        super().__init__(orders=orders, scopes=("read_orders", "read_all_orders"))
+        self.refuse = refuse or (lambda q, first: False)
+        self.shape = shape
+        self.ext = ext or (lambda n: cost())
+        self.sent: list[tuple[str, int, object]] = []     # (query, first, after) of every orders request
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        query = body.get("query", "")
+        if not query.startswith("query RrOrders("):
+            return super().handle(request)
+        v = body["variables"]
+        self.sent.append((query, v["first"], v["after"]))
+        if self.refuse(query, v["first"]):
+            return self.json({"errors": [{"message": "Query cost exceeds the single query max cost limit.",
+                                          "extensions": {"code": "MAX_COST_EXCEEDED"}}],
+                              "extensions": cost(requested=1200, actual=0)})
+        wanted = set(gq.names(gq.order_node(gq.parse(query))))
+        nodes = []
+        for n in self.shops["acme-store"]:
+            n = dict(n, customer=CUSTOMER)
+            n.setdefault("presentmentCurrencyCode", "USD")
+            n.setdefault("totalPriceSet", {"shopMoney": {"amount": "100.00", "currencyCode": "USD"},
+                                           "presentmentMoney": {"amount": "100.00", "currencyCode": "USD"}})
+            n.setdefault("shippingLines", {"pageInfo": {"hasNextPage": False}, "nodes": []})
+            nodes.append({k: val for k, val in n.items() if k in wanted})
+        start = int(v["after"].split(":")[1]) if v["after"] else 0
+        page = nodes[start:start + v["first"]]
+        nxt = start + len(page)
+        conn = (self.shape(query, v, nodes, start) if self.shape else
+                {"pageInfo": {"hasNextPage": nxt < len(nodes), "endCursor": f"c:{nxt}" if page else None},
+                 "nodes": page})
+        out = {"data": {"orders": conn}}
+        e = self.ext(len(self.sent))
+        if e is not None:
+            out["extensions"] = e
+        return self.json(out)
+
+
+def _session(fake, clock=None, deadline=120.0):
+    clock = clock or Clock()
+    s = ShopifySession("acme-store", deadline_s=deadline, transport=fake.transport, monotonic=clock.monotonic,
+                       sleep=clock.sleep)
+    s.use_static_token(Secret(TOKEN))
+    s.preflight()
+    return s
+
+
+def _read(s, **kw):
+    args = dict(now=NOW, lookback_days=30, max_orders=50, max_cost_points=100000.0)
+    args.update(kw)
+    return s.read_orders(**args)
+
+
+def _orders(n):
+    return [order(i) for i in range(1, n + 1)]
+
+
+def _has_customer(q):
+    return "customer { id }" in q
+
+
+# 385: the customer form is tried at page size 1 before it is dropped
+
+def test_customer_form_refused_above_size_one_is_kept_when_size_one_fits():
+    fake = PagedShopify(_orders(3), refuse=lambda q, first: _has_customer(q) and first > 1)
+    read = _read(_session(fake), with_customer=True, max_orders=3)
+    assert read.customer_form_refused is None
+    assert len(read.orders) == 3
+    assert all(_has_customer(q) for q, _, _ in fake.sent)
+    assert [f for _, f, _ in fake.sent][:4] == [3, 3, 2, 1]
+
+
+def test_customer_form_too_costly_at_every_size_is_tried_at_one_then_dropped():
+    fake = PagedShopify(_orders(3), refuse=lambda q, first: _has_customer(q))
+    s = _session(fake)
+    read = _read(s, with_customer=True, max_orders=50)
+    cust = [f for q, f, _ in fake.sent if _has_customer(q)]
+    plain = [(f, a) for q, f, a in fake.sent if not _has_customer(q)]
+    assert cust == [10, 5, 2, 1]
+    assert plain == [(10, None)]                       # page size back to the start, same page re-asked
+    assert read.customer_form_refused == "customer_query_too_costly"
+    assert len(read.orders) == 3 and s.stats.pages == 1 and s.stats.page_size_final == m.ORDERS_PAGE_SIZE
+
+
+def test_plain_form_too_costly_at_every_size_fails_after_trying_size_one():
+    fake = PagedShopify(_orders(3), refuse=lambda q, first: True)
+    with pytest.raises(StoreError) as e:
+        _read(_session(fake))
+    assert e.value.code == "STORE_QUERY_TOO_COSTLY"
+    assert [f for _, f, _ in fake.sent] == [10, 5, 2, 1]
+
+
+def test_halving_keeps_size_one_reachable_and_records_the_final_size():
+    fake = PagedShopify(_orders(3), refuse=lambda q, first: first > 1)
+    s = _session(fake)
+    read = _read(s)
+    assert [f for _, f, _ in fake.sent] == [10, 5, 2, 1, 1, 1]
+    assert len(read.orders) == 3 and s.stats.page_size_final == 1 and s.stats.pages == 3
+
+
+# 398: a page longer than requested is refused
+
+def _overlong(q, v, nodes, start):
+    return {"pageInfo": {"hasNextPage": False, "endCursor": "c:x"}, "nodes": nodes[:v["first"] + 1]}
+
+
+def test_a_page_longer_than_requested_is_refused():
+    fake = PagedShopify(_orders(5), shape=_overlong)
+    with pytest.raises(StoreError) as e:
+        _read(_session(fake), max_orders=2)
+    assert e.value.code == "STORE_RESPONSE_INVALID"
+
+
+def test_a_page_of_exactly_the_requested_length_is_accepted():
+    fake = PagedShopify(_orders(5), shape=lambda q, v, nodes, start: {
+        "pageInfo": {"hasNextPage": False, "endCursor": "c:x"}, "nodes": nodes[:v["first"]]})
+    read = _read(_session(fake), max_orders=2)
+    assert len(read.orders) == 2
+
+
+# 402: a cursor that does not advance, or is missing, is refused
+
+def _stalled(q, v, nodes, start):
+    return {"pageInfo": {"hasNextPage": True, "endCursor": "c:1"}, "nodes": nodes[:1]}
+
+
+def test_a_stalled_cursor_is_refused_not_re_read():
+    fake = PagedShopify(_orders(5), shape=_stalled)
+    with pytest.raises(StoreError) as e:
+        _read(_session(fake), max_orders=50, max_pages=6)
+    assert e.value.code == "STORE_RESPONSE_INVALID"
+    assert [a for _, _, a in fake.sent] == [None, "c:1"]
+
+
+def test_a_missing_cursor_with_more_pages_is_refused():
+    fake = PagedShopify(_orders(5), shape=lambda q, v, nodes, start: {
+        "pageInfo": {"hasNextPage": True, "endCursor": None}, "nodes": nodes[:1]})
+    with pytest.raises(StoreError) as e:
+        _read(_session(fake))
+    assert e.value.code == "STORE_RESPONSE_INVALID"
+    assert len(fake.sent) == 1
+
+
+def test_an_empty_cursor_with_more_pages_is_refused():
+    fake = PagedShopify(_orders(5), shape=lambda q, v, nodes, start: {
+        "pageInfo": {"hasNextPage": True, "endCursor": ""}, "nodes": nodes[:1]})
+    with pytest.raises(StoreError) as e:
+        _read(_session(fake))
+    assert e.value.code == "STORE_RESPONSE_INVALID"
+
+
+# the other E2 survivors: budget, page count, max_pages, pacing
+
+def test_the_cost_budget_already_spent_is_refused_by_name_before_any_orders_request():
+    fake = PagedShopify(_orders(3))
+    s = _session(fake)
+    s.stats.cost_points = 500.0
+    with pytest.raises(StoreError) as e:
+        _read(s, max_cost_points=500.0)
+    assert e.value.code == "STORE_COST_BUDGET_EXHAUSTED"
+    assert fake.sent == []
+
+
+def test_a_budget_reached_exactly_after_a_page_truncates_the_read():
+    # preflight costs 2 (actual), each orders page 50 (actual): after page 1 the spend is exactly 52
+    fake = PagedShopify(_orders(15))
+    s = _session(fake)
+    read = _read(s, max_orders=50, max_cost_points=52.0)
+    assert s.stats.cost_points == 52.0
+    assert read.truncated_by == "cost_budget" and len(fake.sent) == 1
+
+
+def test_pages_counts_only_accepted_pages():
+    fake = PagedShopify(_orders(25), refuse=lambda q, first: first == 10 and not fake.sent[:-1])
+    s = _session(fake)
+    read = _read(s)
+    assert len(read.orders) == 25
+    # first request refused (10), then 5 per page: 5 accepted pages
+    assert s.stats.pages == 5 and len(fake.sent) == 6
+
+
+def test_max_pages_truncates():
+    fake = PagedShopify(_orders(25))
+    read = _read(_session(fake), max_pages=2)
+    assert read.truncated_by == "max_pages" and len(read.orders) == 20
+
+
+def test_pages_without_a_cost_extension_are_read_without_pacing():
+    clock = Clock()
+    fake = PagedShopify(_orders(25), ext=lambda n: None)
+    read = _read(_session(fake, clock))
+    assert len(read.orders) == 25 and clock.sleeps == []
+
+
+def test_a_cost_without_requested_cost_is_read_without_pacing():
+    clock = Clock()
+    fake = PagedShopify(_orders(25), ext=lambda n: cost(requested=None, actual=50))
+    read = _read(_session(fake, clock))
+    assert len(read.orders) == 25 and clock.sleeps == []
+
+
+def test_a_small_deficit_paces_by_deficit_over_restore_rate():
+    clock = Clock()
+    fake = PagedShopify(_orders(15), ext=lambda n: cost(requested=100, actual=50, available=99.5, restore=100))
+    _read(_session(fake, clock))
+    assert clock.sleeps == [pytest.approx(0.005)]
+
+
+def test_no_deficit_means_no_wait():
+    clock = Clock()
+    fake = PagedShopify(_orders(25), ext=lambda n: cost(requested=100, actual=50, available=100, restore=100))
+    _read(_session(fake, clock))
+    assert clock.sleeps == []
+
+
+def test_a_large_deficit_waits_at_most_the_cap():
+    clock = Clock()
+    fake = PagedShopify(_orders(15), ext=lambda n: cost(requested=1000, actual=50, available=0, restore=1))
+    _read(_session(fake, clock, deadline=300.0))
+    assert clock.sleeps == [MAX_THROTTLE_WAIT_S]
