@@ -17,8 +17,8 @@ from pydantic import ValidationError
 
 import rr_recheck
 from _recheck_fx import finding_json, fix
-from _store_fakes import NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, order, write_connections, \
-    write_secret
+from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, order,
+                          write_connections, write_secret)
 from store_connector.service import DEFAULT_SYNC_DEADLINE_S, StoreService
 
 

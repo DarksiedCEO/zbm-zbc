@@ -15,7 +15,7 @@ func TestHonestCoverage_NothingToCorrectIsByteIdentical(t *testing.T) {
 		covered map[string]bool
 		ran     []string
 	}{
-		{nil, nil},                                  // a fixture scan: no note
+		{nil, nil}, // a fixture scan: no note
 		{map[string]bool{"a": true}, []string{"a", "b"}},
 		{map[string]bool{}, []string{}},
 	} {

@@ -107,15 +107,17 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import math
 import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Annotated, Callable, Optional, Protocol
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
 import rr_recheck_catalog
 import rr_recheck_ledger as rl
@@ -214,7 +216,7 @@ class FixRecord(_Strict):
     finding_id: FindingRef
     mode: FixMode
     plan_steps: list[PlanStep] = Field(min_length=1, max_length=MAX_PLAN_STEPS)
-    applied_by_human: bool
+    applied_by_human: StrictBool          # Falcon sweep C1-02 (class C1): only a real true, never "yes", 1, "true"
     applied_by: Ref                       # an operator reference id, never a name or an e-mail address
     applied_at: AwareDatetime
 
@@ -854,6 +856,12 @@ def _still_held(req: RecheckRequest, held: Optional[HeldStore]) -> Optional[Call
 
 # ------------------------------------------------------------------ the service (idempotency + ledger)
 READ_PAGE = 1000
+# Falcon sweep C3-03 (class C3, unbounded wait): one _sync call reads at most MAX_SYNC_PAGES pages and stops starting
+# new reads after SYNC_DEADLINE_S; past either it refuses (503) and keeps its progress, so the next request continues
+# from the cursor. 120 pages x 1,000 entries covers a full store (MAX_RECORDS results plus a supersede or void marker
+# each). A single slow read is bounded by the ledger client (HttpLedger: Lane B's fix, C3-02). Local fix.
+SYNC_DEADLINE_S = 30.0
+MAX_SYNC_PAGES = 120
 VOID_MARKS_PER_REQUEST = 16
 SUPERSEDE_EVENT_TYPE = rl.EVENT_SUPERSEDED
 VOID_RULE = ("A re-check result recorded under a fix id or snapshot id whose first record in ledger order has other "
@@ -883,6 +891,24 @@ class _Ids:
                    (client, req.snapshot.snapshot_id), snapshot_sha256(req.snapshot)[:32], request_sha256(req)[:32])
 
 
+def _fresh(page: list, read_after: Optional[int], cursor: Optional[int]) -> list:
+    """The entries of ``page`` (read after seq ``read_after``) still to apply now that the index is at ``cursor``.
+
+    If no other reader moved the cursor, every entry (apply_entry checks seq order). If another did, the leading run
+    of entries it already applied (int seqs, strictly increasing, at most ``cursor``) is dropped; everything from the
+    first other entry on still goes through apply_entry, so an out-of-order or malformed entry still fails closed.
+    Called under the index lock (the cursor only moves under it)."""
+    if cursor == read_after:
+        return page
+    skip, prev = 0, -1
+    for entry in page:
+        seq = entry.get("seq") if isinstance(entry, dict) else None
+        if type(seq) is not int or not prev < seq <= cursor:
+            break
+        skip, prev = skip + 1, seq
+    return page[skip:]
+
+
 def _code(result: dict) -> str:
     """The summary's decision code of a result (rr_recheck_ledger)."""
     if result["status"] not in rl.PRESENT_STATUSES:
@@ -903,12 +929,21 @@ class RecheckService:
     ledger: Ledger
     max_records: int = MAX_RECORDS
     max_records_per_client: int = MAX_RECORDS_PER_CLIENT
+    sync_deadline_s: float = SYNC_DEADLINE_S
+    max_sync_pages: int = MAX_SYNC_PAGES
+    monotonic: Callable[[], float] = field(default=time.monotonic, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    _sync_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _index: rl.Index = field(default_factory=rl.Index, repr=False)
     _cache: dict = field(default_factory=dict, repr=False)          # key40 -> (version event id, result JSON)
     _running: set = field(default_factory=set, repr=False)          # fix keys ((finding, fix) pairs) in flight
     _reserved: dict = field(default_factory=dict, repr=False)       # (client, snapshot id) -> [content, requests]
+
+    def __post_init__(self) -> None:
+        d, p = self.sync_deadline_s, self.max_sync_pages
+        if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d) or d <= 0:
+            raise ValueError("sync_deadline_s must be a finite number of seconds above 0")
+        if isinstance(p, bool) or not isinstance(p, int) or p < 1:
+            raise ValueError("max_sync_pages must be a whole number of pages, at least 1")
 
     def run(self, req: RecheckRequest, held: Optional[HeldStore] = None) -> tuple[dict, bool]:
         """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it.
@@ -1023,24 +1058,33 @@ class RecheckService:
             return                  # a ledger client that cannot read (tests' memory ledger): see _learn
         tail = ("the re-check may be recorded; no result is given, retry the same request" if after_write
                 else "nothing was stored")
-        with self._sync_lock:
-            while True:
-                with self._lock:
-                    after = self._index.cursor
-                try:
-                    page = read(after, READ_PAGE)
-                except (LedgerUnreadable, LedgerNotRecorded):
-                    raise RecheckError(503, "LEDGER_UNAVAILABLE",
-                                       f"the evidence ledger could not be read; {tail}") from None
-                with self._lock:
-                    for entry in page:
-                        try:
-                            self._index.apply_entry(entry)
-                        except rl.LedgerStateError:
-                            raise RecheckError(503, "LEDGER_STATE_UNREADABLE", "the evidence ledger holds a "
-                                               f"re-check record this build cannot read; {tail}") from None
-                if len(page) < READ_PAGE:
-                    return
+        # Falcon sweep C3-03: no process-wide lock is held across a ledger read (one slow read used to serialise every
+        # re-check). Readers may overlap; each applies its page under the index lock, skipping only the leading run of
+        # entries another reader applied since this one read its cursor (_fresh). The loop is bounded (page cap,
+        # overall deadline) and keeps its progress when it refuses.
+        end = self.monotonic() + self.sync_deadline_s
+        pages = 0
+        while True:
+            with self._lock:
+                after = self._index.cursor
+            try:
+                page = read(after, READ_PAGE)
+            except (LedgerUnreadable, LedgerNotRecorded):
+                raise RecheckError(503, "LEDGER_UNAVAILABLE",
+                                   f"the evidence ledger could not be read; {tail}") from None
+            pages += 1
+            with self._lock:
+                for entry in _fresh(page, after, self._index.cursor):
+                    try:
+                        self._index.apply_entry(entry)
+                    except rl.LedgerStateError:
+                        raise RecheckError(503, "LEDGER_STATE_UNREADABLE", "the evidence ledger holds a "
+                                           f"re-check record this build cannot read; {tail}") from None
+            if len(page) < READ_PAGE:
+                return
+            if pages >= self.max_sync_pages or self.monotonic() >= end:
+                raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
+                                   f"this request's bounds (progress is kept; retry); {tail}")
 
     def _new(self, req: RecheckRequest, ids: _Ids, history: tuple,
              still_held: Optional[Callable[[str], None]] = None) -> tuple[dict, bool]:

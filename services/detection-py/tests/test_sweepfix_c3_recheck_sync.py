@@ -199,6 +199,7 @@ def test_entries_another_reader_applied_meanwhile_are_skipped_as_a_leading_run(l
 
 @pytest.mark.parametrize("page", [lambda es: [es[0], es[1], es[2], es[1]],     # out of order after the run
                                   lambda es: [es[1], es[0], es[2]],            # the run itself goes backwards
+                                  lambda es: [es[0], es[1], es[1], es[2]],     # the run repeats a seq
                                   lambda es: [dict(es[0], seq=str(es[0]["seq"])), es[2]]])   # a seq not an int
 def test_out_of_order_entries_still_fail_closed_when_another_reader_moved(led, page):
     es = _populate(led, 3)

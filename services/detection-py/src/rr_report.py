@@ -189,6 +189,31 @@ def _md(text: str) -> str:
     return "".join(out)
 
 
+# Falcon sweep C6-01 (class C6, cross-lane drift): the store's coverage note says which checks the store's DATA feeds;
+# only the scan's ``agents_run`` says which checks the orchestrator actually RAN. A check the note marks covered but the
+# scan never ran found nothing because it never looked: it is shown NOT COVERED, never "yes | 0" (coupon-leaks-v1 and
+# revenue-anomalies-v1 have no orchestrator call yet). Local fix; the shared registry contract is an open item.
+NOT_RUN_WHY = ("this scan did not run this check (the orchestrator has no call for it yet), "
+               "so it could not find anything")
+
+
+def _agents_run(scan: dict) -> frozenset | None:
+    """None when the scan has no ``agents_run`` (a hand-built or pre-orchestrator scan: the note alone decides, as
+    before). orchestrator-go always sends it (ScanResult.AgentsRun, never omitted)."""
+    if "agents_run" not in scan:
+        return None
+    ran = scan["agents_run"]
+    if not isinstance(ran, list) or not all(isinstance(a, str) for a in ran):
+        raise ReportInputError("the scan does not say which checks it ran (agents_run must be a list of check ids)")
+    return frozenset(ran)
+
+
+def _ran_or_not(agent_id: str, c: dict, ran: frozenset | None) -> dict:
+    if ran is None or agent_id in ran or not c["covered"]:
+        return c
+    return {**c, "covered": False, "why": NOT_RUN_WHY}
+
+
 def _window_days(window: dict, taken: datetime | None) -> tuple[int | None, str | None]:
     """(days, basis) of the window the observed figures cover (AEGIS golive-rr M2).
 
@@ -398,7 +423,8 @@ def _build_scan_report(scan: dict) -> dict:
     order = (list(AGENT_TITLES) + list(CATALOG_AGENT_TITLES) + list(REFUND_AGENT_TITLES)
              + list(COUPON_AGENT_TITLES) + list(REVENUE_AGENT_TITLES) + list(SHIPPING_FEE_AGENT_TITLES)
              + list(PAYMENT_AGENT_TITLES))
-    listed = sorted((cov.get("agents") or {}).items(),
+    ran = _agents_run(scan)
+    listed = sorted(((agent_id, _ran_or_not(agent_id, c, ran)) for agent_id, c in (cov.get("agents") or {}).items()),
                     key=lambda kv: (not kv[1]["covered"], order.index(kv[0]) if kv[0] in order else len(order), kv[0]))
     for agent_id, c in listed:
         a_rows = by_agent.get(agent_id, [])
