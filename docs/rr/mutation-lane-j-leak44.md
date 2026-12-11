@@ -46,7 +46,14 @@ dict; same bytes). The agent and schema sources are byte-identical across all th
 | 48873668819 | connector `:227` raise-remove (record refused) | `test_connector_record_the_schema_refuses_is_left_out_not_raised` (defence: not reachable from a parsed node) |
 | 48873668819 | connector `:270` `"orders_refunded_lines_not_read": 0` placeholder | removed (the count is computed before the dict) |
 | 48873668819 | schema `:33` `MAX_RULE_PERCENT`, `:217` rules frozen, `:225`/`:226`/`:233`/`:236` rule bounds | `test_rule_bounds_are_exact` (every field, both ends), `test_rules_are_frozen` |
-| 48876905021 | agent `:346` `sum(credited.values(), Fraction(0))` -> `Fraction(-1)` (a single-SKU credit above the order's refund by under $1 escaped the cap) | `test_a_single_sku_credit_above_the_order_refund_by_under_a_dollar_is_capped` |
+| 48876905021 | agent `:346` `sum(credited.values(), Fraction(0))` -> `Fraction(-1)` (under this planted mutant only, a single-SKU credit above the order's refund by under $1 would escape the cap; see the correction below) | `test_a_single_sku_credit_above_the_order_refund_by_under_a_dollar_is_capped` |
+
+**Correction (eng-leak-47, Dec 11 2026; AEGIS rt-counterfeit @bd3bd3e, out-of-class finding at agent `:346`):** no
+money gap existed in the source. Line 346 and all of `_attribute` / `_order_cap` are byte-identical between d8dbb47
+and bd3bd3e, the change at 6cb8e0a is a test only, and that test passes against d8dbb47's source: the cap held
+before. The "<$1 escape" was the planted mutant's behaviour, which the test now kills. Any report of this round
+that calls it a real money gap found and fixed (including the 14:00 PT coordinator log entry, written from this
+round's hand-back) is wrong; the commit message of 6cb8e0a describes the mutant, not the source.
 
 ## rt-mutagen's d8dbb47 survivors, re-planted on this head by content
 

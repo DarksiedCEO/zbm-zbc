@@ -44,7 +44,7 @@ Added by `ORDERS_QUERY_REFUNDS` (the amendment; field names **UNVERIFIED**, docs
 | `refund_lines_read` | true only when every refund line of the order was read and used: fewer than 5 refunds (`refunds(first: 5)`), no refund line page cut (`refundLineItems(first: 25)`), no order adjustment page cut (`orderAdjustments(first: 10)`), each amount in USD and whole cents, each refund line naming one of the order's lines (ids unique), and the order's lines complete. Otherwise false and no line carries the amount (never a partial sum). |
 | (RQ-4, Dec 11 2026) `lines[].refunded_subtotal_usd` is net of adjustments | per refund, the absolute amounts of `refunds[].orderAdjustments[].amountSet.shopMoney` are taken off **every** refund line of that refund, each floored at $0.00, before the sum above |
 | `refund_adjustments_usd` | the adjustments so taken off (refunds with at least one refund line), disclosure only; absent when none |
-| (AEGIS p61, Dec 11 2026) `refund_adjustment_lines` | per line that adjustments took money off: `{"line": index, "usd": amount}`, the amount the $0.00 floor let them take (`min(refund line subtotal, that refund's adjustments)`, summed over refunds); ascending, at most 4 lines (the detect route's approved 40 MiB body limit holds no more). Present (possibly empty) with `refund_adjustments_usd`; absent when more than 4 lines bore adjustments (each SKU's finding then says the amount off its lines was not recorded). (AEGIS rt-gremlin p64, Dec 11 2026) The schema refuses an entry above the record's own `refund_adjustments_usd` or on a line with no units taken off and no money refunded; the connector writes each entry as at most `refund_adjustments_usd` (a line named twice in one refund would bear the adjustment twice) and, if an entry would name such a line, records none ("not recorded"), keeping the order. An order whose refund-line, adjustment or per-line sums exceed the money range has its refund lines marked unusable (`refund_lines_read` false: no money, disclosed), never refused; the sync's coverage counts it as `orders_refunded_lines_beyond_range` (present only when nonzero), apart from `orders_refunded_lines_not_read`. |
+| (AEGIS p61, Dec 11 2026) `refund_adjustment_lines` | per line that adjustments took money off: `{"line": index, "usd": amount}`, the amount the $0.00 floor let them take (`min(refund line subtotal, that refund's adjustments)`, summed over refunds); ascending, at most 4 lines (the detect route's approved 40 MiB body limit holds no more). Present (possibly empty) with `refund_adjustments_usd`; absent when more than 4 lines bore adjustments (each SKU's finding then says the amount off its lines was not recorded). (AEGIS rt-gremlin p101, Dec 11 2026, eng-leak-47) The schema refuses an entry that, with the line's `refunded_subtotal_usd`, is above the line's `quantity x unit_price_usd` (422 at the route): what came off a line and what stayed on it are both parts of its refund lines, which Shopify is expected to keep within the line's value. The connector writes each entry as at most `refund_adjustments_usd` (a line named twice in one refund would bear the adjustment twice) and records none ("not recorded"), keeping the order, if an entry would name a line with no units taken off and no money refunded, or would break the per-line bound (so the bound can never refuse a record the connector wrote, whatever Shopify's subtotals are; unverified: needs a docs check, Q-J47-1). (AEGIS rt-revenant p102, eng-leak-47) Records the d8dbb47 connector wrote are accepted: an entry above `refund_adjustments_usd` is read as the record's amount, and an entry on a line with no refund makes that order "not recorded", exactly as today's connector writes the same Shopify data (leak-44 refused both, and one such record turned the store's whole batch into a 422). An order whose refund-line, adjustment or per-line sums exceed the money range has its refund lines marked unusable (`refund_lines_read` false: no money, disclosed), never refused; the sync's coverage counts it as `orders_refunded_lines_beyond_range` (present only when nonzero), apart from `orders_refunded_lines_not_read`. |
 | `customer_key` (customer switch only) | `hmac-sha256-` + HMAC-SHA-256(`RR_STORE_CUSTOMER_MATCH_KEY`, `rr-customer-v1`, client, shop, `customer.id`); absent for a guest order, with the switch off, or when the customer form was given up |
 
 If Shopify refuses the refund form (any GraphQL error but throttling, cost, shop state or a server error, e.g. a
@@ -134,16 +134,21 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   refund). Full table: the amendment's section "RQ-4".
 - **Adjustment disclosure is per SKU (AEGIS rt-counterfeit p61, Dec 11 2026):** a SKU's finding states the money
   adjustments took off ITS lines (from `refund_adjustment_lines`), never the order's total; a SKU refunded in a
-  refund with no adjustment is told nothing. A record without per-line amounts and with one line: that line bore
-  them (its record says so; if a refund's line was floored at $0.00 the stated deduction can exceed what came off,
-  never the figure). Several lines and no per-line amounts: the finding counts those orders and states no amount.
-  A record's 0.00 adjustments are no adjustment (no sentence). **Checked against the record (AEGIS rt-gremlin p64,
-  Dec 11 2026):** a SKU's amount from one order is never above the record's `refund_adjustments_usd` (two lines of
-  one SKU in one refund each bear the whole adjustment; the SKU is stated the record's amount), and an entry above
-  it, or on a line with no refund, is refused (422 at the route). **Residual, recorded as a question:** within one
-  order, an entry the connector did not write can still move up to the record's amount between two lines that were
-  both refunded (the record alone cannot tell which bore it); figures never change, and only the trusted
-  orchestrator calls the route with records the connector wrote (AEGIS p65: 1,200 orders, 0 mismatches).
+  refund with no adjustment is told nothing. **No per-line amounts, no amount (AEGIS rt-revenant p67, eng-leak-47):**
+  a record without them, with one line or several, states no amount; the finding counts those orders ("not
+  recorded"). Until leak-44 a one-line record stated its whole `refund_adjustments_usd` as off that line, which
+  over-states when a refund's line was floored at $0.00 (p67: $150.00 stated, $100.00 came off), and today's
+  connector writes such one-line records too (a refund line on a kept unit, $0.00 refunded): bd3bd3e stated $50.00
+  on 10 such orders where nothing was refunded. Disclosure only; figures were never affected.
+  A record's 0.00 adjustments are no adjustment (no sentence). **Checked against the record (AEGIS rt-gremlin p64
+  and p101, Dec 11 2026):** a SKU's amount from one order is never above the record's `refund_adjustments_usd`
+  (two lines of one SKU in one refund each bear the whole adjustment; the SKU is stated the record's amount), and
+  an entry is never above what its line could have borne (quantity x unit price less what stayed on it; more is
+  refused, 422), so a forged pair (p101: $999.00 total and entry on 10 orders refunding $40.00) is refused instead
+  of stating $9,990.00. **Residual, recorded as a question (Q-J44-2):** within one order, an entry the connector
+  did not write can still move between two lines that were both refunded, up to the record's amount and the
+  receiving line's bound (the record alone cannot tell which bore it); figures never change, and only the trusted
+  orchestrator calls the route with records the connector wrote (AEGIS p65b: 4,800 orders, 0 mismatches).
 - **Sums beyond the money range (AEGIS rt-gremlin p20):** when a SKU's credited money, its adjustments or the refund
   totals of its orders left out add up beyond $999,999,999,999,999.99, that SKU gets no figure and its finding says
   why; the rest of the store's findings are unaffected (was: the whole batch refused with 422).
