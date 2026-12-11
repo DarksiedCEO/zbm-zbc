@@ -131,10 +131,13 @@ def check(mode: str, read: str, seeds) -> tuple[list[str], int]:
 
 # ---- the two High repros of the Dec 11 red team, pinned ---------------------------------------------------------
 
-@pytest.mark.parametrize(("mode", "seed"), [("two", 6), ("fixer", 15)])
+@pytest.mark.parametrize(("mode", "seed"), [("two", 6), ("fixer", 15), ("fixer", 1737)])
 def test_c8_red_team_repros_hold_no_over_claim_and_one_id(mode, seed):
     # rt-revenant: two-surge seed 6, ids 2026-11-29 ($257.71) + 2026-11-30 ($225.61) = $483.32 vs $306.34 recorded.
     # rt-counterfeit: fixer seed 15, $404.31 vs $360.00 recorded.
+    # eng-leak-45's own fuzz on 6358e4c: fixer seed 1737, ids 2026-11-20 ($183.77, scans 30-32, surge still running)
+    # + 2026-11-21 ($270.90, scans 64-65) vs $370.00 recorded: a later read judged a block that was still to come
+    # at scan 32, so its reach covered a day the earlier read's replay had let the guard look at.
     records, newest = gen(seed, mode)
     held = ledger(records, scans(seed, newest, "60"))
     assert violations(records, held) == []

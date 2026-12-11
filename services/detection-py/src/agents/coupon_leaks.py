@@ -256,20 +256,27 @@ def _conflicts(counts: list[int], rules: CouponLeakRules, onset_a: int, end_a: i
     hold the partial as-of day or later days): the newest run, if such a block could chain to it, may grow its span
     down to the as-of day; a new run started by such a block has its onset at the oldest day of that block that is
     hot already, or at the as-of day (its count can still grow), and spans from there onward. Either counts when
-    its onset is not newer than ``end_a`` and the LL11-F5 guard would not keep it out."""
+    its onset is not newer than ``end_a`` and the LL11-F5 guard would not keep it out, judged with the reach the
+    later read would have (it also judges those newer blocks)."""
     runs, reach, suffix = _decompose(counts, rules)
     oldest = len(counts) - 1
     w = rules.surge_window_days
     for r in runs:
         if not r.silenced and r.onset != onset_a and r.onset >= end_a and r.end <= onset_a:
             return True
-    for s in range(1 - w, 1):                                 # blocks newer data can still change
+    pending = []                                              # blocks newer data can still change, if judged
+    for s in range(1 - w, 1):
         ref_days = oldest - (s + w) + 1
         if ref_days < rules.min_baseline_days:
             continue                                          # not judged: it can never break
         ref_uses = suffix[s + w]
         if ref_uses < rules.min_baseline_uses:
             continue
+        pending.append((s, ref_uses, ref_days))
+    # Whether a block is judged depends only on older days, so a later read holding these blocks judges them, and
+    # its reach covers their oldest days (this matters only when this read judges no block: else reach is older).
+    reach = max([reach] + [s + w - 1 for s, _u, _d in pending])
+    for s, ref_uses, ref_days in pending:
         if runs and runs[-1].last - s <= w:                   # it would chain to the newest run
             newest = runs[-1]
             if not newest.silenced and newest.onset != onset_a and newest.onset >= end_a:
