@@ -1,0 +1,13 @@
+diff --git a/devtools/preflight.py b/devtools/preflight.py
+index c694532..915b481 100644
+--- a/devtools/preflight.py
++++ b/devtools/preflight.py
+@@ -1214,7 +1214,7 @@ def build_report(ctx: Ctx) -> dict:
+                 for r in (checks[k].get("reasons") or ["failed"])]
+     failed = sorted({f["kind"] for f in failures})
+     return {
+-        "schema": REPORT_SCHEMA, "tool": "devtools/preflight.py",
++        "schema": REPORT_SCHEMA, "tool": "devtools/preflight.py", "at": time.time(),
+         "base": ctx.base, "merge_base": ctx.merge_base, "head": ctx.head,
+         "complete": not ctx.incomplete, "incomplete_reasons": ctx.incomplete,
+         "changed_files": ctx.files, "checks": checks, "failures": failures, "failed_kinds": failed,

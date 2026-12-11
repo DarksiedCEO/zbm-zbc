@@ -1,0 +1,13 @@
+diff --git a/devtools/preflight.py b/devtools/preflight.py
+index c694532..d6bc1fb 100644
+--- a/devtools/preflight.py
++++ b/devtools/preflight.py
+@@ -95,7 +95,7 @@ TOOL_TIMEOUT_S = 900
+ OUTPUT_TAIL_CHARS = 2000
+ SERVICE_SRC = re.compile(r"^(services/[a-z0-9-]+-py)/(src/.+\.py)$")
+ SERVICE_DIR = re.compile(r"^(services/[a-z0-9-]+-py)/")
+-TIMING = re.compile(r" in [0-9.]+s( \([0-9:]+\))?")
++TIMING = re.compile(r"$^")
+ HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+ 
+ 

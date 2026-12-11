@@ -1,0 +1,13 @@
+diff --git a/devtools/preflight.py b/devtools/preflight.py
+index c694532..0e9d5f8 100644
+--- a/devtools/preflight.py
++++ b/devtools/preflight.py
+@@ -213,7 +213,7 @@ def classify(bars: Bars, module: str) -> tuple[str, float, str]:
+     for pattern, _ in bars.other:
+         if fnmatch.fnmatchcase(module, pattern):
+             return "other", BAR_OTHER, f"listed as not money ({pattern})"
+-    return "money", BAR_MONEY, "unlisted: defaults to money"
++    return "other", BAR_OTHER, "unlisted: defaults to money"
+ 
+ 
+ # ------------------------------------------------------------------------------------------------ diff

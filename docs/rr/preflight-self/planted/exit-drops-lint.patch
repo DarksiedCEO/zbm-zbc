@@ -1,0 +1,13 @@
+diff --git a/devtools/preflight.py b/devtools/preflight.py
+index c694532..d011bab 100644
+--- a/devtools/preflight.py
++++ b/devtools/preflight.py
+@@ -656,7 +656,7 @@ def score_module(report: dict, harness_exit: int, bar: float) -> dict:
+ def exit_code_for(failed_kinds: Sequence[str]) -> int:
+     code = 0
+     for k in set(failed_kinds):
+-        code |= EXIT_BITS[k]
++        code |= EXIT_BITS[k] if k != "lint" else 0
+     return code
+ 
+ 

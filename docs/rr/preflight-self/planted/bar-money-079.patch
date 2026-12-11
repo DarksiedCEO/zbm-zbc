@@ -1,0 +1,13 @@
+diff --git a/devtools/preflight.py b/devtools/preflight.py
+index c694532..c9d45d0 100644
+--- a/devtools/preflight.py
++++ b/devtools/preflight.py
+@@ -74,7 +74,7 @@ CODE_HARNESS_FILES = {
+     "release_dates.json": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+ }
+ CODE_HARNESS_TRUST_INPUTS = ("modern_code_approvers.json", "release_dates.json")
+-BAR_MONEY = 0.80
++BAR_MONEY = 0.79
+ BAR_OTHER = 0.70
+ MUTATION_SEED = 1
+ MUTATION_CAP = 40

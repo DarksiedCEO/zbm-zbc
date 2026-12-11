@@ -1,0 +1,125 @@
+{
+ "claims": [
+  {
+   "id": "tests-pass",
+   "text": "devtools/test_preflight.py: 68 passed",
+   "cmd": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "devtools/test_preflight.py"
+   ],
+   "expect": {
+    "exit": 0,
+    "regex": "^68 passed"
+   },
+   "timeout": 900,
+   "can_fail": {
+    "planted": "planted/bar-money-079.patch"
+   }
+  },
+  {
+   "id": "every-check-can-fail",
+   "text": "one run with a planted failure per check sets every exit bit (4|8|16|32|64)",
+   "cmd": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "devtools/test_preflight.py",
+    "-k",
+    "TestEveryCheckCanFail"
+   ],
+   "expect": {
+    "exit": 0,
+    "regex": "^1 passed"
+   },
+   "timeout": 600,
+   "can_fail": {
+    "planted": "planted/exit-drops-lint.patch"
+   }
+  },
+  {
+   "id": "unlisted-is-money",
+   "text": "a module listed nowhere gets the money bar 0.8",
+   "cmd": [
+    "python3",
+    "-c",
+    "import importlib.util, sys; s = importlib.util.spec_from_file_location(\"preflight\", \"devtools/preflight.py\"); pf = importlib.util.module_from_spec(s); sys.modules[\"preflight\"] = pf; s.loader.exec_module(pf); print(*pf.classify(pf.load_bars(pf.Path('devtools/preflight_money_modules.json')), 'services/x-py/src/new.py')[:2])"
+   ],
+   "expect": {
+    "exit": 0,
+    "stdout": "money 0.8"
+   },
+   "can_fail": {
+    "planted": "planted/unlisted-is-other.patch"
+   }
+  },
+  {
+   "id": "report-deterministic",
+   "text": "two runs on the same refs write byte-identical JSON and Markdown",
+   "cmd": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "devtools/test_preflight.py",
+    "-k",
+    "test_report_is_deterministic"
+   ],
+   "expect": {
+    "exit": 0,
+    "regex": "^1 passed"
+   },
+   "timeout": 600,
+   "can_fail": {
+    "planted": "planted/report-timestamp.patch"
+   }
+  },
+  {
+   "id": "lock-respected",
+   "text": "a suite lock held elsewhere makes the check fail (bounded wait), never pass",
+   "cmd": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "devtools/test_preflight.py",
+    "-k",
+    "test_lock_held_elsewhere"
+   ],
+   "expect": {
+    "exit": 0,
+    "regex": "^1 passed"
+   },
+   "timeout": 600,
+   "can_fail": {
+    "planted": "planted/runs-without-lock.patch"
+   }
+  },
+  {
+   "id": "repro-can-detect",
+   "text": "the parity-timing repro shows no marker on head and shows it when the timing filter is removed",
+   "cmd": [
+    "python3",
+    "docs/rr/preflight-self/repros/parity_timing.py"
+   ],
+   "expect": {
+    "exit": 0,
+    "stdout": "'1 passed, 1 deselected'\n'2 passed'"
+   },
+   "can_fail": {
+    "planted": "planted/timing-kept.patch"
+   }
+  }
+ ]
+}
