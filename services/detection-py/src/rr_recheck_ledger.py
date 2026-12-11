@@ -27,7 +27,12 @@ The original event is never rewritten; the latest version is the re-check's curr
 
 Void marker (``rr_recheck_voided``, id ``rrc.<key40>.void``, summary ``rrc2v <fix|snapshot> s=<snapshot_id>``): names
 a result event that lost its binding (below) and the voided re-check's snapshot id. It changes nothing a reader
-derives; it makes the loss explicit on the ledger for any reader that does not derive it.
+derives; it makes the loss explicit on the ledger for any reader that does not derive it. ledger-rust event ids are
+global across departments (persistence.rs ``append_event``), and this id is computable from the request ids, so a
+writer of another department can hold it first; this department never reads that holder. When the ledger answers 409
+for it and a read of this department still shows no marker, the marker is recorded under ``rrc.<key40>.void.<n32>``,
+``n32`` 32 hex of a fresh random nonce that no other writer can claim in advance. A record may carry more than one
+marker (each must match its derived void); readers treat them alike.
 
 Bindings come from ledger order only. Entries are applied in seq order, and the index learns a record ONLY by applying
 its ledger entry (a process's own writes too: read back, or, for a ledger client that cannot read, applied through
@@ -70,7 +75,8 @@ _RESULT_SUMMARY = re.compile(
 _SUPERSEDE_SUMMARY = re.compile(r"rrc2s (not_fixed|recurred) n=([1-9][0-9]{0,5}) r=([UMB]) a=(-|[0-9a-f]{12})")
 _RESULT_ID = re.compile(r"rrc\.([0-9a-f]{40})\.result")
 _VERSION_ID = re.compile(r"rrc\.([0-9a-f]{40})\.v([1-9][0-9]{0,5})")
-_VOID_ID = re.compile(r"rrc\.([0-9a-f]{40})\.void")
+_VOID_ID = re.compile(r"rrc\.([0-9a-f]{40})\.void(?:\.[0-9a-f]{32})?")
+_NONCE = re.compile(r"[0-9a-f]{32}")
 _VOID_SUMMARY = re.compile(rf"rrc2v (fix|snapshot) s=({_SID})")
 _SHA = re.compile(r"[0-9a-f]{64}")
 
@@ -209,9 +215,14 @@ def version_event_id(key40: str, n: int) -> str:
     return f"rrc.{key40}.v{n}"
 
 
-def void_event_id(key40: str) -> str:
-    """The id of a re-check's void marker."""
-    return f"rrc.{key40}.void"
+def void_event_id(key40: str, nonce: Optional[str] = None) -> str:
+    """The id of a re-check's void marker; with ``nonce`` (32 hex, random), the id used when the plain one is held
+    outside this department (module docstring)."""
+    if nonce is None:
+        return f"rrc.{key40}.void"
+    if not _NONCE.fullmatch(nonce):
+        raise ValueError("a void marker nonce is 32 lowercase hex")
+    return f"rrc.{key40}.void.{nonce}"
 
 
 def void_summary(binding: str, snapshot_id: str) -> str:
@@ -353,6 +364,13 @@ class Index:
         rec.void_marked = True
         self.unmarked.pop(key40, None)
         self.seen[event_id] = (summary, payload_sha)
+
+    def defer(self, key40: str) -> None:
+        """Move an unmarked void record to the back of the marking queue (its marker could not be written now), so
+        it never stands in front of the others."""
+        rec = self.unmarked.pop(key40, None)
+        if rec is not None:
+            self.unmarked[key40] = rec
 
     def add_version(self, key40: str, n: int, version: Version, *, summary: str) -> None:
         """Add a supersession (idempotent for the same event and content); it must be the next version."""

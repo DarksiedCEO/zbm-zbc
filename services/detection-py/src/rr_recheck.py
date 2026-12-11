@@ -88,8 +88,11 @@ at ``MAX_RECORDS_PER_CLIENT`` per client and ``MAX_RECORDS`` in all for NEW re-c
 would break idempotency): a full client gets 503 ``RECHECK_STORE_FULL`` (also after a restart, since the index is read
 back), other clients are unaffected until the global cap (void results count toward it). A void marker is best
 effort: if the losing process stops before it is recorded, the next request of this build that reads the void record
-records it (at most ``VOID_MARKS_PER_REQUEST`` per request); every reader of this build derives the void from ledger
-order with or without it. A replay after a code change that changes a result's bytes is ``RECHECK_RESULT_CONFLICT``.
+records it (at most ``VOID_MARKS_PER_REQUEST`` marker writes per request in total), whether that request is new, a
+replay or refused; a marker that cannot be written goes to the back of the queue and never blocks the others; a marker
+id held by another department (ledger event ids are global) is replaced by a random one (``rr_recheck_ledger``);
+every reader of this build derives the void from ledger order with or without it. A replay after a code change that
+changes a result's bytes is ``RECHECK_RESULT_CONFLICT``.
 A snapshot taken at or before the fix was applied is not refused: it is ``inconclusive`` ``snapshot_not_after_fix``
 (rule 1). Times later than now + 60 s (``CLOCK_SKEW``) are refused at
 parsing (the one clock read, in the request models; ``evaluate`` itself reads none). RR-P1
@@ -102,7 +105,9 @@ not hold abandoned checkouts (ADR 0020 translate coverage), so on a live snapsho
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+import secrets
 import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -909,10 +914,24 @@ class RecheckService:
         """(result, replayed). Raises RecheckError on a refusal; nothing is stored unless the ledger recorded it.
         ``held`` is the store connector's held snapshot (``bind_to_held``): a NEW re-check whose snapshot carries a
         catalog must be on that snapshot, with that content; without ``held`` such a re-check is refused. A replay
-        of a recorded request (same request hash, so the same snapshot content) is answered as recorded."""
+        of a recorded request (same request hash, so the same snapshot content) is answered as recorded.
+
+        Every request that read the ledger records the void markers it found missing before it answers, whatever
+        the answer (a new result, a replay, a refusal): a reader that does not derive void from ledger order (an
+        older build sharing the ledger) learns it only from the marker. Each marker is read back (``_learn``)."""
         _check_references(req)
         ids = _Ids.of(req)
         self._sync()
+        try:
+            out = self._run_read(req, ids, held)
+        except RecheckError:
+            self._mark_voids()
+            raise
+        self._mark_voids()
+        return out
+
+    def _run_read(self, req: RecheckRequest, ids: _Ids, held: Optional[HeldStore]) -> tuple[dict, bool]:
+        """``run`` once the ledger is read: replay, refusal or a new re-check."""
         with self._lock:
             known = ids.key40 in self._index.records
         if not known:
@@ -929,8 +948,7 @@ class RecheckService:
                 self._admit(ids, new=rec is None)
                 history = self._history(ids.fix_key, ids.key40)
         if rec is not None and rec.void is not None:
-            self._mark_voids()
-            raise _void_error(rec.void)
+            raise _void_error(rec.void)             # run() records missing void markers before it answers
         try:
             if rec is not None:
                 return self._replay(req, ids), True
@@ -1057,7 +1075,6 @@ class RecheckService:
                                "read back as recorded; no result is given, retry the same request")
         with self._lock:
             self._cache[ids.key40] = (event_id, _canonical(result))
-        self._mark_voids()
         self._reconcile(ids.fix_key, strict=False)
         if still_held is not None:
             still_held("after")
@@ -1065,13 +1082,12 @@ class RecheckService:
 
     def _recorded(self, ids: _Ids) -> Optional[rl.Record]:
         """This re-check's record as the ledger order decides it: None if absent; 409 for another request's record
-        or a void one (its void marker recorded first, best effort)."""
+        or a void one (run() records its void marker before it answers, best effort)."""
         with self._lock:
             rec = self._index.records.get(ids.key40)
             if rec is not None:
                 _same_request(rec, ids)
         if rec is not None and rec.void is not None:
-            self._mark_voids()
             raise _void_error(rec.void)
         return rec
 
@@ -1094,22 +1110,69 @@ class RecheckService:
                                    "recorded; no result is given") from None
 
     def _mark_voids(self) -> None:
-        """Best effort: record the void marker of void results that have none yet (at most VOID_MARKS_PER_REQUEST).
-        A failure changes no answer: every reader of this build derives void from ledger order; a later request
-        retries."""
+        """Best effort: record the void marker of void results that have none yet, with at most
+        VOID_MARKS_PER_REQUEST marker writes (``run`` calls this once per request). A failure changes no answer:
+        every reader of this build derives void from ledger order; a later request retries.
+
+        A record whose marker is not written now moves to the back of the queue (``Index.defer``), so no single
+        record stops the others. The two failures differ: LedgerConflict (409) is about one id, which the ledger
+        holds with other content. If a read of this department still shows no marker for the record, the holder is
+        outside rr_recheck (event ids are global, and this department never reads it), so the marker is recorded
+        under a fresh random id instead (``rr_recheck_ledger.void_event_id``) and the loop goes on. A write the
+        ledger did not record, or one not read back (RecheckError), means the ledger is not taking writes now: stop."""
+        budget = VOID_MARKS_PER_REQUEST
         with self._lock:
-            todo = list(self._index.unmarked.values())[:VOID_MARKS_PER_REQUEST]
-        for rec in todo:
-            f, first = rec.facts, rec.versions[0]
-            payload = {"agent_id": AGENT_ID, "recheck_id": "rrc-" + f.key40[:32], "finding_id": f.subject_id,
-                       "snapshot_id": f.snapshot_id, "voided_event_id": first.event_id,
-                       "voided_payload_sha256": first.payload_sha256, "lost_binding": rec.void, "rule": VOID_RULE}
-            event_id, summary = rl.void_event_id(f.key40), rl.void_summary(rec.void, f.snapshot_id)
-            try:
-                self.ledger.record(event_id, rl.EVENT_VOIDED, f.subject_id, payload, summary)
-                self._learn(event_id, rl.EVENT_VOIDED, f.subject_id, payload, summary)
-            except (LedgerNotRecorded, RecheckError):
+            todo = list(itertools.islice(self._index.unmarked, VOID_MARKS_PER_REQUEST))
+        for key40 in todo:
+            if budget == 0:
                 return
+            with self._lock:
+                rec = self._index.unmarked.get(key40)
+            if rec is None:
+                continue            # marked since (read back with an earlier marker)
+            budget -= 1
+            try:
+                self._write_void_marker(rec, None)
+                continue
+            except LedgerConflict:
+                pass
+            except (LedgerNotRecorded, RecheckError):
+                self._defer(key40)
+                return
+            try:
+                self._sync(after_write=True)
+            except RecheckError:
+                self._defer(key40)
+                return
+            with self._lock:
+                held_outside = key40 in self._index.unmarked
+            if not held_outside:
+                continue            # the holder is this record's marker (another process or build wrote it)
+            if budget == 0:
+                self._defer(key40)
+                return
+            budget -= 1
+            try:
+                self._write_void_marker(rec, secrets.token_hex(16))
+            except LedgerConflict:
+                self._defer(key40)
+            except (LedgerNotRecorded, RecheckError):
+                self._defer(key40)
+                return
+
+    def _write_void_marker(self, rec: rl.Record, nonce: Optional[str]) -> None:
+        """Record one void marker (under the plain id, or the random one) and read it back."""
+        f, first = rec.facts, rec.versions[0]
+        payload = {"agent_id": AGENT_ID, "recheck_id": "rrc-" + f.key40[:32], "finding_id": f.subject_id,
+                   "snapshot_id": f.snapshot_id, "voided_event_id": first.event_id,
+                   "voided_payload_sha256": first.payload_sha256, "lost_binding": rec.void, "rule": VOID_RULE}
+        event_id, summary = rl.void_event_id(f.key40, nonce), rl.void_summary(rec.void, f.snapshot_id)
+        self.ledger.record(event_id, rl.EVENT_VOIDED, f.subject_id, payload, summary)
+        self._learn(event_id, rl.EVENT_VOIDED, f.subject_id, payload, summary)
+
+    def _defer(self, key40: str) -> None:
+        with self._lock:
+            self._index.defer(key40)
 
     def _replay(self, req: RecheckRequest, ids: _Ids) -> dict:
         """The stored result of this exact request, recomputed and checked against the ledger: the payload hash of

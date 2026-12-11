@@ -47,7 +47,7 @@ from _recheck_fx import (
     revenue,
     snapshot,
 )
-from _store_fakes import MemoryLedger
+from _store_fakes import MemoryLedger as _StoreMemoryLedger
 from conftest import TEST_SERVICE_TOKEN
 from store_connector.config import Secret
 from store_connector.ledger import HttpLedger, LedgerConflict, LedgerNotRecorded, payload_sha256
@@ -58,6 +58,18 @@ PAYLOAD_SHA = "9" * 64
 
 
 # ------------------------------------------------------------------ doubles and helpers
+class MemoryLedger(_StoreMemoryLedger):
+    """The tests' memory ledger with department=rr_recheck.DEPARTMENT, as api.py builds the re-check's real client
+    (``ledger_from_env(department=rr_recheck.DEPARTMENT)``). Where the shared fake reads back (``read_events``, added
+    by Lane B), its entries then carry the re-check's department; here it cannot read and nothing changes
+    (integration-5 finding X1)."""
+
+    def __init__(self, fail_types: tuple = (), department: str = rr_recheck.DEPARTMENT) -> None:
+        # integration-7: integration-6 (94168ed) passes department=rr_recheck.DEPARTMENT at each call site; Lane C
+        # (a69f86b) makes it this class's default. Both kept: same department either way.
+        super().__init__(fail_types, department)
+
+
 class ListLedger:
     """ledger-rust's event and entries contract in process (as tests/_ledger_standin.py, without HTTP): the same
     event id with the same content is accepted again, with other content it is LedgerConflict; ``read_events`` gives
