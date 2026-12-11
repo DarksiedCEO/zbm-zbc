@@ -96,6 +96,23 @@ if ORDERS_QUERY.count(_ORDER_NODE_HEAD) != 1:
     raise RuntimeError("ORDERS_QUERY no longer has exactly one order node selection")
 ORDERS_QUERY_SHIPPING_FEE = ORDERS_QUERY.replace(_ORDER_NODE_HEAD, _ORDER_NODE_HEAD + _SHIP_FEE_FIELDS, 1)
 
+# Lane I customer matching (Andre's approval, Dec 9 2026): the SAME orders query plus ``customer { id }`` and nothing
+# else, sent only when the payment checks AND their customer-matching switch are on (service.py). Off, ORDERS_QUERY is
+# sent, byte for byte as before. The id is compared at the read only (store_connector/payments.py) and never kept.
+# Field shape (Order.customer: Customer, nullable; Customer.id: ID, a "gid://shopify/Customer/<n>" global id) and the
+# protected-customer-data access it needs: unverified, needs a docs check.
+CUSTOMER_ID_SELECTION = "customer { id } "
+ORDERS_QUERY_WITH_CUSTOMER = ORDERS_QUERY.replace("displayFinancialStatus ",
+                                                  "displayFinancialStatus " + CUSTOMER_ID_SELECTION, 1)
+assert ORDERS_QUERY_WITH_CUSTOMER.count(CUSTOMER_ID_SELECTION) == 1
+
+# Integration-7 (Lane N x Lane I): both switches on -> the shipping-fee query plus the same ``customer { id }`` and
+# nothing else. Either switch off, the query sent is exactly that lane's own (ORDERS_QUERY_SHIPPING_FEE or
+# ORDERS_QUERY_WITH_CUSTOMER). A refused customer form falls back to ORDERS_QUERY_SHIPPING_FEE (shopify_client).
+ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER = ORDERS_QUERY_SHIPPING_FEE.replace(
+    "displayFinancialStatus ", "displayFinancialStatus " + CUSTOMER_ID_SELECTION, 1)
+assert ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER.count(CUSTOMER_ID_SELECTION) == 1
+
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
 FORBIDDEN_FIELDS = ("email", "phone", "customer", "billingAddress", "shippingAddress", "displayAddress", "firstName",
                     "lastName", "note", "clientIp", "customAttributes", "name")
@@ -228,6 +245,25 @@ class OrderNodeShipFee(OrderNode):
     shippingLines: ShippingLines
 
 
+class CustomerRef(_Node):
+    """Order.customer with only its id (customer matching switch on). The id is never shown: hidden from repr, and a
+    parse failure becomes STORE_RESPONSE_INVALID without the input (shopify_client)."""
+    id: str = Field(pattern=r"^gid://shopify/Customer/[0-9]{1,20}$", max_length=64, repr=False)
+
+
+class OrderNodeWithCustomer(OrderNode):
+    # Present in every node of the customer query; null when the order has no customer (e.g. a guest checkout).
+    customer: Optional[CustomerRef]
+
+
+
+class OrderNodeShipFeeWithCustomer(OrderNodeShipFee):
+    """An order read with ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER (both switches on): Lane N's node plus the customer
+    reference, nothing else."""
+
+    customer: Optional[CustomerRef]
+
+
 class OrdersPageInfo(_Node):
     hasNextPage: bool
     endCursor: Optional[str] = Field(default=None, max_length=1024)
@@ -251,6 +287,27 @@ class OrdersDataShipFee(_Node):
     """The answer to ORDERS_QUERY_SHIPPING_FEE."""
 
     orders: OrdersConnectionShipFee
+
+
+class OrdersConnectionWithCustomer(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[OrderNodeWithCustomer] = Field(max_length=250)
+
+
+class OrdersDataWithCustomer(_Node):
+    orders: OrdersConnectionWithCustomer
+
+
+
+class OrdersConnectionShipFeeWithCustomer(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[OrderNodeShipFeeWithCustomer] = Field(max_length=250)
+
+
+class OrdersDataShipFeeWithCustomer(_Node):
+    """The answer to ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER."""
+
+    orders: OrdersConnectionShipFeeWithCustomer
 
 
 class AccessScope(_Node):

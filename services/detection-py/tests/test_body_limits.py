@@ -179,9 +179,13 @@ def worst_item(field: str) -> dict:
                 "shipping_lines": [{"code": s(64), "original_usd": big, "charged_usd": big}] * 5,
                 "presentment_currency": "EUR", "total_shop_usd": big, "total_presentment": "1" * 15 + "." + "1" * 6}
     if field == "payments":
-        # Lane I (docs/rr/failed-payments.md): the longest legal record has a figure (the longest basis has none)
+        # Lane I (docs/rr/failed-payments.md): the longest legal record has a figure (the longest basis has none).
+        # Re-pinned (Q-I6 item 5, Andre approved Dec 9 2026): plus the longest intent_role, an items key and 50
+        # distinct sorted sku keys (AEGIS r1/r2), and shared_item_paid_at (AEGIS r3 F2), every key the record holds.
         return {"order_id": ident(L.ID_MAX_CHARS), "placed_at": DT, "financial_status": "partially_paid",
-                "amount_basis": "exact", "merchandise_net_usd": "999999999999999.99", "same_items_paid_at": DT2}
+                "amount_basis": "exact", "merchandise_net_usd": "999999999999999.99", "same_items_paid_at": DT2,
+                "intent_role": "completed_by_paid", "items_key": "a" * 24,
+                "sku_keys": [f"{k:024x}" for k in range(L.MAX_LINE_ITEMS_PER_ORDER)], "shared_item_paid_at": DT2}
     if field == "findings":
         agent, entity, period = ident(L.AGENT_ID_MAX_CHARS), ident(L.ID_MAX_CHARS), ident(L.PERIOD_LABEL_MAX_CHARS)
         return {"finding_id": compute_finding_id(TENANT_WORST, agent, "contract_term", entity, period),

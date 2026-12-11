@@ -62,6 +62,15 @@ already read are also turned into payment-state records (``store_connector.payme
 ``payments`` list, the coverage note a ``payments`` count object and ``failed-payments-v1`` as covered. Off, the
 snapshot is exactly as before.
 
+Customer matching for the payment checks (Andre's approval, Dec 9 2026): only when the service was ALSO built with
+``payment_customer_matching_enabled`` (environment ``RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED=1``; default off; it
+does nothing while the payment checks are off). The orders query then adds ``customer { id }`` and nothing else; the id
+is compared during translation only, so a paid order completes only the same customer's attempt, and is never kept
+(store_connector/payments.py). Off, every request body, the snapshot, the status and the ledger records are exactly as
+before. If Shopify refuses the customer field (an error answer to the customer form: unverified, needs a docs check
+which), the read goes on with the plain query, no customer is compared for that read, and the payment counts carry
+``customer_matching_not_covered`` with a fixed reason code (the report lists customer matching NOT COVERED).
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
 personal in them) and are lost on restart.
@@ -99,6 +108,8 @@ from .coupons import translate_coupon_uses
 from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .payments import AGENT_ID as PAYMENTS_AGENT_ID
 from .payments import COVERAGE_WHY as PAYMENTS_COVERAGE_WHY
+from .payments import COVERAGE_WHY_CUSTOMER as PAYMENTS_COVERAGE_WHY_CUSTOMER
+from .payments import COVERAGE_WHY_CUSTOMER_REFUSED as PAYMENTS_COVERAGE_WHY_CUSTOMER_REFUSED
 from .payments import translate_payments
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
@@ -153,11 +164,28 @@ def shipping_fee_checks_enabled(env) -> bool:
 
 
 PAYMENT_CHECKS_ENV = "RR_STORE_PAYMENT_CHECKS_ENABLED"
+PAYMENT_CUSTOMER_MATCHING_ENV = "RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED"
+CUSTOMER_DATA_NONE = "none collected: no customer, name, email, phone, address or IP was requested"
+CUSTOMER_DATA_ID_ONLY = ("customer id only (Order.customer.id), compared during the read to match paid orders to the "
+                         "same customer's attempts, then dropped: not kept in the snapshot, the ledger or the "
+                         "findings; "
+                         "no name, email, phone, address or IP was requested")
+# Customer matching on, but Shopify refused the customer field during the read (shopify_client._FormRefused).
+CUSTOMER_DATA_ID_REFUSED = ("customer id (Order.customer.id) asked for, but Shopify refused it during the read, so no "
+                            "customer was compared; any id received before the refusal was dropped unused: not kept "
+                            "in the snapshot, the ledger or the findings; no name, email, phone, address or IP was "
+                            "requested")
 
 
 def payment_checks_enabled(env) -> bool:
     """The switch for the failed-payments check's snapshot records. Anything but exactly "1" is off."""
     return (env.get(PAYMENT_CHECKS_ENV) or "").strip() == "1"
+
+
+def payment_customer_matching_enabled(env) -> bool:
+    """The customer-matching switch of the payment checks. Anything but exactly "1" is off: unset, "", "0", "false",
+    and also " 1" or "1\n" (no whitespace is stripped, unlike the payment switch: when in doubt the id is not read)."""
+    return env.get(PAYMENT_CUSTOMER_MATCHING_ENV) == "1"
 
 
 @dataclass(frozen=True)
@@ -206,7 +234,8 @@ class StoreService:
                  max_concurrent_syncs: int = DEFAULT_MAX_CONCURRENT_SYNCS, compliance=None,
                  catalog_reads_enabled: bool = False, refund_checks_enabled: bool = False,
                  coupon_checks_enabled: bool = False, revenue_anomaly_checks_enabled: bool = False,
-                 shipping_fee_checks_enabled: bool = False, payment_checks_enabled: bool = False):
+                 shipping_fee_checks_enabled: bool = False, payment_checks_enabled: bool = False,
+                 payment_customer_matching_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         self._connections_file = connections_file
@@ -240,6 +269,8 @@ class StoreService:
         self._ship_fee_enabled = shipping_fee_checks_enabled
         # docs/rr/failed-payments.md: payment-state records in the snapshot (default off)
         self._payments_enabled = payment_checks_enabled
+        # Lane I customer matching: Order.customer.id read only when this AND the payment checks are on (default off)
+        self._customer_matching = payment_checks_enabled and payment_customer_matching_enabled
 
     def __repr__(self) -> str:
         return "StoreService()"
@@ -265,7 +296,8 @@ class StoreService:
                    coupon_checks_enabled=coupon_checks_enabled(env),
                    revenue_anomaly_checks_enabled=revenue_anomaly_checks_enabled(env),
                    shipping_fee_checks_enabled=shipping_fee_checks_enabled(env),
-                   payment_checks_enabled=payment_checks_enabled(env))
+                   payment_checks_enabled=payment_checks_enabled(env),
+                   payment_customer_matching_enabled=payment_customer_matching_enabled(env))
 
     # ---- checks that never leave the process ---------------------------------------------------------------
 
@@ -313,6 +345,8 @@ class StoreService:
             result["shipping_fee_checks"] = True
         if self._payments_enabled:
             result["payment_checks"] = True     # off: the status is exactly what it was before Lane I (AEGIS r1)
+        if self._customer_matching:
+            result["payment_customer_matching"] = True  # off: absent
         return result
 
     @property
@@ -419,36 +453,19 @@ class StoreService:
         session = ShopifySession(conn.shop, deadline_s=self._deadline, transport=self._transport,
                                  monotonic=self._mono, sleep=self._sleep, resolve=self._resolve,
                                  dns_gate=self._dns_gate, kill_check=self.killed, catalog_reads=with_catalog)
+        failure: Optional[str] = None
         try:
-            if isinstance(cred, StaticTokenRef):
-                session.use_static_token(secrets_held[0])
-            else:
-                session.exchange_client_credentials(secrets_held[0], secrets_held[1])
-            session.preflight()
-            ship_fee_on = self._ship_fee_on(conn)
-            read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
-                                       max_orders=conn.budget.max_orders,
-                                       max_cost_points=conn.budget.max_cost_points,
-                                       shipping_fee=ship_fee_on)
-            orders, counts = translate(read.orders)
-            catalog = catalog_counts = None
-            if with_catalog:
-                cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
-                                             max_menus=MAX_CATALOG_MENUS, max_cost_points=conn.budget.max_cost_points)
-                catalog, catalog_counts = translate_catalog(cread)
-            refunds = translate_refunds(read.orders) if self._refunds_enabled else None
-            coupons = translate_coupon_uses(read.orders, orders) if self._coupons_enabled else None
-            revenue = self._revenue(conn, now, read) if self._revenue_enabled else None
-            ship_fee = translate_shipping_fee(read.orders) if ship_fee_on else None
-            payments = translate_payments(read.orders) if self._payments_enabled else None
-            snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
-                               revenue, ship_fee, payments)
+            snap, counts, truncated_by, payments, extra = self._read(conn, now, secrets_held, session, with_catalog)
         except StoreError as e:
-            self._record_failed(sync_id, conn, e.code, session)
-            raise
-        except Exception:
-            self._record_failed(sync_id, conn, "STORE_RESPONSE_INVALID", session)
-            raise StoreError("STORE_RESPONSE_INVALID") from None
+            failure = e.code
+        except Exception:  # noqa: BLE001 - anything else from the read is a malformed answer
+            failure = "STORE_RESPONSE_INVALID"
+        if failure is not None:
+            # A NEW error, raised outside the except block: no __cause__ / __context__, and no frame of the read on its
+            # traceback, so nothing the read held (a customer id, a response's text) is reachable from what sync
+            # raises (rt-gremlin, Dec 11 2026: re-raising the client's error kept the pydantic error as __context__).
+            self._record_failed(sync_id, conn, failure, session)
+            raise StoreError(failure)
         if not self._registration_unchanged(conn):
             # AEGIS M1: re-registered (another shop, credential or approval) or deregistered while reading
             self._record_failed(sync_id, conn, "STORE_REGISTRATION_CHANGED", session)
@@ -458,17 +475,9 @@ class StoreService:
                 "orders_read": counts["orders_read"], "orders_analysed": counts["orders_analysed"],
                 "requests": st.requests, "pages": st.pages, "cost_points": round(st.cost_points, 2),
                 "throttle_waits": st.throttle_waits, "granted_scopes": st.granted_scopes,
-                "truncated_by": read.truncated_by}
-        if catalog_counts is not None:
-            done["catalog"] = catalog_counts
-        if snap.refund_counts is not None:
-            done["refunds"] = snap.refund_counts
-        if coupons is not None:
-            done["coupon_uses"] = coupons[1]
-        if revenue is not None:
-            done["revenue"] = revenue[1]
-        if ship_fee is not None:
-            done["shipping_fee"] = ship_fee[1]
+                "truncated_by": truncated_by}
+        # catalog, refunds, coupon_uses, revenue, shipping_fee: present only for the checks switched on (as before)
+        done.update(extra)
         if payments is not None:
             done["payments"] = payments[1]
         try:
@@ -490,15 +499,63 @@ class StoreService:
             raise StoreError("STORE_REGISTRATION_CHANGED")
         return {"client_id": conn.client_id, "sync_id": sync_id, "snapshot_id": snap.snapshot_id,
                 "orders_read": counts["orders_read"], "orders_analysed": counts["orders_analysed"],
-                "orders_excluded": counts["orders_excluded"], "truncated_by": read.truncated_by,
+                "orders_excluded": counts["orders_excluded"], "truncated_by": truncated_by,
                 "pages": st.pages, "cost_points": round(st.cost_points, 2), "throttle_waits": st.throttle_waits,
-                **({"catalog": catalog_counts} if catalog_counts is not None else {})}
+                **({"catalog": extra["catalog"]} if "catalog" in extra else {})}
 
     def _ship_fee_on(self, conn: Connection) -> bool:
         """Both switches: the environment, and at least one shipping-fee rule configured for this client (no rule, no
         reason to read the extra fields)."""
         return self._ship_fee_enabled and conn.shipping_fee_rules is not None and bool(
             conn.shipping_fee_rules.configured())
+
+    def _read(self, conn: Connection, now: datetime, secrets_held: tuple, session: ShopifySession,
+              with_catalog: bool) -> tuple[Snapshot, dict, Optional[str], Optional[tuple[list, dict]], dict]:
+        """Token, preflight, the orders pages (and the catalog, switch on), translation and the snapshot:
+        (snapshot, counts, truncated_by, payments, extra). ``extra`` holds the switched-on checks' counts for the
+        completion record, in the order they were always written (catalog, refunds, coupon_uses, revenue,
+        shipping_fee). The nodes read (with a customer id, switch on) live only in this frame."""
+        if isinstance(conn.credential, StaticTokenRef):
+            session.use_static_token(secrets_held[0])
+        else:
+            session.exchange_client_credentials(secrets_held[0], secrets_held[1])
+        session.preflight()
+        ship_fee_on = self._ship_fee_on(conn)
+        read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
+                                   max_orders=conn.budget.max_orders,
+                                   max_cost_points=conn.budget.max_cost_points,
+                                   shipping_fee=ship_fee_on,
+                                   **({"with_customer": True} if self._customer_matching else {}))
+        orders, counts = translate(read.orders)
+        catalog = catalog_counts = None
+        if with_catalog:
+            cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
+                                         max_menus=MAX_CATALOG_MENUS, max_cost_points=conn.budget.max_cost_points)
+            catalog, catalog_counts = translate_catalog(cread)
+        refunds = translate_refunds(read.orders) if self._refunds_enabled else None
+        coupons = translate_coupon_uses(read.orders, orders) if self._coupons_enabled else None
+        revenue = self._revenue(conn, now, read) if self._revenue_enabled else None
+        ship_fee = translate_shipping_fee(read.orders) if ship_fee_on else None
+        # Customer matching: only when the read kept the customer form on every page (a refused form: no compare)
+        compare = self._customer_matching and read.customer_form_refused is None
+        payments = (translate_payments(read.orders, **({"customers": True} if compare else {}))
+                    if self._payments_enabled else None)
+        if payments is not None and read.customer_form_refused is not None:
+            payments[1]["customer_matching_not_covered"] = read.customer_form_refused
+        snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
+                           revenue, ship_fee, payments)
+        extra: dict = {}
+        if catalog_counts is not None:
+            extra["catalog"] = catalog_counts
+        if snap.refund_counts is not None:
+            extra["refunds"] = snap.refund_counts
+        if coupons is not None:
+            extra["coupon_uses"] = coupons[1]
+        if revenue is not None:
+            extra["revenue"] = revenue[1]
+        if ship_fee is not None:
+            extra["shipping_fee"] = ship_fee[1]
+        return snap, counts, read.truncated_by, payments, extra
 
     def _record_failed(self, sync_id: str, conn: Connection, code: str, session: ShopifySession) -> None:
         payload = {"sync_id": sync_id, "client_id": conn.client_id, "reason": code,
@@ -544,10 +601,13 @@ class StoreService:
             "oldest_order_analysed": min(created).isoformat() if created else None,
             "newest_order_analysed": max(created).isoformat() if created else None,
         }
+        refused = getattr(read, "customer_form_refused", None)
+        customer_data = (CUSTOMER_DATA_NONE if not self._customer_matching
+                         else CUSTOMER_DATA_ID_REFUSED if refused is not None else CUSTOMER_DATA_ID_ONLY)
         agents = agent_coverage()
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agents,
-                    "customer_data": "none collected: no customer, name, email, phone, address or IP was requested"}
+                    "customer_data": customer_data}
         hashed_extra: dict = {}
         if catalog is not None:
             complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete
@@ -578,7 +638,10 @@ class StoreService:
             hashed_extra["shipping_fee_rules"] = rules.model_dump(mode="json")
         if payments is not None:
             payment_records, payment_counts = payments
-            coverage["agents"][PAYMENTS_AGENT_ID] = {"covered": True, "why": PAYMENTS_COVERAGE_WHY}
+            why = (PAYMENTS_COVERAGE_WHY if not self._customer_matching
+                   else PAYMENTS_COVERAGE_WHY_CUSTOMER_REFUSED if refused is not None
+                   else PAYMENTS_COVERAGE_WHY_CUSTOMER)
+            coverage["agents"][PAYMENTS_AGENT_ID] = {"covered": True, "why": why}
             coverage["payments"] = payment_counts
             hashed_extra["payments"] = [r.model_dump(mode="json") for r in payment_records]
         order_json = [o.model_dump(mode="json") for o in orders]

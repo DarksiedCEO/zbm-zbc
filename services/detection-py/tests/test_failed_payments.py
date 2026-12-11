@@ -150,7 +150,13 @@ def test_same_items_paid_at_is_the_earliest_later_completed_order():
         order(9, status="PENDING", lines=a, created=base, more_lines=True),                 # no signature
     ]
     recs = {r.order_id: r for r in translate_payments(_nodes(nodes))[0]}
-    assert recs["shopify-order-5001"].same_items_paid_at == base + timedelta(days=6)
+    # Re-pinned (Q-I6 item 1, Andre approved Dec 9 2026; hand-derived from docs/rr/failed-payments.md "Purchase
+    # intents" item 2 with the AEGIS r3 F3 read window of 30 days): 5002 PAID is before 5001 (matches nothing),
+    # 5003 is a test and 5004 a cancelled order (not paid orders), 5005 has another unit price (other items), 5006 is
+    # fully REFUNDED (completes nothing); 5007 PAID, same items, 9 days after 5001 is inside the read's 30-day match
+    # window, so it is matched: base + 9 d. (The check counts it as completed only inside its own grouping window,
+    # 7 days by default, so under default rules 5001 is still reported.) Q-I6's "None" was the 7-day read window.
+    assert recs["shopify-order-5001"].same_items_paid_at == base + timedelta(days=9)
     assert recs["shopify-order-5008"].same_items_paid_at is None
     assert recs["shopify-order-5009"].same_items_paid_at is None
 
@@ -201,7 +207,9 @@ def test_switch_off_keeps_the_snapshot_exactly_as_before(tmp_path):
     snap = json.loads(off.snapshot("acme"))
     assert set(snap) == {"client_id", "snapshot_id", "data_source", "orders", "coverage"}
     assert "payments" not in snap["coverage"] and fp.AGENT_ID not in snap["coverage"]["agents"]
-    assert off.status("acme")["payment_checks"] is False
+    # Re-pinned (Q-I6 item 2, Andre approved Dec 9 2026): off, the key is absent and the status equals main's
+    # (docs/rr/failed-payments.md, AEGIS round 1 item 4).
+    assert "payment_checks" not in off.status("acme")
 
 
 def test_switch_on_adds_records_counts_and_coverage(tmp_path):
@@ -216,9 +224,11 @@ def test_switch_on_adds_records_counts_and_coverage(tmp_path):
     assert out["snapshot_id"] == snap["snapshot_id"]
     done = [e for e in on._ledger.events if e["event_type"] == "rr_store_read_completed"]
     assert done[0]["payload"]["payments"]["orders_checked"] == 12
+    # Re-pinned (Q-I6 item 3, Andre approved Dec 9 2026): the record keys docs/rr/failed-payments.md "The snapshot
+    # record" lists: intent_role, items_key, sku_keys (AEGIS r1/r2) and shared_item_paid_at (AEGIS r3 F2).
     for rec in snap["payments"]:
         assert set(rec) == {"order_id", "placed_at", "financial_status", "amount_basis", "merchandise_net_usd",
-                            "same_items_paid_at"}
+                            "same_items_paid_at", "intent_role", "items_key", "sku_keys", "shared_item_paid_at"}
 
 
 # ---- the route and the end-to-end path ---------------------------------------------------------------------
@@ -273,12 +283,14 @@ def test_planted_store_end_to_end_finds_every_planted_case_with_evidence(client,
     assert all(f["leak_category"] == "failed_payment" for f in mine)
     rep = rr_report.build_report(scan)
     row = next(a for a in rep["agents"] if a["agent_id"] == fp.AGENT_ID)
-    assert row["covered"] and row["findings"] == 7
-    assert row["observed_usd_in_window"] == "150.00" and row["estimated_usd_in_window"] is None
+    # Re-pinned (Q-I6 item 4, Andre approved Dec 9 2026; hand derivation in the fixture's "note" field): 6 findings,
+    # $90.00 OBSERVED (5101 only), 5 without a figure.
+    assert row["covered"] and row["findings"] == 6
+    assert row["observed_usd_in_window"] == "90.00" and row["estimated_usd_in_window"] is None
     assert row["findings_without_figure"] == 5
     assert not [p for p in rep["projections"] if p["agent_id"] == fp.AGENT_ID]
     md = rr_report.render_markdown(rep)
-    assert "| Failed and unpaid payments | yes | 7 | $150.00 | — | — |" in md
+    assert "| Failed and unpaid payments | yes | 6 | $90.00 | — | — |" in md
     assert "### Failed and unpaid payments — order `shopify-order-5101`" in md
     assert "**$90.00** · evidence OBSERVED · labels observed/medium · quotable" in md
     assert "The failed-payment check read 12 orders whose payment had not completed" in md

@@ -9,6 +9,10 @@ refunded order completes nothing; an authorization older than ``authorized_obser
 its finding but loses its figure. AEGIS round 2 (80ea519) reversed three round-1 rules these tests had pinned
 (reporting by the latest attempt, a paid order before the failure completing it, one paid order completing a whole
 intent); those tests now pin the round-2 rules and say so. Round-2 cases: test_failed_payments_aegis_r2.py.
+AEGIS round 3 (09284a8; Andre's ruling Dec 9 2026): a paid or partly paid order that may share an item with an
+attempt inside the grouping window, before or after it, lowers that attempt's figure to ESTIMATED "maybe paid"
+(fp_auth_maybe_paid). Six tests below that pinned OBSERVED next to such a paid order were re-derived by hand under that
+rule; each says so ("AEGIS r3 F2"). Round-3 cases: test_failed_payments_aegis_r3.py.
 """
 
 from __future__ import annotations
@@ -168,7 +172,10 @@ def test_a_paid_order_before_the_failed_one_completes_nothing(client, tmp_path, 
     orders = [order(2, lines=CART, status="AUTHORIZED", created=d(4)),
               order(1, lines=CART, status="PAID", created=d(5))]
     snap, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5002", "OBSERVED", "120.00")]
+    # AEGIS r3 F2: still completes nothing (no match: the paid order is before), but PAID 5001 shares CAT-TREE one
+    # day before 5002 (|d5 - d4| = 1 <= 7, the grouping window), so 5002's $120 is ESTIMATED "maybe paid".
+    assert summary(findings) == [("shopify-order-5002", "ESTIMATED", "120.00")]
+    assert findings[0]["methodology_id"] == "fp_auth_maybe_paid"
     assert snap["payments"][0]["same_items_paid_at"] is None
 
 
@@ -180,7 +187,9 @@ def test_one_paid_order_completes_only_the_attempt_nearest_before_it(client, tmp
               order(2, lines=CART, status="PAID", created=d(10)),       # 6 days after 5001, 3 days before 5003
               order(3, lines=CART, status="AUTHORIZED", created=d(7))]  # 9 days after 5001: a separate intent
     snap, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5003", "OBSERVED", "120.00")]
+    # AEGIS r3 F2: 5002 completes 5001 (6 days, nearest before it) and not 5003; but PAID 5002 shares CAT-TREE 3 days
+    # before 5003 (|d10 - d7| = 3 <= 7), so 5003's $120 (7 days old: capturable, inclusive) is ESTIMATED.
+    assert summary(findings) == [("shopify-order-5003", "ESTIMATED", "120.00")]
     assert roles(snap) == {"shopify-order-5001": "completed_by_paid", "shopify-order-5003": "open"}
 
 
@@ -189,8 +198,9 @@ def test_a_tie_goes_to_the_intent_before_the_paid_order(client, tmp_path, monkey
               order(2, lines=CART, status="PAID", created=d(10)),
               order(3, lines=CART, status="AUTHORIZED", created=d(5))]
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5003", "OBSERVED", "120.00")]
-    assert row["observed_usd_in_window"] == "120.00"
+    # AEGIS r3 F2: 5002 completes 5001 (5 days); PAID 5002 is 5 days before 5003 (<= 7), so 5003 is ESTIMATED $120.
+    assert summary(findings) == [("shopify-order-5003", "ESTIMATED", "120.00")]
+    assert row["observed_usd_in_window"] is None and row["estimated_usd_in_window"] == "120.00"
 
 
 def test_two_paid_orders_after_one_attempt_complete_only_that_attempt(client, tmp_path, monkeypatch):
@@ -200,8 +210,9 @@ def test_two_paid_orders_after_one_attempt_complete_only_that_attempt(client, tm
               order(3, lines=CART, status="AUTHORIZED", created=d(5))]
     _, findings, _ = run(client, tmp_path, monkeypatch, orders)
     # AEGIS r2 item 3: both paid orders come after 5001; the second has no unmatched attempt before it, and 5003
-    # (created after both) is not completed by either.
-    assert summary(findings) == [("shopify-order-5003", "OBSERVED", "120.00")]
+    # (created after both) is not completed by either. AEGIS r3 F2: the nearest of them to 5003 (PARTIALLY_REFUNDED
+    # 5004, 4 days before; 5002 is 5) shares CAT-TREE inside 7 days, so 5003's $120 is ESTIMATED.
+    assert summary(findings) == [("shopify-order-5003", "ESTIMATED", "120.00")]
 
 
 # ---- item 3b: quantities summed per (sku, unit price, currency) -----------------------------------------------
@@ -219,7 +230,9 @@ def test_c4_a_paid_reorder_split_over_two_lines_is_the_same_items(client, tmp_pa
     orders = [order(2, lines=other_price, status="PAID", created=d(4)),
               order(1, lines=two, status="AUTHORIZED", created=d(5))]
     _, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "60.00")]       # not the same items
+    # Not the same items (a $29 line), so nothing is completed; AEGIS r3 F2: the PAID order shares LITTER one day
+    # after 5001 (<= 7), so 5001's $60 (2 x $30) is ESTIMATED "maybe paid" (p9 A4: a re-order at another price).
+    assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "60.00")]
 
 
 # ---- item 3c: a fully refunded re-order completes nothing --------------------------------------------------------
@@ -339,6 +352,7 @@ def test_intents_do_not_depend_on_the_order_of_the_read(client, tmp_path, monkey
         want = want or got
         assert got == want
     # AEGIS r2: 5002 (paid) completes 5001 (nearest before it); 5003-5005 are one intent; 5004 and 5005 share an
-    # instant and the order id decides which one the figure is reported on.
-    assert want[0] == [("shopify-order-5005", "OBSERVED", "120.00")]
+    # instant and the order id decides which one the figure is reported on. AEGIS r3 F2: PAID 5002 is 3 days before
+    # 5003 (a member of that intent; <= 7), so the intent's $120 is ESTIMATED.
+    assert want[0] == [("shopify-order-5005", "ESTIMATED", "120.00")]
     assert want[1]["shopify-order-5001"] == "completed_by_paid" and want[1]["shopify-order-5003"] == "open"

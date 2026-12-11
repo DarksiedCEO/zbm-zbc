@@ -63,6 +63,18 @@ class _TooCostly(Exception):
     pass
 
 
+class _FormRefused(Exception):
+    """The customer form of the orders query (Lane I customer matching) was refused: a GraphQL error answer other than
+    throttling, cost, shop state or a server error, or an envelope that does not parse. The read goes on with the plain
+    query; customer matching is NOT COVERED with ``reason`` (a fixed code of ours, never Shopify's text). Same pattern
+    as Lane J's refund form. Data the customer model refuses (a malformed customer node) is NOT this: the read fails
+    STORE_RESPONSE_INVALID, as before (tests/test_failed_payments_leak39.py)."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 @dataclass
 class ReadStats:
     requests: int = 0
@@ -96,6 +108,9 @@ class OrdersRead:
     lookback_days: int
     lookback_limited_by_scope: bool
     stats: ReadStats
+    # Lane I customer matching: why the customer form was given up, if it was (None: not asked for, or every page read
+    # with it). When given up, some pages were read without the id, so no customer may be compared for this read.
+    customer_form_refused: Optional[str] = None
 
 
 def _throttle_wait(cost: Optional[m.Cost]) -> float:
@@ -223,10 +238,9 @@ class ShopifySession:
             if status == 200:
                 if not picked["content-type"].lower().startswith("application/json"):
                     raise StoreError("STORE_RESPONSE_INVALID")
-                try:
-                    tok = m.TokenResponse.model_validate_json(raw)
-                except (ValidationError, ValueError):
-                    raise StoreError("STORE_RESPONSE_INVALID") from None
+                tok = _parse(m.TokenResponse, raw)
+                if tok is None:
+                    raise StoreError("STORE_RESPONSE_INVALID")     # no __context__ quoting the token response
                 return tok
             if status in (400, 401, 403):
                 raise StoreError("STORE_AUTH_REFUSED")
@@ -245,7 +259,9 @@ class ShopifySession:
 
     # ---- GraphQL --------------------------------------------------------------------------------------------
 
-    def _graphql(self, query: str, variables: dict, model):
+    def _graphql(self, query: str, variables: dict, model, *, soft: bool = False):
+        """``soft`` (the customer form only): an error answer other than throttling, cost, shop state or a server
+        error, or an envelope that does not parse, raises ``_FormRefused`` instead of failing the sync."""
         if self._token is None:
             raise StoreError("STORE_CREDENTIAL_UNREADABLE")
         body = json.dumps({"query": query, "variables": variables}, separators=(",", ":")).encode("utf-8")
@@ -269,10 +285,12 @@ class ShopifySession:
                 raise StoreError("STORE_RESPONSE_INVALID")
             if picked["x-shopify-api-version"] != m.API_VERSION:
                 raise StoreError("STORE_API_VERSION_MISMATCH")   # S4: Shopify fell forward; the schema may differ
-            try:
-                env = m.Envelope.model_validate_json(raw)
-            except (ValidationError, ValueError):
-                raise StoreError("STORE_RESPONSE_INVALID") from None
+            env = _parse(m.Envelope, raw)
+            if env is None:
+                # raised outside the except block: the error carries no __context__ (the input's text)
+                if soft:
+                    raise _FormRefused("customer_field_unparsed")
+                raise StoreError("STORE_RESPONSE_INVALID")
             cost = env.extensions.cost if env.extensions else None
             if cost is not None:
                 self.stats.cost_points += (cost.actualQueryCost if cost.actualQueryCost is not None
@@ -281,6 +299,9 @@ class ShopifySession:
                 codes = {(e.extensions.code if e.extensions else None) for e in env.errors}
                 if "THROTTLED" in codes:
                     raise _Throttled(_throttle_wait(cost))
+                if soft and not codes & {"SHOP_INACTIVE", "MAX_COST_EXCEEDED", "INTERNAL_SERVER_ERROR"}:
+                    raise _FormRefused("customer_field_access_denied" if "ACCESS_DENIED" in codes
+                                       else "customer_field_refused")
                 if "ACCESS_DENIED" in codes:
                     raise StoreError("STORE_AUTH_REFUSED")
                 if "SHOP_INACTIVE" in codes:
@@ -292,10 +313,11 @@ class ShopifySession:
                 raise StoreError("STORE_RESPONSE_INVALID")       # never a partial answer
             if env.data is None:
                 raise StoreError("STORE_RESPONSE_INVALID")
-            try:
-                parsed = model.model_validate_json(json.dumps(env.data))
-            except (ValidationError, ValueError, RecursionError):
-                raise StoreError("STORE_RESPONSE_INVALID") from None
+            parsed = _parse(model, env.data, dumped=True)
+            if parsed is None:
+                # outside the except block, so the pydantic error (whose text quotes the input, e.g. a customer id) is
+                # not this error's __context__ (rt-gremlin, Dec 11 2026)
+                raise StoreError("STORE_RESPONSE_INVALID")
             return parsed, cost
 
         return self._with_retries(once)
@@ -313,13 +335,26 @@ class ShopifySession:
         return data
 
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
-                    max_pages: int = 1000, shipping_fee: bool = False) -> OrdersRead:
+                    max_pages: int = 1000, shipping_fee: bool = False, with_customer: bool = False) -> OrdersRead:
         """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
 
         ``shipping_fee`` (Lane N, default off): send ``ORDERS_QUERY_SHIPPING_FEE`` and parse ``OrderNodeShipFee``
-        nodes instead of ``ORDERS_QUERY`` / ``OrderNode``. Off, the request is exactly today's."""
-        query, model = ((m.ORDERS_QUERY_SHIPPING_FEE, m.OrdersDataShipFee) if shipping_fee
-                        else (m.ORDERS_QUERY, m.OrdersData))
+        nodes instead of ``ORDERS_QUERY`` / ``OrderNode``. Off, the request is exactly today's.
+
+        ``with_customer`` (Lane I customer matching switch): the orders query with ``customer { id }`` added; off, the
+        request bodies are exactly what they were. If Shopify refuses the customer form (any GraphQL error but
+        throttling, cost, shop state or a server error; an envelope that does not parse; too costly even one order per
+        page), the same page is asked again without the customer field (``ORDERS_QUERY``, or
+        ``ORDERS_QUERY_SHIPPING_FEE`` when ``shipping_fee`` is on) and so is every later page, and
+        ``customer_form_refused`` says why: the read never fails because of the customer field alone.
+
+        Both on (integration-7): ``ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER``, each switch adding only its own fields."""
+        forms = ({True: (m.ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER, m.OrdersDataShipFeeWithCustomer),
+                  False: (m.ORDERS_QUERY_SHIPPING_FEE, m.OrdersDataShipFee)} if shipping_fee else
+                 {True: (m.ORDERS_QUERY_WITH_CUSTOMER, m.OrdersDataWithCustomer),
+                  False: (m.ORDERS_QUERY, m.OrdersData)})
+        use_customer = with_customer
+        customer_refused: Optional[str] = None
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -334,9 +369,18 @@ class ShopifySession:
         for _ in range(max_pages):
             self._check_alive()
             want = min(size, max_orders - len(orders))
+            query, model = forms[use_customer]
             try:
-                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model)
+                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model, soft=use_customer)
+            except _FormRefused as e:
+                use_customer, customer_refused = False, e.reason
+                continue
             except _TooCostly:
+                if size == 1 and use_customer:
+                    use_customer, customer_refused = False, "customer_query_too_costly"
+                    size = m.ORDERS_PAGE_SIZE
+                    self.stats.page_size_final = size
+                    continue
                 if size == 1:
                     raise StoreError("STORE_QUERY_TOO_COSTLY") from None
                 size = max(1, size // 2)
@@ -365,7 +409,8 @@ class ShopifySession:
         else:
             truncated = "max_pages"
         return OrdersRead(orders=orders, truncated_by=truncated, window_start=start, lookback_days=lookback_days,
-                          lookback_limited_by_scope=limited, stats=self.stats)
+                          lookback_limited_by_scope=limited, stats=self.stats,
+                          customer_form_refused=customer_refused if with_customer else None)
 
     # ---- catalog and navigation (PROPOSED amendment; only with catalog_reads) -------------------------------
 
@@ -422,6 +467,15 @@ class ShopifySession:
         menus = self._read_connection(m.MENUS_QUERY, m.MenusData, "menus", page_size=m.MENUS_PAGE_SIZE,
                                       max_items=max_menus, max_cost_points=max_cost_points)
         return CatalogRead(products=products, collections=collections, menus=menus)
+
+
+def _parse(model, raw, *, dumped: bool = False):
+    """``model`` parsed from ``raw`` (JSON bytes, or a value to dump first), or None. Returning instead of raising lets
+    the caller raise its StoreError outside any except block, so no exception that quotes the input is chained."""
+    try:
+        return model.model_validate_json(json.dumps(raw) if dumped else raw)
+    except (ValidationError, ValueError, RecursionError, TypeError):
+        return None
 
 
 def check_scopes(granted: set, *, catalog: bool = False) -> None:

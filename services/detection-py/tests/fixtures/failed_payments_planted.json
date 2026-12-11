@@ -16,11 +16,6 @@
    "evidence_class": "UNKNOWN",
    "methodology_id": "fp_pending_unpaid"
   },
-  "shopify-order-5104": {
-   "amount_usd": null,
-   "evidence_class": "UNKNOWN",
-   "methodology_id": "fp_partial_balance"
-  },
   "shopify-order-5105": {
    "amount_usd": null,
    "evidence_class": "UNKNOWN",
@@ -32,12 +27,12 @@
    "methodology_id": "fp_auth_voided"
   },
   "shopify-order-5107": {
-   "amount_usd": "60.00",
-   "evidence_class": "OBSERVED",
-   "methodology_id": "fp_auth_uncaptured"
+   "amount_usd": null,
+   "evidence_class": "UNKNOWN",
+   "methodology_id": "fp_auth_likely_lapsed"
   }
  },
- "note": "Lane I fixture (docs/rr/failed-payments.md): fake Shopify order nodes in the shape ORDERS_QUERY returns; no customer data exists in this shape. Times are relative to tests/_store_fakes.NOW (2026-10-24T12:00Z).",
+ "note": "Lane I fixture (docs/rr/failed-payments.md): fake Shopify order nodes in the shape ORDERS_QUERY returns; no customer data exists in this shape. Times are relative to tests/_store_fakes.NOW (2026-10-24T12:00Z). Expected findings re-derived by hand (Q-I6 item 4, Andre approved Dec 9 2026; docs/rr/failed-payments.md 'Purchase intents', default rules, grouping window 7 days): 5101 (A, $100 - $10 discount, 5 days) and 5201 (same items, 1 day, not yet due) are one intent; no paid or partly paid order shares sku A (5305 is REFUNDED), so 5101 is OBSERVED $90.00. 5104 (PARTIALLY_PAID, 9 days) and 5102 (AUTHORIZED, edited) share items: one intent, no capturable authorization, the newest due attempt 5102 is reported without a figure (fp_auth_no_exact_amount) and names 5104. 5103, 5202, 5206 (D; 5202/5206 3 days old, not due) are one intent reported on 5103 (fp_pending_unpaid); PAID 5307 is 15 days before 5103, outside the window. 5105 fp_auth_expired, 5106 fp_auth_voided. 5107 (G, 20 days): PAID 5304 10 days later is matched at the read (30-day window) but is outside the 7-day grouping window, so 5107 stands; past the 7-day OBSERVED age bound: UNKNOWN fp_auth_likely_lapsed (was $60.00 OBSERVED). 5203 (completed by 5302, 2 days) and 5207 (completed by 5303, 1 day) give nothing. 6 findings, $90.00 OBSERVED, 5 without a figure.",
  "orders": [
   {
    "cancelledAt": null,
