@@ -613,6 +613,36 @@ func TestW5_PhaseOneStopCountsAreTruthful(t *testing.T) {
 	}
 }
 
+// not_a_fix_plan is final on later runs, so it is decided only for Lane B's own undo kind: a plan view whose kind is
+// neither "fix" nor "undo" (here "fix " with a trailing space) is out of contract and is read again next run.
+func TestW5_OnlyAnUndoKindIsRecordedNotAFixPlan(t *testing.T) {
+	rig := newW5Rig(t)
+	acme := rig.tenant(t, "acme", 2)
+	odd := acme.plans[0]
+	rig.setDet(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/"+odd) {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"plan":{"format":"zbm-rr-fix-plan/v1","plan_id":%q,"client_id":"acme","finding_id":%q,`+
+			`"kind":"fix ","case":"dead_link_inactive_product","executes":false},"state":"applied"}`, odd, acme.fids[0])
+		return true
+	})
+	res := rig.mustRun(t, acme, "run 1")
+	if it := res.Items[0]; it.FixID != odd || it.Outcome != "skipped" || it.Reason != "fix_plan_out_of_contract" {
+		t.Fatalf("odd kind item %+v, want skipped fix_plan_out_of_contract", it)
+	}
+	rig.setDet(nil)
+	rig.takeGets()
+	res = rig.mustRun(t, acme, "run 2")
+	if g := rig.takeGets(); len(g) != 2 {
+		t.Errorf("run 2 plan reads %v, want both fixes read (an out-of-contract view is not final)", g)
+	}
+	if it := res.Items[0]; it.Outcome != "rechecked" || it.Status != "fixed" {
+		t.Errorf("run 2 item for the fix whose view was odd: %+v, want it re-checked", it)
+	}
+}
+
 // M21 and forged records: an item event that is not an outcome this step writes is never honoured. A `rechecked`
 // with a status outside the closed set, and a not_a_fix_plan whose id is not the one this step derives from its
 // fields: the fix is decided again (re-checked), not replayed or skipped.

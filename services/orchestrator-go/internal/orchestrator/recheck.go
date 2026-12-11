@@ -686,8 +686,11 @@ func (o *Orchestrator) decideOne(ctx context.Context, in *recheckInputs, planID 
 	}
 	item.FindingID = v.Plan.FindingID
 	switch {
-	case v.Plan.Kind != "fix":
+	case v.Plan.Kind == "undo": // final on later runs (recheckAll): only Lane B's own kind for an undo plan
 		item.Reason = SkipNotAFixPlan
+		return item, nil, nil
+	case v.Plan.Kind != "fix": // Lane B writes only "fix" and "undo" (rr_fix/plan.py)
+		item.Reason = SkipFixPlanOutOfContract
 		return item, nil, nil
 	case v.State == "undone":
 		item.Reason = SkipFixUndone
