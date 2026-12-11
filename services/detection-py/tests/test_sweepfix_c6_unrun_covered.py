@@ -3,13 +3,14 @@
 Rule: a check that was not actually run is never reported as covered. The store's coverage note says which checks
 the store's data feeds; the scan's ``agents_run`` (orchestrator-go ScanResult.AgentsRun, always sent) says which
 checks ran. A covered check missing from ``agents_run`` is NOT COVERED in the report JSON and Markdown, never
-"yes | 0". A scan without ``agents_run`` (hand-built, pre-orchestrator) is reported as before; a malformed
-``agents_run`` is refused. Fake data only."""
+"yes | 0". A scan without ``agents_run``, or with a malformed one, is refused (Andre, Dec 11 2026,
+Q-SF1-1). Fake data only."""
 
 from __future__ import annotations
 
 import copy
 import itertools
+import json
 import random
 
 import pytest
@@ -73,17 +74,25 @@ def test_not_run_checks_sort_with_the_other_not_covered_checks():
                                                    order.index("revenue-anomalies-v1"))
 
 
-def test_when_every_covered_check_ran_the_report_is_byte_identical_to_one_without_agents_run():
-    # parity: with the switches off every covered check runs, so the cross-check changes nothing
-    full = scan(agents_run=list(COV_AGENTS))
-    legacy = scan(agents_run=None)
-    a, b = R.build_report(full), R.build_report(legacy)
+def test_when_every_covered_check_ran_the_report_follows_the_note_exactly():
+    # parity: with the switches off every covered check runs, so the cross-check changes nothing; extra ids in
+    # agents_run (checks with no coverage entry) change nothing either
+    a = R.build_report(scan(agents_run=list(COV_AGENTS)))
+    b = R.build_report(scan(agents_run=list(COV_AGENTS) + ["renewal-never-triggered-v1"]))
     assert a == b and R.render_markdown(a) == R.render_markdown(b)
+    assert {r["agent_id"]: (r["covered"], r["why"]) for r in a["agents"]} == \
+           {k: (v["covered"], v["why"]) for k, v in COV_AGENTS.items()}
 
 
-def test_a_scan_without_agents_run_is_reported_as_before():
-    got = rows(R.build_report(scan(agents_run=None)))
-    assert got["coupon-leaks-v1"]["covered"] is True and got["coupon-leaks-v1"]["why"] == "every code use read"
+def test_a_scan_without_agents_run_is_refused(tmp_path):
+    # Andre, Dec 11 2026 15:46 (Q-SF1-1, decision record): agents_run is required on every scan; a scan without it is
+    # never reported from the coverage note alone
+    with pytest.raises(R.ReportInputError):
+        R.build_report(scan(agents_run=None))
+    f = tmp_path / "scan.json"
+    f.write_text(json.dumps(scan(agents_run=None)), encoding="utf-8")
+    with pytest.raises(R.ReportInputError):                      # the CLI path (devtools/rr_report.py) too
+        R.report_from_file(str(f))
 
 
 @pytest.mark.parametrize("bad", [None, "coupon-leaks-v1", {"coupon-leaks-v1": True}, ["discount-misuse-v1", 1],

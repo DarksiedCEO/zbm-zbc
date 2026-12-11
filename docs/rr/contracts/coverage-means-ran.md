@@ -16,13 +16,12 @@ Parties: detection-py store connector (coverage note), orchestrator-go (scan), d
 
 ## What each side refuses
 
-- rr_report refuses a scan whose `agents_run` is present but not a list of check-id strings (`ReportInputError`).
+- rr_report refuses a scan with no `agents_run`, or one that is not a list of check-id strings (`ReportInputError`):
+  a check is never reported covered from the coverage note alone (Andre, Dec 11 2026 15:46, named approval Q-SF1-1).
 - orchestrator-go fails the scan (nothing written) if it must correct a coverage note that has no `agents` object.
 
 ## Known limits (open items)
 
-- A scan without `agents_run` (hand-built, pre-orchestrator) is reported from the note alone, as before. Refusing
-  it would change 197 existing test expectations; that needs Andre's approval (question Q-SF1-1).
 - coupon-leaks-v1 and revenue-anomalies-v1 have no orchestrator call yet; until they are wired, both are reported
   NOT COVERED whenever their switch is on.
 
