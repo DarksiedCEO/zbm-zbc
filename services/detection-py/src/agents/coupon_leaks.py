@@ -265,9 +265,11 @@ def _conflicts(counts: list[int], rules: CouponLeakRules, onset_a: int, end_a: i
             return True
     for s in range(1 - w, 1):                                 # blocks newer data can still change
         ref_days = oldest - (s + w) + 1
-        ref_uses = suffix[s + w]
-        if ref_days < rules.min_baseline_days or ref_uses < rules.min_baseline_uses:
+        if ref_days < rules.min_baseline_days:
             continue                                          # not judged: it can never break
+        ref_uses = suffix[s + w]
+        if ref_uses < rules.min_baseline_uses:
+            continue
         if runs and runs[-1].last - s <= w:                   # it would chain to the newest run
             newest = runs[-1]
             if not newest.silenced and newest.onset != onset_a and newest.onset >= end_a:

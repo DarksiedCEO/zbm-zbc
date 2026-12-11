@@ -45,7 +45,17 @@ def _live(shift: int, *, days_running: int = 5) -> list[CouponUse]:
 def test_a_running_surge_keeps_one_id_for_twenty_days_and_its_figure_counts_each_use_once():
     seen = []
     for shift in range(20):
-        (f,) = detect(_live(shift), as_of=NOW + timedelta(days=shift))
+        found = detect(_live(shift), as_of=NOW + timedelta(days=shift))
+        # Re-pinned by eng-leak-45 (C8, Dec 11): scans 7..10 withhold the finding. A read of this code starting 23
+        # days back judges no block over the surge, yet the block of the as-of day (still partial) and the days
+        # after it could break later and open an id on the as-of day, which this episode claims. From scan 11 the
+        # episode no longer reaches the as-of day and is reported again under the same id.
+        if 7 <= shift <= 10:
+            assert found == []
+            with pytest.MonkeyPatch.context() as m:            # the episode itself is unchanged: pin it below
+                m.setattr(cl, "_certified", lambda *_a: True)
+                found = detect(_live(shift), as_of=NOW + timedelta(days=shift))
+        (f,) = found
         seen.append(f)
     assert {f.finding_id for f in seen} == {seen[0].finding_id}
     assert {f.period_label for f in seen} == {"2026-10-20"}                 # the onset, not a moving block

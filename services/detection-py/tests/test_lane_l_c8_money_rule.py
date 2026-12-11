@@ -31,7 +31,7 @@ import pytest
 from _store_fakes import NOW
 from agents import coupon_leaks as cl
 from test_lane_l_support import use
-from zbm_schema.coupons import CouponUse
+from zbm_schema.coupons import CouponLeakRules, CouponUse
 
 _SPAN = re.compile(r"(\d{4}-\d\d-\d\d) to (\d{4}-\d\d-\d\d)")
 _AMTS = ["10.00", "10.00", "4.99", "12.34", "25.00", "0.01", None]
@@ -83,12 +83,12 @@ def recorded(records: list[CouponUse], days: set[date]) -> Decimal:
     return sum((r.sole_code_discount_usd or Decimal(0) for r in records if r.placed_at.date() in days), Decimal(0))
 
 
-def ledger(records: list[CouponUse], plan: list[tuple]) -> dict[str, dict]:
+def ledger(records: list[CouponUse], plan: list[tuple], rules: CouponLeakRules | None = None) -> dict[str, dict]:
     """{period_label: {"days": claimed days, "latest": last figure recorded, "max": largest figure}}."""
     held: dict[str, dict] = {}
     for as_of, start in plan:
         window = [r for r in records if start <= r.placed_at <= as_of]
-        for f in cl.detect(window, client_id="acme", as_of=as_of):
+        for f in cl.detect(window, client_id="acme", as_of=as_of, rules=rules):
             lo, hi = (date.fromisoformat(x) for x in _SPAN.search(f.cause_description).groups())
             h = held.setdefault(f.period_label, {"days": set(), "max": Decimal(0)})
             h["days"] |= {lo + timedelta(days=i) for i in range((hi - lo).days + 1)}
@@ -161,6 +161,23 @@ def test_c8_no_id_group_ever_holds_more_than_was_recorded_on_its_days(mode, read
     bad, with_findings = check(mode, read, seeds)
     assert bad == [], "\n".join(bad[:20])
     assert with_findings >= len(seeds) // 4       # the rule was exercised: surges were reported, not all silenced
+
+
+def test_c8_holds_and_never_raises_with_rules_at_their_bounds():
+    # rt-gremlin's hostile rules (schema bounds: window 1..30, baseline 7..365 days, 1.. uses, surge 2.., multiple
+    # 2..100), under daily 60-day reads. A window longer than the baseline (30 vs 7) once made a replayed read with a
+    # short history index past its sums (IndexError -> HTTP 500 through the route).
+    rnd = random.Random(20261211)
+    bad = []
+    for seed in range(400, 424):
+        rules = CouponLeakRules(surge_window_days=rnd.choice([1, 2, 7, 29, 30]),
+                                min_baseline_days=rnd.choice([7, 8, 21, 45]),
+                                min_baseline_uses=rnd.choice([1, 2, 5]), min_surge_uses=rnd.choice([2, 3, 20]),
+                                min_rate_multiple=rnd.choice([2, 3, 4, 100]))
+        records, newest = gen(seed, rnd.choice(["fixer", "mixed", "two"]))
+        held = ledger(records, scans(seed, newest, "60"), rules)
+        bad += [f"seed {seed} {rules}: {v}" for v in violations(records, held)]
+    assert bad == [], "\n".join(bad[:10])
 
 
 def test_c8_check_fails_on_a_planted_double_claim():
