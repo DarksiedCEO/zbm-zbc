@@ -17,8 +17,16 @@ Rules (fail closed):
   each attempt under its own record id with consent read afresh, at most FALLBACK_MAX_SENDS sends with a doubling
   backoff from FALLBACK_RETRY_BASE_SECONDS. The bound and the backoff are checked again under the text-back's own
   lock, against what is on file, right before the attempt: a tick's "owed" list is only a candidate list, so
-  overlapping ticks cannot spend more than the budget or skip a backoff. A transfer request whose outcome is on file is answered from the record;
-  a text-back that could not be asked for then is reported in ``text_back_error`` and left owed.
+  overlapping ticks cannot spend more than the budget or skip a backoff. A transfer request whose outcome is on file
+  is answered from the record; a text-back that could not be asked for then is reported in ``text_back_error`` and
+  left owed.
+- A fallback text-back's id is ``frontdesk.transfer_textback_id(case_id)``, in a space the voice gateway may not use,
+  and its record carries ``transfer_case_id``: only such a record is read as a transfer's (never by the id's shape),
+  and only for a transfer that is on file (rt-labyrinth).
+- The tick is bounded by what is live: it looks only at open transfers (an index, not every transfer ever opened)
+  and at owed text-backs (rt-siphon). Each case stands on its own: one that fails, for any reason, is reported in
+  ``errors`` and the rest still run; a case that can never be sent (no transfer on file) is dropped from the owed
+  list and reported.
 - A reported outcome is final; a second report, or a report after the tick ended the transfer, returns the outcome
   on file (idempotent).
 - Recording: ``recording_start`` allows recording only when this call has a recorded, completed disclosure for the
@@ -34,12 +42,12 @@ from typing import Optional
 
 import channels
 import transfer_router as tr
-from frontdesk import FrontDesk, FrontDeskError, epoch
+from frontdesk import TRANSFER_TEXTBACK_PREFIX, FrontDesk, FrontDeskError, epoch, transfer_textback_id
 from frontdesk_store import IdConflict, StoreClosed
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 US = 1_000_000                       # microseconds per second: deadlines are kept at the clock's full resolution
-XFER_PREFIX = "xfer-"                # a fallback text-back's missed_call_id is XFER_PREFIX + case_id
+XFER_PREFIX = TRANSFER_TEXTBACK_PREFIX   # a fallback text-back's missed_call_id is transfer_textback_id(case_id)
 FALLBACK_MAX_SENDS = 3               # provider-failed fallback text-back: at most this many send attempts in all
 FALLBACK_RETRY_BASE_SECONDS = 30     # wait after the n-th failed send: base * 2 ** (n - 1)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -90,6 +98,7 @@ class CallDesk:
         self._routing: dict[str, dict] = {}
         self._transfers: dict[str, dict] = {}
         self._outcomes: dict[str, dict] = {}
+        self._open: set[str] = set()                      # transfers with no outcome yet: all the tick looks at
         self._disclosures: dict[str, dict] = {}
         # transfers whose fallback asked for a text-back that has no text-back record yet (rebuilt from the log at
         # start, so a text-back a failure or a restart left unsent is retried by the next tick)
@@ -110,14 +119,24 @@ class CallDesk:
             self._routing[d["client_id"]] = d["config"]
         elif kind == "transfer_open":
             self._transfers[d["case_id"]] = d
+            if d["case_id"] not in self._outcomes:
+                self._open.add(d["case_id"])
         elif kind == "transfer_outcome":
             self._outcomes[d["case_id"]] = d
+            self._open.discard(d["case_id"])
             if d.get("text_back_requested"):
                 self._fallback_due.add(d["case_id"])
-        elif kind == "textback" and str(d.get("missed_call_id", "")).startswith(XFER_PREFIX):
-            self._on_fallback_textback(d["missed_call_id"][len(XFER_PREFIX):], d)
+        elif kind == "textback" and self._is_fallback(d):
+            self._on_fallback_textback(d["transfer_case_id"], d)
         elif kind == "recording_disclosure":
             self._disclosures[d["call_id"]] = d
+
+    def _is_fallback(self, d: dict) -> bool:
+        """A transfer's text-back record: written by this desk (``transfer_case_id``), under that case's id, for a
+        transfer on file. A gateway record never is, whatever its id looks like."""
+        case_id = d.get("transfer_case_id")
+        return (isinstance(case_id, str) and case_id in self._transfers
+                and d.get("missed_call_id") == transfer_textback_id(case_id))
 
     def _on_fallback_textback(self, case_id: str, d: dict) -> None:
         """A fallback text-back attempt is on file. A provider failure keeps it owed (with a backoff) until
@@ -240,6 +259,8 @@ class CallDesk:
             self._fallback_textback(case_id)
         except FrontDeskError as exc:
             return exc.code
+        except Exception:
+            return "FD_INTERNAL_ERROR"
         return None
 
     def transfer_tick(self) -> dict:
@@ -254,13 +275,15 @@ class CallDesk:
         with self.fd._lock:
             now_dt = self.fd.clock.now()
             now_us = instant_us(now_dt)
-            late = sorted(c for c, d in self._transfers.items()
-                          if c not in self._outcomes and past_deadline(now_us, d))
+            late = sorted(c for c in self._open if past_deadline(now_us, self._transfers[c]))
             for case_id in late:
                 try:
                     self._record_outcome(case_id, {}, "outcome_not_reported_by_deadline", None, now_dt)
                 except FrontDeskError as exc:
                     errors.append({"case_id": case_id, "step": "outcome", "code": exc.code})
+                    continue
+                except Exception:
+                    errors.append({"case_id": case_id, "step": "outcome", "code": "FD_INTERNAL_ERROR"})
                     continue
                 ended.append(case_id)
             now_s = epoch(now_dt)
@@ -272,6 +295,11 @@ class CallDesk:
                     continue          # another tick spent the attempt (or its backoff restarted): nothing sent
             except FrontDeskError as exc:
                 errors.append({"case_id": case_id, "step": "text_back", "code": exc.code})
+                continue
+            except Exception:
+                # one case's unexpected failure never stops the rest of the tick; it stays owed (bounded by the
+                # send budget once anything reaches the provider) and is reported every tick it fails
+                errors.append({"case_id": case_id, "step": "text_back", "code": "FD_INTERNAL_ERROR"})
                 continue
             sent.append(case_id)
         return {"ended": len(ended), "case_ids": ended, "text_backs": sent, "errors": errors}
@@ -303,16 +331,20 @@ class CallDesk:
         which every attempt for this missed_call_id takes: the tick's owed list was read earlier and may be stale,
         so the record on file decides. Returns None when, on file, no attempt is due now (the budget is spent or the
         backoff after the latest failure has not run out)."""
-        mcid = f"{XFER_PREFIX}{case_id}"
+        mcid = transfer_textback_id(case_id)
         with self.fd.textback_lock(mcid):
             with self.fd._lock:
-                opened = self._transfers[case_id]
+                opened = self._transfers.get(case_id)
+                if opened is None:                            # nothing to text: never owed again
+                    self._fallback_due.discard(case_id)
+                    self._fallback_retry_at.pop(case_id, None)
+                    raise FrontDeskError(404, "FD_TRANSFER_NOT_FOUND")
                 cfg = self._routing.get(opened["client_id"])
                 held = self.fd._textbacks.get(mcid)
                 failures = self._fallback_failures.get(case_id, 0)
                 due_at = self._fallback_retry_at.get(case_id)
                 now_s = epoch(self.fd.clock.now())
-            body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=mcid)
+            body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=mcid, transfer_case_id=case_id)
             if retry and held is not None and held["action"] == "send_failed":
                 if failures >= FALLBACK_MAX_SENDS or due_at is None or now_s < due_at:
                     return None
@@ -323,7 +355,9 @@ class CallDesk:
         with self.fd._lock:
             d, o = self._transfers[case_id], self._outcomes.get(case_id)
         with self.fd._lock:
-            tb = self.fd._textbacks.get(f"xfer-{case_id}")
+            tb = self.fd._textbacks.get(transfer_textback_id(case_id))
+        if tb is not None and tb.get("transfer_case_id") != case_id:
+            tb = None                                         # not this transfer's record: never shown as its own
         view = {"case_id": case_id, "duplicate": duplicate, "ring": d["ring"], "timeout_seconds": d["timeout_seconds"],
                 "deadline_t": d["deadline_t"], "plan_reason": d["reason"], "whisper": d["whisper"],
                 "status": "ringing" if o is None else o["path"], "connect_to": o["connect_to"] if o else None,

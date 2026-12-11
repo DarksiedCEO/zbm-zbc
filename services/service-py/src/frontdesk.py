@@ -11,6 +11,11 @@ Fail closed, everywhere:
   a reassignment): it is kept under a derived id, because keeping it can only block more.
 - Every send goes through ``send``: under the number's lock, the keeper replays that (client, number) history plus
   this send attempt, the decision is written, and only an ``allow`` reaches the sender. A send id is used once.
+  The provider is called after the number's lock is let go (a stalled provider never delays a STOP's
+  acknowledgement); right before the call, under that lock, a send whose number got a consent event after its
+  decision is decided again and withdrawn unless still allowed. So no send is decided, or handed to the provider
+  on an allow older than a STOP, once that STOP is on file. A provider answer counts only when it is exactly one of
+  SENDER_ANSWERS (a plain str); anything else is "failed".
 - A closed log, a keeper that raises, a sender that raises: no send.
 - Event times: an opt-in counts from OPT_IN_SKEW_SECONDS before when it was captured (``occurred_at``, never in
   the future); every other event, and every send, counts from when the front desk received or made it, stamped per
@@ -29,9 +34,10 @@ import hashlib
 import json
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 import channels
 import consent_keeper as ck
@@ -51,6 +57,19 @@ HELP_WORDS = frozenset({"help", "info", "ayuda"})
 # clock runs up to this much fast can never date a consent after a STOP it actually preceded (Lane F finding F-02).
 # A real new consent given within this window after a STOP does not restore texting (fail closed).
 OPT_IN_SKEW_SECONDS = 60
+# The text-back id space has two owners that must never meet. A transfer that fell back owns ``TRANSFER_TEXTBACK_PREFIX
+# + case_id`` (derived here, by the call desk); the voice gateway owns every other missed_call_id. The gateway may not
+# use the reserved prefix (refused at its one entry, ``missed_call``), and a fallback text-back is recognised by the
+# ``transfer_case_id`` the call desk writes into its record, never by the shape of the id: a gateway record can never be
+# read as a transfer's, and a transfer's slot can never be taken by a gateway call (rt-labyrinth).
+TRANSFER_TEXTBACK_PREFIX = "xfer-"
+# the provider's answer is accepted only when it is exactly one of these plain strings (rt-blackout)
+SENDER_ANSWERS = ("sent", "failed", "not_wired")
+
+
+def transfer_textback_id(case_id: str) -> str:
+    """The missed_call_id of transfer ``case_id``'s fallback text-back (the one place it is derived)."""
+    return TRANSFER_TEXTBACK_PREFIX + case_id
 
 
 class FrontDeskError(Exception):
@@ -82,6 +101,68 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+class _LockTable:
+    """Re-entrant locks by key that exist only while someone holds or waits for them (rt-siphon: one lock object per
+    caller or missed call kept forever). Taking ``hold(key)`` registers the holder before it waits, under the table's
+    own leaf mutex, and the last holder to leave removes the entry; so two holders of one key always share one lock,
+    and a finished text-back or a quiet number leaves nothing behind."""
+
+    def __init__(self) -> None:
+        self._mu = threading.Lock()                       # leaf: never held while waiting for anything else
+        self._held: dict = {}                             # key -> [RLock, holders and waiters]
+
+    @contextmanager
+    def hold(self, key) -> Iterator[None]:
+        with self._mu:
+            entry = self._held.get(key)
+            if entry is None:
+                entry = self._held[key] = [threading.RLock(), 0]
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._mu:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    del self._held[key]
+
+    def __len__(self) -> int:
+        with self._mu:
+            return len(self._held)
+
+
+@dataclass(frozen=True)
+class _Handoff:
+    """A send decided ``allow`` and on file, not yet handed to the provider."""
+
+    send_id: str
+    client: str
+    number: str
+    message_class: str
+    sender_number: str
+    text: str
+    reason: Optional[str]
+    events_seen: int
+
+
+def _check_owner(mcid: str, transfer_case_id: Optional[str]) -> None:
+    """A text-back id must belong to its requester: a transfer's is exactly its derived id, any other is never in the
+    transfers' reserved space. Anything else is a programming error, refused before anything is read or written."""
+    if transfer_case_id is None:
+        if mcid.startswith(TRANSFER_TEXTBACK_PREFIX):
+            raise FrontDeskError(422, "FD_ID_RESERVED")
+    elif mcid != transfer_textback_id(transfer_case_id):
+        raise FrontDeskError(422, "FD_ID_RESERVED")
+
+
+def _check_held_owner(held: dict, transfer_case_id: Optional[str]) -> None:
+    """A record already under the id must be the same owner's (a log written before the reservation could hold a
+    gateway record in a transfer's slot): never answer one owner's text-back with another's record."""
+    if held.get("transfer_case_id") != transfer_case_id:
+        raise FrontDeskError(409, "FD_TEXTBACK_ID_TAKEN")
+
+
 class FrontDesk:
     """Consent events, the one send path, and the missed-call text-back, all over one FrontDeskLog."""
 
@@ -91,7 +172,7 @@ class FrontDesk:
         self.sender = sender
         self._owner_closed = owner_closed
         self._lock = threading.RLock()
-        self._key_locks: dict[tuple[str, str], threading.RLock] = {}
+        self._key_locks = _LockTable()                     # per (client, number)
         self._events: dict[tuple[str, str], list[tuple[str, dict]]] = {}
         self._sends: dict[str, dict] = {}
         self._results: dict[str, dict] = {}
@@ -99,7 +180,7 @@ class FrontDesk:
         self._texts: dict[tuple[str, str], dict[str, int]] = {}
         self._textbacks: dict[str, dict] = {}
         # per missed_call_id: serialises every check-then-write of that text-back, with or without a readable number
-        self._textback_locks: dict[str, threading.RLock] = {}
+        self._textback_locks = _LockTable()
         self._pending: dict[tuple[str, str], str] = {}     # (client, number) -> missed_call_id deferred
         # per (client, number): the latest time stamped by this service on a received event or a send. Every later
         # receipt or send is stamped no earlier, so a clock that steps back can never put a send before an opt-out
@@ -171,18 +252,17 @@ class FrontDesk:
         with self._lock:
             return max(now, self._watermark.get((client, number), now))
 
-    def key_lock(self, client: str, number: str) -> threading.RLock:
-        """The lock that serialises every check, send, text-back decision and consent write for one (client,
-        number). Re-entrant: a text-back holds it across its whole read-decide-send, and the send takes it again."""
-        with self._lock:
-            return self._key_locks.setdefault((client, number), threading.RLock())
+    def key_lock(self, client: str, number: str):
+        """The lock (a context manager) that serialises every check, send decision, text-back decision and consent
+        write for one (client, number). Re-entrant. It is never held across the provider call, so a STOP is
+        acknowledged without waiting for a stalled provider (rt-blackout)."""
+        return self._key_locks.hold((client, number))
 
-    def textback_lock(self, mcid: str) -> threading.RLock:
-        """The lock that serialises one text-back (one missed_call_id): its "already held?" check and its record
-        write happen under it, whether or not the caller's number is readable. Lock order: text-back, then number,
-        then the front-desk lock."""
-        with self._lock:
-            return self._textback_locks.setdefault(mcid, threading.RLock())
+    def textback_lock(self, mcid: str):
+        """The lock (a context manager) that serialises one text-back (one missed_call_id): its "already held?"
+        check, its send and its record write happen under it, whether or not the caller's number is readable. Lock
+        order: text-back, then number, then the front-desk lock."""
+        return self._textback_locks.hold(mcid)
 
     @property
     def closed(self) -> bool:
@@ -364,10 +444,26 @@ class FrontDesk:
     # ------------------------------------------------------------------ the one send path
     def send(self, client: str, number: str, message_class: str, text: str, send_id: str, sender_number: str,
              purpose: str) -> SendResult:
-        """Check, record, and only then send. A send id already decided is never sent again."""
+        """Check, record, and only then send. A send id already decided is never sent again.
+
+        Two steps. The decision is made and written under the number's lock (the order every consent event and
+        every other send for the number is serialised in). The provider is called after that lock is let go, so a
+        STOP is never kept waiting by a slow or stalled provider (rt-blackout); right before the call the number's
+        history is checked again under its lock, and if any consent event landed after the decision, the send is
+        decided again and goes to the provider only if it is still allowed (else ``withdrawn``). An allow counts as a
+        text from its decision on (F-05), whatever the provider later says."""
+        out = self._send_decide(client, number, message_class, text, send_id, sender_number, purpose)
+        if isinstance(out, SendResult):
+            return out
+        return self._send_deliver(out)
+
+    def _send_decide(self, client: str, number: str, message_class: str, text: str, send_id: str,
+                     sender_number: str, purpose: str):
+        """Under the number's lock: a SendResult when nothing goes to the provider, else a _Handoff."""
         with self.key_lock(client, number):
             with self._lock:
                 prior = self._sends.get(send_id)
+                events_seen = len(self._events.get((client, number), ()))
             if prior is not None:
                 res = self._results.get(send_id, {}).get("result", "unknown")
                 return SendResult(send_id, prior["decision"], prior["reason"], "duplicate:" + res)
@@ -382,13 +478,26 @@ class FrontDesk:
                 return SendResult(send_id, "block", "store_closed", "not_attempted")
             if decision != "allow":
                 return SendResult(send_id, decision, reason, "not_attempted")
-            result = self._call_sender(send_id, number, sender_number, text)
-            try:
-                self._append("send_result", send_id, {"send_id": send_id, "client_id": client, "number": number,
-                                                      "result": result, "t": epoch(self.clock.now())})
-            except (StoreClosed, IdConflict):
-                pass          # the decision is on file; the result is unknown to the log, and nothing is resent
-            return SendResult(send_id, decision, reason, result)
+            return _Handoff(send_id, client, number, message_class, sender_number, text, reason, events_seen)
+
+    def _send_deliver(self, h: _Handoff) -> SendResult:
+        """Hand an allowed send to the provider (no lock held across the call) and record what it said."""
+        with self.key_lock(h.client, h.number):
+            with self._lock:
+                changed = len(self._events.get((h.client, h.number), ())) != h.events_seen
+            if changed and self._decide(h.client, h.number, h.message_class, h.send_id,
+                                        self.stamp(h.client, h.number))[0] != "allow":
+                result = "withdrawn"                      # a consent event landed after the decision: not sent
+            else:
+                result = None
+        if result is None:
+            result = self._call_sender(h.send_id, h.number, h.sender_number, h.text)
+        try:
+            self._append("send_result", h.send_id, {"send_id": h.send_id, "client_id": h.client, "number": h.number,
+                                                    "result": result, "t": epoch(self.clock.now())})
+        except (StoreClosed, IdConflict):
+            pass          # the decision is on file; the result is unknown to the log, and nothing is resent
+        return SendResult(h.send_id, "allow", h.reason, result)
 
     def _call_sender(self, send_id: str, number: str, sender_number: str, text: str) -> str:
         if not getattr(self.sender, "wired", False):
@@ -399,21 +508,32 @@ class FrontDesk:
             out = self.sender.send(msg)
         except Exception:
             return "failed"
-        return out if out in ("sent", "failed", "not_wired") else "failed"
+        # exactly a plain str and one of the known answers: an object that compares equal to anything, a str
+        # subclass, "SENT", None: all "failed" (never written to the log as given)
+        if type(out) is str and out in SENDER_ANSWERS:
+            return out
+        return "failed"
 
     # ------------------------------------------------------------------ RR-F2 missed-call text-back
     def missed_call(self, actor: str, body: dict, client_cfg: Optional[dict]) -> dict:
         """Decide and (when allowed now) send the one text-back for a missed call. Idempotent on missed_call_id."""
         if actor != "voice_gateway":
             raise FrontDeskError(403, "FD_CALLER_NOT_ALLOWED")
-        return self.textback_request(body, client_cfg)
+        if body["missed_call_id"].startswith(TRANSFER_TEXTBACK_PREFIX):
+            raise FrontDeskError(422, "FD_ID_RESERVED")   # the transfers' text-back ids (rt-labyrinth)
+        # the owner key is the call desk's alone: a gateway body never carries one (the route's model forbids extra
+        # fields; it is dropped here too, so no other entry can smuggle one in)
+        return self.textback_request({k: v for k, v in body.items() if k != "transfer_case_id"}, client_cfg)
 
     def textback_request(self, body: dict, client_cfg: Optional[dict]) -> dict:
-        """The text-back for a missed call or a transfer that fell back (callers already checked)."""
+        """The text-back for a missed call, or for a transfer that fell back: then the call desk puts the case in
+        ``body["transfer_case_id"]`` and the id must be ``transfer_textback_id(case)``. Callers already checked."""
         started = time.monotonic()
         mcid = body["missed_call_id"]
         client = self._client(body["client_id"])
-        out = self._textback_attempt(client, mcid, body, client_cfg, attempt=1)
+        transfer_case_id = body.get("transfer_case_id")
+        _check_owner(mcid, transfer_case_id)
+        out = self._textback_attempt(client, mcid, body, client_cfg, attempt=1, transfer_case_id=transfer_case_id)
         if not out["duplicate"]:
             out["latency_ms"] = round((time.monotonic() - started) * 1000, 3)
         return out
@@ -425,38 +545,60 @@ class FrontDesk:
         is answered from the record as a duplicate. The caller (the transfer tick) owns the bound and the backoff."""
         mcid = body["missed_call_id"]
         client = self._client(body["client_id"])
+        transfer_case_id = body.get("transfer_case_id")
+        _check_owner(mcid, transfer_case_id)
         with self.textback_lock(mcid):
             with self._lock:
                 held = self._textbacks.get(mcid)
             if held is None:
-                return self._textback_attempt(client, mcid, body, client_cfg, attempt=1)
+                return self._textback_attempt(client, mcid, body, client_cfg, 1, transfer_case_id)
+            _check_held_owner(held, transfer_case_id)
             if held["action"] != "send_failed" or held["attempt"] != attempt - 1:
                 return dict(self._public_textback(held), duplicate=True)
-            return self._textback_attempt(client, mcid, body, client_cfg, attempt)
+            return self._textback_attempt(client, mcid, body, client_cfg, attempt, transfer_case_id)
 
-    def _textback_attempt(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int) -> dict:
-        """One text-back attempt. The text-back's own lock is held from the "already held?" check to the record, so
-        two requests for one missed_call_id (a gateway retry, a transfer result and a tick) decide once, even with no
-        readable number. With a readable caller the number's lock is held too, from the first read (pending, last
-        text, consent) to the send, so concurrent missed calls from one caller text at most once (F-05)."""
+    def _textback_attempt(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int,
+                          transfer_case_id: Optional[str] = None) -> dict:
+        """One text-back attempt. The text-back's own lock is held from the "already held?" check to the record
+        (across the provider call too), so two requests for one missed_call_id (a gateway retry, a transfer result
+        and a tick) decide once, even with no readable number. With a readable caller the number's lock is held from
+        the first read (pending, last text, consent) to the send decision, so concurrent missed calls from one caller
+        text at most once (F-05: an allowed send counts as a text from its decision); it is let go before the
+        provider is called, so a STOP never waits on the provider."""
         number = ck.normalise_number(body.get("caller_id"))
         with self.textback_lock(mcid):
             with self._lock:
                 held = self._textbacks.get(mcid)
-            if held is not None and held["attempt"] >= attempt:
-                return dict(self._public_textback(held), duplicate=True)
+            if held is not None:
+                _check_held_owner(held, transfer_case_id)
+                if held["attempt"] >= attempt:
+                    return dict(self._public_textback(held), duplicate=True)
             if number is None:
-                return self._textback_unlocked(client, mcid, body, cfg, attempt)
-            with self.key_lock(client, number):
-                return self._textback_unlocked(client, mcid, body, cfg, attempt)
+                step = self._textback_decide(client, mcid, body, cfg, attempt, transfer_case_id)
+            else:
+                with self.key_lock(client, number):
+                    step = self._textback_decide(client, mcid, body, cfg, attempt, transfer_case_id)
+            if isinstance(step, dict):
+                return step                                  # decided and recorded without a send
+            base, pending = step
+            sent = pending if isinstance(pending, SendResult) else self._send_deliver(pending)
+            base["send"] = {"send_id": sent.send_id, "decision": sent.decision, "reason": sent.reason,
+                            "result": sent.result}
+            action = "sent" if sent.result == "sent" else "send_refused" if sent.decision != "allow" else "send_failed"
+            return self._textback_record(base, action, sent.reason or sent.result)
 
-    def _textback_unlocked(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int) -> dict:
+    def _textback_decide(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int,
+                         transfer_case_id: Optional[str]):
+        """Everything up to the send decision (under the caller's locks). Returns the recorded public text-back when
+        nothing is to be sent, else ``(base record, SendResult or _Handoff)``."""
         now_dt = self.clock.now()
         now = epoch(now_dt)
         number = ck.normalise_number(body.get("caller_id"))
         base = {"missed_call_id": mcid, "client_id": client, "number": number, "attempt": attempt, "t": now,
                 "call": {k: body.get(k) for k in ("caller_id", "line_type", "recipient_time_zone",
                                                   "recipient_state", "spanish")}}
+        if transfer_case_id is not None:
+            base["transfer_case_id"] = transfer_case_id
         if cfg is None or not cfg.get("sms_from"):
             return self._textback_record(base, "do_not_send", "client_not_configured")
         if number is not None:
@@ -478,12 +620,8 @@ class FrontDesk:
             if q.next_allowed is None:
                 return self._textback_record(base, "do_not_send", "no_window_within_14_days")
             return self._textback_record(dict(base, not_before=epoch(q.next_allowed)), "defer_until", "quiet_hours")
-        sent = self.send(client, number, "informational", d.text, f"tb-{mcid}-{attempt}", cfg["sms_from"],
-                         "textback")
-        base["send"] = {"send_id": sent.send_id, "decision": sent.decision, "reason": sent.reason,
-                        "result": sent.result}
-        action = "sent" if sent.result == "sent" else "send_refused" if sent.decision != "allow" else "send_failed"
-        return self._textback_record(base, action, sent.reason or sent.result)
+        return base, self._send_decide(client, number, "informational", d.text, f"tb-{mcid}-{attempt}",
+                                       cfg["sms_from"], "textback")
 
     def _own_failed_sends(self, mcid: str, attempt: int) -> frozenset[str]:
         """The send ids of this text-back's earlier attempts whose provider result is on file as not delivered
@@ -513,7 +651,7 @@ class FrontDesk:
             # text-back (same client and number) is that attempt's answer, so it is returned, not refused
             held = self._held_textback(rid)
             if held is None or any(held.get(k) != data.get(k) for k in ("missed_call_id", "client_id", "number",
-                                                                          "attempt")):
+                                                                          "attempt", "transfer_case_id")):
                 raise FrontDeskError(409, "FD_EVENT_ID_REUSED") from None
             return dict(self._public_textback(held), duplicate=True)
         return self._public_textback(data)
@@ -536,14 +674,31 @@ class FrontDesk:
         now = epoch(self.clock.now())
         with self._lock:
             due = [d for d in self._textbacks.values() if d["action"] == "defer_until" and d["not_before"] <= now]
-        out = []
+        out, errors = [], []
         for d in due:
-            body = dict(d["call"], client_id=d["client_id"], missed_call_id=d["missed_call_id"])
-            with self._lock:
-                self._pending.pop((d["client_id"], d.get("number") or ""), None)
-            out.append(self._textback_attempt(d["client_id"], d["missed_call_id"], body,
-                                              configs(d["client_id"]), d["attempt"] + 1))
-        return {"retried": len(out), "results": out}
+            # each deferred text-back stands on its own: one that fails is reported and stays deferred (its record is
+            # unchanged), and the rest still run
+            try:
+                body = dict(d["call"], client_id=d["client_id"], missed_call_id=d["missed_call_id"])
+                with self._lock:
+                    self._pending.pop((d["client_id"], d.get("number") or ""), None)
+                out.append(self._textback_attempt(d["client_id"], d["missed_call_id"], body,
+                                                  configs(d["client_id"]), d["attempt"] + 1,
+                                                  d.get("transfer_case_id")))
+            except FrontDeskError as exc:
+                self._repend(d)
+                errors.append({"missed_call_id": d["missed_call_id"], "code": exc.code})
+            except Exception:
+                self._repend(d)
+                errors.append({"missed_call_id": d["missed_call_id"], "code": "FD_INTERNAL_ERROR"})
+        return {"retried": len(out), "results": out, "errors": errors}
+
+    def _repend(self, d: dict) -> None:
+        """Put back the pending mark of a deferred text-back whose retry failed (its defer record is still the
+        latest on file, so it stays due)."""
+        with self._lock:
+            if d.get("number") and self._textbacks.get(d["missed_call_id"]) is d:
+                self._pending.setdefault((d["client_id"], d["number"]), d["missed_call_id"])
 
     def status(self) -> dict:
         """Counts only: never record content."""
