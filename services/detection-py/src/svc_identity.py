@@ -15,6 +15,7 @@ import heapq
 import hmac
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -53,6 +54,7 @@ THREADPOOL_HASH_BYTES = 256 * 1024
 PUBLIC_401 = "invalid service credential"
 PUBLIC_403 = "caller not allowed for this route"
 PUBLIC_503 = "replay cache full, retry"
+PUBLIC_503_CLOCK = "service temporarily unavailable, retry"
 
 _KID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
@@ -107,6 +109,18 @@ def mode_from_env(env: Mapping[str, str]) -> Mode:
         raise ConfigError(f"{MODE_ENV} must be off, dual or on") from None
 
 
+def _finite(now: object) -> bool:
+    """True only for a real, finite clock reading. NaN makes every comparison False (fresh, unexpired, not stale: fail
+    open) and +/-inf would pin the replay horizon for good, so a non-finite reading is never compared: every place
+    that judges a time with it refuses instead (rt-blackout, Dec 11)."""
+    if isinstance(now, bool) or not isinstance(now, (int, float)):
+        return False
+    try:
+        return math.isfinite(now)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
 def _safe(s: str | None) -> str:
     """A header value fit for a log line: at most 64 printable ASCII characters."""
     if not s:
@@ -121,6 +135,8 @@ class _Key:
     __slots__ = ("caller", "kid", "secret", "not_after")
 
     def __init__(self, caller: str, kid: str, secret: bytes, not_after: float | None):
+        if hasattr(self, "secret"):
+            raise AttributeError("svcid keys are immutable")  # key.__init__(...) again would rewrite the slots
         for name, value in (("caller", caller), ("kid", kid), ("secret", secret), ("not_after", not_after)):
             object.__setattr__(self, name, value)
 
@@ -137,6 +153,9 @@ class _Key:
 
     def __reduce__(self):
         raise TypeError("svcid keys are not serializable")
+
+    def __getstate__(self):
+        raise TypeError("svcid keys are not serializable")  # the default would return the slots, secret included
 
     def __copy__(self) -> _Key:
         return self
@@ -201,6 +220,8 @@ class Keyring:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], now: float, legacy_token: str | None = None) -> Keyring:
+        if not _finite(now):
+            raise ConfigError("svcid: the clock reading at start-up is not a finite number (fail closed)")
         overlap = _int_env(env, OVERLAP_ENV, DEFAULT_OVERLAP_S, 60, MAX_OVERLAP_S)
         listed = [k.strip() for k in (env.get(REVOKED_ENV) or "").split(",") if k.strip()]
         for i, kid in enumerate(listed, 1):
@@ -274,10 +295,14 @@ class Keyring:
         return cls(keys, revoked)
 
     def usable(self, now: float) -> int:
+        if not _finite(now):
+            return 0
         return sum(1 for k in self._keys.values()
                    if k.kid not in self._revoked and (k.not_after is None or k.not_after > now))
 
     def lookup(self, caller: str, kid: str, now: float) -> tuple[_Key | None, str]:
+        if not _finite(now):
+            return None, "CLOCK_UNUSABLE"
         key = self._keys.get((caller, kid))
         if key is None:
             return None, "UNKNOWN_KEY"
@@ -324,6 +349,8 @@ class NonceCache:
 
     def check_and_add(self, caller: str, nonce: str, ts: int, now: float) -> str:
         """OK (recorded) | REPLAY | STALE (outside the window at this reading) | FULL (this caller's partition)."""
+        if not _finite(now):
+            return "STALE"  # never moves the horizon: NaN would pass every test below, inf would end all requests
         exp = int(ts) + self._ttl
         with self._lock:
             if now > self._horizon:
@@ -394,7 +421,10 @@ class Verifier:
         return f"<svcid verifier {self.audience} redacted>"
 
     def _fresh_key(self, caller: str, kid: str, ts: str, now: float) -> _Key:
-        """Key usable and timestamp fresh, both judged against the one reading `now` (inclusive edges)."""
+        """Key usable and timestamp fresh, both judged against the one reading `now` (inclusive edges). A non-finite
+        reading is a fault on this side, not the caller's: 503, and nothing is judged with it."""
+        if not _finite(now):
+            raise Denied(503, "CLOCK_UNUSABLE", caller, kid)
         key, reason = self.keyring.lookup(caller, kid, now)
         if key is None:
             raise Denied(401, reason, caller, kid)
@@ -468,7 +498,8 @@ def build_dependency(mode: Mode, verifier: Verifier, legacy: Callable[[str | Non
         if d.status == 403:
             return HTTPException(status_code=403, detail=PUBLIC_403)
         if d.status == 503:
-            return HTTPException(status_code=503, detail=PUBLIC_503, headers={"Retry-After": "1"})
+            detail = PUBLIC_503 if d.reason == "NONCE_CACHE_FULL" else PUBLIC_503_CLOCK
+            return HTTPException(status_code=503, detail=detail, headers={"Retry-After": "1"})
         return HTTPException(status_code=401, detail=PUBLIC_401, headers={"WWW-Authenticate": "ZBM-HMAC-SHA256"})
 
     async def require_service_identity(request: Request) -> None:
