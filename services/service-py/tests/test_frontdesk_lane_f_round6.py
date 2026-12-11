@@ -276,3 +276,16 @@ def test_the_nonprod_sender_fsyncs_the_line_it_wrote_before_answering_sent(tmp_p
     assert len(synced) == 1
     assert NonProdFileSender(path).send_once(_msg(), "k-sync", lambda: True) == "sent"   # dedupe: nothing written
     assert len(synced) == 1
+
+
+def test_a_dispatch_that_cannot_be_written_is_not_dispatched_and_never_reaches_the_provider(tmp_path):
+    w = World(tmp_path, DedupingProvider())
+    real = w.fd._send_deliver
+
+    def close_then_deliver(h):
+        w.fd.log.close("test: the disk went away between the decision and the dispatch")
+        return real(h)
+    w.fd._send_deliver = close_then_deliver
+    out = w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t")
+    assert (out.decision, out.result) == ("allow", "not_dispatched")
+    assert w.provider.submits == []
