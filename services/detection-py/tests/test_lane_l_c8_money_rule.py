@@ -196,3 +196,20 @@ def test_c8_check_fails_on_a_planted_double_claim():
     held["b"]["latest"] = Decimal("40.01")                                             # 30 + 40.01 > 70
     assert any(v.startswith("OVER_LATEST") for v in violations(records, held))
     assert violations(records, {"a": held["a"]}) == []                                 # one id alone: within $50
+
+
+def test_c3_each_replayed_read_is_decomposed_once_however_many_episodes(monkeypatch):
+    # Load bound of the cross-read check (C3): one code at 600 uses with 196 reported episodes under loose rules
+    # (window 1, 7 baseline days). Each replayed read is decomposed once and checked against every episode, so the
+    # decompositions are at most one per distinct use time plus the read itself (was one per episode per replay:
+    # 19.6 s on this input; 0.3 s once shared).
+    rules = CouponLeakRules(surge_window_days=1, min_baseline_days=7, min_baseline_uses=1, min_surge_uses=2,
+                            min_rate_multiple=2)
+    records = [use("S", d, oid=f"s{d}-{i}", hour=1 + i % 20) for d in range(400) for i in range(3 if d % 2 == 0 else 0)]
+    records = records[:600]
+    calls = []
+    real = cl._decompose
+    monkeypatch.setattr(cl, "_decompose", lambda counts, r: calls.append(1) or real(counts, r))
+    found = cl.detect(records, client_id="acme", as_of=NOW, rules=rules)
+    assert len(found) >= 100
+    assert len(calls) <= len({r.placed_at for r in records}) + 1

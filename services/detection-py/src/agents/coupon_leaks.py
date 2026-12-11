@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -248,22 +249,33 @@ def _decompose(counts: list[int], rules: CouponLeakRules) -> tuple[list[_Run], i
     return out, reach, suffix
 
 
-def _conflicts(counts: list[int], rules: CouponLeakRules, onset_a: int, end_a: int) -> bool:
-    """True when the read with these counts reports, or could report once newer days arrive, an episode with an
-    onset other than ``onset_a`` over any day of ``end_a``..``onset_a`` (day indexes; the as-of day is index 0).
+@dataclass(frozen=True)
+class _Replay:
+    """What one read of a code reports, or could report once newer days arrive (day indexes; the as-of day is 0):
+    ``spans`` (onset, end) of every unsilenced run, by onset, and ``onsets`` theirs; ``longest`` the largest
+    onset - end among them;
+    ``grows`` the onset of the newest run if newer days could extend it down to the as-of day; ``opens`` the onsets
+    of runs newer days could open."""
 
-    Reported now: any unsilenced run whose span overlaps. Could report later (newer data only touches blocks that
-    hold the partial as-of day or later days): the newest run, if such a block could chain to it, may grow its span
-    down to the as-of day; a new run started by such a block has its onset at the oldest day of that block that is
-    hot already, or at the as-of day (its count can still grow), and spans from there onward. Either counts when
-    its onset is not newer than ``end_a`` and the LL11-F5 guard would not keep it out, judged with the reach the
-    later read would have (it also judges those newer blocks)."""
+    spans: tuple[tuple[int, int], ...]
+    onsets: tuple[int, ...]
+    longest: int
+    grows: int | None
+    opens: tuple[int, ...]
+
+
+def _replay(counts: list[int], rules: CouponLeakRules) -> _Replay:
+    """The read with these counts, as ``_conflicts`` needs it.
+
+    Reported now: every unsilenced run. Could report later (newer data only touches blocks that hold the partial
+    as-of day or later days): the newest run, if such a block could chain to it, may grow its span down to the as-of
+    day; a new run started by such a block has its onset at the oldest day of that block that is hot already, or
+    at the as-of day (its count can still grow), and spans from there onward, unless the LL11-F5 guard would keep
+    it out, judged with the reach the later read would have (it also judges those newer blocks)."""
     runs, reach, suffix = _decompose(counts, rules)
     oldest = len(counts) - 1
     w = rules.surge_window_days
-    for r in runs:
-        if not r.silenced and r.onset != onset_a and r.onset >= end_a and r.end <= onset_a:
-            return True
+    spans = tuple(sorted((r.onset, r.end) for r in runs if not r.silenced))
     pending = []                                              # blocks newer data can still change, if judged
     for s in range(1 - w, 1):
         ref_days = oldest - (s + w) + 1
@@ -276,41 +288,63 @@ def _conflicts(counts: list[int], rules: CouponLeakRules, onset_a: int, end_a: i
     # Whether a block is judged depends only on older days, so a later read holding these blocks judges them, and
     # its reach covers their oldest days (this matters only when this read judges no block: else reach is older).
     reach = max([reach] + [s + w - 1 for s, _u, _d in pending])
+    grows: int | None = None
+    opens: list[int] = []
     for s, ref_uses, ref_days in pending:
         if runs and runs[-1].last - s <= w:                   # it would chain to the newest run
-            newest = runs[-1]
-            if not newest.silenced and newest.onset != onset_a and newest.onset >= end_a:
-                return True
+            if not runs[-1].silenced:
+                grows = runs[-1].onset
             continue
         onset = max(i for i in range(0, s + w) if i == 0 or _hot(counts[i], ref_uses, ref_days, rules))
-        if onset != onset_a and onset >= end_a and not _silenced(counts, ref_uses, ref_days, onset, reach, rules):
+        if not _silenced(counts, ref_uses, ref_days, onset, reach, rules):
+            opens.append(onset)
+    return _Replay(spans=spans, onsets=tuple(o for o, _e in spans), longest=max((o - e for o, e in spans), default=0),
+                   grows=grows, opens=tuple(opens))
+
+
+def _conflicts(read: _Replay, onset_a: int, end_a: int) -> bool:
+    """True when ``read`` reports, or could report once newer days arrive, an episode with an onset other than
+    ``onset_a`` over any day of ``end_a``..``onset_a``. A grown newest run or a newly opened one reaches the as-of
+    day, so it overlaps when its onset is not newer than ``end_a``."""
+    for onset, end in read.spans[bisect_left(read.onsets, end_a):]:
+        if onset > onset_a + read.longest:
+            break                                             # every later span ends before onset_a's days
+        if onset != onset_a and end <= onset_a:
             return True
-    return False
+    if read.grows is not None and read.grows != onset_a and read.grows >= end_a:
+        return True
+    return any(o != onset_a and o >= end_a for o in read.opens)
 
 
-def _certified(per_day: dict[int, list[CouponUse]], counts: list[int], onset: int, end: int,
-               rules: CouponLeakRules) -> bool:
-    """One id per surge across reads (C8). Any other read of this code that shares a day with this episode starts
-    at or after this read's start (this read holds all its data for those days, so this read replays it here) or
-    before it (then that read holds this one's data and makes this same check). A read is the code's uses from one
-    time on: every time-ordered suffix of this read's uses, so a read that starts part-way through a day is
-    covered. The episode is reported only when no such read reports, or could report once newer days arrive, a
-    different onset over any of its days; otherwise the finding goes away."""
+def _certified(per_day: dict[int, list[CouponUse]], counts: list[int], episodes: list[tuple[int, int]],
+               rules: CouponLeakRules) -> set[tuple[int, int]]:
+    """One id per surge across reads (C8): the (onset, end) episodes of this read that may be reported.
+
+    Any other read of this code that shares a day with an episode starts at or after this read's start (this read
+    holds all its data for those days, so this read replays it here) or before it (then that read holds this one's
+    data and makes this same check). A read is the code's uses from one time on: every time-ordered suffix of this
+    read's uses, so a read that starts part-way through a day is covered. An episode is reported only when no such
+    read reports, or could report once newer days arrive, a different onset over any of its days; otherwise the
+    finding goes away. Each replayed read is computed once and checked against every episode still open."""
     timeline = sorted((u.placed_at, i) for i, day in per_day.items() for u in day)
     last_of_day = {i: n for n, (_when, i) in enumerate(timeline)}      # later times never sit on older days
     # A read whose first use is on day index f judges blocks with onsets up to f - min_baseline_days, and newer data
     # can start runs only within the newest surge_window_days days: below this floor it cannot touch end..onset.
-    floor = rules.min_baseline_days + (0 if end <= rules.surge_window_days - 1 else end)
+    floor = {ep: rules.min_baseline_days + (0 if ep[1] <= rules.surge_window_days - 1 else ep[1]) for ep in episodes}
+    open_eps = set(episodes)
     for n, (when, day) in enumerate(timeline):
         if n and when == timeline[n - 1][0]:
             continue                                          # the same read as the previous cut
-        if day < floor:
+        live = [ep for ep in open_eps if day >= floor[ep]]
+        if not live:
             break                                             # first-use days only get newer from here
         cut = counts[:day + 1]
         cut[day] = last_of_day[day] - n + 1                   # that day's uses from this time on
-        if _conflicts(cut, rules, onset, end):
-            return False
-    return True
+        read = _replay(cut, rules)
+        for ep in live:
+            if _conflicts(read, *ep):
+                open_eps.discard(ep)                          # another read may give these days another id
+    return {ep for ep in episodes if ep in open_eps}
 
 
 def _episodes(per_day: dict[int, list[CouponUse]], as_of_day: date, rules: CouponLeakRules) -> list[Episode]:
@@ -332,11 +366,13 @@ def _episodes(per_day: dict[int, list[CouponUse]], as_of_day: date, rules: Coupo
     oldest = max(per_day)
     counts = [len(per_day.get(i, ())) for i in range(oldest + 1)]
     runs, _reach, suffix = _decompose(counts, rules)
+    reported = [(r.onset, r.end) for r in runs if not r.silenced]
+    certified = _certified(per_day, counts, reported, rules) if reported else set()
     out: list[Episode] = []
     for r in runs:
         if r.silenced:
             continue                                          # the onset may be older than this read can judge
-        if not _certified(per_day, counts, r.onset, r.end, rules):
+        if (r.onset, r.end) not in certified:
             continue                                          # another read may give these days another id
         onset, end = r.onset, r.end
         uses = tuple(u for i in range(end, onset + 1) for u in sorted(per_day.get(i, ()), key=lambda u: u.order_id))

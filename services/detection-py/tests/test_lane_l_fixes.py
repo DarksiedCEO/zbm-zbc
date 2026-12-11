@@ -54,7 +54,7 @@ def test_a_running_surge_keeps_one_id_for_twenty_days_and_its_figure_counts_each
         if shift == 0 or 7 <= shift <= 10:
             assert found == []
             with pytest.MonkeyPatch.context() as m:            # the episode itself is unchanged: pin it below
-                m.setattr(cl, "_certified", lambda *_a: True)
+                m.setattr(cl, "_certified", lambda _p, _c, episodes, _r: set(episodes))
                 found = detect(_live(shift), as_of=NOW + timedelta(days=shift))
         (f,) = found
         seen.append(f)
@@ -77,7 +77,7 @@ def test_a_running_surge_keeps_one_id_for_twenty_days_and_its_figure_counts_each
 def test_the_running_surge_figure_is_the_episode_figure_exactly():
     assert detect(_live(0)) == []                     # re-pinned by eng-leak-45 (C8): withheld on scan 0 (above)
     with pytest.MonkeyPatch.context() as m:           # the episode and its figure are unchanged: pinned here
-        m.setattr(cl, "_certified", lambda *_a: True)
+        m.setattr(cl, "_certified", lambda _p, _c, episodes, _r: set(episodes))
         (f,) = detect(_live(0))
     # Onset day 4 (2026-10-20), as-of day 0: L = 5 days, k = 30; baseline days 5..38: b = 15 over d = 34.
     # 30 x $10.00 x (30*34 - 15*5)/(30*34) = 30000 x 945/1020 = 27794.1 cents -> $277.94.
