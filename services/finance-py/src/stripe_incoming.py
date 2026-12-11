@@ -31,7 +31,6 @@ import json
 import re
 import threading
 from datetime import datetime, timezone
-from decimal import Decimal
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -54,10 +53,12 @@ CHECKOUT_METHODS = ("us_bank_account", "card")
 
 def to_cents(amount: str) -> int:
     """'1234.50' -> 123450, exactly; anything that is not a canonical positive money string raises ValueError."""
-    if not isinstance(amount, str) or not re.fullmatch(r"(0|[1-9][0-9]{0,14})\.[0-9]{2}", amount):
+    if not isinstance(amount, str) or not re.fullmatch(r"(0|[1-9][0-9]{0,14})\.[0-9]{2}", amount, re.ASCII):
         raise ValueError("not a canonical money string")
-    d = Decimal(amount)
-    return int(d * 100)
+    # Exact integer arithmetic on the canonical text (money lane, Dec 11 2026): `int(Decimal(amount) * 100)` used
+    # the caller's ambient Decimal context, so a lowered precision silently changed the amount charged.
+    whole, cents = amount.split(".")
+    return int(whole) * 100 + int(cents)
 
 
 def from_cents(n: int) -> str:
