@@ -267,7 +267,7 @@ def test_parity_passes_and_every_off_form_is_run(tmp_path):
     spy.__qualname__ = "_demo"
     base_env = {"OTHER": "1", SW: "true"}
     assert_switch_off_parity(spy, _baseline_for(tmp_path, _demo), switches=(SW,), base_env=base_env)
-    assert seen == [{"OTHER": "1"}, {"OTHER": "1", SW: "false"}]
+    assert seen == [{"OTHER": "1"}, {"OTHER": "1"}, {"OTHER": "1", SW: "false"}]      # first form twice
     assert base_env == {"OTHER": "1", SW: "true"}          # caller's mapping untouched
 
 
@@ -279,7 +279,7 @@ def test_custom_off_forms(tmp_path):
         _full(rec)
     spy.__qualname__ = "_demo"
     assert_switch_off_parity(spy, _baseline_for(tmp_path, _demo), switches=(SW, "B"), off_forms=("0",))
-    assert seen == [{SW: "0", "B": "0"}]
+    assert seen == [{SW: "0", "B": "0"}, {SW: "0", "B": "0"}]
 
 
 @pytest.mark.parametrize("kw", [{"switches": ()}, {"switches": ("",)}, {"switches": ("A", "A")},
@@ -303,6 +303,22 @@ def test_scenario_errors_propagate(tmp_path):
     boom.__qualname__ = "_demo"
     with pytest.raises(RuntimeError, match="scenario broke"):
         assert_switch_off_parity(boom, _baseline_for(tmp_path, _demo), switches=(SW,))
+
+
+def _counter_scenario():
+    calls = []
+
+    def flaky(rec, env):
+        calls.append(1)
+        _full(rec)
+        rec.add("snapshot", f"run {len(calls)}")
+    flaky.__qualname__ = "_demo"
+    return flaky
+
+
+def test_a_non_deterministic_scenario_is_refused_not_blamed_on_main(tmp_path):
+    with pytest.raises(ParityFixtureError, match="not deterministic.*snapshot"):
+        assert_switch_off_parity(_counter_scenario(), _baseline_for(tmp_path, _demo), switches=(SW,))
 
 
 def test_run_scenario_returns_the_capture():
@@ -381,6 +397,20 @@ def test_record_refuses_a_run_that_imported_branch_code(tmp_path):
         record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:scenario",
                         scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",),
                         forbid_dirs=[repo / "svc" / "src"])
+    assert not (tmp_path / "o.json").exists()
+
+
+def test_record_refuses_a_non_deterministic_scenario(tmp_path):
+    repo, sha, scen = _mini_repo(tmp_path)
+    (scen / "demo_scenario.py").write_text(textwrap.dedent("""
+        import itertools
+        _n = itertools.count()
+        def scenario(rec, env):
+            rec.report_md(f"run {next(_n)}")
+    """), encoding="utf-8")
+    with pytest.raises(ParityFixtureError, match="not deterministic"):
+        record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:scenario",
+                        scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",))
     assert not (tmp_path / "o.json").exists()
 
 
