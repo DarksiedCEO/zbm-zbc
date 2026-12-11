@@ -105,7 +105,11 @@ def test_docs_name_every_orchestrator_route():
 
 GO_OK = '''package client
 
-func (c *DetectionClient) doJSON(ctx context.Context, method, path string, body any, out any) error { return nil }
+func (c *DetectionClient) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
+	_, _ = c.httpClient.Do(req)
+	return err
+}
 
 func (c *DetectionClient) detectOrders(ctx context.Context, path, clientID string, orders []Order) ([]Finding, error) {
 	var out findingsResponse
@@ -156,6 +160,8 @@ def test_planted_removed_go_call_is_reported_unused():
     GO_OK.replace('const path = "/stores/snapshot"', 'path := pick()'),         # path no longer a const
     GO_OK.replace("http.MethodPost, path,", "http.MethodGet, path,"),           # detectOrders' verb changed
     GO_OK + '\nfunc (c *DetectionClient) R(ctx context.Context) {\n\t_, _ = c.httpClient.Do(build())\n}\n',
+    GO_OK.replace("method, c.baseURL+path, nil)", "method, other, nil)", 1),  # transport not baseURL+path
+    GO_OK.replace('"/fixtures/orders", nil', 'prefix + "/orders", nil'),         # concatenation not literal-first
 ])
 def test_planted_unreadable_go_call_refuses(planted):
     with pytest.raises(R.Underivable):
@@ -195,7 +201,7 @@ def test_planted_onboarding_changes_are_seen():
 
 def test_planted_runbook_changes_are_seen():
     md = R.RUNBOOK.read_text(encoding="utf-8")
-    assert R.derive_operator_calls(md) == {("GET", "/stores/pca/status"), ("POST", "/stores/sync")}
+    assert {("GET", "/stores/pca/status"), ("POST", "/stores/sync")} <= R.derive_operator_calls(md)
     extra = md + "\n`curl -sS -H @$HOME/zbm/det.hdr -X POST http://127.0.0.1:18000/stores/snapshot`\n"
     assert ("POST", "/stores/snapshot") in R.derive_operator_calls(extra)
     with pytest.raises(R.Underivable):
@@ -210,6 +216,89 @@ def test_planted_allowlist_drift_is_reported_both_ways(derived, caller):
     extra = ("POST", "/stores/sync") if caller != "operator" else ("GET", "/fixtures/orders")
     assert R.drift(derived[caller], allowed | {extra}) == ([], [extra])
 
+
+# --- exact pins (C7-01): widening or narrowing any caller fails here too, even if code and call sites move together
+
+PINNED = {
+    "orchestrator": {
+        ("GET", "/fixtures/orders"), ("GET", "/fixtures/subscriptions"), ("GET", "/fixtures/tier2/channel-touchpoints"),
+        ("GET", "/fixtures/tier2/contract-terms"), ("GET", "/fixtures/tier2/platform-connections"),
+        ("GET", "/fixtures/tier2/server-side-events"), ("POST", "/stores/snapshot"), ("POST", "/correlation/overlaps"),
+        *(("POST", f"/agents/{n}/detect") for n in (
+            "abandoned-cart-coverage", "affiliate-coupon-extension", "contract-pricing-term-drift",
+            "cross-channel-attribution", "discount-misuse", "platform-integration", "renewal-never-triggered",
+            "server-side-attribution", "broken-store-flows", "failed-payments", "refund-anomalies",
+            "shipping-fee-leaks")),
+    },
+    "onboarding": {
+        ("POST", "/correlation/overlaps"),
+        *(("POST", f"/agents/{n}/detect") for n in (
+            "abandoned-cart-coverage", "affiliate-coupon-extension", "contract-pricing-term-drift",
+            "cross-channel-attribution", "discount-misuse", "platform-integration", "renewal-never-triggered",
+            "server-side-attribution")),
+    },
+    "operator": {
+        ("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync"),
+        ("POST", "/revenue-recovery/fix-plans"), ("POST", "/revenue-recovery/fix-plans/approve"),
+        ("POST", "/revenue-recovery/fix-plans/applied"), ("POST", "/revenue-recovery/fix-plans/undo"),
+        ("GET", "/revenue-recovery/fix-plans/{plan_id}"),
+    },
+}
+FIX_PLAN_ROUTES = {r for r in PINNED["operator"] if "fix-plans" in r[1]}
+
+
+@pytest.mark.parametrize("caller", CALLERS)
+def test_allowlist_is_pinned_exactly(caller):
+    got = set(si.ROUTE_ALLOWLIST[caller])
+    assert got == PINNED[caller], {"added": sorted(got - PINNED[caller]), "removed": sorted(PINNED[caller] - got)}
+
+
+def test_no_route_is_held_by_no_caller_by_accident():
+    # Every authed route either has a caller or is listed here as having none (so a new route is a decision).
+    # /revenue-recovery/recheck: Lane W's orchestrator will call it (open item C6-04), nobody does today.
+    no_caller = {("GET", "/fixtures/customers"), ("POST", "/agents/coupon-leaks/detect"),
+                 ("POST", "/agents/revenue-anomalies/detect"), ("POST", "/revenue-recovery/recheck")}
+    held = set().union(*(set(si.ROUTE_ALLOWLIST[c]) for c in CALLERS))
+    authed = {r for r, a in R.app_routes(api.app).items() if a}
+    assert authed - held == no_caller, sorted(authed - held)
+
+
+# --- C6-04 hook: Lane W's re-check calls, in W's own shape, are derived and reported until allowlisted -----------
+
+GO_W_SHAPE = GO_OK + '''
+func (c *DetectionClient) rrCall(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
+	_, _ = c.httpClient.Do(req)
+	return 0, nil, err
+}
+
+func (c *DetectionClient) FixPlan(ctx context.Context, clientID, planID string) error {
+	path := "/revenue-recovery/fix-plans/" + planID + "?client_id=" + url.QueryEscape(clientID)
+	_, _, err := c.rrCall(ctx, http.MethodGet, path, nil)
+	return err
+}
+
+func (c *DetectionClient) Recheck(ctx context.Context, req RecheckRequest) error {
+	const path = "/revenue-recovery/recheck"
+	_, _, err := c.rrCall(ctx, http.MethodPost, path, req)
+	return err
+}
+'''
+W_ROUTES = {("GET", "/revenue-recovery/fix-plans/{plan_id}"), ("POST", "/revenue-recovery/recheck")}
+
+
+def test_c6_04_lane_w_shaped_calls_are_derived_and_reported_until_allowlisted():
+    rec: set[str] = set()
+    calls = R.derive_go_calls({"x.go": GO_W_SHAPE}, rec)
+    authed, public = R._split(calls, R.app_routes(api.app), "lane-w-shape")
+    assert W_ROUTES <= authed and not public
+    assert {"/revenue-recovery/fix-plans/", "/revenue-recovery/recheck"} <= rec
+    allowed = set(si.ROUTE_ALLOWLIST["orchestrator"])
+    missing, _ = R.drift(authed | GO_OK_ROUTES, allowed | GO_OK_ROUTES)
+    assert missing == sorted(W_ROUTES - allowed)  # today both: the merge with W fails the drift test until decided
+
+
+# --- C6-03: the human fix-plan path is the operator's, and only the operator's ------------------------------------
 
 # --- the four routes in signed mode, real detection-py app (the r2/r3 rt-usurper matrix, as tests) --------------
 
@@ -315,3 +404,41 @@ def test_denied_new_route_consumes_no_nonce(signed_on):
     nonce = secrets.token_hex(16)
     assert _send(client, ck, "onboarding", path, body, nonce=nonce).status_code == 403
     assert _send(client, ck, "orchestrator", path, body, nonce=nonce).status_code == 200
+
+
+FIX_BODIES = {
+    ("POST", "/revenue-recovery/fix-plans"): {"client_id": "acme", "finding_id": "rrf1-" + "0" * 40},
+    ("POST", "/revenue-recovery/fix-plans/approve"): {"client_id": "acme", "plan_id": "p-1", "plan_sha256": "0" * 64,
+                                                      "approver": "op-1"},
+    ("POST", "/revenue-recovery/fix-plans/applied"): {"client_id": "acme", "plan_id": "p-1", "plan_sha256": "0" * 64,
+                                                      "step_keys": ["s1"], "applied_by": "op-1",
+                                                      "applied_at": "2026-12-01T12:00:00Z"},
+    ("POST", "/revenue-recovery/fix-plans/undo"): {"client_id": "acme", "plan_id": "p-1"},
+    ("GET", "/revenue-recovery/fix-plans/{plan_id}"): None,
+}
+assert set(FIX_BODIES) == FIX_PLAN_ROUTES
+
+
+def _fix_call(client, ck, caller, method, template):
+    path = template.replace("{plan_id}", "p-1") + ("?client_id=acme" if method == "GET" else "")
+    body = json.dumps(FIX_BODIES[(method, template)]).encode() if method == "POST" else b""
+    kid, key = ck[caller]
+    return client.request(method, path, content=body or None,
+                          headers=signed_headers(caller, kid, key, method, path, body))
+
+
+@pytest.mark.parametrize("route", sorted(FIX_PLAN_ROUTES))
+def test_c6_03_operator_signed_passes_identity_on_each_fix_plan_route(signed_on, route):
+    client, ck = signed_on
+    r = _fix_call(client, ck, "operator", *route)
+    # The route's own answer (no plan, no snapshot, no approval token: 4xx from rr_fix), never the identity layer's.
+    assert r.json() not in ({"detail": si.PUBLIC_401}, {"detail": si.PUBLIC_403}), (route, r.status_code, r.text)
+    assert r.status_code < 500, (route, r.status_code, r.text)
+
+
+@pytest.mark.parametrize("caller", ["orchestrator", "onboarding"])
+@pytest.mark.parametrize("route", sorted(FIX_PLAN_ROUTES))
+def test_c6_03_other_callers_are_refused_the_fix_plan_routes(signed_on, caller, route):
+    client, ck = signed_on
+    r = _fix_call(client, ck, caller, *route)
+    assert r.status_code == 403 and r.json() == {"detail": si.PUBLIC_403}

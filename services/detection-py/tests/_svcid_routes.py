@@ -77,13 +77,17 @@ def to_template(method: str, path: str, routes: Iterable[Route]) -> Route | None
 # --- orchestrator-go ---------------------------------------------------------------------------------------------
 
 _FUNC_RE = re.compile(r"^func \((\w+) \*?(\w+)\) (\w+)\(", re.M)
-_CALL_TOKENS = (".doJSON(", ".detectOrders(", "http.NewRequest(", "http.NewRequestWithContext(", ".httpClient.Do(")
-_DOJSON_RE = re.compile(r'\.doJSON\(\s*\w+,\s*http\.Method(\w+),\s*"(/[^"]*)"')
+# A transport helper takes the method and the path as parameters and builds the request itself (doJSON, Lane W's
+# rrCall): its callers name the route, so the route is read at each call of it.
+_TRANSPORT_SIG_RE = re.compile(
+    r"^func \(\w+ \*DetectionClient\) (\w+)\(\s*\w+ context\.Context,\s*method,\s*path string", re.M)
 _DETECT_ORDERS_RE = re.compile(r'\.detectOrders\(\s*\w+,\s*"(/[^"]*)"')
 _NEWREQ_RE = re.compile(r"http\.NewRequest(?:WithContext)?\(\s*(?:\w+,\s*)?http\.Method(\w+),"
                         r"\s*\w+\.baseURL\s*\+\s*(\w+)")
 _CONST_RE = re.compile(r'\bconst (\w+) = "(/[^"]*)"')
 _LITERAL_RE = re.compile(r'"(/[^"\s]*)"')
+_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"\Z')
+PLACEHOLDER = "{}"  # one path segment whose value is only known at run time (matches a {param} of the route)
 
 
 def _strip_go_comments(src: str) -> str:
@@ -102,20 +106,115 @@ def go_funcs(src: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def derive_go_calls(sources: dict[str, str]) -> set[Route]:
+def _go_arg(text: str, i: int) -> str:
+    """The Go expression starting at text[i], up to the next top-level ',' or ')' (strings and parens respected)."""
+    depth, j, quote = 0, i, False
+    while j < len(text):
+        ch = text[j]
+        if quote:
+            if ch == "\\":
+                j += 1
+            elif ch == '"':
+                quote = False
+        elif ch == '"':
+            quote = True
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            break
+        j += 1
+    return text[i:j].strip()
+
+
+def _split_plus(expr: str) -> list[str]:
+    parts, depth, quote, cur = [], 0, False, ""
+    i = 0
+    while i < len(expr):
+        ch = expr[i]
+        if quote:
+            if ch == "\\":
+                cur += ch + expr[i + 1]
+                i += 2
+                continue
+            if ch == '"':
+                quote = False
+        elif ch == '"':
+            quote = True
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "+" and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+            i += 1
+            continue
+        cur += ch
+        i += 1
+    parts.append(cur.strip())
+    return parts
+
+
+def resolve_path(expr: str, body: str, fn: str, name: str) -> tuple[str, list[str]]:
+    """A route expression as a concrete path (run-time operands as PLACEHOLDER, query dropped) and its literal parts.
+
+    Accepted: "/lit"; a name bound in the method by `const name = "/lit"` or one `name := <expr>`; a concatenation whose
+    first operand is a literal starting with "/" (e.g. "/fix-plans/" + planID + "?client_id=" + q). Else Underivable."""
+    expr = expr.strip()
+    if re.fullmatch(r"[A-Za-z_]\w*", expr):
+        consts = dict(_CONST_RE.findall(body))
+        if expr in consts:
+            return consts[expr], [consts[expr]]
+        binds = re.findall(rf"\b{expr}\s*:=\s*([^\n]+)", body)
+        if len(binds) != 1:
+            raise Underivable(f"{name}: DetectionClient.{fn} sends the route in {expr!r}, which is not one literal "
+                              "binding in the method")
+        return resolve_path(binds[0], body, fn, name)
+    parts = _split_plus(expr)
+    first = _STRING_RE.match(parts[0])
+    if first is None or not first.group(1).startswith("/"):
+        raise Underivable(f"{name}: DetectionClient.{fn} sends a route that does not start with a literal: {expr[:60]}")
+    path, literals = "", []
+    for part in parts:
+        lit = _STRING_RE.match(part)
+        if lit:
+            literals.append(lit.group(1))
+            path += lit.group(1)
+        else:
+            path += PLACEHOLDER
+        if "?" in path:
+            break
+    return path.split("?", 1)[0], literals
+
+
+def derive_go_calls(sources: dict[str, str], recognised: set[str] | None = None) -> set[Route]:
     """Every (METHOD, concrete path) a *DetectionClient method requests, from non-test Go sources {name: text}.
 
-    Recognised call shapes: c.doJSON(ctx, http.MethodX, "/literal", ...); c.detectOrders(ctx, "/literal", ...) (POST,
-    checked against detectOrders' own body); http.NewRequestWithContext(ctx, http.MethodX, c.baseURL+name, ...) with
-    `const name = "/literal"` in the same method. Any other request in a DetectionClient method is Underivable."""
+    Recognised call shapes: c.<transport>(ctx, http.MethodX, <route>, ...) where <transport> is any DetectionClient
+    method declared (ctx context.Context, method, path string, ...) (doJSON; Lane W's rrCall) and <route> is read by
+    resolve_path; c.detectOrders(ctx, "/literal", ...) (POST, checked against detectOrders' own body);
+    http.NewRequestWithContext(ctx, http.MethodX, c.baseURL+name, ...) with `const name = "/literal"` in the same
+    method. Any other request in a DetectionClient method is Underivable. `recognised` (if given) receives every
+    route literal used at a recognised call."""
     calls: set[Route] = set()
+    recognised = recognised if recognised is not None else set()
     helper_method = None
-    for name, raw in sorted(sources.items()):
-        src = _strip_go_comments(raw)
+    stripped = {name: _strip_go_comments(raw) for name, raw in sorted(sources.items())}
+    transports = {m.group(1) for src in stripped.values() for m in _TRANSPORT_SIG_RE.finditer(src)}
+    if not transports:
+        raise Underivable("no DetectionClient transport (ctx, method, path string) found")
+    call_re = re.compile(r"\.(" + "|".join(sorted(transports)) + r")\(\s*\w+,\s*http\.Method(\w+),\s*")
+    for name, src in stripped.items():
         for recv, fn, body in go_funcs(src):
             if recv != "DetectionClient":
                 continue
-            if fn == "doJSON":
+            if fn in transports:
+                if not re.search(r"\.baseURL\s*\+\s*path\b", body):
+                    raise Underivable(f"{name}: transport {fn} does not build its URL from baseURL+path")
                 continue  # the transport itself: takes the path as a parameter
             if fn == "detectOrders":
                 if not re.search(r"\.doJSON\(\s*\w+,\s*http\.MethodPost,\s*path\b", body):
@@ -123,22 +222,28 @@ def derive_go_calls(sources: dict[str, str]) -> set[Route]:
                 helper_method = "POST"
                 continue
             found = 0
-            for m in _DOJSON_RE.finditer(body):
-                calls.add((m.group(1).upper(), m.group(2)))
+            for m in call_re.finditer(body):
+                path, lits = resolve_path(_go_arg(body, m.end()), body, fn, name)
+                calls.add((m.group(2).upper(), path))
+                recognised.update(lits)
                 found += 1
             for m in _DETECT_ORDERS_RE.finditer(body):
                 calls.add(("DETECT_ORDERS", m.group(1)))
+                recognised.add(m.group(1))
                 found += 1
             consts = dict(_CONST_RE.findall(body))
             for m in _NEWREQ_RE.finditer(body):
                 if m.group(2) not in consts:
                     raise Underivable(f"{name}: {fn} builds a request from {m.group(2)}, which is not a const route")
                 calls.add((m.group(1).upper(), consts[m.group(2)]))
+                recognised.add(consts[m.group(2)])
                 found += 1
-            requests = sum(body.count(t) for t in _CALL_TOKENS if t != ".httpClient.Do(")
+            tokens = [f".{t}(" for t in sorted(transports)] + [".detectOrders(", "http.NewRequest(",
+                                                                 "http.NewRequestWithContext("]
+            requests = sum(body.count(t) for t in tokens)
             if requests != found:
                 raise Underivable(f"{name}: DetectionClient.{fn} makes {requests} request(s) but only {found} have a "
-                                  "literal route; write the route as a literal (or a const) in the call")
+                                  "readable route; write the route as a literal (or a const) in the call")
             if ".httpClient.Do(" in body and not _NEWREQ_RE.search(body):
                 raise Underivable(f"{name}: DetectionClient.{fn} sends a request this check cannot read")
     if any(m == "DETECT_ORDERS" for m, _ in calls):
@@ -174,8 +279,9 @@ def stray_detection_literals(go_root: Path, recognised: set[str], routes: Iterab
 
 def orchestrator_routes(app_table: dict[Route, bool]) -> tuple[set[Route], set[Route]]:
     """(authed routes, public routes) orchestrator-go calls, as detection-py route templates."""
-    calls = derive_go_calls(go_sources())
-    stray = stray_detection_literals(GO_ROOT, {p for _, p in calls}, app_table)
+    recognised: set[str] = set()
+    calls = derive_go_calls(go_sources(), recognised)
+    stray = stray_detection_literals(GO_ROOT, recognised | {p for _, p in calls}, app_table)
     if stray:
         raise Underivable("detection routes named outside a recognised DetectionClient call: " + "; ".join(stray))
     return _split(calls, app_table, "orchestrator-go")
