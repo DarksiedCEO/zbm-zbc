@@ -784,6 +784,15 @@ class TestRepros(TmpCase):
         self.assertEqual(by_id["r1"]["status"], "gone")
         self.assertEqual(by_id["r2"]["status"], "marker present")
 
+    def test_repro_scripts_are_not_mutated(self):
+        fx = Fixture(self.tmp, head_extra={"rt/repros/r.py": "print('ok')\n"})
+        m = self.markers([{"id": "r", "cmd": [PY, "{repros}/r.py"], "marker": "BREAK"}])
+        code, rep = fx.run("--repros", str(fx.repo / "rt/repros"), "--markers", str(m), "--only", "mutation,repro")
+        self.assertEqual(code, 0, rep["failures"])
+        self.assertEqual(list(rep["checks"]["mutation"]["modules"]), ["services/demo-py/src/calc.py"])
+        code, rep = fx.run("--only", "mutation")
+        self.assertIn("rt/repros/r.py", rep["checks"]["mutation"]["modules"])
+
     def test_repro_runs_against_head(self):
         fx = Fixture(self.tmp)
         rdir = self.tmp / "repros"

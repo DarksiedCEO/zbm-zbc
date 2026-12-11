@@ -196,4 +196,23 @@ By convention a lane's parity test is a pytest test marked `@pytest.mark.switch_
 
 ## Dogfood: preflight on its own diff
 
-See the "Dogfood" section added below after the run.
+Inputs are in `docs/rr/preflight-self/`: the lane file, equivalents, six claims (each with a planted patch as its
+can-fail proof) and one repro. The repro is self-found during the build, not a red-team finding. Command:
+
+```
+python3 devtools/preflight.py --base 87e98a58 --head HEAD --lock-scope run \
+    --lane docs/rr/preflight-self/lane.json --equivalents docs/rr/preflight-self/equivalents.json \
+    --repros docs/rr/preflight-self/repros --markers docs/rr/preflight-self/markers.json \
+    --claims docs/rr/preflight-self/claims.json
+```
+
+History (each run's numbers come from its own preflight-report.json):
+
+- At f074927, mutation scored 0.575 (23 killed, 17 survived of 40 sampled from 894) against the 0.70 bar, so it
+  FAILED. Fourteen survivors were test gaps, now covered by tests. Three are listed as equivalent, with reasons.
+- At 3cb57c4, preflight.py scored 0.80 raw and 0.8649 without equivalents (32 killed, 5 survived, 3 equivalents
+  held), a pass. Exit 36 came from two other faults, both now fixed:
+  - the repro script was mutated as if it were a module. Files under `--repros` are now excluded.
+  - two planted patches had gone stale after later edits, so "planted change does not apply". They are now
+    regenerated. The claims check caught this as designed.
+- The final run's numbers are in the hand-back report for the final head.

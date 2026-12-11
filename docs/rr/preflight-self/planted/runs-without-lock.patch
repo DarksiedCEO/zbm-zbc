@@ -1,12 +1,10 @@
-diff --git a/devtools/preflight.py b/devtools/preflight.py
-index c694532..91377c8 100644
 --- a/devtools/preflight.py
 +++ b/devtools/preflight.py
-@@ -374,7 +374,7 @@ class Runner:
+@@ -383,7 +383,7 @@
          e = dict(os.environ)
          e.update(env or {})
          e["PYTHONDONTWRITEBYTECODE"] = "1"
--        lock_cm = SuiteLock(self.lock, self.lock_timeout) if locked else contextlib.nullcontext()
+-        lock_cm = SuiteLock(self.lock, self.lock_timeout) if locked and not self.held else contextlib.nullcontext()
 +        lock_cm = contextlib.nullcontext()
          try:
              with lock_cm:

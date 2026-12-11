@@ -717,7 +717,10 @@ def remove_tree(ctx: Ctx, path: Path) -> None:
 
 
 def mutation_modules(ctx: Ctx) -> list[str]:
-    return [f for f in ctx.files if f.endswith(".py") and not is_test_path(f)]
+    """Changed non-test Python modules. Files under the --repros directory are red-team test code, not modules."""
+    repros = Path(ctx.args.repros).resolve() if ctx.args.repros else None
+    return [f for f in ctx.files if f.endswith(".py") and not is_test_path(f)
+            and not (repros is not None and (ctx.repo / f).resolve().is_relative_to(repros))]
 
 
 def resolve_harness(ctx: Ctx) -> None:
