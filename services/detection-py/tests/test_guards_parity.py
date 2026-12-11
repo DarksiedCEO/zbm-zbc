@@ -265,10 +265,10 @@ def test_parity_passes_and_every_off_form_is_run(tmp_path):
         seen.append(dict(env))
         _full(rec)
     spy.__qualname__ = "_demo"
-    base_env = {"OTHER": "1", SW: "true"}
+    base_env = {"OTHER": "1", SW: "1"}
     assert_switch_off_parity(spy, _baseline_for(tmp_path, _demo), switches=(SW,), base_env=base_env)
-    assert seen == [{"OTHER": "1"}, {"OTHER": "1"}, {"OTHER": "1", SW: "false"}]      # first form twice
-    assert base_env == {"OTHER": "1", SW: "true"}          # caller's mapping untouched
+    assert seen == [{"OTHER": "1"}, {"OTHER": "1"}, {"OTHER": "1", SW: "0"}]      # first form twice
+    assert base_env == {"OTHER": "1", SW: "1"}          # caller's mapping untouched
 
 
 def test_custom_off_forms(tmp_path):
@@ -278,11 +278,12 @@ def test_custom_off_forms(tmp_path):
         seen.append(dict(env))
         _full(rec)
     spy.__qualname__ = "_demo"
-    assert_switch_off_parity(spy, _baseline_for(tmp_path, _demo), switches=(SW, "B"), off_forms=("0",))
-    assert seen == [{SW: "0", "B": "0"}, {SW: "0", "B": "0"}]
+    assert_switch_off_parity(spy, _baseline_for(tmp_path, _demo), switches=(SW, "B"), off_forms=("false",))
+    assert seen == [{SW: "false", "B": "false"}, {SW: "false", "B": "false"}]
 
 
-@pytest.mark.parametrize("kw", [{"switches": ()}, {"switches": ("",)}, {"switches": ("A", "A")},
+@pytest.mark.parametrize("kw", [{"switches": ()}, {"switches": ("",)}, {"switches": ("A", "A")}, {"switches": "AB"},
+                                {"switches": {"A"}}, {"switches": ("A", 1)},
                                 {"switches": (SW,), "off_forms": ()}, {"switches": (SW,), "off_forms": (0,)},
                                 {"switches": (SW,), "off_forms": (None, None)}, {"switches": "RR_X"}])
 def test_bad_arguments_are_refused(tmp_path, kw):
@@ -326,13 +327,13 @@ def test_run_scenario_returns_the_capture():
 
 
 def test_planted_truthy_switch_bug_is_caught_on_the_explicit_off_form(tmp_path):
-    """C1 x C4: ``if env.get(SWITCH):`` treats "false" as on. Absent passes; "false" must fail."""
+    """C1 x C4: ``if env.get(SWITCH):`` treats "0" as on. Absent passes; the explicit off form "0" must fail."""
     def truthy(rec, env):
         _full(rec)
         if env.get(SW):
             rec.add("report_md", b"feature section\n")
     truthy.__qualname__ = "_demo"
-    with pytest.raises(ParityMismatch, match=f"{SW}=false"):
+    with pytest.raises(ParityMismatch, match=f"{SW}=0"):
         assert_switch_off_parity(truthy, _baseline_for(tmp_path, _demo), switches=(SW,))
 
 
@@ -365,9 +366,12 @@ def _mini_repo(tmp_path: Path) -> tuple[Path, str, Path]:
     scen = tmp_path / "scen"
     scen.mkdir()
     (scen / "demo_scenario.py").write_text(textwrap.dedent("""
+        import os
+        NOT_CALLABLE = 1
         def scenario(rec, env):
             import demo_mod
-            rec.report_md(demo_mod.VALUE + "|" + env.get("RR_DEMO_ENABLED", "<absent>"))
+            rec.report_md(demo_mod.VALUE + "|" + env.get("RR_DEMO_ENABLED", "<absent>") + "|"
+                          + os.environ.get("RR_DEMO_ENABLED", "<scrubbed>"))
     """), encoding="utf-8")
     return repo, sha, scen
 
@@ -381,7 +385,7 @@ def test_record_runs_on_the_base_tree_and_scrubs_the_switch(tmp_path, monkeypatc
                           forbid_dirs=[repo / "svc" / "src"])
     assert got == sha
     cap = load_baseline(out, scenario="demo_scenario:scenario", expected_base=sha)
-    assert cap.channels["report_md"] == (b"main-output|<absent>",)
+    assert cap.channels["report_md"] == (b"main-output|<absent>|<scrubbed>",)
 
 
 def test_record_refuses_a_run_that_imported_branch_code(tmp_path):
@@ -439,7 +443,7 @@ def test_record_cli(tmp_path):
     assert r.returncode == 0, r.stderr
     assert sha in r.stdout
     assert load_baseline(out, scenario="demo_scenario:scenario", expected_base=sha).channels["report_md"] == (
-        b"main-output|<absent>",)
+        b"main-output|<absent>|<scrubbed>",)
     bad = subprocess.run([sys.executable, "-m", "zbm_guards.parity", "record", "--repo", str(repo), "--ref", "nope",
                           "--service-dir", "svc", "--scenario", "demo_scenario:scenario", "--scenario-dir", str(scen),
                           "--switch", "RR_DEMO_ENABLED", "--out", str(tmp_path / "bad.json")],
@@ -459,6 +463,157 @@ def test_worked_example_baseline_covers_all_six_channels():
 
 
 def test_worked_example_switch_on_differs_so_the_check_can_fail():
-    on = run_scenario(example.scenario, {example.SWITCH: "true"})
+    on = run_scenario(example.scenario, {example.SWITCH: "1"})
     with pytest.raises(ParityMismatch, match="report_md"):
         compare(load_baseline(FIXTURE, scenario=par.scenario_name(example.scenario)), on, label="on")
+
+
+# ---- added after mutation round 1: each kills a surviving mutant that marked a real gap --------------------------
+
+def test_mismatch_message_is_exact():
+    a, b = ParityRecorder(), ParityRecorder()
+    a.add("report_md", b"0123456789" * 5)
+    b.add("report_md", b"0123456789" * 2 + b"X" + b"123456789" + b"0123456789" * 2)
+    with pytest.raises(ParityMismatch) as e:
+        compare(a.capture(), b.capture(), label="absent")
+    msg = str(e.value)
+    assert msg.startswith("switch-off parity broken [absent]: channel 'report_md' item 0: first difference at byte 20 "
+                          "(main 50 bytes, branch 50 bytes): ")
+    want_main = (b"0123456789" * 5)[0:44]
+    want_branch = (b"0123456789" * 2 + b"X" + b"123456789" + b"0123456789" * 2)[0:44]
+    assert msg.endswith(f"main {want_main!r} branch {want_branch!r}")
+
+
+def test_mismatch_context_window_is_24_bytes_each_side():
+    a, b = ParityRecorder(), ParityRecorder()
+    base = bytes(range(65, 91)) * 4             # 104 bytes, no repeats within 26
+    a.add("snapshot", base)
+    b.add("snapshot", base[:50] + b"!" + base[51:])
+    with pytest.raises(ParityMismatch) as e:
+        compare(a.capture(), b.capture())
+    assert str(e.value).endswith(f"main {base[26:74]!r} branch {(base[:50] + b'!' + base[51:])[26:74]!r}")
+    assert "switch-off parity broken: channel" in str(e.value)        # no label: no brackets
+
+
+def test_encode_names_the_json_problem():
+    with pytest.raises(ParityFixtureError, match="not JSON-encodable"):
+        par.encode({"x": float("nan")})
+    with pytest.raises(ParityFixtureError, match="not JSON-encodable"):
+        par.encode({"x": object()})
+
+
+def test_capture_is_immutable_and_slotted():
+    cap = ParityRecorder().capture()
+    with pytest.raises(AttributeError):
+        cap.channels = {}       # type: ignore[misc]
+    assert not hasattr(cap, "__dict__")
+
+
+@pytest.mark.parametrize("item", [{"b64": "!!!not base64", "sha256": "0" * 64}, {"text": 5, "sha256": "0" * 64},
+                                  {"b64": 5, "sha256": "0" * 64}])
+def test_undecodable_items_are_fixture_errors(item):
+    with pytest.raises(ParityFixtureError, match="does not decode"):
+        par._item_in(item)
+
+
+def test_write_baseline_makes_parent_dirs_and_pins_the_file_format(tmp_path):
+    rec = ParityRecorder()
+    rec.add("report_md", "caf\u00e9")
+    p = tmp_path / "a" / "b" / "x.json"
+    write_baseline(p, rec.capture(), base=MAIN_BASE, scenario="m:s")
+    h = __import__("hashlib").sha256("caf\u00e9".encode()).hexdigest()
+    items = {c: [] for c in CHANNELS}
+    items["report_md"] = [{"text": "caf\u00e9", "sha256": h}]
+    want = json.dumps({"format": "zbm-parity/1", "base": MAIN_BASE, "scenario": "m:s", "channels": items}, indent=1,
+                      ensure_ascii=False) + "\n"
+    assert p.read_text(encoding="utf-8") == want
+    write_baseline(p, rec.capture(), base=MAIN_BASE, scenario="m:s")      # rewriting in place is fine
+
+
+def test_an_empty_string_channel_is_refused(tmp_path):
+    p = _write_doc(tmp_path, lambda d: d["channels"].update(snapshot=""))
+    with pytest.raises(ParityFixtureError, match="not a list"):
+        load_baseline(p, scenario="m:s")
+
+
+def test_timeouts_are_pinned():
+    assert par.GIT_TIMEOUT_S == 300 and par.RECORD_TIMEOUT_S == 600
+
+
+def test_record_checks_the_scenario_format_before_touching_git(tmp_path):
+    with pytest.raises(ParityFixtureError, match="module:qualname"):
+        record_baseline(repo=tmp_path, ref="HEAD", service_dir="svc", scenario="no_colon", scenario_dirs=[tmp_path],
+                        out=tmp_path / "o.json", switches=("S",))
+
+
+def test_record_into_a_new_nested_dir_and_messages_are_text(tmp_path):
+    repo, sha, scen = _mini_repo(tmp_path)
+    out = tmp_path / "x" / "y" / "z.json"
+    record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:scenario",
+                    scenario_dirs=[scen], out=out, switches=("RR_DEMO_ENABLED",))
+    assert out.exists()
+    with pytest.raises(ParityFixtureError) as e:
+        record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:missing",
+                        scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",))
+    msg = str(e.value)
+    assert "exit 2" in msg and "refused: scenario 'demo_scenario:missing' not found: AttributeError" in msg
+    assert "b'" not in msg and "b\"" not in msg
+
+
+def test_record_reports_a_non_callable_scenario(tmp_path):
+    repo, sha, scen = _mini_repo(tmp_path)
+    with pytest.raises(ParityFixtureError, match="is not callable"):
+        record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:NOT_CALLABLE",
+                        scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",))
+    with pytest.raises(ParityFixtureError, match="not found: ModuleNotFoundError"):
+        record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="no_such_module:scenario",
+                        scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",))
+
+
+def test_record_times_out(tmp_path):
+    repo, sha, scen = _mini_repo(tmp_path)
+    (scen / "demo_scenario.py").write_text("import time\ndef scenario(rec, env):\n    time.sleep(30)\n",
+                                           encoding="utf-8")
+    with pytest.raises(ParityFixtureError, match="did not finish within 1.5s"):
+        record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:scenario",
+                        scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",), timeout_s=1.5)
+
+
+def test_main_in_process(tmp_path, capsys):
+    repo, sha, scen = _mini_repo(tmp_path)
+    out = tmp_path / "m.json"
+    base = ["record", "--repo", str(repo), "--ref", sha, "--service-dir", "svc", "--scenario",
+            "demo_scenario:scenario", "--scenario-dir", str(scen), "--switch", "RR_DEMO_ENABLED", "--out", str(out)]
+    assert par.main(base) == 0
+    assert f"recorded {out} from {sha}" in capsys.readouterr().out
+    assert par.main([*base[:3], "--ref", "nope", *base[5:]]) == 2
+    assert "refused:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("drop", ["--repo", "--service-dir", "--scenario", "--scenario-dir", "--switch", "--out"])
+def test_main_requires_every_record_argument(tmp_path, drop):
+    args = {"--repo": "r", "--service-dir": "s", "--scenario": "m:f", "--scenario-dir": "d", "--switch": "S",
+            "--out": "o.json"}
+    argv = ["record"] + [x for k, v in args.items() if k != drop for x in (k, v)]
+    with pytest.raises(SystemExit) as e:
+        par.main(argv)
+    assert e.value.code == 2
+
+
+@pytest.mark.parametrize("drop", ["--scenario", "--out", "--base"])
+def test_main_requires_every_child_argument(drop):
+    args = {"--scenario": "m:f", "--out": "o.json", "--base": MAIN_BASE}
+    with pytest.raises(SystemExit) as e:
+        par.main(["_record-child"] + [x for k, v in args.items() if k != drop for x in (k, v)])
+    assert e.value.code == 2
+
+
+def test_main_needs_a_command_and_has_help(capsys):
+    with pytest.raises(SystemExit) as e:
+        par.main([])
+    assert e.value.code == 2
+    with pytest.raises(SystemExit) as e:
+        par.main(["--help"])
+    assert e.value.code == 0
+    first_line = " ".join(par.__doc__.split("\n")[0].split())
+    assert first_line and first_line in " ".join(capsys.readouterr().out.split())

@@ -12,7 +12,8 @@ Parity compares bytes, so the scenario must be deterministic: it fixes the sync 
 wall clock that stamps ``Finding.detected_at`` (``zbm_schema.datetime``, swapped for the scenario's duration and
 restored after). The checker runs the scenario twice and refuses it if the two runs differ.
 
-The example switch ``RR_GUARDS_EXAMPLE_ENABLED`` is read with ``env_switch`` and, when ON, adds one Markdown line.
+The example switch ``RR_GUARDS_EXAMPLE_ENABLED`` is read with ``zbm_guards.env.env_switch`` ("1" on, "0" or absent
+off) and, when ON, adds one Markdown line.
 Main has no such switch, so with it off the branch must equal main byte for byte.
 """
 
@@ -35,7 +36,7 @@ def scenario(rec, env: Mapping[str, str]) -> None:
     import rr_report
     import zbm_schema
     from _store_fakes import NOW, code_app, order
-    from zbm_guards.strict_bool import env_switch
+    from zbm_guards.env import env_switch
 
     auth = {"Authorization": f"Bearer {os.environ['ZBM_SERVICE_TOKEN']}"}
     nodes = [order(i, codes=[code_app("SAVE10", pct=10.0), code_app("TAKE5", amount="5.00")]) for i in (1, 2)]

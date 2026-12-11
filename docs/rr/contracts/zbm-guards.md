@@ -1,0 +1,39 @@
+# Contract: `zbm_guards` (shared building blocks, ADR 0056)
+
+Sides: `zbm_guards` (provider) and any lane that adopts a block (caller). Checked by
+`services/detection-py/tests/test_guards_contract.py`, which reads the `api` and `pinned-by` lines below.
+
+## Public API (the only names a caller may import)
+
+api: zbm_guards.strict_bool: ENV_WIRE StrictBool StrictBoolError WireBool WireSpecError strict_bool wire_bool
+api: zbm_guards.env: SWITCH_WIRE EnvValueError env_number env_switch
+api: zbm_guards.boundary: DEPENDENCY_RULES UNHANDLED_DETAIL BoundaryMisuse ErrorRule detection_py_rules install_error_boundary
+api: zbm_guards.deadline: DEFAULT_MAX_BYTES MAX_DEADLINE_S MAX_MAX_BYTES BoundedResponse Deadline DeadlineExceeded ResponseTooLarge StaticResolver abounded_request bounded_request
+api: zbm_guards.parity: CHANNELS MAIN_BASE ParityCapture ParityFixtureError ParityMismatch ParityRecorder Scenario assert_switch_off_parity compare encode load_baseline record_baseline run_scenario scenario_name write_baseline
+
+## Promises (provider) and refusals, each pinned by a test
+
+| Block | Provider promises | Provider refuses | Caller must |
+|---|---|---|---|
+| strict_bool | returns `True`/`False` unchanged; an exact listed wire form maps to its bool | every other value, with `StrictBoolError` naming the field, never the value | list wire forms explicitly; use `StrictBool`/`strict=True` on JSON bodies |
+| env | absent switch is off; absent number is the default | a switch not exactly `"1"`/`"0"`; a number that is not a finite plain decimal in range | read every switch and env number through these functions, at startup |
+| boundary | listed errors answer their 4xx/503 with fixed text; others a generic 500, no traceback | rules with 500/502, debug apps, an app that served, overriding a handler | install before serving; keep domain mapping in routes |
+| deadline | the whole call (DNS, connect, TLS, head, every body chunk) ends by the deadline | `timeout=` arguments, bad `max_bytes`, non-finite or out-of-range deadlines, unconfigured hosts (StaticResolver), private hosts (default resolver) | pass one `Deadline` across retries; hold no lock across the call |
+| parity | byte equality across six channels for every off form | a baseline not from main, for another scenario, tampered, or empty; a non-deterministic scenario; a recording that imported branch code | record the baseline with `record` from main; fix clocks and ids in the scenario |
+
+pinned-by: test_guards_strict_bool.py::test_every_non_bool_is_refused_with_a_typed_error
+pinned-by: test_guards_strict_bool.py::test_error_text_never_echoes_the_refused_value
+pinned-by: test_guards_env.py::test_anything_but_exactly_1_or_0_is_refused_naming_the_switch
+pinned-by: test_guards_env.py::test_nan_inf_exponents_spaces_and_garbage_are_refused
+pinned-by: test_guards_boundary.py::test_known_errors_are_503_with_a_fixed_detail
+pinned-by: test_guards_boundary.py::test_unknown_error_is_a_generic_500_without_traceback
+pinned-by: test_guards_boundary.py::test_rule_status_must_be_4xx_or_503
+pinned-by: test_guards_boundary.py::test_install_refuses_debug_mode_which_would_return_tracebacks
+pinned-by: test_guards_deadline.py::test_overall_deadline_holds_against_a_hostile_server
+pinned-by: test_guards_deadline.py::test_the_socket_backend_is_the_store_connectors
+pinned-by: test_guards_deadline.py::test_lock_is_not_held_across_the_wait
+pinned-by: test_guards_parity.py::test_one_changed_byte_in_any_channel_fails
+pinned-by: test_guards_parity.py::test_a_bad_or_foreign_baseline_is_refused
+pinned-by: test_guards_parity.py::test_a_non_deterministic_scenario_is_refused_not_blamed_on_main
+pinned-by: test_guards_parity.py::test_record_refuses_a_run_that_imported_branch_code
+pinned-by: test_guards_parity.py::test_worked_example_switch_off_is_byte_identical_to_main

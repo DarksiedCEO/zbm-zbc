@@ -276,3 +276,10 @@ def test_default_install_covers_dependency_errors():
     c = TestClient(app, raise_server_exceptions=False)
     assert c.get("/raise/httpx-timeout").status_code == 503
     assert c.get("/raise/ledger").status_code == 500 and c.get("/raise/ledger").json() == {"detail": UNHANDLED_DETAIL}
+
+
+def test_error_rule_is_immutable_and_slotted():
+    r = ErrorRule(StoreError, 503, "x")
+    with pytest.raises(AttributeError):
+        r.status = 500      # type: ignore[misc]
+    assert not hasattr(r, "__dict__")

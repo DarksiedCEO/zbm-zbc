@@ -14,8 +14,8 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from zbm_guards import strict_bool as sb
-from zbm_guards.strict_bool import (ENV_WIRE, StrictBool, StrictBoolError, WireBool, WireSpecError, env_switch,
-                                    strict_bool, wire_bool)
+from zbm_guards.strict_bool import (ENV_WIRE, StrictBool, StrictBoolError, WireBool, WireSpecError, strict_bool,
+                                    wire_bool)
 
 # Every value a 2019-style `bool(x)` / `if x:` would have turned into a boolean.
 NOT_BOOLS = ["false", "False", "true", "True", "0", "1", "", " ", "no", "yes", "off", "on", 0, 1, -1, 2, 0.0, 1.0,
@@ -97,29 +97,6 @@ def test_a_malformed_wire_spec_is_refused_even_for_a_real_bool(wire):
         strict_bool(True, wire=wire)
     with pytest.raises(WireSpecError):
         wire_bool(wire)
-
-
-# ---- rule 3: environment switches are off unless set to an exact wire form ---------------------------------------
-
-def test_env_switch_absent_is_off():
-    assert env_switch({}, "RR_X_ENABLED") is False
-
-
-def test_env_switch_exact_forms():
-    assert env_switch({"RR_X_ENABLED": "true"}, "RR_X_ENABLED") is True
-    assert env_switch({"RR_X_ENABLED": "false"}, "RR_X_ENABLED") is False
-
-
-@pytest.mark.parametrize("raw", ["", "0", "1", "False", "TRUE", "yes", " true"])
-def test_env_switch_refuses_anything_else_naming_the_switch(raw):
-    with pytest.raises(StrictBoolError) as e:
-        env_switch({"RR_X_ENABLED": raw}, "RR_X_ENABLED")
-    assert e.value.field == "RR_X_ENABLED"
-
-
-def test_env_switch_custom_wire():
-    assert env_switch({"S": "1"}, "S", wire={"1": True, "0": False}) is True
-    assert env_switch({"S": "0"}, "S", wire={"1": True, "0": False}) is False
 
 
 # ---- rule 4: pydantic models ------------------------------------------------------------------------------------

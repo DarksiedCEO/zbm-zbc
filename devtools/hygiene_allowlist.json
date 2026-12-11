@@ -49,6 +49,34 @@
       "function": "test_total_deadline_covers_dns_headers_and_trickle",
       "contains": "time.monotonic()-start < 3",
       "reason": "ADR0037 required total deadline, not throughput: each owned DNS/header/trickle fixture proves entry into a 10 second blocking stage. Configured 1 second parent budget must return within 3 seconds with its worker PID reaped; no provider call, retry, threshold increase or broad exemption. Exact named test only."
+    },
+    {
+      "rule": "L1-wallclock",
+      "path": "services/detection-py/tests/test_guards_deadline.py",
+      "function": "test_overall_deadline_holds_against_a_hostile_server",
+      "contains": "assert DEADLINE - 0.05 <= took < DEADLINE + SLACK, took",
+      "reason": "C3 proof for zbm_guards.deadline (ADR 0056): the upper bound is the call's own overall deadline plus 0.4 s of scheduling slack on a shared runner; the regression it catches (no overall deadline) runs the full drip, seconds longer (400 bytes at 20 ms = 8 s), so the margin is several times the slack. Reviewed rr-guards-1, Dec 11 2026. A structural check (the server never finished sending) is asserted separately."
+    },
+    {
+      "rule": "L1-wallclock",
+      "path": "services/detection-py/tests/test_guards_deadline.py",
+      "function": "test_deadline_is_checked_between_chunks_on_a_transport_that_ignores_timeouts",
+      "contains": "assert time.monotonic() - t0 < 0.3 + SLACK",
+      "reason": "C3 proof for zbm_guards.deadline (ADR 0056): the upper bound is the call's own overall deadline plus 0.4 s of scheduling slack on a shared runner; the regression it catches (no overall deadline) runs the full drip, seconds longer (100 chunks at 20 ms = 2 s), so the margin is several times the slack. Reviewed rr-guards-1, Dec 11 2026. The chunk count produced is asserted separately."
+    },
+    {
+      "rule": "L1-wallclock",
+      "path": "services/detection-py/tests/test_guards_deadline.py",
+      "function": "test_a_shared_deadline_bounds_a_retry_loop_overall",
+      "contains": "assert time.monotonic() - t0 < 0.6 + SLACK and attempts >= 1",
+      "reason": "C3 proof for zbm_guards.deadline (ADR 0056): the upper bound is the call's own overall deadline plus 0.4 s of scheduling slack on a shared runner; the regression it catches (no overall deadline) runs the full drip, seconds longer (an unbounded retry loop never ends), so the margin is several times the slack. Reviewed rr-guards-1, Dec 11 2026."
+    },
+    {
+      "rule": "L1-wallclock",
+      "path": "services/detection-py/tests/test_guards_deadline.py",
+      "function": "test_async_deadline_checked_between_chunks_and_stream_closed",
+      "contains": "assert time.monotonic() - t0 < 0.3 + SLACK",
+      "reason": "C3 proof for zbm_guards.deadline (ADR 0056): the upper bound is the call's own overall deadline plus 0.4 s of scheduling slack on a shared runner; the regression it catches (no overall deadline) runs the full drip, seconds longer (100 chunks at 20 ms = 2 s), so the margin is several times the slack. Reviewed rr-guards-1, Dec 11 2026. The chunk count produced is asserted separately."
     }
   ],
   "expected_skips": {

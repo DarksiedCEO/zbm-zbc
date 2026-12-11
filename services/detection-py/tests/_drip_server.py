@@ -29,10 +29,18 @@ class DripServer:
         self.requests_seen = 0
 
     @property
-    def url(self) -> str:
+    def port(self) -> int:
         assert self._sock is not None
-        host, port = self._sock.getsockname()
-        return f"http://{host}:{port}/drip"
+        return self._sock.getsockname()[1]
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/drip"
+
+    @property
+    def named_url(self) -> str:
+        """The same server under a configured name (resolve ``drip.test`` to 127.0.0.1 with a StaticResolver)."""
+        return f"http://drip.test:{self.port}/drip"
 
     def __enter__(self) -> DripServer:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

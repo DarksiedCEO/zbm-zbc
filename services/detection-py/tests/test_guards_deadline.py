@@ -1,8 +1,10 @@
 """zbm_guards C3 rules (falcon doctrine, Dec 11 2026): every external call has an OVERALL deadline.
 
-Written before the implementation (falcon section 1). The hostile servers are local (127.0.0.1, tests/_drip_server.py);
-no live service is called. Timing margins are generous for shared CI runners but far below what a per-operation
-timeout allows against a drip (the planted-bug test shows the gap).
+Rules first (falcon section 1); revised after the Falcon sweep so the block is built on the store connector's
+``net.DeadlineBackend`` (one deadline mechanism in the repo). The hostile servers are local (127.0.0.1,
+tests/_drip_server.py), reached as ``drip.test`` through a ``StaticResolver``; no live service is called. Timing
+margins are generous for shared CI runners but far below what a per-operation timeout allows against a drip (the
+planted-bug test shows the gap).
 """
 
 from __future__ import annotations
@@ -18,21 +20,23 @@ import httpx
 import pytest
 
 from _drip_server import DripServer
+from store_connector import net
 from zbm_guards import deadline as dl
 from zbm_guards.deadline import (DEFAULT_MAX_BYTES, MAX_DEADLINE_S, MAX_MAX_BYTES, BoundedResponse, Deadline,
-                                 DeadlineExceeded, DeadlineMisuse, ResponseTooLarge, abounded_request,
-                                 bounded_request, deadline_client)
+                                 DeadlineExceeded, ResponseTooLarge, StaticResolver, abounded_request,
+                                 bounded_request)
 
 DEADLINE = 0.5
 SLACK = 0.4          # scheduling slack on a shared runner; a per-op timeout overshoots by seconds, not by this
+RES = StaticResolver({"drip.test": ["127.0.0.1"]})
 
 
-def _client() -> httpx.Client:
-    return deadline_client(follow_redirects=False)
+def _get(srv: DripServer, deadline, **kw) -> BoundedResponse:
+    return bounded_request("GET", srv.named_url, deadline=deadline, resolver=RES, **kw)
 
 
-def _mock(handler) -> httpx.Client:
-    return deadline_client(transport=httpx.MockTransport(handler))
+def _mock(handler) -> httpx.MockTransport:
+    return httpx.MockTransport(handler)
 
 
 # ---- rule 1: the deadline covers every phase, measured against a 1-byte drip -----------------------------------
@@ -40,13 +44,14 @@ def _mock(handler) -> httpx.Client:
 @pytest.mark.parametrize("mode", [{"drip_head": False}, {"drip_head": True}, {"silent": True}],
                          ids=["body-drip", "head-drip", "silent"])
 def test_overall_deadline_holds_against_a_hostile_server(mode):
-    with DripServer(body_len=400, interval=0.02, **mode) as srv, _client() as c:
+    with DripServer(body_len=400, interval=0.02, **mode) as srv:
         t0 = time.monotonic()
         with pytest.raises(DeadlineExceeded):
-            bounded_request(c, "GET", srv.url, deadline=DEADLINE)
+            _get(srv, DEADLINE)
         took = time.monotonic() - t0
         assert DEADLINE - 0.05 <= took < DEADLINE + SLACK, took
         assert srv.requests_seen == 1
+        assert srv.bytes_sent < 400          # structural: the client hung up long before the drip could finish
 
 
 def test_planted_per_operation_timeout_overruns_the_deadline():
@@ -59,60 +64,158 @@ def test_planted_per_operation_timeout_overruns_the_deadline():
     assert took > DEADLINE + 0.3, took      # finished well past the "deadline" without any error
 
 
+def test_the_socket_backend_is_the_store_connectors(monkeypatch):
+    seen = []
+    real = net.DeadlineBackend
+
+    class Spy(real):
+        def __init__(self, *a, **kw):
+            seen.append((a, kw))
+            super().__init__(*a, **kw)
+    monkeypatch.setattr(dl, "DeadlineBackend", Spy)
+    d = Deadline(3.0)
+    with DripServer(body_len=3, interval=0.0) as srv:
+        assert _get(srv, d).content == b"xxx"
+    ((args, kw),) = seen
+    assert args == (d.clock, d.end) and kw == {"resolver": RES}
+
+
+def test_default_resolver_is_the_store_connector_policy():
+    """Default: net.Resolver (DNS inside the deadline, public addresses only, no literals): loopback is refused."""
+    with DripServer(body_len=3, interval=0.0) as srv:
+        with pytest.raises(httpx.ConnectError):
+            bounded_request("GET", srv.url, deadline=2.0)
+        assert srv.requests_seen == 0
+
+
+def test_fails_closed_without_the_backend_seam(monkeypatch):
+    class NoSeam(httpx.HTTPTransport):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self._pool = object()
+    monkeypatch.setattr(dl.httpx, "HTTPTransport", NoSeam)
+    with pytest.raises(RuntimeError):
+        bounded_request("GET", "http://drip.test/", deadline=1.0, resolver=RES)
+
+
+def test_transport_reads_no_environment(monkeypatch):
+    seen = {}
+    real = httpx.HTTPTransport
+
+    class Rec(real):
+        def __init__(self, **kw):
+            seen.update(kw)
+            super().__init__(**kw)
+    monkeypatch.setattr(dl.httpx, "HTTPTransport", Rec)
+    with DripServer(body_len=1, interval=0.0) as srv:
+        _get(srv, 2.0)
+    assert seen == {"trust_env": False}
+
+
 def test_deadline_message_never_carries_the_url():
-    with DripServer(body_len=400, interval=0.02) as srv, _client() as c:
-        url = srv.url + "?token=tok_SECRET"
+    with DripServer(body_len=400, interval=0.02) as srv:
         with pytest.raises(DeadlineExceeded) as e:
-            bounded_request(c, "GET", url, deadline=0.2)
-    assert "SECRET" not in str(e.value) and "127.0.0.1" not in str(e.value)
+            bounded_request("GET", srv.named_url + "?token=tok_SECRET", deadline=0.2, resolver=RES)
+    assert "SECRET" not in str(e.value) and "drip.test" not in str(e.value)
     assert isinstance(e.value, TimeoutError)
 
 
-# ---- rule 2: success path, size cap ------------------------------------------------------------------------------
+# ---- rule 2: StaticResolver ---------------------------------------------------------------------------------------
+
+def test_static_resolver_maps_configured_hosts_only():
+    r = StaticResolver({"Ledger.Internal": ["10.0.0.5", "fd00::5"]})
+    assert r("ledger.internal", 80, 1.0) == ["10.0.0.5", "fd00::5"]
+    assert r("LEDGER.internal", 80, 1.0) == ["10.0.0.5", "fd00::5"]
+    with pytest.raises(httpcore.ConnectError):
+        r("other.internal", 80, 1.0)
+    with pytest.raises(httpcore.ConnectTimeout):
+        r("ledger.internal", 80, 0.0)
+    with pytest.raises(httpcore.ConnectTimeout):
+        r("ledger.internal", 80, -1.0)
+    assert r("ledger.internal", 80, 0.001) == ["10.0.0.5", "fd00::5"]
+
+
+@pytest.mark.parametrize("hosts", [{}, {"h": []}, {"h": "10.0.0.1"}, {"h": ["ledger.example.com"]}, {"": ["1.1.1.1"]},
+                                   {"h": [10]}, {1: ["10.0.0.1"]}])
+def test_static_resolver_refuses_bad_tables(hosts):
+    with pytest.raises(ValueError):
+        StaticResolver(hosts)
+
+
+def test_unconfigured_host_is_refused_before_connecting():
+    with DripServer(body_len=3, interval=0.0) as srv:
+        with pytest.raises(httpx.ConnectError):
+            bounded_request("GET", f"http://other.test:{srv.port}/", deadline=2.0, resolver=RES)
+        assert srv.requests_seen == 0
+
+
+# ---- rule 3: success path, size cap -------------------------------------------------------------------------------
 
 def test_fast_answer_is_returned_whole():
-    with DripServer(body_len=5, interval=0.0) as srv, _client() as c:
-        r = bounded_request(c, "GET", srv.url, deadline=3.0)
+    with DripServer(body_len=5, interval=0.0) as srv:
+        r = _get(srv, 3.0)
     assert isinstance(r, BoundedResponse)
     assert r.status_code == 200 and r.content == b"xxxxx" and r.headers["content-length"] == "5"
 
 
-def test_post_body_and_headers_pass_through():
+def test_response_is_immutable():
+    r = BoundedResponse(200, httpx.Headers(), b"x")
+    with pytest.raises(AttributeError):
+        r.content = b"y"    # type: ignore[misc]
+    assert not hasattr(r, "__dict__")
+
+
+def test_post_body_and_headers_pass_through_and_redirects_are_not_followed():
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["body"], seen["h"] = request.content, request.headers.get("x-test")
-        return httpx.Response(201, content=b"ok")
-    with _mock(handler) as c:
-        r = bounded_request(c, "POST", "http://ledger.example.com/events", deadline=2.0, content=b'{"a":1}',
-                            headers={"x-test": "1"})
-    assert r.status_code == 201 and r.content == b"ok" and seen == {"body": b'{"a":1}', "h": "1"}
+        return httpx.Response(307, headers={"location": "http://elsewhere.example.com/"}, content=b"ok")
+    r = bounded_request("POST", "http://ledger.example.com/events", deadline=2.0, content=b'{"a":1}',
+                        headers={"x-test": "1"}, transport=_mock(handler))
+    assert r.status_code == 307 and r.content == b"ok" and seen == {"body": b'{"a":1}', "h": "1"}
 
 
 def test_size_cap_is_enforced_and_inclusive():
-    with DripServer(body_len=10, interval=0.0) as srv, _client() as c:
-        assert bounded_request(c, "GET", srv.url, deadline=3.0, max_bytes=10).content == b"x" * 10
+    with DripServer(body_len=10, interval=0.0) as srv:
+        assert _get(srv, 3.0, max_bytes=10).content == b"x" * 10
         with pytest.raises(ResponseTooLarge):
-            bounded_request(c, "GET", srv.url, deadline=3.0, max_bytes=9)
+            _get(srv, 3.0, max_bytes=9)
 
 
-def _slow_stream(n: int, gap: float) -> Iterator[bytes]:
-    for _ in range(n):
-        time.sleep(gap)
-        yield b"y"
+class _Stream(httpx.SyncByteStream):
+    def __init__(self, n: int, gap: float) -> None:
+        self.n, self.gap, self.produced, self.closed = n, gap, 0, False
+
+    def __iter__(self) -> Iterator[bytes]:
+        for _ in range(self.n):
+            time.sleep(self.gap)
+            self.produced += 1
+            yield b"y"
+
+    def close(self) -> None:
+        self.closed = True
 
 
-def test_deadline_is_checked_between_chunks_even_on_a_transport_that_ignores_timeouts():
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=_slow_stream(100, 0.02))
-    with _mock(handler) as c:
-        t0 = time.monotonic()
-        with pytest.raises(DeadlineExceeded):
-            bounded_request(c, "GET", "http://store.example.com/", deadline=0.3)
-        assert time.monotonic() - t0 < 0.3 + SLACK
+def test_deadline_is_checked_between_chunks_on_a_transport_that_ignores_timeouts():
+    stream = _Stream(100, 0.02)
+    t0 = time.monotonic()
+    with pytest.raises(DeadlineExceeded):
+        bounded_request("GET", "http://store.example.com/", deadline=0.3,
+                        transport=_mock(lambda r: httpx.Response(200, stream=stream)))
+    assert time.monotonic() - t0 < 0.3 + SLACK
+    assert stream.closed and stream.produced < 100
 
 
-# ---- rule 3: argument rules --------------------------------------------------------------------------------------
+def test_reading_stops_at_the_cap_and_the_stream_is_closed():
+    stream = _Stream(1000, 0.0)
+    with pytest.raises(ResponseTooLarge):
+        bounded_request("GET", "http://store.example.com/", deadline=5.0, max_bytes=5,
+                        transport=_mock(lambda r: httpx.Response(200, stream=stream)))
+    assert stream.produced == 6 and stream.closed
+
+
+# ---- rule 4: argument rules ---------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("bad", [0, -1, 0.0, MAX_DEADLINE_S + 0.001, math.inf, math.nan, True, "1", None])
 def test_deadline_seconds_must_be_finite_positive_and_bounded(bad):
@@ -127,26 +230,26 @@ def test_deadline_limits_inclusive():
 
 @pytest.mark.parametrize("bad", [0, -1, MAX_MAX_BYTES + 1, True, 1.5, "10"])
 def test_max_bytes_bounds(bad):
-    with _mock(lambda r: httpx.Response(200)) as c:
-        with pytest.raises(ValueError):
-            bounded_request(c, "GET", "http://x.example.com/", deadline=1.0, max_bytes=bad)
+    with pytest.raises(ValueError):
+        bounded_request("GET", "http://x.example.com/", deadline=1.0, max_bytes=bad,
+                        transport=_mock(lambda r: httpx.Response(200)))
 
 
 def test_max_bytes_limits_inclusive_and_default():
     assert DEFAULT_MAX_BYTES == 8 * 1024 * 1024 and MAX_MAX_BYTES == 256 * 1024 * 1024
-    with _mock(lambda r: httpx.Response(200, content=b"z")) as c:
-        assert bounded_request(c, "GET", "http://x.example.com/", deadline=1.0, max_bytes=1).content == b"z"
-        assert bounded_request(c, "GET", "http://x.example.com/", deadline=1.0,
-                               max_bytes=MAX_MAX_BYTES).content == b"z"
+    tr = _mock(lambda r: httpx.Response(200, content=b"z"))
+    assert bounded_request("GET", "http://x.example.com/", deadline=1.0, max_bytes=1, transport=tr).content == b"z"
+    assert bounded_request("GET", "http://x.example.com/", deadline=1.0, max_bytes=MAX_MAX_BYTES,
+                           transport=tr).content == b"z"
 
 
 def test_a_per_request_timeout_argument_is_refused():
-    with _mock(lambda r: httpx.Response(200)) as c:
-        with pytest.raises(TypeError):
-            bounded_request(c, "GET", "http://x.example.com/", deadline=1.0, timeout=30)
+    with pytest.raises(TypeError):
+        bounded_request("GET", "http://x.example.com/", deadline=1.0, timeout=30,
+                        transport=_mock(lambda r: httpx.Response(200)))
 
 
-# ---- rule 4: one Deadline is a budget shared across calls and retries --------------------------------------------
+# ---- rule 5: one Deadline is a budget shared across calls and retries --------------------------------------------
 
 class _Clock:
     def __init__(self) -> None:
@@ -159,6 +262,7 @@ class _Clock:
 def test_deadline_object_counts_down_on_its_clock():
     clk = _Clock()
     d = Deadline(2.0, clock=clk)
+    assert d.clock is clk and d.end == 102.0
     assert d.remaining() == 2.0 and not d.expired()
     d.check()
     clk.t += 1.5
@@ -169,48 +273,38 @@ def test_deadline_object_counts_down_on_its_clock():
         d.check()
 
 
-def test_an_expired_deadline_never_connects():
+def test_an_expired_deadline_never_sends():
     clk = _Clock()
     d = Deadline(1.0, clock=clk)
     clk.t += 1.0
-    with DripServer(body_len=5, interval=0.0) as srv, _client() as c:
+    calls = []
+    with DripServer(body_len=5, interval=0.0) as srv:
         with pytest.raises(DeadlineExceeded):
-            bounded_request(c, "GET", srv.url, deadline=d)
+            _get(srv, d)
         assert srv.requests_seen == 0
+    with pytest.raises(DeadlineExceeded):           # also on a transport with an empty answer
+        bounded_request("GET", "http://x.example.com/", deadline=d,
+                        transport=_mock(lambda r: calls.append(1) or httpx.Response(204)))
+    assert calls == []
 
 
 def test_a_shared_deadline_bounds_a_retry_loop_overall():
     d = Deadline(0.6)
     attempts = 0
     t0 = time.monotonic()
-    with DripServer(body_len=400, interval=0.02) as srv, _client() as c:
+    with DripServer(body_len=400, interval=0.02) as srv:
         with pytest.raises(DeadlineExceeded):
             while True:          # a naive retry loop: the shared budget, not the loop, ends it
                 attempts += 1
                 try:
-                    bounded_request(c, "GET", srv.url, deadline=d)
+                    _get(srv, d)
                 except DeadlineExceeded:
                     if d.expired():
                         raise
     assert time.monotonic() - t0 < 0.6 + SLACK and attempts >= 1
 
 
-def test_phase_timeouts_shrink_with_the_deadline():
-    clk = _Clock()
-    d = Deadline(3.0, clock=clk)
-    pt = dl._PhaseTimeouts(d)
-    assert {k: pt.get(k) for k in ("connect", "read", "write", "pool")} == dict.fromkeys(
-        ("connect", "read", "write", "pool"), 3.0)
-    clk.t += 2.0
-    assert pt.get("read") == 1.0 and pt["connect"] == 1.0
-    clk.t += 5.0
-    assert pt.get("read") == dl._MIN_PHASE_S and pt["pool"] == dl._MIN_PHASE_S
-    assert pt.get("other", "dflt") == "dflt"
-    with pytest.raises(KeyError):
-        pt["other"]
-
-
-# ---- rule 5: async path, same guarantee --------------------------------------------------------------------------
+# ---- rule 6: async path, same guarantee --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("mode", [{"drip_head": False}, {"drip_head": True}, {"silent": True}],
                          ids=["body-drip", "head-drip", "silent"])
@@ -248,45 +342,69 @@ def test_async_success_size_cap_and_argument_rules():
         assert srv.requests_seen == 3
 
 
-def test_async_deadline_checked_between_chunks():
-    async def slow():
-        for _ in range(100):
-            await asyncio.sleep(0.02)
+class _AStream(httpx.AsyncByteStream):
+    def __init__(self, n: int, gap: float) -> None:
+        self.n, self.gap, self.produced, self.closed = n, gap, 0, False
+
+    async def __aiter__(self):
+        for _ in range(self.n):
+            await asyncio.sleep(self.gap)
+            self.produced += 1
             yield b"y"
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def test_async_deadline_checked_between_chunks_and_stream_closed():
+    stream = _AStream(100, 0.02)
 
     async def go() -> None:
         async def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, content=slow())
+            return httpx.Response(200, stream=stream)
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
             with pytest.raises(DeadlineExceeded):
                 await abounded_request(c, "GET", "http://store.example.com/", deadline=0.3)
     t0 = time.monotonic()
     asyncio.run(go())
     assert time.monotonic() - t0 < 0.3 + SLACK
+    assert stream.closed and stream.produced < 100
 
 
-# ---- rule 6: no lock is held across the wait (the guidance, demonstrated) ----------------------------------------
+def test_async_reading_stops_at_the_cap():
+    stream = _AStream(1000, 0.0)
 
-def _worker(lock: threading.Lock, url: str, hold_across_wait: bool, waiting: threading.Event,
+    async def go() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=stream)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with pytest.raises(ResponseTooLarge):
+                await abounded_request(c, "GET", "http://store.example.com/", deadline=5.0, max_bytes=5)
+    asyncio.run(go())
+    assert stream.produced == 6 and stream.closed
+
+
+# ---- rule 7: no lock is held across the wait (the guidance, demonstrated) ----------------------------------------
+
+def _worker(lock: threading.Lock, srv: DripServer, hold_across_wait: bool, waiting: threading.Event,
             out: dict) -> None:
-    with _client() as c:
-        if hold_across_wait:                    # the planted bug: global lock held across the external call
-            with lock:
-                waiting.set()
-                try:
-                    bounded_request(c, "GET", url, deadline=0.6)
-                except DeadlineExceeded:
-                    out["result"] = "deadline"
-            return
-        with lock:                              # 1. reserve under the lock (fast, in-memory only)
-            out["reserved"] = True
-        waiting.set()
-        try:                                    # 2. wait with NO lock held, under an overall deadline
-            bounded_request(c, "GET", url, deadline=0.6)
-        except DeadlineExceeded:
-            out["result"] = "deadline"
-        with lock:                              # 3. commit (or release the reservation) under the lock again
-            out["committed"] = True
+    if hold_across_wait:                    # the planted bug: global lock held across the external call
+        with lock:
+            waiting.set()
+            try:
+                _get(srv, 0.6)
+            except DeadlineExceeded:
+                out["result"] = "deadline"
+        return
+    with lock:                              # 1. reserve under the lock (fast, in-memory only)
+        out["reserved"] = True
+    waiting.set()
+    try:                                    # 2. wait with NO lock held, under an overall deadline
+        _get(srv, 0.6)
+    except DeadlineExceeded:
+        out["result"] = "deadline"
+    with lock:                              # 3. commit (or release the reservation) under the lock again
+        out["committed"] = True
 
 
 def _other_thread_gets_the_lock(hold_across_wait: bool) -> tuple[bool, dict]:
@@ -294,7 +412,7 @@ def _other_thread_gets_the_lock(hold_across_wait: bool) -> tuple[bool, dict]:
     waiting = threading.Event()
     out: dict = {}
     with DripServer(body_len=400, interval=0.02) as srv:
-        t = threading.Thread(target=_worker, args=(lock, srv.url, hold_across_wait, waiting, out))
+        t = threading.Thread(target=_worker, args=(lock, srv, hold_across_wait, waiting, out))
         t.start()
         assert waiting.wait(5)
         time.sleep(0.1)                         # the worker is now inside the wait
@@ -315,136 +433,3 @@ def test_lock_is_not_held_across_the_wait():
 def test_planted_lock_across_wait_is_detected():
     got, out = _other_thread_gets_the_lock(hold_across_wait=True)
     assert not got and out == {"result": "deadline"}
-
-
-# ---- rule 7: only a client that can hold the deadline at the socket is accepted (sync) ---------------------------
-
-def test_a_plain_client_is_refused():
-    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as c:
-        with pytest.raises(DeadlineMisuse):
-            bounded_request(c, "GET", "http://x.example.com/", deadline=1.0)
-    assert issubclass(DeadlineMisuse, TypeError)
-
-
-@pytest.mark.parametrize("kw", ["timeout", "trust_env", "proxy", "mounts"])
-def test_deadline_client_refuses_settings_that_bypass_it(kw):
-    with pytest.raises(TypeError):
-        deadline_client(**{kw: None})
-
-
-def test_deadline_client_wraps_the_socket_backend_and_fails_closed_without_the_seam(monkeypatch):
-    with deadline_client() as c:
-        backend = c._transport._pool._network_backend
-        assert isinstance(backend, dl._DeadlineBackend)
-        assert c._trust_env is False
-
-    class NoSeam(httpx.HTTPTransport):
-        def __init__(self, **kw):
-            super().__init__(**kw)
-            self._pool = object()
-    monkeypatch.setattr(dl.httpx, "HTTPTransport", NoSeam)
-    with pytest.raises(RuntimeError):
-        deadline_client()
-
-
-def test_client_kwargs_pass_through():
-    with deadline_client(headers={"x-a": "1"}, follow_redirects=True) as c:
-        assert c.headers["x-a"] == "1" and c.follow_redirects is True
-
-
-class _FakeStream(httpcore.NetworkStream):
-    def __init__(self, log: list) -> None:
-        self.log = log
-
-    def read(self, max_bytes, timeout=None):
-        self.log.append(("read", max_bytes, timeout))
-        return b"r"
-
-    def write(self, buffer, timeout=None):
-        self.log.append(("write", buffer, timeout))
-
-    def close(self):
-        self.log.append(("close",))
-
-    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
-        self.log.append(("tls", ssl_context, server_hostname, timeout))
-        return _FakeStream(self.log)
-
-    def get_extra_info(self, info):
-        return f"info:{info}"
-
-
-class _FakeBackend(httpcore.NetworkBackend):
-    def __init__(self) -> None:
-        self.log: list = []
-
-    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        self.log.append(("tcp", host, port, timeout, local_address, socket_options))
-        return _FakeStream(self.log)
-
-    def connect_unix_socket(self, path, timeout=None, socket_options=None):
-        self.log.append(("unix", path, timeout, socket_options))
-        return _FakeStream(self.log)
-
-    def sleep(self, seconds):
-        self.log.append(("sleep", seconds))
-
-
-def test_backend_passes_through_when_no_deadline_is_active():
-    fake = _FakeBackend()
-    b = dl._DeadlineBackend(fake)
-    s = b.connect_tcp("127.0.0.1", 80, 9.0, "0.0.0.0", [1])
-    assert s.read(5, 9.0) == b"r"
-    s.write(b"w", 9.0)
-    t = s.start_tls("CTX", "h.example.com", 9.0)
-    assert isinstance(t, dl._DeadlineStream) and t.get_extra_info("x") == "info:x"
-    u = b.connect_unix_socket("/sock", 9.0, [2])
-    u.close()
-    b.sleep(0.5)
-    assert fake.log == [("tcp", "127.0.0.1", 80, 9.0, "0.0.0.0", [1]), ("read", 5, 9.0), ("write", b"w", 9.0),
-                        ("tls", "CTX", "h.example.com", 9.0), ("unix", "/sock", 9.0, [2]), ("close",),
-                        ("sleep", 0.5)]
-
-
-def test_backend_clamps_every_operation_to_the_time_left():
-    clk = _Clock()
-    d = Deadline(2.0, clock=clk)
-    fake = _FakeBackend()
-    b = dl._DeadlineBackend(fake)
-    token = dl._ACTIVE.set(d)
-    try:
-        s = b.connect_tcp("h", 1, 30.0)
-        clk.t += 0.5
-        s.read(1, 30.0)
-        s.read(1, None)
-        s.read(1, 1.0)
-        s.write(b"x", 30.0)
-        s.start_tls("C", None, 30.0)
-        b.connect_unix_socket("/s", None)
-        clk.t += 1.5
-        with pytest.raises(httpcore.ReadTimeout):
-            s.read(1, 30.0)
-        with pytest.raises(httpcore.WriteTimeout):
-            s.write(b"x", 30.0)
-        with pytest.raises(httpcore.ConnectTimeout):
-            b.connect_tcp("h", 1, 30.0)
-        with pytest.raises(httpcore.ConnectTimeout):
-            b.connect_unix_socket("/s", 30.0)
-        with pytest.raises(httpcore.ConnectTimeout):
-            s.start_tls("C", None, 30.0)
-    finally:
-        dl._ACTIVE.reset(token)
-    timeout_at = {"tcp": 3, "read": 2, "write": 2, "tls": 3, "unix": 2}     # position of the timeout argument
-    assert [(e[0], e[timeout_at[e[0]]]) for e in fake.log] == [
-        ("tcp", 2.0), ("read", 1.5), ("read", 1.5), ("read", 1.0), ("write", 1.5), ("tls", 1.5), ("unix", 1.5)]
-    assert dl._ACTIVE.get() is None
-
-
-def test_active_deadline_is_cleared_after_each_call():
-    with DripServer(body_len=3, interval=0.0) as srv, _client() as c:
-        bounded_request(c, "GET", srv.url, deadline=2.0)
-        assert dl._ACTIVE.get() is None
-    with DripServer(body_len=400, interval=0.02) as srv, _client() as c:
-        with pytest.raises(DeadlineExceeded):
-            bounded_request(c, "GET", srv.url, deadline=0.2)
-        assert dl._ACTIVE.get() is None
