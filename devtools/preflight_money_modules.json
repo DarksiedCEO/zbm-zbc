@@ -1,0 +1,19 @@
+{
+  "schema": "zbm-preflight-bars/1",
+  "notes": [
+    "Which modules devtools/preflight.py holds to the money mutation bar (0.80) and which to the other bar (0.70).",
+    "The bars themselves are fixed in devtools/preflight.py (Andre's Dec 9 rule); this file only classifies.",
+    "Money = computes, caps, reports or records a dollar figure, writes the ledger, or applies/undoes a fix.",
+    "A module listed nowhere is MONEY (when unsure, money). A module matching both lists is money.",
+    "Paths are fnmatch globs on repo-relative paths ('*' also matches '/'). Every entry needs a reason.",
+    "Adding a module to 'other' lowers its bar: the reason must say why it touches no dollar figure."
+  ],
+  "money": [
+    {"path": "services/finance-py/src/*", "reason": "finance service: invoices, payouts and ledger writes"},
+    {"path": "services/ledger-rust/*", "reason": "the ledger itself (listed for completeness; Python harness only)"},
+    {"path": "services/detection-py/src/rr_report.py", "reason": "Revenue Recovery report: reports dollar figures"}
+  ],
+  "other": [
+    {"path": "devtools/preflight.py", "reason": "pre-check tool: reads diffs and reports, never a dollar figure"}
+  ]
+}

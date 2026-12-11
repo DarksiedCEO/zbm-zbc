@@ -130,7 +130,7 @@ def write(root: Path, files: dict[str, str | None]) -> None:
     for rel, content in files.items():
         p = root / rel
         if content is None:
-            p.unlink()
+            p.unlink(missing_ok=True)
             continue
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
@@ -381,7 +381,8 @@ class TestInputs(TmpCase):
         p = self.tmp / "eq.json"
         p.write_text(json.dumps({"equivalents": [
             {"module": "a.py", "id": "cmp-flip:f:1", "reason": "x < 0 and x <= 0 agree: x is never 0 here"}]}))
-        self.assertEqual(pf.load_equivalents(p), {"a.py": {"cmp-flip:f:1": "x < 0 and x <= 0 agree: x is never 0 here"}})
+        self.assertEqual(pf.load_equivalents(p),
+                         {"a.py": {"cmp-flip:f:1": "x < 0 and x <= 0 agree: x is never 0 here"}})
 
     def test_equivalent_needs_real_reason(self):
         p = self.tmp / "eq.json"
@@ -440,7 +441,7 @@ class TestEndToEnd(TmpCase):
         self.assertEqual(mod["score_without_equivalents"], 0.9)
         self.assertEqual(mod["harness"]["seed"], 1)
         self.assertEqual(mod["harness"]["max_mutants"], 40)
-        self.assertEqual(mod["lines"], [[4, 9]])
+        self.assertEqual(mod["lines"], [[3, 8]])
         self.assertEqual(rep["checks"]["lint"]["gitleaks"]["status"], "deferred to CI")
         self.assertEqual(rep["checks"]["parity"]["status"], "pass")
         self.assertFalse(rep["complete"], "a stand-in harness never makes a hand-back-valid report")
@@ -451,10 +452,17 @@ class TestEndToEnd(TmpCase):
     def test_lock_and_mutation_arguments(self):
         fx = Fixture(self.tmp)
         _, rep = fx.run()
-        seen = rep["checks"]["mutation"]["modules"]["services/demo-py/src/calc.py"]["harness"]["argv_seen"]
-        self.assertEqual(seen["lock"], [str(fx.lock)])
-        self.assertEqual(seen["workdir"], ["services/demo-py"])
-        self.assertIn("tests/test_calc.py", seen["test_cmd"][0])
+        argv = rep["checks"]["mutation"]["modules"]["services/demo-py/src/calc.py"]["harness_argv"]
+
+        def val(flag):
+            return [argv[i + 1] for i, a in enumerate(argv) if a == flag]
+        self.assertEqual(val("--lock"), [str(fx.lock)])
+        self.assertEqual(val("--workdir"), ["services/demo-py"])
+        self.assertEqual(val("--seed"), ["1"])
+        self.assertEqual(val("--max-mutants"), ["40"])
+        self.assertEqual(val("--lines"), ["3-8"])
+        self.assertEqual(val("--root"), ["<tree>"])
+        self.assertIn("tests/test_calc.py", val("--test-cmd")[0])
 
     def test_report_is_deterministic(self):
         fx = Fixture(self.tmp)
@@ -506,6 +514,8 @@ class TestEndToEnd(TmpCase):
     def test_tests_only_change_has_nothing_to_mutate(self):
         fx = Fixture(self.tmp, head_extra={"services/demo-py/src/calc.py": CALC_BASE,
                                            "services/demo-py/src/calc.py.fakemut.json": None,
+                                           "services/demo-py/tests/test_calc.py":
+                                               TEST_CALC.replace("calc.cap(5, 3) == 3", "calc.add(1, 2) == 3"),
                                            "services/demo-py/tests/test_more.py": "def test_x():\n    pass\n"})
         code, rep = fx.run()
         self.assertEqual(rep["checks"]["mutation"]["modules"], {})
@@ -643,7 +653,8 @@ class TestClaims(TmpCase):
 
     def test_proof_that_cannot_fail_fails(self):
         # the planted change does not touch what the claim checks: the claim still holds -> it cannot fail
-        add_cmd = [PY, "-c", "import sys; sys.path.insert(0, 'services/demo-py/src'); import calc; print(calc.add(1, 2))"]
+        add_cmd = [PY, "-c", "import sys; sys.path.insert(0, 'services/demo-py/src'); import calc; "
+                             "print(calc.add(1, 2))"]
         c = self.claims([{"id": "add", "cmd": add_cmd, "expect": {"stdout": "3"},
                           "can_fail": {"planted": "planted-nocap.patch"}}])
         code, rep = self.fx.run("--claims", str(c), "--only", "claims")
@@ -788,8 +799,8 @@ class TestRemoteMutation(TmpCase):
         eq = self.tmp / "eq.json"
         eq.write_text(json.dumps({"equivalents": [{"module": "services/demo-py/src/calc.py", "id": "b",
                                                    "reason": "both comparisons agree because x is an int here"}]}))
-        code, rep = fx.run("--only", "mutation", "--mutation-remote", "eng-demo-1",
-                           "--remote-test", f"{PY} {remote}", "--equivalents", str(eq))
+        code, rep = fx.run("--only", "mutation", "--mutation-remote", "eng-demo-1", "--agent-worktree",
+                           str(fx.repo), "--remote-test", f"{PY} {remote}", "--equivalents", str(eq))
         mod = rep["checks"]["mutation"]["modules"]["services/demo-py/src/calc.py"]
         self.assertEqual(mod["mode"], "remote")
         self.assertEqual(mod["counts"]["killed"], 2)       # line 1 is not a changed line
@@ -803,8 +814,8 @@ class TestRemoteMutation(TmpCase):
         fx = Fixture(self.tmp, head_extra={"devtools/tool.py": "X = 1\n"})
         remote = self.tmp / "remote.py"
         remote.write_text(self.FAKE_REMOTE)
-        code = pf.main(fx.argv("--only", "mutation", "--mutation-remote", "eng-demo-1",
-                               "--remote-test", f"{PY} {remote}"))
+        code = pf.main(fx.argv("--only", "mutation", "--mutation-remote", "eng-demo-1", "--agent-worktree",
+                               str(fx.repo), "--remote-test", f"{PY} {remote}"))
         self.assertEqual(code, pf.EXIT_USAGE)
 
 
