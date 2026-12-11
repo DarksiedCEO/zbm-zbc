@@ -519,10 +519,9 @@ class FrontDesk:
         """Decide and (when allowed now) send the one text-back for a missed call. Idempotent on missed_call_id."""
         if actor != "voice_gateway":
             raise FrontDeskError(403, "FD_CALLER_NOT_ALLOWED")
-        if body["missed_call_id"].startswith(TRANSFER_TEXTBACK_PREFIX):
-            raise FrontDeskError(422, "FD_ID_RESERVED")   # the transfers' text-back ids (rt-labyrinth)
         # the owner key is the call desk's alone: a gateway body never carries one (the route's model forbids extra
-        # fields; it is dropped here too, so no other entry can smuggle one in)
+        # fields; it is dropped here too, so no other entry can smuggle one in). Without an owner, an id in the
+        # transfers' reserved space is refused 422 FD_ID_RESERVED (``_check_owner``, rt-labyrinth)
         return self.textback_request({k: v for k, v in body.items() if k != "transfer_case_id"}, client_cfg)
 
     def textback_request(self, body: dict, client_cfg: Optional[dict]) -> dict:
