@@ -178,3 +178,87 @@ def test_two_send_once_calls_with_one_key_never_both_write(tmp_path):
     assert answers == {"a": "sent", "b": "sent"}
     assert not second_at_fence.is_set(), "the second caller passed the look-up before the first had written"
     assert [json.loads(x)["message_id"] for x in open(path, encoding="utf-8")] == ["tb-mc-1-1"]
+
+
+# ------------------------------------------------------------------- the send path's own states, observed directly
+def _results(fd) -> list:
+    return [r["data"]["result"] for r in fd.log.records() if r["kind"] == "send_result"]
+
+
+def test_the_default_provider_deadline_is_the_contracts_ten_seconds(tmp_path):
+    import frontdesk
+
+    assert frontdesk.SEND_DEADLINE_SECONDS == 10 and type(frontdesk.SEND_DEADLINE_SECONDS) is int
+    assert FrontDesk(str(tmp_path / "d"), VClock(), DedupingProvider()).send_deadline == 10
+
+
+def test_a_send_id_repeated_while_its_first_delivery_is_in_flight_is_answered_in_progress(tmp_path):
+    w = World(tmp_path, DedupingProvider())
+    seen = {}
+    w.provider.hooks["S2"] = lambda: seen.setdefault(
+        "dup", w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t").result)
+    assert w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t").result == "sent"
+    assert seen["dup"] == "duplicate:in_progress"
+    assert w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t").result == "duplicate:sent"
+
+
+def test_a_delivery_whose_result_cannot_be_written_reads_as_unknown_not_in_progress(tmp_path):
+    w = World(tmp_path, DedupingProvider())
+    w.provider.hooks["S4"] = lambda: w.fd.log.close("test: the disk went away after the provider accepted")
+    assert w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t").result == "sent"
+    assert w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t").result == "duplicate:unknown"
+    assert len(w.provider.deliveries) == 1
+
+
+def test_a_stop_at_the_fence_is_recorded_withdrawn_not_failed(tmp_path):
+    w = World(tmp_path, DedupingProvider())
+    w.provider.hooks["S2"] = lambda: w.event("ev-s2", "STOP")
+    out = w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t")
+    assert out.result == "withdrawn" and _results(w.fd) == ["withdrawn"]
+    assert w.provider.fence_answers == [False] and w.provider.deliveries == []
+
+
+def test_the_fence_says_false_once_the_log_is_closed(tmp_path):
+    w = World(tmp_path, DedupingProvider())
+    w.provider.hooks["S2"] = lambda: w.fd.log.close("test: closed between dispatch and fence")
+    out = w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t")
+    assert out.result == "withdrawn" and w.provider.fence_answers == [False] and w.provider.deliveries == []
+
+
+def test_the_fence_rechecks_flight_after_deciding_again(tmp_path, monkeypatch):
+    """A consent event changed the history, so the fence decides again; if the send leaves flight meanwhile (the
+    front desk's deadline passed) the fence must still say False."""
+    w = World(tmp_path, DedupingProvider())
+    real = w.fd._decide
+    calls = []
+
+    def decide(*a, **k):
+        calls.append(a[3])
+        if len(calls) == 2:                                     # 1: the decision; 2: the fence's own re-decision
+            w.fd._inflight.clear()                              # what the deadline does
+        return real(*a, **k)
+
+    def help_then_patch():
+        w.event("ev-help", "HELP")
+        monkeypatch.setattr(w.fd, "_decide", decide)
+    w.provider.hooks["S2"] = help_then_patch
+    calls.append("s-1")                                         # the decision already happened before the patch
+    out = w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t")
+    assert w.provider.fence_answers == [False] and out.result == "withdrawn" and w.provider.deliveries == []
+
+
+def test_a_plain_sender_is_fenced_by_the_front_desk_right_before_send(tmp_path, monkeypatch):
+    provider = PlainProvider()
+    w = World(tmp_path, provider)
+    real = w.fd._fence
+
+    def fence_after_a_stop(h, seen, token):
+        inner = real(h, seen, token)
+
+        def fence():
+            w.event("ev-late", "STOP")                          # lands after the final check, before send()
+            return inner()
+        return fence
+    monkeypatch.setattr(w.fd, "_fence", fence_after_a_stop)
+    out = w.fd.send(CLIENT, NUM, "informational", "hello", "s-1", FROM, "t")
+    assert out.result == "withdrawn" and provider.deliveries == [] and _results(w.fd) == ["withdrawn"]
