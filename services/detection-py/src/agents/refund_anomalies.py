@@ -121,10 +121,12 @@ OVER_TOTAL_ASSUMPTION = ("Assumption: the order total read is everything the cus
 OVER_ASSUMPTION = ("Assumption: the order's shipping and tax were at most this allowance; the connector does not "
                    "read them.")
 PCT = Decimal("0.1")
-# An R1 cause longer than this is given in its compact form: 64 characters of margin under the schema's cap
-# (AEGIS rt-gremlin p68, Dec 11 2026: the longest route-reachable cause was 1,023 of 1,024).
+# The compact R1 cause (used only when the full one would pass the schema's cap, so the full one never does) is
+# itself never re-checked: it is kept at least this far under the cap, for every combination of disclosures and
+# counts far past the route's reach (AEGIS rt-gremlin p68, Dec 11 2026: it reached 1,023 of 1,024 at d8dbb47;
+# test_lane_j_leak44.py enumerates every combination).
 CAUSE_MARGIN_CHARS = 64
-CAUSE_SOFT_MAX_CHARS = CAUSE_DESCRIPTION_MAX_CHARS - CAUSE_MARGIN_CHARS
+COMPACT_CAUSE_MAX_CHARS = CAUSE_DESCRIPTION_MAX_CHARS - CAUSE_MARGIN_CHARS
 _ID_RE = re.compile(ID_PATTERN)
 
 
@@ -519,7 +521,7 @@ def _not_attributable_text(t: _Tally, *, dollars: bool, compact: bool = False) -
     if not dollars:
         return text + "."
     usd = format_money(_cents_down(_decimal(t.not_attributable_usd)))
-    if compact:                         # only on a finding with a figure whose full text would pass the soft cap
+    if compact:                         # only on a finding with a figure whose full text would pass the cap
         return f" {n} more order{'s' if n != 1 else ''} not in any figure ({why}): ${usd} refunded (whole orders)."
     return (text + f"; {'their refunds total' if n != 1 else 'its refund totals'} ${usd} "
             f"(whole orders: other lines, shipping and tax included).")
@@ -542,6 +544,20 @@ def _adjustments_text(t: _Tally, *, compact: bool = False) -> str:
                  f" On {n} more of these orders, order adjustments came off refund lines; how much came off this "
                  f"SKU's lines was not recorded.")
     return text
+
+
+def _compact_cause(sku: str, t: _Tally, rest_hit: int, rest_total: int, amount: Decimal,
+                   one: _OneCustomer | None) -> str:
+    """Only with the RQ-4 / customer disclosures on a long SKU and large counts: the same counts, figures and
+    disclosures in fewer words (the methodology states the refund-line rule). At most COMPACT_CAUSE_MAX_CHARS."""
+    rate, base = Fraction(t.hit, t.total), Fraction(rest_hit, rest_total)
+    orders = f"{t.attributed_orders} order{'s' if t.attributed_orders != 1 else ''}"
+    return (f"SKU {sku}: {t.hit} of {t.total} units refunded ({_pct(rate)}); rest of store {_pct(base)} "
+            f"({rest_hit} of {rest_total}). Est. ${format_money(amount)} above the rest-of-store rate. Refunded "
+            f"on {orders}: at most ${format_money(_cents_down(_decimal(t.value)))} (price paid)."
+            f"{_not_attributable_text(t, dollars=True, compact=True)}{_adjustments_text(t, compact=True)}"
+            f"{_customer_text(one, t.hit, compact=True) if one is not None else ''}"
+            f" Assumes the rest-of-store rate; the cause is not in the order data.")
 
 
 def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id: str,
@@ -600,16 +616,8 @@ def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id:
             f"{paid}")
     cause = (f"{lead}{_adjustments_text(t)}{customer} Assumption: this SKU would refund at the rest of the store's "
              f"rate. The cause (a defect, a misleading listing, sizing, abuse) is not in the order data.")
-    if len(cause) > CAUSE_SOFT_MAX_CHARS:
-        # Only with the RQ-4 / customer disclosures on a long SKU and large counts: the same counts, figures and
-        # disclosures in fewer words (the methodology states the refund-line rule). Worst case, every disclosure on,
-        # a 64-character SKU and counts far past the route's reach: test_lane_j_leak44.py pins it with a margin.
-        cause = (f"SKU {sku}: {t.hit} of {t.total} units refunded ({_pct(rate)}); rest of store {_pct(base)} "
-                 f"({rest_hit} of {rest_total}). Est. ${format_money(amount)} above the rest-of-store rate. Refunded "
-                 f"on {orders}: at most ${format_money(_cents_down(_decimal(t.value)))} (price paid)."
-                 f"{_not_attributable_text(t, dollars=True, compact=True)}{_adjustments_text(t, compact=True)}"
-                 f"{_customer_text(one, t.hit, compact=True) if one is not None else ''}"
-                 f" Assumes the rest-of-store rate; the cause is not in the order data.")
+    if len(cause) > CAUSE_DESCRIPTION_MAX_CHARS:
+        cause = _compact_cause(sku, t, rest_hit, rest_total, amount, one)
     return new_finding(
         client_id=client_id, agent_id=AGENT_ID, leak_category=LeakCategory.REFUND_ANOMALY,
         entity_type=EntityType.SKU, entity_id=entity_id_for(sku), customer_id="not-collected",
