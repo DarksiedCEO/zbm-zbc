@@ -19,15 +19,15 @@ flock makes one process the only writer.
 |---|---|---|---|
 | `POST /svc/v1/frontdesk/consent/events` (opt_in: hub, onboarding; inbound_sms: sms_gateway; carrier_opt_out, number_reassigned: sms_gateway, compliance_38; staff_review: dashboard) | `frontdesk_routes` -> `FrontDesk.record_event` -> `consent_keeper` (`_validate`, `opt_out_reading`, replay for the state) | `consent` (or `quarantine` for an unreadable number, hashes only) | the response says `help_reply_due` (HELP reply wording: counsel, not sent); every later send reads this record |
 | `GET /svc/v1/frontdesk/consent/state` (dashboard, compliance_38) | `FrontDesk.consent_view` | read only | the reviewer's `staff_review` (needs `seen` = `consent_keeper.seen_digest` of the unread replies) |
-| `POST /svc/v1/frontdesk/missed-calls` (voice_gateway) | `FrontDesk.missed_call` -> `textback.decide` (consent asked through `FrontDesk.blocked` at that moment) -> `frontdesk_quiet_hours.check` (federal + state table) -> `FrontDesk.send` | `textback`, `send_decision`, `send_result` | SMS port (`ports.Sender`); a deferral waits for the tick |
+| `POST /svc/v1/frontdesk/missed-calls` (voice_gateway) | `FrontDesk.missed_call` -> `textback.decide` (consent asked through `FrontDesk.blocked` at that moment) -> `frontdesk_quiet_hours.check` (federal + state table) -> `FrontDesk.send` | `textback`, `send_decision`, `send_dispatch`, `send_result` | SMS port: `send_once(msg, idempotency_key="tb-<missed_call_id>", fence)` when the adapter has it, else `send(msg)` fenced by the front desk; a deferral waits for the tick |
 | `POST /svc/v1/frontdesk/jobs/textback-tick` (scheduler) | `FrontDesk.textback_tick` -> the same path, everything read again | `textback` (next attempt) | SMS port |
 | `PUT /svc/v1/frontdesk/clients/{client_id}/routing` (dashboard + Andre token) | `CallDesk.set_routing` | `routing` | transfers and text-backs read the latest |
 | `POST /svc/v1/frontdesk/transfers` (voice_gateway) | `CallDesk.transfer_start` -> hours and on-call from routing + clock -> `transfer_router.plan`, `whisper_line` | `transfer_open` (deadline <= 30 s) | the gateway rings `ring` for `timeout_seconds`; nobody to ring -> fallback at once |
 | `POST /svc/v1/frontdesk/transfers/{case_id}/result` (voice_gateway) | `CallDesk.transfer_result` -> `transfer_router.resolve` | `transfer_outcome` | fallback -> `FrontDesk.textback_request` (`xfer-<case_id>`), consent read at send time |
-| `POST /svc/v1/frontdesk/jobs/transfer-tick` (scheduler) | `CallDesk.transfer_tick` | `transfer_outcome` (`outcome_not_reported_by_deadline`) | fallback text-back as above |
+| `POST /svc/v1/frontdesk/jobs/transfer-tick` (scheduler) | `CallDesk.transfer_tick` | `transfer_outcome` (`outcome_not_reported_by_deadline`), `fallback_settled` (a 409 that can never change; listed once in the tick's `settled`) | fallback text-back as above (key `tb-xfer-<case_id>` for every attempt) |
 | `POST /svc/v1/frontdesk/calls/{call_id}/recording/disclosure` (voice_gateway) | `CallDesk.recording_disclosure` | `recording_disclosure` | - |
 | `POST /svc/v1/frontdesk/calls/{call_id}/recording/start` (voice_gateway) | `CallDesk.recording_start` | `recording_start` (every answer) | the gateway records only on `record: true` |
-| `GET /svc/v1/frontdesk/status` (dashboard) | `FrontDesk.status` | read only (counts) | - |
+| `GET /svc/v1/frontdesk/status` (dashboard) | `FrontDesk.status` | read only (counts, incl. `fallbacks_settled`) | - |
 
 ## The one source of truth
 
@@ -36,9 +36,17 @@ append, torn last line set aside at start, any other damage (edit, reorder, trun
 closed log blocks every send, refuses every event (503, the gateway keeps it) and never allows recording. The text-
 back and the transfer fallback never hold a copy of consent: every send goes through `FrontDesk.send`, which takes
 the number's lock (the same lock a consent write takes), replays that number's history from the log plus the send
-attempt through `consent_keeper.ConsentKeeper`, writes the decision, and only then calls the sender.
+attempt through `consent_keeper.ConsentKeeper`, writes the decision, then (again under that lock, no network) runs
+the final check and writes `send_dispatch`, and only then calls the sender with the idempotency key and a fence that
+answers False once a STOP is on file. The whole send contract (threat model, every path, every interleaving of
+STOP / HELP / tick / crash, the window that remains, the SMS adapter's requirements) is
+`docs/rr/contracts/frontdesk-send.md`; `tests/test_frontdesk_lane_f_send_contract.py` checks it row by row.
 
 ## Not wired (open)
+
+- No real SMS adapter exists. Whoever wires one must meet `docs/rr/contracts/frontdesk-send.md` section 7
+  (`send_once`, the fence as the last step, deduplication on `idempotency_key`, its own deadline under 10 s). The
+  non-production file sender (`nonprod_sender.py`) implements `send_once`; its `send` is unchanged.
 
 - `POST /svc/v1/calls` (ZBM/ZBC's own brand line, `service.py`) does not trigger a text-back: its body has no line
   type or zone. Question Q2 for Andre.
