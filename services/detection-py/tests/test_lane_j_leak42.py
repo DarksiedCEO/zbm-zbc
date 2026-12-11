@@ -441,10 +441,14 @@ def test_per_line_field_absent_without_adjustments(client, tmp_path, monkeypatch
 # ---- p20: sums beyond the money range degrade one SKU / one order, never the store -------------------------------
 
 def test_p20_two_maximum_adjustments_on_one_sku_degrade_that_sku_not_the_store(client):
-    """Two HOT orders each with a schema-legal adjustment of 999,999,999,999,999.99 (single-line records): their
-    sum is beyond the money range. The route answers 200; HOT has no figure and says why; BASE's records still
-    count."""
-    recs = [rec(f"h-{i:02d}", "HOT", hit=i < 10, adj=BIG if i < 2 else None) for i in range(25)]
+    """Two HOT orders each with a schema-legal adjustment of 999,999,999,999,999.99: their sum is beyond the money
+    range. The route answers 200; HOT has no figure and says why; BASE's records still count.
+    eng-leak-47: a record with no per-line list states no amount (AEGIS rt-revenant p67), so each of the two
+    orders now carries its per-line entry (a 1 x $999,999,999,999,999.99 HOT line, all of it taken by the
+    adjustment, $0.00 left: within the per-line bound); the assertions are unchanged."""
+    recs = [rec(f"h-{i:02d}", "HOT", hit=i < 10, price=BIG if i < 2 else "40.00", sub="0.00" if i < 2 else None,
+                adj=BIG if i < 2 else None, per_line=[{"line": 0, "usd": BIG}] if i < 2 else None)
+            for i in range(25)]
     r = client.post(ROUTE, json={"client_id": "acme", "refunds": recs + base_recs()}, headers=AUTH)
     assert r.status_code == 200, r.text[:300]
     f = r1(r.json()["findings"], "HOT")

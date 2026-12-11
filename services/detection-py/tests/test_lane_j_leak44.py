@@ -225,13 +225,17 @@ def _two_line(per_line: list | None, adj: str = "5.00") -> dict:
 
 
 def test_p64_entry_above_the_records_own_adjustments_is_refused(client):
-    with pytest.raises(ValidationError, match="above the record's refund_adjustments_usd"):
+    """eng-leak-47 (AEGIS rt-gremlin p101 / rt-revenant p102): both forged entries are still refused, now by the
+    per-line bound (HOT is 1 x $40.00 with $35.00 refunded on it: at most $5.00 can have come off it). An entry
+    above the record's total but within the line's value is accepted and read as the record's amount
+    (test_lane_j_leak47.py)."""
+    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
         OrderRefundRecord.model_validate(_two_line([{"line": 0, "usd": "999.00"}]))
-    with pytest.raises(ValidationError, match="above the record's refund_adjustments_usd"):
+    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
         OrderRefundRecord.model_validate(_two_line([{"line": 0, "usd": "5.01"}]))
     r = client.post(ROUTE, json={"client_id": "acme", "refunds": [_two_line([{"line": 0, "usd": "999.00"}])]},
                     headers=AUTH)
-    assert r.status_code == 422 and "refund_adjustments_usd" in r.text
+    assert r.status_code == 422 and "refund_adjustment_lines" in r.text
 
 
 def test_p64_entry_equal_to_the_records_adjustments_is_accepted():
@@ -239,12 +243,13 @@ def test_p64_entry_equal_to_the_records_adjustments_is_accepted():
     assert [a.usd for a in r.refund_adjustment_lines] == [Decimal("5.00"), Decimal("5.00")]
 
 
-def test_p64_entry_on_a_line_with_no_refund_is_refused():
-    """COMP kept (no unit off, $0.00 refunded): no refund line can have named it, so no adjustment came off it."""
+def test_p64_entry_on_a_line_with_no_refund_states_no_amount():
+    """COMP kept (no unit off, $0.00 refunded): no refund line can have named it, so no adjustment came off it.
+    eng-leak-47 (AEGIS rt-revenant p102: the d8dbb47 connector wrote such entries and a whole batch was refused):
+    the record is accepted and the order is 'not recorded' for its refunded SKU (HOT); no amount is stated."""
     r = rec("o-1", [li("HOT", 1, 0, "40.00", "35.00"), li("COMP", 1, 1, "10.00", "0.00")], "35.00", adj="5.00",
             per_line=[{"line": 1, "usd": "5.00"}])
-    with pytest.raises(ValidationError, match="a line with no units or money refunded"):
-        OrderRefundRecord.model_validate(r)
+    assert ra._adjusted_by_sku(OrderRefundRecord.model_validate(r)) == ({}, frozenset({"HOT"}))
 
 
 def test_line_has_refund_units_or_money():
