@@ -310,7 +310,7 @@ def test_a_shared_deadline_bounds_a_retry_loop_overall():
                          ids=["body-drip", "head-drip", "silent"])
 def test_async_overall_deadline(mode):
     async def go() -> float:
-        async with httpx.AsyncClient(trust_env=False) as c:
+        async with httpx.AsyncClient(trust_env=False, timeout=10.0) as c:
             t0 = time.monotonic()
             with pytest.raises(DeadlineExceeded):
                 await abounded_request(c, "GET", srv.url, deadline=DEADLINE)
@@ -322,7 +322,7 @@ def test_async_overall_deadline(mode):
 
 def test_async_success_size_cap_and_argument_rules():
     async def go() -> None:
-        async with httpx.AsyncClient(trust_env=False) as c:
+        async with httpx.AsyncClient(trust_env=False, timeout=10.0) as c:
             r = await abounded_request(c, "GET", srv.url, deadline=3.0)
             assert r.status_code == 200 and r.content == b"x" * 10
             assert (await abounded_request(c, "GET", srv.url, deadline=3.0, max_bytes=10)).content == b"x" * 10
@@ -362,7 +362,7 @@ def test_async_deadline_checked_between_chunks_and_stream_closed():
     async def go() -> None:
         async def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, stream=stream)
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=10.0) as c:
             with pytest.raises(DeadlineExceeded):
                 await abounded_request(c, "GET", "http://store.example.com/", deadline=0.3)
     t0 = time.monotonic()
@@ -377,7 +377,7 @@ def test_async_reading_stops_at_the_cap():
     async def go() -> None:
         async def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, stream=stream)
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=10.0) as c:
             with pytest.raises(ResponseTooLarge):
                 await abounded_request(c, "GET", "http://store.example.com/", deadline=5.0, max_bytes=5)
     asyncio.run(go())

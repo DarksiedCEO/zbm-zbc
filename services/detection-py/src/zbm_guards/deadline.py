@@ -168,7 +168,8 @@ def bounded_request(method: str, url: str, *, deadline: float | Deadline, max_by
     try:
         # The transport is always explicit, so httpx applies no environment proxy (it reads them only when
         # transport is None); tests/test_guards_deadline.py::test_proxy_settings_in_the_environment_are_ignored.
-        with httpx.Client(transport=tr, follow_redirects=False, timeout=None) as client:
+        # Per-operation timeout = the whole budget; DeadlineBackend clamps each operation to the time left.
+        with httpx.Client(transport=tr, follow_redirects=False, timeout=httpx.Timeout(d.seconds)) as client:
             request = client.build_request(method, url, **request_kwargs)
             response = client.send(request, stream=True)
             try:

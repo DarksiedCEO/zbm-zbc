@@ -100,7 +100,7 @@ def test_record_requests_captures_method_url_and_exact_body_and_delegates():
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"pong:" + request.content)
-    with httpx.Client(transport=rec.record_requests(httpx.MockTransport(handler))) as c:
+    with httpx.Client(transport=rec.record_requests(httpx.MockTransport(handler)), timeout=5.0) as c:
         r1 = c.post("http://store.example.com/graphql?x=1", content=b'{"q": 1}')
         r2 = c.get("http://store.example.com/ping")
     assert r1.content == b'pong:{"q": 1}' and r2.content == b"pong:"
