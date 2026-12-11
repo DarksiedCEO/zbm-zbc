@@ -28,9 +28,14 @@ POST /revenue-recovery/recheck-applied-fixes?client_id=<tenant>        orchestra
             id rrx.<plan_id>.applied (Lane B; only id/type/department/subject are read, never the summary, whose
             format Lane B is changing rrx1 -> rrx2 on its AEGIS branch)
           - recorded findings: payload_sha256 of every rr_finding event of every COUNTED scan of the tenant
-          - outcomes already recorded: rr_recheck_run_item events of this (client, fix, snapshot) with outcome
-            `rechecked` -> the fix is not re-checked again (item `already_recorded: true`, status/reason from the
-            ledger; the full result is the earlier run's answer, and detection-py replays it)
+          - outcomes already recorded: rr_recheck_run_item events of this (client, fix, snapshot). A `rechecked`
+            one (status in the closed set) is honoured while the fix is still applied: not re-checked again (item
+            `already_recorded: true`, status/reason from the ledger; detection-py replays the full result). A skip or
+            refusal counts only if it is exactly the event this step writes for its fields. Wiring-5 (AEGIS
+            rt-siphon): ANY recorded outcome takes the fix out of the serial first phase of later runs, so a re-run
+            always reaches the fixes no run has decided yet; `not_a_fix_plan` is final with no read (a Lane B plan
+            id is the hash of the plan body, kind included); every other recorded outcome is read again in the
+            bounded parallel phase, not written again when unchanged, and a refusal is re-checked after new work
      5. ledger: rrk.<run_id>.started (department revenue_recovery)
      6. per applied plan, in ledger order (W2-4: none is started with less than 12 s left before the handler
         deadline; a run stopped by its own deadline answers 503 RUN_DEADLINE_REACHED, is recorded aborted with that
@@ -63,8 +68,12 @@ POST /revenue-recovery/recheck-applied-fixes?client_id=<tenant>        orchestra
 Idempotency (round 2): the run id is random per request (like a scan id) and names only the started / completed /
 aborted events. Each outcome is one event per (client, fix, snapshot, outcome), whichever run writes it; since the id
 embeds the payload's hash, a 409 cannot come from a different outcome and is treated as ledger corruption (the run
-stops). A re-run on the same snapshot sends no fix already recorded `rechecked`; skipped and refused fixes are tried
-again, and a new outcome is its own event. The `rrk.` prefix keeps run events out of the
+stops). A re-run on the same snapshot sends no fix already recorded `rechecked` (while still applied); skipped and
+refused fixes are decided again (plan read in the parallel phase; a refusal re-checked last, one at a time), and a
+new outcome is its own event. Wiring-5: the deadline is checked before every plan read, every phase-2 item write and
+every re-check sent again, and a call or write cut off because the run's own context ended is answered and recorded
+as the deadline (503 RUN_DEADLINE_REACHED), never as the dependency. The 503 text says how many fixes with no
+recorded outcome a re-run will take first, or that none are left (then a re-run repeats the re-verification). The `rrk.` prefix keeps run events out of the
 scan fold (`recorded.go` reads only `rr.<32 hex>.` ids; unit-tested).
 
 ## Decisions and assumptions (stated, not asked: unattended night)

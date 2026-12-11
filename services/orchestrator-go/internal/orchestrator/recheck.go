@@ -20,9 +20,11 @@ package orchestrator
 //     as the scan reads it, with its coverage `taken_at`.
 //
 // The re-check itself is detection-py POST /revenue-recovery/recheck (Lane C), idempotent on (finding, fix,
-// snapshot). A fix whose re-check on this snapshot is already recorded `rechecked` is not sent again (a run resumes,
-// W2-4). Each run is recorded on the ledger, department revenue_recovery, with deterministic ids (started /
-// completed under the run id; each item under its (client, fix, snapshot) key and outcome, W2-3):
+// snapshot). A fix whose re-check on this snapshot is already recorded `rechecked` is not sent again while it is still
+// applied, and any recorded outcome takes a fix out of the serial first phase of later runs (a run resumes and always
+// gets further, W2-4; see recheckAll). Each run is recorded on the ledger, department revenue_recovery, with
+// deterministic ids (started / completed under the run id; each item under its (client, fix, snapshot) key and
+// outcome, W2-3):
 //
 //	rrk.<run_id>.started              rr_recheck_run_started    subject = client_id
 //	rrk.i.<key>.<outcome>             rr_recheck_run_item       subject = plan_id   (one per fix, snapshot and
@@ -141,8 +143,9 @@ type recheckInputs struct {
 // (recorded aborted); a closed-code refusal of one re-check is that item's outcome and the run goes on. A fix whose
 // re-check on this snapshot an earlier run recorded is not re-checked again, so a run cut off by the orchestrator's
 // own deadline (503 RUN_DEADLINE_REACHED) is continued by running it again (W2-4): each re-run takes the fixes with
-// no recorded outcome first, and reads the plans of the recorded ones up to recheckVerifyWorkers at a time, so it
-// reaches fixes the earlier run did not (see recheckAll).
+// no recorded outcome first (a skip or a refusal recorded on this snapshot counts as recorded), then reads the plans
+// of the recorded ones up to recheckVerifyWorkers at a time, so it reaches fixes the earlier runs did not (see
+// recheckAll).
 func (o *Orchestrator) RunRecheck(ctx context.Context, req RecheckRunRequest) (*RecheckRunResult, error) {
 	if !o.recheckMu.TryLock() {
 		return nil, ErrRecheckInProgress
@@ -208,11 +211,22 @@ func (o *Orchestrator) RunRecheck(ctx context.Context, req RecheckRunRequest) (*
 // deadline (one fix is a fix-plan read and a re-check, each bounded by the client's 10 s, plus two ledger writes).
 const recheckReserve = 12 * time.Second
 
-// deadlineStop is the truthful answer of a run that stopped at the orchestrator's own deadline (W2-4).
-func deadlineStop(done, total, earlier int) error {
+// deadlineStop is the truthful answer of a run that stopped at the orchestrator's own deadline (W2-4). decided: the
+// fixes whose outcome this run put in its answer (each is on the ledger); recordedBefore: the fixes with an outcome
+// earlier runs recorded on this snapshot; newLeft: the fixes with none that this run did not reach. A re-run takes
+// those first, so while newLeft > 0 running the step again always gets further.
+func deadlineStop(decided, total, recordedBefore, newLeft int) error {
+	next := fmt.Sprintf("%d applied fixes with no outcome recorded on this snapshot were not reached: run the step "+
+		"again to continue (a re-run takes those first)", newLeft)
+	if newLeft == 0 {
+		next = "every applied fix has an outcome recorded on this snapshot; the run stopped while checking those " +
+			"outcomes again (each is honoured only after a fresh plan read, and a refused re-check or a changed plan " +
+			"is decided again), so it is not recorded completed; running the step again repeats that check and does " +
+			"not write again an outcome already recorded"
+	}
 	return &RequestError{Status: 503, Reason: "RUN_DEADLINE_REACHED", Msg: fmt.Sprintf("the run stopped at the "+
-		"orchestrator's own time budget after %d of %d applied fixes (%d recorded by earlier runs on this snapshot); "+
-		"every outcome so far is on the ledger: run the step again to continue", done, total, earlier)}
+		"orchestrator's own time budget with %d of %d applied fixes decided (%d had an outcome recorded by earlier "+
+		"runs on this snapshot); every outcome decided is on the ledger; %s", decided, total, recordedBefore, next)}
 }
 
 // recheckVerifyWorkers bounds the fix-plan reads a run makes at once when it checks that fixes an earlier run already
@@ -221,61 +235,88 @@ func deadlineStop(done, total, earlier int) error {
 const recheckVerifyWorkers = 8
 
 // recheckAll decides every applied fix and records each outcome, returning the completion manifest. Items are
-// answered in ledger order. A run must make forward progress when it is run again after a deadline stop (W2-4), so:
+// answered in ledger order. A run must make forward progress when it is run again after a deadline stop (W2-4), so
+// a fix leaves the serial first phase for good once ANY outcome of it is recorded on this snapshot (a skip or a
+// refusal included, not only `rechecked`):
 //
-//  1. fixes with no outcome recorded on this snapshot go first, one at a time, in ledger order (a re-run reaches the
-//     fixes the earlier run did not, before it spends time on the ones it did);
-//  2. then each fix an earlier run recorded has its plan read again (W2-5: honoured only while still applied), up to
-//     recheckVerifyWorkers reads at once, so the cost of resuming does not grow one read at a time with the number of
-//     fixes already done.
+//  0. a fix recorded `not_a_fix_plan` is final with no read: a Lane B plan id is the hash of the plan body, kind
+//     included (detection-py rr_fix/plan.py), so an undo plan's id never names a fix plan;
+//  1. fixes with no outcome recorded on this snapshot go first, one at a time, in ledger order, each fully decided
+//     (plan read, re-check, item written): a re-run always reaches the fixes the earlier runs did not, and whatever a
+//     run records there never comes back to this phase;
+//  2. then every other fix with a recorded outcome has its plan read again (W2-5: an outcome can change - undone,
+//     detection-py restarted, the caller now sends the finding), up to recheckVerifyWorkers reads at once, so the
+//     cost of resuming does not grow one read at a time with the number of fixes already done. A `rechecked`
+//     outcome is honoured while the fix is still applied; an outcome the ledger already holds is not written again;
+//     a changed outcome is written;
+//  3. last, the fixes whose fresh read needs a re-check call (a refusal, possibly transient, or a fix applied again)
+//     are sent one at a time.
 //
-// The deadline is checked before every plan read in both phases.
+// The deadline is checked before every plan read, every phase-2 ledger write and every re-check call; a failure
+// while the run's context is done is the deadline, never the dependency that was being called.
 func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *recheckLedger, runID string,
 	w *runWriter) ([][3]string, error) {
 	manifest := make([][3]string, 0, len(view.plans))
 	items := make(map[string]RecheckItem, len(view.plans))
+	decided, recordedBefore := 0, 0
+	accept := func(pid string, item RecheckItem, ev [3]string) {
+		manifest = append(manifest, ev)
+		items[pid] = item
+		decided++
+	}
 	var pending, earlier []string
 	for _, pid := range view.plans {
-		if _, ok := view.done[pid]; ok {
-			earlier = append(earlier, pid)
-		} else {
+		r, ok := view.done[pid]
+		switch {
+		case !ok:
 			pending = append(pending, pid)
+		case r.undoPlan != nil:
+			recordedBefore++
+			accept(pid, r.undoPlan.item, r.undoPlan.event)
+		default:
+			recordedBefore++
+			earlier = append(earlier, pid)
 		}
 	}
-	decided := 0
+	newLeft := len(pending)
 	stop := func() error {
 		o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
-		return deadlineStop(decided, len(view.plans), len(view.done))
+		return deadlineStop(decided, len(view.plans), recordedBefore, newLeft)
 	}
 	record := func(pid string, item RecheckItem) error {
 		ev, err := recheckItemEvent(in.tenant, in.snap.SnapshotID, item)
 		if err == nil {
 			err = w.write(ctx, ev)
 		}
+		if err != nil && ctx.Err() != nil {
+			return stop()
+		}
 		if err != nil {
 			o.abortRecheck(ctx, runID, in.tenant, "ledger append for "+pid, err)
 			return stepErr("ledger append for "+pid, err)
 		}
-		manifest = append(manifest, [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary})
-		items[pid] = item
-		decided++
+		accept(pid, item, [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary})
 		return nil
+	}
+	settle := func(pid string, item RecheckItem, err error) error {
+		if err != nil && ctx.Err() != nil {
+			return stop()
+		}
+		if err != nil {
+			o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, err)
+			return stepErr("re-check of "+pid, err)
+		}
+		return record(pid, item)
 	}
 	for _, pid := range pending {
 		if deadlineNear(ctx) {
 			return nil, stop()
 		}
-		item, err := o.recheckOne(ctx, in, pid, nil)
-		if err != nil && ctx.Err() != nil {
-			return nil, stop()
-		}
-		if err != nil {
-			o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, err)
-			return nil, stepErr("re-check of "+pid, err)
-		}
-		if err := record(pid, item); err != nil {
+		item, err := o.recheckOne(ctx, in, pid)
+		if err := settle(pid, item, err); err != nil {
 			return nil, err
 		}
+		newLeft--
 	}
 	checks := o.verifyEarlier(ctx, in, view, earlier)
 	for i, c := range checks { // a failure that is not the deadline is reported first, whatever its place
@@ -290,15 +331,33 @@ func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *
 			return nil, stop()
 		}
 	}
-	for i, c := range checks {
+	var changed, resend []int
+	for i, c := range checks { // outcomes the ledger already holds first: no write, nothing to wait for
 		pid := earlier[i]
-		if c.item.AlreadyRecorded {
-			manifest = append(manifest, view.done[pid].event)
-			items[pid] = c.item
-			decided++
-			continue
+		ev, held := view.done[pid].onLedger(in.tenant, in.snap.SnapshotID, c.item)
+		switch {
+		case c.send != nil:
+			resend = append(resend, i)
+		case held:
+			accept(pid, c.item, ev)
+		default:
+			changed = append(changed, i)
 		}
-		if err := record(pid, c.item); err != nil {
+	}
+	for _, i := range changed {
+		if deadlineNear(ctx) {
+			return nil, stop()
+		}
+		if err := record(earlier[i], checks[i].item); err != nil {
+			return nil, err
+		}
+	}
+	for _, i := range resend {
+		if deadlineNear(ctx) {
+			return nil, stop()
+		}
+		item, err := o.sendRecheck(ctx, checks[i].item, checks[i].send)
+		if err := settle(earlier[i], item, err); err != nil {
 			return nil, err
 		}
 	}
@@ -314,16 +373,18 @@ func deadlineNear(ctx context.Context) bool {
 	return ok && time.Until(dl) < recheckReserve
 }
 
-// earlierCheck is the result of reading again the plan of a fix an earlier run re-checked on this snapshot.
+// earlierCheck is the result of reading again the plan of a fix with an outcome an earlier run recorded on this
+// snapshot.
 type earlierCheck struct {
 	item    RecheckItem
+	send    *client.RecheckRequest // set when the fix needs a re-check call: item is not decided yet
 	err     error
 	stopped bool // not read: the deadline was near, or another read of this run failed
 }
 
 // verifyEarlier reads the plan of every fix in pids (each has an outcome an earlier run recorded on this snapshot)
 // with at most recheckVerifyWorkers reads in flight, checking the deadline before each read. It returns once every
-// read it started has answered (nothing is left in flight). It writes nothing.
+// read it started has answered (nothing is left in flight). It writes nothing and sends no re-check.
 func (o *Orchestrator) verifyEarlier(ctx context.Context, in *recheckInputs, view *recheckLedger,
 	pids []string) []earlierCheck {
 	out := make([]earlierCheck, len(pids))
@@ -344,9 +405,8 @@ func (o *Orchestrator) verifyEarlier(ctx context.Context, in *recheckInputs, vie
 					halt.Store(true)
 					continue
 				}
-				prior := view.done[pids[i]]
-				item, err := o.recheckOne(ctx, in, pids[i], &prior)
-				out[i] = earlierCheck{item: item, err: err}
+				item, send, err := o.decideOne(ctx, in, pids[i], view.done[pids[i]])
+				out[i] = earlierCheck{item: item, send: send, err: err}
 				if err != nil {
 					halt.Store(true)
 				}
@@ -427,11 +487,48 @@ type recordedItem struct {
 	event [3]string // event id, payload hash, summary
 }
 
+// recordedFix is every outcome earlier runs recorded for one fix on this snapshot (W2-3: each outcome is one event).
+type recordedFix struct {
+	rechecked *recordedItem        // the latest `rechecked` outcome: honoured while the fix is still applied (W2-5)
+	undoPlan  *recordedItem        // a `not_a_fix_plan` outcome: final (a plan id commits to its kind)
+	events    map[string][3]string // event id -> (event id, payload hash, summary) of every outcome recorded
+}
+
+// onLedger is the recorded event of it when the ledger already holds exactly the event this step would write for it
+// (or, for an honoured `rechecked` outcome, the event it replays).
+func (r *recordedFix) onLedger(tenant, snapshotID string, it RecheckItem) ([3]string, bool) {
+	if it.AlreadyRecorded && r.rechecked != nil {
+		return r.rechecked.event, true
+	}
+	ev, err := recheckItemEvent(tenant, snapshotID, it)
+	if err != nil {
+		return [3]string{}, false
+	}
+	got, ok := r.events[ev.EventID]
+	return got, ok && got[1] == ev.PayloadSHA256 && got[2] == ev.Summary
+}
+
 // recheckLedger is what one ledger read gives a run.
 type recheckLedger struct {
 	plans    []string                   // the tenant's applied fix plans, ledger order, each once
 	recorded map[string]map[string]bool // finding id -> payload hashes counted scans recorded
-	done     map[string]recordedItem    // plan id -> `rechecked` outcome already recorded on this snapshot
+	done     map[string]*recordedFix    // plan id -> outcomes already recorded on this snapshot
+}
+
+func (v *recheckLedger) addRecorded(pid string, it recordedItem) {
+	r := v.done[pid]
+	if r == nil {
+		r = &recordedFix{events: map[string][3]string{}}
+		v.done[pid] = r
+	}
+	r.events[it.event[0]] = it.event
+	c := it
+	switch {
+	case it.item.Outcome == RecheckOutcomeRechecked:
+		r.rechecked = &c
+	case it.item.Reason == SkipNotAFixPlan:
+		r.undoPlan = &c
+	}
 }
 
 // readRecheckLedger reads the ledger once. The read must be the whole ledger (W2-1): a caller-scoped read (ledger-rust
@@ -442,7 +539,7 @@ type recheckLedger struct {
 func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID string, before int) (*recheckLedger,
 	error) {
 	fold := &ledgerFold{scans: map[string]*scanEvents{}, legacyRows: []client.LegacyFindingEntry{}}
-	v := &recheckLedger{plans: []string{}, recorded: map[string]map[string]bool{}, done: map[string]recordedItem{}}
+	v := &recheckLedger{plans: []string{}, recorded: map[string]map[string]bool{}, done: map[string]*recordedFix{}}
 	seen := map[string]bool{}
 	read, gap, malformed := 0, false, false
 	err := o.entryPages(ctx, func(p *client.LedgerEntriesPage) {
@@ -461,7 +558,7 @@ func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID
 				}
 			case ev.Department == ledgerDepartment && ev.EventType == eventTypeRecheckItem:
 				if it, ok := priorItem(ev, tenant, snapshotID); ok {
-					v.done[ev.SubjectID] = it
+					v.addRecorded(ev.SubjectID, it)
 				}
 			}
 		}
@@ -493,8 +590,11 @@ func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID
 	return v, nil
 }
 
-// priorItem reads an item event an earlier run recorded for this tenant, fix and snapshot; only a `rechecked`
-// outcome counts as done (a skipped or refused fix is tried again on every run).
+// priorItem reads an item event an earlier run recorded for this tenant, fix and snapshot. Every outcome of the
+// closed sets counts (recheckAll decides what each one is worth): a `rechecked` outcome with a status of the closed
+// set (its payload holds detection-py's recheck_id, which the summary does not, so it is checked field by field), or
+// a skip / refusal that is exactly the event this step writes for its fields (id, payload hash and summary). Anything
+// else (another version, an unknown status, reason or outcome, a forged id) is not honoured: the fix is decided again.
 func priorItem(ev client.LedgerEvent, tenant, snapshotID string) (recordedItem, bool) {
 	if !client.ValidPlanID(ev.SubjectID) ||
 		!strings.HasPrefix(ev.EventID, "rrk.i."+itemKey(tenant, ev.SubjectID, snapshotID)+".") {
@@ -511,17 +611,42 @@ func priorItem(ev client.LedgerEvent, tenant, snapshotID string) (recordedItem, 
 			f[k] = val
 		}
 	}
-	if f["fix"] != ev.SubjectID || f["o"] != RecheckOutcomeRechecked || !recheckStatuses[f["s"]] {
+	it := RecheckItem{FixID: ev.SubjectID, FindingID: f["finding"], Outcome: f["o"], Status: f["s"], Reason: f["r"],
+		Code: f["c"]}
+	if f["fix"] != ev.SubjectID || !validRecordedOutcome(it) {
 		return recordedItem{}, false
 	}
-	return recordedItem{
-		item: RecheckItem{FixID: ev.SubjectID, FindingID: f["finding"], Outcome: RecheckOutcomeRechecked,
-			Status: f["s"], Reason: f["r"], AlreadyRecorded: true},
-		event: [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary},
-	}, true
+	if it.Outcome != RecheckOutcomeRechecked {
+		want, err := recheckItemEvent(tenant, snapshotID, it)
+		if err != nil || want.EventID != ev.EventID || want.PayloadSHA256 != ev.PayloadSHA256 ||
+			want.Summary != ev.Summary {
+			return recordedItem{}, false
+		}
+	}
+	it.AlreadyRecorded = true
+	return recordedItem{item: it, event: [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary}}, true
+}
+
+// validRecordedOutcome: the item's outcome, status, reason and code are a combination recheckOne produces.
+func validRecordedOutcome(it RecheckItem) bool {
+	switch it.Outcome {
+	case RecheckOutcomeRechecked:
+		return recheckStatuses[it.Status] && it.Code == ""
+	case RecheckOutcomeSkipped:
+		return skipReasons[it.Reason] && it.Status == "" && (it.Code == "" || it.Reason == SkipFixPlanRefused)
+	case RecheckOutcomeRefused:
+		return it.Reason == reasonRecheckRefused && it.Status == ""
+	}
+	return false
 }
 
 var recheckStatuses = map[string]bool{"fixed": true, "not_fixed": true, "recurred": true, "inconclusive": true}
+
+var skipReasons = map[string]bool{SkipFixPlanRefused: true, SkipFixPlanOutOfContract: true, SkipNotAFixPlan: true,
+	SkipFixUndone: true, SkipFixNotApplied: true, SkipFindingNotSupplied: true, SkipFindingNotOnTheLedger: true}
+
+// reasonRecheckRefused is the reason of a `refused` item (its Code is detection-py's closed code).
+const reasonRecheckRefused = "recheck_refused"
 
 // itemKey is the item event's key: (client, fix, snapshot). One outcome of one fix on one snapshot is one event,
 // whichever run writes it (W2-3).
@@ -529,53 +654,71 @@ func itemKey(tenant, planID, snapshotID string) string {
 	return sha256Hex([]byte("rrk-item\n" + tenant + "\n" + planID + "\n" + snapshotID))[:40]
 }
 
-// recheckOne decides one applied fix's outcome. An error is a failure that stops the run (detection-py unreachable,
-// a non-refusal status, an answer out of contract); a closed-code refusal is the item's outcome. prior is an
-// outcome an earlier run recorded for this fix on this snapshot: it is returned (AlreadyRecorded) only once the plan
-// read shows the fix still applied (W2-5); a plan refused, out of contract, undone or not applied is skipped as usual.
-func (o *Orchestrator) recheckOne(ctx context.Context, in *recheckInputs, planID string,
-	prior *recordedItem) (RecheckItem, error) {
+// recheckOne decides one applied fix's outcome with no earlier outcome to honour (decideOne, then sendRecheck when
+// the fix needs a re-check call). An error is a failure that stops the run (detection-py unreachable, a non-refusal
+// status, an answer out of contract); a closed-code refusal is the item's outcome.
+func (o *Orchestrator) recheckOne(ctx context.Context, in *recheckInputs, planID string) (RecheckItem, error) {
+	item, send, err := o.decideOne(ctx, in, planID, nil)
+	if err != nil || send == nil {
+		return item, err
+	}
+	return o.sendRecheck(ctx, item, send)
+}
+
+// decideOne reads the fix's plan and decides every outcome that needs no re-check call. send is set (and item not
+// decided yet) when the fix needs detection-py's re-check. prior holds the outcomes earlier runs recorded for this
+// fix on this snapshot: a `rechecked` one is returned (AlreadyRecorded) only once the plan read shows the fix still
+// applied (W2-5); a plan refused, out of contract, undone or not applied is skipped as usual.
+func (o *Orchestrator) decideOne(ctx context.Context, in *recheckInputs, planID string,
+	prior *recordedFix) (RecheckItem, *client.RecheckRequest, error) {
 	item := RecheckItem{FixID: planID, Outcome: RecheckOutcomeSkipped}
 	v, err := o.detection.FixPlan(ctx, in.tenant, planID)
 	var ref *client.RRRefusal
 	switch {
 	case errors.As(err, &ref):
 		item.Reason, item.Code = SkipFixPlanRefused, ref.Code
-		return item, nil
+		return item, nil, nil
 	case errors.Is(err, client.ErrBadFixPlan):
 		item.Reason = SkipFixPlanOutOfContract
-		return item, nil
+		return item, nil, nil
 	case err != nil:
-		return item, err
+		return item, nil, err
 	}
 	item.FindingID = v.Plan.FindingID
 	switch {
 	case v.Plan.Kind != "fix":
 		item.Reason = SkipNotAFixPlan
-		return item, nil
+		return item, nil, nil
 	case v.State == "undone":
 		item.Reason = SkipFixUndone
-		return item, nil
+		return item, nil, nil
 	case v.State != "applied" || v.RecheckFix == nil:
 		item.Reason = SkipFixNotApplied
-		return item, nil
-	case prior != nil:
-		return prior.item, nil
+		return item, nil, nil
+	case prior != nil && prior.rechecked != nil:
+		return prior.rechecked.item, nil, nil
 	}
 	f, ok := in.findings[item.FindingID]
 	if !ok {
 		item.Reason = SkipFindingNotSupplied
-		return item, nil
+		return item, nil, nil
 	}
 	payload, err := json.Marshal(f)
 	if err != nil || !in.recorded[f.FindingID][sha256Hex(payload)] {
 		item.Reason = SkipFindingNotOnTheLedger
-		return item, nil
+		return item, nil, nil
 	}
-	r, err := o.detection.Recheck(ctx, client.RecheckRequest{ClientID: in.tenant, Finding: f, Fix: v.RecheckFixRaw,
-		Snapshot: in.snap, FixID: planID})
+	return item, &client.RecheckRequest{ClientID: in.tenant, Finding: f, Fix: v.RecheckFixRaw, Snapshot: in.snap,
+		FixID: planID}, nil
+}
+
+// sendRecheck sends the re-check decideOne asked for and decides the item from detection-py's answer.
+func (o *Orchestrator) sendRecheck(ctx context.Context, item RecheckItem, req *client.RecheckRequest) (RecheckItem,
+	error) {
+	r, err := o.detection.Recheck(ctx, *req)
+	var ref *client.RRRefusal
 	if errors.As(err, &ref) {
-		item.Outcome, item.Reason, item.Code = RecheckOutcomeRefused, "recheck_refused", ref.Code
+		item.Outcome, item.Reason, item.Code = RecheckOutcomeRefused, reasonRecheckRefused, ref.Code
 		return item, nil
 	}
 	if err != nil {
