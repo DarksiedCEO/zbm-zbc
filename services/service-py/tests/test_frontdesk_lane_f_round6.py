@@ -128,3 +128,53 @@ def test_the_front_desk_sends_through_the_nonprod_sender_once_per_key(tmp_path):
     fd = FrontDesk(str(tmp_path / "d"), VClock(), NonProdFileSender(path))
     assert fd.send(CLIENT, NUM, "informational", "hi", "s-np", FROM, "t").result == "sent"
     assert [json.loads(x)["idempotency_key"] for x in open(path, encoding="utf-8")] == ["s-np"]
+
+
+def test_the_nonprod_outbox_is_created_owner_only_by_send_once(tmp_path):
+    path = tmp_path / "outbox.jsonl"
+    assert NonProdFileSender(str(path)).send_once(_msg(), "k-mode", lambda: True) == "sent"
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def _flock_waiter_on(path) -> bool:
+    """True when /proc/locks shows a process blocked waiting for a FLOCK on ``path`` (Linux)."""
+    import os
+
+    ino = os.stat(path).st_ino
+    with open("/proc/locks", encoding="ascii") as f:
+        return any("->" in line and "FLOCK" in line and line.split()[-3].endswith(f":{ino}") for line in f)
+
+
+def test_two_send_once_calls_with_one_key_never_both_write(tmp_path):
+    """The look-up and the write are one step under the outbox lock: while one caller sits at its fence (looked up,
+    not yet written), a second caller with the same key waits on the lock; it then finds the first's line and writes
+    nothing. Deterministic: the first caller holds at its fence until the second is seen blocked on the lock in
+    /proc/locks, or has reached its own fence (which only a missing lock allows)."""
+    import threading
+
+    from frontdesk_fakes import wait_until
+
+    path = str(tmp_path / "outbox.jsonl")
+    open(path, "w").close()
+    second_at_fence, answers = threading.Event(), {}
+
+    def second_fence():
+        second_at_fence.set()
+        return True
+
+    def second():
+        answers["b"] = NonProdFileSender(path).send_once(_msg("tb-mc-1-2"), "tb-mc-1", second_fence)
+
+    t = threading.Thread(target=second, daemon=True)
+
+    def first_fence():
+        t.start()
+        wait_until(lambda: second_at_fence.is_set() or _flock_waiter_on(path),
+                   what="the second caller blocked on the outbox lock or at its fence")
+        return True
+
+    answers["a"] = NonProdFileSender(path).send_once(_msg("tb-mc-1-1"), "tb-mc-1", first_fence)
+    t.join(10)
+    assert answers == {"a": "sent", "b": "sent"}
+    assert not second_at_fence.is_set(), "the second caller passed the look-up before the first had written"
+    assert [json.loads(x)["message_id"] for x in open(path, encoding="utf-8")] == ["tb-mc-1-1"]
