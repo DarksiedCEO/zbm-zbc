@@ -2,7 +2,7 @@
   "schema": "zbm-preflight-bars/1",
   "notes": [
     "Which modules devtools/preflight.py holds to the money mutation bar (0.80) and which to the other bar (0.70).",
-    "The bars themselves are fixed in devtools/preflight.py (Andre's Dec 9 rule); this file only classifies.",
+    "The bars themselves are fixed in devtools/preflight.py (founder rule, Dec 9 2026); this file only classifies.",
     "Money = computes, caps, reports or records a dollar figure, writes the ledger, or applies/undoes a fix.",
     "A module listed nowhere is MONEY (when unsure, money). A module matching both lists is money.",
     "Paths are fnmatch globs on repo-relative paths ('*' also matches '/'). Every entry needs a reason.",
