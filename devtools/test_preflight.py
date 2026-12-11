@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -557,6 +558,26 @@ class TestEndToEnd(TmpCase):
         argv = [a for a in fx.argv() if a != "--allow-unpinned"]
         code = pf.main(argv)
         self.assertEqual(code, pf.EXIT_USAGE)
+
+    def test_sigterm_still_removes_worktrees(self):
+        fx = Fixture(self.tmp)
+        rdir = self.tmp / "repros"
+        flag = self.tmp / "started"
+        write(rdir, {"slow.py": f"import time\nopen({str(flag)!r}, 'w').close()\ntime.sleep(60)\n"})
+        m = self.tmp / "m.json"
+        m.write_text(json.dumps({"repros": [{"id": "slow", "cmd": [PY, "{repros}/slow.py"], "marker": "X"}]}))
+        proc = subprocess.Popen([PY, str(HERE / "preflight.py"), *fx.argv("--only", "repro", "--repros", str(rdir),
+                                                                          "--markers", str(m))],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(600):
+            if flag.exists():
+                break
+            time.sleep(0.1)
+        self.assertTrue(flag.exists(), "the repro never started")
+        self.assertEqual(len(git(fx.repo, "worktree", "list").splitlines()), 2)
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=60), 128 + 15)
+        self.assertEqual(len(git(fx.repo, "worktree", "list").splitlines()), 1)
 
     def test_temporary_worktrees_are_removed(self):
         fx = Fixture(self.tmp)

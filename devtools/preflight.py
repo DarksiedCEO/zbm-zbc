@@ -95,6 +95,7 @@ TOOL_TIMEOUT_S = 900
 OUTPUT_TAIL_CHARS = 2000
 SERVICE_SRC = re.compile(r"^(services/[a-z0-9-]+-py)/(src/.+\.py)$")
 SERVICE_DIR = re.compile(r"^(services/[a-z0-9-]+-py)/")
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TIMING = re.compile(r" in [0-9.]+s( \([0-9:]+\))?")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -162,6 +163,11 @@ def load_structured(path: Path) -> object:
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def progress(message: str) -> None:
+    """Progress on stderr only (the report stays deterministic)."""
+    print(f"preflight: {message}", file=sys.stderr, flush=True)
 
 
 def tail(text: str) -> str:
@@ -360,6 +366,7 @@ class Runner:
     sanitize: list[tuple[str, str]] = field(default_factory=list)
 
     def clean(self, text: str) -> str:
+        text = ANSI.sub("", text)
         for real, label in self.sanitize:
             text = text.replace(real, label)
         return text
@@ -872,6 +879,7 @@ def run_local_mutation(ctx: Ctx, tree: Path, module: str) -> dict:
     if not lines:
         rec.update(status="no-mutants", reasons=[], counts={}, score_raw=None, score_without_equivalents=None)
         return rec
+    progress(f"mutation: {module} ({kind}, bar {bar}), lines {lines}; partial report: {out / 'report.json.partial'}")
     # The harness takes the suite lock itself around each test command; preflight must not hold it here.
     res = ctx.runner.run(argv, cwd=tree, timeout=spec.deadline, locked=False)
     report_path = out / "report.json"
@@ -1209,7 +1217,12 @@ CHECKS = {"mutation": check_mutation, "lint": check_lint, "repro": check_repro, 
 def build_report(ctx: Ctx) -> dict:
     checks: dict = {}
     for kind in KINDS:
-        checks[kind] = CHECKS[kind](ctx) if kind in ctx.kinds else {"status": "skipped", "reasons": []}
+        if kind in ctx.kinds:
+            progress(f"{kind} ...")
+            checks[kind] = CHECKS[kind](ctx)
+            progress(f"{kind}: {checks[kind]['status']}")
+        else:
+            checks[kind] = {"status": "skipped", "reasons": []}
     failures = [{"kind": k, "detail": r} for k in KINDS if checks[k]["status"] == "fail"
                 for r in (checks[k].get("reasons") or ["failed"])]
     failed = sorted({f["kind"] for f in failures})
@@ -1297,6 +1310,15 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+def is_main_thread() -> bool:
+    return threading.current_thread() is threading.main_thread()
+
+
+def on_sigterm(signum: int, frame: object) -> None:
+    """SIGTERM (e.g. from ``timeout``) unwinds normally, so the temporary worktrees are removed."""
+    raise SystemExit(128 + signum)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     if args.lock_timeout <= 0:
@@ -1304,6 +1326,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_USAGE
     work = Path(tempfile.mkdtemp(prefix="preflight-"))
     ctx: Ctx | None = None
+    previous_term = signal.signal(signal.SIGTERM, on_sigterm) if is_main_thread() else None
     try:
         try:
             ctx = prepare(args, work)
@@ -1316,6 +1339,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             for t in list(ctx.trees):
                 remove_tree(ctx, t)
         shutil.rmtree(work, ignore_errors=True)
+        if previous_term is not None:
+            signal.signal(signal.SIGTERM, previous_term)
     out = Path(args.out) if args.out else Path(tempfile.gettempdir()) / f"preflight-{report['head'][:12]}"
     out.mkdir(parents=True, exist_ok=True)
     write_atomic(out / "preflight-report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
