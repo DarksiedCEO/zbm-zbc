@@ -64,20 +64,32 @@ Cross-language test vector: `detection-py/tests/test_svc_identity.py::test_known
 
 ### Verification order (detection-py)
 
-Every failure before step 6 is the same response: `401 {"detail": "invalid service credential"}` with
+Every failure except steps 5 and 6's 403/503 is the same response: `401 {"detail": "invalid service credential"}` with
 `WWW-Authenticate: ZBM-HMAC-SHA256`. The reason code goes to the log, never into the response.
 
 1. All five headers present and well formed (`MALFORMED`).
 2. `(caller, kid)` is configured, the key is not revoked (`REVOKED_KEY`) and not past its `not_after` (`EXPIRED_KEY`).
    Otherwise `UNKNOWN_KEY`. An unknown caller is also `UNKNOWN_KEY`.
-3. `|now - timestamp| <= DETECTION_SVCID_MAX_SKEW_S` (default 120 s, allowed range 5-300) (`STALE`).
+3. `|now - timestamp| <= DETECTION_SVCID_MAX_SKEW_S` (default 120 s, allowed range 5-300) (`STALE`). Steps 2 and 3
+   use one clock reading, taken when the headers arrive. Edges are inclusive: exactly `skew` seconds off is fresh.
 4. The body is read (still bounded by the existing body-limit middleware) and hashed. The signature is compared with
    `hmac.compare_digest` on two equal-length ASCII byte strings (`BAD_SIGNATURE`).
-5. Replay: the `(caller, nonce)` pair must be new within the skew window (`REPLAY`). Nonces are recorded only after
-   a valid signature, so an unauthenticated sender cannot fill the cache. The cache is bounded (100,000 entries).
-   If it is still full after expired entries are pruned, the answer is `503` with `Retry-After`, never acceptance.
-6. Route allowlist: `(caller, METHOD, route template)` must be in the fixed table. Otherwise `403 {"detail": "caller
-   not allowed for this route"}` (`ROUTE_DENIED`).
+5. Route allowlist: `(caller, METHOD, route template)` must be in the fixed table. Otherwise `403 {"detail": "caller
+   not allowed for this route"}` (`ROUTE_DENIED`). This runs before the nonce is recorded, so a request to a route
+   the caller is denied consumes nothing (rt-siphon, Dec 11).
+6. Freshness again, then replay, against a second clock reading taken here, after the body. The key must still be
+   usable and `|now - timestamp| <= skew` must still hold (`STALE`, `EXPIRED_KEY`): a signed request must be fully
+   delivered within the window, so a body trickled past it is refused. Then the `(caller, nonce)` pair must be new
+   (`REPLAY`). A nonce is kept until `timestamp + skew` (the SIGNED time, not the arrival time), inclusive, which is
+   exactly as long as any request carrying it can still pass the freshness check: a replay that is fresh at this
+   reading is guaranteed to find its nonce. The cache also remembers the latest reading it ever acted on and drops
+   entries only below it; a request whose `timestamp + skew` is below that reading is `STALE`, so a dropped nonce is
+   never accepted again even if the wall clock steps back (rt-revenant, Dec 11).
+   Nonces are recorded only after a valid signature and an allowed route, so an unauthenticated sender, or a caller
+   on a route it is denied, cannot fill the cache. The cache has one partition per caller, each bounded (100,000
+   entries), so one caller can never refuse another. Expired entries leave through a heap, at most 64 per request
+   (more only when a partition is full), so the work under the lock is O(log n) amortized, never an O(n) rebuild. If a
+   partition is still full, the answer is `503` with `Retry-After`, never acceptance.
 
 The allowlist lives in code (`svc_identity.ROUTE_ALLOWLIST`), not in env, so a configuration change cannot widen
 it. Today's table is in the inventory, section 1: onboarding gets the 8 agent routes and `/correlation/overlaps`;
@@ -98,7 +110,12 @@ operator gets `GET /stores/{client_id}/status` and `POST /stores/sync`; orchestr
 - Revocation: `DETECTION_SVCID_REVOKED_KIDS` (comma-separated kids) refuses those kids at once on the next start,
   even if they are still in the keys JSON. Revoking one caller's kid never affects another caller.
 - Keys never appear in logs, error messages, `repr` or exceptions. The loader's errors name the caller and kid, never
-  the key. Log lines carry `reason`, `caller` and `kid` only, each cut to 64 characters with non-printable characters
+  the key, and never echo a value that failed validation (an unknown caller name or a malformed revoked kid is
+  reported by its position): a mis-nested config can put a key in any of those places. A kid containing a run of 32
+  or more hex characters is refused at start-up, because kids are logged. Invalid JSON and non-UTF-8 key files are
+  refused with no chained exception (the decoder's error would carry the raw document). The key object has no
+  `__dict__`, refuses pickling, and stays a redacted object inside `dataclasses.asdict`. On the Go side, the
+  signer's `String`, `GoString` and `Format` use value receivers, so no fmt verb on a `Signer` or a copy prints the key. Log lines carry `reason`, `caller` and `kid` only, each cut to 64 characters with non-printable characters
   replaced.
 
 ### Caller side (orchestrator-go, this slice)
@@ -133,6 +150,9 @@ time.
 - The verifier still holds every caller's secret. A compromised detection could impersonate callers to detection,
   but not to other services, because of the audience line and keys being per verifier.
 - Clock skew between services must stay under the window. Railway hosts use NTP; a larger skew fails closed (401).
+  The window also bounds delivery: skew plus upload time must stay within it, so at `DETECTION_SVCID_MAX_SKEW_S=5` a
+  large body on a slow link is refused (401 `STALE`) and the caller must re-sign. A forward clock jump that is later
+  corrected makes requests signed before the jump's high-water mark `STALE` until real time catches up (fail closed).
 - Signing hashes the whole body (up to 40 MiB) once per request on each side. SHA-256 at around 1 GB/s is tens of ms
   at worst, and hashing runs off the event loop for large bodies.
 - Out of this slice: onboarding-py and the operator signing helper, IaC and Dockerfile wiring of the new variables,

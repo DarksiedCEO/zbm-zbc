@@ -203,3 +203,32 @@ func TestStoreSnapshotIsSigned(t *testing.T) {
 		t.Fatalf("err=%v got=%v", err, got)
 	}
 }
+
+// TestSignerNeverFormatsItsKey (aegis-security, Dec 11): with pointer-receiver String/GoString, fmt "%+v" of a
+// dereferenced Signer printed the key bytes. Every verb, on the pointer and on a value copy, must print only the
+// redacted form, and a struct holding a Signer value must not leak it either.
+func TestSignerNeverFormatsItsKey(t *testing.T) {
+	k := genKey(t)
+	s, err := NewSigner(DetectionAudience, "orchestrator", "orch-a", k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := hex.DecodeString(k)
+	want := "<svcid signer orchestrator/orch-a redacted>"
+	type holder struct{ S Signer }
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%T"} {
+		for _, operand := range []any{s, *s, holder{*s}, []Signer{*s}} {
+			out := fmt.Sprintf(verb, operand)
+			if strings.Contains(out, k) || strings.Contains(strings.ToLower(out), k[:16]) ||
+				strings.Contains(out, fmt.Sprint(raw[:4])[1:8]) || strings.Contains(out, fmt.Sprintf("%x", raw[:8])) {
+				t.Fatalf("verb %s on %T printed key material: %.80s", verb, operand, out)
+			}
+		}
+	}
+	if got := fmt.Sprintf("%+v", *s); got != want {
+		t.Fatalf("value %%+v = %q, want %q", got, want)
+	}
+	if got := fmt.Sprintf("%#v", s); got != want {
+		t.Fatalf("pointer %%#v = %q, want %q", got, want)
+	}
+}

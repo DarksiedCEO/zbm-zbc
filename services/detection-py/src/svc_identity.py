@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import enum
 import hashlib
+import heapq
 import hmac
 import json
 import logging
@@ -18,7 +19,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, Request
@@ -45,7 +46,8 @@ DEFAULT_OVERLAP_S = 7 * 24 * 3600
 MAX_OVERLAP_S = 30 * 24 * 3600
 MAX_KEYS_PER_CALLER = 2
 MAX_KEYS_FILE_BYTES = 64 * 1024
-NONCE_CACHE_MAX = 100_000
+NONCE_CACHE_MAX = 100_000  # per caller (ADR 0055 step 6): one caller can never fill another's partition
+NONCE_EXPIRE_BATCH = 64  # expired entries dropped per call at most (amortized; more only when a partition is full)
 THREADPOOL_HASH_BYTES = 256 * 1024
 
 PUBLIC_401 = "invalid service credential"
@@ -56,6 +58,8 @@ _KID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
 _TS_RE = re.compile(r"[0-9]{1,12}")
 _NONCE_RE = re.compile(r"[0-9a-f]{32}")
+# A kid is logged, so it must never be key material: a run of 32+ hex characters is refused at start-up.
+_KEYLIKE_RE = re.compile(r"[0-9a-fA-F]{32,}")
 _SIG_RE = re.compile(r"v1=([0-9a-f]{64})")
 
 _AGENT_ROUTES = frozenset(("POST", f"/agents/{name}/detect") for name in (
@@ -110,15 +114,35 @@ def _safe(s: str | None) -> str:
     return "".join(c if 0x21 <= ord(c) < 0x7F else "?" for c in s[:64])
 
 
-@dataclass(frozen=True, repr=False)
 class _Key:
-    caller: str
-    kid: str
-    secret: bytes = field(compare=False)
-    not_after: float | None
+    """One caller's key. Not a dataclass on purpose: no __dict__ (vars() fails), dataclasses.asdict() of a holder keeps
+    this object (whose repr is redacted) instead of expanding the secret, and pickling refuses."""
+
+    __slots__ = ("caller", "kid", "secret", "not_after")
+
+    def __init__(self, caller: str, kid: str, secret: bytes, not_after: float | None):
+        for name, value in (("caller", caller), ("kid", kid), ("secret", secret), ("not_after", not_after)):
+            object.__setattr__(self, name, value)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("svcid keys are immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("svcid keys are immutable")
 
     def __repr__(self) -> str:
         return f"<svcid key {self.caller}/{self.kid} redacted>"
+
+    __str__ = __repr__
+
+    def __reduce__(self):
+        raise TypeError("svcid keys are not serializable")
+
+    def __copy__(self) -> _Key:
+        return self
+
+    def __deepcopy__(self, memo: dict) -> _Key:
+        return self
 
 
 def _parse_time(value: object, where: str) -> float:
@@ -151,10 +175,14 @@ def _read_keys_source(env: Mapping[str, str]) -> str | None:
             raise ConfigError(f"{KEYS_FILE_ENV} is unreadable ({type(e).__name__})") from None
         if len(data) > MAX_KEYS_FILE_BYTES:
             raise ConfigError(f"{KEYS_FILE_ENV} exceeds {MAX_KEYS_FILE_BYTES} bytes")
+        text = None
         try:
-            return data.decode("utf-8")
+            text = data.decode("utf-8")
         except UnicodeDecodeError:
-            raise ConfigError(f"{KEYS_FILE_ENV} is not UTF-8") from None
+            pass  # raised below, outside the handler: UnicodeDecodeError.object holds the whole file
+        if text is None:
+            raise ConfigError(f"{KEYS_FILE_ENV} is not UTF-8")
+        return text
     return inline or None
 
 
@@ -174,26 +202,38 @@ class Keyring:
     @classmethod
     def from_env(cls, env: Mapping[str, str], now: float, legacy_token: str | None = None) -> Keyring:
         overlap = _int_env(env, OVERLAP_ENV, DEFAULT_OVERLAP_S, 60, MAX_OVERLAP_S)
-        revoked = frozenset(k.strip() for k in (env.get(REVOKED_ENV) or "").split(",") if k.strip())
-        for kid in revoked:
+        listed = [k.strip() for k in (env.get(REVOKED_ENV) or "").split(",") if k.strip()]
+        for i, kid in enumerate(listed, 1):
+            # Never echo the value: whatever was pasted here may be a key.
             if not _KID_RE.fullmatch(kid):
-                raise ConfigError(f"{REVOKED_ENV} has a malformed kid {_safe(kid)!r}")
+                raise ConfigError(f"{REVOKED_ENV} has a malformed kid (entry {i})")
+            if _KEYLIKE_RE.search(kid):
+                raise ConfigError(f"{REVOKED_ENV} entry {i} looks like key material, not a kid")
+        revoked = frozenset(listed)
         raw = _read_keys_source(env)
         if raw is None:
             return cls({}, revoked)
+        doc, where_bad = None, None
         try:
             doc = json.loads(raw)
-        except ValueError:
-            raise ConfigError(f"{KEYS_ENV}: not valid JSON") from None
+        except json.JSONDecodeError as e:
+            where_bad = f" (line {e.lineno}, column {e.colno})"  # position only: e.doc is the raw keys JSON
+        except (ValueError, RecursionError):
+            where_bad = ""
+        if where_bad is not None:
+            # Raised outside the handler so no __context__ carries the decoder error (and with it the raw JSON).
+            raise ConfigError(f"{KEYS_ENV}: not valid JSON{where_bad}")
         if not isinstance(doc, dict):
             raise ConfigError(f"{KEYS_ENV} must be a JSON object {{caller: [keys]}}")
         keys: dict[tuple[str, str], _Key] = {}
         seen_kids: set[str] = set()
         seen_secrets: set[bytes] = set()
         legacy = legacy_token.encode() if legacy_token else None
-        for caller, entries in doc.items():
+        for pos, (caller, entries) in enumerate(doc.items(), 1):
             if caller not in ROUTE_ALLOWLIST:
-                raise ConfigError(f"{KEYS_ENV} names an unknown caller {_safe(caller)!r}")
+                # Never echo the name: a mis-nested config can put a key here (aegis-security, Dec 11).
+                raise ConfigError(f"{KEYS_ENV} entry {pos} names an unknown caller "
+                                  f"(expected one of: {', '.join(KNOWN_CALLERS)})")
             if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_KEYS_PER_CALLER:
                 raise ConfigError(f"{KEYS_ENV}[{caller}] must be a list of 1..{MAX_KEYS_PER_CALLER} keys")
             live_without_expiry = 0
@@ -203,6 +243,8 @@ class Keyring:
                 kid, key_hex = entry.get("kid"), entry.get("key")
                 if not isinstance(kid, str) or not _KID_RE.fullmatch(kid):
                     raise ConfigError(f"{KEYS_ENV}[{caller}]: malformed kid")
+                if _KEYLIKE_RE.search(kid):
+                    raise ConfigError(f"{KEYS_ENV}[{caller}]: a kid looks like key material (kids are logged)")
                 where = f"{KEYS_ENV}[{caller}/{kid}]"
                 if kid in seen_kids:
                     raise ConfigError(f"{where}: duplicate kid")
@@ -246,26 +288,66 @@ class Keyring:
         return key, "OK"
 
 
+class _Partition:
+    __slots__ = ("seen", "heap")
+
+    def __init__(self) -> None:
+        self.seen: dict[str, int] = {}  # nonce -> expiry (signed timestamp + window), alive while expiry >= now
+        self.heap: list[tuple[int, str]] = []  # (expiry, nonce), one entry per recorded nonce
+
+
 class NonceCache:
-    """(caller, nonce) seen within the skew window. Bounded; full after pruning = refuse, never accept."""
+    """(caller, nonce) pairs for as long as their signed timestamp is fresh (ADR 0055 step 6).
+
+    Expiry is anchored to the SIGNED timestamp: a nonce signed at ts lives until ts + window, inclusive. A request is
+    fresh only while |now - ts| <= window, so any request that is still fresh when it reaches this cache finds its
+    nonce if it was seen before, however long its body took to arrive.
+
+    One partition per caller, each bounded by max_entries, so a caller can only ever fill its own. Expired entries
+    leave through a heap a few at a time (amortized O(log n) per request under the lock, never an O(n) rebuild).
+
+    `horizon` is the latest clock reading this cache has ever acted on. Entries are dropped only once expiry < horizon,
+    and a request whose expiry is < horizon is refused as STALE, so a nonce that might have been dropped can never be
+    accepted again, even if the wall clock steps backwards.
+    """
 
     def __init__(self, ttl_s: float, max_entries: int = NONCE_CACHE_MAX):
-        self._ttl = ttl_s
+        self._ttl = int(ttl_s)  # the window: how long past its signed timestamp a nonce is kept
         self._max = max_entries
-        self._seen: dict[tuple[str, str], float] = {}
+        self._parts: dict[str, _Partition] = {}
+        self._horizon = float("-inf")
         self._lock = threading.Lock()
 
-    def check_and_add(self, caller: str, nonce: str, now: float) -> str:
+    def __len__(self) -> int:
         with self._lock:
-            k = (caller, nonce)
-            exp = self._seen.get(k)
-            if exp is not None and exp > now:
+            return sum(len(p.seen) for p in self._parts.values())
+
+    def check_and_add(self, caller: str, nonce: str, ts: int, now: float) -> str:
+        """OK (recorded) | REPLAY | STALE (outside the window at this reading) | FULL (this caller's partition)."""
+        exp = int(ts) + self._ttl
+        with self._lock:
+            if now > self._horizon:
+                self._horizon = now
+            horizon = self._horizon
+            if exp < horizon or int(ts) - self._ttl > now:
+                return "STALE"
+            part = self._parts.get(caller)
+            if part is None:
+                part = self._parts[caller] = _Partition()
+            dropped = 0
+            while part.heap and part.heap[0][0] < horizon and (
+                    dropped < NONCE_EXPIRE_BATCH or len(part.seen) >= self._max):
+                old_exp, old = heapq.heappop(part.heap)
+                if part.seen.get(old) == old_exp:
+                    del part.seen[old]
+                dropped += 1
+            prev = part.seen.get(nonce)
+            if prev is not None and prev >= horizon:
                 return "REPLAY"
-            if len(self._seen) >= self._max:
-                self._seen = {key: e for key, e in self._seen.items() if e > now}
-                if len(self._seen) >= self._max:
-                    return "FULL"
-            self._seen[k] = now + self._ttl
+            if prev is None and len(part.seen) >= self._max:
+                return "FULL"
+            part.seen[nonce] = exp
+            heapq.heappush(part.heap, (exp, nonce))
             return "OK"
 
 
@@ -294,7 +376,7 @@ class Signed:
     timestamp: str
     nonce: str
     signature: str
-    key: _Key = field(repr=False)
+    key: _Key  # repr, asdict and deepcopy all keep the redacted _Key object; the secret is never expanded
 
 
 class Verifier:
@@ -304,43 +386,68 @@ class Verifier:
         self.max_skew_s = max_skew_s
         self.audience = audience
         self.clock = clock
-        self.nonces = nonces or NonceCache(ttl_s=2 * max_skew_s)
+        self.nonces = nonces if nonces is not None else NonceCache(ttl_s=max_skew_s)  # an empty cache is falsy
+        if self.nonces._ttl < max_skew_s:
+            raise ValueError("nonce window shorter than the skew window would let fresh replays through")
 
     def __repr__(self) -> str:
         return f"<svcid verifier {self.audience} redacted>"
 
-    def check_headers(self, headers: Mapping[str, str]) -> Signed:
-        """Steps 1-3 of ADR 0055: shape, key, freshness. Needs no body."""
+    def _fresh_key(self, caller: str, kid: str, ts: str, now: float) -> _Key:
+        """Key usable and timestamp fresh, both judged against the one reading `now` (inclusive edges)."""
+        key, reason = self.keyring.lookup(caller, kid, now)
+        if key is None:
+            raise Denied(401, reason, caller, kid)
+        if abs(now - int(ts)) > self.max_skew_s:
+            raise Denied(401, "STALE", caller, kid)
+        return key
+
+    def check_headers(self, headers: Mapping[str, str], now: float | None = None) -> Signed:
+        """Steps 1-3 of ADR 0055: shape, key, freshness. Needs no body. One clock reading for all three."""
         caller, kid, ts = headers.get(H_CALLER), headers.get(H_KID), headers.get(H_TS)
         nonce, sig = headers.get(H_NONCE), headers.get(H_SIG)
         m = _SIG_RE.fullmatch(sig or "")
         if (not caller or not kid or not _KID_RE.fullmatch(kid) or not _TS_RE.fullmatch(ts or "")
                 or not _NONCE_RE.fullmatch(nonce or "") or m is None):
             raise Denied(401, "MALFORMED", caller, kid)
-        now = self.clock()
-        key, reason = self.keyring.lookup(caller, kid, now)
-        if key is None:
-            raise Denied(401, reason, caller, kid)
-        if abs(now - int(ts)) > self.max_skew_s:
-            raise Denied(401, "STALE", caller, kid)
+        key = self._fresh_key(caller, kid, ts, self.clock() if now is None else now)
         return Signed(caller, kid, ts, nonce, m.group(1), key)
 
     def check_signature(self, s: Signed, method: str, target: bytes, body_sha256_hex: str) -> None:
+        """Step 4: the signature only. Records nothing."""
         msg = canonical(self.audience, s.caller, s.kid, s.timestamp, s.nonce, method, target, body_sha256_hex)
         expected = hmac.new(s.key.secret, msg, hashlib.sha256).hexdigest().encode("ascii")
         if not hmac.compare_digest(expected, s.signature.encode("ascii")):
             raise Denied(401, "BAD_SIGNATURE", s.caller, s.kid)
-        verdict = self.nonces.check_and_add(s.caller, s.nonce, self.clock())
+
+    @staticmethod
+    def check_route(s: Signed, method: str, route_template: str | None) -> None:
+        """Step 5: the caller's allowlist. Runs before the nonce is recorded, so a denied request consumes nothing."""
+        allowed = ROUTE_ALLOWLIST.get(s.caller, frozenset())
+        if route_template is None or (method.upper(), route_template) not in allowed:
+            raise Denied(403, "ROUTE_DENIED", s.caller, s.kid)
+
+    def check_nonce(self, s: Signed, now: float | None = None) -> None:
+        """Step 6: re-judge key and freshness at this moment (the body may have taken a while), then the replay check,
+        all against one clock reading taken here, after the body."""
+        now = self.clock() if now is None else now
+        self._fresh_key(s.caller, s.kid, s.timestamp, now)
+        verdict = self.nonces.check_and_add(s.caller, s.nonce, int(s.timestamp), now)
+        if verdict == "STALE":
+            raise Denied(401, "STALE", s.caller, s.kid)
         if verdict == "REPLAY":
             raise Denied(401, "REPLAY", s.caller, s.kid)
         if verdict == "FULL":
             raise Denied(503, "NONCE_CACHE_FULL", s.caller, s.kid)
 
-    @staticmethod
-    def check_route(s: Signed, method: str, route_template: str | None) -> None:
-        allowed = ROUTE_ALLOWLIST.get(s.caller, frozenset())
-        if route_template is None or (method.upper(), route_template) not in allowed:
-            raise Denied(403, "ROUTE_DENIED", s.caller, s.kid)
+    def verify(self, headers: Mapping[str, str], method: str, target: bytes, body_sha256_hex: str,
+               route_template: str | None) -> Signed:
+        """All six steps for a request whose body is already in hand (one reading for 1-3, one for 6)."""
+        s = self.check_headers(headers)
+        self.check_signature(s, method, target, body_sha256_hex)
+        self.check_route(s, method, route_template)
+        self.check_nonce(s)
+        return s
 
 
 def verifier_from_env(env: Mapping[str, str], mode: Mode, legacy_token: str | None,
@@ -372,7 +479,7 @@ def build_dependency(mode: Mode, verifier: Verifier, legacy: Callable[[str | Non
                 return
             raise deny(Denied(401, "MALFORMED"))
         try:
-            signed = verifier.check_headers(request.headers)
+            signed = verifier.check_headers(request.headers, verifier.clock())
             raw_path = request.scope.get("raw_path")
             if not isinstance(raw_path, bytes) or not raw_path:
                 raise Denied(401, "MALFORMED", signed.caller, signed.kid)
@@ -386,6 +493,7 @@ def build_dependency(mode: Mode, verifier: Verifier, legacy: Callable[[str | Non
             verifier.check_signature(signed, request.method, target, digest)
             route = request.scope.get("route")
             verifier.check_route(signed, request.method, getattr(route, "path", None))
+            verifier.check_nonce(signed)  # its own clock reading, after the body: see NonceCache
         except Denied as d:
             raise deny(d) from None
         request.state.svc_caller = signed.caller

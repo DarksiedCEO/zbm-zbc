@@ -31,8 +31,9 @@ var (
 	svcidCallerRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
-// Signer signs outbound requests as one caller with one key. Its key never leaves this struct: String and
-// GoString are redacted, and no error built here contains it.
+// Signer signs outbound requests as one caller with one key. Its key never leaves this struct: String, GoString
+// and Format are redacted on the VALUE receiver, so a Signer and a *Signer print the same redacted text under every
+// verb (%v, %+v, %#v, %s, %x, %d, ...), including a dereferenced copy. No error built here contains the key.
 type Signer struct {
 	audience string
 	caller   string
@@ -57,10 +58,15 @@ func NewSigner(audience, caller, kid, keyHex string) (*Signer, error) {
 	return &Signer{audience: audience, caller: caller, kid: kid, key: key, now: time.Now, rand: rand.Reader}, nil
 }
 
-func (s *Signer) String() string {
-	return fmt.Sprintf("<svcid signer %s/%s redacted>", s.caller, s.kid)
+func (s Signer) String() string {
+	return "<svcid signer " + s.caller + "/" + s.kid + " redacted>"
 }
-func (s *Signer) GoString() string { return s.String() }
+
+// GoString is redacted too (%#v).
+func (s Signer) GoString() string { return s.String() }
+
+// Format makes every verb print the redacted form; without it %d or %x of a Signer value would walk its fields.
+func (s Signer) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.String()) }
 
 func svcidCanonical(audience, caller, kid, ts, nonce, method, target, bodySHA256Hex string) []byte {
 	return []byte(strings.Join([]string{svcidScheme, audience, caller, kid, ts, nonce, strings.ToUpper(method),

@@ -243,7 +243,7 @@ def test_unauthenticated_requests_do_not_fill_the_nonce_cache():
         with pytest.raises(si.Denied) as e:
             v.check_signature(s, "GET", b"/fixtures/orders", hashlib.sha256(b"").hexdigest())
         assert e.value.reason == "BAD_SIGNATURE"
-    assert v.nonces._seen == {}
+    assert len(v.nonces) == 0
 
 
 # --- rotation, expiry, revocation --------------------------------------------------------------------------------
@@ -264,6 +264,7 @@ def _verify(v: si.Verifier, caller: str, kid: str, key: str, clock: Clock) -> st
         s = v.check_headers(h)
         v.check_signature(s, "GET", b"/fixtures/orders", hashlib.sha256(b"").hexdigest())
         v.check_route(s, "GET", "/fixtures/orders")
+        v.check_nonce(s)
     except si.Denied as d:
         return d.reason
     return "OK"
@@ -473,20 +474,23 @@ def test_log_fields_are_sanitized(three, caplog):
 
 
 def test_nonce_cache_full_refuses_and_prunes_expired():
+    # Rewritten Dec 11 for the ts-anchored, per-caller cache (rt-revenant / rt-siphon): expiry = signed ts + window.
     c = si.NonceCache(ttl_s=10, max_entries=2)
-    assert c.check_and_add("o", "a", 0) == "OK"
-    assert c.check_and_add("o", "a", 5) == "REPLAY"
-    assert c.check_and_add("o", "b", 5) == "OK"
-    assert c.check_and_add("o", "c", 5) == "FULL"
-    assert c.check_and_add("o", "c", 11) == "OK"  # "a" expired at 10 and was pruned
-    assert c.check_and_add("x", "b", 11) == "FULL"
-    assert c.check_and_add("o", "a", 11) == "FULL"
+    assert c.check_and_add("o", "a", 0, 0) == "OK"  # lives until 0 + 10, inclusive
+    assert c.check_and_add("o", "a", 0, 5) == "REPLAY"
+    assert c.check_and_add("o", "b", 5, 5) == "OK"  # lives until 15
+    assert c.check_and_add("o", "c", 5, 5) == "FULL"
+    assert c.check_and_add("o", "c", 5, 10) == "FULL"  # "a" still alive at exactly 10
+    assert c.check_and_add("o", "c", 5, 11) == "OK"  # "a" expired after 10 and was dropped
+    assert c.check_and_add("x", "b", 5, 11) == "OK"  # another caller has its own partition
+    assert c.check_and_add("o", "d", 5, 11) == "FULL"
+    assert c.check_and_add("o", "a", 0, 11) == "STALE"  # outside the window: refused, never re-accepted
 
 
 def test_nonce_is_per_caller():
     c = si.NonceCache(ttl_s=10)
-    assert c.check_and_add("orchestrator", "n", 0) == "OK"
-    assert c.check_and_add("onboarding", "n", 0) == "OK"
+    assert c.check_and_add("orchestrator", "n", 0, 0) == "OK"
+    assert c.check_and_add("onboarding", "n", 0, 0) == "OK"
 
 
 # --- migration: dual and off ---------------------------------------------------------------------------------------
@@ -560,8 +564,9 @@ def test_skew_window_edges_and_configured_value():
         assert got == want, offset
     v30 = si.verifier_from_env({si.KEYS_ENV: json.dumps({"orchestrator": [{"kid": "o", "key": k}]}),
                                 si.SKEW_ENV: "30"}, si.Mode.ON, None, clock=clock)
-    assert v30.max_skew_s == 30 and v30.nonces._ttl == 60
-    assert si.Verifier(v30.keyring, max_skew_s=50).nonces._ttl == 100
+    # Dec 11: the nonce window is the skew window, anchored to the signed timestamp (was 2 x skew from arrival).
+    assert v30.max_skew_s == 30 and v30.nonces._ttl == 30
+    assert si.Verifier(v30.keyring, max_skew_s=50).nonces._ttl == 50
 
 
 @pytest.mark.parametrize("value,ok", [("5", True), ("300", True), ("4", False), ("301", False), ("1e2", False)])
@@ -620,10 +625,12 @@ def test_keys_file_size_edge(tmp_path):
 
 
 def test_nonce_expires_exactly_at_ttl():
+    # Dec 11: inclusive at the edge (alive while ts + window >= now), and past it the request is STALE, never OK.
     c = si.NonceCache(ttl_s=10)
-    assert c.check_and_add("o", "n", 0) == "OK"
-    assert c.check_and_add("o", "n", 9.999) == "REPLAY"
-    assert c.check_and_add("o", "n", 10) == "OK"
+    assert c.check_and_add("o", "n", 0, 0) == "OK"
+    assert c.check_and_add("o", "n", 0, 9.999) == "REPLAY"
+    assert c.check_and_add("o", "n", 0, 10) == "REPLAY"
+    assert c.check_and_add("o", "n", 0, 10.001) == "STALE"
     assert si.NonceCache(ttl_s=1)._max == si.NONCE_CACHE_MAX == 100_000
 
 
@@ -642,12 +649,13 @@ def test_denied_statuses():
         v.check_signature(s, "GET", b"/y", empty)
     assert (e.value.status, e.value.reason) == (401, "BAD_SIGNATURE")
     v.check_signature(s, "GET", b"/x", empty)
+    v.check_nonce(s)  # Dec 11: the nonce step is its own call, after the route check
     with pytest.raises(si.Denied) as e:
-        v.check_signature(s, "GET", b"/x", empty)
+        v.check_nonce(s)
     assert (e.value.status, e.value.reason) == (401, "REPLAY")
     h2 = {x.lower(): y for x, y in signed_headers("orchestrator", "o", k, "GET", "/x", ts=t0).items()}
     with pytest.raises(si.Denied) as e:
-        v.check_signature(v.check_headers(h2), "GET", b"/x", empty)
+        v.check_nonce(v.check_headers(h2))
     assert (e.value.status, e.value.reason) == (503, "NONCE_CACHE_FULL")
     with pytest.raises(si.Denied) as e:
         si.Verifier.check_route(s, "GET", "/stores/sync")
@@ -659,7 +667,7 @@ def test_denied_statuses():
 
 def test_full_nonce_cache_is_503_with_retry_after_end_to_end(three, monkeypatch):
     client, ck = three
-    monkeypatch.setattr(si.NonceCache, "check_and_add", lambda self, caller, nonce, now: "FULL")
+    monkeypatch.setattr(si.NonceCache, "check_and_add", lambda self, caller, nonce, ts, now: "FULL")
     r = call(client, ck, "orchestrator", "GET", "/fixtures/orders")
     assert r.status_code == 503
     assert r.json() == {"detail": si.PUBLIC_503}
