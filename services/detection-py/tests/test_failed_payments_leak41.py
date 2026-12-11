@@ -575,3 +575,52 @@ def test_the_longest_switch_on_text_still_fits_the_limit(client):
     (f,) = [f for f in findings if f["entity_id"] == "rep"]
     assert fp.OPEN_AUTHS_NOTE_CUSTOMER in f["cause_description"] and "no customer is read" not in f["cause_description"]
     assert f["methodology"] == fp.METHOD_AUTH_MAYBE_PAID_CUSTOMER[1]
+
+
+# ==== 5. mutation kills for store_connector/service.py (remote mutation run on f13c6c7: 0.75 < 0.80) ===============
+
+def _plain_service(tmp_path: Path, fake, **budget) -> StoreService:
+    tok = write_secret(tmp_path, "t", TOKEN)
+    return StoreService(connections_file=write_connections(tmp_path, [conn("acme", "acme-store", tok, **budget)]),
+                        ledger=MemoryLedger(), transport=fake.transport, monotonic=Clock().monotonic,
+                        sleep=Clock().sleep, now=lambda: NOW, compliance=AllowCompliance())
+
+
+def test_the_snapshot_cap_stays_under_orchestrator_gos_8_mib_response_limit():
+    """service.py:71: ADR 0001 "Request limits" caps a detection-py response at 8 MiB; the snapshot is held to 7."""
+    import store_connector.service as service_mod
+    assert service_mod.MAX_SNAPSHOT_BYTES == 7 * 1024 * 1024
+
+
+def test_the_snapshot_bytes_are_ascii_even_for_a_non_ascii_discount_code(tmp_path):
+    """service.py:122 (ensure_ascii): a store's discount code with a non-ASCII letter is escaped, never sent raw."""
+    from _store_fakes import code_app
+    fake = CustomerShopify(orders=[order(1, codes=[code_app("CAFÉ10", pct=10.0)], status="PAID", created=d(3))])
+    svc = _plain_service(tmp_path, fake)
+    svc.sync("acme")
+    body = svc.snapshot("acme")
+    assert body.isascii() and b"CAF\\u00c910" in body
+
+
+def test_a_default_sync_id_is_32_hex_characters(tmp_path):
+    """service.py:145: the sync id names every ledger record of the read (rrs.<id>.requested / completed)."""
+    import re
+    svc = _plain_service(tmp_path, CustomerShopify(orders=[order(1)]))
+    sync_id = svc.sync("acme")["sync_id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", sync_id)
+    assert {e["event_id"] for e in svc._ledger.events} >= {f"rrs.{sync_id}.requested", f"rrs.{sync_id}.completed"}
+
+
+@pytest.mark.parametrize("value,cap", [("16", 16), ("17", 16), ("99", 16), ("15", 15), ("0", 1)])
+def test_the_concurrent_sync_cap_from_the_environment_is_1_to_16(value, cap):
+    assert StoreService.from_env({"RR_STORE_MAX_CONCURRENT_SYNCS": value}).max_concurrent_syncs == cap
+
+
+def test_a_daily_budget_of_two_allows_exactly_two_syncs(tmp_path):
+    """service.py:297: each sync counts once against the day's budget."""
+    svc = _plain_service(tmp_path, CustomerShopify(orders=[order(1)]), syncs_per_day=2)
+    svc.sync("acme")
+    svc.sync("acme")
+    with pytest.raises(StoreError) as ei:
+        svc.sync("acme")
+    assert ei.value.code == "STORE_BUDGET_EXHAUSTED"
