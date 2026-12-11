@@ -99,10 +99,20 @@ def test_the_registry_has_exactly_the_groups_the_contract_names():
 
 def test_the_registry_cannot_be_changed_at_runtime():
     import dataclasses
+    # the members are frozen dataclasses ...
     for obj, attr in ((oq.ANCHORS["order_head"], "needle"), (oq.SELECTIONS["customer_id.customer"], "text"),
                       (oq.GROUPS["shipping_fee"], "wired")):
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(obj, attr, getattr(obj, attr))
+    # ... and the registry mappings themselves refuse every in-process write (round 2, rt-counterfeit C1: they were
+    # plain dicts, so this test passed while a write could put `email` into the customer form)
+    for reg in (oq.GROUPS, oq.SELECTIONS, oq.ANCHORS, oq.OPEN_ITEMS, m._ORDERS_MODELS):
+        key = next(iter(reg))
+        with pytest.raises(TypeError):
+            reg[key] = reg[key]
+        with pytest.raises(TypeError):
+            del reg[key]
+        assert not hasattr(reg, "update") and not hasattr(reg, "clear")
 
 
 def test_every_anchor_is_found_exactly_once_in_main():
@@ -126,26 +136,33 @@ def test_anchor_positions_refuse_a_text_where_an_anchor_is_missing_or_repeated()
 
 @pytest.mark.parametrize("subset", ALL_SUBSETS, ids=_label)
 def test_composition_is_the_same_bytes_for_any_order_and_any_duplicates(subset):
+    # round 2 (C1, rt-gremlin G1): only a set / frozenset is accepted, so "order" is the set's insertion order and
+    # "duplicates" are repeats while building it; a list, tuple or iterator is refused (test_orders_query_round2.py)
     want = oq.compose(subset)
     items = sorted(subset)
     for perm in itertools.permutations(items):
-        assert oq.compose(perm) == want
-        assert oq.compose(list(perm) + list(perm)) == want
-        assert oq.compose(iter(perm)) == want
-    assert oq.compose(tuple(subset)) == oq.compose(frozenset(subset)) == want
-    assert oq.selections_for(list(reversed(items))) == oq.selections_for(items)
+        assert oq.compose(set(perm)) == want
+        assert oq.compose(set(list(perm) + list(perm))) == want
+        assert oq.compose(frozenset(reversed(perm))) == want
+        if perm:
+            with pytest.raises(TypeError):
+                oq.compose(perm)
+    assert oq.compose(set(subset)) == oq.compose(frozenset(subset)) == want
+    assert oq.selections_for(set(reversed(items))) == oq.selections_for(frozenset(items))
 
 
 @pytest.mark.parametrize("bad", ["shipping_fee", b"refunds", 1, None, True, ["shipping_fee", 1],
-                                 ["shipping_fee", None], [True], [b"customer_id"]])
-def test_compose_refuses_anything_but_an_iterable_of_group_names(bad):
+                                 ["shipping_fee", None], [True], [b"customer_id"], ["shipping_fee"],
+                                 {"shipping_fee", 1}, {"shipping_fee", None}, {True}, {b"customer_id"},
+                                 {"customer_id": False}])
+def test_compose_refuses_anything_but_a_set_of_group_names(bad):
     with pytest.raises(TypeError):
         oq.compose(bad)
     with pytest.raises(TypeError):
         oq.selections_for(bad)
 
 
-@pytest.mark.parametrize("bad", [["lane_o"], ["customer"], ["Shipping_Fee"], ["shipping_fee", ""], [" refunds"]])
+@pytest.mark.parametrize("bad", [{"lane_o"}, {"customer"}, {"Shipping_Fee"}, {"shipping_fee", ""}, {" refunds"}])
 def test_compose_refuses_an_unknown_group(bad):
     with pytest.raises(ValueError):
         oq.compose(bad)
@@ -176,10 +193,10 @@ def test_switches_default_refunds_off():
 # ---- parity (C4) -----------------------------------------------------------------------------------------------
 
 def test_all_switches_off_is_main_byte_for_byte():
-    assert _sha(oq.compose(())) == MAIN_QUERY_SHA256
-    assert oq.compose(()) == m.ORDERS_QUERY == oq.ORDERS_QUERY
+    assert _sha(oq.compose(frozenset())) == MAIN_QUERY_SHA256
+    assert oq.compose(frozenset()) == m.ORDERS_QUERY == oq.ORDERS_QUERY
     assert oq.compose(oq.groups_for_switches(shipping_fee=False, customer=False, refunds=False)) == m.ORDERS_QUERY
-    assert oq.selections_for(()) == ()
+    assert oq.selections_for(frozenset()) == ()
 
 
 @pytest.mark.parametrize("subset", list(BASE_FORM_SHA256), ids=_label)
@@ -299,11 +316,11 @@ def test_each_wired_form_parses_with_a_model_of_exactly_its_fields(subset):
     node = _node_model(model)
     aliases = {f.alias or k for k, f in node.model_fields.items()}
     assert aliases == set(gq.names(gq.order_node(gq.parse(query))))
-    assert m.orders_form(list(subset) + list(subset)) == (query, model)
+    assert m.orders_form(set(subset)) == (query, model)
 
 
 def test_the_wired_forms_keep_the_classes_every_lane_already_checks():
-    assert m.orders_form(()) == (m.ORDERS_QUERY, m.OrdersData)
+    assert m.orders_form(frozenset()) == (m.ORDERS_QUERY, m.OrdersData)
     assert m.orders_form({"shipping_fee"}) == (m.ORDERS_QUERY_SHIPPING_FEE, m.OrdersDataShipFee)
     assert m.orders_form({"customer_id"}) == (m.ORDERS_QUERY_WITH_CUSTOMER, m.OrdersDataWithCustomer)
     assert m.orders_form({"shipping_fee", "customer_id"}) == (m.ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER,
