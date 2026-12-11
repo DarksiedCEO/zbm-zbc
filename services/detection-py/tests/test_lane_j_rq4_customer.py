@@ -497,7 +497,12 @@ def test_worst_case_cause_fits_with_every_disclosure(client):
             r["customer_key"] = owner
         return r
     for i in range(30):
-        recs.append(rec(i, adj="999.99", owner=key if i < 3 else None))
+        # eng-leak-47: a record without per-line amounts states none (AEGIS rt-revenant p67), so each carries its
+        # entry: the $999.99 adjustment came off the line, leaving $999,000.00 on it (entry + that = the line's
+        # value, the per-line bound). The assertions are unchanged.
+        r = rec(i, adj="999.99", sub="999000.00", owner=key if i < 3 else None)
+        r["refund_adjustment_lines"] = [{"line": 0, "usd": "999.99"}]
+        recs.append(r)
     recs.append(rec(100, read=False))
     two = [{"sku": sku, "quantity": 1, "current_quantity": 0, "unit_price_usd": "10.00",
             "refunded_subtotal_usd": "10.00"},
@@ -647,6 +652,8 @@ def test_kill_a_small_adjustment_is_still_disclosed(client):
     all, disclosed. Figure: 10 x 39.95 = 399.50 x 0.95 = 379.525 -> 379.53."""
     recs = [_r(f"h-{i}", "HOT", 1, 0 if i < 10 else 1, "40.00", "39.95" if i < 10 else "0.00",
                adj="0.05" if i < 10 else None) for i in range(25)]
+    for r in recs[:10]:                 # eng-leak-47 (p67): the per-line entry ($0.05 off the line); same asserts
+        r["refund_adjustment_lines"] = [{"line": 0, "usd": "0.05"}]
     f = r1(detect(client, recs + _base_recs()), "HOT")
     assert amount(f) == Decimal("379.53")
     assert "on 10 of these orders' refunds, $0.50, were taken off their refund lines first." in f["cause_description"]
@@ -657,6 +664,8 @@ def test_kill_adjustments_that_take_all_the_money_are_named(client):
     the text says the adjustments took it (not 'no money was refunded')."""
     recs = [_r(f"h-{i}", "HOT", 1, 0 if i < 10 else 1, "40.00", "0.00", adj="40.00" if i < 10 else None)
             for i in range(25)]
+    for r in recs[:10]:                 # eng-leak-47 (p67): the per-line entry ($40.00 off the line); same asserts
+        r["refund_adjustment_lines"] = [{"line": 0, "usd": "40.00"}]
     f = r1(detect(client, recs + _base_recs()), "HOT")
     assert f["recoverable_value"] is None
     assert "After the order adjustments on their refunds" in f["cause_description"]

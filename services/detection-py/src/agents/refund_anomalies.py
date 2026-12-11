@@ -54,7 +54,7 @@ from zbm_schema import (
     quantize_money,
 )
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS, ID_MAX_CHARS, ID_PATTERN
-from zbm_schema.refunds import CAPTURED_STATUSES, OrderRefundRecord, RefundAnomalyRules
+from zbm_schema.refunds import CAPTURED_STATUSES, OrderRefundRecord, RefundAnomalyRules, line_has_refund
 
 AGENT_ID = "refund-anomalies-v1"
 METHOD_SKU = "refund_sku_rate"
@@ -355,26 +355,27 @@ def _attribute(r: OrderRefundRecord, rules: RefundAnomalyRules | None = None) ->
 
 def _adjusted_by_sku(r: OrderRefundRecord) -> tuple[dict[str, Fraction], frozenset[str]]:
     """RQ-4 disclosure for one order: ({SKU: money the order adjustments took off its lines}, SKUs whose amount was
-    not recorded). From ``refund_adjustment_lines`` when recorded. A record without it (from before the field) that
-    has one line: the record's own contract says its adjustments came off that line's refund lines. Several lines
-    and no per-line record: every named line with money or units off is 'not recorded' (no amount is stated).
-    A SKU's amount from one order is never above the record's own refund_adjustments_usd (AEGIS rt-gremlin p64, Dec 11
-    2026): the schema refuses an entry above it or on a line with no refund, and two lines of one SKU in one refund
-    (each bearing the whole adjustment) are stated as the record's amount, never more than the record says."""
+    not recorded). From ``refund_adjustment_lines`` when recorded, each entry at most the line's value less what
+    stayed on it (the schema's per-line bound, AEGIS rt-gremlin p101). A SKU's amount from one order is never above
+    the record's own refund_adjustments_usd (AEGIS rt-gremlin p64): two lines of one SKU in one refund (each bearing
+    the whole adjustment), or an entry above it (the d8dbb47 connector wrote one for a line named twice in a refund,
+    AEGIS rt-revenant p102), are stated as the record's amount, as the current connector writes them.
+    Not recorded (no amount stated; every named line with units or money off is counted): no per-line list, with
+    one line or several (AEGIS rt-revenant p67: a single line's refund lines can be floored at $0.00, so the record's
+    total can exceed what came off it), or a list naming a line with no refund (a d8dbb47 record, p102: which line
+    bore the adjustment is then unknown; the current connector writes no list for that shape)."""
     if r.refund_adjustments_usd is None or r.refund_adjustments_usd <= 0:
         return {}, frozenset()
-    if r.refund_adjustment_lines is not None:
+    entries = r.refund_adjustment_lines
+    if entries is not None and all(line_has_refund(r.lines[a.line]) for a in entries):
         total = Fraction(r.refund_adjustments_usd)
         out: dict[str, Fraction] = {}
-        for a in r.refund_adjustment_lines:
+        for a in entries:
             sku = r.lines[a.line].sku
             if sku:
                 out[sku] = min(out.get(sku, Fraction(0)) + Fraction(a.usd), total)
         return out, frozenset()
-    if len(r.lines) == 1:
-        return ({r.lines[0].sku: Fraction(r.refund_adjustments_usd)} if r.lines[0].sku else {}), frozenset()
-    return {}, frozenset(li.sku for li in r.lines
-                         if li.sku and (li.units_refunded_or_removed > 0 or (li.refunded_subtotal_usd or 0) > 0))
+    return {}, frozenset(li.sku for li in r.lines if li.sku and line_has_refund(li))
 
 
 def _sku_tallies(records: list[OrderRefundRecord],

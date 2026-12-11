@@ -156,9 +156,11 @@ class OrderRefundRecord(BaseModel):
     # before RQ-4, or refund lines not read); only with refund_lines_read.
     refund_adjustments_usd: Money | None = None
     # RQ-4 per-line disclosure (AEGIS rt-counterfeit p61, Dec 11 2026): for each line that order adjustments took
-    # money off, what they took (ascending line index, amounts above $0.00). Only with refund_adjustments_usd. None
-    # when not recorded: a record from before this field, or more lines bore adjustments than the list holds (each
-    # SKU's finding then says the amount off its lines was not recorded, never the order's total as its own).
+    # money off, what they took (ascending line index, amounts above $0.00, each with the line's refunded subtotal at
+    # most the line's value). Only with refund_adjustments_usd. None when not recorded: a record from before this
+    # field, more lines bore adjustments than the list holds, or a line the list could not truthfully name (each
+    # SKU's finding then says the amount off its lines was not recorded, never the order's total as its own; one
+    # line or several: AEGIS rt-revenant p67).
     refund_adjustment_lines: list[LineAdjustment] | None = Field(default=None, max_length=MAX_ADJUSTED_LINES)
     # Customer matching (own switch, default off; Order.customer.id ONLY): a keyed HMAC-SHA-256 of the store's
     # customer id, never the id. None for a guest order, when the switch is off, or when the read gave up the
@@ -181,12 +183,18 @@ class OrderRefundRecord(BaseModel):
                 raise ValueError("refund_adjustment_lines: distinct indexes of lines, ascending")
             if any(a.usd <= 0 for a in self.refund_adjustment_lines):
                 raise ValueError("refund_adjustment_lines: amounts above 0.00 only")
-            # AEGIS rt-gremlin p64 (Dec 11 2026): an entry is what the record's own adjustments took off one of its
-            # refunded lines, so it is never above refund_adjustments_usd and never on a line with no refund.
-            if any(a.usd > self.refund_adjustments_usd for a in self.refund_adjustment_lines):
-                raise ValueError("refund_adjustment_lines: an amount above the record's refund_adjustments_usd")
-            if not all(line_has_refund(self.lines[a.line]) for a in self.refund_adjustment_lines):
-                raise ValueError("refund_adjustment_lines: a line with no units or money refunded")
+            # AEGIS rt-gremlin p101 (Dec 11 2026): an entry is money that came off one line's refund lines, and what
+            # stayed on them is refunded_subtotal_usd, so together they are never above the line's value
+            # (quantity x unit price, before discounts). The connector writes no list that breaks this (it records
+            # 'not recorded' instead), so only a record the connector did not write is refused.
+            # An entry above refund_adjustments_usd, or on a line with no refund, is NOT refused (AEGIS rt-revenant
+            # p102: the d8dbb47 connector wrote both); the agent reads such a record as the current connector would
+            # have written it (agents.refund_anomalies._adjusted_by_sku).
+            with money_context():
+                if any(a.usd + (self.lines[a.line].refunded_subtotal_usd or 0) > self.lines[a.line].value_usd
+                       for a in self.refund_adjustment_lines):
+                    raise ValueError("refund_adjustment_lines: an amount plus the line's refunded_subtotal_usd "
+                                     "above the line's quantity x unit_price_usd")
         if any((li.refunded_subtotal_usd is not None) != self.refund_lines_read for li in self.lines):
             raise ValueError("refunded_subtotal_usd is given on every line exactly when refund_lines_read is true")
         if not self.codes_complete and self.codes:
