@@ -8,7 +8,7 @@
   rt-mutagen survivors: M006a (explicit 0.00 adjustment), M023 (disclosure wording), M042/M044 (exactly MAX_MONEY),
        M066 (a 50-line order with an adjustment on its last line), plus the schema module's own mutants.
   p66 / p68 (info): 'not read or not usable' and the separate beyond-range count; no 'the figure leaves them out' on
-       a SKU with no figure; the compact R1 cause at most 960 characters (64 under the cap), proved by enumeration.
+       a SKU with no figure; every R1 cause at most 960 characters (64 under the cap), proved by enumeration.
 Every expected figure is worked by hand in the test's docstring. Fake data only: no network, no real store, no person.
 """
 
@@ -470,12 +470,12 @@ def test_p66_no_figure_never_says_the_figure_leaves_them_out():
 
 
 @pytest.mark.parametrize("units,orders", [(5 * 10**13, 1000), (10**19, 10**9)])
-def test_p68_every_r1_cause_fits_and_the_compact_form_has_a_64_character_margin(units, orders):
+def test_p68_every_r1_cause_has_a_64_character_margin(units, orders):
     """Every combination of disclosures (money at MAX, a cent or none; adjustments; unrecorded; both reasons left
     out; customer step none / still / gone; beyond the range), a 64-character SKU, unit counts at the route's reach
-    (1,000 records x 50 lines x 10^9) and far past it: every cause fits the cap and never raises, and the compact
-    form (the one text not checked against the cap before use) is at most 960 characters in every combination."""
-    assert ra.COMPACT_CAUSE_MAX_CHARS == CAUSE_DESCRIPTION_MAX_CHARS - 64 == 960
+    (1,000 records x 50 lines x 10^9) and far past it: every cause is at most 960 characters (64 under the cap) and
+    never raises, and so is the compact form (the one text not measured before use) in every combination."""
+    assert ra.CAUSE_SOFT_MAX_CHARS == CAUSE_DESCRIPTION_MAX_CHARS - 64 == 960
     mx = Fraction(MAX_MONEY)
     longest = longest_compact = 0
     for value, adj, unrec, na, na2, cust, beyond in itertools.product(
@@ -492,11 +492,11 @@ def test_p68_every_r1_cause_fits_and_the_compact_form_has_a_64_character_margin(
         longest = max(longest, len(f.cause_description))
         if not beyond:                  # the compact form exists only on a finding with a figure
             longest_compact = max(longest_compact, len(ra._compact_cause("S" * 64, t, 1, units, MAX_MONEY, one)))
-    assert longest <= CAUSE_DESCRIPTION_MAX_CHARS
-    assert longest_compact <= ra.COMPACT_CAUSE_MAX_CHARS
+    assert longest <= ra.CAUSE_SOFT_MAX_CHARS
+    assert longest_compact <= ra.CAUSE_SOFT_MAX_CHARS
 
 
-def test_compact_form_is_used_only_past_the_cap(client):
+def test_compact_form_is_used_only_past_the_soft_cap(client):
     """A short finding keeps its full wording; the worst-case one gets the compact wording, which keeps every count
     and dollar figure of the full one."""
     t = ra._Tally(total=10**9, hit=10**9 - 1, value=Fraction(MAX_MONEY), attributed_orders=10**6,
