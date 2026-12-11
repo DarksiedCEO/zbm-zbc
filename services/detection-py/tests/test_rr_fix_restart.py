@@ -111,8 +111,8 @@ def test_an_undone_fix_stays_undone_after_a_process_restart(led, tmp_path, pre):
         {"op": "get", "plan": "a"}, {"op": "plan", "as": "a", "entity": DEAD, "choices": A},
         {"op": "approve", "plan": "a", "approver": "op-other"}, {"op": "applied", "plan": "a", "by": "op-x"}],
         one["plans"])
-    assert [r[:2] for r in two["results"]] == [[200, "undone"], [200, "undone"], [409, "APPROVAL_CONFLICT"],
-                                              [409, "STEP_KEY_CONFLICT"]]
+    assert [r[:2] for r in two["results"]] == [[200, "undone"], [409, "PLAN_UNDONE"], [409, "PLAN_UNDONE"],
+                                              [409, "PLAN_UNDONE"]]     # fix round 6: an undone plan is final
     assert len(led.events("rr_fix_plan_applied_by_human")) == 2
 
 

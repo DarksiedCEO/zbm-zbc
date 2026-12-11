@@ -284,9 +284,9 @@ def test_b_an_undone_fix_stays_undone_after_a_restart(world):
     world.restart()
     got = world.get(a["plan_id"])
     assert got.status_code == 200 and got.json()["state"] == "undone" and got.json()["plan"] == a
-    r = world.plan(fid, A)
-    assert r.status_code == 200 and r.json()["state"] == "undone"
-    assert _code(world.approve(a, approver="op-other")) == "APPROVAL_CONFLICT"
+    r = world.plan(fid, A)                      # fix round 6: an undone plan is final, never a replayed success
+    assert r.status_code == 409 and _code(r) == "PLAN_UNDONE"
+    assert _code(world.approve(a, approver="op-other")) == "PLAN_UNDONE"
     assert world.undo(a).status_code == 200                                     # the undo plan, rebuilt
     assert sum(t == "rr_fix_plan_applied_by_human" for t in world.ledger.types()) == 2
 

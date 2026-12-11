@@ -9,9 +9,10 @@ rule as Lane C's ``FixRecord.applied_by``).
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from zbm_schema.limits import CLIENT_ID_PATTERN, ClientId, FindingRef
 
@@ -23,6 +24,19 @@ OptionId = Annotated[str, StringConstraints(min_length=1, max_length=40, pattern
 OperatorRef = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=CLIENT_ID_PATTERN)]
 MAX_CHOICES = 8
 MAX_STEP_KEYS = 32
+
+
+def utc_instant(value: datetime) -> datetime:
+    """The same instant in UTC. A time whose UTC form leaves datetime's range (year 1..9999, e.g.
+    ``0001-01-01T00:00:00+14:00``) is refused here, as a 422 naming the field, never an OverflowError later (AEGIS
+    rt-gremlin, Dec 11 2026)."""
+    try:
+        return value.astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        raise ValueError("applied_at is outside the range of times this service can record") from None
+
+
+UtcInstant = Annotated[AwareDatetime, AfterValidator(utc_instant)]
 
 
 class _Strict(BaseModel):
@@ -47,14 +61,14 @@ class FixApproveRequest(_Strict):
 
 
 class FixAppliedRequest(_Strict):
-    """A person applied the approved plan in the store's admin at ``applied_at``."""
+    """A person applied the approved plan in the store's admin at ``applied_at`` (any offset; held as UTC)."""
 
     client_id: ClientId
     plan_id: PlanId
     plan_sha256: Sha256Hex
     step_keys: list[StepKey] = Field(min_length=1, max_length=MAX_STEP_KEYS)
     applied_by: OperatorRef
-    applied_at: AwareDatetime
+    applied_at: UtcInstant
 
 
 class FixUndoRequest(_Strict):

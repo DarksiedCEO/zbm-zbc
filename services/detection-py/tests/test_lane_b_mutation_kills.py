@@ -530,9 +530,7 @@ def test_plan439_undo_of_an_unbuyable_plan_through_the_routes(unbuyable) -> None
 # MUT-B-24 service.py:201 attempts (1, 2) -> (1, 3): a _Moved on the second pass is not attempt 2, so the loop ends and
 #   line 211 raises the same FixError("LEDGER_STATE_INVALID"); the API answer is identical.
 # MUT-B-25 service.py:210 raise removed: the same, line 211 raises the same code after the loop.
-# MUT-B-28 service.py:491 prior[1] -> prior[0] and MUT-B-29 service.py:494 STEP_KEY_CONFLICT removed: the branch
-#   "prior[1] == plan_id" is unreachable. Line 482 answers first for an applied plan (replay or STEP_KEY_CONFLICT at
-#   486), and the fold only holds a step key for an applied, not-undone plan (``_invariants``, asserted on every
-#   replayed ledger above): an undo pops the parent's keys, an inert applied event holds none. So with
-#   ``e.applied is None`` every held prior belongs to another plan: prior[0] (a body sha) and prior[1] (another plan
-#   id) both differ from plan_id, and both versions raise STEP_ALREADY_APPLIED; line 494 is never reached.
+# MUT-B-28 service.py:491 prior[1] -> prior[0] and MUT-B-29 service.py:494 STEP_KEY_CONFLICT removed: GONE in fix
+#   round 6 (Dec 11 2026). The branch "prior[1] == plan_id" was unreachable (with ``e.applied is None`` every held step
+#   key belongs to another plan: the fold only holds keys of applied, not-undone plans, ``_invariants``), so the loop
+#   is now one test, ``any(k in st.steps for k in step_keys)`` -> STEP_ALREADY_APPLIED, with the same answers.

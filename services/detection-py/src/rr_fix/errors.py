@@ -38,6 +38,8 @@ REASONS: dict[str, tuple[int, str]] = {
     "APPLIED_STEPS_MISMATCH": (422, "step_keys must be exactly the plan's change-step idempotency keys"),
     "APPLIED_BEFORE_APPROVAL": (422, "applied_at is earlier than the plan's approval"),
     "APPLIED_AT_IN_FUTURE": (422, "applied_at is later than now plus 60 seconds of clock skew"),
+    "APPLIED_AT_OUT_OF_RANGE": (422, "applied_at, converted to UTC, is outside the range of times this service can "
+                                     "record"),
     "STEP_ALREADY_APPLIED": (409, "a change in this plan was already recorded as applied under another plan"),
     "STEP_KEY_CONFLICT": (409, "a step idempotency key is already recorded with a different body"),
     "LEDGER_UNAVAILABLE": (503, "the evidence ledger did not record the event, or could not be read: nothing was "
@@ -49,6 +51,9 @@ REASONS: dict[str, tuple[int, str]] = {
                                              "the ledger did not record the new plan: the new plan was not stored; "
                                              "retry it"),
     "FIX_STORE_FULL": (503, "the fix-plan store is full for this client or this process"),
+    "PLAN_UNDONE": (409, "the plan was applied and then undone: an undone plan is final and cannot be planned again, "
+                         "approved or recorded as applied (choose another option for the finding, or see "
+                         "docs/rr/wiring-lane-b.md on re-applying a fix after its undo)"),
     "UNDO_WOULD_BREAK": (409, "undoing this fix would create broken-store-flow findings the store does not have now "
                               "(listed in would_break): repair or remove those first, sync, then approve or record "
                               "the undo again"),
