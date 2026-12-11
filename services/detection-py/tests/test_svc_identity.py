@@ -529,3 +529,164 @@ def test_off_reads_no_svcid_variable_and_keeps_the_bearer_dependency(monkeypatch
         assert r.json() == {"detail": "missing or malformed Authorization header (expected: Bearer <token>)"}
         h = signed_headers("orchestrator", "o", _key(), "GET", "/fixtures/orders")
         assert c.get("/fixtures/orders", headers=h).status_code == 401  # signed headers mean nothing when off
+
+
+# --- boundaries and exact behavior (mutation round 1, Dec 11) ------------------------------------------------------
+
+
+def _ring(cfg: dict, now: float, **env: str) -> si.Keyring:
+    return si.Keyring.from_env({si.KEYS_ENV: json.dumps(cfg), **env}, now)
+
+
+def _iso(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def test_skew_window_edges_and_configured_value():
+    t0 = 1_800_000_000
+    k = _key()
+    clock = Clock(t0)
+    v = si.Verifier(_ring({"orchestrator": [{"kid": "o", "key": k}]}, t0), clock=clock)
+    assert v.max_skew_s == si.DEFAULT_SKEW_S == 120
+    for offset, want in [(-120, "OK"), (120, "OK"), (-121, "STALE"), (121, "STALE")]:
+        h = {x.lower(): y for x, y in signed_headers("orchestrator", "o", k, "GET", "/fixtures/orders",
+                                                     ts=t0 + offset).items()}
+        try:
+            v.check_headers(h)
+            got = "OK"
+        except si.Denied as d:
+            got = d.reason
+            assert d.status == 401
+        assert got == want, offset
+    v30 = si.verifier_from_env({si.KEYS_ENV: json.dumps({"orchestrator": [{"kid": "o", "key": k}]}),
+                                si.SKEW_ENV: "30"}, si.Mode.ON, None, clock=clock)
+    assert v30.max_skew_s == 30 and v30.nonces._ttl == 60
+    assert si.Verifier(v30.keyring, max_skew_s=50).nonces._ttl == 100
+
+
+@pytest.mark.parametrize("value,ok", [("5", True), ("300", True), ("4", False), ("301", False), ("1e2", False)])
+def test_skew_env_range(value, ok):
+    env = {si.KEYS_ENV: json.dumps({"orchestrator": [{"kid": "o", "key": _key()}]}), si.SKEW_ENV: value}
+    if ok:
+        assert si.verifier_from_env(env, si.Mode.ON, None).max_skew_s == int(value)
+    else:
+        with pytest.raises(si.ConfigError):
+            si.verifier_from_env(env, si.Mode.ON, None)
+
+
+def test_overlap_window_edges():
+    t0 = 1_800_000_000
+    week = 7 * 24 * 3600
+    assert si.DEFAULT_OVERLAP_S == week and si.MAX_OVERLAP_S == 30 * 24 * 3600
+    _ring({"orchestrator": [{"kid": "o", "key": _key(), "not_after": _iso(t0 + week)}]}, t0)
+    with pytest.raises(si.ConfigError, match="ahead"):
+        _ring({"orchestrator": [{"kid": "o", "key": _key(), "not_after": _iso(t0 + week + 1)}]}, t0)
+    month = si.MAX_OVERLAP_S
+    _ring({"orchestrator": [{"kid": "o", "key": _key(), "not_after": _iso(t0 + month)}]}, t0,
+          **{si.OVERLAP_ENV: str(month)})
+    with pytest.raises(si.ConfigError, match="60..2592000"):
+        _ring({"orchestrator": [{"kid": "o", "key": _key()}]}, t0, **{si.OVERLAP_ENV: str(month + 1)})
+    with pytest.raises(si.ConfigError, match="ahead"):
+        _ring({"orchestrator": [{"kid": "o", "key": _key(), "not_after": _iso(t0 + 3601)}]}, t0,
+              **{si.OVERLAP_ENV: "3600"})
+
+
+def test_key_expires_exactly_at_not_after():
+    t0 = 1_800_000_000
+    ring = _ring({"orchestrator": [{"kid": "o", "key": _key(), "not_after": _iso(t0 + 10)}]}, t0)
+    assert ring.lookup("orchestrator", "o", t0 + 9.999)[1] == "OK"
+    assert ring.lookup("orchestrator", "o", t0 + 10)[1] == "EXPIRED_KEY"
+
+
+def test_usable_and_len_count_keys():
+    t0 = 1_800_000_000
+    cfg = {"orchestrator": [{"kid": "a", "key": _key(), "not_after": _iso(t0 + 60)}, {"kid": "b", "key": _key()}],
+           "onboarding": [{"kid": "c", "key": _key(), "not_after": _iso(t0 - 1)}],
+           "operator": [{"kid": "d", "key": _key()}]}
+    ring = _ring(cfg, t0, **{si.REVOKED_ENV: "d"})
+    assert len(ring) == 4
+    assert ring.usable(t0) == 2
+    assert ring.usable(t0 + 60) == 1
+
+
+def test_keys_file_size_edge(tmp_path):
+    body = json.dumps({"orchestrator": [{"kid": "o", "key": _key()}]})
+    p = tmp_path / "k.json"
+    p.write_text(body + " " * (si.MAX_KEYS_FILE_BYTES - len(body)))
+    assert len(si.Keyring.from_env({si.KEYS_FILE_ENV: str(p)}, time.time())) == 1
+    p.write_text(body + " " * (si.MAX_KEYS_FILE_BYTES - len(body) + 1))
+    with pytest.raises(si.ConfigError, match="exceeds"):
+        si.Keyring.from_env({si.KEYS_FILE_ENV: str(p)}, time.time())
+
+
+def test_nonce_expires_exactly_at_ttl():
+    c = si.NonceCache(ttl_s=10)
+    assert c.check_and_add("o", "n", 0) == "OK"
+    assert c.check_and_add("o", "n", 9.999) == "REPLAY"
+    assert c.check_and_add("o", "n", 10) == "OK"
+    assert si.NonceCache(ttl_s=1)._max == si.NONCE_CACHE_MAX == 100_000
+
+
+def test_denied_statuses():
+    t0 = 1_800_000_000
+    k = _key()
+    v = si.Verifier(_ring({"orchestrator": [{"kid": "o", "key": k}]}, t0), clock=Clock(t0),
+                    nonces=si.NonceCache(ttl_s=240, max_entries=1))
+    with pytest.raises(si.Denied) as e:
+        v.check_headers({})
+    assert (e.value.status, e.value.reason) == (401, "MALFORMED")
+    h = {x.lower(): y for x, y in signed_headers("orchestrator", "o", k, "GET", "/x", ts=t0).items()}
+    s = v.check_headers(h)
+    empty = hashlib.sha256(b"").hexdigest()
+    with pytest.raises(si.Denied) as e:
+        v.check_signature(s, "GET", b"/y", empty)
+    assert (e.value.status, e.value.reason) == (401, "BAD_SIGNATURE")
+    v.check_signature(s, "GET", b"/x", empty)
+    with pytest.raises(si.Denied) as e:
+        v.check_signature(s, "GET", b"/x", empty)
+    assert (e.value.status, e.value.reason) == (401, "REPLAY")
+    h2 = {x.lower(): y for x, y in signed_headers("orchestrator", "o", k, "GET", "/x", ts=t0).items()}
+    with pytest.raises(si.Denied) as e:
+        v.check_signature(v.check_headers(h2), "GET", b"/x", empty)
+    assert (e.value.status, e.value.reason) == (503, "NONCE_CACHE_FULL")
+    with pytest.raises(si.Denied) as e:
+        si.Verifier.check_route(s, "GET", "/stores/sync")
+    assert (e.value.status, e.value.reason) == (403, "ROUTE_DENIED")
+    with pytest.raises(si.Denied) as e:
+        si.Verifier.check_route(s, "GET", None)
+    assert e.value.status == 403
+
+
+def test_full_nonce_cache_is_503_with_retry_after_end_to_end(three, monkeypatch):
+    client, ck = three
+    monkeypatch.setattr(si.NonceCache, "check_and_add", lambda self, caller, nonce, now: "FULL")
+    r = call(client, ck, "orchestrator", "GET", "/fixtures/orders")
+    assert r.status_code == 503
+    assert r.json() == {"detail": si.PUBLIC_503}
+    assert r.headers["retry-after"] == "1"
+
+
+def test_large_body_is_hashed_off_loop_and_verifies(three):
+    client, ck = three
+    pad = b" " * (si.THREADPOOL_HASH_BYTES + 1)
+    body = ORDERS_BODY[:-1] + pad + b"}"
+    r = call(client, ck, "orchestrator", "POST", "/agents/discount-misuse/detect", body)
+    assert r.status_code == 200, r.text
+
+
+def test_reprs_name_the_key_and_nothing_secret():
+    k = _key()
+    ring = _ring({"orchestrator": [{"kid": "orch-a", "key": k}]}, time.time())
+    key, _ = ring.lookup("orchestrator", "orch-a", time.time())
+    assert repr(key) == "<svcid key orchestrator/orch-a redacted>"
+    assert repr(ring) == "<svcid keyring 1 keys redacted>"
+    assert repr(si.Verifier(ring)) == "<svcid verifier detection-py redacted>"
+    with pytest.raises(AttributeError):
+        key.secret = b"x"  # frozen
+
+
+def test_safe_keeps_printable_ascii_only():
+    assert si._safe("!~az09") == "!~az09"
+    assert si._safe(" \x7f\x80é\n") == "?????"
+    assert si._safe("x" * 70) == "x" * 64
+    assert si._safe("") == "-" and si._safe(None) == "-"
