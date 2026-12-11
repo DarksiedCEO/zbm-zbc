@@ -527,3 +527,27 @@ def test_a_deferred_text_back_is_retried_as_attempt_two(tmp_path):
     assert [m.message_id for m in sender.sent] == ["tb-mc-q-2"]
     assert [d["attempt"] for d in textbacks(h, "mc-q")] == [1, 2]
 
+
+
+class _NoScan(dict):
+    """A transfer map the tick may look up by case id but never walk (rt-siphon: the tick reads the open index)."""
+
+    def _walked(self, *a, **kw):
+        raise AssertionError("the tick walked every transfer ever opened")
+
+    __iter__ = keys = items = values = _walked
+
+
+def test_the_tick_never_walks_the_settled_history(tmp_path):
+    h = make(tmp_path, ScriptedSender(["sent"]))
+    for n in range(5):
+        open_transfer(h, f"h{n}", CALLER_A)
+        h.ok(h.post(f"{FD}/transfers/h{n}/result", {"request_id": rid(), "behaviour": {"staff-a": "answers"}},
+                    caller="voice_gateway"))
+    open_transfer(h, "live2", CALLER_B)
+    desk = h.svc.calldesk
+    desk._transfers = _NoScan(desk._transfers)
+    h.clock.advance(seconds=TIMEOUT + 1)
+    t = h.ok(tick(h))
+    assert t == {"ended": 1, "case_ids": ["live2"], "text_backs": ["live2"], "errors": []}
+    assert h.ok(tick(h)) == {"ended": 0, "case_ids": [], "text_backs": [], "errors": []}
