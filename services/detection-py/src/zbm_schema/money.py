@@ -238,8 +238,9 @@ CURRENCY = "USD"
 # fraction digits after an optional point ("10", "10.0", "10.50"). ASCII
 # digits only; no whitespace, exponent, separators. A sign is only allowed so
 # that "-0", "-0.0", "-0.00" can be read as zero; any other negative refuses.
+# Every quantifier is bounded and fullmatch anchors at 0, so even a huge
+# string is refused after at most 19 characters (no separate length check).
 _DECIMAL_TEXT = re.compile(r"(-?)([0-9]{1,15})(?:\.([0-9]{1,2}))?", re.ASCII)
-_MAX_DECIMAL_TEXT_LENGTH = 1 + MAX_MONEY_INTEGER_DIGITS + 3
 
 
 MAX_CENTS = 99999999999999999  # MAX_MONEY in cents
@@ -260,14 +261,11 @@ def to_cents(value: Decimal) -> int:
     if value.copy_abs() >= _LIMIT:  # exact comparison, no context involved
         raise MoneyRangeError(f"money must be less than 10^{MAX_MONEY_INTEGER_DIGITS} dollars (max {MAX_MONEY})")
     sign, digits, exponent = value.as_tuple()
-    coefficient = int("".join(map(str, digits))) if digits else 0
-    if exponent >= -2:
-        cents = coefficient * 10 ** (exponent + 2)
-    else:
-        scale = 10 ** (-2 - exponent)
-        if coefficient % scale:
-            raise ValueError(f"{_preview(value)} is not a whole number of cents")
-        cents = coefficient // scale
+    coefficient = int("".join(map(str, digits)))  # a finite Decimal always has at least one digit
+    # value * 100 = coefficient * 10^(exponent + 2), in exact integers.
+    cents, remainder = divmod(coefficient * 10 ** max(exponent + 2, 0), 10 ** max(-(exponent + 2), 0))
+    if remainder:
+        raise ValueError(f"{_preview(value)} is not a whole number of cents")
     return -cents if sign else cents
 
 
@@ -298,7 +296,7 @@ def parse_decimal_amount(text: Any, currency: Any) -> Decimal:
     """
     if not isinstance(currency, str) or currency != CURRENCY:
         raise CurrencyError(f"amount is not in {CURRENCY}")
-    if not isinstance(text, str) or len(text) > _MAX_DECIMAL_TEXT_LENGTH:
+    if not isinstance(text, str):
         raise ValueError("amount must be decimal text")
     match = _DECIMAL_TEXT.fullmatch(text)
     if match is None:

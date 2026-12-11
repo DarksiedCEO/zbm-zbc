@@ -197,6 +197,46 @@ def test_malformed_platform_text_is_refused(text):
         parse_decimal_amount(text, "USD")
 
 
+def test_non_finite_and_non_cent_values_are_refused_as_value_errors():
+    for bad in (Decimal("NaN"), Decimal("-NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")):
+        with pytest.raises(ValueError):                   # never decimal.InvalidOperation (an ArithmeticError)
+            to_cents(bad)
+    with pytest.raises(ValueError, match="finite"):       # not "must not be negative": the right reason
+        to_money(Decimal("-Infinity"))
+    with pytest.raises(ValueError, match="finite"):
+        to_money(Decimal("-NaN"))
+    for bad, why in ((Decimal("0.001"), "whole number of cents"), (Decimal("12.3456"), "whole number of cents")):
+        with pytest.raises(ValueError, match=why):
+            to_cents(bad)
+    assert to_cents(Decimal("12.30")) == 1230 and to_cents(Decimal("12.3")) == 1230 and to_cents(Decimal("12")) == 1200
+    assert to_cents(Decimal("0E-10")) == 0 and to_cents(Decimal("1.2300000000")) == 123
+
+
+def test_padded_negative_zero_at_the_length_limit_reads_as_zero_and_huge_text_is_refused_fast():
+    assert parse_decimal_amount("-000000000000000.00", "USD") == Decimal("0.00")      # 19 characters
+    assert parse_decimal_amount("999999999999999.99", "USD") == MAX_MONEY
+    with pytest.raises(ValueError):
+        parse_decimal_amount("1" * 5_000_000, "USD")
+    with pytest.raises(ValueError):
+        parse_decimal_amount("0.00" + " " * 5_000_000, "USD")
+
+
+def test_error_messages_never_echo_a_huge_or_hostile_value():
+    """Hostile input (rt-gremlin): a rejected value is described, never repr()'d in full, in every error."""
+    p = zm._preview
+    assert p("A" * 40) == repr("A" * 32) + "..." and p("A" * 32) == repr("A" * 32)
+    assert p(10 ** 19) == repr(10 ** 19) and p(-(10 ** 19)) == repr(-(10 ** 19))
+    assert p(10 ** 20) == "a very large integer" and p(-(10 ** 20)) == "a very large integer"
+    assert p(1.5) == "1.5" and p(9.9e19) == repr(9.9e19)
+    assert p(1e20) == "a float" and p(float("nan")) == "a float" and p(float("inf")) == "a float"
+    assert p(Decimal("1.005")) == "Decimal('1.005')" and p(Decimal("9E+19")) == "Decimal('9E+19')"
+    assert p(Decimal("1E+20")) == "a Decimal" and p(Decimal("NaN")) == "a Decimal"
+    assert p(None) == "a NoneType" and p([1]) == "a list"
+    with pytest.raises(ValueError) as e:
+        to_money("9" * 100_000)
+    assert len(str(e.value)) < 300
+
+
 def test_shopify_short_forms_read_exactly():
     assert parse_decimal_amount("10", "USD") == Decimal("10.00")
     assert parse_decimal_amount("10.5", "USD") == Decimal("10.50")
