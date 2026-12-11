@@ -1,0 +1,30 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 160,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [
+   "tests/test_dollar_range.py::test_class_names_are_the_detectors_own"
+  ],
+  "lane_head": "a69f86b765c010a12cccf58700b55685aab3891a",
+  "min_timeout": 60,
+  "modules": [
+   "src/rr_recheck.py"
+  ],
+  "seed": 1,
+  "shards": 20,
+  "tests": [
+   "tests/test_rr_recheck_e2e.py",
+   "tests/test_rr_recheck_race.py",
+   "tests/test_rr_recheck_restart.py",
+   "tests/test_lane_c_mutation_kills.py",
+   "tests/test_rr_recheck_void_markers.py",
+   "tests/test_rr_recheck_marker_squat.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
