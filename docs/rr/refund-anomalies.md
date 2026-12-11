@@ -13,6 +13,12 @@ Wiring: `docs/rr/wiring-lane-j.md`.
 `ORDERS_QUERY_REFUNDS`, which adds the order's total and the refund lines' amounts (read-only, no new scope, no
 customer). R1 now credits a SKU from its own refund lines only; R2 compares the refund with the order total. Off,
 the connector sends exactly main's `ORDERS_QUERY` and the snapshot is byte-for-byte main's.
+**Dec 11 2026 (eng-leak-40):** two more reads Andre approved on Dec 9 2026 (voice), recorded in the ADR amendment's
+sections "RQ-4" and "Customer matching": each refund's **order adjustments** (amount only; a kept restocking fee or
+discrepancy is taken off the refund lines, so it is never credited to a SKU) inside the refund form, and the order's
+**customer id only**, behind its own default-off switch `RR_STORE_REFUND_CUSTOMER_MATCH_ENABLED`, kept as a keyed
+HMAC-SHA-256 and used only by R1's same-customer step (it can only lower or remove a figure). Customer switch off: the
+requests and the snapshot are exactly those of the refund switch alone.
 
 ## Inputs (no new scope; two read-only fields added by the Dec 9 2026 amendment, switch on only)
 
@@ -35,7 +41,10 @@ Added by `ORDERS_QUERY_REFUNDS` (the amendment; field names **UNVERIFIED**, docs
 |---|---|
 | `order_total_usd` | `totalPriceSet.shopMoney` (USD only; empty when not readable) |
 | `lines[].refunded_subtotal_usd` | the sum of `refunds[].refundLineItems[].subtotalSet.shopMoney` whose `lineItem.id` is this line's `id` (`lineItems.nodes.id`, read only to match them) |
-| `refund_lines_read` | true only when every refund line of the order was read and used: fewer than 5 refunds (`refunds(first: 5)`), no refund line page cut (`refundLineItems(first: 25)`), each in USD, each naming one of the order's lines (ids unique), and the order's lines complete. Otherwise false and no line carries the amount (never a partial sum). |
+| `refund_lines_read` | true only when every refund line of the order was read and used: fewer than 5 refunds (`refunds(first: 5)`), no refund line page cut (`refundLineItems(first: 25)`), no order adjustment page cut (`orderAdjustments(first: 10)`), each amount in USD and whole cents, each refund line naming one of the order's lines (ids unique), and the order's lines complete. Otherwise false and no line carries the amount (never a partial sum). |
+| (RQ-4, Dec 11 2026) `lines[].refunded_subtotal_usd` is net of adjustments | per refund, the absolute amounts of `refunds[].orderAdjustments[].amountSet.shopMoney` are taken off **every** refund line of that refund, each floored at $0.00, before the sum above |
+| `refund_adjustments_usd` | the adjustments so taken off (refunds with at least one refund line), disclosure only; absent when none |
+| `customer_key` (customer switch only) | `hmac-sha256-` + HMAC-SHA-256(`RR_STORE_CUSTOMER_MATCH_KEY`, `rr-customer-v1`, client, shop, `customer.id`); absent for a guest order, with the switch off, or when the customer form was given up |
 
 If Shopify refuses the refund form (any GraphQL error but throttling, cost, shop state or a server error, e.g. a
 field name it does not know or a field it denies), answers in a shape its model does not accept, or finds it too
@@ -44,9 +53,11 @@ refund record is kept and `refund-anomalies-v1` is **NOT COVERED** with the reas
 `refund_fields_refused`, `refund_fields_unparsed` or `refund_query_too_costly`). A wrong field name can therefore
 never produce a figure; the other checks keep their data.
 
-What the brief listed that is **not** fetched: the order's **customer** (Q-J2 stays open). The connector forbids it (ADR 0020 S11,
-`FORBIDDEN_FIELDS`), and every order carries `customer_id = "not-collected"`. Repeat refunders are therefore not
-built (see "Needs a query change").
+What the brief listed that is **not** fetched with the customer switch off (the default): the order's **customer**.
+The connector forbids it (ADR 0020 S11, `FORBIDDEN_FIELDS`). With the customer switch on (Dec 11 2026, approved Dec 9
+2026: Q-J2 decided for Lane J) only `customer { id }` is read, by `ORDERS_QUERY_REFUNDS_CUSTOMER`, and kept only as
+`customer_key`. Either way every finding carries `customer_id = "not-collected"`, and repeat refunders are not built
+(see "Needs a query change").
 
 Left out of the records, and counted in `coverage.refunds.left_out`: test orders, a second copy of an order read
 twice (the first copy decides), non-USD orders or money the connector cannot read exactly, and records the schema
@@ -109,16 +120,27 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   hides $4.99 (cent rounding: a refund line rounded up past the exact net price is capped at that price) and
   overstates $0.00. With 20% of orders' refund lines not read: 20.7% hidden, all of it disclosed on the findings'
   text ($477,281.74 of refund totals named), $0.00 overstated.
-- **Residual risk, needs the docs check (amendment item D3):** the rule assumes `RefundLineItem.subtotalSet` is the
-  money given back for those units. If Shopify reports it gross of a restocking fee or of a refund discrepancy kept
-  by the merchant (an order adjustment outside the refund lines), and the same refund also returned shipping or tax,
-  the SKU is credited the fee too (bounded by the order's refund; on AEGIS's fee grid that would be $6,631.67 over
-  1,008 cases). Fixing that needs `Refund.orderAdjustments` (or the refund's own total), which is NOT in Andre's
-  approval and is listed as PROPOSED.
+- **Residual risk (amendment item D3), closed by RQ-4 where the fee is an order adjustment (Dec 11 2026):** each
+  refund's order adjustments (absolute amounts) are taken off every refund line of that refund before the SKU is
+  credited, so a restocking fee or discrepancy the merchant kept is never the SKU's money. On AEGIS's fee grid (1,008
+  cases, refund line gross of the fee) the over-credit goes from $6,631.67 to **$0.00** whatever the adjustment's
+  sign; if Shopify also nets the fee out of the line, the SKU is under-credited (by $8,056.80 on the grid), and the
+  finding discloses the adjustments taken off in dollars. **Still open (docs check D8):** if Shopify keeps the fee
+  in neither the line's subtotal nor the refund's order adjustments, the $6,631.67 remains (bounded by each order's
+  refund). Full table: the amendment's section "RQ-4".
 - Assumption (stated in the finding): the SKU would refund at the rest of the store's rate. **UNKNOWN** (no figure)
   when no money can be credited (nothing refunded, refund lines not read, or a figure below one cent; the text says
   which: MUT-J-BUG-1 fixed, a sub-cent credit no longer reads "No money was refunded") or the value is beyond the
   money range. The figure is a floor when some orders are not in it.
+- **Customer matching (switch on only, Dec 11 2026).** When one customer (matched across orders by the keyed hash of
+  the store's customer id; guest orders never match) refunded at least two of the SKU's units, the figure is worked
+  again without that customer's units and money, against the same baseline, and the smaller figure is used; if
+  without them the SKU fails any R1 threshold (volumes, ratio, gap) the finding has no figure. Ties: the customer
+  with more money credited (the lower figure). Worked: HOT $40.00, 10 of 25 refunded vs 2 of 100: est. $380.00;
+  one customer with 8 of the 10 -> 2 of 17 left, under the 5-refund minimum: no figure; one customer with 2 of the
+  10 -> 8 of 23 vs 2/100, share 377/400, $320.00 x 0.9425 = **est. $301.60**. The text names counts only, never the
+  customer or the key. The customer form refused, unparsed or too costly: no key on any record and the figure is
+  the switch-off figure.
 - False positives: a product recall or a known defect the store is already handling; a deliberately lenient policy
   on one product (try-on, sizing); a wholesale customer returning a bulk order; seasonal items returned after an
   event. Test orders are already out.
@@ -219,10 +241,10 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
 
 | Signal | What it needs | Why |
 |---|---|---|
-| Repeat refunders (one customer, many refunds in a window) | `Order.customer { id }` | Protected customer data (Level 2 review); ADR 0020 S11 forbids it today. A hashed id stored in the snapshot would be enough. |
+| Repeat refunders (one customer, many refunds in a window) | `Order.customer { id }`: **read since Dec 11 2026** behind the customer switch (keyed hash) | The id is read and used only for R1's same-customer step (approval: "only for same-customer matching where it makes the figure more accurate"). A repeat-refunder finding is **not built**: it needs its own rule and a person entity; ask Andre. |
 | ~~Refund above the order total~~ | BUILT Dec 9 2026 (`totalPriceSet`, amendment) | R2 `refund_over_total`. |
 | ~~Per-line refund amounts for R1~~ | BUILT Dec 9 2026 (`refunds.refundLineItems { lineItem { id } subtotalSet }`, amendment) | R1 credits a SKU only from its own refund lines. |
-| A restocking fee or refund discrepancy kept outside the refund lines (R1 residual risk) | `Refund.orderAdjustments { kind amountSet }` or `Refund.totalRefundedSet` | Only needed if the docs check finds `subtotalSet` is gross of such a fee (amendment D3). Not approved. |
+| ~~A restocking fee or refund discrepancy kept outside the refund lines~~ | BUILT Dec 11 2026 (`Refund.orderAdjustments { amountSet }`, RQ-4) | Taken off the refund lines; open only if the fee is in neither field (D8). |
 | Refund timing (refund soon after a cancellation, before fulfilment, or long after delivery) | `Order.refunds { createdAt totalRefundedSet }`, `Order.fulfillments { createdAt deliveredAt }` (`read_fulfillments` may be needed) | The brief's "refunds shortly after delivery-free cancellations": the records hold no refund or delivery time. |
 | Return reasons, restocked vs not restocked | `Order.returns` / `refunds { refundLineItems { restockType } }` (`read_returns` may be needed) | Separates "refunded and returned" from "refunded, kept" at the unit level (R4 today works only at the order level). |
 | Refunds of orders older than the read window | a window over refund dates, not order creation dates | Today a refund issued this month on an order older than the lookback is not seen. |
@@ -277,7 +299,8 @@ Each needs an ADR 0020 amendment (Andre's approval) before anything is read. Fie
 - RQ-3: the two approved fields add one money field per line and one per order, so the detect route's computed
   worst-case body is now **40 MiB** (was 37 MiB with the line discount; main pins 35 MiB). Being decided elsewhere;
   `tests/test_request_limits.py` is not edited here.
-- New (D3): if the docs check finds `RefundLineItem.subtotalSet` gross of a restocking fee, approve
+- D3: **answered Dec 11 2026** (RQ-4 approved and built; see R1). Original question: if the docs check finds
+  `RefundLineItem.subtotalSet` gross of a restocking fee, approve
   `Refund.orderAdjustments` (or keep the residual, bounded by each order's refund)?
 
 

@@ -137,7 +137,7 @@ def order(n: int, *, codes: list | None = None, lines: list | None = None, statu
     return node
 
 
-REFUND_FORM_KEYS = ("totalPriceSet", "refunds")
+REFUND_FORM_KEYS = ("totalPriceSet", "refunds", "customer")
 
 
 def without_refund_fields(node: dict) -> dict:
@@ -187,6 +187,20 @@ def with_refund_fields(node: dict) -> dict:
     except (ArithmeticError, KeyError, TypeError, ValueError):
         out.setdefault("totalPriceSet", money("0.00", cur))
         out.setdefault("refunds", [])
+    # RQ-4 (Dec 11 2026): the refund form also asks for each refund's orderAdjustments. A refund a test gave without
+    # them gets what Shopify would answer for a refund with none: an empty connection.
+    if isinstance(out.get("refunds"), list):
+        out["refunds"] = [{**r, "orderAdjustments": {"pageInfo": {"hasNextPage": False}, "nodes": []}}
+                          if isinstance(r, dict) and "orderAdjustments" not in r else r for r in out["refunds"]]
+    out.pop("customer", None)          # only the customer form asks for it (with_customer_field)
+    return out
+
+
+def with_customer_field(node: dict) -> dict:
+    """The node as ORDERS_QUERY_REFUNDS_CUSTOMER returns it: the refund form plus ``customer`` (the test's value, or
+    null: a guest order)."""
+    out = with_refund_fields(node)
+    out["customer"] = node.get("customer")
     return out
 
 
@@ -250,8 +264,11 @@ class FakeShopify:
                                                                   [{"handle": s} for s in self.scopes]}},
                               "extensions": cost(requested=2, actual=2)})
         refund_form = body["query"] == getattr(m, "ORDERS_QUERY_REFUNDS", None)
-        assert refund_form or body["query"] == m.ORDERS_QUERY
-        nodes = [with_refund_fields(n) if refund_form else without_refund_fields(n) for n in self.shops[handle]]
+        customer_form = body["query"] == getattr(m, "ORDERS_QUERY_REFUNDS_CUSTOMER", None)
+        assert refund_form or customer_form or body["query"] == m.ORDERS_QUERY
+        shape = (with_customer_field if customer_form else with_refund_fields if refund_form
+                 else without_refund_fields)
+        nodes = [shape(n) for n in self.shops[handle]]
         v = body["variables"]
         start = int(v["after"].split(":")[1]) if v["after"] else 0
         page = nodes[start:start + v["first"]]

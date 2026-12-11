@@ -12,10 +12,16 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from typing import Annotated
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from zbm_schema.limits import DiscountCode, Id, Sku
 from zbm_schema.money import Money, money_context
+
+# A keyed HMAC-SHA-256 of a store's customer id (store_connector.refunds.customer_key): opaque, fixed length.
+CUSTOMER_KEY_PATTERN = r"^hmac-sha256-[0-9a-f]{64}$"
+CustomerKey = Annotated[str, StringConstraints(min_length=76, max_length=76, pattern=CUSTOMER_KEY_PATTERN)]
 
 MAX_LINES = 50                  # store_connector.shopify_models.LINE_ITEMS_PER_ORDER
 MAX_CODES = 10                  # store_connector.shopify_models.DISCOUNT_APPLICATIONS_PER_ORDER
@@ -123,6 +129,16 @@ class OrderRefundRecord(BaseModel):
     # The order's total as Shopify records it (totalPriceSet, shop currency): items after discounts, shipping and
     # tax. None when not read; R2 then uses its allowance rule.
     order_total_usd: Money | None = None
+    # RQ-4 (APPROVED BY ANDRE 2026-12-09, voice): the order adjustments (Refund.orderAdjustments, absolute amounts) of
+    # the refunds that have refund lines: a restocking fee or refund discrepancy the store kept, or another
+    # adjustment. Already taken off every refund line of the same refund (each line's refunded_subtotal_usd is net of
+    # it); kept here only so a finding can disclose it. None when there were none, or when not read (records from
+    # before RQ-4, or refund lines not read); only with refund_lines_read.
+    refund_adjustments_usd: Money | None = None
+    # Customer matching (own switch, default off; Order.customer.id ONLY): a keyed HMAC-SHA-256 of the store's
+    # customer id, never the id. None for a guest order, when the switch is off, or when the read gave up the
+    # customer form. Used only to match two orders of the same customer; never in a finding, report or log.
+    customer_key: CustomerKey | None = None
 
     @model_validator(mode="after")
     def _incomplete_lists_are_empty(self) -> "OrderRefundRecord":
@@ -130,6 +146,8 @@ class OrderRefundRecord(BaseModel):
             raise ValueError("lines must be empty when lines_complete is false")
         if self.refund_lines_read and not self.lines_complete:
             raise ValueError("refund_lines_read needs a complete list of lines")
+        if self.refund_adjustments_usd is not None and not self.refund_lines_read:
+            raise ValueError("refund_adjustments_usd is given only with refund_lines_read")
         if any((li.refunded_subtotal_usd is not None) != self.refund_lines_read for li in self.lines):
             raise ValueError("refunded_subtotal_usd is given on every line exactly when refund_lines_read is true")
         if not self.codes_complete and self.codes:
@@ -142,6 +160,13 @@ class OrderRefundRecord(BaseModel):
     def item_value_usd(self) -> Decimal:
         """Sum of the lines' quantity x unit price (before discounts, tax and shipping). Exact."""
         return sum((li.value_usd for li in self.lines), Decimal("0.00"))
+
+    def snapshot_json(self) -> dict:
+        """The record as the store snapshot carries it. ``customer_key`` and ``refund_adjustments_usd`` are left out
+        when there is none, so with the customer switch off, and on a store with no order adjustment, a record is
+        byte-for-byte what it was before they existed."""
+        absent = {k for k in ("customer_key", "refund_adjustments_usd") if getattr(self, k) is None}
+        return self.model_dump(mode="json", exclude=absent or None)
 
 
 class RefundAnomalyRules(BaseModel):

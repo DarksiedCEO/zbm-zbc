@@ -53,7 +53,7 @@ from zbm_schema import (
     new_finding,
     quantize_money,
 )
-from zbm_schema.limits import ID_MAX_CHARS, ID_PATTERN
+from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS, ID_MAX_CHARS, ID_PATTERN
 from zbm_schema.refunds import CAPTURED_STATUSES, OrderRefundRecord, RefundAnomalyRules
 
 AGENT_ID = "refund-anomalies-v1"
@@ -78,6 +78,21 @@ METHODOLOGY_SKU_NO_FIGURE = (
     "was refunded for these units (an exchange or a removal with nothing refunded), the orders' refund lines were "
     "not read so the money cannot be told apart from other refunds on them, the figure rounds below a cent, or the "
     "value is beyond the money range."
+)
+# Customer matching on (docs/rr/refund-anomalies.md "Customer matching"): the same rule, with the same-customer step.
+METHODOLOGY_SKU_CUSTOMER = (
+    "Units of this SKU refunded over units sold (paid, uncancelled, unedited orders) against the rate of every other "
+    "unit sold, above the minimum volumes, ratio and gap. Figure: money on its refund lines (less the refunds' order "
+    "adjustments; never shipping, tax or fees), per line at most its units' price paid, x (rate - baseline) / rate; "
+    "never above the same figure without the SKU's largest refunding customer (matched by a keyed hash of the "
+    "customer id). Orders whose refund lines were not read give no money; disclosed. ESTIMATED: assumes the "
+    "rest-of-store rate."
+)
+METHODOLOGY_SKU_NO_FIGURE_CUSTOMER = (
+    "Units of this SKU refunded over units sold (paid, uncancelled, unedited orders) against the rate of every other "
+    "unit sold, above the minimum volumes, ratio and gap. No figure: no money left on its refund lines, refund lines "
+    "not read, a figure below one cent, a value beyond the money range, or, without the SKU's largest refunding "
+    "customer (matched by a keyed hash of the customer id), the rate is not an outlier."
 )
 METHODOLOGY_OVER = (
     "Order's refunded total (Shopify totalRefundedSet) minus its item value (each line's quantity x original unit "
@@ -124,6 +139,12 @@ class _Tally:
     # tax included), so the money left out of the figure is stated in dollars, not only as a count
     not_attributable_usd: Fraction = field(default_factory=Fraction)
     spellings: set[str] = field(default_factory=set)
+    # RQ-4 disclosure: order adjustments (kept fees, discrepancies) taken off the refund lines of attributed orders
+    adjustments_usd: Fraction = field(default_factory=Fraction)
+    adjusted_orders: int = 0
+    # Customer matching (switch on only): customer key -> [units sold, units refunded, money credited] for this SKU.
+    # In memory only; a key never reaches a finding.
+    by_customer: dict = field(default_factory=dict)
 
 
 def entity_id_for(text: str) -> str:
@@ -337,6 +358,10 @@ def _sku_tallies(records: list[OrderRefundRecord],
                 t = by_sku.setdefault(li.sku, _Tally())
                 t.total += li.quantity
                 t.hit += li.units_refunded_or_removed
+                if r.customer_key is not None:
+                    cu = t.by_customer.setdefault(r.customer_key, [0, 0, Fraction(0)])
+                    cu[0] += li.quantity
+                    cu[1] += li.units_refunded_or_removed
         a = _attribute(r)
         for sku in a.skus:
             t = by_sku.get(sku)
@@ -345,9 +370,15 @@ def _sku_tallies(records: list[OrderRefundRecord],
             if a.reason is not None:
                 t.not_attributable[a.reason] += 1
                 t.not_attributable_usd += a.order_refund
-            elif a.values.get(sku, 0) > 0:
+                continue
+            if r.refund_adjustments_usd is not None and r.refund_adjustments_usd > 0:
+                t.adjustments_usd += Fraction(r.refund_adjustments_usd)
+                t.adjusted_orders += 1
+            if a.values.get(sku, 0) > 0:
                 t.value += a.values[sku]
                 t.attributed_orders += 1
+                if r.customer_key is not None and r.customer_key in t.by_customer:
+                    t.by_customer[r.customer_key][2] += a.values[sku]
     return by_sku, store
 
 
@@ -361,8 +392,57 @@ def _sku_findings(records: list[OrderRefundRecord], client_id: str, rules: Refun
             continue
         if rest_total < rules.sku_baseline_min_units or not _outlier(t.hit, t.total, rest_hit, rest_total, rules):
             continue
-        out.append(_sku_finding(sku, t, rest_hit, rest_total, client_id))
+        out.append(_sku_finding(sku, t, rest_hit, rest_total, client_id, _one_customer(t, rest_hit, rest_total, rules)))
     return out
+
+
+@dataclass(frozen=True)
+class _OneCustomer:
+    """R1 same-customer step: the SKU's refunds with its largest refunding customer left out."""
+
+    units_refunded: int                 # that customer's refunded units of this SKU
+    still_outlier: bool                 # the rest of the SKU's units still pass every R1 threshold
+    value: Fraction                     # the money credited without that customer
+    share: Fraction                     # (rate - baseline) / rate without that customer (0 when not an outlier)
+
+
+def _one_customer(t: _Tally, rest_hit: int, rest_total: int, rules: RefundAnomalyRules) -> _OneCustomer | None:
+    """Customer matching (switch on only; docs/rr/refund-anomalies.md "Customer matching"). When one customer, matched
+    across orders by the keyed hash of the store's customer id, refunded at least two of the SKU's units, the SKU's
+    rate may be that customer's choice (a bulk or repeat return) rather than the SKU's. The figure is then worked
+    again without that customer's units and money, and the smaller of the two is used; if without them the SKU is no
+    longer an outlier, no figure is given. This only ever lowers or removes a figure. Guest orders (no customer) are
+    never matched to each other. Ties: the customer with more money credited (the lower figure)."""
+    top = None
+    for key in sorted(t.by_customer):
+        units, hit, value = t.by_customer[key]
+        if hit >= 2 and (top is None or (hit, value) > (top[1], top[2])):
+            top = (units, hit, value)
+    if top is None:
+        return None
+    total, hit = t.total - top[0], t.hit - top[1]
+    value = max(t.value - top[2], Fraction(0))
+    still = (total >= rules.sku_min_units_sold and hit >= rules.sku_min_units_refunded
+             and _outlier(hit, total, rest_hit, rest_total, rules))
+    share = Fraction(0)
+    if still:
+        rate = Fraction(hit, total)
+        share = (rate - Fraction(rest_hit, rest_total)) / rate
+    return _OneCustomer(units_refunded=top[1], still_outlier=still, value=value, share=share)
+
+
+def _customer_text(c: _OneCustomer, refunded: int, *, compact: bool = False) -> str:
+    """No key, no name, no amount: counts only (the key never leaves the records)."""
+    if compact:
+        return (f" One customer (not named) has {c.units_refunded} of the {refunded} refunded units; the figure "
+                f"leaves them out." if c.still_outlier else
+                f" One customer (not named) has {c.units_refunded} of the {refunded} refunded units; without them "
+                f"no outlier.")
+    head = (f" One customer (matched by a keyed hash of the customer id, not named) accounts for {c.units_refunded} "
+            f"of the {refunded} refunded units")
+    if not c.still_outlier:
+        return head + "; without them the rate is not an outlier."
+    return head + "; the figure leaves them out."
 
 
 def _not_attributable_text(t: _Tally, *, dollars: bool) -> str:
@@ -381,7 +461,19 @@ def _not_attributable_text(t: _Tally, *, dollars: bool) -> str:
             f"and tax included).")
 
 
-def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id: str) -> Finding:
+def _adjustments_text(t: _Tally, *, compact: bool = False) -> str:
+    """RQ-4 disclosure, on a finding with a figure only (it states dollars)."""
+    if t.adjustments_usd <= 0:
+        return ""
+    if compact:
+        return (f" Kept fees or discrepancies on {t.adjusted_orders} orders' refunds "
+                f"(${format_money(_cents_down(_decimal(t.adjustments_usd)))}) were taken off their lines first.")
+    return (f" Order adjustments (fees or discrepancies kept) on {t.adjusted_orders} of these orders' refunds, "
+            f"${format_money(_cents_down(_decimal(t.adjustments_usd)))}, were taken off their refund lines first.")
+
+
+def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id: str,
+                 one: _OneCustomer | None = None) -> Finding:
     rate, base = Fraction(t.hit, t.total), Fraction(rest_hit, rest_total)
     share = (rate - base) / rate
     head = (f"SKU {sku}: {t.hit} of {t.total} units sold in the window were refunded ({_pct(rate)}), against "
@@ -391,10 +483,22 @@ def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id:
         # Half-up to the cent, but never above the attributed money rounded down: each order's money is credited to
         # one SKU at most, so the figures together never exceed the money refunded (AEGIS round 2, item 2).
         amount = min(quantize_money(_decimal(t.value * share)), _cents_down(_decimal(t.value)))
+    customer = _customer_text(one, t.hit) if one is not None else ""
+    if one is not None and amount > 0:
+        # Customer matching: never above the figure worked without the largest refunding customer.
+        without = Decimal(0)
+        if one.still_outlier and 0 < one.value <= Fraction(MAX_MONEY):
+            without = min(quantize_money(_decimal(one.value * one.share)), _cents_down(_decimal(one.value)))
+        amount = min(amount, without)
     if amount <= 0:
         unattributed = _not_attributable_text(t, dollars=False)
-        if t.not_attributable:
+        if t.not_attributable or (one is not None and not one.still_outlier):
             nothing = ""
+        elif one is not None and t.value > 0:
+            nothing = " Without that customer the money refunded for these units gives no figure of a cent or more."
+        elif t.value == 0 and t.adjusted_orders:
+            nothing = (" After the order adjustments on their refunds (a fee or discrepancy the store kept, or "
+                       "another adjustment) were taken off the refund lines, no money is left to credit.")
         elif t.value > 0:
             # MUT-J-BUG-1: money was refunded, but the figure rounds below a cent; never say nothing was refunded.
             nothing = " The money refunded for these units gives a figure below one cent."
@@ -404,22 +508,32 @@ def _sku_finding(sku: str, t: _Tally, rest_hit: int, rest_total: int, client_id:
             client_id=client_id, agent_id=AGENT_ID, leak_category=LeakCategory.REFUND_ANOMALY,
             entity_type=EntityType.SKU, entity_id=entity_id_for(sku), customer_id="not-collected",
             cause_certainty=CauseCertainty.UNCERTAIN,
-            cause_description=head + " No dollar figure is given." + (unattributed or nothing),
-            evidence_class=EvidenceClass.UNKNOWN, methodology_id=METHOD_SKU, methodology=METHODOLOGY_SKU_NO_FIGURE)
+            cause_description=head + " No dollar figure is given." + (unattributed or nothing) + customer,
+            evidence_class=EvidenceClass.UNKNOWN, methodology_id=METHOD_SKU,
+            methodology=METHODOLOGY_SKU_NO_FIGURE if one is None else METHODOLOGY_SKU_NO_FIGURE_CUSTOMER)
     unattributed = _not_attributable_text(t, dollars=True)
     orders = f"{t.attributed_orders} order{'s' if t.attributed_orders != 1 else ''}"
-    cause = (f"{head} Est. ${format_money(amount)} of the refunds are above what the rest-of-store rate would give. "
-             f"Refunded for these units on {orders}, from the orders' refund lines (never shipping, tax or fees), "
-             f"at most the price paid: ${format_money(_cents_down(_decimal(t.value)))}."
-             f"{unattributed} Assumption: this SKU would refund at the rest of the store's rate. The cause (a defect, "
-             f"a misleading listing, sizing, abuse) is not in the order data.")
+    paid = f"at most the price paid: ${format_money(_cents_down(_decimal(t.value)))}.{unattributed}"
+    lead = (f"{head} Est. ${format_money(amount)} of the refunds are above what the rest-of-store rate would give. "
+            f"Refunded for these units on {orders}, from the orders' refund lines (never shipping, tax or fees), "
+            f"{paid}")
+    cause = (f"{lead}{_adjustments_text(t)}{customer} Assumption: this SKU would refund at the rest of the store's "
+             f"rate. The cause (a defect, a misleading listing, sizing, abuse) is not in the order data.")
+    if len(cause) > CAUSE_DESCRIPTION_MAX_CHARS:
+        # Only with the RQ-4 / customer disclosures on a long SKU and large counts: the same figures and
+        # disclosures in fewer words (the methodology states the refund-line rule).
+        cause = (f"{head} Est. ${format_money(amount)} of the refunds are above what the rest-of-store rate would "
+                 f"give. Refunded for these units on {orders}, {paid}{_adjustments_text(t, compact=True)}"
+                 f"{_customer_text(one, t.hit, compact=True) if one is not None else ''}"
+                 f" Assumes the rest-of-store rate; the cause is not in the order data.")
     return new_finding(
         client_id=client_id, agent_id=AGENT_ID, leak_category=LeakCategory.REFUND_ANOMALY,
         entity_type=EntityType.SKU, entity_id=entity_id_for(sku), customer_id="not-collected",
         cause_certainty=CauseCertainty.UNCERTAIN, cause_description=cause,
         recoverable_value=LabeledValue(amount_usd=amount, classification=ValueClassification.ATTRIBUTED,
                                        confidence=DecisionConfidence.LOW),
-        evidence_class=EvidenceClass.ESTIMATED, methodology_id=METHOD_SKU, methodology=METHODOLOGY_SKU)
+        evidence_class=EvidenceClass.ESTIMATED, methodology_id=METHOD_SKU,
+        methodology=METHODOLOGY_SKU if one is None else METHODOLOGY_SKU_CUSTOMER)
 
 
 # ---- R3: refunded-order rate per discount code ----------------------------------------------------------------

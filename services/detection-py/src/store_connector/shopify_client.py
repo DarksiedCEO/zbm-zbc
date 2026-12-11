@@ -91,6 +91,10 @@ class OrdersRead:
     # with it). When given up, the nodes read are a mix of both forms and the refund records must not be used.
     refund_form: bool = False
     refund_form_refused: Optional[str] = None
+    # Lane J customer matching (own switch, default off): the customer form was asked for and why it was given up,
+    # if it was. When given up, no record may carry a customer key (some pages were read without the id).
+    customer_form: bool = False
+    customer_form_refused: Optional[str] = None
 
 
 def _throttle_wait(cost: Optional[m.Cost]) -> float:
@@ -312,15 +316,22 @@ class ShopifySession:
         return data
 
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
-                    max_pages: int = 1000, refunds: bool = False) -> OrdersRead:
+                    max_pages: int = 1000, refunds: bool = False, customer: bool = False) -> OrdersRead:
         """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
 
         ``refunds`` (Lane J switch, default off): send ``ORDERS_QUERY_REFUNDS`` and parse ``OrderNodeRefunds``. If
         Shopify refuses it (a field name it does not know, a field it denies), answers in a shape the model does not
         accept, or finds it too costly even one order at a time, the same page is asked again with ``ORDERS_QUERY``
-        and so is every later page; ``refund_form_refused`` says why. Off, the requests are exactly today's."""
+        and so is every later page; ``refund_form_refused`` says why. Off, the requests are exactly today's.
+
+        ``customer`` (Lane J customer-matching switch, default off; only with ``refunds``): send
+        ``ORDERS_QUERY_REFUNDS_CUSTOMER`` (the refund form plus ``customer { id }``). If that is refused, unparsed or
+        too costly at one order per page, the same page is asked again with the refund form (``customer_form_refused``
+        says why), and the refund form keeps its own fallback to the plain query."""
         use_refunds = refunds
+        use_customer = refunds and customer
         refused: Optional[str] = None
+        customer_refused: Optional[str] = None
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -335,14 +346,26 @@ class ShopifySession:
         for _ in range(max_pages):
             self._check_alive()
             want = min(size, max_orders - len(orders))
-            query, model = ((m.ORDERS_QUERY_REFUNDS, m.OrdersDataRefunds) if use_refunds
-                            else (m.ORDERS_QUERY, m.OrdersData))
+            if use_customer:
+                query, model = m.ORDERS_QUERY_REFUNDS_CUSTOMER, m.OrdersDataRefundsCustomer
+            elif use_refunds:
+                query, model = m.ORDERS_QUERY_REFUNDS, m.OrdersDataRefunds
+            else:
+                query, model = m.ORDERS_QUERY, m.OrdersData
             try:
                 data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model, soft=use_refunds)
             except _FormRefused as e:
-                use_refunds, refused = False, e.reason
+                if use_customer:
+                    use_customer, customer_refused = False, e.reason.replace("refund_fields_", "customer_field_")
+                else:
+                    use_refunds, refused = False, e.reason
                 continue
             except _TooCostly:
+                if size == 1 and use_customer:
+                    use_customer, customer_refused = False, "customer_query_too_costly"
+                    size = m.ORDERS_PAGE_SIZE
+                    self.stats.page_size_final = size
+                    continue
                 if size == 1 and use_refunds:
                     use_refunds, refused = False, "refund_query_too_costly"
                     size = m.ORDERS_PAGE_SIZE
@@ -377,7 +400,8 @@ class ShopifySession:
             truncated = "max_pages"
         return OrdersRead(orders=orders, truncated_by=truncated, window_start=start, lookback_days=lookback_days,
                           lookback_limited_by_scope=limited, stats=self.stats, refund_form=refunds,
-                          refund_form_refused=refused)
+                          refund_form_refused=refused, customer_form=refunds and customer,
+                          customer_form_refused=customer_refused if refunds and customer else None)
 
 
 def check_scopes(granted: set) -> None:

@@ -54,11 +54,17 @@ ORDERS_QUERY = (
 # the refund check NOT COVERED (shopify_client.read_orders), never a figure from a wrong field.
 REFUNDS_PER_ORDER = 5
 REFUND_LINES_PER_REFUND = 25
+# RQ-4 (APPROVED BY ANDRE 2026-12-09, voice; amendment section "RQ-4"): each refund's order adjustments (a restocking
+# fee or refund discrepancy the store kept, or another adjustment outside the refund lines), only their amount. Field
+# names, shape and sign UNVERIFIED (docs check D8-D10): a refusal or an unparsed answer falls back exactly as above.
+ORDER_ADJUSTMENTS_PER_REFUND = 10
 _REFUND_FIELDS = (
     "totalPriceSet { shopMoney { amount currencyCode } } "
     f"refunds(first: {REFUNDS_PER_ORDER}) {{ "
     f"refundLineItems(first: {REFUND_LINES_PER_REFUND}) {{ pageInfo {{ hasNextPage }} "
-    "nodes { lineItem { id } subtotalSet { shopMoney { amount currencyCode } } } } } "
+    "nodes { lineItem { id } subtotalSet { shopMoney { amount currencyCode } } } } "
+    f"orderAdjustments(first: {ORDER_ADJUSTMENTS_PER_REFUND}) {{ pageInfo {{ hasNextPage }} "
+    "nodes { amountSet { shopMoney { amount currencyCode } } } } } "
 )
 _ORDER_NODE_HEAD = "nodes { legacyResourceId createdAt "
 _LINE_NODE_HEAD = "nodes { sku quantity "
@@ -66,6 +72,15 @@ if ORDERS_QUERY.count(_ORDER_NODE_HEAD) != 1 or ORDERS_QUERY.count(_LINE_NODE_HE
     raise RuntimeError("ORDERS_QUERY no longer has exactly one order node and one line item node selection")
 ORDERS_QUERY_REFUNDS = (ORDERS_QUERY.replace(_ORDER_NODE_HEAD, _ORDER_NODE_HEAD + _REFUND_FIELDS, 1)
                         .replace(_LINE_NODE_HEAD, "nodes { id sku quantity ", 1))
+
+# Customer identity for same-customer matching (APPROVED BY ANDRE 2026-12-09, day brief Dec 11: Order.customer.id
+# ONLY, read-only, own switch RR_STORE_REFUND_CUSTOMER_MATCH_ENABLED default OFF). Sent INSTEAD of ORDERS_QUERY_REFUNDS
+# only when both the refund switch and the customer switch are on; off, the request bodies are exactly the ones
+# without it. The id is turned into a keyed HMAC-SHA-256 in store_connector.refunds and never kept or shown readable.
+# "customer" stays in FORBIDDEN_FIELDS: this is the one query allowed to name it, and only as ``customer { id }``.
+CUSTOMER_ID_SELECTION = "customer { id } "
+ORDERS_QUERY_REFUNDS_CUSTOMER = ORDERS_QUERY_REFUNDS.replace(_ORDER_NODE_HEAD,
+                                                             _ORDER_NODE_HEAD + CUSTOMER_ID_SELECTION, 1)
 
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
 FORBIDDEN_FIELDS = ("email", "phone", "customer", "billingAddress", "shippingAddress", "displayAddress", "firstName",
@@ -199,8 +214,21 @@ class RefundLineItems(_Node):
     nodes: list[RefundLineItemNode] = Field(max_length=REFUND_LINES_PER_REFUND)
 
 
+class OrderAdjustmentNode(_Node):
+    """One order adjustment of a refund: only its amount (RQ-4; sign and meaning UNVERIFIED, so the connector uses
+    its absolute value, which can only lower what a SKU is credited)."""
+
+    amountSet: MoneyBag
+
+
+class OrderAdjustments(_Node):
+    pageInfo: HasNext
+    nodes: list[OrderAdjustmentNode] = Field(max_length=ORDER_ADJUSTMENTS_PER_REFUND)
+
+
 class RefundNode(_Node):
     refundLineItems: RefundLineItems
+    orderAdjustments: OrderAdjustments
 
 
 class OrderNodeRefunds(OrderNode):
@@ -209,6 +237,19 @@ class OrderNodeRefunds(OrderNode):
     lineItems: LineItemsWithId
     totalPriceSet: MoneyBag
     refunds: list[RefundNode] = Field(max_length=REFUNDS_PER_ORDER)
+
+
+class CustomerRef(_Node):
+    """The order's customer, as ORDERS_QUERY_REFUNDS_CUSTOMER asks for it: the id and nothing else (any other field
+    in the answer is refused by extra="forbid")."""
+
+    id: str = Field(pattern=r"^gid://shopify/Customer/[0-9]{1,20}$")
+
+
+class OrderNodeRefundsCustomer(OrderNodeRefunds):
+    """An order read with ORDERS_QUERY_REFUNDS_CUSTOMER. ``customer`` must be in the answer; null is a guest order."""
+
+    customer: Optional[CustomerRef]
 
 
 class OrdersPageInfo(_Node):
@@ -234,6 +275,17 @@ class OrdersDataRefunds(_Node):
     """The answer to ORDERS_QUERY_REFUNDS."""
 
     orders: OrdersConnectionRefunds
+
+
+class OrdersConnectionRefundsCustomer(_Node):
+    pageInfo: OrdersPageInfo
+    nodes: list[OrderNodeRefundsCustomer] = Field(max_length=250)
+
+
+class OrdersDataRefundsCustomer(_Node):
+    """The answer to ORDERS_QUERY_REFUNDS_CUSTOMER."""
+
+    orders: OrdersConnectionRefundsCustomer
 
 
 class AccessScope(_Node):

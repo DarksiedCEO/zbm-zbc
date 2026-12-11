@@ -10,10 +10,17 @@ POST /stores/sync {client_id}                          detection-py api.py store
   -> StoreService.sync -> _sync_locked                 store_connector/service.py (all ADR 0020 gates unchanged)
      -> ShopifySession.read_orders                     switch off: main's ORDERS_QUERY, byte-identical. Switch on
                                                        (Dec 9 2026 amendment): ORDERS_QUERY_REFUNDS (+ order total,
-                                                       refund lines); same scopes. Refused / unparsed / too costly ->
-                                                       same page again with ORDERS_QUERY, check NOT COVERED
+                                                       refund lines, Dec 11: refunds' orderAdjustments amounts);
+                                                       same scopes. Refused / unparsed / too costly ->
+                                                       same page again with ORDERS_QUERY, check NOT COVERED.
+                                                       Customer switch also on (RR_STORE_REFUND_CUSTOMER_MATCH_
+                                                       ENABLED=1 + RR_STORE_CUSTOMER_MATCH_KEY): ORDERS_QUERY_
+                                                       REFUNDS_CUSTOMER (+ customer { id }); refused / unparsed /
+                                                       too costly -> same page with ORDERS_QUERY_REFUNDS, no keys
      -> translate(read.orders)                         orders for the order agents (unchanged)
-     -> translate_refunds(read.orders)                 store_connector/refunds.py, ONLY when the switch is on
+     -> translate_refunds(read.orders)                 store_connector/refunds.py, ONLY when the switch is on;
+                                                       adjustments taken off refund lines; customer id -> keyed
+                                                       HMAC customer_key (customer switch only), id dropped
      -> _build: snapshot["refunds"], coverage["refunds"], coverage.agents["refund-anomalies-v1"]
      -> ledger rr_store_read_completed                 payload gains "refunds" counts (no per-order data)
   storage: the in-memory snapshot per client (no disk; dropped on restart, on deregistration, when stale)
