@@ -78,7 +78,8 @@ METHOD_AUTH_NET = (
 )
 METHOD_AUTH_MAYBE_PAID = (
     "fp_auth_maybe_paid",
-    "Estimated: the same arithmetic as fp_auth_uncaptured, but a paid or partly paid order that shares an item with "
+    "Estimated: the same arithmetic as fp_auth_uncaptured, but a paid or partly paid order (a cancelled one that the "
+    "store still marks paid counts: its money was not refunded) that shares an item with "
     "this purchase was placed within the grouping window, so this authorization may already be paid for (capturing it "
     "would charge the customer twice) or may be another customer's order; no customer is read, so it cannot be told. "
     "Check before capturing.",

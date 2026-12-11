@@ -354,6 +354,12 @@ def _payment_lines(pc: dict | None) -> list[str]:
                      "another customer's purchase"
                      + (f": up to {auths} uncaptured authorization{'s' if auths != 1 else ''} among them may still "
                         "be capturable." if auths else "."))
+    # p16 (Andre's ruling for Lane I): cancelled orders still marked paid count as orders in which money moved.
+    if n(pc.get("cancelled_still_paid")):
+        k = n(pc.get("cancelled_still_paid"))
+        lines.append(f"- {k} cancelled order{'s' if k != 1 else ''} that Shopify still marks paid (not refunded) "
+                     "counted as orders in which money moved: an authorization sharing an item with one inside the "
+                     "grouping window gets an estimated figure, never an observed one. They complete no attempt.")
     # AEGIS r2 item 2: an unpaid order the check could not read is disclosed, never silently dropped.
     left_out = pc.get("left_out") if isinstance(pc.get("left_out"), dict) else {}
     unread = {k: n(left_out.get(k)) for k in UNREAD_PAYMENT_REASONS if n(left_out.get(k))}

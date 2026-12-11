@@ -15,7 +15,7 @@ built; whether it ships is Andre's call (question Q-I2 in `/home/claude/briefs/f
 |---|---|
 | `legacyResourceId` | the order's id, `shopify-order-<id>` (the same id the other order checks use) |
 | `createdAt` | the order's age at the store read |
-| `cancelledAt` | cancelled orders are left out |
+| `cancelledAt` | cancelled orders are left out of the records; a cancelled order Shopify still marks paid still counts as an order in which money moved (p16) |
 | `test` | test orders are left out |
 | `currencyCode` | non-USD orders are left out (as everywhere in Revenue Recovery) |
 | `displayFinancialStatus` | the payment state: `AUTHORIZED`, `PENDING`, `PARTIALLY_PAID`, `EXPIRED`, `VOIDED` are checked; `PAID`, `PARTIALLY_REFUNDED`, `REFUNDED` mark a completed purchase (re-order matching) |
@@ -48,8 +48,8 @@ state (`zbm_schema/payments.py`, `OrderPaymentState`). Nothing about a person is
   (`zbm_schema.payments.UNKNOWN_ITEM_KEY`): such an item cannot be compared, so it may be any item (AEGIS round 3,
   F1). No item text is kept; keys are pseudonymous, not secret (skus are guessable).
 - `shared_item_paid_at` (AEGIS round 3, F2): the `createdAt` of the order nearest in time to this one, before or
-  after it, **in which money moved** (`PAID`, `PARTIALLY_REFUNDED`, `PARTIALLY_PAID`; first copies, not test, not
-  cancelled, any currency; never the order itself) and that **may share an item** with it: a shared sku key, or the
+  after it, **in which money moved** (`PAID`, `PARTIALLY_REFUNDED`, `PARTIALLY_PAID`; first copies, not test,
+  cancelled or not, any currency; never the order itself) and that **may share an item** with it: a shared sku key, or the
   unknown-item key on either side, or a paid order whose items cannot be read (no signature) which may share any item.
   Null when there is none. A fully `REFUNDED` order is not one (the money went back).
 
@@ -218,6 +218,7 @@ year (an open authorization is a state at the read, not a rate over the window),
 |---|---|
 | Test order (`test: true`) | left out, counted `test_order` |
 | Cancelled order (`cancelledAt` set) | left out, counted `cancelled` |
+| Cancelled order Shopify still marks `PAID` / `PARTIALLY_REFUNDED` / `PARTIALLY_PAID` (not refunded) | counts as an order in which money moved (Andre's ruling for Lane I, AEGIS probe p16): an authorization sharing an item with it inside the window is ESTIMATED "maybe paid", never OBSERVED. It completes no attempt (no finding is hidden by it). Counted in `coverage.payments.cancelled_still_paid` (absent at 0) and disclosed in the report |
 | Refunded / partly refunded | those statuses are not checked; an `authorized` order with a refund recorded gets no figure (`refunded`). A fully `REFUNDED` re-order completes nothing (the failure stands); `PARTIALLY_REFUNDED` completes its intent |
 | Customer retried the same cart (two uncaptured authorizations, or an authorization then a pending re-order) | one purchase intent, one finding; the figure is the largest still-capturable authorization (one cart), the other attempts are named as evidence |
 | Customer re-ordered the same items and paid after the failure (within the grouping window, 7 days by default) | the paid order completes the one attempt nearest before it (disclosed in the report); another capturable authorization of the intent keeps an ESTIMATED figure |

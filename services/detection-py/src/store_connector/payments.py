@@ -37,6 +37,8 @@ COMPLETED_STATES = frozenset({"PAID", "PARTIALLY_REFUNDED"})
 # Orders in which money moved (AEGIS r3 F2, Andre's ruling Dec 9 2026): one of these sharing an item with an attempt
 # inside the grouping window may have paid for it, so that attempt's figure is ESTIMATED, never OBSERVED. A partly
 # paid order collected some money (AEGIS r3 review: a partly paid retry). A fully REFUNDED order gave it back.
+# A CANCELLED order in one of these states counts too (Andre's ruling for Lane I, p16): Shopify still marks it paid,
+# so the money was not given back.
 MONEY_MOVED_STATES = COMPLETED_STATES | {"PARTIALLY_PAID"}
 # A paid order is matched to an attempt created at most this long before it: the widest grouping window any rule
 # gives. The check counts the match only inside the request's own grouping window (AEGIS r3 F3; matching within the
@@ -159,6 +161,14 @@ def _counted(n, i: int, first: set[int]) -> bool:
     return i in first and not n.test and n.cancelledAt is None
 
 
+def _moved_money(n, i: int, first: set[int]) -> bool:
+    """A first copy, not a test, in MONEY_MOVED_STATES, cancelled or not (Andre's ruling, Dec 9 2026; AEGIS probe p16):
+    a cancelled order Shopify still marks paid kept money that was never refunded, so it may have paid for an attempt
+    that shares an item. It lowers such an attempt's class (never raises one); it still completes nothing
+    (_paid_by_signature keeps cancelled orders out), so no finding is hidden by it."""
+    return i in first and not n.test and (n.displayFinancialStatus or "") in MONEY_MOVED_STATES
+
+
 def _paid_by_signature(nodes: list, first: set[int]) -> dict[Signature, list[_Attempt]]:
     """Paid orders (PAID or PARTIALLY_REFUNDED; first copies, not test, not cancelled, any currency) per signature.
     A fully REFUNDED order is not one: the money went back (AEGIS r1 item 3c)."""
@@ -173,16 +183,18 @@ def _paid_by_signature(nodes: list, first: set[int]) -> dict[Signature, list[_At
 
 
 class _MoneyMoved:
-    """The orders in which money moved (MONEY_MOVED_STATES; first copies, not test, not cancelled, any currency),
+    """The orders in which money moved (MONEY_MOVED_STATES; first copies, not test, cancelled or not, any currency),
     indexed by sku key, for "the nearest one that may share an item with this attempt" (AEGIS r3 F2). An order whose
     items cannot be read (no signature: lines past one page, an unreadable price) may share any item."""
 
     def __init__(self, nodes: list, first: set[int]):
         by_key: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
         everyone: list[tuple[datetime, str]] = []
+        self.cancelled = 0           # cancelled orders still marked paid that were counted (disclosed)
         for i, n in enumerate(nodes):
-            if not _counted(n, i, first) or (n.displayFinancialStatus or "") not in MONEY_MOVED_STATES:
+            if not _moved_money(n, i, first):
                 continue
+            self.cancelled += n.cancelledAt is not None
             sig = _signature(n)
             keys = _items_keys(sig)[1] if sig is not None else [UNKNOWN_ITEM_KEY]
             entry = (n.createdAt, n.legacyResourceId)
@@ -295,7 +307,8 @@ def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
             left_out["schema_refused"] += 1      # one order the record cannot hold never fails the whole read
             continue
         built.append((record, sig))
-    records = _complete(built, _paid_by_signature(nodes, first), _MoneyMoved(nodes, first))
+    moved = _MoneyMoved(nodes, first)
+    records = _complete(built, _paid_by_signature(nodes, first), moved)
     by_status = Counter(r.financial_status.value for r in records)
     counts = {
         "orders_checked": len(records),
@@ -308,4 +321,8 @@ def translate_payments(nodes: list) -> tuple[list[OrderPaymentState], dict]:
         "matched_to_paid": dict(sorted(Counter(r.financial_status.value for r in records
                                                if r.intent_role == IntentRole.COMPLETED_BY_PAID).items())),
     }
+    if moved.cancelled:
+        # p16 (Andre's ruling): cancelled orders Shopify still marks paid were counted as orders in which money moved
+        # (they can lower a sharing attempt to ESTIMATED, never complete one). Disclosed in the report; absent at 0.
+        counts["cancelled_still_paid"] = moved.cancelled
     return records, counts
