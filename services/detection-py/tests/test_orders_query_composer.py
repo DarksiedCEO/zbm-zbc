@@ -98,6 +98,17 @@ def test_every_anchor_is_found_exactly_once_in_main():
         assert 0 <= a.offset <= len(a.needle)
 
 
+def test_anchor_positions_refuse_a_text_where_an_anchor_is_missing_or_repeated():
+    pos = oq.anchor_positions(m.ORDERS_QUERY)
+    for name, a in oq.ANCHORS.items():
+        assert pos[name] == m.ORDERS_QUERY.index(a.needle) + a.offset
+        with pytest.raises(RuntimeError, match=name):
+            oq.anchor_positions(m.ORDERS_QUERY.replace(a.needle, "", 1))
+        with pytest.raises(RuntimeError, match=name):
+            oq.anchor_positions(m.ORDERS_QUERY + " " + a.needle)
+    assert pos["order_head"] < pos["after_financial_status"] < pos["line_head"]
+
+
 # ---- determinism and refusals (C1) -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("subset", ALL_SUBSETS, ids=_label)
@@ -182,6 +193,7 @@ def _main_probe_store() -> list:
 
 
 def _raw_bodies(tmp_path, nodes, *, rules: bool = False, **switches) -> tuple[list[bytes], FakeShopify]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     fake = ComposedShopify(orders=nodes)
     entry = conn("acme", "acme-store", write_secret(tmp_path, "t", TOKEN))
     if rules:
@@ -406,3 +418,19 @@ def test_every_service_switch_combination_sends_exactly_its_composed_form(tmp_pa
     blob = b"".join(raw)
     assert (b"customer" in blob) == (payments and customer)
     assert (b"shippingLines" in blob) == (ship and rules)
+
+
+@pytest.mark.parametrize("bad", ["false", 0, 1, None, ""])
+@pytest.mark.parametrize("which", ["shipping_fee", "with_customer"])
+def test_read_orders_refuses_a_non_boolean_switch_before_any_orders_request(bad, which):
+    from store_connector.config import Secret
+    from store_connector.shopify_client import ShopifySession
+    fake = ComposedShopify(orders=_main_probe_store())
+    s = ShopifySession("acme-store", deadline_s=30.0, transport=fake.transport, monotonic=Clock().monotonic,
+                       sleep=Clock().sleep)
+    s.use_static_token(Secret(TOKEN))
+    s.preflight()
+    before = len(fake.raw)
+    with pytest.raises(TypeError):
+        s.read_orders(now=NOW, lookback_days=30, max_orders=50, max_cost_points=10000.0, **{which: bad})
+    assert len(fake.raw) == before

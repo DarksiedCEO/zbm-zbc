@@ -14,35 +14,17 @@ from typing import Any, Literal, Optional, Union
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+# The orders query and its page sizes live in orders_query.py (the ONE composed query, Andre Dec 9 2026; contract
+# docs/rr/contracts/orders-query.md). ORDERS_QUERY there is main's text, unchanged (a test pins its SHA-256).
+from .orders_query import (CUSTOMER_ID, CUSTOMER_ID_SELECTION, DISCOUNT_APPLICATIONS_PER_ORDER,  # noqa: F401
+                           LINE_ITEMS_PER_ORDER, ORDERS_PAGE_SIZE, ORDERS_QUERY, SELECTIONS, SHIPPING_FEE,
+                           SHIPPING_LINES_PER_ORDER, compose, group_set, selections_for)
+
 API_VERSION = "2026-10"          # ADR 0020 S4: "Latest stable" on Oct 24 2026; supported at least 12 months
 
 PREFLIGHT_QUERY = (
     "query RrPreflight { shop { currencyCode myshopifyDomain } "
     "currentAppInstallation { accessScopes { handle } } }"
-)
-
-# Page sizes: ORDERS_PAGE_SIZE is the starting size and is halved (down to 1) when Shopify refuses the requested
-# cost (S6: a single query may not exceed 1,000 points). The nested caps are the schema's own per-order limits
-# (zbm_schema.limits): an order with more line items or discount applications than these is excluded, never cut.
-ORDERS_PAGE_SIZE = 10
-LINE_ITEMS_PER_ORDER = 50
-DISCOUNT_APPLICATIONS_PER_ORDER = 10
-
-ORDERS_QUERY = (
-    "query RrOrders($first: Int!, $after: String, $q: String!) { "
-    "orders(first: $first, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) { "
-    "pageInfo { hasNextPage endCursor } "
-    "nodes { legacyResourceId createdAt cancelledAt test currencyCode displayFinancialStatus "
-    "edited totalRefundedSet { shopMoney { amount currencyCode } } "
-    "totalDiscountsSet { shopMoney { amount currencyCode } } "
-    f"discountApplications(first: {DISCOUNT_APPLICATIONS_PER_ORDER}) {{ pageInfo {{ hasNextPage }} "
-    "nodes { __typename index allocationMethod targetSelection targetType "
-    "value { __typename ... on MoneyV2 { amount currencyCode } ... on PricingPercentageValue { percentage } } "
-    "... on DiscountCodeApplication { code } } } "
-    f"lineItems(first: {LINE_ITEMS_PER_ORDER}) {{ pageInfo {{ hasNextPage }} "
-    "nodes { sku quantity currentQuantity originalUnitPriceSet { shopMoney { amount currencyCode } } "
-    "discountAllocations { allocatedAmountSet { shopMoney { amount currencyCode } } "
-    "discountApplication { index } } } } } } }"
 )
 
 # ---- catalog and navigation (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED; off unless switched on) ----
@@ -79,39 +61,18 @@ MENUS_QUERY = (
 
 CATALOG_QUERIES = (PRODUCTS_QUERY, COLLECTIONS_QUERY, MENUS_QUERY)
 
+# The per-lane forms, each now built by the one composer (orders_query.compose) from the groups that are on. The
+# names stay for the code and tests that use them; the bytes are what they were (tests pin each SHA-256).
 # Lane N (docs/rr/shipping-and-fee-leaks.md; PROPOSED docs/adr/0020-amendment-draft-shipping-fee-fields.md): sent
-# INSTEAD of ORDERS_QUERY only when detection-py runs with RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1. It is
-# ORDERS_QUERY with three more selections per order; ORDERS_QUERY itself is unchanged (a test pins its SHA-256).
-# Field names unverified: needs a docs check (no web access on Dec 8-9 2026); a wrong one fails closed.
-SHIPPING_LINES_PER_ORDER = 5
-_SHIP_FEE_FIELDS = (
-    "presentmentCurrencyCode "
-    "totalPriceSet { shopMoney { amount currencyCode } presentmentMoney { amount currencyCode } } "
-    f"shippingLines(first: {SHIPPING_LINES_PER_ORDER}) {{ pageInfo {{ hasNextPage }} "
-    "nodes { code originalPriceSet { shopMoney { amount currencyCode } } "
-    "discountedPriceSet { shopMoney { amount currencyCode } } } } "
-)
-_ORDER_NODE_HEAD = "nodes { legacyResourceId createdAt "
-if ORDERS_QUERY.count(_ORDER_NODE_HEAD) != 1:
-    raise RuntimeError("ORDERS_QUERY no longer has exactly one order node selection")
-ORDERS_QUERY_SHIPPING_FEE = ORDERS_QUERY.replace(_ORDER_NODE_HEAD, _ORDER_NODE_HEAD + _SHIP_FEE_FIELDS, 1)
-
-# Lane I customer matching (Andre's approval, Dec 9 2026): the SAME orders query plus ``customer { id }`` and nothing
-# else, sent only when the payment checks AND their customer-matching switch are on (service.py). Off, ORDERS_QUERY is
-# sent, byte for byte as before. The id is compared at the read only (store_connector/payments.py) and never kept.
-# Field shape (Order.customer: Customer, nullable; Customer.id: ID, a "gid://shopify/Customer/<n>" global id) and the
-# protected-customer-data access it needs: unverified, needs a docs check.
-CUSTOMER_ID_SELECTION = "customer { id } "
-ORDERS_QUERY_WITH_CUSTOMER = ORDERS_QUERY.replace("displayFinancialStatus ",
-                                                  "displayFinancialStatus " + CUSTOMER_ID_SELECTION, 1)
-assert ORDERS_QUERY_WITH_CUSTOMER.count(CUSTOMER_ID_SELECTION) == 1
-
-# Integration-7 (Lane N x Lane I): both switches on -> the shipping-fee query plus the same ``customer { id }`` and
-# nothing else. Either switch off, the query sent is exactly that lane's own (ORDERS_QUERY_SHIPPING_FEE or
-# ORDERS_QUERY_WITH_CUSTOMER). A refused customer form falls back to ORDERS_QUERY_SHIPPING_FEE (shopify_client).
-ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER = ORDERS_QUERY_SHIPPING_FEE.replace(
-    "displayFinancialStatus ", "displayFinancialStatus " + CUSTOMER_ID_SELECTION, 1)
-assert ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER.count(CUSTOMER_ID_SELECTION) == 1
+# only with RR_STORE_SHIPPING_FEE_CHECKS_ENABLED=1 and a configured rule. Field names unverified (open item OQ-N).
+ORDERS_QUERY_SHIPPING_FEE = compose({SHIPPING_FEE})
+_SHIP_FEE_FIELDS = "".join(SELECTIONS[k].text for k in selections_for({SHIPPING_FEE}))   # Lane N's added text
+# Lane I customer matching (Andre's approval, Dec 9 2026): ORDERS_QUERY plus ``customer { id }`` and nothing else,
+# sent only when the payment checks AND their customer-matching switch are on (service.py). The id is compared at
+# the read only (store_connector/payments.py) and never kept. Field shape and access: unverified (D11, D12).
+ORDERS_QUERY_WITH_CUSTOMER = compose({CUSTOMER_ID})
+# Integration-7 (Lane N x Lane I): both on. A refused customer form falls back to ORDERS_QUERY_SHIPPING_FEE.
+ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER = compose({SHIPPING_FEE, CUSTOMER_ID})
 
 # Fields the connector must never request (protected customer data level 2 and identifying order fields).
 FORBIDDEN_FIELDS = ("email", "phone", "customer", "billingAddress", "shippingAddress", "displayAddress", "firstName",
@@ -308,6 +269,28 @@ class OrdersDataShipFeeWithCustomer(_Node):
     """The answer to ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER."""
 
     orders: OrdersConnectionShipFeeWithCustomer
+
+
+# The response model of each WIRED composed form (orders_query.GROUPS[...].wired). The existing classes are kept, so
+# every lane's isinstance checks (shipping_fee.py) and parsing are what they were. A group declared for a lane that
+# is not merged on this branch (Lane J's ``refunds``) has no model here: asking for it is refused, never guessed.
+_ORDERS_MODELS = {
+    frozenset(): OrdersData,
+    frozenset({SHIPPING_FEE}): OrdersDataShipFee,
+    frozenset({CUSTOMER_ID}): OrdersDataWithCustomer,
+    frozenset({SHIPPING_FEE, CUSTOMER_ID}): OrdersDataShipFeeWithCustomer,
+}
+
+
+def orders_form(groups) -> tuple:
+    """(query text, response model) for the enabled ``groups``. TypeError / ValueError as ``compose``; LookupError for
+    a combination with a group that is not wired on this branch."""
+    on = group_set(groups)
+    model = _ORDERS_MODELS.get(on)
+    if model is None:
+        raise LookupError("orders query group not wired on this branch: " + ", ".join(sorted(on - {SHIPPING_FEE,
+                                                                                                CUSTOMER_ID})))
+    return compose(on), model
 
 
 class AccessScope(_Node):
