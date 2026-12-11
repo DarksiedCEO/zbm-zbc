@@ -586,6 +586,33 @@ func TestW5_ResendsStopAtTheReserve(t *testing.T) {
 	rig.assertAbortIsTheBudget(t)
 }
 
+// N14: a re-check sent again for a refused fix that fails without a closed code (500) stops the run, names the fix
+// and records nothing for it: the failure is never written as the fix's outcome.
+func TestW5_AFailedResendStopsTheRunAndIsNotRecorded(t *testing.T) {
+	rig := newW5Rig(t)
+	acme := rig.tenant(t, "acme", 2)
+	rig.det.mu.Lock()
+	rig.det.recheckStatus = http.StatusConflict
+	rig.det.mu.Unlock()
+	rig.mustRun(t, acme, "refused run")
+	items, comp := rig.count("rr_recheck_run_item"), rig.count("rr_recheck_run_completed")
+	rig.det.mu.Lock()
+	rig.det.recheckStatus = http.StatusInternalServerError
+	rig.det.mu.Unlock()
+	_, err := rig.run(context.Background(), t, acme)
+	var re *orchestrator.RequestError
+	if err == nil || errors.As(err, &re) {
+		t.Fatalf("answer = %v, want the re-check failure", err)
+	}
+	if msg := orchestrator.PublicMessage(err); !strings.Contains(msg, "re-check of "+acme.plans[0]) {
+		t.Errorf("answer %q does not name the fix whose re-check failed", msg)
+	}
+	if rig.count("rr_recheck_run_item") != items || rig.count("rr_recheck_run_completed") != comp {
+		t.Errorf("a failed re-send wrote an item (%d -> %d) or a completed event", items,
+			rig.count("rr_recheck_run_item"))
+	}
+}
+
 // A phase-1 stop says truthfully how many fixes with no outcome a re-run will take first, and the re-run does.
 func TestW5_PhaseOneStopCountsAreTruthful(t *testing.T) {
 	rig := newW5Rig(t)
