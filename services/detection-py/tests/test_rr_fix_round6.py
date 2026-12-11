@@ -169,9 +169,13 @@ def test_r2_get_after_restart_before_the_store_synced_is_409_not_synced_like_app
 # ---- R3 (C3): one overall deadline per ledger call, and no global lock across the network ------------------------
 
 class _Faulty(BaseHTTPRequestHandler):
+    """A local ledger fault server. Every wait ends when the fixture stops (``stop``), so no handler thread outlives
+    the test (a handler still writing at interpreter shutdown aborts the process: census run 48881285654 shard 7)."""
+
     protocol_version = "HTTP/1.1"
     mode = "ok"
     gap = 0.3
+    stop: threading.Event
 
     def log_message(self, *a):
         pass
@@ -179,9 +183,11 @@ class _Faulty(BaseHTTPRequestHandler):
     def _drip(self, data: bytes) -> None:
         try:
             for b in data:
+                if self.stop.is_set():
+                    return
                 self.wfile.write(bytes([b]))
                 self.wfile.flush()
-                time.sleep(self.gap)
+                self.stop.wait(self.gap)
         except OSError:
             pass
 
@@ -189,8 +195,8 @@ class _Faulty(BaseHTTPRequestHandler):
         if self.mode == "drip_headers":
             head = f"HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
             return self._drip(head.encode() + body)
-        if self.mode == "hang":
-            time.sleep(5)
+        if self.mode == "hang" and self.stop.wait(5):
+            return
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -210,13 +216,18 @@ class _Faulty(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def faulty():
-    handler = type("H", (_Faulty,), {})
+    stop = threading.Event()
+    handler = type("H", (_Faulty,), {"stop": stop})
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv.daemon_threads, srv.block_on_close = False, True          # server_close joins every handler thread
+    srv.handle_error = lambda request, client_address: None       # a client that hung up is expected here
+    loop = threading.Thread(target=srv.serve_forever)
+    loop.start()
     yield handler, f"http://127.0.0.1:{srv.server_address[1]}"
+    stop.set()
     srv.shutdown()
     srv.server_close()
+    loop.join(5)
 
 
 @pytest.mark.parametrize("mode", ["drip_body", "drip_headers", "hang"])
