@@ -19,8 +19,12 @@ POST /stores/sync {client_id}                          detection-py api.py store
                                                        too costly -> same page with ORDERS_QUERY_REFUNDS, no keys
      -> translate(read.orders)                         orders for the order agents (unchanged)
      -> translate_refunds(read.orders)                 store_connector/refunds.py, ONLY when the switch is on;
-                                                       adjustments taken off refund lines; customer id -> keyed
-                                                       HMAC customer_key (customer switch only), id dropped
+                                                       adjustments taken off refund lines; per-line amounts written
+                                                       only as zbm_schema accepts them (<= the record's adjustments,
+                                                       refunded lines only; else "not recorded", order kept);
+                                                       read-but-beyond-range orders counted apart (leak-44);
+                                                       customer id -> keyed HMAC customer_key (customer switch
+                                                       only), id dropped
      -> _build: snapshot["refunds"], coverage["refunds"], coverage.agents["refund-anomalies-v1"]
      -> ledger rr_store_read_completed                 payload gains "refunds" counts (no per-order data)
   storage: the in-memory snapshot per client (no disk; dropped on restart, on deregistration, when stale)
@@ -35,7 +39,9 @@ POST /revenue-recovery/scan?client_id=...              orchestrator-go (the real
 POST /agents/refund-anomalies/detect                   api.py detect_refund_anomalies (bearer token; no side effect)
      {client_id, refunds: snapshot.refunds (<= 1000), rules?}
   -> RefundAnomaliesRequest                            body limit computed from the model (request_limits); two
-                                                       different records under one order_id -> 422
+                                                       different records under one order_id -> 422; a per-line
+                                                       adjustment above its record's adjustments or on an
+                                                       unrefunded line -> 422 (zbm_schema/refunds.py, leak-44)
   -> _run_agent(refund_anomalies.detect, group "store") agents/refund_anomalies.py: R1-R4 over the whole batch
   -> findings (leak_category refund_anomaly; entity order | sku | discount_code; evidence ESTIMATED (R1, R2) or
      UNKNOWN (R3, R4); this check makes no OBSERVED figure since AEGIS fix round 1)
@@ -60,6 +66,7 @@ rr_report.build_report(scan) / render_markdown         rr_report.py: "Refund ano
 | Refund form of the read, its fallback to ORDERS_QUERY (NOT COVERED), per-line attribution (AEGIS r3 P13 grids and e2e, P14 fuzz), R2 order total (p2 / p10 grids), switch-off query = main's (SHA-256 pinned) | `services/detection-py/tests/test_lane_j_refund_lines.py` (Dec 9 2026) |
 | Worst-case legal batch fits the route's computed body limit | `services/detection-py/tests/test_body_limits.py` (a `refunds` worst-case item added) |
 | orchestrator-go scan route -> snapshot -> refund-anomalies route -> ledger (sku and discount_code entities accepted) | `services/orchestrator-go/cmd/orchestrator/store_refunds_scan_test.go` (fake detection-py) |
+| AEGIS @d8dbb47 fix round 3: customer tie-break gives the lowest figure (property test + direction shapes), per-line adjustments checked against the record, beyond-range coverage count, cause-length margin, mutation kills | `services/detection-py/tests/test_lane_j_leak44.py` (eng-leak-44, Dec 11 2026) |
 
 Not run: orchestrator-go against a live detection-py process (each side is tested against a fake of the other), and
 anything against a real Shopify store (none is in scope tonight).

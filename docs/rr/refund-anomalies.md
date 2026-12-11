@@ -44,7 +44,7 @@ Added by `ORDERS_QUERY_REFUNDS` (the amendment; field names **UNVERIFIED**, docs
 | `refund_lines_read` | true only when every refund line of the order was read and used: fewer than 5 refunds (`refunds(first: 5)`), no refund line page cut (`refundLineItems(first: 25)`), no order adjustment page cut (`orderAdjustments(first: 10)`), each amount in USD and whole cents, each refund line naming one of the order's lines (ids unique), and the order's lines complete. Otherwise false and no line carries the amount (never a partial sum). |
 | (RQ-4, Dec 11 2026) `lines[].refunded_subtotal_usd` is net of adjustments | per refund, the absolute amounts of `refunds[].orderAdjustments[].amountSet.shopMoney` are taken off **every** refund line of that refund, each floored at $0.00, before the sum above |
 | `refund_adjustments_usd` | the adjustments so taken off (refunds with at least one refund line), disclosure only; absent when none |
-| (AEGIS p61, Dec 11 2026) `refund_adjustment_lines` | per line that adjustments took money off: `{"line": index, "usd": amount}`, the amount the $0.00 floor let them take (`min(refund line subtotal, that refund's adjustments)`, summed over refunds); ascending, at most 4 lines (the detect route's approved 40 MiB body limit holds no more). Present (possibly empty) with `refund_adjustments_usd`; absent when more than 4 lines bore adjustments (each SKU's finding then says the amount off its lines was not recorded). An order whose refund-line, adjustment or per-line sums exceed the money range has its refund lines marked unusable (`refund_lines_read` false: no money, disclosed), never refused. |
+| (AEGIS p61, Dec 11 2026) `refund_adjustment_lines` | per line that adjustments took money off: `{"line": index, "usd": amount}`, the amount the $0.00 floor let them take (`min(refund line subtotal, that refund's adjustments)`, summed over refunds); ascending, at most 4 lines (the detect route's approved 40 MiB body limit holds no more). Present (possibly empty) with `refund_adjustments_usd`; absent when more than 4 lines bore adjustments (each SKU's finding then says the amount off its lines was not recorded). (AEGIS rt-gremlin p64, Dec 11 2026) The schema refuses an entry above the record's own `refund_adjustments_usd` or on a line with no units taken off and no money refunded; the connector writes each entry as at most `refund_adjustments_usd` (a line named twice in one refund would bear the adjustment twice) and, if an entry would name such a line, records none ("not recorded"), keeping the order. An order whose refund-line, adjustment or per-line sums exceed the money range has its refund lines marked unusable (`refund_lines_read` false: no money, disclosed), never refused; the sync's coverage counts it as `orders_refunded_lines_beyond_range` (present only when nonzero), apart from `orders_refunded_lines_not_read`. |
 | `customer_key` (customer switch only) | `hmac-sha256-` + HMAC-SHA-256(`RR_STORE_CUSTOMER_MATCH_KEY`, `rr-customer-v1`, client, shop, `customer.id`); absent for a guest order, with the switch off, or when the customer form was given up |
 
 If Shopify refuses the refund form (any GraphQL error but throttling, cost, shop state or a server error, e.g. a
@@ -107,8 +107,11 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   credited, which got less cannot be told, so the order gives no money (reason "refund lines above the order's
   refund"); with one SKU, it is credited the order's refund. An unnamed (blank SKU) line's money is no SKU's. Units
   taken off with nothing on their refund lines (an exchange, a removal) are credited $0.
-  An order whose refund lines were not read (records from before the amendment, or `refund_lines_read` false)
-  gives **no money** and is counted with its reason, "refund lines not read". A finding with a figure states these
+  An order whose refund lines were not read or not usable (records from before the amendment, or
+  `refund_lines_read` false: not read in full, or read but a sum beyond the money range) gives **no money** and is
+  counted with its reason, "refund lines not read or not usable" (AEGIS rt-counterfeit p66, Dec 11 2026: was "refund
+  lines not read", untrue for an order read but beyond the range; the record does not say which, the sync's
+  coverage counts do). A finding with a figure states these
   orders' refund totals in dollars ("their refunds total $X (whole orders: other lines, shipping and tax
   included)"), so the money left out is disclosed, not only counted; a finding with no figure states counts only
   (the hallucination rule forbids a dollar amount on a finding without a figure).
@@ -134,6 +137,13 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   refund with no adjustment is told nothing. A record without per-line amounts and with one line: that line bore
   them (its record says so; if a refund's line was floored at $0.00 the stated deduction can exceed what came off,
   never the figure). Several lines and no per-line amounts: the finding counts those orders and states no amount.
+  A record's 0.00 adjustments are no adjustment (no sentence). **Checked against the record (AEGIS rt-gremlin p64,
+  Dec 11 2026):** a SKU's amount from one order is never above the record's `refund_adjustments_usd` (two lines of
+  one SKU in one refund each bear the whole adjustment; the SKU is stated the record's amount), and an entry above
+  it, or on a line with no refund, is refused (422 at the route). **Residual, recorded as a question:** within one
+  order, an entry the connector did not write can still move up to the record's amount between two lines that were
+  both refunded (the record alone cannot tell which bore it); figures never change, and only the trusted
+  orchestrator calls the route with records the connector wrote (AEGIS p65: 1,200 orders, 0 mismatches).
 - **Sums beyond the money range (AEGIS rt-gremlin p20):** when a SKU's credited money, its adjustments or the refund
   totals of its orders left out add up beyond $999,999,999,999,999.99, that SKU gets no figure and its finding says
   why; the rest of the store's findings are unaffected (was: the whole batch refused with 422).
@@ -144,8 +154,14 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
 - **Customer matching (switch on only, Dec 11 2026).** When one customer (matched across orders by the keyed hash of
   the store's customer id; guest orders never match) refunded at least two of the SKU's units, the figure is worked
   again without that customer's units and money, against the same baseline, and the smaller figure is used; if
-  without them the SKU fails any R1 threshold (volumes, ratio, gap) the finding has no figure. Ties: the customer
-  with more money credited (the lower figure). Worked: HOT $40.00, 10 of 25 refunded vs 2 of 100: est. $380.00;
+  without them the SKU fails any R1 threshold (volumes, ratio, gap) the finding has no figure. The largest refunding
+  customer is the one with the most refunded units of the SKU. **Ties (AEGIS rt-counterfeit p62, Dec 11 2026):** every
+  customer tied on that count is tried and the one whose removal gives the **lowest** figure is used (no figure is
+  the lowest; at an equal figure "not an outlier" first, then the lower exact amount, then the first by key), so the
+  step gives the lowest figure any tied choice would give. (d8dbb47 took the one with fewer units sold, which can
+  raise it: p62, $297.60 where the other tied customer gives no figure; "more money" and "more units sold" each fail
+  on another shape, pinned in test_lane_j_leak44.py.) With no figure the text never says "the figure leaves them
+  out" ("without them the rate is still an outlier"). Worked: HOT $40.00, 10 of 25 refunded vs 2 of 100: est. $380.00;
   one customer with 8 of the 10 -> 2 of 17 left, under the 5-refund minimum: no figure; one customer with 2 of the
   10 -> 8 of 23 vs 2/100, share 377/400, $320.00 x 0.9425 = **est. $301.60**. The text names counts only, never the
   customer or the key. The customer form refused, unparsed or too costly: no key on any record and the figure is
