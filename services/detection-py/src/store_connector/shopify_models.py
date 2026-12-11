@@ -10,6 +10,7 @@ The queries are constants; nothing a client or caller supplies is ever interpola
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import Any, Literal, Optional, Union
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -274,17 +275,19 @@ class OrdersDataShipFeeWithCustomer(_Node):
 # The response model of each WIRED composed form (orders_query.GROUPS[...].wired). The existing classes are kept, so
 # every lane's isinstance checks (shipping_fee.py) and parsing are what they were. A group declared for a lane that
 # is not merged on this branch (Lane J's ``refunds``) has no model here: asking for it is refused, never guessed.
-_ORDERS_MODELS = {
+# Read-only in-process (round 2, rt-counterfeit C1): a write raises TypeError, so no code can map an unwired group to a
+# model at runtime.
+_ORDERS_MODELS = MappingProxyType({
     frozenset(): OrdersData,
     frozenset({SHIPPING_FEE}): OrdersDataShipFee,
     frozenset({CUSTOMER_ID}): OrdersDataWithCustomer,
     frozenset({SHIPPING_FEE, CUSTOMER_ID}): OrdersDataShipFeeWithCustomer,
-}
+})
 
 
 def orders_form(groups) -> tuple:
-    """(query text, response model) for the enabled ``groups``. TypeError / ValueError as ``compose``; LookupError for
-    a combination with a group that is not wired on this branch."""
+    """(query text, response model) for the enabled ``groups`` (a set or frozenset only). TypeError / ValueError as
+    ``compose``; LookupError for a combination with a group that is not wired on this branch."""
     on = group_set(groups)
     model = _ORDERS_MODELS.get(on)
     if model is None:

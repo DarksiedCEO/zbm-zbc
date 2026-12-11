@@ -9,7 +9,8 @@ Code: `services/detection-py/src/store_connector/orders_query.py` (the composer)
 (the only sender). Tests: `services/detection-py/tests/test_orders_query_composer.py` checks this document against the
 code. Each group, switch, selection key, open item and cost row below must appear here exactly as the code has it.
 
-Status: built on `claude/rr-orders-query-1-20261211`, based on integration-7 @ 37c45bc. Not merged. The field names
+Status: built on `claude/rr-orders-query-1-20261211`, based on integration-7 @ 37c45bc; round-2 fixes on
+`claude/rr-orders-query-2-20261211` (red team at b8a0137). Not merged. The field names
 are UNVERIFIED against Shopify's docs (see "Open items"). Nothing here was checked on the web (no web tools on Dec 11
 2026).
 
@@ -18,9 +19,9 @@ are UNVERIFIED against Shopify's docs (see "Open items"). Nothing here was check
 1. **One text per set of groups.** `compose(groups)` is main's `ORDERS_QUERY` with each enabled selection spliced in
    right after its anchor. The anchors are found in main's text, and each must occur exactly once (checked when the
    module is imported). Selections go in the one fixed order of `SELECTIONS`. The bytes therefore depend only on
-   which groups are on, never on the order they were given in or on repeats (tested over every permutation of every
-   subset, with duplicates).
-2. **All switches off = main, byte for byte.** `compose(())` is main's `ORDERS_QUERY` (sha256
+   which groups are on, never on the order they were added to the set or on repeats (tested over every permutation
+   of every subset, with duplicates, each built into a set).
+2. **All switches off = main, byte for byte.** `compose(frozenset())` is main's `ORDERS_QUERY` (sha256
    `d0a898aaff1b13067939d71d7ffe3c996f1dbe45a26064d6ca606f415a7da7f4`). The raw request bodies of a whole sync with
    every switch off are main's too: preflight plus two orders pages, joined by a newline, sha256
    `66df2b79aee604aa497dc7ed6560ca31b3e38d310b8978f90f7d28b52f802a08`. That value was computed by running main's own
@@ -37,11 +38,24 @@ are UNVERIFIED against Shopify's docs (see "Open items"). Nothing here was check
    wider bag, and a lane model built for both must accept it.
 6. **No customer field unless the customer switch is on.** Only the `customer_id` group's text names the customer, and
    only as `customer { id }` with no arguments. Every other `FORBIDDEN_FIELDS` name is absent from every combination.
-7. **Refusals, never guesses (C1).** `compose` / `selections_for` / `orders_form` refuse a bare string or bytes, a
-   non-`str` member, or a non-iterable with `TypeError`, and an unknown group name with `ValueError`.
-   `groups_for_switches` and `read_orders` refuse any switch value that is not a real `bool` (`"false"`, `0`, `1`,
-   `None`, `""`). `orders_form` refuses a combination containing a group that is not wired on this branch
-   (`LookupError`), instead of inventing a model for it.
+7. **Refusals, never guesses (C1).** `compose` / `selections_for` / `orders_form` / `group_set` accept ONLY an exact
+   `set` or `frozenset` of group names. Anything else is a `TypeError`: a mapping (it would be read by its keys, so
+   `{"customer_id": False}` meant customer ON; round 2, rt-gremlin G1), a list, tuple, iterator, generator, set
+   subclass, string, bytes or non-iterable. A non-`str` member is a `TypeError` and an unknown group name a
+   `ValueError`. `groups_for_switches` and `read_orders` refuse any switch value that is not a real `bool`
+   (`"false"`, `0`, `1`, `None`, `""`). `orders_form` refuses a combination containing a group that is not wired on
+   this branch (`LookupError`), instead of inventing a model for it.
+8. **Switches are checked where they enter (C1, round 2).** `StoreService(...)` refuses, with a `TypeError` naming
+   the switch, any of its switches (`disabled`, `catalog_reads_enabled`, `refund_checks_enabled`,
+   `coupon_checks_enabled`, `revenue_anomaly_checks_enabled`, `shipping_fee_checks_enabled`,
+   `payment_checks_enabled`, `payment_customer_matching_enabled`) that is not a real `bool`. So a non-bool can never
+   reach a sync, where it used to be reported as `STORE_RESPONSE_INVALID` (rt-gremlin G2), and `"0"` / `"false"` can
+   never send `customer { id }` (rt-gremlin G3). The customer field is decided from those checked booleans only. The
+   check is local; it moves to `zbm_guards.strict_bool` when `claude/rr-guards-1-20261211` merges.
+9. **The registry is read-only in-process (C7, round 2).** `GROUPS`, `SELECTIONS`, `ANCHORS`, `OPEN_ITEMS` and
+   `shopify_models._ORDERS_MODELS` are `MappingProxyType`s and every member is a frozen dataclass of tuples and
+   strings: an item write or delete raises `TypeError` and there is no `update` / `clear` / `pop` (rt-counterfeit C1:
+   they were plain dicts). Rebinding a module attribute is still possible in Python; no code does it.
 
 ## Which lane needs which fields, and which switch turns them on
 
@@ -152,6 +166,12 @@ Merging Lane J (head d8dbb47, owned by another engineer, still changing):
 - **D13**: whether a merged or deleted customer keeps the same id across orders.
 - **D14**: query cost of `orderAdjustments(first: 10)` and `customer { id }` per order.
 - **OQ-COST**: Shopify's per-field requested-cost rule. The table above is an estimate.
+- **OQ-COST-DA**: the estimator counts the unbounded `LineItem.discountAllocations` list (no `first:`) as ONE object
+  (`UNBOUNDED_LIST_FACTOR = 1`). This assumption is load-bearing: if Shopify sizes it as 5 or more objects, main's own
+  query is estimated at over 1,000 points at one order per page (rt-siphon, b8a0137), and every sync would end
+  `STORE_QUERY_TOO_COSTLY`, switches off included. It needs a real Cost-Debug run against a development store
+  (Shopify's per-field cost breakdown on request; the exact header name is unverified: needs a docs check), not an
+  estimate. Main's page size and request bodies are unchanged.
 
 D1 to D6 and D8 to D14 are copied from Lane J's amendment at d8dbb47
 (docs/adr/0020-amendment-2026-12-09-refund-lines-and-order-total.md), where they are open. The other items are
@@ -168,6 +188,6 @@ questions for Andre or for Lane J, not docs checks:
 - The composer refuses unknown groups, non-name input and any text a caller supplies. It never interpolates a
   variable value.
 - `orders_form` refuses an unwired group.
-- The client refuses non-boolean switches.
+- The client refuses non-boolean switches, and `StoreService` refuses them at construction.
 - A lane must not read a field it did not switch on. With its switch off, the parsed nodes do not even carry it,
   because the models forbid extra fields.

@@ -20,7 +20,8 @@ docs; a name Shopify refuses fails closed (the lane is NOT COVERED or the read f
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
+from types import MappingProxyType
+from typing import AbstractSet
 
 # ---- main's query (moved here unchanged from shopify_models; tests pin its SHA-256 at 87e98a58) -------------------
 # Page sizes: ORDERS_PAGE_SIZE is the starting size and is halved (down to 1) when Shopify refuses the requested
@@ -88,13 +89,15 @@ class FieldGroup:
     soft: bool               # a refusal of this group drops the group and re-asks the page (else the read fails)
 
 
-ANCHORS = {
+# The registry is READ-ONLY in-process (round 2, rt-counterfeit C1): every mapping below is a MappingProxyType over a
+# dict no other name holds, and every member is a frozen dataclass of tuples and strings. A write raises TypeError.
+ANCHORS = MappingProxyType({
     "order_head": Anchor("nodes { legacyResourceId createdAt ", len("nodes { legacyResourceId createdAt ")),
     "after_financial_status": Anchor("displayFinancialStatus ", len("displayFinancialStatus ")),
     "line_head": Anchor("nodes { sku quantity ", len("nodes { ")),
-}
+})
 
-OPEN_ITEMS = {
+OPEN_ITEMS = MappingProxyType({
     "OQ-N": "Lane N field names and read_orders coverage: presentmentCurrencyCode, totalPriceSet.presentmentMoney, "
             "shippingLines(first:) { code originalPriceSet discountedPriceSet } (docs/adr/0020-amendment-draft-"
             "shipping-fee-fields.md: unverified, needs a docs check)",
@@ -113,7 +116,10 @@ OPEN_ITEMS = {
     "D14": "query cost of orderAdjustments(first: 10) and customer { id } per order (Lane J)",
     "OQ-COST": "Shopify's per-field requested-cost rule (only the 1,000-point single-query cap, ADR 0020 S6, is "
                "checked); the contract's cost table is an estimate by tests/_gql_cost.py",
-}
+    "OQ-COST-DA": "the estimator counts the unbounded LineItem.discountAllocations list (no first:) as ONE object; "
+                  "this assumption is load-bearing (at 5+ objects main's own query is estimated over 1,000 points at "
+                  "one order per page, rt-siphon): needs a real Cost-Debug run against a development store",
+})
 
 # The ONE order of every selection. compose() places selections in this order, whatever order groups arrive in.
 _SELECTION_LIST = (
@@ -138,9 +144,9 @@ _SELECTION_LIST = (
               ("D11", "D12", "D13", "D14")),
     Selection("refunds.lineItemId", "line_head", "line", "id", "id ", ("D4",)),
 )
-SELECTIONS = {s.key: s for s in _SELECTION_LIST}
+SELECTIONS = MappingProxyType({s.key: s for s in _SELECTION_LIST})
 
-GROUPS = {
+GROUPS = MappingProxyType({
     CUSTOMER_ID: FieldGroup(
         CUSTOMER_ID, "I (payments) and J (refunds): same-customer matching",
         ("RR_STORE_PAYMENT_CHECKS_ENABLED", "RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED",
@@ -153,7 +159,7 @@ GROUPS = {
         SHIPPING_FEE, "N (shipping and fee leaks)", ("RR_STORE_SHIPPING_FEE_CHECKS_ENABLED",),
         ("shipping_fee.presentmentCurrencyCode", "shipping_fee.totalPriceSet", "shipping_fee.shippingLines"),
         wired=True, soft=False),
-}
+})
 
 # Kept for the code and tests that name them; each is the composed text (shopify_models re-exports them).
 CUSTOMER_ID_SELECTION = SELECTIONS["customer_id.customer"].text
@@ -170,14 +176,17 @@ def anchor_positions(text: str) -> dict:
     return out
 
 
-_ANCHOR_AT = anchor_positions(ORDERS_QUERY)      # checked once, at import
+_ANCHOR_AT = MappingProxyType(anchor_positions(ORDERS_QUERY))      # checked once, at import
 
 
-def group_set(groups: Iterable[str]) -> frozenset:
-    """``groups`` as a set of known group names. A bare string or bytes is refused (it would be read letter by
-    letter), and so is any member that is not a ``str`` (C1); an unknown name is a ValueError."""
-    if isinstance(groups, (str, bytes)) or not hasattr(groups, "__iter__"):
-        raise TypeError("groups must be an iterable of group names")
+def group_set(groups: AbstractSet[str]) -> frozenset:
+    """``groups`` as a frozenset of known group names. Only an exact ``set`` or ``frozenset`` is accepted (C1, round
+    2): a mapping would be read by its KEYS, so ``{"customer_id": False}`` meant customer ON (rt-gremlin G1); a list,
+    tuple, iterator, string, set subclass or anything else is refused too, with TypeError. A member that is not a
+    ``str`` is a TypeError; an unknown name is a ValueError."""
+    if type(groups) not in (set, frozenset):
+        raise TypeError("groups must be a set or frozenset of group names (a mapping, list, tuple, iterator or string "
+                        "is refused)")
     out = set()
     for g in groups:
         if type(g) is not str:
@@ -188,7 +197,7 @@ def group_set(groups: Iterable[str]) -> frozenset:
     return frozenset(out)
 
 
-def selections_for(groups: Iterable[str]) -> tuple:
+def selections_for(groups: AbstractSet[str]) -> tuple:
     """The keys of the selections the enabled ``groups`` add, in the one fixed order, with every selection that an
     enabled wider selection covers left out."""
     on = group_set(groups)
@@ -196,7 +205,7 @@ def selections_for(groups: Iterable[str]) -> tuple:
     return tuple(s.key for s in _SELECTION_LIST if s.key in keys and s.subsumed_by not in keys)
 
 
-def compose(groups: Iterable[str]) -> str:
+def compose(groups: AbstractSet[str]) -> str:
     """The orders query for the enabled ``groups``: main's ``ORDERS_QUERY`` plus exactly their selections."""
     by_anchor: dict = {}
     for key in selections_for(groups):
