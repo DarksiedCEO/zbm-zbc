@@ -29,12 +29,14 @@ import api
 from _store_fakes import with_refund_fields
 from agents import refund_anomalies as ra
 from store_connector import shopify_models as m
+from store_connector import refunds as connector_refunds
 from store_connector.refunds import translate_refunds
 from test_lane_j_rq4_customer import adjustments, amount, gid_line, r1, refund
 from test_lane_j_support import AUTH, ROUTE, Seq, detect, line, node
 from zbm_schema import MAX_MONEY
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
-from zbm_schema.refunds import MAX_LINES, LineAdjustment, OrderRefundRecord, RefundAnomalyRules, line_has_refund
+from zbm_schema.refunds import (MAX_LINES, MAX_RULE_COUNT, MAX_RULE_PERCENT, LineAdjustment, OrderRefundRecord,
+                                RefundAnomalyRules, line_has_refund)
 
 BIG = "999999999999999.99"
 RULES = RefundAnomalyRules()
@@ -507,3 +509,76 @@ def test_compact_form_is_used_only_past_the_soft_cap(client):
     assert f.cause_description == ra._compact_cause("S" * 64, t, 1, 10**9, f.recoverable_value.amount_usd, one)
     small = ra._Tally(total=25, hit=10, value=Fraction(400), attributed_orders=10)
     assert "units sold in the window were refunded" in ra._sku_finding("HOT", small, 2, 100, "acme").cause_description
+
+
+# ---- whole-module mutation survivors (remote run 48873668819 @3b65e21) ------------------------------------------
+
+RULE_BOUNDS = {"sku_min_units_sold": (1, MAX_RULE_COUNT), "sku_min_units_refunded": (1, MAX_RULE_COUNT),
+               "sku_baseline_min_units": (1, MAX_RULE_COUNT), "code_min_orders": (1, MAX_RULE_COUNT),
+               "code_min_refunded_orders": (1, MAX_RULE_COUNT), "code_baseline_min_orders": (1, MAX_RULE_COUNT),
+               "rate_ratio_pct": (101, MAX_RULE_PERCENT), "rate_min_gap_points": (1, 100),
+               "over_refund_allowance_pct": (0, MAX_RULE_PERCENT), "kept_items_min_share_pct": (1, 100)}
+
+
+@pytest.mark.parametrize("name", sorted(RULE_BOUNDS))
+def test_rule_bounds_are_exact(name):
+    """Each rule accepts exactly its documented range (1,000,000 counts; 10,000 percent; 100 points or share)."""
+    lo, hi = RULE_BOUNDS[name]
+    assert (MAX_RULE_COUNT, MAX_RULE_PERCENT) == (1_000_000, 10_000)
+    RefundAnomalyRules(**{name: lo})
+    RefundAnomalyRules(**{name: hi})
+    for bad in (lo - 1, hi + 1):
+        with pytest.raises(ValidationError):
+            RefundAnomalyRules(**{name: bad})
+
+
+def test_rules_are_frozen():
+    with pytest.raises(ValidationError):
+        RULES.rate_ratio_pct = 101
+
+
+def test_r2_one_dollar_refund_above_the_total_is_a_finding():
+    """$1.00 refunded on an order whose total was $0.50: R2 over the total, figure $0.50 (a refund of $1.00 is not
+    'nothing refunded')."""
+    r = OrderRefundRecord.model_validate(dict(rec("o", [li("A", 1, 0, "0.50", "0.50")], "1.00"),
+                                              order_total_usd="0.50"))
+    f = ra._order_finding(r, "acme", RULES)
+    assert f.methodology_id == "refund_over_total" and f.recoverable_value.amount_usd == Decimal("0.50")
+
+
+def test_r2_excess_below_a_cent_is_no_finding():
+    """Items $10.01, allowance $90.00 + 12% = $91.2012: refunded $101.22 is $0.0088 above, under a cent rounded
+    toward zero: no figure, no finding (R4 does not apply: a unit was refunded)."""
+    r = OrderRefundRecord.model_validate(rec("o", [li("A", 1, 0, "10.01", "10.01")], "101.22", read=False))
+    assert ra._order_finding(r, "acme", RULES) is None
+    r2 = OrderRefundRecord.model_validate(rec("o", [li("A", 1, 0, "10.01", "10.01")], "101.23", read=False))
+    assert ra._order_finding(r2, "acme", RULES).recoverable_value.amount_usd == Decimal("0.01")
+
+
+def test_a_zero_credit_line_does_not_block_the_single_sku_cap():
+    """A: 1 unit at $50 off, $50.00 on its refund line; B: no unit off, $5.00 on its refund line (so credited
+    min($5, $0 paid off) = $0). Order refund $40.00: the lines say $50 > $40, and only A is credited, so A gets the
+    order's $40.00 (B's $0 never makes it 'two SKUs, cannot be told')."""
+    r = OrderRefundRecord.model_validate(rec("o", [li("A", 1, 0, "50.00", "50.00"), li("B", 1, 1, "10.00", "5.00")],
+                                             "40.00"))
+    a = ra._attribute(r)
+    assert a.reason is None and a.values == {"A": Fraction(40)}
+
+
+def test_connector_non_usd_refund_total_is_left_out_as_money_format():
+    seq = Seq()
+    nd = node(seq(), [line("HOT", 1, "40.00", kept=0)], refunded="40.00")
+    nd["totalRefundedSet"] = {"shopMoney": {"amount": "40.00", "currencyCode": "CAD"}}
+    records, counts = translate_refunds(parsed([nd]))
+    assert records == [] and counts["left_out"] == {"money_format_or_currency": 1}
+
+
+def test_connector_record_the_schema_refuses_is_left_out_not_raised(monkeypatch):
+    """Defence in depth: the node model already caps every list, so a record-level refusal is not reachable from a
+    parsed node; if the record constructor refuses anyway, the order is counted as schema_refused, never raised."""
+    def refuse(**_kw):
+        raise ValueError("refused")
+    monkeypatch.setattr(connector_refunds, "OrderRefundRecord", refuse)
+    seq = Seq()
+    records, counts = translate_refunds(parsed([node(seq(), [line("HOT", 1, "40.00")])]))
+    assert records == [] and counts["left_out"] == {"schema_refused": 1}

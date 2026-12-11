@@ -260,6 +260,11 @@ def translate_refunds(nodes: list[m.OrderNode], *, refused: str | None = None,
             records.append(_record(n, key_of, beyond))
         except _LeftOut as e:
             left_out[e.reason] += 1     # counted once, here (only kept records are counted beyond the range)
+    # Read but beyond the money range is not 'not read' (AEGIS rt-counterfeit p66): its own count, present only when
+    # there is one, so every other sync's counts are byte-for-byte what they were.
+    over = frozenset(beyond)
+    unusable = [r for r in records if r.refunded_usd > 0 and not r.refund_lines_read]
+    beyond_n = sum(1 for r in unusable if r.order_id in over)
     counts = {
         "orders_checked": len(records),
         "orders_refunded": sum(1 for r in records if r.refunded_usd > 0),
@@ -267,16 +272,10 @@ def translate_refunds(nodes: list[m.OrderNode], *, refused: str | None = None,
         "orders_edited": sum(1 for r in records if r.edited),
         "orders_lines_incomplete": sum(1 for r in records if not r.lines_complete),
         "orders_codes_incomplete": sum(1 for r in records if not r.codes_complete),
-        "orders_refunded_lines_not_read": 0,
+        "orders_refunded_lines_not_read": len(unusable) - beyond_n,
         "orders_total_not_read": sum(1 for r in records if r.order_total_usd is None),
         "left_out": dict(sorted(left_out.items())),
     }
-    # Read but beyond the money range is not 'not read' (AEGIS rt-counterfeit p66). Its own count only when there is
-    # one, so every other sync's counts are byte-for-byte what they were.
-    over = frozenset(beyond)
-    unusable = [r for r in records if r.refunded_usd > 0 and not r.refund_lines_read]
-    beyond_n = sum(1 for r in unusable if r.order_id in over)
-    counts["orders_refunded_lines_not_read"] = len(unusable) - beyond_n
     if beyond_n:
         counts["orders_refunded_lines_beyond_range"] = beyond_n
     if customer is not None:
