@@ -105,11 +105,12 @@ def test_a_fallback_whose_text_back_id_is_held_by_another_owner_is_settled_once_
     _legacy_slot(w, "c1")
     w.prepare("fallback")
     first = w.cd.transfer_tick()
-    assert first["errors"] == [{"case_id": "c1", "step": "text_back", "code": "FD_TEXTBACK_ID_TAKEN",
-                                "settled": True}]
+    assert first["errors"] == [{"case_id": "c1", "step": "text_back", "code": "FD_TEXTBACK_ID_TAKEN"}]
+    assert first["settled"] == ["c1"]
     for _ in range(5):
         w.clock.advance(61)
-        assert w.cd.transfer_tick()["errors"] == []                # reported once, never retried again
+        later = w.cd.transfer_tick()
+        assert later["errors"] == [] and "settled" not in later    # reported once, never retried again
     assert w.cd._fallback_due == set() and w.provider.deliveries == []
     [s] = [r["data"] for r in w.fd.log.records() if r["kind"] == "fallback_settled"]
     assert (s["case_id"], s["reason"]) == ("c1", "FD_TEXTBACK_ID_TAKEN")

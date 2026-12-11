@@ -79,7 +79,7 @@ The steps of one send, and the record that is on file after each:
   is unknown (dispatched, no result) is never resent: at most one delivery, at the cost of possibly none.
 - **G3 (STOP latency)**: a STOP is acknowledged without waiting on the provider. No lock a STOP takes (the number's,
   the front-desk lock) is ever held across a provider call or the front desk's send deadline; the longest a STOP can
-  wait is one in-progress append (an fsync) or one keeper replay.
+  wait is one decision or final check already holding the number's lock (a keeper replay and one append, an fsync).
 - **G4 (liveness, fallback only)**: an owed transfer fallback is sent, refused by consent, deferred, or settled with a
   stated reason within FALLBACK_MAX_SENDS attempts; it is never retried forever. A fallback whose text-back id is held
   by another owner (409) is settled at once, durably, and disclosed (section 6).
@@ -240,7 +240,8 @@ A transfer fallback whose text-back id is held by a record of another owner (a l
 were separated, or a record under the id that is not this attempt's) gets 409 (`FD_TEXTBACK_ID_TAKEN` or
 `FD_EVENT_ID_REUSED`) on every attempt; nothing can ever change that. The first such answer writes a durable
 `fallback_settled` record (`case_id`, `reason` = the code): the case leaves the owed list for good (also after a
-restart), the tick that settles it reports the error once with `"settled": true`, the transfer's view carries
+restart), the tick that settles it reports the error once and lists the case in `settled` (a key present only on
+that tick), the transfer's view carries
 `text_back_settled`, and `/frontdesk/status` counts `fallbacks_settled`. Cost, disclosed: such a caller gets no
 text-back from the fallback. Other errors (store closed 503, an unexpected exception) are transient: the case stays
 owed and is reported every tick (bounded by the owed list, never by history).

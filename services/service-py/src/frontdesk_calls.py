@@ -27,6 +27,14 @@ Rules (fail closed):
   and at owed text-backs (rt-siphon). Each case stands on its own: one that fails, for any reason, is reported in
   ``errors`` and the rest still run; a case that can never be sent (no transfer on file) is dropped from the owed
   list and reported.
+- Never retried forever (docs/rr/contracts/frontdesk-send.md, section 6): a fallback whose text-back id is held by
+  another owner's record answers 409 on every attempt, so the first 409 writes a durable ``fallback_settled`` record
+  (the case leaves the owed list for good, the tick that settles it reports the error once and lists the case in
+  ``settled``, the view shows ``text_back_settled``, the status counts it). A transient error (503, an unexpected
+  exception) stays owed.
+- Never delivered twice: an attempt whose outcome is unknown (dispatched, no result: a crash or the front desk's
+  send deadline) is attempted again only when the sender deduplicates on the text-back's idempotency key
+  (``FrontDesk.resend_safe``); with any other sender it is settled as it stands (at most once, maybe never).
 - A reported outcome is final; a second report, or a report after the tick ended the transfer, returns the outcome
   on file (idempotent).
 - Recording: ``recording_start`` allows recording only when this call has a recorded, completed disclosure for the
@@ -42,7 +50,8 @@ from typing import Optional
 
 import channels
 import transfer_router as tr
-from frontdesk import TRANSFER_TEXTBACK_PREFIX, FrontDesk, FrontDeskError, epoch, transfer_textback_id
+from frontdesk import (TRANSFER_TEXTBACK_PREFIX, UNKNOWN_OUTCOMES, FrontDesk, FrontDeskError, epoch,
+                       transfer_textback_id)
 from frontdesk_store import IdConflict, StoreClosed
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -51,6 +60,10 @@ XFER_PREFIX = TRANSFER_TEXTBACK_PREFIX   # a fallback text-back's missed_call_id
 FALLBACK_MAX_SENDS = 3               # provider-failed fallback text-back: at most this many send attempts in all
 FALLBACK_RETRY_BASE_SECONDS = 30     # wait after the n-th failed send: base * 2 ** (n - 1)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+class FallbackSettled(FrontDeskError):
+    """A fallback text-back refused for good (409): the case is settled on file and never asked for again."""
 
 
 def instant_us(dt: datetime) -> int:
@@ -105,6 +118,7 @@ class CallDesk:
         self._fallback_due: set[str] = set()
         self._fallback_failures: dict[str, int] = {}      # case -> fallback sends the provider failed
         self._fallback_retry_at: dict[str, int] = {}      # case -> epoch second from which the next try is due
+        self._settled: dict[str, dict] = {}               # case -> its fallback_settled record (never owed again)
         with fd._lock:
             try:
                 for rec in fd.log.records():
@@ -128,6 +142,10 @@ class CallDesk:
                 self._fallback_due.add(d["case_id"])
         elif kind == "textback" and self._is_fallback(d):
             self._on_fallback_textback(d["transfer_case_id"], d)
+        elif kind == "fallback_settled":
+            self._settled[d["case_id"]] = d
+            self._fallback_due.discard(d["case_id"])
+            self._fallback_retry_at.pop(d["case_id"], None)
         elif kind == "recording_disclosure":
             self._disclosures[d["call_id"]] = d
 
@@ -142,7 +160,10 @@ class CallDesk:
         """A fallback text-back attempt is on file. A provider failure keeps it owed (with a backoff) until
         FALLBACK_MAX_SENDS sends have failed; any other answer (sent, refused, not to be sent, deferred to the
         text-back tick) settles it."""
-        if d.get("action") == "send_failed":
+        if d.get("action") == "send_failed" and d.get("reason") in UNKNOWN_OUTCOMES and not self.fd.resend_safe(
+                (d.get("send") or {}).get("send_id", "")):
+            pass          # the provider may have it and cannot deduplicate a resend: settled as it stands
+        elif d.get("action") == "send_failed":
             failures = self._fallback_failures.get(case_id, 0) + 1
             self._fallback_failures[case_id] = failures
             if failures < FALLBACK_MAX_SENDS:
@@ -288,13 +309,15 @@ class CallDesk:
                 ended.append(case_id)
             now_s = epoch(now_dt)
             owed = sorted(c for c in self._fallback_due if self._fallback_retry_at.get(c, now_s) <= now_s)
-        sent = []
+        sent, settled = [], []
         for case_id in owed:
             try:
                 if self._fallback_textback(case_id, retry=True) is None:
                     continue          # another tick spent the attempt (or its backoff restarted): nothing sent
             except FrontDeskError as exc:
                 errors.append({"case_id": case_id, "step": "text_back", "code": exc.code})
+                if isinstance(exc, FallbackSettled):
+                    settled.append(case_id)
                 continue
             except Exception:
                 # one case's unexpected failure never stops the rest of the tick; it stays owed (bounded by the
@@ -302,7 +325,10 @@ class CallDesk:
                 errors.append({"case_id": case_id, "step": "text_back", "code": "FD_INTERNAL_ERROR"})
                 continue
             sent.append(case_id)
-        return {"ended": len(ended), "case_ids": ended, "text_backs": sent, "errors": errors}
+        out = {"ended": len(ended), "case_ids": ended, "text_backs": sent, "errors": errors}
+        if settled:
+            out["settled"] = settled          # reported by the tick that settles them, once (never owed again)
+        return out
 
     def _record_outcome(self, case_id: str, behaviour: dict, note: Optional[str], extra: Optional[list],
                         now_dt: datetime) -> bool:
@@ -345,11 +371,26 @@ class CallDesk:
                 due_at = self._fallback_retry_at.get(case_id)
                 now_s = epoch(self.fd.clock.now())
             body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=mcid, transfer_case_id=case_id)
-            if retry and held is not None and held["action"] == "send_failed":
-                if failures >= FALLBACK_MAX_SENDS or due_at is None or now_s < due_at:
-                    return None
-                return self.fd.textback_retry(body, cfg, held["attempt"] + 1)
-            return self.fd.textback_request(body, cfg)
+            try:
+                if retry and held is not None and held["action"] == "send_failed":
+                    if failures >= FALLBACK_MAX_SENDS or due_at is None or now_s < due_at:
+                        return None
+                    return self.fd.textback_retry(body, cfg, held["attempt"] + 1)
+                return self.fd.textback_request(body, cfg)
+            except FrontDeskError as exc:
+                if exc.status == 409 and self._settle(case_id, opened["client_id"], exc.code):
+                    raise FallbackSettled(exc.status, exc.code) from None
+                raise
+
+    def _settle(self, case_id: str, client_id: str, code: str) -> bool:
+        """Write the case's ``fallback_settled`` record (the 409 can never change); False when it cannot be written
+        (the case then stays owed and the next tick tries again)."""
+        try:
+            self._append("fallback_settled", case_id, {"case_id": case_id, "client_id": client_id, "reason": code,
+                                                      "t": epoch(self.fd.clock.now())})
+        except FrontDeskError:
+            return False
+        return True
 
     def _view(self, case_id: str, duplicate: bool, text_back_error: Optional[str] = None) -> dict:
         with self.fd._lock:
@@ -363,6 +404,10 @@ class CallDesk:
                 "status": "ringing" if o is None else o["path"], "connect_to": o["connect_to"] if o else None,
                 "seconds_to_outcome": o["seconds_to_outcome"] if o else None, "notes": o["notes"] if o else [],
                 "text_back": self.fd._public_textback(tb) if tb else None}
+        with self.fd._lock:
+            settled = self._settled.get(case_id)
+        if settled is not None:
+            view["text_back_settled"] = settled["reason"]
         if text_back_error is not None:
             view["text_back_error"] = text_back_error
         return view

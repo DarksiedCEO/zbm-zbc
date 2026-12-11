@@ -9,13 +9,20 @@ Fail closed, everywhere:
   refused opt-out from a number that cannot be read is kept in quarantine (by hash) so it is never silently gone.
 - A different event under an id already held is refused (409), EXCEPT an opt-out (a STOP reading, a carrier opt-out,
   a reassignment): it is kept under a derived id, because keeping it can only block more.
-- Every send goes through ``send``: under the number's lock, the keeper replays that (client, number) history plus
-  this send attempt, the decision is written, and only an ``allow`` reaches the sender. A send id is used once.
-  The provider is called after the number's lock is let go (a stalled provider never delays a STOP's
-  acknowledgement); right before the call, under that lock, a send whose number got a consent event after its
-  decision is decided again and withdrawn unless still allowed. So no send is decided, or handed to the provider
-  on an allow older than a STOP, once that STOP is on file. A provider answer counts only when it is exactly one of
-  SENDER_ANSWERS (a plain str); anything else is "failed".
+- Every send goes through ``send`` (contract: docs/rr/contracts/frontdesk-send.md). Under the number's lock the
+  keeper replays that (client, number) history plus this send attempt and the decision is written; only an
+  ``allow`` goes on. A send id is used once. Then, again under the number's lock and with no network call inside
+  it, the final check: if a consent event landed after the decision the send is decided again (``withdrawn`` unless
+  still allowed), and if it may go, its ``send_dispatch`` record is written and it is marked in flight. The provider
+  is called after that lock is let go (a stalled provider never delays a STOP's acknowledgement), with the send's
+  idempotency key and a fence: the adapter reads the fence as its last step before submitting, and the fence
+  answers False once a STOP is on file for the number (or the log is closed, or the send is no longer in flight).
+  So no message is submitted once a STOP is on file before the provider call begins; the only window left is from
+  the fence's last True answer to the provider's acceptance (the contract, section 4, says why it cannot be
+  smaller). A sender without ``send_once`` is fenced by the front desk right before ``send(msg)``. The call has an
+  overall deadline (``send_deadline``): past it the result is ``unknown`` and the fence answers False. A provider
+  answer counts only when it is exactly one of SENDER_ANSWERS (or "fenced" from ``send_once``), a plain str;
+  anything else is "failed".
 - A closed log, a keeper that raises, a sender that raises: no send.
 - Event times: an opt-in counts from OPT_IN_SKEW_SECONDS before when it was captured (``occurred_at``, never in
   the future); every other event, and every send, counts from when the front desk received or made it, stamped per
@@ -63,13 +70,32 @@ OPT_IN_SKEW_SECONDS = 60
 # ``transfer_case_id`` the call desk writes into its record, never by the shape of the id: a gateway record can never be
 # read as a transfer's, and a transfer's slot can never be taken by a gateway call (rt-labyrinth).
 TRANSFER_TEXTBACK_PREFIX = "xfer-"
-# the provider's answer is accepted only when it is exactly one of these plain strings (rt-blackout)
+# the provider's answer is accepted only when it is exactly one of these plain strings (rt-blackout); a send_once
+# adapter may also answer "fenced" (it read the fence as False and submitted nothing)
 SENDER_ANSWERS = ("sent", "failed", "not_wired")
+FENCED = "fenced"
+# the front desk's overall deadline on one provider call; past it the result is "unknown" and the fence says False
+SEND_DEADLINE_SECONDS = 10.0
+# a send result from which nobody can tell whether the provider delivered (a resend is safe only if it deduplicates)
+UNKNOWN_OUTCOMES = ("unknown", "duplicate:unknown")
+# results that prove nothing reached the person: an earlier attempt with one of these never counts as a text
+UNDELIVERED = ("failed", "not_wired", "withdrawn", "not_dispatched")
 
 
 def transfer_textback_id(case_id: str) -> str:
     """The missed_call_id of transfer ``case_id``'s fallback text-back (the one place it is derived)."""
     return TRANSFER_TEXTBACK_PREFIX + case_id
+
+
+def textback_send_id(mcid: str, attempt: int) -> str:
+    """The send id of attempt ``attempt`` of text-back ``mcid`` (used once, ever)."""
+    return f"tb-{mcid}-{attempt}"
+
+
+def textback_key(mcid: str) -> str:
+    """The provider idempotency key of text-back ``mcid``: the same for every attempt, so a deduplicating adapter
+    delivers it at most once whatever happened to an earlier attempt (rt-revenant)."""
+    return f"tb-{mcid}"
 
 
 class FrontDeskError(Exception):
@@ -144,6 +170,7 @@ class _Handoff:
     text: str
     reason: Optional[str]
     events_seen: int
+    idempotency_key: str
 
 
 def _check_owner(mcid: str, transfer_case_id: Optional[str]) -> None:
@@ -166,16 +193,22 @@ def _check_held_owner(held: dict, transfer_case_id: Optional[str]) -> None:
 class FrontDesk:
     """Consent events, the one send path, and the missed-call text-back, all over one FrontDeskLog."""
 
-    def __init__(self, data_dir: Optional[str], clock, sender, owner_closed: Callable[[], bool] = lambda: False):
+    def __init__(self, data_dir: Optional[str], clock, sender, owner_closed: Callable[[], bool] = lambda: False,
+                 send_deadline: float = SEND_DEADLINE_SECONDS):
         self.log = FrontDeskLog(data_dir)
         self.clock = clock
         self.sender = sender
+        self.send_deadline = send_deadline
         self._owner_closed = owner_closed
         self._lock = threading.RLock()
         self._key_locks = _LockTable()                     # per (client, number)
         self._events: dict[tuple[str, str], list[tuple[str, dict]]] = {}
         self._sends: dict[str, dict] = {}
         self._results: dict[str, dict] = {}
+        self._dispatched: set[str] = set()                 # send ids whose send_dispatch is on file
+        self._delivering: set[str] = set()                 # send ids decided allow here, delivery step not finished
+        self._inflight: dict[str, object] = {}             # send id -> token of the fence that may still say True
+        self._settled_fallbacks = 0
         # per (client, number): send id -> when it counts as a text (its allow decision, or its delivery)
         self._texts: dict[tuple[str, str], dict[str, int]] = {}
         self._textbacks: dict[str, dict] = {}
@@ -216,6 +249,10 @@ class FrontDesk:
                 # an allowed send counts as a text from the moment it is decided, whatever the provider later says,
                 # so a racing or retried missed call never texts the number again inside 5 minutes (finding F-05)
                 self._count_text(key, d["send_id"], d["t"])
+        elif kind == "send_dispatch":
+            self._dispatched.add(d["send_id"])
+        elif kind == "fallback_settled":
+            self._settled_fallbacks += 1
         elif kind == "send_result":
             self._results[d["send_id"]] = d
             if d["result"] == "sent":
@@ -443,75 +480,178 @@ class FrontDesk:
 
     # ------------------------------------------------------------------ the one send path
     def send(self, client: str, number: str, message_class: str, text: str, send_id: str, sender_number: str,
-             purpose: str) -> SendResult:
+             purpose: str, idempotency_key: Optional[str] = None) -> SendResult:
         """Check, record, and only then send. A send id already decided is never sent again.
 
-        Two steps. The decision is made and written under the number's lock (the order every consent event and
-        every other send for the number is serialised in). The provider is called after that lock is let go, so a
-        STOP is never kept waiting by a slow or stalled provider (rt-blackout); right before the call the number's
-        history is checked again under its lock, and if any consent event landed after the decision, the send is
-        decided again and goes to the provider only if it is still allowed (else ``withdrawn``). An allow counts as a
-        text from its decision on (F-05), whatever the provider later says."""
-        out = self._send_decide(client, number, message_class, text, send_id, sender_number, purpose)
+        Steps (docs/rr/contracts/frontdesk-send.md, section 2): the decision is made and written under the number's
+        lock (the order every consent event and every other send for the number is serialised in). The final check
+        and the dispatch record follow under that lock, with no network call inside it. The provider is called after
+        the lock is let go, so a STOP is never kept waiting by a slow or stalled provider (rt-blackout); the provider
+        gets ``idempotency_key`` (default: the send id) and a fence it reads as its last step before submitting, so a
+        STOP on file before that read stops the message (``withdrawn``). An allow counts as a text from its decision
+        on (F-05), whatever the provider later says."""
+        out = self._send_decide(client, number, message_class, text, send_id, sender_number, purpose,
+                                idempotency_key or send_id)
         if isinstance(out, SendResult):
             return out
         return self._send_deliver(out)
 
     def _send_decide(self, client: str, number: str, message_class: str, text: str, send_id: str,
-                     sender_number: str, purpose: str):
+                     sender_number: str, purpose: str, idempotency_key: str):
         """Under the number's lock: a SendResult when nothing goes to the provider, else a _Handoff."""
         with self.key_lock(client, number):
             with self._lock:
                 prior = self._sends.get(send_id)
                 events_seen = len(self._events.get((client, number), ()))
+                outcome = self._send_outcome(send_id) if prior is not None else None
             if prior is not None:
-                res = self._results.get(send_id, {}).get("result", "unknown")
-                return SendResult(send_id, prior["decision"], prior["reason"], "duplicate:" + res)
+                return SendResult(send_id, prior["decision"], prior["reason"], "duplicate:" + outcome)
             t = self.stamp(client, number)
             decision, reason, evidence = self._decide(client, number, message_class, send_id, t)
+            # dispatch_recorded: this decision's send_dispatch (if any) is on file before its provider call, so a
+            # missing dispatch after a restart proves the provider was never called (older decisions lack the flag)
             record = {"send_id": send_id, "client_id": client, "number": number, "message_class": message_class,
                       "purpose": purpose, "decision": decision, "reason": reason, "evidence": evidence, "t": t,
-                      "text_sha256": _hash(text)}
+                      "text_sha256": _hash(text), "dispatch_recorded": True}
             try:
                 self._append("send_decision", send_id, record)
             except (StoreClosed, IdConflict):
                 return SendResult(send_id, "block", "store_closed", "not_attempted")
             if decision != "allow":
                 return SendResult(send_id, decision, reason, "not_attempted")
-            return _Handoff(send_id, client, number, message_class, sender_number, text, reason, events_seen)
+            with self._lock:
+                self._delivering.add(send_id)
+            return _Handoff(send_id, client, number, message_class, sender_number, text, reason, events_seen,
+                            idempotency_key)
+
+    def _send_outcome(self, send_id: str) -> str:
+        """What is known of a decided send (caller holds the front-desk lock): its recorded result; ``in_progress``
+        while this process is still delivering it; ``unknown`` when it was dispatched (or decided by older code) and
+        no result is on file; ``not_dispatched`` when its decision promises a dispatch record and there is none, so
+        the provider was never called."""
+        res = self._results.get(send_id)
+        if res is not None:
+            return res["result"]
+        if send_id in self._delivering:
+            return "in_progress"
+        if send_id in self._dispatched or self._sends.get(send_id, {}).get("dispatch_recorded") is not True:
+            return "unknown"
+        return "not_dispatched"
+
+    @property
+    def dedupes(self) -> bool:
+        """True when the sender is a ``send_once`` adapter (it promises to deduplicate on the idempotency key)."""
+        return callable(getattr(self.sender, "send_once", None))
+
+    def resend_safe(self, send_id: str) -> bool:
+        """May a later attempt of the same message be sent although ``send_id``'s outcome is unknown? Only when that
+        send was dispatched with its idempotency key and the sender deduplicates on it."""
+        with self._lock:
+            return send_id in self._dispatched and self.dedupes
 
     def _send_deliver(self, h: _Handoff) -> SendResult:
-        """Hand an allowed send to the provider (no lock held across the call) and record what it said."""
-        with self.key_lock(h.client, h.number):
-            with self._lock:
-                changed = len(self._events.get((h.client, h.number), ())) != h.events_seen
-            if changed and self._decide(h.client, h.number, h.message_class, h.send_id,
-                                        self.stamp(h.client, h.number))[0] != "allow":
-                result = "withdrawn"                      # a consent event landed after the decision: not sent
-            else:
-                result = None
-        if result is None:
-            result = self._call_sender(h.send_id, h.number, h.sender_number, h.text)
+        """The final check, the dispatch record, the provider call (no lock held across it) and its result."""
         try:
-            self._append("send_result", h.send_id, {"send_id": h.send_id, "client_id": h.client, "number": h.number,
-                                                    "result": result, "t": epoch(self.clock.now())})
-        except (StoreClosed, IdConflict):
-            pass          # the decision is on file; the result is unknown to the log, and nothing is resent
+            result = self._dispatch_and_call(h)
+            try:
+                self._append("send_result", h.send_id, {"send_id": h.send_id, "client_id": h.client,
+                                                        "number": h.number, "result": result,
+                                                        "t": epoch(self.clock.now())})
+            except (StoreClosed, IdConflict):
+                pass      # the decision (and dispatch) are on file; the result is unknown to the log; never resent
+        finally:
+            with self._lock:
+                self._delivering.discard(h.send_id)
         return SendResult(h.send_id, "allow", h.reason, result)
 
-    def _call_sender(self, send_id: str, number: str, sender_number: str, text: str) -> str:
-        if not getattr(self.sender, "wired", False):
+    def _dispatch_and_call(self, h: _Handoff) -> str:
+        if getattr(self.sender, "wired", False) is not True:          # a bool True, nothing else counts (C1)
             return "not_wired"
-        msg = Outbound(message_id=send_id, brand="zbm", channel="sms", to=number, sender=sender_number,
-                       subject=None, text=text)
+        # built before the final check: after it, nothing but the lock release lies between the check and the call
+        msg = Outbound(message_id=h.send_id, brand="zbm", channel="sms", to=h.number, sender=h.sender_number,
+                       subject=None, text=h.text)
+        key = (h.client, h.number)
+        with self.key_lock(h.client, h.number):
+            with self._lock:
+                seen = len(self._events.get(key, ()))
+            if seen != h.events_seen and self._decide(h.client, h.number, h.message_class, h.send_id,
+                                                      self.stamp(h.client, h.number))[0] != "allow":
+                return "withdrawn"                    # a consent event landed after the decision: not sent
+            try:
+                self._append("send_dispatch", h.send_id, {"send_id": h.send_id, "client_id": h.client,
+                                                          "number": h.number, "idempotency_key": h.idempotency_key,
+                                                          "t": epoch(self.clock.now())})
+            except (StoreClosed, IdConflict):
+                return "not_dispatched"
+            token = object()
+            with self._lock:
+                self._inflight[h.send_id] = token
         try:
-            out = self.sender.send(msg)
-        except Exception:
-            return "failed"
+            return self._call_sender(h, msg, self._fence(h, seen, token))
+        finally:
+            with self._lock:
+                self._inflight.pop(h.send_id, None)
+
+    def _fence(self, h: _Handoff, seen: int, token: object) -> Callable[[], bool]:
+        """The fence for one in-flight send: True only while the send is in flight under this token, the log is
+        open, and the number's consent still allows it, read from the log as it stands at the call (a STOP is on
+        file once it is indexed under the front-desk lock, which this read takes). Takes no number lock."""
+        def live() -> bool:
+            with self._lock:
+                return self._inflight.get(h.send_id) is token
+
+        def fence() -> bool:
+            with self._lock:
+                ok = self._inflight.get(h.send_id) is token
+                changed = len(self._events.get((h.client, h.number), ())) != seen
+            if not ok or self.closed:
+                return False
+            if not changed:
+                return True
+            allowed = self._decide(h.client, h.number, h.message_class, h.send_id,
+                                   self.stamp(h.client, h.number))[0] == "allow"
+            return allowed and live()
+        return fence
+
+    def _call_sender(self, h: _Handoff, msg: Outbound, fence: Callable[[], bool]) -> str:
+        """One provider call with an overall deadline (C3). The call runs on its own thread; the caller waits at most
+        ``send_deadline`` and then answers ``unknown`` (the in-flight mark is dropped, so the fence says False to a
+        provider that gets there later). A send_once adapter reads the fence itself; a plain sender is fenced here,
+        as the last step before ``send``. A crash inside the provider (a BaseException) is re-raised here."""
+        once = getattr(self.sender, "send_once", None)
+        box: dict = {}
+
+        def call() -> None:
+            try:
+                if callable(once):
+                    box["out"] = once(msg, h.idempotency_key, fence)
+                    box["once"] = True
+                elif fence():
+                    box["out"] = self.sender.send(msg)
+                else:
+                    box["withdrawn"] = True
+            except Exception:
+                box["out"] = "failed"
+            except BaseException as exc:                  # a dying process: the caller dies with it
+                box["crash"] = exc
+
+        worker = threading.Thread(target=call, name="frontdesk-send", daemon=True)
+        worker.start()
+        worker.join(self.send_deadline)
+        if worker.is_alive():
+            return "unknown"
+        if "crash" in box:
+            raise box["crash"]
+        if box.get("withdrawn"):
+            return "withdrawn"
+        out = box.get("out")
         # exactly a plain str and one of the known answers: an object that compares equal to anything, a str
         # subclass, "SENT", None: all "failed" (never written to the log as given)
-        if type(out) is str and out in SENDER_ANSWERS:
-            return out
+        if type(out) is str:
+            if out == FENCED and box.get("once"):
+                return "withdrawn"
+            if out in SENDER_ANSWERS:
+                return out
         return "failed"
 
     # ------------------------------------------------------------------ RR-F2 missed-call text-back
@@ -583,7 +723,10 @@ class FrontDesk:
             sent = pending if isinstance(pending, SendResult) else self._send_deliver(pending)
             base["send"] = {"send_id": sent.send_id, "decision": sent.decision, "reason": sent.reason,
                             "result": sent.result}
-            action = "sent" if sent.result == "sent" else "send_refused" if sent.decision != "allow" else "send_failed"
+            # a send whose "sent" is already on file (read back after a restart) is this attempt's answer: sent,
+            # never "failed" (which would be retried: a second delivery)
+            delivered = sent.result in ("sent", "duplicate:sent")
+            action = "sent" if delivered else "send_refused" if sent.decision != "allow" else "send_failed"
             return self._textback_record(base, action, sent.reason or sent.result)
 
     def _textback_decide(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int,
@@ -605,7 +748,10 @@ class FrontDesk:
                 pending = self._pending.get((client, number))
             if pending is not None and pending != mcid:
                 return self._textback_record(base, "do_not_send", "text_already_pending")
-        since = self._since_last_text(client, number, now, self._own_failed_sends(mcid, attempt))
+        # this attempt's own send id never counts against itself: re-run after a restart, its earlier decision comes
+        # back through the send path as ``duplicate:<outcome>`` and is recorded as what it was
+        exclude = self._own_undelivered_sends(mcid, attempt) | {textback_send_id(mcid, attempt)}
+        since = self._since_last_text(client, number, now, exclude)
         record = {"missed_call_id": mcid, "caller_id": body.get("caller_id"), "line_type": body.get("line_type"),
                   "recipient_time_zone": body.get("recipient_time_zone"), "seconds_since_last_text_to_number": since}
         d = textback.decide(record, now=now_dt, opted_out=lambda n: self.blocked(client, n),
@@ -619,16 +765,21 @@ class FrontDesk:
             if q.next_allowed is None:
                 return self._textback_record(base, "do_not_send", "no_window_within_14_days")
             return self._textback_record(dict(base, not_before=epoch(q.next_allowed)), "defer_until", "quiet_hours")
-        return base, self._send_decide(client, number, "informational", d.text, f"tb-{mcid}-{attempt}",
-                                       cfg["sms_from"], "textback")
+        return base, self._send_decide(client, number, "informational", d.text, textback_send_id(mcid, attempt),
+                                       cfg["sms_from"], "textback", textback_key(mcid))
 
-    def _own_failed_sends(self, mcid: str, attempt: int) -> frozenset[str]:
-        """The send ids of this text-back's earlier attempts whose provider result is on file as not delivered
-        (``failed`` or ``not_wired``). Only those are left out of the repeat rule for a retry: an allowed send whose
-        result is unknown still counts as a text (F-05, fail closed)."""
-        ids = (f"tb-{mcid}-{k}" for k in range(1, attempt))
+    def _own_undelivered_sends(self, mcid: str, attempt: int) -> frozenset[str]:
+        """The send ids of this text-back's earlier attempts that cannot have reached the person a second time if
+        this attempt goes: their outcome is on file as not delivered (UNDELIVERED, or a decision whose dispatch
+        never happened), or it is unknown but was dispatched under this text-back's key to a deduplicating sender
+        (the provider delivers the key at most once). Only those are left out of the repeat rule for a retry; any
+        other allowed send still counts as a text (F-05, fail closed)."""
+        ids = [textback_send_id(mcid, k) for k in range(1, attempt)]
+        dedupes = self.dedupes
         with self._lock:
-            return frozenset(i for i in ids if self._results.get(i, {}).get("result") in ("failed", "not_wired"))
+            return frozenset(i for i in ids if i in self._sends and (
+                self._send_outcome(i) in UNDELIVERED
+                or (self._send_outcome(i) in ("unknown",) and dedupes and i in self._dispatched)))
 
     def _since_last_text(self, client: str, number: Optional[str], now: int,
                          exclude: frozenset[str] = frozenset()) -> Optional[int]:
@@ -705,4 +856,5 @@ class FrontDesk:
             return {"store_closed": self.closed, "problem": self.log.problem, "records": len(self.log),
                     "numbers": len(self._events), "sends": len(self._sends),
                     "deferred_textbacks": sum(1 for d in self._textbacks.values() if d["action"] == "defer_until"),
+                    "fallbacks_settled": self._settled_fallbacks,
                     "torn_set_aside": list(self.log.torn_set_aside)}
