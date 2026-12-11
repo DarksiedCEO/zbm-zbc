@@ -115,7 +115,14 @@ operator gets `GET /stores/{client_id}/status` and `POST /stores/sync`; orchestr
   or more hex characters is refused at start-up, because kids are logged. Invalid JSON and non-UTF-8 key files are
   refused with no chained exception (the decoder's error would carry the raw document). The key object has no
   `__dict__`, refuses pickling, and stays a redacted object inside `dataclasses.asdict`. On the Go side, the
-  signer's `String`, `GoString` and `Format` use value receivers, so no fmt verb on a `Signer` or a copy prints the key. Log lines carry `reason`, `caller` and `kid` only, each cut to 64 characters with non-printable characters
+  signer's `String`, `GoString` and `Format` use value receivers, so fmt prints a `Signer`, a `*Signer` or a copy
+  redacted under every verb. Where fmt cannot call those methods (a `Signer` reached through an unexported struct
+  field), the `Signer` holds no key bytes to walk to: the key lives only inside its HMAC closure, which fmt and
+  `reflect` print as an address (a pointer would not do: on an unsupported verb such as `%s`, fmt re-prints from the
+  top and follows it). The guarantee is about fmt/reflect output only; `unsafe`, a debugger or a memory dump can still
+  read process memory. `TestSignerNeverFormatsItsKey` and `TestSignerInUnexportedFieldNeverFormatsItsKey` guard it. On
+  the Python side, the key object's `__getstate__` refuses and `__init__` cannot be re-run. A non-finite verifier clock
+  reading (NaN, inf) is never compared: requests are refused with 503 and start-up refuses. Log lines carry `reason`, `caller` and `kid` only, each cut to 64 characters with non-printable characters
   replaced.
 
 ### Caller side (orchestrator-go, this slice)

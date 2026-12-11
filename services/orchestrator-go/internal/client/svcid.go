@@ -31,16 +31,28 @@ var (
 	svcidCallerRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
-// Signer signs outbound requests as one caller with one key. Its key never leaves this struct: String, GoString
-// and Format are redacted on the VALUE receiver, so a Signer and a *Signer print the same redacted text under every
-// verb (%v, %+v, %#v, %s, %x, %d, ...), including a dereferenced copy. No error built here contains the key.
+// Signer signs outbound requests as one caller with one key. String, GoString and Format are redacted on the VALUE
+// receiver, so a Signer and a *Signer print the same redacted text under every verb (%v, %+v, %#v, %s, %x, %d, ...),
+// including a dereferenced copy. Where fmt cannot call those methods (a Signer value reached through an unexported
+// struct field, so it walks the fields instead), there are no key bytes to walk to: the key lives only inside the mac
+// closure, and fmt (like reflect) prints a func as an address and never sees what it captures. A pointer would not be
+// enough: on a verb it does not support, fmt re-prints the value from the top and follows it. No error built here
+// contains the key.
 type Signer struct {
 	audience string
 	caller   string
 	kid      string
-	key      []byte
+	mac      func(msg []byte) []byte // HMAC-SHA-256 under the key; the only holder of the key bytes
 	now      func() time.Time
 	rand     io.Reader
+}
+
+func svcidMAC(key []byte) func([]byte) []byte {
+	return func(msg []byte) []byte {
+		m := hmac.New(sha256.New, key)
+		m.Write(msg)
+		return m.Sum(nil)
+	}
 }
 
 // NewSigner validates and builds a signer. keyHex is 64 lowercase hex characters (`openssl rand -hex 32`).
@@ -55,7 +67,8 @@ func NewSigner(audience, caller, kid, keyHex string) (*Signer, error) {
 		return nil, errors.New("service identity: key must be 64 lowercase hex characters (`openssl rand -hex 32`)")
 	}
 	key, _ := hex.DecodeString(keyHex)
-	return &Signer{audience: audience, caller: caller, kid: kid, key: key, now: time.Now, rand: rand.Reader}, nil
+	return &Signer{audience: audience, caller: caller, kid: kid, mac: svcidMAC(key), now: time.Now,
+		rand: rand.Reader}, nil
 }
 
 func (s Signer) String() string {
@@ -75,9 +88,8 @@ func svcidCanonical(audience, caller, kid, ts, nonce, method, target, bodySHA256
 
 func (s *Signer) signature(ts, nonce, method, target string, body []byte) string {
 	sum := sha256.Sum256(body)
-	mac := hmac.New(sha256.New, s.key)
-	mac.Write(svcidCanonical(s.audience, s.caller, s.kid, ts, nonce, method, target, hex.EncodeToString(sum[:])))
-	return "v1=" + hex.EncodeToString(mac.Sum(nil))
+	msg := svcidCanonical(s.audience, s.caller, s.kid, ts, nonce, method, target, hex.EncodeToString(sum[:]))
+	return "v1=" + hex.EncodeToString(s.mac(msg))
 }
 
 // Sign sets the five X-ZBM-* headers on req for body (the exact bytes req sends; nil for none). It removes any

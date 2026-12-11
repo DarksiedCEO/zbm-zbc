@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import hashlib
 import importlib.util
 import json
 import logging
@@ -28,6 +29,7 @@ import traceback
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 import svc_identity as si
 
@@ -422,3 +424,143 @@ def test_signed_and_key_serialisations_hold_no_secret():
     assert str(key) == repr(key) == "<svcid key orchestrator/o redacted>"
     with pytest.raises(TypeError):
         json.dumps(dataclasses.asdict(s))
+
+
+# --- rt-mutagen M030 (Dec 11): the STALE refusal in check_nonce must be load-bearing --------------------------------
+
+
+def test_pruned_nonce_replayed_after_clock_steps_back_is_401(monkeypatch, caplog):
+    # Accepted at T0; later requests at T0+200 prune its nonce (its window ended at T0+120); the verifier clock then
+    # steps back to T0+60, where the byte-identical replay is fresh by the clock and its nonce is gone. Only the
+    # cache's horizon (STALE) stands between it and a 200.
+    api, ver, clock, key = _app_with_clock(monkeypatch, 120)
+    orig = headers("orchestrator", "orch-a", key, "POST", TARGET, BODY, T0)
+    clock.t = T0
+    assert asgi(api.app, "POST", TARGET, orig, BODY) == 200
+    clock.t = T0 + 200
+    for _ in range(3):
+        assert asgi(api.app, "POST", TARGET, headers("orchestrator", "orch-a", key, "POST", TARGET, BODY, T0 + 200),
+                    BODY) == 200
+    nonce = dict(orig)[b"x-zbm-nonce"].decode()
+    assert nonce not in ver.nonces._parts["orchestrator"].seen  # pruned
+    clock.t = T0 + 60
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=si.log.name):
+        assert asgi(api.app, "POST", TARGET, orig, BODY) == 401
+    assert "reason=STALE" in caplog.text
+    # The same at the Verifier: the refusal is STALE, raised by check_nonce, and records nothing.
+    s = ver.check_headers({a.decode(): b.decode() for a, b in orig})
+    with pytest.raises(si.Denied) as e:
+        ver.check_nonce(s)
+    assert (e.value.status, e.value.reason) == (401, "STALE")
+    assert nonce not in ver.nonces._parts["orchestrator"].seen
+
+
+# --- rt-blackout (Dec 11): a non-finite clock reading is never judged with -------------------------------------------
+
+_BAD_READINGS = [float("nan"), float("inf"), float("-inf"), True, "1900000000", None, 10 ** 400]
+
+
+@pytest.mark.parametrize("bad", _BAD_READINGS, ids=repr)
+def test_finite_rejects_every_non_finite_or_non_numeric_reading(bad):
+    assert si._finite(bad) is False
+
+
+def test_finite_accepts_real_readings():
+    assert si._finite(T0) is True and si._finite(float(T0)) is True and si._finite(0) is True
+
+
+def _ring(k: str) -> si.Keyring:
+    return si.Keyring.from_env({si.KEYS_ENV: json.dumps({"orchestrator": [{"kid": "o", "key": k}]})}, T0)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=repr)
+def test_non_finite_clock_refuses_at_headers_and_at_nonce_time(bad):
+    k = _key()
+    clock = Clock(T0)
+    v = si.Verifier(_ring(k), max_skew_s=10, clock=clock)
+    h = {a.decode(): b.decode() for a, b in headers("orchestrator", "o", k, "GET", b"/x", b"", T0)}
+    clock.t = bad
+    with pytest.raises(si.Denied) as e:
+        v.check_headers(h)
+    assert (e.value.status, e.value.reason) == (503, "CLOCK_UNUSABLE")
+    clock.t = T0
+    s = v.check_headers(h)
+    clock.t = bad
+    with pytest.raises(si.Denied) as e:
+        v.check_nonce(s)
+    assert (e.value.status, e.value.reason) == (503, "CLOCK_UNUSABLE")
+    assert len(v.nonces) == 0
+    # Explicit readings are judged the same way.
+    with pytest.raises(si.Denied) as e:
+        v.check_headers(h, now=bad)
+    assert e.value.status == 503
+    with pytest.raises(si.Denied) as e:
+        v.check_nonce(s, now=bad)
+    assert e.value.status == 503
+    # And the clock coming back: the same request is fine, so nothing was poisoned.
+    clock.t = T0
+    v.check_nonce(s)
+    assert len(v.nonces) == 1
+
+
+def test_nan_clock_no_longer_accepts_a_long_stale_request():
+    # rt-blackout's measured case: ts 100,000 s in the past was a 200 under a NaN clock.
+    k = _key()
+    v = si.Verifier(_ring(k), max_skew_s=10, clock=lambda: float("nan"))
+    h = {a.decode(): b.decode() for a, b in headers("orchestrator", "o", k, "POST", TARGET, BODY, T0 - 100_000)}
+    with pytest.raises(si.Denied) as e:
+        v.verify(h, "POST", TARGET, hashlib.sha256(BODY).hexdigest(), "/correlation/overlaps")
+    assert e.value.status == 503
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=repr)
+def test_non_finite_clock_through_the_app_is_503_with_a_generic_detail(monkeypatch, bad):
+    api, ver, clock, key = _app_with_clock(monkeypatch, 120)
+    hdrs = headers("orchestrator", "orch-a", key, "POST", TARGET, BODY, T0)
+    clock.t = bad
+    r = TestClient(api.app).post(TARGET.decode(), content=BODY, headers={a.decode(): b.decode() for a, b in hdrs}
+                                 | {"content-type": "application/json"})
+    assert r.status_code == 503
+    assert r.json() == {"detail": si.PUBLIC_503_CLOCK}
+    assert r.headers.get("retry-after") == "1"
+    assert len(ver.nonces) == 0
+    clock.t = T0
+    assert asgi(api.app, "POST", TARGET, hdrs, BODY) == 200  # the clock recovers, the request is judged normally
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=repr)
+def test_nonce_cache_refuses_a_non_finite_reading_and_keeps_its_horizon(bad):
+    c = si.NonceCache(ttl_s=10)
+    assert c.check_and_add("o", "a", 100, 100) == "OK"
+    assert c.check_and_add("o", "b", 100, bad) == "STALE"
+    assert c._horizon == 100 and "b" not in c._parts["o"].seen
+    assert c.check_and_add("o", "c", 105, 105) == "OK"  # +inf would have pinned the horizon and refused this
+    assert c.check_and_add("o", "a", 100, 105) == "REPLAY"  # NaN would have let this through
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=repr)
+def test_keyring_refuses_non_finite_readings(bad):
+    k = _key()
+    doc = {si.KEYS_ENV: json.dumps({"orchestrator": [{"kid": "o", "key": k}]})}
+    with pytest.raises(si.ConfigError, match="not a finite number"):
+        si.Keyring.from_env(doc, bad)
+    ring = _ring(k)
+    assert ring.usable(T0) == 1 and ring.usable(bad) == 0
+    assert ring.lookup("orchestrator", "o", bad) == (None, "CLOCK_UNUSABLE")
+    assert ring.lookup("orchestrator", "o", T0)[1] == "OK"
+    with pytest.raises(si.ConfigError):
+        si.verifier_from_env(doc, si.Mode.ON, None, clock=lambda: bad)
+
+
+# --- _Key: no secret through __getstate__, no second __init__ --------------------------------------------------------
+
+
+def test_key_getstate_refuses_and_init_cannot_be_called_again():
+    k = _key()
+    key = _ring(k).lookup("orchestrator", "o", T0)[0]
+    with pytest.raises(TypeError, match="not serializable"):
+        key.__getstate__()
+    with pytest.raises(AttributeError, match="immutable"):
+        key.__init__("orchestrator", "o", b"\x00" * 32, None)
+    assert key.secret == bytes.fromhex(k) and key.not_after is None

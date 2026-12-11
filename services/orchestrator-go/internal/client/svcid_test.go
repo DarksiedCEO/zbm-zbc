@@ -232,3 +232,39 @@ func TestSignerNeverFormatsItsKey(t *testing.T) {
 		t.Fatalf("pointer %%#v = %q, want %q", got, want)
 	}
 }
+
+// TestSignerInUnexportedFieldNeverFormatsItsKey (red team r2, Dec 11): fmt cannot call String/Format on a value reached
+// through an UNEXPORTED struct field and walks its fields instead. The key bytes live only inside the mac closure, which
+// fmt prints as an address, so no verb on such a holder (value or pointer, nested or in a slice) prints the key. %s and
+// %q matter most: on a pointer, fmt's bad-verb path re-prints from the top and follows it.
+func TestSignerInUnexportedFieldNeverFormatsItsKey(t *testing.T) {
+	k := genKey(t)
+	s, err := NewSigner(DetectionAudience, "orchestrator", "orch-a", k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := hex.DecodeString(k)
+	dec := strings.Trim(fmt.Sprint(raw[:8]), "[]")
+	hx := fmt.Sprintf("0x%x, 0x%x, 0x%x", raw[0], raw[1], raw[2])
+	type holder struct{ s Signer }
+	type pholder struct{ s *Signer }
+	type nested struct{ h holder }
+	type many struct{ ss []Signer }
+	operands := []any{holder{*s}, &holder{*s}, pholder{s}, nested{holder{*s}}, many{[]Signer{*s, *s}}, s.mac}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%o", "%b"} {
+		for i, operand := range operands {
+			out := fmt.Sprintf(verb, operand)
+			low := strings.ToLower(out)
+			if strings.Contains(out, dec) || strings.Contains(out, hx) || strings.Contains(low, k[:16]) ||
+				strings.Contains(low, fmt.Sprintf("%x", raw[:8])) || strings.Contains(out, string(raw[:8])) {
+				t.Fatalf("verb %s on operand %d (%T) printed key material: %.120s", verb, i, operand, out)
+			}
+		}
+	}
+	// The closure signs with this key (TestKnownVector pins the full signature; this pins the closure alone).
+	mac := hmac.New(sha256.New, raw)
+	mac.Write([]byte("m"))
+	if got := hex.EncodeToString(s.mac([]byte("m"))); got != hex.EncodeToString(mac.Sum(nil)) {
+		t.Fatalf("mac closure does not use the configured key: %s", got)
+	}
+}
