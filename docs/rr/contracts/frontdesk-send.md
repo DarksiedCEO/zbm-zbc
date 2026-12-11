@@ -116,8 +116,10 @@ Actors injected at each step of each path: **STOP** (an `inbound_sms` "STOP" fro
 **tick** (a `transfer_tick` and a `textback_tick` started concurrently; they may finish after the send), **crash**
 (the process dies at that step: nothing after it runs; then a restart over the same data directory and the same
 provider, followed by the path's own recovery: the direct caller repeats the same send id, the gateway re-delivers
-the missed call, the scheduler ticks the transfer desk every 61 s eight times). Crash is run twice: against a
-`send_once` adapter that deduplicates (`crash-dedupe`) and against a sender with only `send` (`crash-plain`).
+the missed call, the scheduler ticks the transfer desk every 61 s eight times). Crash is run against a `send_once`
+adapter that deduplicates (`crash-dedupe`) and against a sender with only `send` (`crash-plain`), and every crash
+row is run twice with the same expectation: the restart at once, and the restart 400 s later (past the 5-minute
+repeat rule, which otherwise hides a resend).
 
 STOP and HELP are filed on a second thread while the send is parked at the step, and must be acknowledged while it
 is still parked (G3 at every step). For STOP at S0 the STOP is filed before the path starts; for crash at S0 the
