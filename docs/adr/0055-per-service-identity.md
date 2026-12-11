@@ -93,7 +93,19 @@ Every failure except steps 5 and 6's 403/503 is the same response: `401 {"detail
 
 The allowlist lives in code (`svc_identity.ROUTE_ALLOWLIST`), not in env, so a configuration change cannot widen
 it. Today's table is in the inventory, section 1: onboarding gets the 8 agent routes and `/correlation/overlaps`;
-operator gets `GET /stores/{client_id}/status` and `POST /stores/sync`; orchestrator gets everything it calls.
+operator gets `GET /stores/{client_id}/status` and `POST /stores/sync`; orchestrator gets everything it calls,
+which since Dec 11 includes the four store-snapshot agents `broken-store-flows`, `failed-payments`,
+`refund-anomalies` and `shipping-fee-leaks` (Q-I7-1: the first table, written from main's call sites, lacked them,
+so a signed scan on the integration branch would have been refused 403).
+
+Drift rule: for every caller, the allowlist equals the routes that caller's code calls, no more and no fewer.
+`services/detection-py/tests/test_svc_identity_route_drift.py` derives them from the call sites (orchestrator-go's
+`DetectionClient` methods, onboarding-py's `revenue_recovery.py`, the runbook's operator curl lines), refuses a call
+it cannot read, and fails on any difference in either direction. The rendered inventory
+`docs/security/service-identity-routes.json` is what orchestrator-go's tests read: `route_inventory_test.go` (the
+routes its client really sends) and `svcid_scan_e2e_test.go` (a signed scan through the real binary reaches all
+four store agents). A route added to a caller therefore fails a test until it is added here, and a call removed
+fails until its route is removed.
 
 ### Keys: issuance, storage, rotation, revocation
 
@@ -162,5 +174,6 @@ time.
   corrected makes requests signed before the jump's high-water mark `STALE` until real time catches up (fail closed).
 - Signing hashes the whole body (up to 40 MiB) once per request on each side. SHA-256 at around 1 GB/s is tens of ms
   at worst, and hashing runs off the event loop for large bodies.
-- Out of this slice: onboarding-py and the operator signing helper, IaC and Dockerfile wiring of the new variables,
-  and the other shared bearers (inventory section 2), which reuse this format with their own audience and switch.
+- Out of this slice: onboarding-py and the operator signing helper (CQ-1), IaC and Dockerfile wiring of the new
+  variables (CQ-4), a replay store shared across replicas (CQ-3, see the first point), and the other shared bearers
+  (inventory section 2), which reuse this format with their own audience and switch.
