@@ -145,3 +145,11 @@ Both are on inputs that the producing services never emit.
   `unit_amount`).
 - services/ooh-py/tests/test_exact_money_lane.py: half-up markup, large values, and a property against exact
   `Fraction` arithmetic under a hostile context.
+
+## Mutation results (GitHub runners, Lane M harness)
+
+| module | tests | mutants | score | survivors |
+|---|---|---|---|---|
+| detection-py src/zbm_schema/money.py | test_exact_money_lane, test_money, test_money_bounds, test_money_vectors | all 136 | **0.9118** (124/136) | 12, all in pre-existing code (prec constant, wire-length constant, `_preview` boundaries, guard raises behind other guards, `Field(ge=0)` behind `to_money`'s own negative refusal); none in the new helpers. Run 48825542828 |
+| finance-py src/stripe_incoming.py | the 27 test files that import it, minus 3 that read sibling services | 80 of 277 sampled | **0.7625** (61/80) | 19, all in pre-existing Stripe-port code (timeouts, `__repr__`, session expiry, dispute/payout not-found paths); none in `to_cents`. Below the 0.80 money bar: a pre-existing gap. Run 48829725633 |
+| ooh-py src/policy.py | not run | | | |
