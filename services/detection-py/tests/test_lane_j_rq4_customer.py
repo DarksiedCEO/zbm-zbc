@@ -252,7 +252,8 @@ def test_rq4_unknown_field_falls_back_to_the_plain_query_not_covered(client, tmp
     record is kept, the check is NOT COVERED with refund_fields_refused: never a figure."""
     seq = Seq()
     svc = store(tmp_path, monkeypatch, _fee_store(seq, "-"),
-                script=[None, graphql_error("undefinedField", "Field 'orderAdjustments' doesn't exist on type 'Refund'")])
+                script=[None, graphql_error("undefinedField",
+                                            "Field 'orderAdjustments' doesn't exist on type 'Refund'")])
     snap = sync_and_snapshot(client)
     queries = [b["query"] for b in svc.fake.graphql_bodies]
     assert queries[:3] == [m.PREFLIGHT_QUERY, m.ORDERS_QUERY_REFUNDS, m.ORDERS_QUERY]
