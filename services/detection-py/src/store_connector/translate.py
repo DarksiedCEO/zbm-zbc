@@ -28,12 +28,13 @@ counted; the report lists them as left out.
 from __future__ import annotations
 
 from collections import Counter
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Optional
 
 from pydantic import ValidationError
 
 from zbm_schema import DiscountApplication, Order, OrderLineItem
+from zbm_schema.money import parse_decimal_amount, sum_money, to_cents
 
 from . import shopify_models as m
 
@@ -59,15 +60,12 @@ AGENT_COVERAGE = {
 
 
 def _usd(money: m.MoneyV2) -> Optional[Decimal]:
-    if money.currencyCode != "USD":
-        return None
+    """The amount as an exact cent Decimal, or None for non-USD, negative, more than two decimals or malformed
+    (money lane, Dec 11 2026: exact text parsing, never float, independent of the ambient Decimal context)."""
     try:
-        d = Decimal(money.amount)
-    except InvalidOperation:
+        return parse_decimal_amount(money.amount, money.currencyCode)
+    except ValueError:
         return None
-    if d < 0 or d.as_tuple().exponent < -2:
-        return None
-    return d.quantize(Decimal("0.01"))
 
 
 def _discount(app: m.DiscountApplicationNode) -> tuple[Optional[DiscountApplication], Optional[str]]:
@@ -111,10 +109,13 @@ def _recorded_by_index(n: m.OrderNode) -> tuple[Optional[dict], Optional[str]]:
             amount = _usd(al.allocatedAmountSet.shopMoney)
             if amount is None:
                 return None, "money_format_or_currency"
-            by_index[idx] = by_index.get(idx, Decimal("0.00")) + amount
+            try:
+                by_index[idx] = sum_money((by_index.get(idx, Decimal("0.00")), amount))
+            except ValueError:  # the running sum left the money bound (< 10^15 dollars)
+                return None, "money_format_or_currency"
     # L-B: every discount on the order must be accounted for by the allocations read; a discount the list omits
     # (an order-edit discount) or an allocation that inflates a code would make the sums differ.
-    if sum(by_index.values(), Decimal("0.00")) != total:
+    if sum_money(by_index.values()) != total:
         return None, "discount_total_mismatch"
     return by_index, None
 
@@ -194,8 +195,9 @@ def translate(nodes: list) -> tuple[list[Order], dict]:
                     break
                 discounts.append(d.model_copy(update={"recorded_usd": recorded.get(app.index, Decimal("0.00"))}))
         if reason is None:
-            subtotal = sum((li.unit_price_usd * li.quantity for li in lines), Decimal("0.00"))
-            if sum((d.recorded_usd for d in discounts), Decimal("0.00")) > subtotal:
+            # Integer cents: exact for any size, whatever the ambient Decimal context.
+            subtotal_cents = sum(to_cents(li.unit_price_usd) * li.quantity for li in lines)
+            if to_cents(sum_money(d.recorded_usd for d in discounts)) > subtotal_cents:
                 reason = "recorded_discount_exceeds_subtotal"
         if reason:
             excluded[reason] += 1

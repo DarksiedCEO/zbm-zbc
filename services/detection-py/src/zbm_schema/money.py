@@ -223,6 +223,93 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
         return quantize_money(amount * pct / HUNDRED)
 
 
+# ---------------------------------------------------------------------------
+# Exact helpers (Dec 11 2026, lane money-1; docs/money/exact-money-inventory.md)
+#
+# Integer cents are the internal summing form: two cent amounts are exactly two
+# Python ints, so a sum can never drift and never depends on any Decimal
+# context. The wire/storage form is unchanged (ADR 0003 section 1).
+# ---------------------------------------------------------------------------
+
+# The money contract is USD-only (every money field is *_usd). ISO 4217 code.
+CURRENCY = "USD"
+
+# Shopify's Decimal scalar as text: optional sign, 1-15 integer digits, 0-2
+# fraction digits after an optional point ("10", "10.0", "10.50"). ASCII
+# digits only; no whitespace, exponent, separators. A sign is only allowed so
+# that "-0", "-0.0", "-0.00" can be read as zero; any other negative refuses.
+_DECIMAL_TEXT = re.compile(r"(-?)([0-9]{1,15})(?:\.([0-9]{1,2}))?", re.ASCII)
+_MAX_DECIMAL_TEXT_LENGTH = 1 + MAX_MONEY_INTEGER_DIGITS + 3
+
+
+MAX_CENTS = 99999999999999999  # MAX_MONEY in cents
+
+
+class CurrencyError(ValueError):
+    """An amount in a currency other than CURRENCY (never converted, never summed)."""
+
+
+def to_cents(value: Decimal) -> int:
+    """Exact integer cents of a cent-quantized Decimal (signed allowed, e.g.
+    a refund). Raises ValueError for anything that is not a whole number of
+    cents in (-10^15, 10^15) dollars — it never rounds."""
+    if isinstance(value, bool) or not isinstance(value, Decimal):
+        raise ValueError(f"to_cents needs a Decimal, got {type(value).__name__}")
+    if not value.is_finite():
+        raise ValueError("money must be a finite number (NaN/Infinity rejected)")
+    if value.copy_abs() >= _LIMIT:  # exact comparison, no context involved
+        raise MoneyRangeError(f"money must be less than 10^{MAX_MONEY_INTEGER_DIGITS} dollars (max {MAX_MONEY})")
+    sign, digits, exponent = value.as_tuple()
+    coefficient = int("".join(map(str, digits))) if digits else 0
+    if exponent >= -2:
+        cents = coefficient * 10 ** (exponent + 2)
+    else:
+        scale = 10 ** (-2 - exponent)
+        if coefficient % scale:
+            raise ValueError(f"{_preview(value)} is not a whole number of cents")
+        cents = coefficient // scale
+    return -cents if sign else cents
+
+
+def from_cents(cents: int) -> Decimal:
+    """Exact Decimal (two places, never a signed zero) for integer cents."""
+    if isinstance(cents, bool) or not isinstance(cents, int):
+        raise ValueError(f"cents must be an int, got {type(cents).__name__}")
+    if abs(cents) > MAX_CENTS:
+        raise MoneyRangeError(f"money must be less than 10^{MAX_MONEY_INTEGER_DIGITS} dollars (max {MAX_MONEY})")
+    # Decimal((sign, digits, exponent)) is exact and context-free.
+    return Decimal((1 if cents < 0 else 0, tuple(int(c) for c in str(abs(cents))), -2))
+
+
+def sum_money(values) -> Decimal:
+    """Exact sum of cent amounts, computed in integer cents. Signed values
+    (refunds) are allowed; the result must stay in (-10^15, 10^15)."""
+    return from_cents(sum(to_cents(v) for v in values))
+
+
+def parse_decimal_amount(text: Any, currency: Any) -> Decimal:
+    """A platform's decimal amount text (Shopify MoneyV2.amount: "10", "10.0",
+    "10.50") in `currency`, as a cent Decimal — exactly, never through float.
+
+    Refused (ValueError): a currency other than CURRENCY (CurrencyError), a
+    non-string, more than two fraction digits (never rounded), more than 15
+    integer digits, any negative other than a zero ("-0.00" reads as 0.00),
+    whitespace, exponent, separators, non-ASCII digits.
+    """
+    if not isinstance(currency, str) or currency != CURRENCY:
+        raise CurrencyError(f"amount is not in {CURRENCY}")
+    if not isinstance(text, str) or len(text) > _MAX_DECIMAL_TEXT_LENGTH:
+        raise ValueError("amount must be decimal text")
+    match = _DECIMAL_TEXT.fullmatch(text)
+    if match is None:
+        raise ValueError(f"amount {_preview(text)} is not plain decimal text with at most two decimals")
+    negative, whole, fraction = match.group(1), match.group(2), match.group(3) or ""
+    cents = int(whole) * 100 + int(fraction.ljust(2, "0"))
+    if negative and cents:
+        raise ValueError(f"amount must not be negative, got {_preview(text)}")
+    return from_cents(cents)
+
+
 _serialize = PlainSerializer(format_money, return_type=str, when_used="json")
 
 # Any money value, zero allowed (e.g. an actual billed amount of 0.00).

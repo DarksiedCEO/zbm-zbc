@@ -27,6 +27,8 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+from zbm_schema.money import WIRE_PATTERN, money_context, sum_money
+
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
     "affiliate-coupon-extension-v1": "Affiliate commission on coupon-driven orders",
@@ -45,15 +47,31 @@ class ReportInputError(ValueError):
     pass
 
 
-def _money(s: str) -> Decimal:
-    d = Decimal(s)
-    if d.as_tuple().exponent < -2:
-        raise ReportInputError("money with more than two decimals")
-    return d
+def _money(s: object) -> Decimal:
+    """A money figure from the scan: the canonical wire form ("12.30", ADR 0003) and nothing else. A scan is
+    orchestrator-go output, which only ever carries that form; anything else is refused, never re-read."""
+    if type(s) is not str or len(s) > 18 or not WIRE_PATTERN.fullmatch(s):
+        raise ReportInputError("a money figure is not a canonical two-decimal amount")
+    return Decimal(s)
 
 
 def _fmt(d: Decimal) -> str:
-    return f"${d.quantize(CENT, ROUND_HALF_UP):,.2f}"
+    with money_context():
+        return f"${d.quantize(CENT, ROUND_HALF_UP):,.2f}"
+
+
+def _sum(figures: list) -> Decimal:
+    """Exact sum of cent figures (integer cents), refused past the money bound (< 10^15 dollars)."""
+    try:
+        return sum_money(figures)
+    except ValueError:
+        raise ReportInputError("a sum of money figures is outside the money bound") from None
+
+
+def _annualized(total: Decimal, window_days: int) -> str:
+    """total x 365 / window_days, one half-up rounding to the cent, under the explicit money context."""
+    with money_context():
+        return str((total * Decimal(365) / Decimal(window_days)).quantize(CENT, ROUND_HALF_UP))
 
 
 def _dt(s: object) -> datetime | None:
@@ -143,7 +161,7 @@ def _projection(agent_id: str, ev_class: str, total: Decimal, window_days: int, 
         if agent_id == "discount-misuse-v1":
             assumption += " (that the store intends at most one discount code per order)"
     return {"agent_id": agent_id, "evidence_class": "ESTIMATED", "base_evidence_class": ev_class, "confidence": "low",
-            "amount_usd": str((total * Decimal(365) / Decimal(window_days)).quantize(CENT, ROUND_HALF_UP)),
+            "amount_usd": _annualized(total, window_days),
             "basis": basis, "assumption": assumption}
 
 
@@ -192,15 +210,15 @@ def build_report(scan: dict) -> dict:
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
         entry = {"agent_id": agent_id, "title": AGENT_TITLES.get(agent_id, agent_id), "covered": bool(c["covered"]),
                  "why": c["why"], "findings": len(a_rows),
-                 "observed_usd_in_window": str(sum(observed, Decimal(0)).quantize(CENT)) if observed else None,
-                 "estimated_usd_in_window": str(sum(estimated, Decimal(0)).quantize(CENT)) if estimated else None,
-                 "modeled_usd_in_window": str(sum(modeled, Decimal(0)).quantize(CENT)) if modeled else None,
+                 "observed_usd_in_window": str(_sum(observed)) if observed else None,
+                 "estimated_usd_in_window": str(_sum(estimated)) if estimated else None,
+                 "modeled_usd_in_window": str(_sum(modeled)) if modeled else None,
                  "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
         agents.append(entry)
         if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
                 if figures:
-                    projections.append(_projection(agent_id, ev_class, sum(figures, Decimal(0)), window_days,
+                    projections.append(_projection(agent_id, ev_class, _sum(figures), window_days,
                                                    window_basis, window))
     unknown_agents = sorted(set(by_agent) - {a["agent_id"] for a in agents})
     if unknown_agents:
@@ -223,7 +241,7 @@ def build_report(scan: dict) -> dict:
 def _amount_text(r: dict) -> str:
     if r["amount_usd"] is None:
         return "no dollar figure"
-    a = _fmt(Decimal(r["amount_usd"]))
+    a = _fmt(_money(r["amount_usd"]))
     return a if r["evidence_class"] == "OBSERVED" else f"est. {a}"
 
 
