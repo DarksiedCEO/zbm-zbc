@@ -26,6 +26,9 @@ CustomerKey = Annotated[str, StringConstraints(min_length=76, max_length=76, pat
 MAX_LINES = 50                  # store_connector.shopify_models.LINE_ITEMS_PER_ORDER
 MAX_CODES = 10                  # store_connector.shopify_models.DISCOUNT_APPLICATIONS_PER_ORDER
 MAX_LINE_QUANTITY = 10**9       # the connector's own bound on a Shopify line quantity
+# Lines per record whose order-adjustment amounts are recorded (RQ-4 per-line disclosure). Bounded by the detect
+# route's approved 40 MiB body limit (Dec 9 2026): more would raise it (test_lane_j_leak42.py pins 40 MiB).
+MAX_ADJUSTED_LINES = 4
 MAX_RULE_COUNT = 1_000_000
 MAX_RULE_PERCENT = 10_000
 
@@ -103,6 +106,18 @@ class RefundLine(BaseModel):
         return Fraction(self.net_value_usd) / self.quantity
 
 
+class LineAdjustment(BaseModel):
+    """RQ-4 disclosure, per line: the money order adjustments actually took off one line's refund lines (each
+    refund's adjustment comes off every refund line of that refund, floored at $0.00, so a line can bear less than
+    the adjustment, or a line in a refund with no adjustment bears none). Short keys: the record's worst-case size
+    sets the detect route's body limit (40 MiB, approved Dec 9)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    line: int = Field(ge=0, le=MAX_LINES - 1)     # index into the record's ``lines``
+    usd: Money
+
+
 class OrderRefundRecord(BaseModel):
     """One order as of the store read: its refund total, its lines and its discount codes."""
 
@@ -135,6 +150,11 @@ class OrderRefundRecord(BaseModel):
     # it); kept here only so a finding can disclose it. None when there were none, or when not read (records from
     # before RQ-4, or refund lines not read); only with refund_lines_read.
     refund_adjustments_usd: Money | None = None
+    # RQ-4 per-line disclosure (AEGIS rt-counterfeit p61, Dec 11 2026): for each line that order adjustments took
+    # money off, what they took (ascending line index, amounts above $0.00). Only with refund_adjustments_usd. None
+    # when not recorded: a record from before this field, or more lines bore adjustments than the list holds (each
+    # SKU's finding then says the amount off its lines was not recorded, never the order's total as its own).
+    refund_adjustment_lines: list[LineAdjustment] | None = Field(default=None, max_length=MAX_ADJUSTED_LINES)
     # Customer matching (own switch, default off; Order.customer.id ONLY): a keyed HMAC-SHA-256 of the store's
     # customer id, never the id. None for a guest order, when the switch is off, or when the read gave up the
     # customer form. Used only to match two orders of the same customer; never in a finding, report or log.
@@ -148,6 +168,14 @@ class OrderRefundRecord(BaseModel):
             raise ValueError("refund_lines_read needs a complete list of lines")
         if self.refund_adjustments_usd is not None and not self.refund_lines_read:
             raise ValueError("refund_adjustments_usd is given only with refund_lines_read")
+        if self.refund_adjustment_lines is not None:
+            if self.refund_adjustments_usd is None:
+                raise ValueError("refund_adjustment_lines is given only with refund_adjustments_usd")
+            idx = [a.line for a in self.refund_adjustment_lines]
+            if idx != sorted(set(idx)) or any(i >= len(self.lines) for i in idx):
+                raise ValueError("refund_adjustment_lines: distinct indexes of lines, ascending")
+            if any(a.usd <= 0 for a in self.refund_adjustment_lines):
+                raise ValueError("refund_adjustment_lines: amounts above 0.00 only")
         if any((li.refunded_subtotal_usd is not None) != self.refund_lines_read for li in self.lines):
             raise ValueError("refunded_subtotal_usd is given on every line exactly when refund_lines_read is true")
         if not self.codes_complete and self.codes:
@@ -165,7 +193,8 @@ class OrderRefundRecord(BaseModel):
         """The record as the store snapshot carries it. ``customer_key`` and ``refund_adjustments_usd`` are left out
         when there is none, so with the customer switch off, and on a store with no order adjustment, a record is
         byte-for-byte what it was before they existed."""
-        absent = {k for k in ("customer_key", "refund_adjustments_usd") if getattr(self, k) is None}
+        absent = {k for k in ("customer_key", "refund_adjustments_usd", "refund_adjustment_lines")
+                  if getattr(self, k) is None}
         return self.model_dump(mode="json", exclude=absent or None)
 
 

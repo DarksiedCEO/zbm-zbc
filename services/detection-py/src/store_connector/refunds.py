@@ -30,7 +30,8 @@ from decimal import Decimal, InvalidOperation
 from pydantic import ValidationError
 
 from zbm_schema.limits import DISCOUNT_CODE_MAX_CHARS, SKU_MAX_CHARS
-from zbm_schema.refunds import FinancialStatus, OrderRefundRecord, RefundLine
+from zbm_schema.money import MAX_MONEY
+from zbm_schema.refunds import MAX_ADJUSTED_LINES, FinancialStatus, OrderRefundRecord, RefundLine
 
 from . import shopify_models as m
 from .translate import _usd
@@ -79,10 +80,12 @@ def _usd_abs(money: m.MoneyV2) -> Decimal | None:
     return d.quantize(Decimal("0.01"))
 
 
-def _refunded_by_line(n: m.OrderNode) -> tuple[dict[str, Decimal], Decimal] | None:
-    """({line item id: money refunded on it}, adjustments taken off) from the order's refund lines, or None when
-    they cannot all be used (not read with the refund form, a page cut, money not in USD, a line item the order does
-    not list, or two of the order's lines sharing an id).
+def _refunded_by_line(n: m.OrderNode) -> tuple[dict[str, Decimal], Decimal, dict[str, Decimal]] | None:
+    """({line item id: money refunded on it}, adjustments taken off, {line item id: money adjustments took off it})
+    from the order's refund lines, or None when they cannot all be used (not read with the refund form, a page cut,
+    money not in USD (an order adjustment included: never subtracted as if USD), a line item the order does not list,
+    two of the order's lines sharing an id, or a sum beyond the money range (AEGIS rt-gremlin p20: the order's lines
+    are then unusable and disclosed, never the whole order refused)).
 
     RQ-4: each refund's order adjustments (a restocking fee or refund discrepancy kept, or another adjustment; their
     absolute amounts) are taken off EVERY refund line of that refund, each line floored at $0.00. Which line a fee
@@ -97,6 +100,7 @@ def _refunded_by_line(n: m.OrderNode) -> tuple[dict[str, Decimal], Decimal] | No
     if len(set(ids)) != len(ids):
         return None
     out = {i: Decimal("0.00") for i in ids}
+    off = {i: Decimal("0.00") for i in ids}
     taken_off = Decimal("0.00")
     for refund in n.refunds:
         if refund.refundLineItems.pageInfo.hasNextPage or refund.orderAdjustments.pageInfo.hasNextPage:
@@ -114,7 +118,10 @@ def _refunded_by_line(n: m.OrderNode) -> tuple[dict[str, Decimal], Decimal] | No
             if amount is None or rl.lineItem.id not in out:
                 return None
             out[rl.lineItem.id] += max(amount - adjust, Decimal("0.00"))
-    return out, taken_off
+            off[rl.lineItem.id] += min(amount, adjust)          # what the floor at $0.00 let it take off this line
+    if taken_off > MAX_MONEY or any(v > MAX_MONEY for v in (*out.values(), *off.values())):
+        return None
+    return out, taken_off, off
 
 
 def customer_key(key: bytes, client_id: str, shop: str, customer_gid: str) -> str:
@@ -126,12 +133,12 @@ def customer_key(key: bytes, client_id: str, shop: str, customer_gid: str) -> st
     return "hmac-sha256-" + hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
-def _lines(n: m.OrderNode) -> tuple[bool, list[RefundLine], bool, Decimal | None]:
-    """(lines complete, lines, refund lines read, adjustments taken off)."""
+def _lines(n: m.OrderNode) -> tuple[bool, list[RefundLine], bool, Decimal | None, list | None]:
+    """(lines complete, lines, refund lines read, adjustments taken off, per-line adjustments or None)."""
     if n.lineItems.pageInfo.hasNextPage:
-        return False, [], False, None
+        return False, [], False, None, None
     by_line = _refunded_by_line(n)
-    refunded, taken_off = by_line if by_line is not None else (None, None)
+    refunded, taken_off, off = by_line if by_line is not None else (None, None, None)
     out: list[RefundLine] = []
     for li in n.lineItems.nodes:
         price = _usd(li.originalUnitPriceSet.shopMoney)
@@ -149,7 +156,12 @@ def _lines(n: m.OrderNode) -> tuple[bool, list[RefundLine], bool, Decimal | None
         extra = {"refunded_subtotal_usd": refunded[li.id]} if refunded is not None else {}
         out.append(RefundLine(sku=sku, quantity=li.quantity, current_quantity=li.currentQuantity,
                               unit_price_usd=price, line_discount_usd=discount, **extra))
-    return True, out, refunded is not None, taken_off
+    per_line = None
+    if off is not None:
+        per_line = [{"line": i, "usd": off[li.id]} for i, li in enumerate(n.lineItems.nodes) if off[li.id] > 0]
+        if len(per_line) > MAX_ADJUSTED_LINES:
+            per_line = None             # not recorded: each SKU's finding says so, never the order's total as its own
+    return True, out, refunded is not None, taken_off, per_line
 
 
 def _codes(n: m.OrderNode) -> tuple[bool, list[str]]:
@@ -176,7 +188,7 @@ def _record(n: m.OrderNode, key_of=None) -> OrderRefundRecord:
     if refunded is None:
         raise _LeftOut("money_format_or_currency")
     try:
-        lines_complete, lines, refund_lines_read, taken_off = _lines(n)
+        lines_complete, lines, refund_lines_read, taken_off, per_line = _lines(n)
     except (ValidationError, ValueError):
         raise _LeftOut("schema_refused") from None
     codes_complete, codes = _codes(n)
@@ -186,6 +198,9 @@ def _record(n: m.OrderNode, key_of=None) -> OrderRefundRecord:
         extra = {"refund_lines_read": refund_lines_read, "order_total_usd": _usd(n.totalPriceSet.shopMoney),
                  # disclosure only (already taken off the lines); absent when there were none
                  "refund_adjustments_usd": taken_off if refund_lines_read and taken_off else None}
+        if extra["refund_adjustments_usd"] is not None and per_line is not None:
+            # an empty list is a record too: adjustments were read and took nothing off any line (all floored at 0)
+            extra["refund_adjustment_lines"] = per_line
     if key_of is not None and isinstance(n, m.OrderNodeRefundsCustomer) and n.customer is not None:
         extra["customer_key"] = key_of(n.customer.id)
     try:

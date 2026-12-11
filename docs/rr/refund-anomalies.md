@@ -44,6 +44,7 @@ Added by `ORDERS_QUERY_REFUNDS` (the amendment; field names **UNVERIFIED**, docs
 | `refund_lines_read` | true only when every refund line of the order was read and used: fewer than 5 refunds (`refunds(first: 5)`), no refund line page cut (`refundLineItems(first: 25)`), no order adjustment page cut (`orderAdjustments(first: 10)`), each amount in USD and whole cents, each refund line naming one of the order's lines (ids unique), and the order's lines complete. Otherwise false and no line carries the amount (never a partial sum). |
 | (RQ-4, Dec 11 2026) `lines[].refunded_subtotal_usd` is net of adjustments | per refund, the absolute amounts of `refunds[].orderAdjustments[].amountSet.shopMoney` are taken off **every** refund line of that refund, each floored at $0.00, before the sum above |
 | `refund_adjustments_usd` | the adjustments so taken off (refunds with at least one refund line), disclosure only; absent when none |
+| (AEGIS p61, Dec 11 2026) `refund_adjustment_lines` | per line that adjustments took money off: `{"line": index, "usd": amount}`, the amount the $0.00 floor let them take (`min(refund line subtotal, that refund's adjustments)`, summed over refunds); ascending, at most 4 lines (the detect route's approved 40 MiB body limit holds no more). Present (possibly empty) with `refund_adjustments_usd`; absent when more than 4 lines bore adjustments (each SKU's finding then says the amount off its lines was not recorded). An order whose refund-line, adjustment or per-line sums exceed the money range has its refund lines marked unusable (`refund_lines_read` false: no money, disclosed), never refused. |
 | `customer_key` (customer switch only) | `hmac-sha256-` + HMAC-SHA-256(`RR_STORE_CUSTOMER_MATCH_KEY`, `rr-customer-v1`, client, shop, `customer.id`); absent for a guest order, with the switch off, or when the customer form was given up |
 
 If Shopify refuses the refund form (any GraphQL error but throttling, cost, shop state or a server error, e.g. a
@@ -128,6 +129,14 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   finding discloses the adjustments taken off in dollars. **Still open (docs check D8):** if Shopify keeps the fee
   in neither the line's subtotal nor the refund's order adjustments, the $6,631.67 remains (bounded by each order's
   refund). Full table: the amendment's section "RQ-4".
+- **Adjustment disclosure is per SKU (AEGIS rt-counterfeit p61, Dec 11 2026):** a SKU's finding states the money
+  adjustments took off ITS lines (from `refund_adjustment_lines`), never the order's total; a SKU refunded in a
+  refund with no adjustment is told nothing. A record without per-line amounts and with one line: that line bore
+  them (its record says so; if a refund's line was floored at $0.00 the stated deduction can exceed what came off,
+  never the figure). Several lines and no per-line amounts: the finding counts those orders and states no amount.
+- **Sums beyond the money range (AEGIS rt-gremlin p20):** when a SKU's credited money, its adjustments or the refund
+  totals of its orders left out add up beyond $999,999,999,999,999.99, that SKU gets no figure and its finding says
+  why; the rest of the store's findings are unaffected (was: the whole batch refused with 422).
 - Assumption (stated in the finding): the SKU would refund at the rest of the store's rate. **UNKNOWN** (no figure)
   when no money can be credited (nothing refunded, refund lines not read, or a figure below one cent; the text says
   which: MUT-J-BUG-1 fixed, a sub-cent credit no longer reads "No money was refunded") or the value is beyond the
