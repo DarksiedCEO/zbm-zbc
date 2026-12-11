@@ -84,6 +84,45 @@ Cross-lane findings (not changed; money rules are the lanes'):
   overlap check but not capped across agents (Lane N's open item: per-order cap vs disclosure, Andre's ruling).
 - **Orders query:** no conflict (row 7).
 
+## Integration 7 (`claude/rr-integration-7-20261211`, eng-integration-7, Dec 11 2026)
+
+Built from integration-6 @ `67071eb` (integration-5 plus Andre-approved main-test edits: `test_dollar_range` classes
+for the six e-commerce detectors (`94168ed`), the Lane C kill-test department fix, RQ-3 body limit 37 MiB). Merge rule
+(Andre, Dec 10): a lane is merged only when AEGIS clean (no open Critical/High within the round cap, a red-team pass
+with no unfixed deterministic break, gitleaks clean, lane CI green). Fake data only; `git merge --no-ff`; SHA checked
+with `git rev-parse` first. No money rule, figure, main test expectation or lane test expectation changed.
+
+| # | Lane | Branch @ SHA merged | AEGIS clean | Conflicts | Resolution | Tests after the merge |
+|---|---|---|---|---|---|---|
+| 1 | I failed payments r2 (cancelled-but-PAID, p14 wording, customer matching) | `claude/rr-leak-41-20261211` @ `890a2b1` (descends from `09284a8`, merged at integration-5 row 8) | yes, 11:00 PT Dec 11 (red-team r2: no open Critical/High) | `rr_report.py`, `store_connector/service.py`, `shopify_client.py`, `shopify_models.py` | both kept. **Orders query: two independent switches** (Lane N shipping fee, Lane I customer id); both on -> new `ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER` (= Lane N's query + `customer { id }`, nothing else); a refused customer form falls back to the query without the customer field, i.e. `ORDERS_QUERY_SHIPPING_FEE` when Lane N is on (Lane N's fields never dropped because of Lane I's). `service.py`: integration-6's catalog/refund/coupon/revenue/shipping-fee reads moved into Lane I's `_read()`, so `sync` keeps Lane I's re-raise with no `__context__`; completion-record keys in the same order as before. Lane I's module-level `_parse()` moved below `ShopifySession` (the auto-merge had nested Lane A's catalog methods inside it: 24 catalog tests failed until moved). `failed-payments-v1` already in RR-P3 CLASSES (`94168ed`): nothing added. New test `tests/test_integration7_shipfee_customer.py` (four switch combinations, composed fallback, customer switch without payment checks) | targeted 987: 983 pass, 4 fail (X2); remote full suite run 48852646906: 4 fail (X2), harness and gitleaks pass |
+
+Full detection-py suite (GitHub runners, run 48852646906, HEAD `aca36da`): shards 0, 1, 4, 6, 7 green; shards 2, 3, 5
+fail with the 4 tests below and nothing else. All 4 are **X2** (integration-5, above): Lanes A and L always return
+`catalog_reads` / `coupon_checks` in `/stores/{client}/status`, so the "switch-off status equals main" tests of
+Lanes J, M and I fail. They fail identically on integration-6 `67071eb` before this merge. Founder question Q-H5
+(open item 10); not caused by the merge, not fixed here.
+
+- `test_refund_anomalies.py::test_aegis_status_has_no_refund_key_when_the_switch_is_off`
+- `test_lane_m_gremlin_r1.py::test_status_keys_equal_mains_with_the_switch_off_and_name_the_switch_when_on`
+- `test_failed_payments_aegis_r1.py::test_status_omits_payment_checks_when_the_switch_is_off`
+- `test_failed_payments_aegis_r1.py::test_status_route_with_the_switch_off_equals_main`
+
+Gone since integration-5: Q-A1 / `test_dollar_range` (approved edit on integration-6), X1 (fixed on integration-6), X3
+(Lane I's round-0 tests re-pinned on its own branch), X4 (37 MiB, approved, integration-6).
+
+Still open from Lane I (non-blocking, for Andre): Q-I9 a-d (malformed customer node fails the whole read; exact-"1"
+switch rule; docs check that `Order.customer.id` may need `read_customers` / protected-customer-data access; A3);
+red-team r2 info items b3 (a refused customer request is charged to the cost budget and may truncate the read,
+disclosed) and g3 (a detect request can forge the `customer_compared` wording; no figure or class change; service
+token required). Unverified, needs a docs check: the composed query's field placement is Lane N's and Lane I's own,
+both already unverified.
+
+Wiring (Lane I, switch on): `POST /stores/sync` -> `StoreService.sync` -> `_read` -> `ShopifySession.read_orders`
+(`with_customer`, plus `shipping_fee` per Lane N) -> `store_connector.payments.translate_payments(customers=True)`
+(id compared in this frame, then dropped) -> snapshot `payments` + coverage `customer_data` -> ledger
+`rr_store_read_completed` (department `rr_store`, no id) -> orchestrator-go scan -> `POST /agents/failed-payments/detect`
+-> `agents.failed_payments` -> `rr_report` (customer-matching lines) -> next department: Delivery (not wired).
+
 ## What Lane H added
 
 1. **Broken-store-flow re-detection** (`src/rr_recheck.py`): `RecheckSnapshot.catalog` (optional
