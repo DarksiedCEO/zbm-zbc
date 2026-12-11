@@ -61,6 +61,15 @@ def _title(agent_id: str) -> str:
     return AGENT_TITLES.get(agent_id) or COUPON_AGENT_TITLES.get(agent_id, agent_id)
 
 
+def _entity_fields(f: dict) -> dict:
+    """Extra report-row keys for a finding whose entity is not an order (a discount code, only when the coupon-check
+    switch is on): its entity type and period. Rows of every other finding keep exactly main's keys, so with the
+    switch off the report JSON is byte-for-byte main's (C4)."""
+    if f.get("entity_type") in ENTITY_WORDS:
+        return {"entity_type": f["entity_type"], "period_label": f.get("period_label")}
+    return {}
+
+
 def _money(s: str) -> Decimal:
     d = Decimal(s)
     if d.as_tuple().exponent < -2:
@@ -183,7 +192,7 @@ def build_report(scan: dict) -> dict:
             raise ReportInputError("evidence class and figure disagree")
         amount = _money(rv["amount_usd"]) if rv else None
         row = {"finding_id": f["finding_id"], "agent_id": f["agent_id"], "entity_id": f["entity_id"],
-               "entity_type": f.get("entity_type") or "order", "period_label": f.get("period_label"),
+               **_entity_fields(f),
                "evidence_class": ev, "amount_usd": str(amount) if amount is not None else None,
                "classification": rv["classification"] if rv else None,
                "confidence": rv["confidence"] if rv else None, "cause": f["cause_description"],
