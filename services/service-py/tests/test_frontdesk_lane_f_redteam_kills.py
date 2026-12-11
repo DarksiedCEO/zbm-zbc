@@ -364,17 +364,28 @@ def test_status_counts_deferred_text_backs(tmp_path):
 
 def test_two_missed_calls_from_one_number_never_decide_at_the_same_time(tmp_path, monkeypatch):
     """The number's lock spans every text-back decision for that number (F-05): while one decision is being made, a
-    second missed call from the same number waits for it, so the second sees the first's allow and does not text."""
+    second missed call from the same number waits for it, so the second sees the first's allow and does not text.
+
+    Round 6 (rt-mutagen flake, 18/20 alone): the guarantee is asserted per missed call, never by record order. The
+    first call's record is written after its provider call, the second's while the first is with the provider, so
+    the order in the log is legitimately either. The second call is held until it is queued on the number's lock
+    (a condition, not a timed wait): from there it can only decide after the first has."""
     import threading
 
     import frontdesk as fdm
+    from frontdesk_fakes import wait_until
 
     h = make(tmp_path)
     fd, cfg = h.svc.frontdesk, h.svc.calldesk.config(CLIENT)
     real = fdm.textback.decide
-    active, overlap, second_in, first = [0], [], threading.Event(), [True]
+    active, overlap, first = [0], [], [True]
     lock = threading.Lock()
     body = dict(caller(CALLER_A), client_id=CLIENT, spanish=False)
+    key = (CLIENT, CALLER_A)
+
+    def queued() -> bool:
+        with fd._key_locks._mu:
+            return fd._key_locks._held.get(key, [None, 0])[1] >= 2
 
     def watched(*a, **kw):
         with lock:
@@ -382,12 +393,12 @@ def test_two_missed_calls_from_one_number_never_decide_at_the_same_time(tmp_path
             if active[0] > 1:
                 overlap.append(True)
             is_first, first[0] = first[0], False
-        if not is_first:
-            second_in.set()
-        else:
+        if is_first:
             t = threading.Thread(target=fd.missed_call, args=("voice_gateway", dict(body, missed_call_id="mc-w2"), cfg))
             t.start()
-            second_in.wait(0.5)                  # with the lock held the second cannot get here: the wait runs out
+            # the second call must reach the number's lock and wait there; if the lock did not span the decision it
+            # would run decide now and be seen as an overlap
+            wait_until(lambda: queued() or overlap, what="the second missed call queued on the number's lock")
             first.append(t)
         try:
             return real(*a, **kw)
@@ -398,6 +409,8 @@ def test_two_missed_calls_from_one_number_never_decide_at_the_same_time(tmp_path
     monkeypatch.setattr(fdm.textback, "decide", watched)
     out = fd.missed_call("voice_gateway", dict(body, missed_call_id="mc-w1"), cfg)
     first[1].join(10)
+    assert not first[1].is_alive()
     assert overlap == [] and out["action"] == "sent"
     assert len(h.ports.senders["sms"].sent) == 1
-    assert [r["action"] for r in records(h, "textback")] == ["sent", "do_not_send"]
+    by_call = {r["missed_call_id"]: (r["action"], r["reason"]) for r in records(h, "textback")}
+    assert by_call == {"mc-w1": ("sent", "sent"), "mc-w2": ("do_not_send", "texted_within_5_minutes")}
