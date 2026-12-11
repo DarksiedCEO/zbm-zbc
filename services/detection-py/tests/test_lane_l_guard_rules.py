@@ -1,7 +1,8 @@
 """Lane L (eng-leak-45, Dec 11 2026): behaviour tests that pin each rule of the onset and of the LL11-F5 guard at its
 boundary, with a control case on the other side of it. They kill the mutants the Dec 11 red team (rt-mutagen) found
-surviving on c82f4da (M05, M07, M08, M12, M13, M16, M17, M23, M28) and two that the cross-read check (C8) made
-live (M11, M21). Each pair differs in one count only. Fake data only.
+surviving on c82f4da (M05, M07, M08, M12, M13, M16, M17, M23, M28) and M11, which the cross-read check (C8) made
+live (M21 is equivalent: the onset never lies past the judged reach, for a run or for a run newer days could open).
+Each pair differs in one count only. Fake data only.
 
 Defaults unless stated: window 7, baseline >= 21 days and >= 5 uses, surge >= 20 uses, multiple 4.
 """
@@ -14,7 +15,7 @@ import pytest
 
 from _store_fakes import NOW
 from agents import coupon_leaks as cl
-from test_lane_l_support import use, uses_by_day
+from test_lane_l_support import use
 from zbm_schema.coupons import CouponLeakRules, CouponUse
 
 
@@ -95,24 +96,14 @@ def test_the_judged_reach_counts_blocks_with_exactly_min_baseline_uses_before_th
     assert found(recs("JDG", {**{60 - i: 1 for i in range(tail)}, 39: 3, 32: 20})) == expected
 
 
-# ---- the cross-read check uses the same guard when no block of a later read is judged (kills M11, M21) -----------
+# ---- the cross-read check uses the same guard when no block of a later read is judged (kills M11) ----------------
 
 def test_a_run_newer_days_could_start_that_the_guard_would_keep_out_does_not_withhold_the_episode():
-    # Baseline 1 a day on days 8..39, 5 a day from day 2 onward, scanned 3 days later. A read of this code starting
-    # 21-26 days back judges no block; a run the coming days could start there would have its onset on the as-of
-    # day, and the surge days just before it are hot at half the multiple: the LL11-F5 guard keeps it out, so it
-    # cannot take the as-of day, and the episode is reported. ("No judged block" is reach -1: every unjudged day is
-    # looked at; M11 made it "no day", which withheld the episode.)
+    # Baseline 1 a day on days 8..39, 5 a day from day 2 onward, scanned 4 days later. A read of this code starting
+    # 21-26 days back judges no block; a run the coming days could start there would have its onset on or near the
+    # as-of day, and the surge days just before it are hot at half the multiple: the LL11-F5 guard keeps it out, so
+    # it cannot take the episode's days, and the episode is reported. ("No judged block" is reach -1: every
+    # unjudged day is looked at; M11 made it "no day", which withheld the episode.)
     records = [use("POT", d, oid=f"b{d}") for d in range(8, 40)]
-    records += [use("POT", d, hour=2, oid=f"s{d}-{i}") for d in range(-3, 3) for i in range(5)]
-    assert found(records, as_of=NOW + timedelta(days=3)) == [("2026-10-22", "248.10")]
-
-
-def test_the_guard_of_a_run_newer_days_could_start_never_counts_its_own_onset_day():
-    # The 20-day running surge of test_lane_l_fixes at scan 7 (withheld: a read starting 23 days back could open
-    # an id on the as-of day), with 6 more uses on the as-of day. Its guard looks at the days before that onset
-    # only; the onset day's own count never silences it (M21 counted it, and reported the episode).
-    records = uses_by_day("LIVE", {d: 1 for d in range(10, 40, 2)})
-    records += [use("LIVE", d, hour=2, oid=f"live-{d}-{i}") for d in range(-7, 5) for i in range(6)]
-    records += [use("LIVE", -7, hour=3, oid=f"x-{i}") for i in range(6)]
-    assert found(records, as_of=NOW + timedelta(days=7)) == []
+    records += [use("POT", d, hour=2, oid=f"s{d}-{i}") for d in range(-4, 3) for i in range(5)]
+    assert found(records, as_of=NOW + timedelta(days=4)) == [("2026-10-22", "289.45")]
