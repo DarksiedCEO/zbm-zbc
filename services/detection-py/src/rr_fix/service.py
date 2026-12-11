@@ -94,6 +94,9 @@ class _Client:
     current_fix: dict[str, str] = field(default_factory=dict)     # finding id -> its current fix plan id
     steps: dict[str, tuple[str, str]] = field(default_factory=dict)   # step key -> (body sha, plan id) applied
     audit: list[dict] = field(default_factory=list)
+    # plan id -> that plan's audit entries, in chain order (the same dicts as ``audit``; appended together in
+    # ``_record`` only), so a plan read never scans the client's whole chain under its lock (AEGIS rt-siphon E2)
+    audit_by_plan: dict[str, list[dict]] = field(default_factory=dict)
 
 
 def _iso(t: datetime) -> str:
@@ -157,6 +160,7 @@ class FixPlanService:
                  "ledger_event_id": event_id, "payload_sha256": payload_sha256(payload), "prev_sha256": prev}
         entry["entry_sha256"] = P.sha256_hex(P.canonical(entry))
         st.audit.append(entry)
+        st.audit_by_plan.setdefault(plan_id, []).append(entry)
 
     def _catalog(self, client_id: str) -> tuple[StoreCatalog, str]:
         """The held snapshot's catalog and snapshot id. StoreError (from the connector) propagates unchanged."""
@@ -188,7 +192,7 @@ class FixPlanService:
         return {"plan": entry.plan, "state": entry.state, "source_snapshot_id": entry.source_snapshot_id,
                 "approval": entry.approval, "approval_void": entry.approval_void,
                 "voided_approvals": list(entry.voided_approvals), "applied": entry.applied,
-                "audit": [a for a in st.audit if a["plan_id"] == pid]}
+                "audit": list(st.audit_by_plan.get(pid, ()))}
 
     def _store_plan(self, st: _Client, plan: dict, snapshot_id: str, event_type: str) -> _Entry:
         """Record, then store, a new plan (the caller checked its key is free)."""
