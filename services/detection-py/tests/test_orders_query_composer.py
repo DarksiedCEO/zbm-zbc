@@ -85,11 +85,24 @@ def test_the_registry_has_exactly_the_groups_the_contract_names():
         assert type(g.wired) is bool and type(g.soft) is bool
     # wired on this base: Lane N and the customer id; Lane J's refund group is declared from its head, not wired
     assert {g for g in oq.GROUPS if oq.GROUPS[g].wired} == {"customer_id", "shipping_fee"}
+    # the contract's "on refusal" column: soft groups are dropped and re-asked, hard ones fail the read
+    assert {g for g in oq.GROUPS if oq.GROUPS[g].soft} == {"customer_id", "refunds"}
+    # the client re-asks a refused page without ALL soft groups, so among wired groups only one may be soft (its
+    # refusal reasons name the customer); a second soft wired group needs its own reasons first (contract)
+    assert [g for g in oq.GROUPS if oq.GROUPS[g].soft and oq.GROUPS[g].wired] == ["customer_id"]
     # every selection belongs to exactly one group, and every one names its docs-check status
     owners = [k for g in oq.GROUPS.values() for k in g.selections]
     assert sorted(owners) == sorted(oq.SELECTIONS) and len(set(owners)) == len(owners)
     for sel in oq.SELECTIONS.values():
         assert sel.open_items and all(i in oq.OPEN_ITEMS for i in sel.open_items)
+
+
+def test_the_registry_cannot_be_changed_at_runtime():
+    import dataclasses
+    for obj, attr in ((oq.ANCHORS["order_head"], "needle"), (oq.SELECTIONS["customer_id.customer"], "text"),
+                      (oq.GROUPS["shipping_fee"], "wired")):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(obj, attr, getattr(obj, attr))
 
 
 def test_every_anchor_is_found_exactly_once_in_main():
@@ -434,3 +447,34 @@ def test_read_orders_refuses_a_non_boolean_switch_before_any_orders_request(bad,
     with pytest.raises(TypeError):
         s.read_orders(now=NOW, lookback_days=30, max_orders=50, max_cost_points=10000.0, **{which: bad})
     assert len(fake.raw) == before
+
+
+class RefusingShopify(ComposedShopify):
+    """Refuses every form that names the customer (ACCESS_DENIED), as Shopify might without the access (D12)."""
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        if "customer { id }" in body.get("query", ""):
+            self.raw.append(bytes(request.content))
+            self.graphql_bodies.append(body)
+            return self.json({"errors": [{"message": "Access denied.", "extensions": {"code": "ACCESS_DENIED"}}],
+                              "extensions": cost()})
+        return super().handle(request)
+
+
+@pytest.mark.parametrize("ship", [False, True])
+def test_a_refused_customer_form_drops_only_the_soft_group(ship):
+    from store_connector.config import Secret
+    from store_connector.shopify_client import ShopifySession
+    fake = RefusingShopify(orders=sfx.planted())
+    s = ShopifySession("acme-store", deadline_s=30.0, transport=fake.transport, monotonic=Clock().monotonic,
+                       sleep=Clock().sleep)
+    s.use_static_token(Secret(TOKEN))
+    s.preflight()
+    read = s.read_orders(now=NOW, lookback_days=30, max_orders=50, max_cost_points=10000.0, shipping_fee=ship,
+                         with_customer=True)
+    sent = [b["query"] for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
+    keep = {"shipping_fee"} if ship else set()
+    assert sent[0] == oq.compose(keep | {"customer_id"})
+    assert set(sent[1:]) == {oq.compose(keep)}
+    assert read.customer_form_refused == "customer_field_access_denied" and read.orders

@@ -356,7 +356,9 @@ class ShopifySession:
         the switches turn on, so the bytes depend only on which switches are on. Both switches must be real booleans
         (C1): anything else is a TypeError before any request."""
         groups = oq.groups_for_switches(shipping_fee=shipping_fee, customer=with_customer)
-        forms = {True: m.orders_form(groups), False: m.orders_form(groups - {oq.CUSTOMER_ID})}
+        # a refused form drops its SOFT groups (contract: only customer_id among the wired ones); hard groups stay
+        soft = frozenset(g for g in groups if oq.GROUPS[g].soft)
+        forms = {True: m.orders_form(groups), False: m.orders_form(groups - soft)}
         use_customer = with_customer
         customer_refused: Optional[str] = None
         limited = False

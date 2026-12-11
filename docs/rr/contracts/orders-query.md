@@ -108,6 +108,9 @@ What the estimate says, if the rule is right (both need the docs check):
    one, or widen the shared selection. Never select the same field twice.
 3. Add a `FieldGroup`: lane, every environment switch that must be on, the selection keys, `wired=False`, and `soft`.
    Soft means a refusal drops the group and the lane is NOT COVERED. Hard means a refusal fails the read.
+   `read_orders` re-asks a refused page without ALL soft groups (`GROUPS[g].soft`), and its refusal reasons
+   name the customer. So only one wired group may be soft (a test enforces this). Wiring a second one (Lane J's
+   `refunds`) first needs per-group peeling and reasons, as Lane J's head does (customer first, then refunds).
 4. Add the group to `groups_for_switches` as a keyword-only `bool` with default `False`, so existing callers send
    exactly what they did.
 5. Write the response node model (`extra="forbid"`) for every wired combination that includes the group, and add
