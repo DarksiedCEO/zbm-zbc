@@ -201,3 +201,43 @@ re-wrapped line; it matters only with a second open authorization on the campaig
 The whole-module stripe_incoming re-measure ran on GitHub (run 48886087046: all 252-odd candidates, 27 test files,
 20 shards, merge job green), but its merged report is stored where this sandbox cannot read it (blob host refused);
 the score is in that run's mutation-merge job summary.
+
+## Round 5 (red team money-e6aaff91, Dec 11-12 2026, lane money-2)
+
+Coordinator classification: H2 STRUCTURAL (second C3 in a row on MQ-1: round 3 time, round 4 memory), so the scan was
+redesigned, not patched; H1, R1, R2 LOCAL. Rule tests first: `tests/test_mq1_r5_rules.py` (commit 6d9931c0, 27 of 58
+failing on e6aaff91; the final file fails 32 of 64 there).
+
+| finding | class | cause (one line) | fix |
+|---|---|---|---|
+| H2 p87: 36.7 MB of `"1e5","","","",` peaked at 884 MB (24x the body) | C3 (structural) | three heuristic scans (memchr gaps, quote parity with a budget, split/join), each with its own worst case | one compiled regex run once with finditer: possessive skips of strings, never-cut numbers and structure, each match ending at the next suspect number; 2 offsets kept per suspect number (at most cap + 1); no copy, split, join or decode of the body; each suspect read in place with at most 17 digits copied. Peak traced memory on every rt-siphon shape: 2-3 KB (1 MB on the 65,001-suspect p64 shape) |
+| H1 p80: `"percent_off": "49.9999999999999999"` kept as 50.0 | C8 | pydantic's lax float turned the string into a double before MQ-1 could see its text | one shared strict type, `zbm_schema.money.ExactRate`, on `percent_off` and `commission_rate_percent`; a test walks every route model and fails on any float field that accepts a string |
+| R1 p84: `0e-99999999999999999999` answered 500 | C2 | `Decimal(token)` raised InvalidOperation outside the check's own error type | an exponent of 10+ digits is refused before any int or Decimal is built, and any failure of the final construction is an InexactNumberError: a coded 422 (HTTP) / ValidationError (model) that never echoes the number |
+| R2 p90: a schema-valid batch refused with `suspect_number_limit` | C8 (over-refusal) | the cap counted float fields only, but int and datetime fields accept `1e0` / `1.7648e9` | `request_limits.max_number_values` counts every int, float and datetime leaf at its list limits: 65,000 |
+| rt-mutagen 2b42 (`q + 2`) | C7 | a mutant of the removed gap scan | the code is gone; `test_k1_*` pins the red team's input `"a"49.9999999999999999` (refused) |
+
+Open, not changed (scope): Shopify's `PercentValue.percentage` (store_connector/shopify_models.py) is a lax float, so a
+percentage Shopify sent as a JSON string would be accepted and cut the same way as H1; Shopify's GraphQL Float is a
+JSON number in practice (unverified: needs a docs check).
+
+### Round 5 mutation results (changed lines e6aaff91..b9aaa71c)
+
+GitHub runners, Lane M harness, every mutant of the four modules (cap 2000), 8 test files; the five timing and memory
+rule tests are deselected (they run in the suite). Run 48949015286 (head 7a694ad9) scored money.py 64/103 = 0.621 on
+changed lines; the branches that could not change a verdict were removed and token-level rule tests added.
+Run 48950912213 (head b9aaa71c):
+
+| module | changed-line mutants | killed | survived | score |
+|---|---|---|---|---|
+| detection-py src/zbm_schema/money.py | 53 | 50 | 3 (equivalent) | **0.943** |
+| detection-py src/request_limits.py | 15 | 15 | 0 | **1.000** |
+| detection-py src/zbm_schema/__init__.py, src/api.py | 0 (changed lines are an import, annotations and comments) | | | |
+
+Equivalent: `_SIGNIFICANT_DIGITS` 17 -> 18 (an 18-digit token reaches the final Decimal comparison, which refuses it);
+`s < i1` -> `s <= i1` (the first significant digit is never at the point); ExactRate `allow_inf_nan=False` -> True
+(ge=0 / le=100 already refuse NaN and infinity).
+
+Time (GitHub runners, run 48947540224, best of 5 interleaved): the check is within 2x of the model parse on the p64
+shape, short ints, 17-digit strings and 7-digit ints. One huge fraction cannot be: pydantic reads a 36 MB number in
+~0.02-0.03 s, the check reads its digits twice (capture, then its parts in place): pinned to at most 4 passes of the
+scanner's digit class.
