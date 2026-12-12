@@ -858,8 +858,9 @@ def _still_held(req: RecheckRequest, held: Optional[HeldStore]) -> Optional[Call
 READ_PAGE = 1000
 # Falcon sweep C3-03 (class C3, unbounded wait): one _sync call reads at most MAX_SYNC_PAGES pages and stops starting
 # new reads after SYNC_DEADLINE_S; past either it refuses (503) and keeps its progress, so the next request continues
-# from the cursor. Round 3 (rt-siphon): overlapping calls share one in-flight read sequence (_Flight). 120 pages x 1,000 entries covers a full store (MAX_RECORDS results plus a supersede or void marker
-# each). A single slow read is bounded by the ledger client (HttpLedger: Lane B's fix, C3-02). Local fix.
+# from the cursor. Round 3 (rt-siphon): overlapping calls share one in-flight read sequence (_Flight). 120 pages x
+# 1,000 entries covers a full store (MAX_RECORDS results plus a supersede or void marker each). A single slow read is
+# bounded by the ledger client (HttpLedger: Lane B's fix, C3-02). Local fix.
 SYNC_DEADLINE_S = 30.0
 MAX_SYNC_PAGES = 120
 VOID_MARKS_PER_REQUEST = 16
