@@ -305,10 +305,18 @@ func TestW5_RefusedFixesAreRetriedAfterNewWork(t *testing.T) {
 	if len(calls) != len(want) {
 		t.Fatalf("run 2 re-checks %d, want %d", len(calls), len(want))
 	}
-	for i, c := range calls {
-		if c.FixID != want[i] {
-			t.Errorf("re-check %d is %s, want %s (the new fix first, then the refused ones in ledger order)", i,
-				c.FixID[:14], want[i][:14])
+	// Wiring-6 (WQ5-2): the refused ones are re-sent by the bounded pool, so they arrive in any order, but always
+	// after the new fix; they are recorded in ledger order (TestW6_ResendRecordsInLedgerOrder).
+	if calls[0].FixID != fresh[0] {
+		t.Errorf("re-check 0 is %s, want the new fix %s first", calls[0].FixID[:14], fresh[0][:14])
+	}
+	got := map[string]bool{}
+	for _, c := range calls[1:] {
+		got[c.FixID] = true
+	}
+	for _, p := range want[1:] {
+		if !got[p] {
+			t.Errorf("refused fix %s not re-sent after the new fix", p[:14])
 		}
 	}
 	for _, it := range res.Items {
@@ -555,7 +563,10 @@ func TestW5_Phase2WritesStopAtTheReserve(t *testing.T) {
 // Phase 3: re-checks sent again for refused fixes stop at the reserve too (no call starts inside it).
 func TestW5_ResendsStopAtTheReserve(t *testing.T) {
 	rig := newW5Rig(t)
-	acme := rig.tenant(t, "acme", 6)
+	// Wiring-6 (WQ5-2): phase 3 sends up to 8 at once, so 20 refused fixes (more than one batch) are needed for the
+	// reserve to cut the re-sends.
+	const nFix = 20
+	acme := rig.tenant(t, "acme", nFix)
 	rig.det.mu.Lock()
 	rig.det.recheckStatus = http.StatusConflict
 	rig.det.mu.Unlock()
@@ -577,11 +588,11 @@ func TestW5_ResendsStopAtTheReserve(t *testing.T) {
 	_, err := rig.run(ctx, t, acme)
 	decided, _, recorded, left := w5Stop(t, err)
 	sent := len(rig.det.calls()) - before
-	if sent < 1 || sent > 3 || late.Load() != 0 {
-		t.Errorf("re-checks sent %d (want 1..3), %d started inside the reserve (want 0)", sent, late.Load())
+	if sent < 1 || sent >= nFix || late.Load() != 0 {
+		t.Errorf("re-checks sent %d (want 1..%d), %d started inside the reserve (want 0)", sent, nFix-1, late.Load())
 	}
-	if decided != sent || recorded != 6 || left != -1 {
-		t.Errorf("stop counts decided=%d recorded=%d left=%d, want %d/6/none", decided, recorded, left, sent)
+	if decided != sent || recorded != nFix || left != -1 {
+		t.Errorf("stop counts decided=%d recorded=%d left=%d, want %d/%d/none", decided, recorded, left, sent, nFix)
 	}
 	rig.assertAbortIsTheBudget(t)
 }

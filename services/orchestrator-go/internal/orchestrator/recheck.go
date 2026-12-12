@@ -250,7 +250,8 @@ const recheckVerifyWorkers = 8
 //     outcome is honoured while the fix is still applied; an outcome the ledger already holds is not written again;
 //     a changed outcome is written;
 //  3. last, the fixes whose fresh read needs a re-check call (a refusal, possibly transient, or a fix applied again)
-//     are sent one at a time.
+//     are sent up to recheckVerifyWorkers at once (WQ5-2: a few slow refusals must not hold back every fix behind
+//     them on every run), started in ledger order, and their answers are recorded in ledger order.
 //
 // The deadline is checked before every plan read, every phase-2 ledger write and every re-check call; a failure
 // while the run's context is done is the deadline, never the dependency that was being called.
@@ -352,12 +353,20 @@ func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *
 			return nil, err
 		}
 	}
-	for _, i := range resend {
-		if deadlineNear(ctx) {
+	sends := o.resendEarlier(ctx, checks, resend)
+	for k, i := range resend { // recorded in ledger order, whatever order the answers came in
+		s := sends[k]
+		if s.stopped {
+			for j := k + 1; j < len(sends); j++ { // a read failure that is not the deadline halted the pool: name it
+				if sends[j].err != nil && ctx.Err() == nil {
+					pid := earlier[resend[j]]
+					o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pid, sends[j].err)
+					return nil, stepErr("re-check of "+pid, sends[j].err)
+				}
+			}
 			return nil, stop()
 		}
-		item, err := o.sendRecheck(ctx, checks[i].item, checks[i].send)
-		if err := settle(earlier[i], item, err); err != nil {
+		if err := settle(earlier[i], s.item, s.err); err != nil { // a write the deadline cuts is the deadline (settle)
 			return nil, err
 		}
 	}
@@ -407,6 +416,49 @@ func (o *Orchestrator) verifyEarlier(ctx context.Context, in *recheckInputs, vie
 				}
 				item, send, err := o.decideOne(ctx, in, pids[i], view.done[pids[i]])
 				out[i] = earlierCheck{item: item, send: send, err: err}
+				if err != nil {
+					halt.Store(true)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// resendResult is the answer of one phase-3 re-send.
+type resendResult struct {
+	item    RecheckItem
+	err     error
+	stopped bool // not sent: the deadline was near, or another re-send of this run failed
+}
+
+// resendEarlier sends the re-check of every fix checks[idx[k]] needs (WQ5-2), with at most recheckVerifyWorkers
+// calls in flight and the deadline checked before each call starts, so a few slow refusals cannot hold back every
+// fix behind them run after run. It starts calls in ledger order, returns once every call it started has answered
+// and writes nothing: recheckAll records the answers in ledger order. A call that fails stops further calls.
+func (o *Orchestrator) resendEarlier(ctx context.Context, checks []earlierCheck, idx []int) []resendResult {
+	out := make([]resendResult, len(idx))
+	var next atomic.Int64
+	var halt atomic.Bool
+	var wg sync.WaitGroup
+	for range min(recheckVerifyWorkers, len(idx)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				k := int(next.Add(1) - 1)
+				if k >= len(idx) {
+					return
+				}
+				if halt.Load() || deadlineNear(ctx) {
+					out[k].stopped = true
+					halt.Store(true)
+					continue
+				}
+				c := checks[idx[k]]
+				item, err := o.sendRecheck(ctx, c.item, c.send)
+				out[k] = resendResult{item: item, err: err}
 				if err != nil {
 					halt.Store(true)
 				}
