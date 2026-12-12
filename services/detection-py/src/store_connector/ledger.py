@@ -145,11 +145,15 @@ class _Watchdog:
             sock = info["return_value"].get_extra_info("socket")
             if sock is None:
                 return
-            if event == "connection.connect_tcp.complete":
-                dup = sock.dup()               # survives the ssl wrap that detaches ``sock``
-                with self._lock:
-                    self._dups.append(dup)
-                self.track(dup)
+            if event == "connection.connect_tcp.complete" and hasattr(sock, "dup"):
+                try:
+                    dup = sock.dup()           # survives the ssl wrap that detaches ``sock``
+                except OSError:                # no descriptor to spare: the plain socket alone (http still cut)
+                    dup = None
+                if dup is not None:
+                    with self._lock:
+                        self._dups.append(dup)
+                    self.track(dup)
             self.track(sock)
 
 

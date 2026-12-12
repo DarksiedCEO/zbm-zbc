@@ -347,3 +347,47 @@ def test_r7c_an_unknown_client_is_still_plan_not_found_after_catch_up(world):
         world.fixer.get("beta", plan["plan_id"])
     assert e.value.code == "PLAN_NOT_FOUND"
     assert "beta" not in world.fixer._clients                  # a client id with no events leaves no state behind
+
+
+class _NoFdSock(_Sock):
+    def dup(self):
+        raise OSError(24, "Too many open files")
+
+
+class _DupSock(_Sock):
+    def __init__(self) -> None:
+        super().__init__(shutdown_fails=False)
+        self.copy = _Sock(shutdown_fails=False)
+
+    def dup(self):
+        return self.copy
+
+
+class _Stream:
+    def __init__(self, sock) -> None:
+        self.sock = sock
+
+    def get_extra_info(self, name):
+        return self.sock if name == "socket" else None
+
+
+def test_r7b_no_descriptor_for_a_duplicate_still_tracks_and_cuts_the_plain_socket():
+    w = L._Watchdog(60)
+    s = _NoFdSock(shutdown_fails=False)
+    w.trace("connection.connect_tcp.complete", {"return_value": _Stream(s)})
+    assert w._dups == []
+    w.expire()
+    assert (s.shut, w.cut_failed) == (1, False)
+
+
+def test_r7b_the_duplicate_is_cut_and_closed_and_only_connect_tcp_makes_one():
+    w = L._Watchdog(60)
+    s, tls_sock = _DupSock(), _DupSock()
+    w.trace("connection.connect_tcp.complete", {"return_value": _Stream(s)})
+    w.trace("connection.start_tls.complete", {"return_value": _Stream(tls_sock)})
+    w.trace("connection.start_tls.started", {"return_value": _Stream(_DupSock())})   # not a stream: ignored
+    assert w._dups == [s.copy] and w._socks == [s.copy, s, tls_sock]
+    w.expire()
+    assert (s.copy.shut, s.shut, tls_sock.shut, tls_sock.copy.shut) == (1, 1, 1, 0)
+    w.cancel()
+    assert s.copy.closed == 1 and s.closed == 0
