@@ -498,8 +498,11 @@ def test_a_ledger_larger_than_the_bound_fails_closed():
     for i in range(7):
         led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
     with pytest.raises(cc.ClaimsUnavailable) as e:
-        cc.ClaimBook(led, page=3, max_entries=6).report(uses, client_id="acme", as_of=as_of)
+        cc.ClaimBook(led, page=3, max_entries=6).sync()
     assert e.value.code == "COUPON_LEDGER_TOO_LARGE"
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led, page=3, max_entries=6).report(uses, client_id="acme", as_of=as_of)
+    assert e.value.code == "COUPON_LEDGER_TOO_LARGE" and led.records == 7
 
 
 def test_seq_must_rise_and_pages_continue_after_the_last_seq():
@@ -612,7 +615,7 @@ def test_an_answer_that_is_not_an_entry_page_is_refused(page):
     assert e.value.code == "COUPON_LEDGER_STATE_UNREADABLE"
 
 
-@pytest.mark.parametrize("seq", [True, "1", 1.0, None])
+@pytest.mark.parametrize("seq", [True, "1", 1.0, None, -1])
 def test_a_seq_that_is_not_an_integer_is_refused(seq):
     led = MemoryLedger()
     led.read_events = lambda after_seq, limit: [{"seq": seq, "department": "rr_store"}]
@@ -694,3 +697,78 @@ def test_a_capped_finding_for_a_long_code_keeps_its_span_in_the_text():
     f = cl.capped_finding("acme", eid, display, ep, 1)
     assert len(f.cause_description) < 1024
     assert SPAN.search(f.cause_description).groups() == (ep.start.isoformat(), ep.end.isoformat())
+
+
+def test_defaults_are_the_documented_bounds():
+    """docs/rr/coupon-leaks.md section 6: pages of 10,000 (ledger-rust MAX_PAGE), 20 s, 1,000,000 entries."""
+    from store_connector.ledger import READ_PAGE_MAX
+    assert cc.DEFAULT_PAGE == READ_PAGE_MAX == 10_000
+    assert cc.DEFAULT_MAX_ENTRIES == 1_000_000 and cc.DEFAULT_DEADLINE_S == 20.0
+    book = cc.ClaimBook(MemoryLedger())
+    assert (book._page, book._max_entries, book._deadline_s) == (10_000, 1_000_000, 20.0)
+    assert repr(book) == "ClaimBook()"
+
+
+def test_the_refusal_carries_its_code_and_message():
+    e = cc.ClaimsUnavailable("COUPON_LEDGER_UNREADABLE", "the ledger's entries could not be read")
+    assert e.code == "COUPON_LEDGER_UNREADABLE" and str(e) == "the ledger's entries could not be read"
+
+
+def test_a_claim_is_immutable_and_its_event_id_and_payload_bind_the_summary():
+    c = cc.Claim(scope="0" * 40, finding_id="rrf1-" + "1" * 40, lo=DAY0.date(), hi=DAY0.date(), rec_cents=5, cents=4)
+    with pytest.raises(Exception):
+        c.cents = 5
+    assert re.fullmatch(r"rrcc1-[0-9a-f]{48}", c.event_id())
+    assert c.payload() == {"summary": c.summary()}
+    assert c.event_id() != cc.Claim(scope="0" * 40, finding_id="rrf1-" + "1" * 40, lo=DAY0.date(), hi=DAY0.date(),
+                                    rec_cents=5, cents=3).event_id()
+
+
+def test_a_repeated_seq_inside_one_page_is_refused():
+    led = MemoryLedger()
+    led.read_events = lambda after_seq, limit: [{"seq": 3, "department": "rr_store"},
+                                                {"seq": 3, "department": "rr_store"}]
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led).sync()
+    assert e.value.code == "COUPON_LEDGER_STATE_UNREADABLE"
+
+
+def test_a_page_another_sync_already_applied_is_skipped_not_counted_twice():
+    """Two syncs of one book can overlap (no lock across the read): entries the other applied are skipped, so they
+    are neither counted twice against max_entries nor read as out of order."""
+    led = MemoryLedger()
+    for i in range(4):
+        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+    book = cc.ClaimBook(led, page=10, max_entries=4)
+    real = led.read_events
+    nested = []
+
+    def read(after_seq, limit):
+        page = real(after_seq, limit)
+        if not nested:
+            nested.append(1)
+            book.sync()                           # the other sync applies the same entries first
+        return page
+
+    led.read_events = read
+    book.sync()
+    assert book._entries == 4 and book._after == 3
+
+
+def test_an_unpriced_finding_before_a_priced_one_does_not_stop_the_priced_claim():
+    uses, as_of = _surge_uses()
+    unpriced = [u.model_copy(update={"code": "AAA", "order_id": "a" + u.order_id, "sole_code_discount_usd": None})
+                for u in uses]
+    priced = [u.model_copy(update={"code": "BBB", "order_id": "b" + u.order_id}) for u in uses]
+    led = MemoryLedger()
+    out = cc.ClaimBook(led).report(unpriced + priced, client_id="acme", as_of=as_of)
+    assert [f.entity_id for f in out] == ["AAA", "BBB"]
+    assert out[0].recoverable_value is None and out[1].recoverable_value is not None
+    assert len(led.entries) == 1
+
+
+def test_a_negative_capped_figure_is_refused_by_the_guard_itself():
+    uses, as_of = _surge_uses()
+    (_key, eid, display, ep), = cl.episodes(uses, as_of=as_of)
+    with pytest.raises(ValueError, match="whole number of cents"):
+        cl.capped_finding("acme", eid, display, ep, -1)

@@ -132,3 +132,23 @@ def test_unconfigured_ledger_cannot_be_read(tmp_path):
     assert isinstance(led, HttpLedger) and led._department == "rr_recheck"
     assert ledger_from_env({"DETECTION_LEDGER_URL": "http://ledger.example.com",
                             "DETECTION_LEDGER_TOKEN_FILE": str(tok)})._department == "rr_store"
+
+
+def test_the_page_bound_is_ledger_rusts_max_page():
+    """services/ledger-rust/src/bin/server.rs: const MAX_PAGE: usize = 10_000 (C6: the two must agree)."""
+    assert READ_PAGE_MAX == 10_000
+
+
+def test_read_events_never_takes_proxy_settings_from_the_environment(monkeypatch):
+    import store_connector.ledger as ledger_mod
+    seen = []
+    real = httpx.Client
+
+    def client(*args, **kwargs):
+        seen.append(kwargs.get("trust_env"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ledger_mod.httpx, "Client", client)
+    led, _ = _client(lambda r: httpx.Response(200, json=[]))
+    led.read_events(None, 10)
+    assert seen == [False]

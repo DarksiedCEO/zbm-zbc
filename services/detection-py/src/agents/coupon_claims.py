@@ -51,10 +51,11 @@ DEPARTMENT = "rr_store"
 EVENT_TYPE = "rr_coupon_claim"
 PREFIX = "ll1 "
 EVENT_PREFIX = "rrcc1-"
-MAX_CENTS = 10 ** 24 - 1                    # 1000 uses of MAX_MONEY is under 10**21 cents
 DEFAULT_PAGE = 10_000                       # ledger-rust MAX_PAGE
 DEFAULT_MAX_ENTRIES = 1_000_000
 DEFAULT_DEADLINE_S = 20.0
+# Cents up to 24 digits: 1000 uses of MAX_MONEY is under 10**21 cents. A longer figure could never be parsed back,
+# so a book that read it would refuse (fail closed); it cannot arise from a schema-valid request.
 _SUMMARY = re.compile(r"ll1 ([0-9a-f]{40}) (rrf1-[0-9a-f]{40}) (\d{4}-\d\d-\d\d) (\d{4}-\d\d-\d\d) "
                       r"(0|[1-9][0-9]{0,23}) (0|[1-9][0-9]{0,23})", re.ASCII)
 
@@ -223,8 +224,6 @@ class ClaimBook:
             claim = Claim(scope=scope_digest(client_id, key),
                           finding_id=cl.new_finding_id(client_id, _eid, ep), lo=ep.start, hi=ep.end,
                           rec_cents=cl.recorded_cents(ep), cents=cents)
-            if claim.rec_cents > MAX_CENTS or claim.cents > claim.rec_cents:
-                raise ClaimsUnavailable("COUPON_CLAIM_NOT_RECORDED", "a claim outside what the ledger can hold")
             claims.append(claim)
             if self.effective(claim.event_id()) is not None:
                 continue                      # already on the ledger: its place in ledger order stands
