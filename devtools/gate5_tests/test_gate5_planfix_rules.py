@@ -1,0 +1,526 @@
+"""Rule tests for the Gate 5 plan fixes drafted 2026-12-11 (DRAFT, for Andre's approval).
+
+Offline and synthetic only: no Railway, no network, no real IDs or credentials.
+Every class pins one fix; each fails on main 87e98a5 (no production-branch step, no
+commission guard, no LEDGER_SERVICE_URL staging, auto-deploy wording, main-sourced IaC).
+"""
+
+import contextlib
+import copy
+import io
+import json
+import re
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "deploy/gate5"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import freeze_plan as fp  # noqa: E402
+import phase_templates as pt  # noqa: E402
+import provision_operator as po  # noqa: E402
+import sitting_runner as sr  # noqa: E402
+from test_sitting_runner import synthetic_baseline  # noqa: E402
+
+FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
+COMMIT = "569b029"
+URL_8090 = "http://ledger.railway.internal:8090"
+LEGAL_TOKENS = ("COMPLIANCE_LEGAL_TOKEN", "COMPLIANCE_LEGAL_CALLER_TOKEN")
+
+
+def phases():
+    return {p["name"]: p for p in pt.templates()["phases"]}
+
+
+def ops_on(phase, role):
+    return [o for o in phase.get("operations", []) if o["arguments"].get("serviceId") == f"<service-id:{role}>"]
+
+
+def baseline_with_ledger_log_path():
+    b = synthetic_baseline()
+    for s in b["services"]:
+        if s["service"]["name"] == "ledger":
+            s["variableNames"] = sorted(["PORT", "LEDGER_LOG_PATH", "LEDGER_CALLERS"])
+    return b
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.patches = [patch.object(sr, "PRIVATE_ROOT", root), patch.object(sr, "confirm", lambda phrase: None)]
+        for p in self.patches:
+            p.start()
+        self.run = root / "run"
+        self.run.mkdir(mode=0o700)
+        self.baseline = baseline_with_ledger_log_path()
+        self.frozen = fp.freeze(json.dumps(self.baseline))
+        self.plan = root / "plan.json"
+        self.plan.write_text(json.dumps(self.frozen))
+        self.out = io.StringIO()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def evidence(self, obj):
+        f = Path(self.tmp.name) / ("ev-%s.json" % uuid.uuid4().hex[:8])
+        f.write_text(json.dumps(obj))
+        return str(f)
+
+    def call(self, *argv):
+        with contextlib.redirect_stdout(self.out):
+            return sr.main(list(argv))
+
+    def pass_steps(self, *names):
+        for n in names:
+            sr.write_new(self.run / (n.replace(":", "_") + ".json"), {"step": n, "status": "PASS"})
+
+
+# ---------------------------------------------------------------- 1. BLOCKER: commissioning Ledger URL
+def good_guard():
+    return {
+        "compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"}],
+        "compliance_variable_names": sorted(["COMPLIANCE_SERVICE_TOKEN", "COMPLIANCE_DATA_DIR", "PORT", *LEGAL_TOKENS]),
+        "railway_config_apply_used": False,
+    }
+
+
+def good_commission_guard():
+    return {
+        **good_guard(),
+        "staged_on_compliance": {"LEDGER_SERVICE_URL": URL_8090, "start_command": sr.COMMISSION_ONE_SHOT},
+        "unrelated_staged_changes": 0,
+    }
+
+
+class CommissionLedgerUrl(Base):
+    def test_commission_phase_stages_the_exact_url_the_script_requires(self):
+        src = (REPO / "deploy/gate5/compliance_commission.py").read_text()
+        required = re.search(r"url != '(http://[^']+)'", src).group(1)
+        self.assertEqual(required, URL_8090)
+        ops = ops_on(phases()["compliance-commission"], "compliance")
+        sets = [o for o in ops if o["tool"] == "set_variables"]
+        self.assertEqual(len(sets), 1)
+        self.assertEqual(sets[0]["arguments"]["variables"], {"LEDGER_SERVICE_URL": required})
+        self.assertIs(sets[0]["arguments"]["skipDeploys"], True)
+        self.assertIs(sets[0]["arguments"]["staged"], True)
+
+    def test_ledger_switch_drops_it_and_nothing_else_sets_it(self):
+        ph = phases()
+        drops = [o for o in ops_on(ph["ledger-switch"], "compliance") if o["tool"] == "delete_variables"]
+        self.assertEqual([o["arguments"]["names"] for o in drops], [["LEDGER_SERVICE_URL"]])
+        for name, p in ph.items():
+            if name == "compliance-commission":
+                continue
+            for o in ops_on(p, "compliance"):
+                if o["tool"] == "set_variables":
+                    self.assertNotIn("LEDGER_SERVICE_URL", o["arguments"]["variables"], name)
+
+    def test_one_shot_matches_compliance_readme(self):
+        readme = (REPO / "deploy/gate5/compliance_README.md").read_text()
+        block = re.search(r"```sh\n(/usr/local/bin/zbm-entrypoint.*?)```", readme, re.S).group(1)
+        self.assertEqual(" ".join(block.replace("\\\n", " ").split()), sr.COMMISSION_ONE_SHOT)
+
+    def test_commissioning_refuses_unless_staged(self):
+        self.pass_steps("secret-commit")
+        self.assertEqual(sr.BY_NAME["compliance-commission"]["pre"], "commission_guard")
+        bad = []
+        e = good_commission_guard()
+        del e["staged_on_compliance"]["LEDGER_SERVICE_URL"]
+        bad.append((e, "COMMISSION_LEDGER_URL_NOT_STAGED"))
+        e = good_commission_guard()
+        e["staged_on_compliance"]["LEDGER_SERVICE_URL"] = "http://ledger.railway.internal:27001"
+        bad.append((e, "COMMISSION_LEDGER_URL_NOT_STAGED"))
+        e = good_commission_guard()
+        e["staged_on_compliance"]["start_command"] = sr.COMMISSION_ONE_SHOT + " --dry"
+        bad.append((e, "COMMISSION_START_COMMAND_NOT_STAGED"))
+        e = good_commission_guard()
+        e["unrelated_staged_changes"] = False
+        bad.append((e, "COMMISSION_STAGED_SCHEMA"))
+        e = good_commission_guard()
+        e["unrelated_staged_changes"] = 1
+        bad.append((e, "COMMISSION_STAGED_MISMATCH"))
+        with patch.object(sr, "open_blockers", lambda name: []):
+            with self.assertRaisesRegex(sr.Refused, "PRE_EVIDENCE_REQUIRED"):
+                self.call("begin", "compliance-commission", "--run", str(self.run), "--plan", str(self.plan))
+            for ev, code in bad:
+                with self.subTest(code), self.assertRaisesRegex(sr.Refused, code):
+                    self.call(
+                        "begin",
+                        "compliance-commission",
+                        "--run",
+                        str(self.run),
+                        "--plan",
+                        str(self.plan),
+                        "--evidence",
+                        self.evidence(ev),
+                    )
+                self.assertIsNone(
+                    sr.record(self.run, "compliance-commission")
+                )  # nothing begun: commissioning untouched
+                self.assertFalse((self.run / "STOP").exists())
+            self.call(
+                "begin",
+                "compliance-commission",
+                "--run",
+                str(self.run),
+                "--plan",
+                str(self.plan),
+                "--evidence",
+                self.evidence(good_commission_guard()),
+            )
+        self.assertEqual(sr.record(self.run, "compliance-commission")["status"], "UNKNOWN")
+
+
+# ---------------------------------------------------------------- 2. D07 / production branch
+class ProductionBranchPlan(Base):
+    def test_d07_resolution_rewritten(self):
+        d07 = next(d for d in json.loads(sr.DECISIONS.read_text())["decisions"] if d["id"].startswith("D07"))
+        self.assertEqual(d07["status"], "RESOLVED")
+        self.assertNotIn("With auto-deploy off, the merge deploys nothing", d07["resolution"])
+        for word in ("production", COMMIT, "readback", "before the merge", *FOUR):
+            self.assertIn(word, d07["resolution"])
+        self.assertIn("production-branch-repoint", d07["blocks"])
+
+    def test_repoint_step_sits_between_decisions_and_merge(self):
+        names = [s["name"] for s in sr.STEPS]
+        self.assertEqual(names[names.index("decisions") + 1], "production-branch-repoint")
+        self.assertEqual(sr.BY_NAME["production-branch-repoint"]["needs"], ("decisions",))
+        self.assertEqual(sr.BY_NAME["merge"]["needs"], ("production-branch-repoint",))
+        self.assertEqual(sr.BY_NAME["production-branch-repoint"]["evidence"], "repoint")
+        self.assertEqual(sr.BY_NAME["merge"]["evidence"], "production_readback")
+        self.assertEqual(sr.BY_NAME["secret-commit"]["evidence"], "secret_commit")
+
+    def test_no_auto_deploy_off_assumption_left(self):
+        text = json.dumps([s["actions"] + (s["rollback"],) for s in sr.STEPS]) + json.dumps(pt.templates())
+        for stale in (
+            "auto-deploy OFF",
+            "auto-deploy confirmed off",
+            "auto-deploy must read back off",
+            "must not auto-deploy",
+        ):
+            self.assertNotIn(stale, text)
+        self.assertIn("569b029", json.dumps(sr.BY_NAME["secret-commit"]["actions"]))
+        self.assertIn("569b029", json.dumps(sr.BY_NAME["routing"]["actions"]))
+        self.assertNotIn("auto-deploy", (REPO / "deploy/gate5/provision_operator_README.md").read_text())
+
+    def test_writer_flag_renamed(self):
+        self.pass_steps(
+            "baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration"
+        )
+        binding = Path(self.tmp.name) / "binding.json"
+        binding.write_text("{}")
+        seen = []
+
+        def fake(args, timeout):
+            seen.append(args)
+            return type("R", (), {"returncode": 2})()
+
+        with patch.object(sr, "open_blockers", lambda name: []), patch.object(sr.subprocess, "run", side_effect=fake):
+            self.call(
+                "begin", "secret-provision", "--run", str(self.run), "--plan", str(self.plan), "--binding", str(binding)
+            )
+        self.assertIn("--confirm-production-branch-pinned", seen[0])
+        self.assertNotIn("--confirm-auto-deploy-off", seen[0])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            po.main(["--apply", "--confirm-auto-deploy-off"])
+        with self.assertRaises(po.Refused):  # all four flags still required
+            po.main(
+                [
+                    "--apply",
+                    "--confirm-exclusive-sitting",
+                    "--confirm-manual-sealing",
+                    "--confirm-presence-manifest-current",
+                ]
+            )
+
+    def test_freeze_records_source_branch_and_runner_compares_it(self):
+        for name, p in self.frozen["preserve"].items():
+            self.assertEqual(p["source_branch"], "main", name)
+            self.assertNotIn("auto_deploy_observation", p)
+        self.assertEqual(
+            self.frozen["production_branch"],
+            {"branch": "production", "commit": COMMIT, "repo": "DarksiedCEO/zbm-zbc", "services": list(FOUR)},
+        )
+        drift = copy.deepcopy(self.baseline)
+        next(s for s in drift["services"] if s["service"]["name"] == "orchestrator")["config"]["source"]["branch"] = (
+            "production"
+        )
+        with self.assertRaisesRegex(sr.Refused, "BASELINE_SOURCE_DRIFT:orchestrator"):
+            sr.verify("baseline", drift, self.run, self.frozen)
+        self.assertTrue(sr.verify("baseline", self.baseline, self.run, self.frozen))
+
+    def test_repoint_phase_operations(self):
+        ph = pt.templates()["phases"]
+        self.assertEqual(ph[0]["name"], "production-branch-repoint")
+        ops = ph[0]["operations"]
+        self.assertEqual(sorted(o["arguments"]["serviceId"] for o in ops), [f"<service-id:{r}>" for r in FOUR])
+        for o in ops:
+            self.assertEqual(o["tool"], "connect_service_source")
+            self.assertEqual(
+                {k: o["arguments"][k] for k in ("repo", "branch", "staged")},
+                {"repo": "DarksiedCEO/zbm-zbc", "branch": "production", "staged": True},
+            )
+            self.assertNotIn("image", o["arguments"])
+        # Ledger settings stay untouched by the repoint: source only.
+        self.assertFalse([o for o in ops if o["tool"] != "connect_service_source"])
+
+
+def good_repoint(frozen):
+    vol = frozen["preserve"]["ledger"]["volume"]
+    return {
+        "services": {
+            s: {
+                "source_repo": "DarksiedCEO/zbm-zbc",
+                "source_branch": "production",
+                "branch_head_commit": COMMIT,
+                "deployment_commit": COMMIT,
+                "image_before_sha256": "a" * 64,
+                "image_after_sha256": "a" * 64,
+            }
+            for s in FOUR
+        },
+        "ledger": {
+            "volume_id": vol["id"],
+            "volume_mount_path": "/data",
+            "ledger_log_path": "/data/ledger/ledger.jsonl",
+            "variable_names": frozen["preserve"]["ledger"]["variableNames"],
+            "restart_policy_before": "ON_FAILURE",
+            "restart_policy_after": "ON_FAILURE",
+            "settings_changed": [],
+        },
+        "unrelated_staged_changes": 0,
+    }
+
+
+class RepointEvidence(Base):
+    def test_good_passes_and_prints_no_ids(self):
+        note = sr.verify("repoint", good_repoint(self.frozen), self.run, self.frozen)
+        self.assertIn("production", note)
+        self.assertNotIn(self.frozen["preserve"]["ledger"]["volume"]["id"], note)
+
+    def test_every_rule_refuses(self):
+        def mut(f):
+            e = good_repoint(self.frozen)
+            f(e)
+            return e
+
+        cases = [
+            (lambda e: e["services"]["ledger"].update(deployment_commit="a1b2c3d"), "REPOINT_COMMIT:ledger"),
+            (lambda e: e["services"]["detection"].update(branch_head_commit="a1b2c3d"), "REPOINT_COMMIT:detection"),
+            (lambda e: e["services"]["orchestrator"].update(source_branch="main"), "REPOINT_SOURCE:orchestrator"),
+            (
+                lambda e: e["services"]["stripe-gateway"].update(image_after_sha256="b" * 64),
+                "REPOINT_IMAGE_CHANGED:stripe-gateway",
+            ),
+            (lambda e: e["services"].pop("ledger"), "REPOINT_SERVICE_SET"),
+            (lambda e: e["services"].update(legal=e["services"]["ledger"]), "REPOINT_SERVICE_SET"),
+            (lambda e: e["ledger"].update(ledger_log_path="/tmp/ledger.jsonl"), "LEDGER_LOG_PATH_NOT_ON_VOLUME"),
+            (lambda e: e["ledger"].update(ledger_log_path="/data/../tmp/x"), "LEDGER_LOG_PATH_NOT_ON_VOLUME"),
+            (lambda e: e["ledger"].update(volume_mount_path="/mnt"), "LEDGER_VOLUME_CHANGED"),
+            (lambda e: e["ledger"].update(volume_id=str(uuid.uuid4())), "LEDGER_VOLUME_CHANGED"),
+            (lambda e: e["ledger"].update(variable_names=["PORT"]), "LEDGER_VARIABLES_CHANGED"),
+            (lambda e: e["ledger"].update(restart_policy_after="NEVER"), "LEDGER_SETTINGS_CHANGED"),
+            (lambda e: e["ledger"].update(settings_changed=["drainingSeconds"]), "LEDGER_SETTINGS_CHANGED"),
+            (lambda e: e.update(unrelated_staged_changes=False), "REPOINT_SCHEMA"),
+            (lambda e: e.update(unrelated_staged_changes=1), "REPOINT_STAGED_MISMATCH"),
+        ]
+        for f, code in cases:
+            with self.subTest(code), self.assertRaisesRegex(sr.Refused, code):
+                sr.verify("repoint", mut(f), self.run, self.frozen)
+
+    def test_ledger_variables_must_include_log_path(self):
+        b = synthetic_baseline()  # ledger without LEDGER_LOG_PATH
+        frozen = fp.freeze(json.dumps(b))
+        with self.assertRaisesRegex(sr.Refused, "LEDGER_LOG_PATH_ABSENT"):
+            sr.verify("repoint", good_repoint(frozen), self.run, frozen)
+
+    def test_readbacks_by_commit_after_merge_and_secret_commit(self):
+        rb = {"services": {s: {"source_branch": "production", "deployment_commit": COMMIT} for s in FOUR}}
+        self.assertTrue(sr.verify("production_readback", rb, self.run, self.frozen))
+        staged = {
+            "staged_services": ["compliance", "ledger"],
+            "unrelated_staged_changes": 0,
+            "readback_matches_frozen_plan": True,
+        }
+        self.assertTrue(sr.verify("secret_commit", {**staged, **rb}, self.run, self.frozen))
+        bad = copy.deepcopy(rb)
+        bad["services"]["ledger"]["deployment_commit"] = "f00ba44"
+        for kind, ev in (("production_readback", bad), ("secret_commit", {**staged, **bad}), ("secret_commit", staged)):
+            with self.subTest(kind), self.assertRaises(sr.Refused):
+                sr.verify(kind, ev, self.run, self.frozen)
+
+
+# ---------------------------------------------------------------- 3. Compliance safety guards
+class ComplianceGuards(Base):
+    def begin_secret_commit(self, ev):
+        with patch.object(sr, "open_blockers", lambda name: []):
+            return self.call(
+                "begin",
+                "secret-commit",
+                "--run",
+                str(self.run),
+                "--plan",
+                str(self.plan),
+                "--evidence",
+                self.evidence(ev),
+            )
+
+    def test_secret_commit_has_guard(self):
+        self.assertEqual(sr.BY_NAME["secret-commit"]["pre"], "compliance_guard")
+        self.pass_steps("secret-provision")
+        self.begin_secret_commit(good_guard())
+        self.assertEqual(sr.record(self.run, "secret-commit")["status"], "UNKNOWN")
+
+    def test_zero_deployments_is_fine(self):
+        self.assertTrue(
+            sr.verify("compliance_guard", {**good_guard(), "compliance_deployments": []}, self.run, self.frozen)
+        )
+
+    def test_refusals_that_leave_run_open(self):
+        self.pass_steps("secret-provision")
+        cases = [
+            (
+                {
+                    **good_guard(),
+                    "compliance_variable_names": good_guard()["compliance_variable_names"] + ["COMPLIANCE_LEGAL_URL"],
+                },
+                "COMPLIANCE_LEGAL_URL_PRESENT",
+            ),
+            (
+                {**good_guard(), "compliance_variable_names": ["COMPLIANCE_LEGAL_TOKEN"]},
+                "COMPLIANCE_LEGAL_TOKENS_ABSENT",
+            ),
+            ({**good_guard(), "railway_config_apply_used": "false"}, "GUARD_SCHEMA"),
+            ({**good_guard(), "compliance_deployments": "none"}, "GUARD_SCHEMA"),
+            ({k: v for k, v in good_guard().items() if k != "railway_config_apply_used"}, "GUARD_SCHEMA"),
+        ]
+        for ev, code in cases:
+            with self.subTest(code), self.assertRaisesRegex(sr.Refused, code):
+                self.begin_secret_commit(ev)
+            self.assertIsNone(sr.record(self.run, "secret-commit"))
+            self.assertFalse((self.run / "STOP").exists())
+
+    def test_fatal_findings_write_stop(self):
+        cases = [
+            (
+                {
+                    **good_guard(),
+                    "compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "store.open"}],
+                },
+                "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
+            ),
+            (
+                {
+                    **good_guard(),
+                    "compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "config.load"}],
+                },
+                "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
+            ),
+            ({**good_guard(), "railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"),
+        ]
+        for ev, code in cases:
+            with self.subTest(code):
+                for f in self.run.iterdir():
+                    f.unlink()
+                self.pass_steps("secret-provision")
+                with self.assertRaisesRegex(sr.Refused, code):
+                    self.begin_secret_commit(ev)
+                self.assertTrue((self.run / "STOP").exists())
+                with (
+                    patch.object(sr, "open_blockers", lambda name: []),
+                    self.assertRaisesRegex(sr.Refused, "RUN_STOPPED"),
+                ):
+                    self.call(
+                        "begin",
+                        "secret-commit",
+                        "--run",
+                        str(self.run),
+                        "--plan",
+                        str(self.plan),
+                        "--evidence",
+                        self.evidence(good_guard()),
+                    )
+
+    def test_commission_guard_includes_the_compliance_guard(self):
+        self.pass_steps("secret-commit")
+        ev = {**good_commission_guard(), "compliance_variable_names": ["COMPLIANCE_LEGAL_URL", *LEGAL_TOKENS]}
+        with (
+            patch.object(sr, "open_blockers", lambda name: []),
+            self.assertRaisesRegex(sr.Refused, "COMPLIANCE_LEGAL_URL_PRESENT"),
+        ):
+            self.call(
+                "begin",
+                "compliance-commission",
+                "--run",
+                str(self.run),
+                "--plan",
+                str(self.plan),
+                "--evidence",
+                self.evidence(ev),
+            )
+
+    def test_every_begin_warns_against_config_apply(self):
+        with patch.object(sr, "open_blockers", lambda name: []):
+            self.call("begin", "baseline", "--run", str(self.run), "--plan", str(self.plan))
+        shown = json.loads(self.out.getvalue().split('\n{"step"')[0])
+        self.assertIn("railway config apply", shown["forbidden_during_sitting"])
+        self.assertIn("railway config apply", json.dumps(sr.BY_NAME["baseline"]["actions"]))
+
+    def test_image_source_check_is_a_sitting_start_check(self):
+        text = json.dumps(sr.BY_NAME["baseline"]["actions"])
+        for f in sr.IMAGE_SOURCE_FILES:
+            self.assertIn(f, text)
+        self.assertEqual(
+            sorted(sr.IMAGE_SOURCE_FILES),
+            sorted(
+                [
+                    "services/compliance-py/src/config.py",
+                    "services/compliance-py/src/store.py",
+                    "services/compliance-py/src/api.py",
+                    "services/compliance-py/Dockerfile",
+                    "deploy/docker/zbm-entrypoint.sh",
+                ]
+            ),
+        )
+
+
+# ---------------------------------------------------------------- 4. IaC and docs
+class IacAndDocs(unittest.TestCase):
+    def blocks(self):
+        text = (REPO / ".railway/railway.ts").read_text()
+        out = {}
+        for m in re.finditer(r'service\("([a-z-]+)",\s*\{', text):
+            depth, i = 1, m.end()
+            while depth:
+                depth += {"{": 1, "}": -1}.get(text[i], 0)
+                i += 1
+            out[m.group(1)] = text[m.end() : i - 1]
+        return text, out
+
+    def test_repo_sourced_services_point_at_production(self):
+        text, blocks = self.blocks()
+        self.assertIn('const PRODUCTION_BRANCH = "production"', text)
+        for name, body in blocks.items():
+            with self.subTest(name):
+                if name in FOUR:
+                    self.assertIn("source: productionSource()", body)
+                    self.assertNotIn("source: source()", body)
+                else:
+                    self.assertNotIn("productionSource", body)
+
+    def test_runbook_documents_production_branch_and_forbids_apply(self):
+        doc = (REPO / "docs/deploy/railway.md").read_text()
+        self.assertIn("`production` branch", doc)
+        self.assertIn("569b029", doc)
+        self.assertRegex(doc, r"[Nn]ever run `railway config apply` during a Gate 5 sitting")
+
+
+if __name__ == "__main__":
+    unittest.main()
