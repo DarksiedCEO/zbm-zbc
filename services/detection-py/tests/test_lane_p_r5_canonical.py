@@ -600,12 +600,14 @@ def test_a_reversal_in_another_currency_is_never_judged_inconsistent_by_its_amou
 
 
 def test_an_inventory_only_payment_with_unknown_money_never_withholds_p1():
-    # No cash unit was paid, so its money cannot be the lowest amount per unit: R2's $10.00 prices the 2 units left.
+    # Round 6 (fail closed; red-team oracle_r5 mode C seed 2778): was $20.00 from R2. An inconsistent reversal of an
+    # inventory-only payment now also makes the FNSKU's lowest amount unknown: no figure. (The name is kept so the
+    # history stays readable; the rule it pinned is reversed.)
     rows = [loss("L", "2026-07-01T10:00:00Z", "X1", 4), pay("R1", "2026-07-05T10:00:00Z", "X1", 0, "0.00", inv=1),
             pay("V1", "2026-07-15T10:00:00Z", "X1", 0, "0.00", inv=2, of="R1"),
             pay("R2", "2026-07-06T10:00:00Z", "X1", 1, "10.00")]
     findings, cov = run(rows)
-    assert figures(findings, P1) == {"X1": Decimal("20.00")}
+    assert figures(findings, P1) == {"X1": None}
     assert left_out(cov)["reversal_exceeds_original"] == 1
 
 

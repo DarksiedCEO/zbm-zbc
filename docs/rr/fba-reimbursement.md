@@ -248,9 +248,10 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   kept (a payment whose every cash unit was taken back documents none). A payment's amount per unit is what it paid
   per cash unit, rounded down to the cent; a consistent reversal takes back at most that much per unit, so what
   Amazon kept per unit is never lower (AEGIS round 1, FBA-T4, now by construction). **Fail closed** (round 5): when
-  the money one cash payment of the FNSKU kept is unknown (a reversal in another currency, a reversal of a reversal,
-  an inconsistent reversal), that payment may have been the lowest, so the lowest is unknown and there is **no
-  figure**, even when another payment is known (before round 5 the others were used). **ESTIMATED**, labels
+  the money one payment of the FNSKU kept is unknown (a reversal in another currency, a reversal of a reversal,
+  an inconsistent reversal; round 6: inventory-only payments too), that payment may have been the lowest, so the
+  lowest is unknown and there is **no figure**, even when another payment is known (before round 5 the others were
+  used). A payment whose reversal meets a merge (round 6) makes its FNSKUs not judged at all. **ESTIMATED**, labels
   attributed/low, cause UNCERTAIN. Assumption (in the text): Amazon would pay that again. Never above money that
   moved: the unit amount is Amazon's own lowest kept payment. When Amazon kept no USD cash payment for the FNSKU in
   the file, a payment's money is unknown, or the product is beyond the money bound: **UNKNOWN**, no figure, no

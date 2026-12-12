@@ -271,7 +271,7 @@ def lost_unreimbursed(events: Events, client_id: str, rules: FbaReimbursementRul
         for fnsku in {c.fnsku for c in p.copies}:
             if unit is not None:
                 amounts[fnsku].append(unit)
-            if not p.money_known and p.first.quantity_cash > 0:
+            if not p.money_known:
                 unknown.add(sku_key(fnsku))
     findings = []
     for key in sorted(set(lost) - unjudged, key=lambda k: shown[k]):
@@ -281,8 +281,10 @@ def lost_unreimbursed(events: Events, client_id: str, rules: FbaReimbursementRul
         # The spellings under this key whose own units may still be left (exact lost - found - reimbursed > 0).
         open_spellings = sorted({f for f in exact_lost if sku_key(f) == key
                                  and exact_lost[f] - exact_found[f] - exact_reimbursed[f] > 0} | group_spellings[key])
-        # Fail closed: when the money one cash payment of this FNSKU kept is unknown, the lowest amount per unit is
-        # unknown too (that payment may have been the lowest), so there is no figure.
+        # Fail closed: when the money one payment of this FNSKU kept is unknown, the lowest amount per unit is
+        # unknown too (that payment may have been the lowest), so there is no figure. Round 6: an inventory-only
+        # payment counts too (a reversal in another currency or an inconsistent one says the file's reversals of this
+        # FNSKU cannot be read; red-team oracle_r5 mode C seed 2778).
         unit, borrowed = (None, False) if key in unknown else _exact_unit(open_spellings, amounts, key)
         findings.append(_lost_finding(client_id, shown[key], left, (lost[key], found[key], reimbursed[key]),
                                       unit, (start, cutoff, end), key in unknown, borrowed))
