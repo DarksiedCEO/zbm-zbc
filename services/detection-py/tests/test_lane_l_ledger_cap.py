@@ -214,19 +214,28 @@ def test_c8_holds_by_the_ledger_cap_alone_without_the_replay_certification(monke
 # ---------------------------------------------------------------- fail closed (C2)
 
 def _surge_uses() -> tuple[list[CouponUse], datetime]:
-    """One code: a use every other day for 40 days, then 6 a day for 5 days, each $10.00 exact."""
+    """One code: a use every other day for 80 days, and 6 a day on days 16..20 before the read (a surge that has
+    ended, so no newer day can still move it), each $10.00 exact."""
     as_of = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
     out, n = [], 0
-    for d in range(6, 46, 2):
+    for d in range(0, 80, 2):
+        if 15 < d <= 20:
+            continue
         n += 1
         out.append(CouponUse(order_id=f"o{n}", code="LEAK", placed_at=as_of - timedelta(days=d),
                              sole_code_discount_usd=Decimal("10.00")))
-    for d in range(0, 5):
+    for d in range(16, 21):
         for s in range(6):
             n += 1
             out.append(CouponUse(order_id=f"o{n}", code="LEAK", placed_at=as_of - timedelta(days=d, minutes=s + 1),
                                  sole_code_discount_usd=Decimal("10.00")))
     return out, as_of
+
+
+def _backfill(as_of: datetime) -> list[CouponUse]:
+    """Late-arriving surge uses on the two days before the surge's onset: the onset (the finding id) moves earlier."""
+    return [CouponUse(order_id=f"late{i}", code="LEAK", placed_at=as_of - timedelta(days=21 + i // 6, minutes=i + 1),
+                      sole_code_discount_usd=Decimal("10.00")) for i in range(12)]
 
 
 def test_the_surge_fixture_is_reported_and_recorded_with_a_working_ledger():
@@ -267,7 +276,7 @@ def test_a_claim_the_ledger_did_not_record_is_not_reported():
     {"kind": "finding"},
     {"summary": "ll1 claim garbage"},
     {"event_type": "rr_coupon_other"},
-    {"department": "rr_store"},
+    {"department": "rr_other"},
     {"seq": -1},
 ])
 def test_an_entry_the_book_cannot_read_refuses_the_report(bad):
@@ -292,6 +301,16 @@ def test_unpriced_reports_need_the_ledger_too():
 
 # ---------------------------------------------------------------- the cap itself
 
+def recorded_union(uses, findings) -> Decimal:
+    """Dollars Shopify recorded (each order once) on the union of the findings' day spans."""
+    spans = [sorted(datetime.strptime(x, "%Y-%m-%d").date() for x in SPAN.search(f.cause_description).groups())
+             for f in findings]
+    lo, hi = min(s[0] for s in spans), max(s[1] for s in spans)
+    by_order = {u.order_id: u for u in uses}
+    return sum((u.sole_code_discount_usd or Decimal(0) for u in by_order.values()
+                if lo <= u.placed_at.astimezone(timezone.utc).date() <= hi), Decimal(0))
+
+
 def test_a_second_id_over_claimed_days_is_capped_to_what_is_left():
     """Two reads give one surge two onsets (the back-fill shape): the second id is capped by what the first id
     already claims on the days they share."""
@@ -300,13 +319,12 @@ def test_a_second_id_over_claimed_days_is_capped_to_what_is_left():
     uses, as_of = _surge_uses()
     first = book.report(uses, client_id="acme", as_of=as_of)
     # a back-filled read: two more surge days arrive before the old onset, so the onset (the id) moves earlier
-    extra = [CouponUse(order_id=f"late{i}", code="LEAK", placed_at=as_of - timedelta(days=5 + i // 6, minutes=i + 1),
-                       sole_code_discount_usd=Decimal("10.00")) for i in range(12)]
+    extra = _backfill(as_of)
     second = book.report(uses + extra, client_id="acme", as_of=as_of)
     assert first and second and first[0].finding_id != second[0].finding_id
     v1 = first[0].recoverable_value.amount_usd
     v2 = second[0].recoverable_value.amount_usd if second[0].recoverable_value else Decimal(0)
-    assert v1 + v2 <= Decimal("420.00")          # the recorded dollars on the union of the two spans
+    assert v1 + v2 <= recorded_union(uses + extra, first + second)
     uncapped = cl.detect(uses + extra, client_id="acme", as_of=as_of)[0].recoverable_value.amount_usd
     assert v2 < uncapped                         # the cap acted (C7: an uncapped book fails the line above)
     assert "already claimed" in second[0].cause_description
@@ -338,8 +356,7 @@ def test_a_racing_writer_is_capped_by_ledger_order():
     Ledger order decides: B's figure is what is left after A's earlier claim, read back from the ledger."""
     led = MemoryLedger()
     uses, as_of = _surge_uses()
-    extra = [CouponUse(order_id=f"late{i}", code="LEAK", placed_at=as_of - timedelta(days=5 + i // 6, minutes=i + 1),
-                       sole_code_discount_usd=Decimal("10.00")) for i in range(12)]
+    extra = _backfill(as_of)
     book_a, book_b = cc.ClaimBook(led), cc.ClaimBook(led)
     real_record = led.record
     fired = []
@@ -356,7 +373,8 @@ def test_a_racing_writer_is_capped_by_ledger_order():
     a = book_a.report(uses, client_id="acme", as_of=as_of)
     va = a[0].recoverable_value.amount_usd
     vb = b[0].recoverable_value.amount_usd if b[0].recoverable_value else Decimal(0)
-    assert va + vb <= Decimal("420.00")
+    assert va + vb <= recorded_union(uses + extra, a + b)
+    assert vb < cl.detect(uses + extra, client_id="acme", as_of=as_of)[0].recoverable_value.amount_usd
 
 
 def test_hostile_ledger_entries_never_raise_the_effective_claim_above_the_cap():
@@ -368,10 +386,8 @@ def test_hostile_ledger_entries_never_raise_the_effective_claim_above_the_cap():
     for i in range(300):
         lo = rnd.randint(0, 40)
         hi = lo + rnd.randint(0, 10)
-        ulo, uhi = lo - rnd.randint(0, 5), hi + rnd.randint(0, 5)
-        claim = cc.Claim(client_id="acme", key=cc.key_digest(rnd.choice(["a", "b"])), finding_id=f"rrf1-{i % 9:040x}",
+        claim = cc.Claim(scope=cc.scope_digest("acme", rnd.choice(["a", "b"])), finding_id=f"rrf1-{i % 9:040x}",
                          lo=DAY0.date() + timedelta(days=lo), hi=DAY0.date() + timedelta(days=hi),
-                         ulo=DAY0.date() + timedelta(days=ulo), uhi=DAY0.date() + timedelta(days=uhi),
                          rec_cents=rnd.randint(0, 5000), cents=rnd.randint(0, 9000))
         led.record(claim.event_id(), cc.EVENT_TYPE, claim.finding_id, claim.payload(), claim.summary())
     book.sync()
@@ -379,13 +395,128 @@ def test_hostile_ledger_entries_never_raise_the_effective_claim_above_the_cap():
         eff = book.effective(entry["event_id"])
         claim = cc.Claim.parse(entry["summary"])
         assert 0 <= eff <= claim.cents and eff <= claim.rec_cents
+        others: dict[str, int] = {}
+        for e2 in led.entries[:entry["seq"]]:
+            c2 = cc.Claim.parse(e2["summary"])
+            if c2.scope == claim.scope and c2.finding_id != claim.finding_id and c2.lo <= claim.hi and claim.lo <= c2.hi:
+                others[c2.finding_id] = max(others.get(c2.finding_id, 0), book.effective(e2["event_id"]))
+        assert eff == max(0, min(claim.cents, claim.rec_cents - sum(others.values())))
 
 
 def test_the_summary_round_trips_and_fits_the_ledger_contract():
-    c = cc.Claim(client_id="c" * 64, key=cc.key_digest("x"), finding_id="rrf1-" + "f" * 40,
-                 lo=DAY0.date(), hi=DAY0.date() + timedelta(days=9), ulo=DAY0.date() - timedelta(days=3),
-                 uhi=DAY0.date() + timedelta(days=12), rec_cents=10 ** 15 - 1, cents=10 ** 15 - 1)
+    c = cc.Claim(scope=cc.scope_digest("c" * 64, "x"), finding_id="rrf1-" + "f" * 40,
+                 lo=DAY0.date(), hi=DAY0.date() + timedelta(days=9), rec_cents=10 ** 15 - 1, cents=10 ** 15 - 1)
     s = c.summary()
     assert len(s) <= 280 and s.isascii() and s.isprintable()
     assert cc.Claim.parse(s) == c
     assert re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", c.event_id())
+    assert "c" * 64 not in s and " x " not in s          # client and code only as a digest
+
+
+@pytest.mark.parametrize("text", [
+    "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-02 2026-09-01 5 5",       # lo after hi
+    "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 05 5",      # a leading zero
+    "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 -5 5",      # negative
+    "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 5 1000000000000000",  # over 15 digits
+    "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-02-30 2026-03-01 5 5",       # not a date
+    "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 5 5 ",      # trailing text
+])
+def test_a_malformed_summary_is_refused(text):
+    with pytest.raises(ValueError):
+        cc.Claim.parse(text)
+
+
+# ---------------------------------------------------------------- the shared department
+
+def test_other_events_of_the_department_are_skipped_not_counted():
+    """The book shares ``rr_store`` with the store connector's sync events: those are not claims."""
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    led.record("rr_store:sync:abc", "rr_store_sync_completed", "acme", {"n": 1}, "sync completed: 3 orders")
+    out = cc.ClaimBook(led).report(uses, client_id="acme", as_of=as_of)
+    assert [f.model_dump(exclude={"detected_at"}) for f in out] == \
+        [f.model_dump(exclude={"detected_at"}) for f in cl.detect(uses, client_id="acme", as_of=as_of)]
+
+
+def test_a_claim_shaped_summary_under_another_event_type_is_refused():
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    led.record("x1", "rr_store_sync_completed", "acme", {}, "ll1 " + "0" * 40 + " rrf1-" + "f" * 40
+               + " 2026-09-01 2026-09-01 5 5")
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led).report(uses, client_id="acme", as_of=as_of)
+    assert e.value.code == "COUPON_LEDGER_STATE_UNREADABLE"
+
+
+def test_an_entry_from_another_department_is_refused():
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    led.record("x1", "rr_store_sync_completed", "acme", {}, "sync")
+    led.entries[0]["department"] = "finance"
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led).report(uses, client_id="acme", as_of=as_of)
+    assert e.value.code == "COUPON_LEDGER_STATE_UNREADABLE"
+
+
+@pytest.mark.parametrize("err", [RuntimeError("boom"), OSError("down"), TimeoutError()])
+def test_any_read_error_fails_closed_with_a_code(err):
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+
+    def bad(after_seq, limit):
+        raise err
+
+    led.read_events = bad
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led).report(uses, client_id="acme", as_of=as_of)
+    assert e.value.code == "COUPON_LEDGER_UNREADABLE" and led.records == 0
+
+
+def test_a_read_past_the_overall_deadline_fails_closed():
+    """C3: an overall deadline across every page, not only each request's own timeout."""
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    for i in range(5):
+        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+    ticks = iter(range(0, 1000, 7))
+    book = cc.ClaimBook(led, deadline_s=10.0, page=2, clock=lambda: next(ticks))
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        book.report(uses, client_id="acme", as_of=as_of)
+    assert e.value.code == "COUPON_LEDGER_DEADLINE" and led.records == 5     # only the five set up above
+
+
+def test_a_ledger_larger_than_the_bound_fails_closed():
+    """rt-siphon: the book never holds more than ``max_entries`` entries; past that it refuses, never truncates
+    (a dropped claim would raise later figures)."""
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    for i in range(7):
+        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led, page=3, max_entries=6).report(uses, client_id="acme", as_of=as_of)
+    assert e.value.code == "COUPON_LEDGER_TOO_LARGE"
+
+
+def test_seq_must_rise_and_pages_continue_after_the_last_seq():
+    led = MemoryLedger()
+    for i in range(5):
+        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+    book = cc.ClaimBook(led, page=2)
+    book.sync()
+    assert led.reads == 3                         # 2 + 2 + 1 (a short page ends the read)
+    book.sync()
+    assert led.reads == 4                         # incremental: one read after the last seq
+    led.entries.append(dict(led.entries[2]))      # a repeated seq
+    with pytest.raises(cc.ClaimsUnavailable):
+        cc.ClaimBook(led, page=10).sync()
+
+
+def test_the_recorded_claim_holds_exact_cents():
+    """Money exact: the claim's recorded dollars are the integer cents Shopify recorded on the episode's days."""
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    out = cc.ClaimBook(led).report(uses, client_id="acme", as_of=as_of)
+    claim = cc.Claim.parse(led.entries[0]["summary"])
+    days = {u.placed_at.date() for u in uses if claim.lo <= u.placed_at.date() <= claim.hi}
+    assert claim.rec_cents == 100 * 10 * sum(1 for u in uses if u.placed_at.date() in days)
+    assert Decimal(claim.cents) / 100 == out[0].recoverable_value.amount_usd

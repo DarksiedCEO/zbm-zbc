@@ -11,7 +11,7 @@ from store_connector.ledger import LedgerConflict, LedgerNotRecorded, LedgerUnre
 
 
 class MemoryLedger:
-    def __init__(self, department: str = "rr_coupon") -> None:
+    def __init__(self, department: str = "rr_store") -> None:
         self.department = department
         self.entries: list[dict] = []
         self.by_id: dict[str, dict] = {}
