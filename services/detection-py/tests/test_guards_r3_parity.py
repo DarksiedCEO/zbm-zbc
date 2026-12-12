@@ -652,3 +652,184 @@ def test_landlock_grants_exactly_the_listed_rights(tmp_path):
     assert r.stdout.splitlines() == ["abi_ok True", "fds_ok True", "read R ['r.txt']", "ro_write denied",
                                      "ro_mkdir denied", "rw_append ok", "rw_truncate ok", "rw_mkdir ok",
                                      "rw_rename ok", "rw_rmdir ok", "rw_exec denied"], r.stdout
+
+
+# ---- mutation round 2: the hook's event table, _hide's flags, Landlock's failure paths (no kernel needed) ---------
+
+_TABLE_DRIVER = r'''
+import json, os, stat, sys
+sys.path.insert(0, GUARDS)
+from zbm_guards import parity as par
+allowed, outside, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+violations = []
+par._install_sandbox({"read": ["/"], "write": [allowed]}, violations)
+# mode "dirfd_out": cwd allowed, dir_fd outside -> every relative write must be refused (dir_fd index is right)
+# mode "dirfd_in":  cwd outside, dir_fd allowed -> every relative write must be allowed (path index is right)
+base, cwd = (outside, allowed) if mode == "dirfd_out" else (allowed, outside)
+os.chdir(cwd)
+fd = os.open(base, os.O_RDONLY)
+calls = {
+    "os.mkdir": lambda: os.mkdir("d", dir_fd=fd),
+    "os.rename": lambda: os.rename("f", "g", src_dir_fd=fd, dst_dir_fd=fd),
+    "os.remove": lambda: os.remove("f", dir_fd=fd),
+    "os.rmdir": lambda: os.rmdir("d", dir_fd=fd),
+    "os.link": lambda: os.link("f", "h", src_dir_fd=fd, dst_dir_fd=fd),
+    "os.symlink": lambda: os.symlink("f", "s", dir_fd=fd),
+    "os.chmod": lambda: os.chmod("f", 0o600, dir_fd=fd),
+    "os.chown": lambda: os.chown("f", -1, -1, dir_fd=fd),
+    "os.utime": lambda: os.utime("f", None, dir_fd=fd),
+    "os.truncate": lambda: os.truncate(os.path.join(base, "f"), 0),
+    "os.setxattr": lambda: os.setxattr(os.path.join(base, "f"), "user.t", b"1"),
+    "os.removexattr": lambda: os.removexattr(os.path.join(base, "f"), "user.t"),
+}
+out = {}
+for name, fn in calls.items():
+    before = len(violations)
+    for f in ("f",):
+        p = os.path.join(base, f)
+        if not os.path.exists(p):
+            with open(os.open(p, os.O_CREAT | os.O_WRONLY, 0o644), "w") if False else open(p, "a"):
+                pass
+    try:
+        fn()
+    except OSError:
+        pass
+    out[name] = len(violations) > before
+print(json.dumps(out))
+'''
+
+
+@pytest.mark.parametrize("mode,refused", [("dirfd_out", True), ("dirfd_in", False)])
+def test_every_write_event_resolves_its_path_and_dir_fd(tmp_path, mode, refused):
+    """Pins each row of _PATH_WRITE_EVENTS: a wrong path index or a wrong dir_fd index flips one of the two modes."""
+    allowed, outside = tmp_path / "allowed", tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    for d in (allowed, outside):
+        (d / "f").write_text("x")
+    code = _TABLE_DRIVER.replace("GUARDS", repr(GUARDS_SRC), 1)
+    r = subprocess.run([sys.executable, "-I", "-c", code, str(allowed), str(outside), mode], capture_output=True,
+                       text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    linux_events = set(par._PATH_WRITE_EVENTS) - {"os.chflags", "os.lchflags", "os.lchmod"}
+    assert set(got) == linux_events
+    if mode == "dirfd_out":
+        assert all(got.values()), {k: v for k, v in got.items() if not v}
+    else:
+        # the open() that creates "f" is inside; only an event whose path/dir_fd index is wrong is refused here
+        assert not any(v for k, v in got.items() if k not in ("os.truncate", "os.setxattr", "os.removexattr")), got
+    assert refused == (mode == "dirfd_out")
+
+
+def test_events_cpython_does_not_audit_are_not_in_the_table():
+    """C5: os.mkfifo / os.mknod raise no audit event, so listing them would promise a check that never runs."""
+    assert not {"os.mkfifo", "os.mknod"} & set(par._PATH_WRITE_EVENTS)
+    assert "os.mkfifo" in (par.__doc__ or "")
+
+
+def test_the_table_lists_its_platform_only_events():
+    """chflags, lchflags and lchmod do not exist on Linux (equivalent mutants there); they stay for other systems."""
+    assert {"os.chflags", "os.lchflags", "os.lchmod"} <= set(par._PATH_WRITE_EVENTS)
+    assert par._PATH_WRITE_EVENTS["os.chflags"] == ((0, None),)
+    assert par._PATH_WRITE_EVENTS["os.lchflags"] == ((0, None),)
+    assert par._PATH_WRITE_EVENTS["os.lchmod"] == ((0, None),)
+
+
+class _FakeLibc:
+    def __init__(self, fail: str = "", mount_rc: int = 0):
+        import ctypes
+        self.ctypes = ctypes
+        self.fail, self.mount_rc, self.rules, self.mounts, self.calls = fail, mount_rc, [], [], []
+
+    def syscall(self, nr, *args):
+        self.calls.append(nr)
+        if nr == par._LL_CREATE:
+            if args[0] is None:
+                return 3                                  # the ABI query
+            return -1 if self.fail == "create" else os.open("/dev/null", os.O_RDONLY)
+        if nr == par._LL_ADD:
+            self.rules.append((args[2]._obj.allowed_access, self.ctypes.sizeof(args[2]._obj)))
+            return -1 if self.fail == "add" else 0
+        if nr == par._LL_RESTRICT:
+            return -1 if self.fail == "restrict" else 0
+        raise AssertionError(nr)
+
+    def prctl(self, *args):
+        self.calls.append(("prctl", args))
+        return -1 if self.fail == "prctl" else 0
+
+    def mount(self, *args):
+        self.mounts.append(args)
+        return self.mount_rc
+
+
+@pytest.mark.parametrize("fail,msg", [("create", "create_ruleset"), ("add", "add_rule"), ("prctl", "NO_NEW_PRIVS"),
+                                      ("restrict", "restrict_self")])
+def test_landlock_failures_raise_and_never_half_apply(tmp_path, monkeypatch, fail, msg):
+    lib = _FakeLibc(fail)
+    monkeypatch.setattr(par, "_libc", lambda: lib)
+    monkeypatch.setattr(par.sys, "platform", "linux")
+    with pytest.raises(OSError, match=msg):
+        par._landlock([str(tmp_path)], [str(tmp_path)])
+    if fail in ("create", "add", "prctl"):
+        assert par._LL_RESTRICT not in lib.calls          # never restricted after a failed step
+
+
+def test_landlock_rules_carry_the_exact_rights(tmp_path, monkeypatch):
+    lib = _FakeLibc()
+    monkeypatch.setattr(par, "_libc", lambda: lib)
+    monkeypatch.setattr(par.sys, "platform", "linux")
+    f = tmp_path / "file.txt"
+    f.write_text("x")
+    abi = par._landlock([str(tmp_path), str(tmp_path / "missing")], [str(tmp_path), str(f)])
+    handled = par._ll_handled(3)
+    file_bits = par._LL_EXECUTE | par._LL_WRITE_FILE | par._LL_READ_FILE | par._LL_TRUNCATE | par._LL_IOCTL_DEV
+    assert abi == 3
+    assert lib.rules == [(par._LL_READ_FILE | par._LL_READ_DIR, 12), (handled & ~par._LL_EXECUTE, 12),
+                         (handled & ~par._LL_EXECUTE & file_bits, 12)]
+    assert ("prctl", (38, 1, 0, 0, 0)) in lib.calls and lib.calls[-1] == par._LL_RESTRICT
+
+
+def test_landlock_refuses_without_the_kernel_feature(monkeypatch):
+    monkeypatch.setattr(par, "landlock_abi", lambda: 0)
+    with pytest.raises(OSError, match="not available"):
+        par._landlock([], [])
+    monkeypatch.setattr(par, "landlock_abi", lambda: 1)
+    lib = _FakeLibc("create")
+    monkeypatch.setattr(par, "_libc", lambda: lib)
+    with pytest.raises(OSError, match="create_ruleset"):        # ABI 1 is accepted (it reaches the create call)
+        par._landlock([], [])
+
+
+def test_hide_mounts_an_empty_read_only_noexec_tmpfs(monkeypatch):
+    lib = _FakeLibc()
+    monkeypatch.setattr(par, "_libc", lambda: lib)
+    assert par._hide(["/a", "/b"]) == 2
+    assert lib.mounts == [(b"tmpfs", b"/a", b"tmpfs", 15, b"size=4k,mode=0555"),
+                          (b"tmpfs", b"/b", b"tmpfs", 15, b"size=4k,mode=0555")]
+    lib2 = _FakeLibc(mount_rc=-1)
+    monkeypatch.setattr(par, "_libc", lambda: lib2)
+    assert par._hide(["/a"]) == 0                                # a refused mount is counted as not covered
+
+
+def test_unshare_argv_maps_a_user_namespace_only_when_not_root(monkeypatch):
+    monkeypatch.setattr(par.os, "geteuid", lambda: 0)
+    assert par._unshare_argv() == ["unshare", "--mount", "--propagation", "private", "--"]
+    monkeypatch.setattr(par.os, "geteuid", lambda: 1000)
+    assert par._unshare_argv() == ["unshare", "--mount", "--propagation", "private", "--user", "--map-root-user",
+                                   "--"]
+
+
+def test_namespace_probe_is_false_without_unshare_and_cached(monkeypatch):
+    monkeypatch.setattr(par, "_NS_CACHE", {})
+    monkeypatch.setattr(par.shutil, "which", lambda name: None)
+    assert par.namespace_available() is False
+    monkeypatch.setattr(par.shutil, "which", lambda name: "/usr/bin/unshare")
+    assert par.namespace_available() is False                     # cached
+    monkeypatch.setattr(par, "_NS_CACHE", {})
+
+    def boom(*a, **k):
+        raise OSError("no unshare")
+    monkeypatch.setattr(par.subprocess, "run", boom)
+    assert par.namespace_available() is False

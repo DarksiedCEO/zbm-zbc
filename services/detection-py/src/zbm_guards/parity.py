@@ -55,7 +55,9 @@ that cannot reach the branch tree by path.
   every imported module's file must lie there (checked again after import and after the run); the audit hook
   refuses, as a secondary check, reads outside the readable dirs, writes outside the temp/output dirs, ctypes and
   process starts (``_posixsubprocess.fork_exec``, which raises no audit event, is replaced); any refusal, even one
-  the scenario caught, refuses the recording. After the run the copies' sha256 must be unchanged.
+  the scenario caught, refuses the recording. After the run the copies' sha256 must be unchanged. The hook cannot
+  see what CPython raises no audit event for (os.mkfifo, os.mknod, raw syscalls through an already-loaded library);
+  that is the kernel layer's job.
 - What it does NOT guarantee: Landlock does not limit network access or reads through file descriptors the child
   inherited (it inherits none but stdio); the Python installation itself is trusted and readable (a venv inside the
   repo is readable, though nothing else of the repo is); a kernel without Landlock gets no kernel layer at all.
@@ -698,8 +700,9 @@ _PATH_WRITE_EVENTS: Final = MappingProxyType({
     "os.mkdir": ((0, 2),), "os.rename": ((0, 2), (1, 3)), "os.remove": ((0, 1),), "os.rmdir": ((0, 1),),
     "os.link": ((0, 2), (1, 3)), "os.symlink": ((1, 2),), "os.chmod": ((0, 2),), "os.chown": ((0, 3),),
     "os.truncate": ((0, None),), "os.utime": ((0, 3),), "os.chflags": ((0, None),), "os.lchflags": ((0, None),),
-    "os.mkfifo": ((0, 2),), "os.mknod": ((0, 3),), "os.lchmod": ((0, None),), "os.setxattr": ((0, None),),
-    "os.removexattr": ((0, None),)})
+    "os.lchmod": ((0, None),), "os.setxattr": ((0, None),), "os.removexattr": ((0, None),)})
+# os.mkfifo and os.mknod raise no audit event in CPython (3.12, 3.13): the hook cannot see them; Landlock refuses them
+# (make_fifo / make_reg / make_char ... rights are handled and granted only under the write dirs).
 _PATH_READ_EVENTS: Final = frozenset({"os.listdir", "os.scandir", "os.getxattr", "os.listxattr"})
 _WRITE_FLAGS: Final = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
