@@ -62,7 +62,8 @@ def _over_cap_scan(client, tmp_path, monkeypatch) -> dict:  # noqa: F811
             "as_of": NOW.isoformat(), "findings": r.json()["findings"], "overlapping_claims": {},
             "non_live_data_source": False, "ledger_events_created": 2, "ledger_events_already_present": 0,
             "ledger_verify": {"valid": True}, "store_snapshot_id": snap["snapshot_id"],
-            "store_coverage": snap["coverage"]}
+            "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
 
 
 def _cli(tmp_path, raw: str) -> tuple[int, str]:
