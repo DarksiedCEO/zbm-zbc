@@ -298,7 +298,8 @@ def _exact_json_float(token: str) -> float:
 def _neutralize_escapes(raw, quote, backslash):
     """Remove every escaped backslash and escaped quote, so each remaining `"` is a real string delimiter."""
     if backslash in raw:
-        raw = raw.replace(backslash + backslash, raw[:0]).replace(backslash + quote, raw[:0])
+        empty = type(raw)()
+        raw = raw.replace(backslash + backslash, empty).replace(backslash + quote, empty)
     return raw
 
 
@@ -355,21 +356,13 @@ def _suspects_outside_strings(raw, pattern, quote, space, max_suspect: int) -> l
         text = raw
         starts = [0] + [q + 1 for q in quotes_at[1::2]]          # after each closing quote
         ends = quotes_at[0::2] + [len(raw)]                      # at each opening quote, then the end
-        spans = list(zip(starts, ends))[:len(quotes_at) // 2 + 1]  # an unterminated string ends the scan
+        spans = zip(starts, ends)       # zip stops at the shorter list: after an unterminated string, nothing counts
     found = []
     for lo, hi in spans:
         found.extend(m.group() for m in islice(pattern.finditer(text, lo, hi), max_suspect + 1 - len(found)))
         if len(found) > max_suspect:
             break
     return found
-
-
-def _is_json(raw) -> bool:
-    try:
-        from_json(raw, allow_inf_nan=True)  # pydantic's own parser, at its most permissive: what the model reads
-    except ValueError:
-        return False
-    return True
 
 
 def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT_NUMBERS,
@@ -397,9 +390,12 @@ def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT
         for token in suspects:
             _exact_json_float(token if isinstance(token, str) else token.decode("ascii"))
     except InexactNumberError:
-        if known_json or _is_json(raw):
-            raise
-        return
+        if not known_json:
+            try:
+                from_json(raw, allow_inf_nan=True)  # pydantic's own parser, as permissive as the model reads
+            except ValueError:
+                return                              # not JSON: the model gives its own, clearer error
+        raise
 
 
 # ---------------------------------------------------------------------------

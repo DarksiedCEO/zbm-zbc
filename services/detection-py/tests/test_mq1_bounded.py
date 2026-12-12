@@ -295,3 +295,55 @@ def test_float_counter_reads_annotated_fields():
         rs: list[Annotated[float, Field(ge=0)]] = Field(max_length=3)
         o: Annotated[float, Field(ge=0)] | None = None
     assert request_limits.max_float_values(A) == 1 + 3 + 1
+
+
+def test_exact_float_returns_the_double():
+    assert zm._exact_json_float("12.5") == 12.5 and zm._exact_json_float("0.30000000000000004") == 0.1 + 0.2
+
+
+def test_the_few_quotes_limit_is_100000(monkeypatch):
+    seen = []
+    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: seen.append(many) or False)
+    for n in (100_000, 100_001):
+        zm.refuse_inexact_json_numbers(b'"' * n + b" 1.5e5")
+    assert seen == [False, True]
+
+
+@pytest.mark.parametrize("text", ["49.9999999999999999", "1e400", "-1E-400", " 49.9999999999999999"])
+def test_a_top_level_number_is_checked(text, scan_path):
+    with pytest.raises(zm.InexactNumberError):
+        zm.refuse_inexact_json_numbers(text)
+    with pytest.raises(zm.InexactNumberError):
+        zm.refuse_inexact_json_numbers(text.encode())
+
+
+def test_nan_elsewhere_does_not_skip_the_check():
+    """The model reads NaN (pydantic accepts it in JSON), so the validity check must too."""
+    with pytest.raises(zm.InexactNumberError):
+        zm.refuse_inexact_json_numbers('{"zz": NaN, "r": 49.9999999999999999}')
+    with pytest.raises(zm.InexactNumberError):
+        zm.refuse_inexact_json_numbers(b'[Infinity, -Infinity, 1e400]')
+
+
+@pytest.mark.parametrize("path", ["gap", "joined"])
+def test_the_scan_returns_exactly_cap_plus_one_and_stops(path, monkeypatch):
+    calls = []
+    real = zm.islice
+    monkeypatch.setattr(zm, "islice", lambda it, n: calls.append(n) or real(it, n))
+    if path == "joined":
+        monkeypatch.setattr(zm, "_FEW_QUOTES", 0)
+    text = b'1.5e1 "a" 2.5e1 "b" 3.5e1 "c" 4.5e1 "d" 5.5e1'
+    assert zm._suspects_outside_strings(text, zm._SUSPECT_BYTES, b'"', b" ", 1) == [b"1.5e1", b"2.5e1"]
+    assert calls == ([2, 1] if path == "gap" else [2])   # the gap scan stops after the second gap
+
+
+@pytest.mark.parametrize("in_string,falls_back", [(8, False), (9, True)])
+def test_the_parity_budget_is_four_per_allowed_token(in_string, falls_back, monkeypatch):
+    """max_suspect=1 -> budget 4 x 2 = 8 matches: 8 in-string matches are classified in place; a 9th falls back."""
+    calls = []
+    real = zm.islice
+    monkeypatch.setattr(zm, "islice", lambda it, n: calls.append(n) or real(it, n))
+    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: True)
+    text = b"[" + b", ".join([b'"1.5e1"'] * in_string) + b"]"
+    assert zm._suspects_outside_strings(text, zm._SUSPECT_BYTES, b'"', b" ", 1) == []
+    assert bool(calls) is falls_back
