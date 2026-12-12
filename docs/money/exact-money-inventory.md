@@ -206,7 +206,8 @@ the score is in that run's mutation-merge job summary.
 
 Coordinator classification: H2 STRUCTURAL (second C3 in a row on MQ-1: round 3 time, round 4 memory), so the scan was
 redesigned, not patched; H1, R1, R2 LOCAL. Rule tests first: `tests/test_mq1_r5_rules.py` (commit 6d9931c0, 27 of 58
-failing on e6aaff91; the final file fails 32 of 64 there).
+failing on e6aaff91; the final file fails 65 of 105 there, the 32 token-level `test_x_*` tests because the helpers
+they call are new: their power is shown by the mutation run below).
 
 | finding | class | cause (one line) | fix |
 |---|---|---|---|
