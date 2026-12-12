@@ -277,3 +277,59 @@ def test_a_truncated_raw_deflate_in_1_byte_chunks_is_reported_truncated():
         list(dec.feed(body[i:i + 1]))
     with pytest.raises(ResponseDecodeError, match="truncated"):
         dec.finish()
+
+
+# ---- mutation round: pin the replay window, the defaults and the wake-up --------------------------------------
+
+def _raw_needs_two_bytes() -> bytes:
+    body = _raw_deflate(bytes(range(256)) * 300)
+    d = zlib.decompressobj(zlib.MAX_WBITS)
+    d.decompress(body[:1])
+    with pytest.raises(zlib.error):                       # the zlib reading fails on the 2nd byte, not the 1st
+        d.decompress(body[1:2])
+    return body
+
+
+@pytest.mark.parametrize("window,ok", [(1, False), (2, True)])
+def test_the_replay_window_bounds_the_raw_deflate_fallback(monkeypatch, window, ok):
+    body = _raw_needs_two_bytes()
+    monkeypatch.setattr(dl._Decoder, "_REPLAY_MAX", window)
+    dec = dl._Decoder("deflate")
+    if ok:
+        out = b"".join(p for i in range(len(body)) for p in dec.feed(body[i:i + 1]))
+        dec.finish()
+        assert out == bytes(range(256)) * 300
+    else:
+        with pytest.raises(ResponseDecodeError):
+            for i in range(len(body)):
+                list(dec.feed(body[i:i + 1]))
+
+
+def test_the_replay_buffer_is_dropped_once_output_appears():
+    body = zlib.compress(bytes(range(256)) * 300)
+    dec = dl._Decoder("deflate")
+    for i in range(len(body)):
+        list(dec.feed(body[i:i + 1]))
+    assert dec._produced and dec._seen == bytearray()
+    assert dl._Decoder._REPLAY_MAX == 64 * 1024
+
+
+def test_host_gate_defaults_include_the_abandoned_bound():
+    assert dl.HOST_GATES.max_abandoned == 64 and HostGates().max_abandoned == 64
+    assert HostGates(per_host=1, max_hosts=1, max_abandoned=1).max_abandoned == 1
+
+
+def test_an_abandoned_slot_wakes_a_caller_waiting_for_the_name_cap():
+    gates = HostGates(per_host=1, max_hosts=1, max_abandoned=4)
+    slot = gates.for_host("a.example").try_take()
+    got: list = []
+    t = threading.Thread(target=lambda: got.append(gates.take("b.example", 5.0)))
+    start = time.monotonic()
+    t.start()
+    time.sleep(0.2)
+    slot.abandon()
+    t.join(6)
+    assert got and time.monotonic() - start < 1.0          # woken by the abandon, not by its own 5 s timeout
+    got[0].release()
+    slot.release()
+    assert gates.abandoned == 0 and gates.names_busy == 0
