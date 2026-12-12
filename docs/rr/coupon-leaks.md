@@ -188,15 +188,19 @@ A truncated read (oldest orders not read) is fine: each code's baseline starts a
 
   The cost, measured with `coverage.py` (eng-leak-45; same generator and scans), c82f4da against head:
 
-  | Profile (60-day reads, seeds 0-59) | c82f4da: seeds with a finding / scans with a finding | head 6f04584 |
-  |---|---|---|
-  | single surge, $10 | 53 / 1752 of 7909 scans | 52 / 1449 |
-  | mixed amounts | 54 / 1811 | 54 / 1517 |
-  | two surges | 59 / 2115 | 59 / 1706 |
+  | Profile (seeds 0-299) | c82f4da: seeds with a finding / scans with a finding (of 39768) | head 6f04584 | scans |
+  |---|---|---|---|
+  | single surge, $10, 60-day | 273 / 9234 | 271 / 7798 | -15.6% |
+  | mixed amounts, 60-day | 279 / 9437 | 279 / 7937 | -15.9% |
+  | two surges, 60-day | 287 / 11044 | 287 / 9165 | -17.0% |
+  | mixed, 90-day | 280 / 17840 | 280 / 15027 | -15.8% |
+  | mixed, truncated 40-60-day | 279 / 6640 | 277 / 5569 | -16.1% |
+  | mixed, 30-day | 256 / 1077 | 254 / 715 | -33.6% |
 
-  Command: `python -I -B coverage.py <detection-py dir> <mode> 60 0 60` (output e.g. `COVERAGE fixer r60 seeds 0-60
-  seeds_with_findings=52 scans_with_findings=1449 scans=7909`). Surges are still found (seed counts unchanged within
-  one), but on 16-19% fewer scans (1752 to 1449, 1811 to 1517, 2115 to 1706).
+  Command: `python -I -B coverage.py <detection-py dir> <mode> <read> 0 300` (output e.g. `COVERAGE fixer r60 seeds
+  0-300 seeds_with_findings=271 scans_with_findings=7798 scans=39768`). Surges are still found (seed counts within
+  two of c82f4da's), but on 16-17% fewer scans (34% under 30-day reads, where more episodes still reach the as-of
+  day).
 
   A surge is withheld on scans where a later-start read could give its days another id, mostly while it is still
   running at the as-of day; it comes back under the same id.
