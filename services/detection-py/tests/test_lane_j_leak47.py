@@ -530,9 +530,10 @@ def test_property_stated_adjustments_never_exceed_what_the_lines_could_bear(clie
     within the per-line bound, legacy records with no list): when the route answers 200, each SKU's stated
     adjustment amount is at most the sum, over its orders, of min(the record's adjustments, the money its own
     refunded lines could have borne: quantity x unit price - refunded subtotal, the order's refund total). Figures
-    never depend on them."""
+    never depend on them: the same store with every adjustment field removed gives the same findings (methodology,
+    entity, figure)."""
     rng = random.Random(6767)
-    checked = 0
+    checked = figures_compared = 0
     for s in range(300):
         raw, bound = [], Counter()
         for i in range(30):
@@ -564,6 +565,16 @@ def test_property_stated_adjustments_never_exceed_what_the_lines_could_bear(clie
                     bound[sku] += min(Decimal(adj), room, Decimal(refunded))
         resp = client.post(ROUTE, json={"client_id": "acme", "refunds": raw + base_recs()}, headers=AUTH)
         assert resp.status_code == 200, (s, resp.text[:200])
+        bare = [{k: v for k, v in r.items() if k not in ("refund_adjustments_usd", "refund_adjustment_lines")}
+                for r in raw]
+        plain = client.post(ROUTE, json={"client_id": "acme", "refunds": bare + base_recs()}, headers=AUTH)
+        assert plain.status_code == 200, (s, plain.text[:200])
+
+        def figures(rs):
+            return sorted((f["methodology_id"], f["entity_id"], json.dumps(f.get("recoverable_value"), sort_keys=True))
+                          for f in rs.json()["findings"])
+        assert figures(resp) == figures(plain), s
+        figures_compared += 1
         for f in resp.json()["findings"]:
             if f["methodology_id"] != "refund_sku_rate":
                 continue
@@ -572,6 +583,7 @@ def test_property_stated_adjustments_never_exceed_what_the_lines_could_bear(clie
                 assert usd <= bound[f["entity_id"]], (s, f["entity_id"], usd, bound[f["entity_id"]])
                 checked += 1
     assert checked >= 60, checked                                          # seeded: 75 (round 5 caps)
+    assert figures_compared == 300, figures_compared
 
 
 # ---- changed-line census survivors (remote run 48897748890 @a9baa17) ---------------------------------------------
@@ -838,3 +850,32 @@ def test_census_a_refund_under_a_dollar_with_unread_lines_is_counted():
         nd["lineItems"]["pageInfo"]["hasNextPage"] = True
     _recs, counts = translate_refunds(parsed(nodes))
     assert counts["orders_refunded"] == 1 and counts["orders_refunded_lines_not_read"] == 1
+
+
+# ---- round 6: pin the connector's post-discount over-value rule (AEGIS rt-mutagen H07 @4859976) -------------------
+
+def test_connector_over_value_rule_uses_the_price_after_discounts():
+    """store_connector/refunds.py: an entry plus what stayed on its line must be within the line's value AFTER its
+    discounts (net_value_usd), not the price before them (H07: `.net_value_usd` -> `.value_usd`). 3 x $10.00 with a
+    $6.00 line discount ($24.00 paid); 2 units refunded with a $27.00 refund line and a $5.00 order adjustment: $22.00
+    stayed on the line and $5.00 came off it; 22 + 5 = 27 > $24.00 (but <= $30.00 before the discount), so the
+    connector writes no per-line list (not recorded) and keeps the record's total. A $3.00 adjustment (22 + 3 = 25,
+    still > 24) is also not recorded; a $2.00 one on a $24.00 refund line (22 + 2 = 24) is written."""
+    from _store_fakes import allocation
+
+    def translate(refund_line: str, adj: str, refunded: str):
+        seq = Seq()
+        n = seq()
+        ln = line("HOT", 3, "10.00", kept=1)
+        ln["discountAllocations"] = [allocation(0, "6.00")]
+        nd = node(n, [ln], refunded=refunded,
+                  extra={"refunds": [refund([(gid_line(n), refund_line)], adjustments(f"-{adj}"))]})
+        (r,), _ = translate_refunds(parsed([nd]))
+        return r.snapshot_json()
+
+    j = translate("27.00", "5.00", "22.00")
+    assert j["refund_adjustments_usd"] == "5.00"
+    assert j.get("refund_adjustment_lines") is None
+    assert translate("25.00", "3.00", "22.00").get("refund_adjustment_lines") is None
+    ok = translate("24.00", "2.00", "22.00")
+    assert ok["refund_adjustment_lines"] == [{"line": 0, "usd": "2.00"}]

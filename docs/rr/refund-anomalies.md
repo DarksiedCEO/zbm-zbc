@@ -149,9 +149,13 @@ An order gets at most one finding (R2 before R4); one finding id per entity (zbm
   clamped. The refund-total cap is not a truth bound: a fee larger than the money given back is a real shape, and
   such an order loses its stated amount (on rt-counterfeit's p65b generator, 152 of 1,200 orders; 85 of 112
   figures still state an amount). **Disclosed limit (Q-J47-3):** these caps use fields of the same record. A
-  caller holding the service token who forges the adjustment fields together with the unit price, the refund
-  total and the order total (fields R1's figure does not use, except that a refund total above the order total
-  makes an R2 finding) can still get an amount stated up to the forged totals. No figure moves in any such
+  caller holding the service token who forges the adjustment fields together with the unit price and the refund
+  total, and, **when an order total is present**, the order total too (fields R1's figure does not use, except that
+  a refund total above the order total makes an R2 finding), can still get an amount stated up to the forged
+  totals. When the record has no order total (a non-USD or not whole-cent total, or a forger who simply leaves it
+  out), lifting the refund total alone is enough. The cap is **per SKU**: one order's refund total can be stated
+  once for each of its SKUs (AEGIS rt-gremlin p114 @4859976: A9, two SKUs of one order each stated
+  $400.00 on $400.00 of refunds; A2, a SKU stated at the cap). No figure moves in any such
   forgery. Only provenance (a signed snapshot, Q-J44-2) closes it; the trusted orchestrator is the route's only
   caller and sends the connector's records. p101's exact repro (a forged total and entry on a $40.00 line) and
   p107's price lift are closed by these caps; the class is not. **Residual, recorded as a question (Q-J44-2):**

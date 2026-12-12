@@ -397,8 +397,9 @@ def _statement_cap(r: OrderRefundRecord) -> Fraction:
     when read, the order's total. Above it the order is 'not recorded' (no amount), never a clamped amount: a fee
     larger than the money given back is a real shape (the $0.00 floor), and stating less than the record says would
     be as untrue as stating more. These caps bind a forger who lifts the record's prices (fields the figure does not
-    use); a forger who also lifts refunded_usd and order_total_usd is not bound by anything in the record (disclosed
-    limit: only a signed snapshot closes it, Q-J44-2 / Q-J47-3)."""
+    use); a forger who also lifts refunded_usd and, when the record carries one, order_total_usd (with no order total,
+    refunded_usd alone) is not bound by anything in the record. The cap applies per SKU, so one order's refund total
+    can be stated once for each of its SKUs (disclosed limit: only a signed snapshot closes it, Q-J44-2 / Q-J47-3)."""
     cap = Fraction(r.refunded_usd)
     if r.order_total_usd is not None:
         cap = min(cap, Fraction(r.order_total_usd))
