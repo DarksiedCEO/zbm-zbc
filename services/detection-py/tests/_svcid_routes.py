@@ -387,6 +387,10 @@ def stray_detection_literals(go_root: Path, recognised: set[str], routes: Iterab
     orchestrator-go's non-test Go code that are neither a recognised call-site literal nor listed in
     NOT_DETECTION_CALLS: a request built some other way, which the derivation would miss. `routes` is unused (kept for
     callers); the guard no longer depends on which routes detection-py serves today."""
+    recognised = set(recognised)
+    client_dir = go_root / "internal" / "client"
+    if client_dir.is_dir():  # the literals of every recognised call site in this tree (fragments of "/x/" + id too)
+        derive_go_calls(go_sources(client_dir), recognised)
     out = []
     for p in sorted(go_root.rglob("*.go")):
         if p.name.endswith("_test.go"):
