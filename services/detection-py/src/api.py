@@ -36,7 +36,7 @@ from agents import (
     renewal_never_triggered,
     server_side_attribution,
 )
-from request_limits import body_limit_for, max_float_values
+from request_limits import body_limit_for, max_number_values
 from fixtures_loader import (
     load_channel_touchpoints,
     load_contract_terms,
@@ -340,8 +340,9 @@ def wire_body(model: type[_M]) -> Callable:
             ) from None
         try:
             # MQ-1 (money lane r2): a JSON number a double cannot hold exactly is refused, never silently cut.
-            # Round 4 (rt-siphon p64): checked after the model accepted the text (known JSON, no second parse), with
-            # work bounded by the schema's own float count (MAX_SUSPECT_NUMBERS).
+            # Checked after the model accepted the text (known JSON, no second parse) by one linear scan with O(cap)
+            # memory, cap = the schema's own count of numeric leaves (MAX_SUSPECT_NUMBERS). Every failure of the
+            # check, including a number Decimal cannot build (round 5, p84), is an InexactNumberError: a coded 422.
             await run_in_threadpool(refuse_inexact_json_numbers, raw, MAX_SUSPECT_NUMBERS, True)
         except InexactNumberError as e:
             raise RequestValidationError([{"type": e.code, "loc": ("body",), "msg": str(e)}]) from None
@@ -447,10 +448,11 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
 SMALL_BODY_ROUTES = frozenset({"/stores/sync", "/stores/snapshot"})
 ROUTE_BODY_LIMITS: dict[str, int] = {path: body_limit_for(model) for path, model in ROUTE_REQUEST_MODELS.items()}
 MAX_BODY_BYTES = max(ROUTE_BODY_LIMITS.values())  # the largest limit of any route
-# MQ-1 bound (money lane round 4): the most JSON floats a legal body of any route holds, from the schema's own list
-# limits — 1,000 orders x (10 discounts' percent_off + 1 affiliate commission_rate_percent) = 11,000. A body with
-# more suspect numbers (exponent or 16+ digits) than this is refused with a coded 422 before any is checked.
-MAX_SUSPECT_NUMBERS = max(max_float_values(m) for m in ROUTE_REQUEST_MODELS.values())
+# MQ-1 bound (money lane round 5): the most JSON numbers with a fraction or exponent a legal body of any route holds,
+# from the schema's own list limits — every int, float and datetime field accepts one (quantity 1e0): 1,000 orders x
+# (placed_at + 50 line-item quantities + 10 percent_off + affiliate rate, 2 timestamps and window) = 65,000. A body
+# with more suspect numbers than this is refused with a coded 422 before any is checked.
+MAX_SUSPECT_NUMBERS = max(max_number_values(m) for m in ROUTE_REQUEST_MODELS.values())
 
 app.add_middleware(_BodyLimitMiddleware, route_limits=ROUTE_BODY_LIMITS)
 

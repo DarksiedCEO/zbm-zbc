@@ -1,10 +1,11 @@
 """MQ-1 bounded work (money lane round 4, rt-siphon p64).
 
 Rules, written before the fix:
-  B1 cap from the schema: the most suspect numbers (JSON floats a double may cut: an exponent, or 16+ digits) a
-     LEGAL request body can hold is the count of float fields its schema admits at its list limits. For every route
-     that is OrdersRequest: MAX_BATCH_ITEMS orders x (MAX_DISCOUNTS_PER_ORDER percent_off + 1 affiliate
-     commission_rate_percent) = 1,000 x 11 = 11,000.
+  B1 cap from the schema: the most suspect numbers (JSON numbers with a fraction or exponent that a double may
+     cut: an exponent, or 16+ digits) a LEGAL request body can hold is the count of numeric fields its schema admits
+     at its list limits. Round 5 (rt-inquisitor p90): int, float and datetime fields all accept such a number
+     (quantity 1e0), so all count. For every route that is OrdersRequest: MAX_BATCH_ITEMS orders x (placed_at + 50
+     quantities + 10 percent_off + affiliate rate, 2 timestamps, window) = 1,000 x 65 = 65,000.
   B2 a body at the cap is checked exactly and accepted; one more suspect number is refused with a coded 422
      (type "suspect_number_limit"), and the 422 never echoes the input.
   B3 bounded work: the exact check runs on at most cap tokens, whatever the body holds; no Python callback per
@@ -35,25 +36,24 @@ def client():
     return TestClient(api.app)
 
 
-@pytest.fixture(params=["parity", "parity-budget-0", "strip", "strip-joined"])
-def scan_path(request, monkeypatch):
-    """Run a test through every scan path: quote parity, parity giving up at once, removing strings first (pieces
-    scanned one by one), and removing strings first with the pieces joined into one text."""
-    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: request.param.startswith("parity"))
-    if request.param == "parity-budget-0":
-        monkeypatch.setattr(zm, "_PARITY_SCAN_FACTOR", 0)
-    if request.param == "strip-joined":
-        monkeypatch.setattr(zm, "_FEW_QUOTES", 0)
-    return request.param
+@pytest.fixture
+def scan_path():
+    """Round 4 ran these tests through four scan paths (quote parity, parity budget, strip, strip-joined). Round 5
+    has one single-pass scanner and no other path (tests/test_mq1_r5_rules.py), so the fixture is that one path."""
+    return "single-pass"
+
+
+CAP = 65_000
 
 
 # ---- B1 ------------------------------------------------------------------------------------------------------------
 
 def test_cap_is_derived_from_the_schema_list_limits():
-    assert request_limits.max_float_values(api.OrdersRequest) == api.MAX_BATCH_ITEMS * (
-        zm_limits().MAX_DISCOUNTS_PER_ORDER + 1) == 11_000
-    assert api.MAX_SUSPECT_NUMBERS == max(request_limits.max_float_values(m)
-                                          for m in api.ROUTE_REQUEST_MODELS.values()) == 11_000
+    lim = zm_limits()
+    assert request_limits.max_number_values(api.OrdersRequest) == api.MAX_BATCH_ITEMS * (
+        1 + lim.MAX_LINE_ITEMS_PER_ORDER + lim.MAX_DISCOUNTS_PER_ORDER + 4) == CAP
+    assert api.MAX_SUSPECT_NUMBERS == max(request_limits.max_number_values(m)
+                                          for m in api.ROUTE_REQUEST_MODELS.values()) == CAP
     assert zm.DEFAULT_MAX_SUSPECT_NUMBERS == api.MAX_SUSPECT_NUMBERS
 
 
@@ -62,21 +62,27 @@ def zm_limits():
     return limits
 
 
-def test_float_counter_counts_lists_optionals_and_nesting():
+def test_number_counter_counts_lists_optionals_and_nesting():
+    from datetime import datetime
     from typing import Optional
-    from pydantic import BaseModel, Field
+    from pydantic import AwareDatetime, BaseModel, Field
 
     class Leaf(BaseModel):
         a: float
         b: Optional[float] = None
         c: int = Field(ge=0, le=10)
+        d: AwareDatetime
+        e: Optional[datetime] = None
+        f: bool = False                 # bool, str and money refuse a JSON number: never counted
+        g: str = ""
+        h: zm.Money = None
 
     class Root(BaseModel):
         x: float | None = None
         leaves: list[Leaf] = Field(max_length=7)
         one: Leaf
-    assert request_limits.max_float_values(Leaf) == 2
-    assert request_limits.max_float_values(Root) == 1 + 7 * 2 + 2
+    assert request_limits.max_number_values(Leaf) == 5
+    assert request_limits.max_number_values(Root) == 1 + 7 * 5 + 5
 
 
 # ---- B2 ------------------------------------------------------------------------------------------------------------
@@ -86,10 +92,10 @@ def _body(n_suspect: int, token: str = EXACT_SUSPECT) -> str:
 
 
 def test_a_body_at_the_cap_is_accepted_and_one_more_is_refused_function(scan_path):
-    zm.refuse_inexact_json_numbers(_body(11_000))
-    zm.refuse_inexact_json_numbers(_body(11_000).encode())
+    zm.refuse_inexact_json_numbers(_body(CAP))
+    zm.refuse_inexact_json_numbers(_body(CAP).encode())
     with pytest.raises(zm.SuspectNumberLimitError) as e:
-        zm.refuse_inexact_json_numbers(_body(11_001).encode())
+        zm.refuse_inexact_json_numbers(_body(CAP + 1).encode())
     assert e.value.code == "suspect_number_limit"
     assert isinstance(e.value, zm.InexactNumberError)
     zm.refuse_inexact_json_numbers(_body(12, "12.5") + " " * 10)  # short floats are never suspect
@@ -97,9 +103,9 @@ def test_a_body_at_the_cap_is_accepted_and_one_more_is_refused_function(scan_pat
 
 
 def test_a_body_at_the_cap_is_accepted_and_one_more_is_refused_http(client):
-    ok = client.post(ROUTE, content=_body(11_000), headers=AUTH)
+    ok = client.post(ROUTE, content=_body(CAP), headers=AUTH)
     assert ok.status_code == 200, ok.text
-    r = client.post(ROUTE, content=_body(11_001), headers=AUTH)
+    r = client.post(ROUTE, content=_body(CAP + 1), headers=AUTH)
     assert r.status_code == 422
     assert r.json()["detail"][0]["type"] == "suspect_number_limit"
     assert "0.3000" not in r.text
@@ -127,8 +133,8 @@ def test_a_legal_max_batch_whose_every_rate_is_suspect_is_accepted():
 
 def test_work_is_bounded_by_the_cap(monkeypatch):
     calls = []
-    real = zm._exact_json_float
-    monkeypatch.setattr(zm, "_exact_json_float", lambda t: calls.append(t) or real(t))
+    real = zm._exact_number
+    monkeypatch.setattr(zm, "_exact_number", lambda *a: calls.append(a) or real(*a))
 
     def no_parse(*a, **k):
         raise AssertionError("the body was parsed with json.loads")
@@ -189,45 +195,6 @@ def test_invalid_json_is_left_to_the_model_even_over_the_cap(scan_path):
     zm.refuse_inexact_json_numbers('{"r": 49.9999999999999999,}')       # trailing comma: the model refuses it
 
 
-def test_the_cheaper_scan_is_chosen_by_quotes_against_digits(monkeypatch):
-    def pp(raw, quote):
-        return zm._prefer_parity(raw, quote, len(zm._quote_positions(raw, quote, zm._FEW_QUOTES)) > zm._FEW_QUOTES)
-    assert zm._quote_positions(b'a"b"c"', b'"', 1) == [1, 3]               # stops after limit + 1
-    assert zm._quote_positions(b'a"b"c"', b'"', 5) == [1, 3, 5]
-    assert zm._quote_positions('xyz', '"', 5) == []
-    assert pp(b'["a", "b"]' * 10_000, b'"') is False     # 40,000 quotes: few, strip is cheap
-    assert pp('["a", "b", "c"]' * 16_667, '"') is True    # 100,002 quotes, no digits
-    assert pp(b'"a"' * 50_000, b'"') is False            # exactly 100,000: few
-    assert pp(b'"a"' * 50_001, b'"') is True
-    monkeypatch.setattr(zm, "_FEW_QUOTES", 0)
-    assert pp(b'["a", "b", 1.5]', b'"') is True          # 6 quotes > 2 digits
-    assert pp('["a", "b", 1.5]', '"') is True
-    assert pp(b'["12345", 1.5]', b'"') is False          # 2 quotes < 7 digits
-    assert pp(b'["ab", 1]', b'"') is True                # 2 > 1
-    assert pp(b'["a", 12]', b'"') is False               # 2 == 2: strip
-    assert pp('["\u00e9\u00e9", 1]', '"') is True
-
-
-def test_many_digit_strings_switch_to_one_strip_pass(monkeypatch):
-    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: True)
-    """Parity pass budget: past 4 x (cap + 1) matches it stops and strips the strings once (still exact)."""
-    seen = []
-    real = zm._exact_json_float
-    monkeypatch.setattr(zm, "_exact_json_float", lambda t: seen.append(t) or real(t))
-    s = '{"ids": [%s], "r": %s}' % (", ".join(['"%s"' % ("1" * 20)] * 100), INEXACT)
-    with pytest.raises(zm.InexactNumberError):
-        zm.refuse_inexact_json_numbers(s, max_suspect=3)      # budget 16 < 101 matches -> strip pass
-    assert seen == [INEXACT]
-    seen.clear()
-    zm.refuse_inexact_json_numbers(s.replace(INEXACT, EXACT_SUSPECT), max_suspect=3)
-    assert seen == [EXACT_SUSPECT]
-    assert zm._suspects_outside_strings(b'"a" 1.5e5 "b" 2.5e5 3.5e5', zm._SUSPECT_BYTES, b'"', b" ", 1) == \
-        [b"1.5e5", b"2.5e5"]
-    monkeypatch.setattr(zm, "_PARITY_SCAN_FACTOR", 1)
-    assert zm._suspects_outside_strings(b'"1.5e5" "2.5e5" 3.5e5 "4e1" 5e1', zm._SUSPECT_BYTES, b'"', b" ", 1) == \
-        [b"3.5e5", b"5e1"]
-
-
 def test_the_fast_path_never_skips_a_number_the_exact_check_refuses():
     """Property (as probe p61's prefilter section): over random number spellings, every token the exact check
     refuses is matched by the suspect pattern, and every refused token is refused by the full function."""
@@ -256,12 +223,16 @@ def test_the_fast_path_never_skips_a_number_the_exact_check_refuses():
                 zm.refuse_inexact_json_numbers(text)
 
 
-def test_the_gap_scan_stops_at_an_unterminated_string_and_reads_the_last_gap():
-    f = zm._suspects_outside_strings
-    assert f(b'1.5e5 "abc 2.5e5', zm._SUSPECT_BYTES, b'"', b" ", 9) == [b"1.5e5"]
-    assert f(b'"a" 1.5e5 "b" 2.5e5', zm._SUSPECT_BYTES, b'"', b" ", 9) == [b"1.5e5", b"2.5e5"]
-    assert f('"1.5e5"', zm._SUSPECT_TEXT, '"', " ", 9) == []
-    assert f('2.5e5', zm._SUSPECT_TEXT, '"', " ", 9) == ["2.5e5"]
+def test_the_scan_stops_at_an_unterminated_string_and_reads_between_strings():
+    def suspects(raw, cap=9):
+        try:
+            zm.refuse_inexact_json_numbers(raw, cap, True)
+            return "ok"
+        except zm.SuspectNumberLimitError:
+            return "limit"
+    assert suspects(b'1.5e5 "abc 2.5e5', 1) == "ok"                 # after an unterminated string nothing counts
+    assert suspects(b'"a" 1.5e5 "b" 2.5e5', 1) == "limit"           # numbers between strings count
+    assert suspects('"1.5e5"', 0) == "ok" and suspects('2.5e5', 0) == "limit"
 
 
 def test_known_json_skips_the_second_parse_on_the_http_path_and_the_model_path(client, monkeypatch):
@@ -277,16 +248,7 @@ def test_known_json_skips_the_second_parse_on_the_http_path_and_the_model_path(c
         DiscountApplication.model_validate_json('{"code": "X", "percent_off": %s}' % INEXACT)
 
 
-def test_the_many_quotes_switch_is_strictly_above_the_limit(monkeypatch):
-    seen = []
-    monkeypatch.setattr(zm, "_FEW_QUOTES", 2)
-    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: seen.append(many) or False)
-    zm.refuse_inexact_json_numbers(b'{"a": 1.5e5}')                    # 2 quotes: few
-    zm.refuse_inexact_json_numbers(b'{"a": 1.5e5, "b": 1}')            # 4 quotes: many
-    assert seen == [False, True]
-
-
-def test_float_counter_reads_annotated_fields():
+def test_number_counter_reads_annotated_fields():
     from typing import Annotated
     from pydantic import BaseModel, Field
 
@@ -294,19 +256,11 @@ def test_float_counter_reads_annotated_fields():
         r: Annotated[float, Field(ge=0)]
         rs: list[Annotated[float, Field(ge=0)]] = Field(max_length=3)
         o: Annotated[float, Field(ge=0)] | None = None
-    assert request_limits.max_float_values(A) == 1 + 3 + 1
+    assert request_limits.max_number_values(A) == 1 + 3 + 1
 
 
 def test_exact_float_returns_the_double():
     assert zm._exact_json_float("12.5") == 12.5 and zm._exact_json_float("0.30000000000000004") == 0.1 + 0.2
-
-
-def test_the_few_quotes_limit_is_100000(monkeypatch):
-    seen = []
-    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: seen.append(many) or False)
-    for n in (100_000, 100_001):
-        zm.refuse_inexact_json_numbers(b'"' * n + b" 1.5e5")
-    assert seen == [False, True]
 
 
 @pytest.mark.parametrize("text", ["49.9999999999999999", "1e400", "-1E-400", " 49.9999999999999999"])
@@ -325,25 +279,13 @@ def test_nan_elsewhere_does_not_skip_the_check():
         zm.refuse_inexact_json_numbers(b'[Infinity, -Infinity, 1e400]')
 
 
-@pytest.mark.parametrize("path", ["gap", "joined"])
-def test_the_scan_returns_exactly_cap_plus_one_and_stops(path, monkeypatch):
+def test_the_scan_stops_at_cap_plus_one_and_checks_none(monkeypatch):
     calls = []
-    real = zm.islice
-    monkeypatch.setattr(zm, "islice", lambda it, n: calls.append(n) or real(it, n))
-    if path == "joined":
-        monkeypatch.setattr(zm, "_FEW_QUOTES", 0)
-    text = b'1.5e1 "a" 2.5e1 "b" 3.5e1 "c" 4.5e1 "d" 5.5e1'
-    assert zm._suspects_outside_strings(text, zm._SUSPECT_BYTES, b'"', b" ", 1) == [b"1.5e1", b"2.5e1"]
-    assert calls == ([2, 1] if path == "gap" else [2])   # the gap scan stops after the second gap
-
-
-@pytest.mark.parametrize("in_string,falls_back", [(8, False), (9, True)])
-def test_the_parity_budget_is_four_per_allowed_token(in_string, falls_back, monkeypatch):
-    """max_suspect=1 -> budget 4 x 2 = 8 matches: 8 in-string matches are classified in place; a 9th falls back."""
-    calls = []
-    real = zm.islice
-    monkeypatch.setattr(zm, "islice", lambda it, n: calls.append(n) or real(it, n))
-    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: True)
-    text = b"[" + b", ".join([b'"1.5e1"'] * in_string) + b"]"
-    assert zm._suspects_outside_strings(text, zm._SUSPECT_BYTES, b'"', b" ", 1) == []
-    assert bool(calls) is falls_back
+    real = zm._exact_number
+    monkeypatch.setattr(zm, "_exact_number", lambda *a: calls.append(a) or real(*a))
+    text = b'1.5e1 "a" 2.5e1 "b" 3.5e1 "c" 4.5e1 "d" 49.9999999999999999'
+    with pytest.raises(zm.SuspectNumberLimitError):
+        zm.refuse_inexact_json_numbers(text, 1, True)
+    assert calls == []                                               # refused before any number is checked
+    zm.refuse_inexact_json_numbers(text.rsplit(b' "d" ', 1)[0], 4, True)   # exactly the cap: all 4 checked, kept
+    assert len(calls) == 4

@@ -51,8 +51,8 @@ from __future__ import annotations
 import json  # noqa: F401  (kept: tests patch zm.json.loads to prove the body is never re-parsed)
 import math
 import re
+from array import array
 from contextlib import contextmanager
-from itertools import islice
 from decimal import (
     ROUND_HALF_UP,
     Context,
@@ -237,42 +237,83 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 # not the value of the double it decodes to (its shortest repr) is refused.
 # Every rate a double can carry (12.5, 33.333333333333336, 15, 1e-05) is kept
 # exactly as before. Integers (JSON numbers without a fraction or exponent)
-# are not checked: pydantic keeps them exact in int fields, and every float
-# rate field is bounded to [0, 100].
+# are not checked: pydantic keeps them exact in int fields. A rate sent as a
+# JSON string is refused by the field itself (ExactRate, strict).
 # ---------------------------------------------------------------------------
 
-# Bounded work (money lane round 4, rt-siphon p64). The old check re-parsed the whole body with json.loads and a
-# Python callback per float: a 36 MB body of 1.9M floats took ~1.2-4.5 s against ~0.1-0.4 s for the model parse.
-# Now the raw text is scanned with C-level `re` and bytes methods, and Python touches only suspect matches, at most
-# _PARITY_SCAN_FACTOR x (max_suspect + 1) of them:
+# One single-pass scanner (money lane round 5, redesign after rt-siphon p87; Falcon "redesign rule": two C3 rounds
+# in a row). The raw body (str or bytes) is read once, left to right, by ONE compiled regex run with finditer. Each
+# match skips, in C, a possessive run of tokens that can never be cut:
+#   - a JSON string (escapes consume the next character, so `\"` and `\\` are handled exactly as a decoder does; an
+#     unterminated string runs to the end, after which nothing counts),
+#   - a number that is not suspect (an integer, or a fraction with at most 15 digits and no exponent: DBL_DIG = 15,
+#     so it always round-trips through a double),
+#   - structure, whitespace, literals and a minus sign alone,
+# and then ends with ONE of: the next SUSPECT number (a number with a fraction or exponent, and an exponent or 16+
+# digits), whose parts are captured as offsets; a malformed number (text that is not JSON only), skipped; or the end
+# of the text. No match ever fails mid-text (no retry, no backtracking: every repeat is possessive), so the whole
+# body is read once, plus once more over each suspect number's digits. The scan stops after max_suspect + 1 suspect
+# numbers. Extra memory: an array of 7 offsets per suspect number, at most max_suspect + 1 of them; the body is never
+# copied, split, joined or decoded, and no match text is taken. No fast path, no fallback, no heuristic.
 #
-#   A suspect token is a JSON float (it has a fraction or an exponent; integers are never checked) that has an
-#   exponent or 16+ digits. A float with at most 15 digits and no exponent always round-trips through a double
-#   (DBL_DIG = 15), so only a suspect token can be cut. `_SUSPECT_TEXT` / `_SUSPECT_BYTES` match exactly the
-#   suspect tokens of valid JSON, from the token's first character: that character is matched first (so `re` can
-#   skip ahead by character class) and a fixed-width lookbehind refuses a start inside a token, so the scan is
-#   linear even for a 30 MB number.
+# Each suspect number is then checked from its offsets (`_exact_number`): leading and trailing zeros are skipped in
+# place, at most 18 significant digits are copied, and the exponent is read only if it has at most
+# _MAX_EXPONENT_DIGITS digits, so a 36 MB number costs one C search, never a 36 MB Decimal.
 #
-#   Strings never hide numbers and never count: escapes are neutralised with two bytes.replace calls (`\\` pairs
-#   first, left to right as a JSON decoder pairs them, then every remaining `\"`), after which every `"` is a real
-#   string delimiter, so quote parity (a C count over the gap since the previous match) says whether a token is
-#   inside a string. That in-place scan is used only for a body with more than _FEW_QUOTES quotes and more quotes
-#   than digits; any other body (or one with more than _PARITY_SCAN_FACTOR x (max_suspect + 1) suspect matches,
-#   inside strings or not) is scanned only between its strings: in place between quote positions found with
-#   bytes.find when it has at most _FEW_QUOTES quotes, else after one C split on quotes and join.
-#
-#   At most `max_suspect` suspect tokens outside strings are accepted (the most a LEGAL body can hold, from the
-#   schema: api.MAX_SUSPECT_NUMBERS = 1,000 orders x (10 percent_off + 1 commission_rate_percent) = 11,000); one
-#   more is refused (SuspectNumberLimitError, a coded 422) before any of them is checked, so the exact check runs on
-#   at most `max_suspect` tokens.
-_SUSPECT_BODY = r"[0-9]*+(?:\.[0-9]++(?:[eE][+\-]?[0-9]++|(?<=[0-9.]{17}))|[eE][+\-]?[0-9]++)"
-_SUSPECT_TEXT = re.compile(r"(?:-(?<![0-9.eE+\-]-)[0-9]|[0-9](?<![0-9.eE+\-][0-9]))" + _SUSPECT_BODY)
-_SUSPECT_BYTES = re.compile(_SUSPECT_TEXT.pattern.encode("ascii"))
+# At most `max_suspect` suspect numbers are accepted (the most a LEGAL body can hold, from the schema: every int,
+# float and datetime field accepts a JSON number with a fraction or exponent, e.g. quantity 1e0; see
+# api.MAX_SUSPECT_NUMBERS = request_limits.max_number_values); one more is refused (SuspectNumberLimitError, a coded
+# 422) before any of them is checked.
+
+# A number token's parts, captured: (1) sign, (2) integer digits, (3) fraction digits, (4) exponent sign, (5) exponent
+# digits. The trailing conditional makes it SUSPECT only: it needs an exponent, or a fraction ending a run of 17+
+# digits-or-point characters (16+ digits; the character before a JSON number is never a digit or a point).
+_NUMBER_PARTS = r"(-?+)([0-9]++)(?:\.([0-9]++))?+(?:[eE]([+\-]?+)([0-9]++))?+"
+_SUSPECT_PARTS = _NUMBER_PARTS + r"(?(5)|(?(3)(?<=[0-9.]{17})|(?!)))"
+
+
+def _scanner(top: str) -> str:
+    """The scanner's pattern text; `top` is the highest character of the alphabet (\\xff for bytes)."""
+    in_string = rf"[\x00-\x21\x23-\x5b\x5d-{top}]"              # anything but " and \
+    gap = rf"[\x00-\x21\x23-\x2c\x2e\x2f\x3a-{top}]"            # anything but ", - and digits
+    # Each alternative starts with a literal or a class where it can, so `re` rejects it on one character; the most
+    # frequent come first. Every token takes the gap after it in the same step.
+    skip = "|".join((
+        rf'"{in_string}*+"{gap}*+',                                                   # a string without escapes
+        rf"[0-9][0-9]*+(?![.eE]){gap}*+",                                             # an integer
+        rf'"{in_string}*+(?:\\[\s\S]?+{in_string}*+)*+"?+{gap}*+',                    # any string (escapes)
+        rf"-?+[0-9]{{1,15}}+\.[0-9]{{1,15}}+(?![.eE0-9])(?<![0-9.]{{17}}){gap}*+",     # a fraction, <= 15 digits
+        rf"{gap}++",                                                                  # a gap
+        rf"-[0-9]++(?![.eE]){gap}*+",                                                 # a negative integer
+        rf"-(?![0-9]){gap}*+",                                                        # a minus sign alone
+    ))
+    malformed = r"-?+[0-9]++(?:\.[0-9]*+)?+(?:[eE][+\-]?+[0-9]*+)?+"
+    return rf"(?:{skip})*+(?:{_SUSPECT_PARTS}|{malformed}|[\s\S]|\Z)"
+
+
+_SCAN_TEXT = re.compile(_scanner(r"\U0010ffff"))
+_SCAN_BYTES = re.compile(_scanner(r"\xff").encode("ascii"))
+
+# The suspect number alone, for searching single tokens (probes and tests); same definition as the scanner's.
+_SUSPECT_TEXT = re.compile(_SUSPECT_PARTS, re.ASCII)
+_SUSPECT_BYTES = re.compile(_SUSPECT_PARTS.encode("ascii"))
 _SUSPECT_NUMBER_TEXT, _SUSPECT_NUMBER_BYTES = _SUSPECT_TEXT, _SUSPECT_BYTES  # round-2 names (probe p61 reads them)
 
+# Any JSON number token, for _exact_json_float (same groups as the scanner's).
+_TOKEN_TEXT = re.compile(_NUMBER_PARTS, re.ASCII)
+_NONZERO_TEXT = re.compile(r"[1-9]")
+_NONZERO_BYTES = re.compile(rb"[1-9]")
+
+# A double has at most 17 significant digits, and its decimal exponent is within about +/-343, so an exponent of
+# 10 or more digits (|e| >= 10^9, beyond what any significant-digit count of a legal body can offset) can only
+# mean a value a double cannot hold or a zero spelled with an absurd exponent: refused either way, before any int
+# or Decimal is built from it.
+_MAX_EXPONENT_DIGITS = 9
+_SIGNIFICANT_DIGITS = 17
+
 # The most suspect numbers a legal request body holds (see api.MAX_SUSPECT_NUMBERS, which is derived from the
-# schema with request_limits.max_float_values and pinned equal to this by tests/test_mq1_bounded.py).
-DEFAULT_MAX_SUSPECT_NUMBERS = 11_000
+# schema with request_limits.max_number_values and pinned equal to this by tests/test_mq1_r5_rules.py).
+DEFAULT_MAX_SUSPECT_NUMBERS = 65_000
 
 
 class InexactNumberError(ValueError):
@@ -287,108 +328,111 @@ class SuspectNumberLimitError(InexactNumberError):
     code = "suspect_number_limit"
 
 
-def _exact_json_float(token: str) -> float:
-    value = float(token)
-    if not math.isfinite(value) or Decimal(repr(value)) != Decimal(token):  # both constructions are exact
-        raise InexactNumberError("a JSON number has more precision or range than a binary double holds; "
-                                 "it would be silently changed, so it is refused")
+def _inexact() -> InexactNumberError:
+    return InexactNumberError("a JSON number has more precision or range than a binary double holds; "
+                              "it would be silently changed, so it is refused")
+
+
+def _parts(m) -> tuple:
+    """The 7 offsets _exact_number reads from a match of _NUMBER_PARTS / _SUSPECT_PARTS / the scanner."""
+    return (m.end(1) - m.start(1), m.start(2), m.end(2), m.start(3), m.end(3), m.end(4) - m.start(4), m.start(5))
+
+
+def _exact_number(raw, negative: int, i0: int, i1: int, f0: int, f1: int, exp_signed: int, e0: int,
+                  e1: int) -> float:
+    """The double of a JSON number token given by its parts in `raw` (sign length, integer digits [i0, i1), fraction
+    digits [f0, f1) or -1, exponent sign length, exponent digits [e0, e1) or -1), or InexactNumberError if the double
+    is not exactly the token's decimal value. Bounded work and memory whatever the token's length: only offsets and at
+    most _SIGNIFICANT_DIGITS + 1 digits are copied, and no Decimal or int is built from more than that."""
+    nonzero = _NONZERO_TEXT if isinstance(raw, str) else _NONZERO_BYTES
+    exponent = 0
+    if e0 >= 0:
+        lead = nonzero.search(raw, e0, e1)
+        if lead is not None:
+            if e1 - lead.start() > _MAX_EXPONENT_DIGITS:
+                raise _inexact()
+            exponent = int(raw[lead.start():e1])
+            if exp_signed and raw[e0 - 1:e0] in ("-", b"-"):
+                exponent = -exponent
+    first = nonzero.search(raw, i0, i1) or (nonzero.search(raw, f0, f1) if f0 >= 0 else None)
+    if first is None:                                     # every digit is zero: exactly +/-0.0
+        return -0.0 if negative else 0.0
+    take = _SIGNIFICANT_DIGITS + 1
+    s = first.start()
+    rest = []
+    if s < i1:                                            # the first significant digit is in the integer part
+        a = min(i1, s + take)
+        digits = raw[s:a]
+        rest.append((a, i1))
+        place = i1 - a                                    # power of ten of the last digit taken
+        if f0 >= 0:
+            b = min(f1, f0 + take - (a - s))
+            if b > f0:
+                digits += raw[f0:b]
+                place = f0 - b
+            rest.append((b, f1))
+    else:                                                 # in the fraction
+        b = min(f1, s + take)
+        digits = raw[s:b]
+        rest.append((b, f1))
+        place = f0 - b
+    if any(lo < hi and nonzero.search(raw, lo, hi) for lo, hi in rest):
+        raise _inexact()                                  # more than take significant digits: no double has them
+    if not isinstance(digits, str):
+        digits = digits.decode("ascii")
+    kept = digits.rstrip("0")
+    place += len(digits) - len(kept)
+    if len(kept) > _SIGNIFICANT_DIGITS:                   # a double's shortest repr has at most 17
+        raise _inexact()
+    canonical = f"{'-' if negative else ''}{kept}E{place + exponent}"   # same exact value as the token
+    try:
+        value = float(canonical)
+        exact = math.isfinite(value) and Decimal(repr(value)) == Decimal(canonical)  # both constructions are exact
+    except (ArithmeticError, ValueError):
+        exact = False
+    if not exact:
+        raise _inexact()
     return value
 
 
-def _neutralize_escapes(raw, quote, backslash):
-    """Remove every escaped backslash and escaped quote, so each remaining `"` is a real string delimiter."""
-    if backslash in raw:
-        empty = type(raw)()
-        raw = raw.replace(backslash + backslash, empty).replace(backslash + quote, empty)
-    return raw
-
-
-# How many suspect matches (inside or outside strings) the quote-parity pass classifies, per allowed suspect token,
-# before it gives up and removes the strings in one C pass instead.
-_PARITY_SCAN_FACTOR = 4
-_FEW_QUOTES = 100_000
-_DIGITS = b"0123456789"
-
-
-def _quote_positions(raw, quote, limit: int) -> list:
-    """Positions of the first limit + 1 quotes (bytes.find is memchr: several times faster than bytes.count)."""
-    found: list = []
-    at = raw.find(quote)
-    while at >= 0 and len(found) <= limit:
-        found.append(at)
-        at = raw.find(quote, at + 1)
-    return found
-
-
-def _prefer_parity(raw, quote, many_quotes: bool) -> bool:
-    """Pick the cheaper scan. Removing strings costs about one C step per quote (split); scanning text costs about
-    one `re` step per digit. A body with few quotes is scanned between its strings (cheap); a body with many quotes
-    is scanned in place with quote parity if it has more quotes than digits (many strings, few digits)."""
-    if not many_quotes:
-        return False
-    data = raw.encode("utf-8", "surrogatepass") if isinstance(raw, str) else raw
-    return raw.count(quote) > len(data) - len(data.translate(None, _DIGITS))
-
-
-def _suspects_outside_strings(raw, pattern, quote, space, max_suspect: int) -> list:
-    """Up to max_suspect + 1 suspect tokens outside strings in `raw` (escapes already neutralised), in order."""
-    quotes_at = _quote_positions(raw, quote, _FEW_QUOTES)
-    many_quotes = len(quotes_at) > _FEW_QUOTES
-    if _prefer_parity(raw, quote, many_quotes):
-        budget = _PARITY_SCAN_FACTOR * (max_suspect + 1)
-        found: list = []
-        quotes = last = 0
-        for seen, m in enumerate(pattern.finditer(raw), 1):
-            if seen > budget:
-                break
-            quotes += raw.count(quote, last, m.start())   # a match never holds a quote, so parity is exact
-            last = m.start()
-            if quotes % 2 == 0:
-                found.append(m.group())
-                if len(found) > max_suspect:
-                    return found
-        else:
-            return found
-    if many_quotes:                                     # many strings: remove them all with one C split + join
-        text = space.join(raw.split(quote)[0::2])
-        spans = [(0, len(text))]
-    else:                                               # few strings: scan the gaps between them in place, no copy
-        text = raw
-        starts = [0] + [q + 1 for q in quotes_at[1::2]]          # after each closing quote
-        ends = quotes_at[0::2] + [len(raw)]                      # at each opening quote, then the end
-        spans = zip(starts, ends)       # zip stops at the shorter list: after an unterminated string, nothing counts
-    found = []
-    for lo, hi in spans:
-        found.extend(m.group() for m in islice(pattern.finditer(text, lo, hi), max_suspect + 1 - len(found)))
-        if len(found) > max_suspect:
-            break
-    return found
+def _exact_json_float(token: str) -> float:
+    """json.loads parse_float form of the check (probes and tests use it): the double of the JSON number `token`, or
+    InexactNumberError."""
+    m = _TOKEN_TEXT.fullmatch(token)
+    if m is None:
+        raise _inexact()
+    e1 = m.end(5)
+    return _exact_number(token, *_parts(m), e1)
 
 
 def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT_NUMBERS,
                                 known_json: bool = False) -> None:
-    """Raise InexactNumberError if the JSON text `raw` (str or bytes) holds, outside strings, a number a double
-    cannot hold exactly, or SuspectNumberLimitError if it holds more than `max_suspect` suspect numbers (see
+    """Raise InexactNumberError if the JSON text `raw` (str, bytes or bytearray) holds, outside strings, a number a
+    double cannot hold exactly, or SuspectNumberLimitError if it holds more than `max_suspect` suspect numbers (see
     above). Text that is not JSON is left to the model's own parser (which gives its own, clearer error); pass
     known_json=True when pydantic's parser has already accepted `raw`, to skip that confirmation."""
     if isinstance(raw, str):
-        pattern, quote, backslash, space = _SUSPECT_TEXT, '"', "\\", " "
+        scan = _SCAN_TEXT
     elif isinstance(raw, (bytes, bytearray)):
-        raw = bytes(raw)
-        pattern, quote, backslash, space = _SUSPECT_BYTES, b'"', b"\\", b" "
+        scan = _SCAN_BYTES
     else:
         return
-    if pattern.search(raw) is None:  # fast path: no suspect token anywhere, not even inside a string
-        return
-    suspects = _suspects_outside_strings(_neutralize_escapes(raw, quote, backslash), pattern, quote, space,
-                                         max_suspect)
+    found = array("q")                                  # 8 offsets per suspect number (see _parts), nothing else
+    count = 0
+    for m in scan.finditer(raw):
+        if m.start(2) >= 0:                              # the match ended at a suspect number
+            found.extend(_parts(m))
+            found.append(m.end(5))
+            count += 1
+            if count > max_suspect:
+                break
     try:
-        if len(suspects) > max_suspect:
+        if count > max_suspect:
             raise SuspectNumberLimitError(
-                f"the body holds more than {max_suspect} numbers with an exponent or 16+ digits, more than any "
-                "valid request; refused without checking them")
-        for token in suspects:
-            _exact_json_float(token if isinstance(token, str) else token.decode("ascii"))
+                f"the body holds more than {max_suspect} numbers with a fraction or exponent and an exponent or 16+ "
+                "digits, more than any valid request; refused without checking them")
+        for k in range(0, len(found), 8):
+            _exact_number(raw, *found[k:k + 8])
     except InexactNumberError:
         if not known_json:
             try:
@@ -498,3 +542,9 @@ Money = Annotated[Decimal, BeforeValidator(_validate_money), _serialize, Field(g
 
 # Positive-only money: rejects "0.00" (and anything that rounds to it).
 PositiveMoney = Annotated[Decimal, BeforeValidator(_validate_money), _serialize, Field(gt=0)]
+
+# A percentage rate that feeds money math (percent_of, ValueBasis): a JSON number only. strict=True refuses a string
+# ("49.9999999999999999" sent as a string was cut to 50.0 by pydantic's lax float before MQ-1 could see its text;
+# rt-gremlin p80) and a boolean; ints and floats are kept. Every such field uses this one type
+# (tests/test_mq1_r5_rules.py walks every route model and fails on any float field that accepts a string).
+ExactRate = Annotated[float, Field(strict=True, ge=0, le=100, allow_inf_nan=False)]

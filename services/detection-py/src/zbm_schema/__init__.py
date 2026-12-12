@@ -53,6 +53,7 @@ from zbm_schema.limits import (
 )
 from zbm_schema.money import (
     CENT as CENT,
+    ExactRate,
     MAX_MONEY,
     Money as Money,
     PositiveMoney,
@@ -156,7 +157,8 @@ class DiscountApplication(ExactJsonNumbers):
     # percent_off is a percentage, not money — it stays a plain number on the
     # wire. Any money computed from it goes through zbm_schema.money.percent_of,
     # which converts it to Decimal via str() so the arithmetic stays exact.
-    percent_off: Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    # ExactRate is strict: a JSON string is refused (money lane round 5, rt-gremlin p80).
+    percent_off: Optional[ExactRate] = None
     amount_off_usd: Optional[PositiveMoney] = None
     # H-1 (final go-live AEGIS, Oct 25 2026): the dollar amount the store itself
     # recorded as given by this code on this order (Shopify: the sum of the
@@ -182,7 +184,7 @@ class AffiliateAttribution(ExactJsonNumbers):
     # commission actually at risk cannot be computed, and the affiliate agent
     # claims no dollar figure at all — it used to claim the whole order
     # subtotal (probe P5: a $400 order "at risk" when a 10% commission is $40).
-    commission_rate_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    commission_rate_percent: ExactRate | None = None   # strict: a JSON string is refused (round 5, p80)
     # Timezone required (fix wave 1): the affiliate agent subtracts these
     # two, and `aware - naive` raised TypeError -> 500. A naive timestamp is
     # also an ambiguous instant, so it is rejected at validation (422).
