@@ -73,7 +73,7 @@ child leaves behind.
   refuses, as a secondary check, reads outside the readable dirs, writes outside the temp/output dirs, ctypes and
   process starts (``_posixsubprocess.fork_exec``, which raises no audit event, is replaced); any refusal, even one
   the scenario caught, refuses the recording. The hook's helpers are closures bound when it is installed, so a
-  scenario that rebinds ``zbm_guards.parity._under`` / ``_real`` or ``os.path.realpath`` does not change it. After
+  scenario that rebinds ``zbm_guards.parity._under`` or ``os.path.realpath`` does not change it. After
   the run the copies' sha256 must be unchanged. The hook cannot see what CPython raises no audit event for
   (os.mkfifo, os.mknod, raw syscalls through an already-loaded library); that is the kernel layers' job.
 - Every baseline states its isolation (``isolation``: mode, layers, Landlock ABI and the rights handed to the kernel,
@@ -974,8 +974,8 @@ def _under(path: str, roots: Iterable[str]) -> bool:
 
 
 def _resolver() -> tuple[Callable[[str, Iterable[str]], bool], Callable[..., str]]:
-    """``under`` and ``real`` as closures over the functions they use, bound now: rebinding the module's ``_under`` /
-    ``_real`` or ``os.path.realpath`` afterwards does not change them."""
+    """``under`` and ``real`` as closures over the functions they use, bound now: rebinding the module's ``_under``
+    or ``os.path.realpath`` afterwards does not change them."""
     realpath, getcwd, readlink, fsdecode = os.path.realpath, os.getcwd, os.readlink, os.fsdecode
     isabs, join, sep, int_, type_ = os.path.isabs, os.path.join, os.sep, int, type
 
@@ -997,9 +997,6 @@ def _resolver() -> tuple[Callable[[str, Iterable[str]], bool], Callable[..., str
             raw = join(base, raw)
         return realpath(raw)
     return under, real
-
-
-_real = _resolver()[1]       # module-level form, for tests and the parent's own checks
 
 
 def _refuse_spawn(violations: list[str]) -> None:

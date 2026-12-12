@@ -114,6 +114,8 @@ def test_the_isolation_record_is_validated_field_by_field():
 def test_the_child_isolation_report_is_strict():
     ok = par._ISO_LINE + json.dumps({"landlock": None, "seccomp": None}) + "\nrest"
     assert par._child_isolation(ok) == {"landlock": None, "seccomp": None}
+    with pytest.raises(ParityFixtureError, match="did not report"):
+        par._child_isolation("noise\n" + ok)
     for bad in ("", "noise\n" + ok, par._ISO_LINE + "{", par._ISO_LINE + json.dumps({"landlock": None}),
                 par._ISO_LINE + json.dumps([1]),
                 "ZBM-PARITY-ISOLATION" + json.dumps({"landlock": None, "seccomp": None})):
@@ -323,3 +325,176 @@ def test_the_tree_digest_closes_every_file_it_opens(tmp_path):
     before = nfds()
     par._tree_digest(str(d))
     assert nfds() == before
+
+
+# ---- local triage of the remote survivors at 2dd1cdd (the fast r4 files only) ---------------------------------
+
+def test_mixed_validity_isolation_records_are_refused():
+    good = par._isolation_record("landlock", ["digest", "hook", "imports", "landlock", "seccomp"], 8, "deny-socket")
+    old = par._isolation_record("landlock", ["landlock", "seccomp"], 5, "deny-socket", old_landlock_allowed=True)
+    audit = par._isolation_record("audit", ["hook"])
+    bad = [dict(good, layers=["digest", "hook", "imports", "landlock", "magic", "seccomp"]),   # unknown layer
+           dict(old, restrict_flags=False), dict(audit, scoped=False),                          # bool, not int
+           dict(old, landlock_abi=0, handled_access_fs=0, handled_access_net=0)]                # landlock w/o ABI
+    for b in bad:
+        with pytest.raises(ParityFixtureError):
+            par._check_isolation(b)
+
+
+def test_load_baseline_refuses_audit_mode_by_default(tmp_path):
+    def scn(rec, env):
+        rec.report_json({"out": 1})
+    fx = tmp_path / "a.json"
+    par._write_baseline(fx, par.run_scenario(scn, {}), base=par.MAIN_BASE, tree=par.MAIN_SERVICE_TREE, scenario="m:s",
+                        scenario_sha256="a" * 64, isolation=par._isolation_record("audit", ["hook"]))
+    with pytest.raises(ParityFixtureError, match="audit"):
+        par.load_baseline(fx, scenario="m:s")
+    assert par.load_baseline(fx, scenario="m:s", allow_audit=True).channels["report_json"] == (b'{"out":1}',)
+
+
+@needs_landlock
+def test_verify_refuses_an_old_abi_by_default(repo, tmp_path, monkeypatch):
+    r, sha = repo
+    good = tmp_path / "g.json"
+    _rec(r, sha, "scn_honest:scenario", good)
+    monkeypatch.setattr(par, "landlock_abi", lambda: 5)
+    kw = dict(repo=r, service_dir="services/svc", scenario="scn_honest:scenario",
+              scenario_dirs=[r / "services/svc/tests"], switches=("RR_X",))
+    with pytest.raises(ParityFixtureError, match="ABI 5"):
+        par.verify_baseline(good, **kw)
+    par.verify_baseline(good, **kw, allow_old_landlock=True)
+
+
+def test_allow_old_landlock_must_be_a_bool(repo, tmp_path):
+    r, sha = repo
+    for v in (1, "yes", None):
+        with pytest.raises(ParityFixtureError, match="bool"):
+            _rec(r, sha, "scn_honest:scenario", tmp_path / "o.json", allow_old_landlock=v)
+
+
+@needs_landlock
+def test_every_layer_and_fault_together_is_a_known_set(repo, tmp_path):
+    r, sha = repo
+    with pytest.raises(ParityFixtureError, match="kernel isolation could not be applied"):
+        _rec(r, sha, "scn_honest:scenario", tmp_path / "o.json", _layers=set(par.LAYERS | par.FAULTS))
+
+
+class _NnpFails:
+    def prctl(self, option, *args):
+        return -1 if getattr(option, "value", option) == 38 else 0
+
+
+def test_seccomp_refuses_when_no_new_privs_cannot_be_set(monkeypatch):
+    monkeypatch.setattr(par, "_libc", lambda: _NnpFails())
+    with pytest.raises(OSError, match="NO_NEW_PRIVS"):
+        par._seccomp_deny_sockets()
+
+
+def test_the_fd_reader_stops_past_the_limit_even_without_a_size():
+    r, w = os.pipe()                                         # a pipe has no st_size: only the read loop can stop it
+    try:
+        os.write(w, b"y" * 20)
+        os.close(w)
+        with pytest.raises(ParityFixtureError, match="larger"):
+            par._read_fd(r, 10, "x")
+    finally:
+        os.close(r)
+    r, w = os.pipe()
+    os.write(w, b"y" * 10)
+    os.close(w)
+    assert par._read_fd(r, 10, "x") == b"y" * 10
+    os.close(r)
+
+
+def test_the_child_output_reader_closes_its_fds(tmp_path):
+    d = tmp_path / "o"
+    d.mkdir()
+    (d / "ok.json").write_text("{}")
+    (d / "link").symlink_to(d / "ok.json")
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(20):
+        par._read_child_file(str(d), "ok.json", 10)
+        with pytest.raises(ParityFixtureError):
+            par._read_child_file(str(d), "link", 10)
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
+LINGER = """import os, sys, time
+def scenario(rec, env):
+    if os.environ.get("ZBM_LINGER_DONE") != "1":
+        os.environ["ZBM_LINGER_DONE"] = "1"
+        pid = os.fork()
+        if pid == 0:
+            os.close(1)
+            os.close(2)
+            time.sleep(60)
+            os._exit(0)
+        with open(os.environ["LINGER_PID"], "w") as fh:
+            fh.write(str(pid))
+    rec.report_json({"out": 1})
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().split(")")[-1].split()[0] not in ("Z", "X")
+    except FileNotFoundError:
+        return False
+
+
+def test_a_process_the_child_leaves_behind_is_killed(repo, tmp_path, monkeypatch):
+    import time
+    r, sha = repo
+    (r / "services/svc/tests" / "scn_linger.py").write_text(LINGER)
+    pidf = tmp_path / "pid"
+    monkeypatch.setenv("LINGER_PID", str(pidf))
+    _rec(r, sha, "scn_linger:scenario", tmp_path / "o.json", _layers=set(), timeout_s=60)
+    pid = int(pidf.read_text())
+    for _ in range(50):
+        if not _alive(pid):
+            break
+        time.sleep(0.05)
+    assert not _alive(pid), "a forked helper outlived the recording"
+
+
+_XATTR_DRIVER = r"""
+import json, os, sys
+sys.path.insert(0, GUARDS)
+from zbm_guards import parity as par
+allowed, outside = sys.argv[1], sys.argv[2]
+violations = []
+par._install_sandbox({"read": [allowed], "write": [allowed]}, violations)
+os.chdir(allowed)
+out = {}
+for name, fn in {"getxattr_out": lambda: os.getxattr(os.path.join(outside, "f"), "user.t"),
+                 "listxattr_out": lambda: os.listxattr(os.path.join(outside, "f")),
+                 "getxattr_in": lambda: os.getxattr(os.path.join(allowed, "f"), "user.t")}.items():
+    before = len(violations)
+    try:
+        fn()
+    except OSError:
+        pass
+    out[name] = len(violations) > before
+print(json.dumps(out))
+"""
+
+
+def test_xattr_reads_are_checked_by_their_path_not_their_attribute_name(tmp_path):
+    allowed, outside = tmp_path / "allowed", tmp_path / "outside"
+    for d in (allowed, outside):
+        d.mkdir()
+        (d / "f").write_text("x")
+    code = _XATTR_DRIVER.replace("GUARDS", repr(str(Path(par.__file__).resolve().parents[1])), 1)
+    p = subprocess.run([__import__("sys").executable, "-I", "-c", code, str(allowed), str(outside)],
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == {"getxattr_out": True, "listxattr_out": True, "getxattr_in": False}
+
+
+@needs_landlock
+@pytest.mark.parametrize("fault,errno_text", [("fault:landlock", "Errno 1]"), ("fault:seccomp", "Errno 22]")])
+def test_injected_faults_carry_their_errno(repo, tmp_path, fault, errno_text):
+    r, sha = repo
+    with pytest.raises(ParityFixtureError, match=errno_text.replace("]", r"\]")):
+        _rec(r, sha, "scn_honest:scenario", tmp_path / "o.json", _layers={"landlock", "seccomp", fault})
