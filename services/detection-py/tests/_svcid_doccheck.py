@@ -22,12 +22,17 @@ A det-call line never carries a marker: det-call itself knows the tunnel and the
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from collections.abc import Iterable
 
 DETCALL_RE = re.compile(r"(?:^|[\s`(;|&])(?:\./)?devtools/det-call\s+([A-Za-z]+)\s+(\"[^\"]*\"|'[^']*'|[^\s`]+)")
 MARKERS = re.compile(r"18000|det\.hdr|DET_HDR")
 # detection-py's private host is a marker on a line that also runs an HTTP client (URL tables name it).
 PRIVATE_HOST = re.compile(r"detection\.railway\.internal")
+# A tunnel to detection (DOC1, round 4: a second local port forwarded to detection's :8000 outside the reviewed line).
+TUNNEL = re.compile(r"-L\s+(?:(?:127\.0\.0\.1|localhost|\[::1\]):)?(\d{2,5}):[^:\s`]+:8000\b")
+DETECTION_INSTANCE = re.compile(r"detection-service-instance")
+LOCAL_PORT = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):(\d{2,5})\b")
 CLIENT_ANY = re.compile(r"curl|wget|https?\s|httpie|\bxh\b|aria2c|\bnc\b|ncat|netcat|socat|telnet|/dev/tcp|urllib|"
                         r"requests|httpx|s_client", re.I)
 # Reviewed lines that carry a detection marker but send nothing (exact text after whitespace normalisation).
@@ -107,6 +112,7 @@ def _segments(markdown: str) -> list[tuple[int, str]]:
 def doc_problems(markdown: str, name: str, operator: Iterable[tuple[str, str]]) -> list[str]:
     operator = list(operator)
     probs: set[str] = set()
+    tunnels = set(TUNNEL.findall(markdown)) | {"18000"}
     for lineno, seg in _segments(markdown):
         norm = _norm(seg)
         where = f"{name}:{lineno}"
@@ -123,7 +129,35 @@ def doc_problems(markdown: str, name: str, operator: Iterable[tuple[str, str]]) 
         if _joined_host(seg) and client:
             probs.add(f"{where}: a URL host built from a variable joined to text or from a substitution")
         # Markers are searched in the de-quoted text too (180""00, det''.hdr); a reviewed line must match whole.
+        # A port this doc forwards to detection's :8000 is detection, whatever its number (DOC1).
+        if client and any(p in tunnels for p in LOCAL_PORT.findall(dq)):
+            marked = True
+        if (TUNNEL.search(dq) or DETECTION_INSTANCE.search(dq)) and norm not in MARKER_LINES:
+            marked = True
         if marked and norm not in MARKER_LINES:
             probs.add(f"{where}: detection-py's address or credential outside devtools/det-call and the reviewed "
                       f"lines: {norm[:100]}")
     return sorted(probs)
+
+
+_LINKED = re.compile(r"(?:`|\]\()((?:\.{0,2}/)?[\w./-]+\.md)(?:`|\)|#)")
+
+
+def docs_to_scan(root: Path) -> list[Path]:
+    """Every markdown file under docs/ and devtools/, and every repository markdown file one of them links to (a
+    backticked path or a [text](path) link, resolved against the repository root or the linking file), transitively
+    (DOC2, round 4: a runbook outside docs/ linked from the runbook)."""
+    root = root.resolve()
+    todo = [p for d in ("docs", "devtools") if (root / d).is_dir() for p in sorted((root / d).rglob("*.md"))]
+    seen: set[Path] = set()
+    while todo:
+        p = todo.pop().resolve()
+        if p in seen or not p.is_file():
+            continue
+        seen.add(p)
+        for m in _LINKED.finditer(p.read_text(encoding="utf-8", errors="replace")):
+            for cand in (root / m.group(1), p.parent / m.group(1)):
+                cand = cand.resolve()
+                if cand.is_file() and root in cand.parents and cand not in seen:
+                    todo.append(cand)
+    return sorted(seen)

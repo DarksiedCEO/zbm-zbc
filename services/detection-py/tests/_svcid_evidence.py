@@ -334,16 +334,13 @@ def runbook_evidence(markdown: str, name: str, app_table: Mapping[Route, bool], 
         for line, args in detcall_occurrences(markdown):
             where = f"{name}:{line}"
             ev.executed += 1
-            for argv in _run_detcall(args, work):
-                try:
-                    reqs = curl_requests(argv)
-                except CurlRefused as exc:
-                    ev.failures.append(f"{where}: {exc}")
-                    continue
-                for method, url in reqs:
-                    host, port, path = _target(url)
-                    if _bound_for_detection(host, port, path, app_table):
-                        ev.records.append(Record("operator", method, _template(method, path, app_table), where))
+            reqs = _run_detcall(args, work)
+            if not reqs:
+                ev.failures.append(f"{where}: devtools/det-call sent nothing: {' '.join(args)[:80]}")
+            for method, url in reqs:
+                host, port, path = _target(url)
+                if _bound_for_detection(host, port, path, app_table):
+                    ev.records.append(Record("operator", method, _template(method, path, app_table), where))
     if not strict:
         ev.failures = []
     return ev
@@ -373,20 +370,51 @@ def detcall_occurrences(markdown: str) -> list[tuple[int, list[str]]]:
     return out
 
 
-def _run_detcall(args: list[str], work: Path) -> list[list[str]]:
-    """Run devtools/det-call with the recording curl as the only program on PATH; the curl argv it ran."""
-    shim = work / "bin"
-    if not shim.exists():
-        shim.mkdir()
-        (shim / "curl").write_text(_SHIM)
-        (shim / "curl").chmod(0o700)
-    log = work / "curl.log"
-    log.write_text("")
-    env = {"PATH": str(shim), "HOME": str(work / "home"), "ZBM_SHIM_LOG": str(log), "LC_ALL": "C"}
-    subprocess.run([sys.executable, "-I", str(DETCALL), *args], cwd=work, env=env, stdin=subprocess.DEVNULL,
-                   capture_output=True, timeout=20, check=False)
-    raw = log.read_text()
-    return [call.split("\x1f")[:-1] for call in raw.split(SHIM_SEP)[:-1]]
+def _run_detcall(args: list[str], work: Path) -> list[tuple[str, str]]:
+    """Run devtools/det-call for real (it runs /usr/bin/curl -q with a scrubbed environment since round 5) against a
+    local recorder posing as detection-py through DET_CALL_BASE; the (METHOD, URL) requests the recorder received."""
+    import http.server
+    import threading
+
+    seen: list[tuple[str, str]] = []
+
+    class Recorder(http.server.BaseHTTPRequestHandler):
+        def _answer(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n:
+                self.rfile.read(n)
+            seen.append((self.command, f"http://127.0.0.1:{DETECTION_PORT}{self.path}"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+        do_GET = do_POST = _answer
+
+        def log_message(self, *a):
+            pass
+
+    # The operator's files, as the runbook tells the operator to create them (fake values); $HOME expanded as a shell
+    # would. A file the command names that the runbook never describes is created empty-JSON too.
+    home = work / "home"
+    (home / "zbm").mkdir(parents=True, exist_ok=True)
+    (home / "zbm" / "det.hdr").write_text("Authorization: Bearer fake-evidence-token\n")
+    args = [a.replace("$HOME", str(home)).replace("~/", str(home) + "/") for a in args]
+    for a in args:
+        f = Path(a.lstrip("@"))
+        if str(f).startswith(str(home)) and not f.exists():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("X-Evidence: fake\n" if f.suffix == ".hdr" else "{}")
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"), "LC_ALL": "C",
+           "DET_CALL_BASE": f"http://127.0.0.1:{srv.server_address[1]}"}
+    try:
+        subprocess.run([sys.executable, "-I", str(DETCALL), *args], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=20, check=False)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    return seen
 
 
 # --- onboarding: the real client under a recording transport, with line coverage ------------------------------

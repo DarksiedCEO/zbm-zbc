@@ -3,14 +3,23 @@
 
 The operator's only way to call detection-py (ADR 0055, creds-4 redesign #2). It refuses, before anything is sent,
 any METHOD PATH that is not on ROUTE_ALLOWLIST["operator"] as committed in docs/security/service-identity-routes.json
-(read from this checkout), then runs curl with exactly the arguments the runbook used to spell out by hand:
+(read from this checkout), then runs curl with the arguments the runbook used to spell out by hand, behind a fixed
+prefix that stops curl's own configuration from changing the request (rt-counterfeit O1/O2, round 4: a ~/.curlrc or
+$CURL_HOME/.curlrc re-aimed it):
 
-    GET : curl -sS -H @$DET_HDR [-H @FILE]... URL
-    POST: curl -sS -X POST -H @$DET_HDR [-H @FILE]... -H 'Content-Type: application/json' -d BODY URL
+    /usr/bin/curl -q --noproxy '*' --proto =http  <then>
+    GET : -sS -H @$DET_HDR [-H @FILE]... URL
+    POST: -sS -X POST -H @$DET_HDR [-H @FILE]... -H 'Content-Type: application/json' -d BODY URL
+
+-q (first, as curl requires) skips every curl config file; curl runs by absolute path with a scrubbed environment
+(PATH=/usr/bin:/bin, LC_ALL=C: no CURL_HOME, no proxy or TLS variables).
 
 URL is $DET_CALL_BASE + PATH (default http://127.0.0.1:18000, the SSH tunnel of the runbook; only http to 127.0.0.1
 or localhost is accepted). DET_HDR is the bearer header file (default ~/zbm/det.hdr), so the token is never on a
 command line. Signed mode (DETECTION_SERVICE_IDENTITY=on) is not implemented here yet.
+
+det-call is a convenience, not the control: operator access is enforced by detection-py's verifier allowlist for the
+operator identity (ADR 0055).
 Standard library only; nothing is imported from the repository.
 """
 from __future__ import annotations
@@ -23,6 +32,8 @@ from pathlib import Path
 
 INVENTORY = Path(__file__).resolve().parents[1] / "docs" / "security" / "service-identity-routes.json"
 DEFAULT_BASE = "http://127.0.0.1:18000"
+CURL = "/usr/bin/curl"
+CURL_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 SEGMENT = r"[A-Za-z0-9._~<>:-]+"
 
 
@@ -61,7 +72,7 @@ def route_of(method: str, path: str, routes: list[tuple[str, str]]) -> tuple[str
     return None
 
 
-def build_argv(argv: list[str], env: dict[str, str]) -> list[str]:
+def build_command(argv: list[str], env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     if len(argv) < 2:
         refuse("usage: det-call METHOD PATH [--header-file FILE]... [--json BODY|@FILE]")
     method, path, rest = argv[0], argv[1], argv[2:]
@@ -92,7 +103,7 @@ def build_argv(argv: list[str], env: dict[str, str]) -> list[str]:
     if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):\d{1,5}", base):
         refuse("DET_CALL_BASE must be http://127.0.0.1:<port> or http://localhost:<port> (the tunnel)")
     hdr = env.get("DET_HDR") or str(Path(env.get("HOME", "~")) / "zbm" / "det.hdr")
-    out = ["curl", "-sS"]
+    out = [CURL, "-q", "--noproxy", "*", "--proto", "=http", "-sS"]
     if method == "POST":
         out += ["-X", "POST"]
     out += ["-H", "@" + hdr]
@@ -100,12 +111,12 @@ def build_argv(argv: list[str], env: dict[str, str]) -> list[str]:
         out += ["-H", "@" + f]
     if body is not None:
         out += ["-H", "Content-Type: application/json", "-d", body]
-    return out + [base + path]
+    return out + [base + path], dict(CURL_ENV)
 
 
 def main() -> None:
-    cmd = build_argv(sys.argv[1:], dict(os.environ))
-    os.execvp("curl", cmd)
+    cmd, env = build_command(sys.argv[1:], dict(os.environ))
+    os.execve(CURL, cmd, env)
 
 
 if __name__ == "__main__":
