@@ -157,7 +157,8 @@ class NetReimbursement:
         if not self.record.usd or not self.money_known or self.cash < 1 or self.record.quantity_cash < 1:
             return None
         with money_context():
-            return min(_floor_cent(self.record.amount / self.record.quantity_cash), _floor_cent(self.amount / self.cash))
+            return min(_floor_cent(self.record.amount / self.record.quantity_cash),
+                       _floor_cent(self.amount / self.cash))
 
 
 @dataclass
