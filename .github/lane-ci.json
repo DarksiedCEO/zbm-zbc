@@ -1,0 +1,35 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 700,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [],
+  "lane_head": "b863fb3e4596080ad423667845c3e130fa0e275d",
+  "min_timeout": 60,
+  "modules": [
+   "src/rr_recheck.py"
+  ],
+  "seed": 1,
+  "shards": 20,
+  "tests": [
+   "tests/test_sweepfix_r4_waiter_deadline.py",
+   "tests/test_sweepfix_r3_single_flight.py",
+   "tests/test_sweepfix_c3_recheck_sync.py",
+   "tests/test_sweepfix_r2_bounds.py",
+   "tests/test_sweepfix_c1_c2.py",
+   "tests/test_rr_recheck_e2e.py",
+   "tests/test_rr_recheck_race.py",
+   "tests/test_rr_recheck_restart.py",
+   "tests/test_rr_recheck_marker_squat.py",
+   "tests/test_rr_recheck_void_markers.py",
+   "tests/test_lane_c_mutation_kills.py",
+   "tests/test_rr_lane_h_aegis_fix1.py",
+   "tests/test_rr_lane_h_aegis_fix2.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
