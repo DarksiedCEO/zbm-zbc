@@ -267,6 +267,7 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 _SUSPECT_BODY = r"[0-9]*+(?:\.[0-9]++(?:[eE][+\-]?[0-9]++|(?<=[0-9.]{17}))|[eE][+\-]?[0-9]++)"
 _SUSPECT_TEXT = re.compile(r"(?:-(?<![0-9.eE+\-]-)[0-9]|[0-9](?<![0-9.eE+\-][0-9]))" + _SUSPECT_BODY)
 _SUSPECT_BYTES = re.compile(_SUSPECT_TEXT.pattern.encode("ascii"))
+_SUSPECT_NUMBER_TEXT, _SUSPECT_NUMBER_BYTES = _SUSPECT_TEXT, _SUSPECT_BYTES  # round-2 names (probe p61 reads them)
 
 # The most suspect numbers a legal request body holds (see api.MAX_SUSPECT_NUMBERS, which is derived from the
 # schema with request_limits.max_float_values and pinned equal to this by tests/test_mq1_bounded.py).

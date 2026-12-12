@@ -221,3 +221,31 @@ def test_many_digit_strings_switch_to_one_strip_pass(monkeypatch):
     monkeypatch.setattr(zm, "_PARITY_SCAN_FACTOR", 1)
     assert zm._suspects_outside_strings(b'"1.5e5" "2.5e5" 3.5e5 "4e1" 5e1', zm._SUSPECT_BYTES, b'"', b" ", 1) == \
         [b"3.5e5", b"5e1"]
+
+
+def test_the_fast_path_never_skips_a_number_the_exact_check_refuses():
+    """Property (as probe p61's prefilter section): over random number spellings, every token the exact check
+    refuses is matched by the suspect pattern, and every refused token is refused by the full function."""
+    import random
+    rng = random.Random(4)
+    for _ in range(20_000):
+        nd = rng.randint(1, 22)
+        digits = rng.choice("123456789") + "".join(rng.choice("0123456789") for _ in range(nd - 1))
+        p = rng.randint(1, nd)
+        tok = digits if p == nd else digits[:p] + "." + digits[p:]
+        if rng.random() < 0.3:
+            tok += rng.choice("eE") + rng.choice(["", "-", "+"]) + str(rng.randint(0, 400))
+        if rng.random() < 0.3:
+            tok = "-" + tok
+        if "." not in tok and "e" not in tok.lower():
+            continue
+        try:
+            zm._exact_json_float(tok)
+            inexact = False
+        except zm.InexactNumberError:
+            inexact = True
+        text = '{"a": [1, %s]}' % tok
+        if inexact:
+            assert zm._SUSPECT_TEXT.search(text) and zm._SUSPECT_TEXT.search(text).group() == tok, tok
+            with pytest.raises(zm.InexactNumberError):
+                zm.refuse_inexact_json_numbers(text)
