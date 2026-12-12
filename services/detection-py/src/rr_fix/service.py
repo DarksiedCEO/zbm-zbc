@@ -20,6 +20,7 @@ Actions, each under the client's own lock (clients never wait on each other):
   with a different body: PLAN_KEY_CONFLICT. A new plan for a finding SUPERSEDES its current plan; a live approval of
   that plan is voided first (``rr_fix_approval_voided``). A finding whose plan was applied and not undone refuses a new
   plan (FINDING_HAS_APPLIED_PLAN). Asking again for a superseded plan RE-SELECTS it (``rr_fix_plan_reselected``).
+  Asking again for an undone plan is PLAN_UNDONE: an undone plan is final (see "Undone" below).
 - ``approve(client, plan_id, plan_sha256, approver, token)``: deny by default. The token first; then the plan must hash
   to ``plan_sha256`` and match the store NOW, before anything else (a replayed approval included): a fix plan must be
   exactly what the live held snapshot builds with the same choices (every option's precondition, the touched objects,
@@ -32,6 +33,11 @@ Actions, each under the client's own lock (clients never wait on each other):
   PLAN_STALE. The answer carries ``recheck_fix`` (Lane C's ``FixRecord``).
 - ``plan_undo(client, plan_id)``: the exact reverse plan of an applied fix plan (``rr_fix_undo_planned``).
 
+Undone (AEGIS rt-counterfeit, Dec 11 2026): a fix plan whose undo was recorded applied is final. Create (the same
+request), approve and applied of it are 409 PLAN_UNDONE, before any store check or replay, and write nothing; its view
+keeps the applied record as history but carries no ``recheck_fix`` (nothing it changed is in place). The undo request
+for it still answers the undo plan. Another automatable option for the finding is a new plan, as usual.
+
 Record-first, then read back (AEGIS Revenant fix round 2): ledger-rust has no conditional append, so after every
 write the service reads the ledger up to and including its own event and answers from the fold (``rr_fix.state``),
 which judges each event against the events BEFORE it in seq order. An event that lost a race (another process's event
@@ -43,6 +49,9 @@ the same event is the answer; another event under that id is folded and the acti
 Undo (``approve`` and ``record_applied`` of an undo plan) also runs the whole broken-store-flow detector on the live
 held snapshot with and without the undo: a finding only the undone store has, other than the fix's own finding, is
 409 UNDO_WOULD_BREAK listing each one (``would_break``).
+
+Store errors (``StoreError`` from the held-snapshot read) propagate unchanged; api.py answers them with the store
+connector's own code on every fixer route, GET included.
 
 Disclosed limits: after a restart a plan whose content the held snapshot can no longer rebuild (the store moved) is
 PLAN_STALE for every action, ``get`` included; caps per client and in all (FIX_STORE_FULL); approvals do not expire;
@@ -97,6 +106,16 @@ def _iso(t: datetime) -> str:
     return t.astimezone(timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _applied_iso(applied_at: datetime) -> str:
+    """A person's ``applied_at`` as ledger text. Its UTC form outside datetime's range (year 1..9999) is
+    APPLIED_AT_OUT_OF_RANGE (422), never an OverflowError (AEGIS rt-gremlin, Dec 11 2026; the route's model refuses
+    it first, this guards every other caller)."""
+    try:
+        return _iso(applied_at)
+    except (OverflowError, ValueError):
+        raise FixError("APPLIED_AT_OUT_OF_RANGE") from None
+
+
 class FixPlanService:
     """Plans, approvals, applied records and undo for broken-store-flow findings. Thread-safe per client."""
 
@@ -121,21 +140,33 @@ class FixPlanService:
 
     # ---- the ledger: read, apply, write --------------------------------------------------------------------------
     def _catch_up(self) -> None:
-        """Read every rr_fix event after the cursor into ``_pending`` (fail closed)."""
+        """Read every rr_fix event after the cursor into ``_pending`` (fail closed).
+
+        The ledger is read OFF the service-wide lock (AEGIS rt-blackout, Dec 11 2026: one client's slow ledger read
+        held every other client): each page is read from where this reader is, checked for seq order on its own, and
+        only then merged under the lock, which skips what another reader already merged (the ledger is append-only,
+        so an entry's seq names it). Each read has the ledger client's overall deadline (``HttpLedger``)."""
         with self._sync_lock:
-            while True:
-                try:
-                    page = self._ledger.read_events(self._cursor, READ_PAGE)
-                except (LedgerUnreadable, ValueError):
-                    raise FixError("LEDGER_UNAVAILABLE") from None
-                for raw in page:
-                    item, client_id, seq = self._parse(raw)
-                    if self._cursor is not None and seq <= self._cursor:
-                        raise FixError("LEDGER_STATE_INVALID")
-                    self._pending.setdefault(client_id, []).append(item)
-                    self._cursor = seq
-                if len(page) < READ_PAGE:
-                    return
+            after = self._cursor
+        while True:
+            try:
+                page = self._ledger.read_events(after, READ_PAGE)
+            except (LedgerUnreadable, ValueError):
+                raise FixError("LEDGER_UNAVAILABLE") from None
+            parsed = []
+            for raw in page:
+                item, client_id, seq = self._parse(raw)
+                if after is not None and seq <= after:          # the ledger answered out of seq order
+                    raise FixError("LEDGER_STATE_INVALID")
+                parsed.append((item, client_id, seq))
+                after = seq
+            with self._sync_lock:
+                for item, client_id, seq in parsed:
+                    if self._cursor is None or seq > self._cursor:  # not merged yet by another reader
+                        self._pending.setdefault(client_id, []).append(item)
+                        self._cursor = seq
+            if len(page) < READ_PAGE:
+                return
 
     @staticmethod
     def _parse(raw: object) -> tuple[S.Event | _Unreadable, str, int]:
@@ -224,10 +255,17 @@ class FixPlanService:
         if st is not None:
             return st
         self._catch_up()
+        # Pending first, then the clients (AEGIS rt-splitsecond sx1, Dec 11 2026): the catch-up read is off the locks,
+        # so a concurrent first request may have created this client and drained its pending events meanwhile. _drain
+        # pops pending entries only for a client _client already created, so a client absent from both is unknown.
         with self._sync_lock:
             known = client_id in self._pending
         if not known:
-            raise FixError("PLAN_NOT_FOUND")
+            with self._guard:
+                st = self._clients.get(client_id)
+            if st is None:
+                raise FixError("PLAN_NOT_FOUND")
+            return st
         return self._client(client_id)
 
     def _reserve(self, st: S.Client) -> None:
@@ -299,7 +337,7 @@ class FixPlanService:
                 "applied": S.applied_view(e) if e.applied else None,
                 "inert_events": [i.as_dict() for i in e.inert],
                 "audit": [a for a in st.audit if a["plan_id"] == e.plan_id]}
-        if e.applied is not None:
+        if e.applied is not None and not e.undone:  # an undone fix has nothing in place for the re-check to confirm
             a = e.applied
             view["recheck_fix"] = {"fix_id": e.plan_id, "finding_id": e.finding_id, "mode": "dry_run",
                                    "plan_steps": P.human_steps(e.plan), "applied_by_human": True,
@@ -389,6 +427,8 @@ class FixPlanService:
                 raise FixError("PLAN_KEY_CONFLICT")
             if existing.plan is None:
                 self._attach(st, existing, plan, snapshot_id)
+            if existing.undone:
+                raise FixError("PLAN_UNDONE")
             if S.state_of(st, existing) != "superseded":
                 return self._view(st, existing), True
         current = st.plans.get(st.current_fix.get(finding_id, ""))
@@ -433,6 +473,8 @@ class FixPlanService:
     def _approve(self, st: S.Client, client_id: str, plan_id: str, plan_sha256: str,
                  approver: str) -> tuple[dict, bool]:
         e = self._entry(st, client_id, plan_id, plan_sha256)
+        if e.undone:                                 # final: never a replayed "yes" (AEGIS rt-counterfeit, Dec 11)
+            raise FixError("PLAN_UNDONE")
         self._check_store_now(client_id, e.plan)     # before the replay branch: a replay is not a stale "yes"
         live = e.live_approval
         if live is not None:
@@ -477,7 +519,9 @@ class FixPlanService:
     def _record_applied(self, st: S.Client, client_id: str, plan_id: str, plan_sha256: str, step_keys: list[str],
                         applied_by: str, applied_at: datetime) -> tuple[dict, bool]:
         e = self._entry(st, client_id, plan_id, plan_sha256)
-        at = _iso(applied_at)
+        if e.undone:
+            raise FixError("PLAN_UNDONE")
+        at = _applied_iso(applied_at)
         body_sha = S.applied_body_sha(plan_id, applied_by, at)
         if e.applied is not None:
             same = S.applied_body_sha(plan_id, e.applied.applied_by, e.applied.applied_at) == body_sha
@@ -486,16 +530,13 @@ class FixPlanService:
             raise FixError("STEP_KEY_CONFLICT")
         self._check_applied(st, e, step_keys, applied_at)
         self._check_store_at_applied(client_id, e.plan)
-        for k in step_keys:
-            prior = st.steps.get(k)
-            if prior is not None and prior[1] != plan_id:
-                raise FixError("STEP_ALREADY_APPLIED")
-            if prior is not None and prior[0] != body_sha:
-                raise FixError("STEP_KEY_CONFLICT")
-        approval_id = S.approval_view(e, e.live_approval)["approval_id"]
-        self._write(st, client_id, plan_id, "applied", 0,
-                    f"rrx2 applied by={applied_by} at={at} sk={','.join(sorted(step_keys))}",
-                    S.applied_record(e.plan, approval_id, applied_by, at, step_keys))
+        if any(k in st.steps for k in step_keys):       # held keys belong to applied, not-undone plans: never this one
+            raise FixError("STEP_ALREADY_APPLIED")
+        live = e.live_approval                        # the claim binds THIS approval (the fold checks it is live)
+        n = e.next_n("applied")                      # after every applied event on the ledger, inert ones included
+        self._write(st, client_id, plan_id, "applied", n,
+                    f"rrx2 applied n={n} ap={live.n} by={applied_by} at={at} sk={','.join(sorted(step_keys))}",
+                    S.applied_record(e.plan, S.approval_view(e, live)["approval_id"], applied_by, at, step_keys))
         return self._view(st, e), False
 
     # ---- undo ------------------------------------------------------------------------------------------------

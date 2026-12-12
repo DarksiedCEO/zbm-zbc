@@ -1028,13 +1028,23 @@ FIXER = fix_service.FixPlanService(store=_HeldSnapshots(),
                                    gate=ApprovalGate.from_env(os.environ, _REQUIRED_TOKEN))
 
 
-def _fix_answer(run: Callable[[], tuple[dict, bool]]) -> Response:
+def _fix_call(run: Callable[[], _T]) -> tuple[_T | None, Response | None]:
+    """Run one fixer action: (its result, None), or (None, the coded answer) for every error a fixer action can raise
+    (its own FixError, and the store connector's StoreError from a held-snapshot read). Every fixer route answers
+    through this one mapping, so no route can let one of them escape as a 500 (AEGIS rt-blackout, Dec 11 2026)."""
     try:
-        view, replayed = run()
+        return run(), None
     except FixError as e:
-        return JSONResponse(status_code=e.http_status, content={"detail": e.detail()})
+        return None, JSONResponse(status_code=e.http_status, content={"detail": e.detail()})
     except StoreError as e:
-        return _store_error(e)
+        return None, _store_error(e)
+
+
+def _fix_answer(run: Callable[[], tuple[dict, bool]]) -> Response:
+    result, refused = _fix_call(run)
+    if refused is not None:
+        return refused
+    view, replayed = result
     return JSONResponse(view, status_code=200 if replayed else 201,
                         headers={"Idempotent-Replay": "true" if replayed else "false"})
 
@@ -1070,14 +1080,13 @@ def fix_plan_undo(req: fix_models.FixUndoRequest = Depends(wire_body(fix_models.
 
 @app.get("/revenue-recovery/fix-plans/{plan_id}", dependencies=[Depends(require_auth)])
 def fix_plan_get(plan_id: str, client_id: str) -> Response:
-    """One plan with its state, approval, applied record and audit entries (no store read)."""
+    """One plan with its state, approval, applied record and audit entries. Reads the held snapshot only to rebuild a
+    plan's content after a restart; a store error there is the connector's own coded answer (e.g. 409 NOT_SYNCED)."""
     try:
         TypeAdapter(ClientId).validate_python(client_id)
         TypeAdapter(fix_models.PlanId).validate_python(plan_id)
     except ValidationError:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="invalid client_id or plan_id") from None
-    try:
-        return JSONResponse(FIXER.get(client_id, plan_id))
-    except FixError as e:
-        return JSONResponse(status_code=e.http_status, content={"detail": e.detail()})
+    view, refused = _fix_call(lambda: FIXER.get(client_id, plan_id))
+    return refused if refused is not None else JSONResponse(view)

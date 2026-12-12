@@ -29,7 +29,12 @@ All need `Authorization: Bearer <ZBM_SERVICE_TOKEN>` (`require_auth`, deny by de
 the plan route reads the catalog from the client's held snapshot instead of the request. New plans and records
 answer 201; replays answer 200 with `Idempotent-Replay: true`. Errors: `{"detail": {"code", "message"}}` with a
 closed code (`rr_fix/errors.py`), or the store connector's own `{"detail": {"reason", "message"}}` when the held
-snapshot is refused (NOT_CONNECTED, NOT_SYNCED, SNAPSHOT_STALE, STORE_READS_DISABLED, COMPLIANCE_*).
+snapshot is refused (NOT_CONNECTED, NOT_SYNCED, SNAPSHOT_STALE, STORE_READS_DISABLED, COMPLIANCE_*, every
+`store_connector/reasons.py` code with its own status). All five routes, `GET` included, answer through one mapping
+(`api._fix_call`, fix round 6): a `GET` after a restart rebuilds the plan from the held snapshot, so before the first
+sync it is 409 `NOT_SYNCED` like `approve`, never a 500. `applied_at` is held as UTC; a value whose UTC form leaves
+year 1..9999 (e.g. `0001-01-01T00:00:00+14:00`) is a 422 validation error (`models.UtcInstant`), and the service
+refuses it on any other path with 422 `APPLIED_AT_OUT_OF_RANGE`.
 
 | Route | Body | Extra auth | Does |
 |---|---|---|---|
@@ -37,7 +42,7 @@ snapshot is refused (NOT_CONNECTED, NOT_SYNCED, SNAPSHOT_STALE, STORE_READS_DISA
 | `POST /revenue-recovery/fix-plans/approve` | `client_id`, `plan_id`, `plan_sha256`, `approver` | `X-Andre-Approval-Token` | approves exactly that hash, after re-checking the store now |
 | `POST /revenue-recovery/fix-plans/applied` | `client_id`, `plan_id`, `plan_sha256`, `step_keys`, `applied_by`, `applied_at` | `X-Andre-Approval-Token` | records that a person applied it; answers `recheck_fix` |
 | `POST /revenue-recovery/fix-plans/undo` | `client_id`, `plan_id` | — | builds the exact reverse plan of an applied fix plan |
-| `GET /revenue-recovery/fix-plans/{plan_id}?client_id=` | — | — | plan, state, approval, applied record, audit entries |
+| `GET /revenue-recovery/fix-plans/{plan_id}?client_id=` | — | — | plan, state, approval, applied record, audit entries; reads the held snapshot only to rebuild a plan after a restart |
 
 `approver` and `applied_by` are operator reference ids (`[A-Za-z0-9][A-Za-z0-9._:-]{0,63}`), never names or e-mail
 addresses, as in Lane C's `FixRecord`.
@@ -133,12 +138,21 @@ post-change state. It is stored, approved and recorded applied like any plan; it
 taken after the fix (the fields at their post-fix values), else `PLAN_STALE`. Recording it applied marks the fix plan
 `undone`.
 
+An undone plan is final (fix round 6, AEGIS rt-counterfeit c1). Create with the same request, approve (any approver)
+and applied (a replay of the original body or a new one) are 409 `PLAN_UNDONE`, checked before any store check or
+replay branch, and write nothing. Its `GET` keeps the applied record as history, with state `undone`, and has no
+`recheck_fix`: nothing it changed is in place for Lane C to confirm. The undo request for it still answers its undo
+plan (state `applied`). Another automatable option for the same finding is a new plan as usual. (Before round 6,
+approve by the same approver answered 200 `Idempotent-Replay` and an applied replay 200 with `applied_by_human:
+true`, while the plan could never be applied again.)
+
 ## Audit trail (record-first)
 
 Department `rr_fix`, actor `detection_py`, subject the client id. Event ids are deterministic
-(`rrx.<plan_id>.created`, `.approved.<n>`, `.voided.<n>`, `.reselected.<n>`, `.applied`; `<n>` counts that plan's
-approvals or re-selections), so a retried append is the ledger's identical 200 and a second approval of a re-selected
-plan never collides with the first.
+(`rrx.<plan_id>.created`, `.approved.<n>`, `.voided.<n>`, `.reselected.<n>`, `.applied.<n>`; `<n>` counts that
+plan's approvals, re-selections or applied claims, inert ones included), so a retried append is the ledger's identical
+200, a second approval of a re-selected plan never collides with the first, and an inert applied claim never holds
+the id a later valid claim needs.
 
 | Event type | When | Payload (the ledger stores only its SHA-256 and the summary) |
 |---|---|---|
@@ -159,11 +173,11 @@ rrx2 created k=<fix|undo> f=<finding_id> o=<option|-> par=<parent plan id|-> ik=
 rrx2 approved n=<n> by=<approver> at=<YYYY-MM-DDTHH:MM:SSZ>
 rrx2 voided n=<n of the voided approval> by=<superseding plan id>
 rrx2 reselected n=<n>
-rrx2 applied by=<applied_by> at=<YYYY-MM-DDTHH:MM:SSZ> sk=<step key>[,...]
+rrx2 applied n=<n> ap=<n of the approval it was made under> by=<applied_by> at=<YYYY-MM-DDTHH:MM:SSZ> sk=<step key>[,...]
 ```
 
 Before every action, under the client's lock, the service reads the rr_fix events it has not seen
-(`HttpLedger.read_events`, Lane C's method, copied verbatim from `claude/rr-recheck-3-20261208` 7e4cfc5:
+(`HttpLedger.read_events`, Lane C's method, copied from `claude/rr-recheck-3-20261208` 7e4cfc5:
 `GET /ledger/entries?department=rr_fix&after_seq=&limit=`) and applies them with `state.apply_event`; its own records
 go through the same function once the ledger confirms them. State is derived, never stored: undone > applied >
 superseded (a fix plan that is not its finding's current plan) > approved (last approval not voided) > ready/draft.
@@ -179,6 +193,17 @@ as `APPROVAL_CONFLICT`). A new plan whose `created` is refused after the previou
 `PLAN_NOT_STORED_APPROVAL_VOIDED` (the void is real and recorded; the old plan needs a fresh approval). An rr_fix
 event this build cannot read (another summary format, e.g. an `rrx1` event from f183714 or earlier), or one that
 contradicts the state, is 503 `LEDGER_STATE_INVALID` (fail closed; a dev ledger with `rrx1` events must be reset).
+
+### An applied claim binds its approval (AEGIS Revenant round 3, fix round 5, Dec 9 2026)
+
+An applied event names the approval it was made under (`ap=<n>`; its payload carries that approval's id) and is
+numbered (`.applied.<n>`). The fold accepts it only when that approval is the plan's LIVE approval at the event's
+ledger position. A claim made under approval #1 that lands after #1 was voided and the plan re-approved (#2) by
+another process is inert `APPROVAL_VOID`: the writer answers 409 with `ledger_event`, the plan stays `approved` under
+#2 and usable (before: accepted, then `verify` rebuilt the payload from #2, hash mismatch, permanent 503
+`LEDGER_STATE_INVALID`). A later claim gets the next number, so it is never refused because an inert claim holds the
+id. A ledger holding un-numbered `rrx.<plan>.applied` events (written by 23b8f31 or earlier) is unreadable for that
+client (503 `LEDGER_STATE_INVALID`, fail closed): a dev ledger with such events must be reset, as for `rrx1`.
 
 ### Ledger order is the only truth (AEGIS Revenant fix round 2, Dec 9 2026)
 
@@ -205,7 +230,20 @@ after a supersede revived on re-select). One rule closes all three:
   never reuses an event id.
 
 Lane C's round-2 fix (`claude/rr-recheck-3-20261208` a8135761) follows the same rule (bindings only from ledger
-order); `store_connector/ledger.py` and `tests/_ledger_standin.py` are byte-identical to Lane C's.
+order); `tests/_ledger_standin.py` is byte-identical to Lane C's. `store_connector/ledger.py` was too, until fix
+round 6 added the overall deadline below (same API, same request bytes; open item for the Lane H merge).
+
+### Bounded ledger waits (fix round 6, AEGIS rt-blackout b2)
+
+- Every `HttpLedger` call (`record`, `read_events`) has ONE overall deadline across its two tries: 10 s by default
+  (`deadline`, the old worst case of a silent hang: two tries of 5 s). Each try gets the per-operation timeout (5 s) or
+  what is left, whichever is less; at the deadline a watchdog shuts the try's socket down whatever it is doing
+  (connecting, sending, reading headers or body), and the body read checks the clock per chunk. A ledger that drips its
+  answer one byte every 2 s held one `POST /fix-plans` for about 60 s; it is now 503 `LEDGER_UNAVAILABLE` at 10 s.
+- The fixer reads the ledger OFF its service-wide lock (`_sync_lock`): each page is read from where that reader is,
+  checked for seq order on its own (out of order: 503 `LEDGER_STATE_INVALID`), and merged under the lock, which skips
+  entries another reader already merged (an entry's seq names it; the ledger is append-only). So one client's slow
+  ledger read no longer holds every other client. The per-client lock is still held across that client's own action.
 
 An rr_fix entry this build cannot read blocks only the client it names (503 `LEDGER_STATE_INVALID` for that client);
 an entry that names no well-formed client and seq still fails closed for every client.
@@ -230,8 +268,13 @@ deployment the detection caller must also be scoped to `rr_fix` in `LEDGER_CALLE
 
 ## Next department: Lane C re-check
 
-`applied` answers `recheck_fix` in Lane C's `FixRecord` shape: `fix_id` (= `plan_id`, 46 chars, within Lane C's
-64-char `Ref`), `finding_id`, `mode: "dry_run"`, `plan_steps` (one line per change, at most 500 chars, at most 32),
+`applied` answers `recheck_fix` in Lane C's `FixRecord` shape (only while the plan is `applied`; an undone plan has
+none; contract `docs/rr/contracts/b-to-c-fixrecord.md`): `fix_id` (= `plan_id`, 46 chars, within Lane C's
+64-char `Ref`), `finding_id`, `mode: "dry_run"`, `plan_steps` (one line per product change and one line per product for its variants' changes, with the variant
+count: at most `RECHECK_MAX_PLAN_STEP_CHARS` (500) chars each and complete, never cut, at the schema's longest ids; at
+most two lines per change step, so always within `RECHECK_MAX_PLAN_STEPS` (32) whatever the variant count; AEGIS
+Inquisitor r3 seam fix, Dec 9 2026; on the Lane H merge both constants are checked equal to Lane C's and every record
+is validated by Lane C's own `FixRecord`, fix round 6),
 `applied_by_human: true`, `applied_by`, `applied_at`. After a later `/stores/sync`, the caller posts it with the
 finding and the new snapshot to `POST /revenue-recovery/recheck`. Closed by Lane H (docs/rr/wiring-lane-h.md): `RecheckSnapshot`
 carries the snapshot's `catalog` and `REDETECTORS` has `broken-store-flows-v1`, so an applied plan re-checks `fixed`,
@@ -256,9 +299,92 @@ yet (orchestrator-go has no fix step).
   every fold agrees, undo would-break at approval and at applied, unreadable entries scoped to their client.
 - `services/detection-py/tests/test_rr_fix_races.py`: F1-F3 and the racing-supersede case with two LIVE app processes
   (`_rr_fix_child.py` `touch`/`wait` ops) and the stand-in holding one write (a subclass; the stand-in is unchanged).
+- `services/detection-py/tests/test_rr_fix_round6.py` (fix round 6, rules written before the fixes): `applied_at` at
+  the range edges and a seeded walk over them (422, nothing recorded); every fixer route x every StoreError code after
+  a restart; ledger calls cut at their deadline (body drip, header drip, hang; read and write; through the route);
+  no client waits on the global ledger lock; a stale off-lock page is never folded twice; an undone plan gets no
+  success answer (the red team's sequence, after a restart, and seeded guided walks of 90 actions); re-check lines
+  complete at the schema's longest ids.
+- `services/detection-py/tests/test_lane_b_mutation_kills.py`: also the seven rt-mutagen survivors of Dec 11 (state150,
+  state507: a forged applied payload on the ledger is 503 `LEDGER_STATE_INVALID`; service74; plan79sort: golden plan
+  id; plan79ascii; plan415; plan439).
+- `services/detection-py/tests/test_rr_fix_recheck_seam.py`: the B->C seam; Lane C's own `FixRecord` and constants on
+  the Lane H merge (skipped by name on this branch, where `rr_recheck` is absent).
 - `services/detection-py/tests/test_rr_fix_restart.py`: the same guards across REAL process restarts
   (`tests/_rr_fix_child.py` imports `api` with FIXER from the environment) over Lane C's ledger-rust stand-in
   (`tests/_ledger_standin.py`, copied unchanged from 7e4cfc5).
+
+## Fix round 6 (Dec 11 2026): AEGIS red team lane-b-26e77d7, the final round
+
+Rules first (falcon doctrine): `tests/test_rr_fix_round6.py` was committed before any fix (4efb678) and failed on
+26e77d7 in 58 of 61 tests; the three that passed are the regression guards. Breaks fixed, by class:
+
+| Break | Class | Cause (one line) | Fix |
+|---|---|---|---|
+| gremlin g1: `applied_at` at the range edge, 500 | C2 | the UTC conversion ran before any check, on any AwareDatetime | `models.UtcInstant` (422 naming the field); service `APPLIED_AT_OUT_OF_RANGE` on every other path |
+| blackout b1: GET after restart, store not synced, 500 | C2 | GET's handler caught FixError only | one error mapping for all five routes (`api._fix_call`) |
+| blackout b2: dripping ledger held a request 60 s under the global lock | C3 | per-operation timeout, no overall deadline; ledger read under `_sync_lock` | `HttpLedger` deadline + watchdog (`_Watchdog`); ledger read off the lock, merged under it |
+| counterfeit c1: success answers for an undone plan | C5 | the replay branches did not ask whether the plan was undone; the doc said otherwise | undone is final: 409 `PLAN_UNDONE`; no `recheck_fix` when undone; doc and contract agree |
+| mutagen: 7 survivors | C7 | no test reached those lines with a distinguishing input | behaviour tests in `test_lane_b_mutation_kills.py` (golden plan id for plan79sort; a forged applied payload on the ledger for state507) |
+| info: seam test copied Lane C's 32; the 500 check could not fail | C7 | Lane C is not on Lane B's branch | Lane C's own `FixRecord` and constants on the Lane H merge; completeness check at the schema's longest ids |
+
+Mutation (pinned harness `devtools/mutation_harness.py` @304f569, sha256 f19a1390; full census, cap 2000, seed 1, on
+GitHub runners through `remote_test.sh` `MUTATION=`). Whole modules (every line is new against main):
+
+| Module | Run | Killed | Survived | Score |
+|---|---|---|---|---|
+| `rr_fix/state.py` | 48884247213 (head 52bb50d) | 231 | 49 | 0.825 |
+| `rr_fix/service.py` | 48884247213 | 245 | 32 | 0.8845 |
+| `rr_fix/plan.py` | 48884247213 | 167 | 28 | 0.8564 |
+
+Round-6 changed lines (against 26e77d7; mutants listed with the harness's `list`, survivors from the census):
+
+| Module | Run | Mutants | Killed | Equivalent | Score |
+|---|---|---|---|---|---|
+| `rr_fix/service.py` | 48884247213 | 23 | 22 | 1 | 0.957 |
+| `rr_fix/plan.py` | 48884247213 | 3 | 1 on this branch, 3 on the Lane H merge | 2 on this branch | 0.333 here, 1.0 on the merge |
+| `store_connector/ledger.py` | 48893599880 (head 66ed527) | 49 | 45, then 46 (cancel test, planted) | 3 | 0.918, then 0.939 |
+| `rr_fix/models.py` | 48884247213 | 2 | 2 | 0 | 1.0 |
+| `api.py` | 48884247213 | 10 | 10 | 0 | 1.0 |
+| `rr_fix/errors.py` | 48884247213 | 4 | 4 | 0 | 1.0 |
+
+Equivalent mutants (argued):
+- service.py `seq > self._cursor` -> `>=` (merge skip): only refolds an already-folded identical event, and
+  `apply_event` returns False for the same id and content.
+- plan.py `RECHECK_MAX_PLAN_STEP_CHARS` 500 -> 499 / 501: no line comes near 500 characters (under 300 at the schema's
+  longest ids, `test_r6_every_recheck_line_is_complete...`), so the cut never fires on this branch; on the Lane H merge
+  both are killed by the equality with Lane C's `MAX_PLAN_STEP_CHARS` (3 seam tests fail for each, planted).
+- ledger.py `remaining <= 0` -> `< 0`: needs a float exactly 0. The chunk check `expired or now > end` -> `and` /
+  `>=`: the watchdog sets `expired` when the deadline passes, so both halves turn true together (timer jitter aside).
+
+Pre-check (falcon section 3), on this branch: every repro of the red team replayed on a fresh export (g1, b1, b2,
+c1: markers gone; every HELD attempt still HELD; the 7 mutant repros kill their mutant with the line found by its text);
+switch-off parity: every main route and every `HttpLedger.record` outcome byte-identical to main (87e98a5) on the
+wire, and 26e77d7 vs this head identical, with the probe shown to fail on a planted one-byte change.
+
+## Fix round 7 (Dec 11 2026): AEGIS red team lane-b-0e560ec, final cleanup
+
+Rules first (test_rr_fix_round7.py, commit a63a41a), then the fixes:
+
+- bx1 (C3) cause: the watchdog held the plain socket, and ssl's wrap_socket (httpcore start_tls) detaches it, so the
+  deadline cut nothing over https. Fix: at connect_tcp the watchdog keeps a dup of the connection's descriptor
+  (shutdown acts on the connection) and also tracks the TLS socket from start_tls. If no handle shuts down, it closes
+  them and sets `cut_failed`. Rules: a TLS ledger that drips the handshake, headers or body, or hangs, is cut at the
+  deadline (read and write). Shown to fail on the old ledger.py: still held at 150 s against a 2 s bound.
+- sx1 (C3) cause: a check-then-act across the unlocked catch-up. Fix: `_existing` checks pending, then the clients
+  (`_drain` pops pending only for a client already created), and holds no lock across the ledger read. Rule: 20 cold
+  trials with no PLAN_NOT_FOUND, shown to fail 20/20 on the old service.py.
+- bx2 info (C5): the module docstring now says that host-name resolution is NOT bounded by the deadline. Not fixed in
+  code. Operators should configure the ledger URL with an IP address or a locally answered name. The shared guards
+  module (round 2, another branch) is the place for a bounded resolver.
+
+## Fix round 8 (Dec 11 2026): ledger client mutation gap
+
+Remote mutation run 48925442050 on 442ff3e scored store_connector/ledger.py 0.6984 (88/126), under the 0.80 money
+bar. Cause (C7): the client's own rules (contract check, read_events bounds, retry shape, unconfigured, constants)
+were only exercised through the service, which never sends a bad event or a bad page size. No code change: the rules
+are now behaviour tests (tests/test_ledger_contract_r8.py, L1-L6). Each of the 38 survivors, planted one at a time,
+fails that file. Remote mutation run 48937118271 on d99c5fb: ledger.py 126/126 killed, score 1.0, no equivalents.
 
 ## Unverified (needs a docs check; no web access tonight)
 
@@ -277,7 +403,12 @@ yet (orchestrator-go has no fix step).
 - Every action reads the ledger once (incremental, by `after_seq`); the read covers every client of department
   rr_fix and parks other clients' events in memory until that client is touched.
 - Approvals do not expire; the approval token is one shared secret, not a per-person signature.
-- Re-applying a fix after its undo: the same request replays the old (undone) plan, which cannot be approved again.
+- Re-applying a fix after its undo: not supported. An undone plan is final (409 `PLAN_UNDONE` for create, approve and
+  applied), and the same fix would rebuild the same plan id (the id is the plan's content hash), so re-applying the
+  identical change needs a plan format with a generation field (a new plan id). Another automatable option for the
+  finding can still be planned. Question for Andre in the round-6 report.
+- `store_connector/ledger.py` is no longer byte-identical to Lane C's copy (fix round 6 adds the overall deadline; same
+  API and request bytes). At the Lane H merge, Lane C's department `rr_recheck` takes this version.
 - The per-client state map holds only clients whose held snapshot was read (F-B1, round 1); it has no cap of its own
   beyond the store connector's registered clients.
 - Partial application (a person applied some changes of a step) cannot be recorded: the record is all step keys.

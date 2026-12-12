@@ -8,13 +8,18 @@ function (``apply_event``), in ledger order.
 Process memory is a cache of what the ledger says.
 
 Event ids (subject: the client id): ``rrx.<plan_id>.created`` | ``.approved.<n>`` | ``.voided.<n>`` |
-``.reselected.<n>`` | ``.applied``. Summaries:
+``.reselected.<n>`` | ``.applied.<n>``. Summaries:
 
     rrx2 created k=<fix|undo> f=<finding_id> o=<option|-> par=<parent plan id|-> ik=<plan idempotency key>
     rrx2 approved n=<n> by=<approver> at=<YYYY-MM-DDTHH:MM:SSZ>
     rrx2 voided n=<n of the voided approval> by=<superseding plan id>
     rrx2 reselected n=<n>
-    rrx2 applied by=<applied_by> at=<YYYY-MM-DDTHH:MM:SSZ> sk=<step key>[,<step key>...]
+    rrx2 applied n=<n> ap=<n of the approval it was made under> by=<applied_by> at=<YYYY-MM-DDTHH:MM:SSZ>
+         sk=<step key>[,<step key>...]
+
+Applied claims are numbered like approvals (AEGIS Revenant round 3, fix round 5, Dec 9 2026): an inert applied event
+never holds the id a later, valid claim needs. Each names the approval it was made under (``ap``), and the payload
+binds that approval's id.
 
 Ledger order is the only truth (AEGIS Revenant fix round 2, Dec 9 2026). ledger-rust has no conditional append, so
 two processes can each check the state, then write, and their events land in either order. The fold therefore judges
@@ -26,7 +31,9 @@ every event against the state produced by the events BEFORE it in seq order, nev
 - approved: only for a plan that is ``ready`` at that position (current, approvable, no live approval).
 - voided: only the plan's live approval, and only while the plan is not applied.
 - reselected: only a superseded fix plan whose finding is not locked by an applied plan.
-- applied: only a plan that is ``approved`` at that position, whose step keys no other applied plan holds.
+- applied: only a plan that is ``approved`` at that position UNDER THE APPROVAL THE CLAIM NAMES (``ap`` is the live
+  approval there; a claim made under an approval that was voided or ended before it landed is inert APPROVAL_VOID,
+  even when the plan was approved again since), whose step keys no other applied plan holds.
 - A plan that stops being current loses its live approval (``Entry.ended``) even when no ``voided`` event was written
   (a racing supersede): an approval is for a current plan only and never comes back with a re-selection.
 
@@ -71,14 +78,14 @@ _PID = r"rrfp1-[0-9a-f]{40}"
 _REF = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}"
 _AT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 _KEY = r"[0-9a-f]{32}"
-_EVENT_ID = re.compile(rf"rrx\.({_PID})\.(created|applied|(approved|voided|reselected)\.({_N}))")
+_EVENT_ID = re.compile(rf"rrx\.({_PID})\.(created|(approved|voided|reselected|applied)\.({_N}))")
 _SUMMARIES = {
     "created": re.compile(rf"rrx2 created k=(fix|undo) f=(rrf1-[0-9a-f]{{40}}) o=(-|[a-z][a-z0-9_]{{0,39}}) "
                           rf"par=(-|{_PID}) ik=({_KEY})"),
     "approved": re.compile(rf"rrx2 approved n=({_N}) by=({_REF}) at=({_AT})"),
     "voided": re.compile(rf"rrx2 voided n=({_N}) by=({_PID})"),
     "reselected": re.compile(rf"rrx2 reselected n=({_N})"),
-    "applied": re.compile(rf"rrx2 applied by=({_REF}) at=({_AT}) sk=({_KEY}(?:,{_KEY}){{0,7}})"),
+    "applied": re.compile(rf"rrx2 applied n=({_N}) ap=({_N}) by=({_REF}) at=({_AT}) sk=({_KEY}(?:,{_KEY}){{0,7}})"),
 }
 _TYPES = {"approved": EV_APPROVED, "voided": EV_VOIDED, "reselected": EV_RESELECTED, "applied": EV_APPLIED}
 _SHA = re.compile(r"[0-9a-f]{64}")
@@ -98,7 +105,7 @@ class Event:
     client_id: str
     plan_id: str
     step: str                   # created / approved / voided / reselected / applied
-    n: int                      # the event id's <n> (0 for created / applied)
+    n: int                      # the event id's <n> (0 for created)
     summary: str
     payload_sha256: str
     fields: tuple
@@ -118,7 +125,7 @@ def parse(event_id: str, event_type: str, client_id: str, summary: str, payload_
         raise LedgerStateError("an rr_fix event summary is not in a format this build reads")
     fields = m.groups()
     want = (EV_CREATED if fields[0] == "fix" else EV_UNDO) if step == "created" else _TYPES[step]
-    if event_type != want or (n is not None and step in ("approved", "voided", "reselected") and fields[0] != n):
+    if event_type != want or (n is not None and fields[0] != n):
         raise LedgerStateError("an rr_fix event's type, id and summary disagree")
     return Event(event_id, event_type, client_id, pid, step, int(n) if n else 0, summary, payload_sha, fields, at,
                  seq)
@@ -150,7 +157,7 @@ def unreadable_client(entry: object) -> tuple[str, int] | None:
 
 def make(client_id: str, plan_id: str, step: str, n: int, summary: str, payload: dict, at: str) -> Event:
     """An event this process is about to record (its summary is checked against the format it will be read with)."""
-    event_id = f"rrx.{plan_id}.{step}" + (f".{n}" if step in ("approved", "voided", "reselected") else "")
+    event_id = f"rrx.{plan_id}.{step}" + ("" if step == "created" else f".{n}")
     kind_undo = step == "created" and " k=undo " in summary
     event_type = EV_UNDO if kind_undo else (EV_CREATED if step == "created" else _TYPES[step])
     try:
@@ -228,6 +235,7 @@ class Applied:
     applied_at: str
     step_keys: list[str]
     payload_sha256: str
+    approval_n: int             # the approval it was made under (the live approval at its ledger position)
 
 
 @dataclass(frozen=True)
@@ -288,8 +296,8 @@ class Entry:
         return None if not self.approvals or self.approval_void else self.approvals[-1]
 
     def next_n(self, step: str) -> int:
-        """The n of this plan's next ``approved`` / ``reselected`` event: after every one on the ledger, inert ones
-        included, so a new event never reuses an event id."""
+        """The n of this plan's next ``approved`` / ``reselected`` / ``applied`` event: after every one on the
+        ledger, inert ones included, so a new event never reuses an event id."""
         return self.last_n.get(step, 0) + 1
 
     def approval(self, n: int) -> Approval:
@@ -417,16 +425,21 @@ def _applied(st: Client, ev: Event) -> str | None:
     e = st.plans.get(ev.plan_id)
     if e is None:
         return "PLAN_NOT_FOUND"
+    if ev.n <= e.last_n.get("applied", 0):
+        return "PLAN_STATE"
+    e.last_n["applied"] = ev.n
     if state_of(st, e) != "approved":
         return "APPROVAL_VOID" if e.approval_void else "PLAN_STATE"
-    by, at, keys = ev.fields
+    _, ap, by, at, keys = ev.fields
+    if e.live_approval.n != int(ap):            # made under an approval that is not the live one here
+        return "APPROVAL_VOID"
     step_keys = sorted(keys.split(","))
     if any(k in st.steps and st.steps[k][1] != e.plan_id for k in step_keys):
         return "STEP_ALREADY_APPLIED"
     parent = st.plans.get(e.parent or "")
     if e.kind == "undo" and (parent is None or parent.applied is None or parent.undone):
         return "PLAN_STATE"
-    e.applied = Applied(by, at, step_keys, ev.payload_sha256)
+    e.applied = Applied(by, at, step_keys, ev.payload_sha256, int(ap))
     body = applied_body_sha(e.plan_id, by, at)
     for k in step_keys:
         st.steps[k] = (body, e.plan_id)
@@ -476,10 +489,10 @@ def approval_view(e: Entry, a: Approval) -> dict:
 
 
 def applied_view(e: Entry) -> dict:
-    """The applied record (needs the plan's content)."""
+    """The applied record (needs the plan's content), bound to the approval the claim names."""
     a = e.applied
-    return applied_record(e.plan, approval_view(e, e.approvals[-1])["approval_id"], a.applied_by, a.applied_at,
-                          a.step_keys)
+    return applied_record(e.plan, approval_view(e, e.approval(a.approval_n))["approval_id"], a.applied_by,
+                          a.applied_at, a.step_keys)
 
 
 def verify(e: Entry) -> None:
