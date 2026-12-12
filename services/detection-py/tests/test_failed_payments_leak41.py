@@ -393,8 +393,13 @@ def test_a_refused_customer_field_falls_back_to_the_plain_query_and_marks_custom
                                        payment_customer_matching_enabled=True)
     # the read went on with the plain query for the same page, after the customer form was refused
     q = queries(fake)
-    assert q[-1] == m.ORDERS_QUERY and set(q[:-1]) == {m.ORDERS_QUERY_WITH_CUSTOMER}
-    assert [b["variables"]["after"] for b in fake.graphql_bodies if b["query"] == m.ORDERS_QUERY] == [None]
+    # orders-read fix 1 (rt-siphon, Dec 11 2026): after "too costly even one order at a time" the plain form stays at
+    # one order per page (the last size accepted: none), so the two orders take two plain pages
+    plain_pages = 2 if case == "too-costly" else 1
+    assert q[-plain_pages:] == [m.ORDERS_QUERY] * plain_pages
+    assert set(q[:-plain_pages]) == {m.ORDERS_QUERY_WITH_CUSTOMER}
+    assert [b["variables"]["after"] for b in fake.graphql_bodies if b["query"] == m.ORDERS_QUERY] == \
+        [None, "c:1"][:plain_pages]
     # the check ran exactly as with the switch off: same records, same findings, same words
     assert snap["payments"] == off_snap["payments"] and off == findings == []
     assert all("customer_compared" not in r for r in snap["payments"])

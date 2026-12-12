@@ -671,7 +671,7 @@ class StoreService:
         refused = getattr(read, "customer_form_refused", None)
         # a read in which no order named a customer compared nothing (payments counts say so; rt-counterfeit Dec 11)
         none_given = (payments is not None and refused is None
-                      and payments[1].get("customer_compared") is False)
+                      and payments[1].get("no_customer_named") is True)
         customer_data = (CUSTOMER_DATA_NONE if not self._customer_matching
                          else CUSTOMER_DATA_ID_REFUSED if refused is not None
                          else CUSTOMER_DATA_ID_NONE_GIVEN if none_given else CUSTOMER_DATA_ID_ONLY)

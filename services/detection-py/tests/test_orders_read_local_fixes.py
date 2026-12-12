@@ -164,7 +164,7 @@ def test_a_guest_only_read_does_not_say_customers_were_compared():
     _, _, error, snap = run_sync(fake, **PAY_CUSTOMER)
     assert error is None
     assert all("customer_compared" not in r for r in snap["payments"])
-    assert snap["coverage"]["payments"]["customer_compared"] is False
+    assert snap["coverage"]["payments"]["no_customer_named"] is True
     assert snap["coverage"]["customer_data"] == service_mod.CUSTOMER_DATA_ID_NONE_GIVEN
     assert "compared during the read" not in snap["coverage"]["customer_data"]
     assert snap["coverage"]["agents"]["failed-payments-v1"]["why"] == service_mod.PAYMENTS_COVERAGE_WHY_CUSTOMER_NONE
@@ -177,6 +177,7 @@ def test_only_records_whose_own_order_named_a_customer_say_compared():
     flags = {r["order_id"]: r.get("customer_compared") for r in snap["payments"]}
     assert flags == {f"shopify-order-{5000 + i}": (True if (i - 1) % 2 else None) for i in range(1, 9)}
     assert snap["coverage"]["payments"]["customer_compared"] is True
+    assert "no_customer_named" not in snap["coverage"]["payments"]
     assert snap["coverage"]["customer_data"] == service_mod.CUSTOMER_DATA_ID_ONLY
 
 

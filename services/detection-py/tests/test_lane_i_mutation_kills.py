@@ -354,6 +354,13 @@ def test_mut_i_11_a_test_cancelled_or_duplicate_paid_order_completes_no_attempt(
     orders = [*paid, order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
     (rec,) = snap["payments"]
+    if request.node.callspec.id == "duplicate-read":
+        # orders-read fix 1 (Dec 11 2026, int7 rt-gremlin F2): the two copies of 5003 disagree (REFUNDED, then PAID),
+        # so 5003 is CONFLICTED: no figure from either copy, and its PAID copy may still complete the attempt (it only
+        # lowers). "The first copy decides" is gone: an OBSERVED figure here could come from the stale copy.
+        assert snap["coverage"]["payments"]["left_out"] == {"order_copies_conflict": 1}
+        assert rec["intent_role"] == "completed_by_paid" and findings == []
+        return
     assert rec["intent_role"] == "open" and rec["same_items_paid_at"] is None
     if request.node.callspec.id == "cancelled":
         # Dec 11 2026, Andre-approved Q-I7: a cancelled order Shopify still marks PAID completes nothing (MUT-I-11 still

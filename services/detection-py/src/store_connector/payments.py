@@ -413,8 +413,11 @@ def translate_payments(nodes: list, *, customers: bool = False,
     if customers:
         # Customer matching on: said in the counts (off: these keys are absent). How many matches had no customer on
         # one side (a guest order: may be another customer's purchase, as before), per status. Numbers only.
-        # True only when at least one order of the read named a customer (a guest-only read compared nothing)
-        counts["customer_compared"] = any(w is not None for w in who_all)
+        counts["customer_compared"] = True
+        if not any(w is not None for w in who_all):
+            # rt-counterfeit (Dec 11 2026): no order of the read named a customer (guest checkouts only), so nothing
+            # was compared; the service's notes then say so. Absent when any order named one.
+            counts["no_customer_named"] = True
         counts["matched_without_customer"] = dict(sorted(Counter(
             records[k].financial_status.value for k in unknown_side).items()))
     if moved.cancelled:
