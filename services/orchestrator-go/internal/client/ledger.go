@@ -1,18 +1,20 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
+
+	"github.com/DarksiedCEO/zbm-zbc/services/orchestrator-go/internal/detectioncall"
 )
 
-// LedgerClient calls the Rust evidence ledger service.
+// LedgerClient calls the Rust evidence ledger service. Its four requests are the typed methods of
+// detectioncall.LedgerClient (the module's one network choke point, creds-4 redesign #2); the retry policy and
+// every reading of the answers stay here, unchanged.
 type LedgerClient struct {
-	base *DetectionClient // reuses the same doJSON/http plumbing — same REST discipline, different service
+	call *detectioncall.LedgerClient
 }
 
 // NewLedgerClient wraps the same REST plumbing as DetectionClient.
@@ -26,7 +28,7 @@ type LedgerClient struct {
 // LEDGER_SERVICE_TOKEN, or every call fails with 401, loudly, not
 // silently, same failure mode as NewDetectionClient with a wrong token.
 func NewLedgerClient(baseURL, token string) *LedgerClient {
-	return &LedgerClient{base: newServiceClient("ledger-rust", baseURL, token, maxLedgerResponseBytes)}
+	return &LedgerClient{call: detectioncall.NewLedgerClient(baseURL, token)}
 }
 
 // EventInput is the body of POST /ledger/events (ADR 0003 section 3). Every
@@ -100,43 +102,34 @@ func (l *LedgerClient) AppendEvent(ctx context.Context, ev EventInput) (*EventAp
 
 func (l *LedgerClient) appendEventOnce(ctx context.Context, body []byte) (*EventAppendResult, bool, error) {
 	const path = "/ledger/events"
-	c := l.base
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
+	status, respBody, err := l.call.PostLedgerEvents(ctx, body)
 	if err != nil {
-		return nil, false, c.upstreamErr(UpstreamBadRequest, http.MethodPost, path, 0, err.Error())
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, true, c.upstreamErr(UpstreamUnreachable, http.MethodPost, path, 0, err.Error())
-	}
-	defer resp.Body.Close()
-	respBody, err := c.readBody(http.MethodPost, path, resp)
-	if err != nil {
-		return nil, true, err // the answer was cut off: the event may or may not be in; retrying is safe
+		var ue *UpstreamError
+		if errors.As(err, &ue) && ue.Kind == UpstreamBadRequest {
+			return nil, false, err // the request could not be built: nothing was sent
+		}
+		// No answer, or the answer was cut off: the event may or may not be in; retrying is safe.
+		return nil, true, err
 	}
 	switch {
-	case resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK:
+	case status == httpCreated || status == httpOK:
 		var entry struct {
 			Seq *uint64 `json:"seq"`
 		}
 		if err := json.Unmarshal(respBody, &entry); err != nil || entry.Seq == nil {
-			return nil, true, c.upstreamErr(UpstreamBadResponse, http.MethodPost, path, resp.StatusCode,
-				"event response has no seq (body="+snippet(respBody)+")")
+			return nil, true, upstreamErr(ledgerService, UpstreamBadResponse, methodPost, path, status,
+				"event response has no seq (body="+detectioncall.Snippet(respBody)+")")
 		}
-		return &EventAppendResult{Seq: *entry.Seq, Created: resp.StatusCode == http.StatusCreated}, false, nil
-	case resp.StatusCode == http.StatusConflict:
+		return &EventAppendResult{Seq: *entry.Seq, Created: status == httpCreated}, false, nil
+	case status == httpConflict:
 		return nil, false, &wrappedUpstreamError{
-			UpstreamError: c.upstreamErr(UpstreamStatus, http.MethodPost, path, resp.StatusCode, snippet(respBody)),
+			UpstreamError: upstreamErr(ledgerService, UpstreamStatus, methodPost, path, status, detectioncall.Snippet(respBody)),
 			cause:         ErrEventConflict,
 		}
-	case resp.StatusCode >= 500:
-		return nil, true, c.upstreamErr(UpstreamStatus, http.MethodPost, path, resp.StatusCode, snippet(respBody))
+	case status >= 500:
+		return nil, true, upstreamErr(ledgerService, UpstreamStatus, methodPost, path, status, detectioncall.Snippet(respBody))
 	default:
-		return nil, false, c.upstreamErr(UpstreamStatus, http.MethodPost, path, resp.StatusCode, snippet(respBody))
+		return nil, false, upstreamErr(ledgerService, UpstreamStatus, methodPost, path, status, detectioncall.Snippet(respBody))
 	}
 }
 
@@ -154,25 +147,13 @@ type LedgerVerifyResult struct {
 // verdict that every caller had to special-case).
 func (l *LedgerClient) Verify(ctx context.Context) (*LedgerVerifyResult, error) {
 	const path = "/ledger/verify"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.base.baseURL+path, nil)
-	if err != nil {
-		return nil, l.base.upstreamErr(UpstreamBadRequest, http.MethodGet, path, 0, err.Error())
-	}
 	// Caught live, Sep 22 2026, by an actual 3-process end-to-end run (not
 	// just unit tests): Verify() builds its own request instead of going
 	// through doJSON (deliberately, for the 409-is-a-verdict handling
 	// below) and had no Authorization header at all, so it 401'd against
-	// the newly-authenticated ledger even after AppendFinding's fix.
-	if l.base.token != "" {
-		req.Header.Set("Authorization", "Bearer "+l.base.token)
-	}
-	resp, err := l.base.httpClient.Do(req)
-	if err != nil {
-		return nil, l.base.upstreamErr(UpstreamUnreachable, http.MethodGet, path, 0, err.Error())
-	}
-	defer resp.Body.Close()
-
-	body, err := l.base.readBody(http.MethodGet, path, resp)
+	// the newly-authenticated ledger even after AppendFinding's fix. The
+	// choke point's exchange sends the bearer on every request.
+	status, body, err := l.call.GetLedgerVerify(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -181,17 +162,17 @@ func (l *LedgerClient) Verify(ctx context.Context) (*LedgerVerifyResult, error) 
 	// Anything else (401 wrong token, 404, 500 disk error, ...) is a failed
 	// request, not a verdict — before this check a 401 body parsed as
 	// {"valid":false} and was reported as a chain-integrity failure.
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusConflict {
-		return nil, l.base.upstreamErr(UpstreamStatus, http.MethodGet, path, resp.StatusCode, snippet(body))
+	if status != httpOK && status != httpConflict {
+		return nil, upstreamErr(ledgerService, UpstreamStatus, methodGet, path, status, detectioncall.Snippet(body))
 	}
 	var out LedgerVerifyResult
 	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, l.base.upstreamErr(UpstreamBadResponse, http.MethodGet, path, resp.StatusCode,
-			fmt.Sprintf("unmarshal verify response: %v (body=%s)", err, snippet(body)))
+		return nil, upstreamErr(ledgerService, UpstreamBadResponse, methodGet, path, status,
+			fmt.Sprintf("unmarshal verify response: %v (body=%s)", err, detectioncall.Snippet(body)))
 	}
-	if out.Valid != (resp.StatusCode == http.StatusOK) {
-		return nil, l.base.upstreamErr(UpstreamBadResponse, http.MethodGet, path, resp.StatusCode,
-			fmt.Sprintf("verify verdict valid=%v contradicts HTTP status (body=%s)", out.Valid, snippet(body)))
+	if out.Valid != (status == httpOK) {
+		return nil, upstreamErr(ledgerService, UpstreamBadResponse, methodGet, path, status,
+			fmt.Sprintf("verify verdict valid=%v contradicts HTTP status (body=%s)", out.Valid, detectioncall.Snippet(body)))
 	}
 	return &out, nil
 }
@@ -263,7 +244,7 @@ type LedgerEntriesPage struct {
 // consumes pages in a loop (see entryPages there).
 func (l *LedgerClient) Entries(ctx context.Context) (*LedgerEntriesPage, error) {
 	var raw []json.RawMessage
-	if err := l.base.doJSON(ctx, http.MethodGet, "/ledger/entries", nil, &raw); err != nil {
+	if err := l.call.GetLedgerEntries(ctx, &raw); err != nil {
 		return nil, err
 	}
 	out := &LedgerEntriesPage{Entries: len(raw), Events: []LedgerEvent{}, LegacyFindingRows: []LegacyFindingEntry{}}
@@ -297,7 +278,7 @@ func (l *LedgerClient) Entries(ctx context.Context) (*LedgerEntriesPage, error) 
 			}
 			out.Events = append(out.Events, ev)
 		default:
-			return nil, fmt.Errorf("ledger entry %d has unknown kind %q", i, snippet([]byte(*head.Kind)))
+			return nil, fmt.Errorf("ledger entry %d has unknown kind %q", i, detectioncall.Snippet([]byte(*head.Kind)))
 		}
 	}
 	return out, nil
@@ -359,9 +340,9 @@ var ErrHeadUnsupported = errors.New("ledger-rust has no GET /ledger/head")
 func (l *LedgerClient) Head(ctx context.Context) (*LedgerHead, error) {
 	const path = "/ledger/head"
 	var h LedgerHead
-	if err := l.base.doJSON(ctx, http.MethodGet, path, nil, &h); err != nil {
+	if err := l.call.GetLedgerHead(ctx, &h); err != nil {
 		var ue *UpstreamError
-		if errors.As(err, &ue) && ue.StatusCode == http.StatusNotFound {
+		if errors.As(err, &ue) && ue.StatusCode == httpNotFound {
 			return nil, &wrappedUpstreamError{UpstreamError: ue, cause: ErrHeadUnsupported}
 		}
 		return nil, err
@@ -374,7 +355,7 @@ func (l *LedgerClient) Head(ctx context.Context) (*LedgerHead, error) {
 	}
 	seqOK := (h.HeadSeq == nil && h.Entries == 0) || (h.HeadSeq != nil && h.Entries > 0 && *h.HeadSeq == h.Entries-1)
 	if !hexOK || !seqOK {
-		return nil, l.base.upstreamErr(UpstreamBadResponse, http.MethodGet, path, http.StatusOK,
+		return nil, upstreamErr(ledgerService, UpstreamBadResponse, methodGet, path, httpOK,
 			fmt.Sprintf("head response is not {entries, head_seq, head_hash} (entries=%d head_seq=%v)", h.Entries, h.HeadSeq))
 	}
 	return &h, nil

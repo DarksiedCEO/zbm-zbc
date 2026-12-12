@@ -26,7 +26,6 @@ package client
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/importer"
@@ -239,9 +238,11 @@ func TestRecordedRouteEvidence(t *testing.T) {
 	plain, signed := NewDetectionClient(det.srv.URL, "fake-token"), NewDetectionClientSigned(det.srv.URL, s)
 	ledger := NewLedgerClient(led.srv.URL, "fake-token")
 	guards := []*escapeGuard{}
-	for _, c := range []*DetectionClient{plain, signed, ledger.base} {
-		g := &escapeGuard{next: c.httpClient.Transport, allowed: allowed}
-		c.httpClient.Transport = g
+	// The transports live in internal/detectioncall (creds-4 redesign #2); its test hook wraps them.
+	for _, wrap := range []func(func(http.RoundTripper) http.RoundTripper){plain.call.WrapTransport,
+		signed.call.WrapTransport, ledger.call.WrapTransport} {
+		g := &escapeGuard{allowed: allowed}
+		wrap(func(next http.RoundTripper) http.RoundTripper { g.next = next; return g })
 		guards = append(guards, g)
 	}
 	dflt := &escapeGuard{next: http.DefaultTransport, allowed: allowed}
@@ -265,11 +266,6 @@ func TestRecordedRouteEvidence(t *testing.T) {
 	}
 	records := det.snapshot()
 	viol, unused := judgeEvidence(records, orch.Routes, inv.Public)
-	if out := os.Getenv("ZBM_ROUTE_EVIDENCE_OUT"); out != "" {
-		b, _ := json.MarshalIndent(map[string]any{"caller": "orchestrator", "records": det.by, "violations": viol,
-			"unused": unused}, "", " ")
-		_ = os.WriteFile(out, b, 0o600)
-	}
 	if len(viol) != 0 || len(unused) != 0 {
 		var named []string
 		for _, v := range viol {
@@ -550,9 +546,8 @@ func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // TestRouteEvidenceCoverageGate: every transport call site in the module ran under TestRecordedRouteEvidence.
 func TestRouteEvidenceCoverageGate(t *testing.T) {
-	if os.Getenv(evidenceChildEnv) != "" {
-		t.Skip("inside the gate's own recorded run")
-	}
+	// No skip of any kind (rt-counterfeit X1env: a skip keyed on an environment variable could be switched on from
+	// the parent environment). The child below runs only TestRecordedRouteEvidence (-run), never this test.
 	root, modPath := moduleRootAndPath(t)
 	prof := filepath.Join(t.TempDir(), "evidence.cover")
 	// Only the evidence test, only in this package: coverage from any other test (one with its own server, or another

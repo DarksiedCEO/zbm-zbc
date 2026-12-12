@@ -305,7 +305,10 @@ func TestBoundaryNamesEveryPlantedVariant(t *testing.T) {
 			for _, p := range probs {
 				for rel := range files {
 					dir := filepath.ToSlash(filepath.Dir(rel))
-					if strings.HasPrefix(p.Pos, rel) || (p.Pos == dir && strings.Contains(p.What, "cannot be judged")) {
+					if strings.HasPrefix(p.Pos, rel) {
+						named, hit = true, p.String() // the planted file itself is named: preferred
+					} else if p.Pos == dir && strings.Contains(p.What, "cannot be judged") && !strings.HasPrefix(hit, rel) &&
+						hit == "" {
 						named, hit = true, p.String()
 					}
 				}

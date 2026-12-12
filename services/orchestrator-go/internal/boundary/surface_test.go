@@ -205,7 +205,10 @@ func surfaceProblems(t *testing.T, dir string, routes map[string]routeSpec) []st
 					continue
 				}
 				if recv != "" && !ast.IsExported(recv) {
-					probs = append(probs, fmt.Sprintf("%s: exported method on unexported type %s", at(d), recv))
+					if d.Name.Name != "Unwrap" && d.Name.Name != "Error" {
+						probs = append(probs, fmt.Sprintf("%s: exported method %s on unexported type %s (only Error "+
+							"and Unwrap, for the error interfaces)", at(d), d.Name.Name, recv))
+					}
 					continue
 				}
 				var want routeSpec

@@ -26,7 +26,7 @@ func TestDetectionResponseOverTheLimitIsRefused(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewDetectionClient(srv.URL, "t")
-	c.httpClient.Timeout = 5 * time.Minute // E-15: a size test, not a timeout test (see below)
+	c.call.SetTimeout(5 * time.Minute) // E-15: a size test, not a timeout test (see below)
 	_, err := c.DetectDiscountMisuse(context.Background(), "fixture-pool", nil)
 	var ue *UpstreamError
 	if !errors.As(err, &ue) || ue.Kind != UpstreamBadResponse || !strings.Contains(ue.Detail, "exceeds") {
@@ -41,7 +41,7 @@ func TestDetectionResponseAtTheLimitIsAccepted(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewDetectionClient(srv.URL, "t")
-	c.httpClient.Timeout = 5 * time.Minute // E-15: a size test, not a timeout test
+	c.call.SetTimeout(5 * time.Minute) // E-15: a size test, not a timeout test
 	if _, err := c.DetectDiscountMisuse(context.Background(), "fixture-pool", nil); err != nil {
 		t.Fatalf("response of exactly the limit must be accepted: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestLedgerVerifyResponseOverTheLimitIsRefused(t *testing.T) {
 	// loopback took longer than the 10 s call timeout on a loaded box (the
 	// sweep run failed with "context deadline exceeded"), so the call budget
 	// is lifted here; TestClientHasExplicitTimeouts covers the timeout.
-	l.base.httpClient.Timeout = 5 * time.Minute
+	l.call.SetTimeout(5 * time.Minute)
 	_, err := l.Verify(context.Background())
 	var ue *UpstreamError
 	if !errors.As(err, &ue) || ue.Kind != UpstreamBadResponse || !strings.Contains(ue.Detail, "exceeds") {
@@ -88,13 +88,9 @@ func TestOversizedResponseHeadersAreRefused(t *testing.T) {
 	}
 }
 
-func TestClientHasExplicitTimeouts(t *testing.T) {
-	c := NewDetectionClient("http://127.0.0.1:1", "t")
-	if c.httpClient.Timeout <= 0 || c.httpClient.Timeout > 30*time.Second {
-		t.Fatalf("client timeout %v", c.httpClient.Timeout)
-	}
-	tr, ok := c.httpClient.Transport.(*http.Transport)
-	if !ok || tr.ResponseHeaderTimeout <= 0 || tr.MaxResponseHeaderBytes <= 0 || tr.MaxResponseHeaderBytes > 1<<20 {
-		t.Fatalf("transport lacks explicit header timeout / size limit: %#v", c.httpClient.Transport)
-	}
-}
+// The response limits live in internal/detectioncall with the transport (creds-4 redesign #2); its
+// TestResponseLimitsArePinned holds them to these values.
+const (
+	maxDetectionResponseBytes = 8 << 20
+	maxLedgerResponseBytes    = 64 << 20
+)

@@ -96,7 +96,7 @@ func TestAppendEvent_RetriesATimedOutAnswer(t *testing.T) {
 		status(200, `{"seq":1}`),
 	}}
 	l := NewLedgerClient(s.server(t).URL, "t")
-	l.base.httpClient.Timeout = 200 * time.Millisecond
+	l.call.SetTimeout(200 * time.Millisecond)
 	res, err := l.AppendEvent(context.Background(), sampleEvent())
 	if err != nil || res.Attempts != 2 || res.Created || res.Seq != 1 {
 		t.Fatalf("got %+v, %v", res, err)
