@@ -58,8 +58,10 @@ counted once (`left_out.duplicate_row`) and does not make the report unusable.
 
 **Canonical events** (round 5, Dec 11 2026; red team on 7354ffd H1-H3, coordinator: STRUCTURAL, redesign). One
 layer, `_fba_rows.canonical_events`, runs once after the file is read and before any rule; it is the only owner of
-deduplication and netting, and the rules read only its events, never raw rows (`tests/test_lane_p_r5_canonical.py`
-checks the source). Before round 5 the re-keyed-copy rule lived inside P3 only, while netting, P1 and P2 counted every
+deduplication and netting, and the rules receive only its events (round 6: the rule functions take the canonical
+events object and nothing else; it holds report views (usable, why, header, left-out counter) and events, and no
+reference to the raw rows or the reads, so the guarantee comes from the types; `tests/test_lane_p_r6_merge_ambiguity.py`
+walks the object graph and checks the signatures, and a source check remains as a second line). Before round 5 the re-keyed-copy rule lived inside P3 only, while netting, P1 and P2 counted every
 copy as its own event: a copy of a fully reversed payment escaped the reversal and lent P1 $30.00 a unit (H1; $500
 billion at the schema's limits), a copy of a reversal row was netted twice (H2), and one event dated once with its
 UTC instant and once with its local date counted twice (H3).
@@ -78,14 +80,30 @@ UTC instant and once with its local date counted twice (H3).
   may have got the offset wrong). Rows whose spans overlap, directly or through other rows, are one event. So a
   date-only day merges with UTC rows of the day before and after it, and with date-only days up to two days away;
   exact UTC instants on two UTC dates never merge.
-- **Direction.** An event's effect that can only **raise** a figure counts once; an effect that can only **lower**
-  one counts every copy (that can only hide a finding): a loss adds to P1 once (and only when every copy is dated in
-  the judged window); a refund line adds to P2 once (same window rule); a payment gives P3 at most one figure; a
-  reversal takes back from its canonical payment once. Every copy of a found record and of a return subtracts, and
-  every copy of a payment subtracts the units that payment kept, each under its own FNSKU, order id and SKU.
-- **Reversals** are attached to the canonical payment they lead to, so a reversal that names **any** copy reverses
-  the one payment (and so every copy of it). A reversal of a reversal, a reversal in another currency and an
-  inconsistent reversal are read as below.
+- **When a merge is used (events with no reversal).** A loss adds to P1 once (and only when every copy is dated in
+  the judged window); a refund line adds to P2 once (same window rule); a payment gives P3 at most one figure; every
+  copy of a found record and of a return subtracts, and every copy of a payment subtracts the units it paid, each
+  under its own FNSKU, order id and SKU. Whatever the rows really are (copies of one event, separate "twin" events,
+  or a mix along a chain of merged dates), each merged effect that adds is at most what the rows add one by one, and
+  each effect that subtracts is at least what the real events subtract, so for events with no reversal a merge
+  never raises a figure (P1's amount per unit is the same for every copy; a merged spelling can only withhold it).
+  Chains (A~B~C where A and C would not merge on their own) are kept for these events for the same reason.
+- **When it fails closed: a reversal meets a merge** (round 6, red team F1-F3 on 4b7188b, coordinator: STRUCTURAL).
+  A reversal turns the direction around: it raises P1 and P2 (units taken back) and lowers P3 (money taken back).
+  Round 5 netted a reversal once against the merged payment, so it took units back from every copy (F1: P1 $120.00
+  where at most $60.00 was owed; $999,999,997.00 against none at scale; $150.00 through a four-day chain), netted two
+  separate alike reversals once (F2: P3 $140.00 for $70.00, and the inconsistent-reversal rule bypassed), and let an
+  exact copy of a reversal bridge two reversals (F3: P3 $70.00 on units taken back). Now: when a canonical payment
+  has any reversal and the payment or any of its reversals is a merge of more than one row (a chain included), the
+  payment is **ambiguous**. No reading is picked: its money and units are unknown for every rule (P1, P2, P3 and the
+  consistency check), it is counted once as `reimbursements.left_out.reversal_merge_ambiguous`, and it never
+  contributes a figure: no FNSKU any copy names is judged by P1, no order and SKU it reimburses is judged by P2, and
+  P3 gives it no figure. Each rule so affected says "PARTLY COVERED: ... (reversal_merge_ambiguous) ..." in its
+  reason and the overall reason starts "partly covered". **Cost: lower coverage**: those entities show nothing
+  rather than a figure that could be too high. A single-row payment whose reversals are single rows keeps the exact
+  netting below; a reversal applies only to the payment it names.
+- **Reversals** are attached to the canonical payment they lead to. A reversal of a reversal, a reversal in another
+  currency and an inconsistent reversal (of a payment that is not ambiguous) are read as below.
 - **Counted**, in each report's `left_out`, every copy after the first where the event counts once:
   `possible_duplicate_loss` (inventory adjustments), `possible_duplicate_reimbursement` and
   `possible_duplicate_reversal` (reimbursements), `possible_duplicate_refund` (refunds). A P3 finding whose payment
@@ -95,7 +113,7 @@ UTC instant and once with its local date counted twice (H3).
   date-only files, up to two days apart, and a chain of such days), two genuinely separate payments that match on
   every money cell even when they name different orders or FNSKUs, two equal refund lines (P2 already counts the
   largest single line, so only its text changes). P3 then shows one shortfall where there were two; P1 shows fewer
-  lost units. Every copy of a subtracting row still subtracts, so a merge never raises a figure. Rows that differ in
+  lost units. Where a reversal meets a merge, the entities touched show nothing (see above). Rows that differ in
   any compared cell, or whose dates cannot be one day, count separately. Rows that keep **one record id** with
   different cells (other date text included) are still a conflict: the report is unusable and every rule that needs
   it is NOT COVERED.
@@ -294,7 +312,8 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   recorded value on that basis. The recorded value is the merchant's, not Amazon's: this is the one figure in this
   check that is not bounded by money Amazon moved, only by the merchant's own documented value (question Q-P3).
 - Left out, counted under `reimbursements.left_out`: `reimbursement_not_usd`, `reimbursement_money_unknown`
-  (reversed in another currency, a reversal of it reversed, or an inconsistent reversal), `reimbursement_without_sku`, `no_recorded_value`,
+  (reversed in another currency, a reversal of it reversed, or an inconsistent reversal), `reversal_merge_ambiguous`
+  (round 6: a reversal meets a merged row; never a figure, and the check is PARTLY COVERED), `reimbursement_without_sku`, `no_recorded_value`,
   `recorded_value_sku_spelled_differently`, `recorded_value_not_usd`, `value_basis_not_compared`, and
   `beyond_money_range` (recorded value x units above the money bound: never a failed request, never silently
   dropped).

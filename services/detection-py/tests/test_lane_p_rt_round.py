@@ -158,9 +158,9 @@ def test_c8_a_re_keyed_copy_that_was_partly_reversed_gives_the_lower_figure(on):
     t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
     rows = [t1, dict(t1, record_id="T-1B"), paid("T-2", "X00RT1", 1, 0, "9.00", original="T-1B"),
             worth("v-1", "TST-A", "14.00")]
-    # One payment: T-2 reverses it (every copy): 1 x 14 - 9 = 5.00. Round 5: under the payment's lowest record id
-    # (was under T-1B, the copy T-2 names).
-    assert figures(post(rows), P3) == {"T-1": "5.00"}
+    # Round 6 (red team F1, fail closed): was {"T-1": "5.00"}. T-1 and T-1B may be one payment or two, and T-2
+    # took back from one of them: unknown, no figure.
+    assert figures(post(rows), P3) == {}
 
 
 # Round 5: the other date moved from 09-02 to 09-04 (date-only days within two days may be one day in two zones).
@@ -214,9 +214,9 @@ def test_c8_merged_copies_with_different_fnsku_give_the_lowest_figure_whatever_t
     t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
     rows = [t1, dict(t1, record_id="T-1B", fnsku="x00rt1-b", amazon_order_id=oid(5)),
             paid("T-2", "X00RT1", 1, 0, "9.00", original="T-1B"), worth("v-1", "TST-A", "14.00")]
-    # Round 5: T-2 reverses the one payment; the figure is under its lowest record id (was T-1B).
-    assert figures(post(rows), P3) == {"T-1": "5.00"}
-    assert figures(post(rows[::-1]), P3) == {"T-1": "5.00"}
+    # Round 6 (red team F1, fail closed): was {"T-1": "5.00"}; the reversal meets a merged payment: no figure.
+    assert figures(post(rows), P3) == {}
+    assert figures(post(rows[::-1]), P3) == {}
 
 
 def test_c8_a_loss_re_keyed_under_another_id_is_counted_once(on):
@@ -284,7 +284,7 @@ def test_m17_a_zero_unit_refund_in_another_currency_is_counted_as_having_no_unit
     refund = Refund(record_id="f-1", at=datetime(2026, 9, 1, tzinfo=UTC), order_id=oid(1), sku="TST-A", quantity=0,
                     amount=Decimal("5.00"), usd=False, date_only=False)
     reads[FbaReport.REFUNDS] = ReportRead(report=FbaReport.REFUNDS, header=header, received=1, records=[refund])
-    fba.refund_not_returned(reads, canonical_events(reads), "acme", FbaReimbursementRules())
+    fba.refund_not_returned(canonical_events(reads), "acme", FbaReimbursementRules())
     assert reads[FbaReport.REFUNDS].left_out == Counter({"refund_without_units": 1})
 
 

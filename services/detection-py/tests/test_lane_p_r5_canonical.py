@@ -119,9 +119,11 @@ H1 = [loss("L1", "2026-07-01T10:00:00Z", "X00RTP1", 6),
 
 @pytest.mark.parametrize("seed", range(4))
 def test_h1_a_copy_of_a_fully_reversed_payment_gives_p1_no_figure(seed):
+    # Round 6 (red team F1-F3, fail closed): a reversal meets a merged payment: the FNSKU is not judged (was a
+    # finding with no figure).
     findings, cov = run(shuffled(H1, seed))
-    assert figures(findings, P1) == {"X00RTP1": None}
-    assert left_out(cov)["possible_duplicate_reimbursement"] == 1
+    assert figures(findings, P1) == {}
+    assert left_out(cov)["possible_duplicate_reimbursement"] == 1 and left_out(cov)["reversal_merge_ambiguous"] == 1
 
 
 def test_h1_scaled_to_the_schema_limits_still_gives_no_figure():
@@ -129,7 +131,7 @@ def test_h1_scaled_to_the_schema_limits_still_gives_no_figure():
            pay("R1", "2026-07-05T10:00:00Z", "X00RTP1", 100000000, "500000000000.00", sku="RT-SKU-P1"),
            pay("V1", "2026-07-15T10:00:00Z", "X00RTP1", 100000000, "500000000000.00", sku="RT-SKU-P1", of="R1"),
            pay("R1-K", "2026-07-05T10:00:00Z", "X00RTP1", 100000000, "500000000000.00", sku="RT-SKU-P1")]
-    assert figures(run(big)[0], P1) == {"X00RTP1": None}
+    assert figures(run(big)[0], P1) == {}  # round 6: not judged (reversal meets a merge)
 
 
 # ---- reversal of any copy -------------------------------------------------------------------------------------------
@@ -142,9 +144,10 @@ def test_a_reversal_of_any_copy_reverses_the_one_payment(named):
             pay("R1-K", "2026-07-05T18:00:00Z", "X00RC", 3, "30.00", order=O2),
             pay("R1-L", "2026-07-05", "x00rc", 3, "30.00"),
             pay("V1", "2026-07-20T10:00:00Z", "X00RC", 3, "30.00", of=named), value()]
-    findings, _ = run(rows)
-    assert figures(findings, P1) == {"X00RC": None}     # Amazon kept nothing: no amount per unit is documented
-    assert figures(findings, P3) == {}                  # no cash kept: nothing to compare
+    findings, cov = run(rows)
+    # Round 6 (red team F1-F3, fail closed): the reversal meets a merged payment: never a figure, the FNSKU not judged.
+    assert figures(findings, P1) == {}
+    assert figures(findings, P3) == {} and left_out(cov)["reversal_merge_ambiguous"] == 1
 
 
 @pytest.mark.parametrize("named", ["R1", "R1-K"])
@@ -152,8 +155,9 @@ def test_a_partial_reversal_of_any_copy_gives_one_p3_figure_net_of_it(named):
     rows = [pay("R1", "2026-07-05T10:00:00Z", "X00RC", 3, "30.00"),
             pay("R1-K", "2026-07-05T10:00:00Z", "X00RC", 3, "30.00", order=O1),
             pay("V1", "2026-07-20T10:00:00Z", "X00RC", 1, "10.00", of=named), value(amount="15.00")]
-    # One payment: 2 cash units kept for $20.00; value 2 x $15.00 = $30.00: $10.00 short, once.
-    assert figures(run(rows)[0], P3) == {"R1": Decimal("10.00")}
+    # Round 6 (red team F1-F3, fail closed): was {"R1": "10.00"}. The rows may be one payment or two
+    # (twins), and the reversal took back from one of them: unknown, no figure.
+    assert figures(run(rows)[0], P3) == {}
 
 
 # ---- H2: a reversal row written twice is netted once -----------------------------------------------------------------
@@ -170,20 +174,22 @@ H2_COPIES = [dict(H2[2], record_id="V1-K"), dict(H2[6], record_id="V3-K")]
 
 @pytest.mark.parametrize("seed", range(4))
 def test_h2_a_reversal_copy_is_netted_once(seed):
+    # Round 6 (red team F1-F3, fail closed): was P1 $40.00 and P2 $25.00. Two alike reversal rows may be
+    # one reversal or two (F2): unknown, so neither the FNSKU nor the order is judged (never $80.00 / $50.00).
     findings, cov = run(shuffled(H2 + H2_COPIES, seed))
-    assert figures(findings, P1) == {"X00RTP2": Decimal("40.00")}
-    assert figures(findings, P2) == {O1: Decimal("25.00")}
-    assert left_out(cov)["possible_duplicate_reversal"] == 2
+    assert figures(findings, P1) == {}
+    assert figures(findings, P2) == {}
+    assert left_out(cov)["possible_duplicate_reversal"] == 2 and left_out(cov)["reversal_merge_ambiguous"] == 2
 
 
 def test_h2_a_reversal_copy_naming_another_copy_of_the_payment_is_still_one_reversal():
     rows = H2 + [dict(H2[1], record_id="R1-K"), dict(H2[2], record_id="V1-K", original_reimbursement_id="R1-K"),
                  value("RT-SKU-P2", "30.00")]
     findings, cov = run(rows)
-    # R1 kept 2 cash units for $40.00 (one reversal): 2 x $30.00 - $40.00 = $20.00. Netted twice it would keep none.
-    assert figures(findings, P3)["R1"] == Decimal("20.00")
-    assert left_out(cov)["possible_duplicate_reversal"] == 1
-    # P1: each copy of the payment still subtracts its 2 units kept (a subtracting copy can only hide a finding).
+    # Round 6 (red team F1-F3, fail closed): was {"R1": "20.00"}, which picked the "one reversal" reading
+    # (red team F2). Read as two reversals, R1 kept nothing and nothing is short. Unknown: no figure.
+    assert "R1" not in figures(findings, P3)
+    assert left_out(cov)["possible_duplicate_reversal"] == 1 and left_out(cov)["reversal_merge_ambiguous"] == 1
     assert figures(findings, P1) == {}
 
 
@@ -191,8 +197,9 @@ def test_reversal_copy_netting_gives_p3_the_net_of_one_reversal():
     rows = [pay("R1", "2026-07-05T10:00:00Z", "X00RN", 4, "40.00"),
             pay("V1", "2026-07-20T10:00:00Z", "X00RN", 1, "10.00", of="R1"),
             pay("V1-K", "2026-07-20", "X00RN", 1, "10.00", of="R1"), value(amount="15.00")]
-    # 3 cash units kept for $30.00; value $45.00: $15.00 (two nettings would give 2 for $20.00: $10.00).
-    assert figures(run(rows)[0], P3) == {"R1": Decimal("15.00")}
+    # Round 6 (red team F1-F3, fail closed): was {"R1": "15.00"}. V1 and V1-K may be one
+    # reversal ($15.00 owed) or two ($10.00 owed); no reading is picked: unknown, no figure.
+    assert figures(run(rows)[0], P3) == {}
 
 
 # ---- H3: a date-only (local) copy of one event is the same event ----------------------------------------------------

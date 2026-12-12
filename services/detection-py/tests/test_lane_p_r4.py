@@ -79,4 +79,5 @@ def test_merged_copies_keep_the_lowest_shortfall_not_the_lowest_amount_owed(on):
             worth("v-1", "TST-A", "14.00")]
     assert figures(post(rows), P3) == {}
     assert figures(post(rows[::-1]), P3) == {}
-    assert left_out(post(rows))["reversal_exceeds_original"] == 1
+    # Round 6: the reversal meets a merged payment, so it is ambiguous before it is judged inconsistent.
+    assert left_out(post(rows))["reversal_merge_ambiguous"] == 1

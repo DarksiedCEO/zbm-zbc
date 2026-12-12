@@ -9,9 +9,10 @@ into canonical events.
 2. ``canonical_events`` (round 5, Dec 11 2026; red team H1-H3 on 7354ffd, coordinator: STRUCTURAL) runs once, before
    any rule, and is the ONLY owner of deduplication and netting. Rows that may be one event (alike in content; record
    id, order id and FNSKU are not part of a reimbursement's identity; dates that could be one instant) become one
-   event that keeps every row as a copy; every reversal is attached to its canonical payment, so it reverses every
-   copy. The rules (``fba_reimbursement``) read only these events, never ``ReportRead.records``
-   (``tests/test_lane_p_r5_canonical.py`` checks that in the source).
+   event that keeps every row as a copy; every reversal is attached to its canonical payment. Round 6 (Dec 12; red
+   team F1-F3 on 4b7188b): a payment with a reversal where the payment or a reversal is a merge of more than one row
+   is ambiguous (money and units unknown, never a figure). The rules receive only the ``Events`` object, which holds
+   report views and events and no reference to the reads or their rows.
 
 Pure functions; no I/O. Money is Decimal (two decimals at most), counts are ints, times are timezone-aware.
 """
@@ -26,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal
 from enum import Enum
 
-from zbm_schema.fba import FbaReport, FbaReportHeader, FbaRow, RecordedValueBasis
+from zbm_schema.fba import FbaReport, FbaReportCounts, FbaReportHeader, FbaRow, RecordedValueBasis
 from zbm_schema.limits import ID_PATTERN
 from zbm_schema.money import MAX_MONEY, money_context
 
@@ -432,6 +433,10 @@ class Payment(Event):
     inventory: int
     amount: Decimal | None = None  # None when the money is not known
     money_known: bool = True
+    # Round 6 (red team F1-F3 on 4b7188b): it has a reversal AND it or one of its reversals is a merge of more than
+    # one row. Which row a reversal took back from is then unknown, so its money AND units are unknown for every rule:
+    # the FNSKUs, orders and reimbursement it touches are not judged (``reversal_merge_ambiguous``).
+    ambiguous: bool = False
 
     @property
     def units(self) -> int:
@@ -448,10 +453,24 @@ class Payment(Event):
             return (self.first.amount / self.first.quantity_cash).quantize(CENT, rounding=ROUND_DOWN)
 
 
+@dataclass(frozen=True)
+class ReportView:
+    """What a rule may know about one report: whether it is usable, why, its header and the counter of rows left out
+    (shared with the coverage note). No rows: the rules reach rows only through canonical events (round 6)."""
+
+    usable: bool
+    why: str
+    header: FbaReportHeader | None
+    left_out: Counter
+
+
 @dataclass
 class Events:
-    """Every canonical event of the file, by kind; a kind whose report is not usable is empty."""
+    """Every canonical event of the file, by kind (a kind whose report is not usable is empty), and a view of each
+    report. The rules receive only this object, which holds no reference to the raw rows or the reads (round 6:
+    the guarantee comes from the types; a spelling check of the source was bypassed four ways)."""
 
+    reports: dict[FbaReport, ReportView]
     losses: list[Event] = field(default_factory=list)
     founds: list[Event] = field(default_factory=list)
     payments: list[Payment] = field(default_factory=list)
@@ -568,14 +587,27 @@ def _payments(records: list[Reimbursement], counts: Counter) -> list[Payment]:
         _copies(counts, "possible_duplicate_reversal", g)
     for g in groups:
         _copies(counts, "possible_duplicate_reimbursement", g)
-    return [_net(g, reversals[i], deep[i], counts) for i, g in enumerate(groups)]
+    out = []
+    for i, g in enumerate(groups):
+        if (reversals[i] or deep[i]) and (len(g) > 1 or any(len(v) > 1 for v in reversals[i])):
+            # Round 6 (fail closed): a reversal meets a merge. Round 5 netted it once against the merged payment, so
+            # in P1/P2 it took units back from every copy (F1), and alike reversals netted once raised P3 (F2, F3).
+            # No reading is picked: the payment's money and units are unknown, and it never contributes a figure.
+            counts["reversal_merge_ambiguous"] += 1
+            paid, *_ = g
+            out.append(Payment(copies=g, cash=paid.quantity_cash, inventory=paid.quantity_inventory,
+                               money_known=False, ambiguous=True))
+        else:
+            out.append(_net(g, reversals[i], deep[i], counts))
+    return out
 
 
 def canonical_events(reads: dict[FbaReport, ReportRead]) -> Events:
     """Every usable report's rows as canonical events (the only reader of ``ReportRead.records`` besides the reader
     itself). Copies are counted in each report's ``left_out`` as possible duplicates where a rule counts the event
     once (losses, payments, reversals, refunds); found records and returns keep every copy (they only subtract)."""
-    events = Events()
+    events = Events(reports={k: ReportView(usable=v.usable, why=v.why, header=v.header, left_out=v.left_out)
+                             for k, v in reads.items()})
     adjustments = reads[FbaReport.INVENTORY_ADJUSTMENTS]
     if adjustments.usable:
         losses = [a for a in adjustments.records if a.kind in (AdjustmentKind.LOST_WAREHOUSE,
@@ -602,3 +634,13 @@ def canonical_events(reads: dict[FbaReport, ReportRead]) -> Events:
     if values.usable:
         events.values = {sku_key(v.sku): v for v in values.records}
     return events
+
+
+def report_counts(read: ReportRead) -> FbaReportCounts:
+    """One report's counts for the coverage note."""
+    h: FbaReportHeader | None = read.header
+    return FbaReportCounts(
+        declared=h.row_count if h else None, received=read.received,
+        read=read.received - len(read.refused), usable=read.usable, why=read.why,
+        period_start=h.period_start if h else None, period_end=h.period_end if h else None,
+        left_out=dict(sorted(read.left_out.items())))

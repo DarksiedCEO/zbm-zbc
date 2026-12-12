@@ -175,7 +175,7 @@ def _over_rows(r2_date):
 def test_f2_two_alike_reversals_on_one_day_make_p3_unknown():
     findings, cov = run(_p3_rows("2026-03-20T17:00:00Z"))
     assert figures(findings, P3) == {}                       # was $140.00; at most $70.00
-    assert left_out(cov) == {AMBIGUOUS: 1}
+    assert left_out(cov) == {AMBIGUOUS: 1, "possible_duplicate_reversal": 1}
     assert_partly(cov, P3)
     assert figures(run(_p3_rows("2026-03-22T17:00:00Z"))[0], P3) == {"RMB-P": Decimal("70.00")}
 

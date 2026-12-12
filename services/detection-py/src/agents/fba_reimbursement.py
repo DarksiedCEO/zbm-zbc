@@ -19,8 +19,9 @@ claimed twice:
        value of the SKU. Figure: recorded value x units kept - money kept, ESTIMATED.
 
 P1 and P2 count only units with NO reimbursement; P3 counts only units WITH one: the three never claim the same
-unit. Every rule reads only canonical events (``_fba_rows.canonical_events``, round 5): copies of one event are
-merged once, before any rule, and a copy's effect that can only raise a figure counts once. Every figure is
+unit. Every rule receives only the canonical events (``_fba_rows.canonical_events``, rounds 5-6), never the raw rows:
+copies of an event with no reversal are merged once, before any rule (adding effects once, subtracting ones per copy);
+a payment whose reversal meets a merge is ambiguous and never contributes a figure. Every figure is
 cent-exact and rounded down. The evidence classes are never added together and never
 projected (``rr_report``). A report that is missing, unreadable or partial makes every rule that needs it NOT
 COVERED with the reason; a rule that did not run is never shown as clean.
@@ -41,10 +42,10 @@ from agents._fba_rows import (
     Payment,
     Refund,
     Reimbursement,
-    ReportRead,
     SkuValue,
     canonical_events,
     read_reports,
+    report_counts,
     sku_key,
 )
 from zbm_schema import (
@@ -66,7 +67,6 @@ from zbm_schema.fba import (
     FbaCoverage,
     FbaReimbursementRules,
     FbaReport,
-    FbaReportCounts,
     FbaReportHeader,
     FbaRow,
 )
@@ -98,7 +98,10 @@ EMPTY_RETURNS = ("PARTLY COVERED: the customer returns report holds no row (the 
 UNMATCHED_RETURNS = ("PARTLY COVERED: no row of the customer returns report is for a judged refund (same order and "
                      "SKU), so no refund could be matched to a return; a returns export of other orders only cannot "
                      "be told from no returns")
-PARTLY = (EMPTY_RETURNS, UNMATCHED_RETURNS)
+AMBIGUOUS_NOTE = ("PARTLY COVERED: a reimbursement with a reversal is merged with an alike row, or one of its "
+                  "reversals is (reversal_merge_ambiguous), so what Amazon kept is unknown; the FNSKUs, orders and "
+                  "reimbursement it touches are not judged")
+PARTLY = (EMPTY_RETURNS, UNMATCHED_RETURNS, AMBIGUOUS_NOTE)
 NO_VALUE_BASES = "no recorded-value basis to compare: rules.value_bases is empty"
 
 METHODOLOGY_LOST = (
@@ -182,16 +185,16 @@ def _sku_text(sku: str) -> str:
     return "sha256-" + hashlib.sha256(sku.encode("utf-8")).hexdigest()[:16]
 
 
-def _not_covered(method: str, reads: dict[FbaReport, ReportRead]) -> FbaCheckCoverage | None:
-    bad = [reads[k] for k in NEEDS[method] if not reads[k].usable]
+def _not_covered(method: str, events: Events) -> FbaCheckCoverage | None:
+    bad = [events.reports[k] for k in NEEDS[method] if not events.reports[k].usable]
     if not bad:
         return None
     return FbaCheckCoverage(covered=False, why="; ".join(r.why for r in bad))
 
 
-def _window(reads: dict[FbaReport, ReportRead], method: str) -> tuple[datetime, datetime]:
+def _window(events: Events, method: str) -> tuple[datetime, datetime]:
     """(start, end) common to every report the rule needs: the latest start and the earliest end."""
-    headers = [reads[k].header for k in NEEDS[method]]
+    headers = [events.reports[k].header for k in NEEDS[method]]
     return max(h.period_start for h in headers), min(h.period_end for h in headers)
 
 
@@ -215,13 +218,12 @@ def _in_window(event: Event, start: datetime, end: datetime) -> bool:
     return all(start <= c.at <= end for c in event.copies)
 
 
-def lost_unreimbursed(reads: dict[FbaReport, ReportRead], events: Events, client_id: str,
-                      rules: FbaReimbursementRules) -> RuleResult:
+def lost_unreimbursed(events: Events, client_id: str, rules: FbaReimbursementRules) -> RuleResult:
     """P1: units lost or damaged in a fulfilment centre with no found record and no reimbursement."""
-    missing = _not_covered(METHOD_LOST, reads)
+    missing = _not_covered(METHOD_LOST, events)
     if missing:
         return RuleResult([], missing)
-    start, end = _window(reads, METHOD_LOST)
+    start, end = _window(events, METHOD_LOST)
     cutoff = _shift(end, -rules.lost_wait_days)
     if cutoff is None or cutoff < start:
         return RuleResult([], FbaCheckCoverage(
@@ -256,7 +258,12 @@ def lost_unreimbursed(reads: dict[FbaReport, ReportRead], events: Events, client
     exact_reimbursed: Counter = Counter()
     amounts: dict[str, list[Decimal]] = defaultdict(list)
     unknown: set[str] = set()
+    unjudged: set[str] = set()
     for p in events.payments:
+        if p.ambiguous:
+            # Round 6: its units and money are unknown, so no FNSKU any copy of it names is judged.
+            unjudged.update(sku_key(c.fnsku) for c in p.copies)
+            continue
         unit = p.cash_unit_amount()
         for c in p.copies:
             reimbursed[sku_key(c.fnsku)] += p.units
@@ -267,7 +274,7 @@ def lost_unreimbursed(reads: dict[FbaReport, ReportRead], events: Events, client
             if not p.money_known and p.first.quantity_cash > 0:
                 unknown.add(sku_key(fnsku))
     findings = []
-    for key in sorted(lost, key=lambda k: shown[k]):
+    for key in sorted(set(lost) - unjudged, key=lambda k: shown[k]):
         left = lost[key] - found[key] - reimbursed[key]
         if left < 1:
             continue
@@ -281,6 +288,8 @@ def lost_unreimbursed(reads: dict[FbaReport, ReportRead], events: Events, client
                                       unit, (start, cutoff, end), key in unknown, borrowed))
     why = (f"judged units lost or damaged from {_day(start)} to {_day(cutoff)} (files end {_day(end)}; "
            f"{rules.lost_wait_days}-day wait)")
+    if unjudged & set(lost):
+        why += f"; {AMBIGUOUS_NOTE}"
     return RuleResult(findings, FbaCheckCoverage(covered=True, why=why))
 
 
@@ -365,13 +374,13 @@ class _Pair:
             return min(_floor_cent(r.amount * left / r.quantity) for r in self.lines)
 
 
-def _refund_pairs(reads: dict[FbaReport, ReportRead], events: Events, start: datetime,
-                  cutoff: datetime) -> dict[tuple[str, str], _Pair]:
+def _refund_pairs(events: Events, start: datetime,
+                  cutoff: datetime) -> tuple[dict[tuple[str, str], _Pair], set[tuple[str, str]]]:
     # SKUs of refunds, returns and reimbursements are matched under the one ``sku_key`` (NEW-7 / FBA-T6), the key P3
     # never claims a unit through unless P2 subtracted it here; order ids are compared exactly. A refund adds to the
     # figure, so a refund event is one line (judged only when every copy is in the window); returns and payments only
     # subtract, so every copy subtracts, each under its own order id and SKU.
-    counts = reads[FbaReport.REFUNDS].left_out
+    counts = events.reports[FbaReport.REFUNDS].left_out
     pairs: dict[tuple[str, str], _Pair] = defaultdict(_Pair)
     for event in events.refunds:
         refund: Refund = event.first
@@ -388,6 +397,7 @@ def _refund_pairs(reads: dict[FbaReport, ReportRead], events: Events, start: dat
             key = (back.order_id, sku_key(back.sku))
             if key in pairs:
                 pairs[key].returned += back.quantity
+    unjudged: set[tuple[str, str]] = set()
     for p in events.payments:
         for c in p.copies:
             if c.order_id is None:
@@ -395,20 +405,22 @@ def _refund_pairs(reads: dict[FbaReport, ReportRead], events: Events, start: dat
             reimbursed_key = sku_key(c.sku) if c.sku is not None else None
             for (o, key), pair in pairs.items():
                 # A reimbursement for the order with no SKU counts against every SKU of the order: it can only hide a
-                # finding, never make one.
+                # finding, never make one. An ambiguous one (round 6) makes the pair unknown: not judged.
                 if o == c.order_id and (reimbursed_key is None or reimbursed_key == key):
                     pair.reimbursed += p.units
-    return pairs
+                    if p.ambiguous:
+                        unjudged.add((o, key))
+    return pairs, unjudged
 
 
-def refund_not_returned(reads: dict[FbaReport, ReportRead], events: Events, client_id: str,
-                        rules: FbaReimbursementRules) -> RuleResult:
+def refund_not_returned(events: Events, client_id: str, rules: FbaReimbursementRules) -> RuleResult:
     """P2: refunded units neither received back nor reimbursed, per Amazon order."""
-    missing = _not_covered(METHOD_REFUND, reads)
+    missing = _not_covered(METHOD_REFUND, events)
     if missing:
         return RuleResult([], missing)
-    start, end = _window(reads, METHOD_REFUND)
-    returns_start = reads[FbaReport.CUSTOMER_RETURNS].header.period_start
+    start, end = _window(events, METHOD_REFUND)
+    returns = events.reports[FbaReport.CUSTOMER_RETURNS]
+    returns_start = returns.header.period_start
     earliest = _shift(returns_start, rules.return_before_refund_days)
     cutoff = _shift(end, -rules.refund_return_wait_days)
     if earliest is None or cutoff is None or cutoff < max(start, earliest):
@@ -417,17 +429,18 @@ def refund_not_returned(reads: dict[FbaReport, ReportRead], events: Events, clie
                                 f"after the returns report starts and {rules.refund_return_wait_days} days before "
                                 f"they end")))
     start = max(start, earliest)
-    pairs = _refund_pairs(reads, events, start, cutoff)
+    pairs, unjudged = _refund_pairs(events, start, cutoff)
     by_order: dict[str, list[tuple[str, _Pair, int]]] = defaultdict(list)
-    for (order, _key), p in sorted(pairs.items()):
+    for (order, key), p in sorted(pairs.items()):
+        if (order, key) in unjudged:
+            continue
         left = p.refunded - p.returned - p.reimbursed
         if left >= 1:
             by_order[order].append((p.sku, p, min(left, p.refunded)))
     findings = [_refund_finding(client_id, order, lines, (start, cutoff, end)) for order, lines in by_order.items()]
     why = (f"judged refunds from {_day(start)} to {_day(cutoff)} (files end {_day(end)}; "
            f"{rules.refund_return_wait_days}-day wait)")
-    returns = reads[FbaReport.CUSTOMER_RETURNS]
-    if pairs and returns.header is not None and returns.header.row_count == 0:
+    if pairs and returns.header.row_count == 0:
         # FBA-T5: a returns export declared with no row cannot be told from a blank or failed export, and then
         # every judged refund counts as not returned. The rule ran, but only partly: said here and in the check's
         # overall reason (never "every rule ran").
@@ -436,6 +449,8 @@ def refund_not_returned(reads: dict[FbaReport, ReportRead], events: Events, clie
         # AEGIS round 2 (T5 bypass, ...:424): rows only for other orders say no more than an empty report does
         # about the judged refunds. Disclosed the same way.
         why += f"; {UNMATCHED_RETURNS}"
+    if unjudged:
+        why += f"; {AMBIGUOUS_NOTE}"
     return RuleResult(findings, FbaCheckCoverage(covered=True, why=why))
 
 
@@ -477,23 +492,27 @@ def _refund_finding(client_id: str, order: str, lines: list[tuple[str, _Pair, in
                     METHODOLOGY_REFUND, CauseCertainty.UNCERTAIN)
 
 
-def below_recorded_value(reads: dict[FbaReport, ReportRead], events: Events, client_id: str,
-                         rules: FbaReimbursementRules) -> RuleResult:
+def below_recorded_value(events: Events, client_id: str, rules: FbaReimbursementRules) -> RuleResult:
     """P3: cash reimbursements below the merchant's recorded unit value of the SKU."""
-    missing = _not_covered(METHOD_BELOW, reads)
+    missing = _not_covered(METHOD_BELOW, events)
     if missing:
         return RuleResult([], missing)
     if not rules.value_bases:
         # C5 (Lane P mutation run MUT-P-35): the schema refuses an empty list; rules that hold none compare nothing,
         # which is never shown as a covered P3.
         return RuleResult([], FbaCheckCoverage(covered=False, why=NO_VALUE_BASES))
-    left_out = reads[FbaReport.REIMBURSEMENTS].left_out
+    left_out = events.reports[FbaReport.REIMBURSEMENTS].left_out
     # One canonical payment gives at most ONE figure (C8; round 5: the copies were merged once, before any rule, by
     # ``_fba_rows.canonical_events``), under its lowest record id, and none when any copy supports none (a copy whose
     # SKU is spelled differently from the recorded value's). Two real payments alike in every compared cell, on dates
     # that may be one day, are then under-claimed (accepted; spec).
     findings = []
+    ambiguous = False
     for p in events.payments:
+        if p.ambiguous:
+            # Round 6: counted once as reversal_merge_ambiguous by the canonical layer; never a figure.
+            ambiguous = True
+            continue
         n, *others = p.copies
         outcome = _shortfall(p, n, events.values, rules, left_out)
         if outcome is None or any(_shortfall(p, c, events.values, rules, None) is None for c in others):
@@ -511,7 +530,10 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], events: Events, cli
         findings.append(_finding(client_id, EntityType.REIMBURSEMENT, n.record_id, cause, shortfall,
                                  METHOD_BELOW, METHODOLOGY_BELOW, CauseCertainty.NAMED))
     bases = ", ".join(b.value for b in rules.value_bases)
-    return RuleResult(findings, FbaCheckCoverage(covered=True, why=f"compared with recorded values ({bases})"))
+    why = f"compared with recorded values ({bases})"
+    if ambiguous:
+        why += f"; {AMBIGUOUS_NOTE}"
+    return RuleResult(findings, FbaCheckCoverage(covered=True, why=why))
 
 
 def _shortfall(p: Payment, copy: Reimbursement, values: dict[str, SkuValue], rules: FbaReimbursementRules,
@@ -562,15 +584,6 @@ def _value_left_out(p: Payment, copy: Reimbursement, value: SkuValue | None,
     return None
 
 
-def _report_counts(read: ReportRead) -> FbaReportCounts:
-    h: FbaReportHeader | None = read.header
-    return FbaReportCounts(
-        declared=h.row_count if h else None, received=read.received,
-        read=read.received - len(read.refused), usable=read.usable, why=read.why,
-        period_start=h.period_start if h else None, period_end=h.period_end if h else None,
-        left_out=dict(sorted(read.left_out.items())))
-
-
 def switched_off(why: str, *, client_id: str) -> FbaCoverage:
     """The coverage note when the check did not run at all (switch off): every rule NOT COVERED, nothing read."""
     return FbaCoverage(agent_id=AGENT_ID, client_id=client_id, covered=False, why=why,
@@ -584,9 +597,9 @@ def detect(rows: list[FbaRow], *, client_id: str, headers: list[FbaReportHeader]
     # The one canonical event layer, built once before any rule; the rules never read raw rows (round 5).
     events = canonical_events(reads)
     results = {
-        METHOD_LOST: lost_unreimbursed(reads, events, client_id, rules),
-        METHOD_REFUND: refund_not_returned(reads, events, client_id, rules),
-        METHOD_BELOW: below_recorded_value(reads, events, client_id, rules),
+        METHOD_LOST: lost_unreimbursed(events, client_id, rules),
+        METHOD_REFUND: refund_not_returned(events, client_id, rules),
+        METHOD_BELOW: below_recorded_value(events, client_id, rules),
     }
     checks = {m: r.coverage for m, r in results.items()}
     ran = [m for m, c in checks.items() if c.covered]
@@ -600,6 +613,6 @@ def detect(rows: list[FbaRow], *, client_id: str, headers: list[FbaReportHeader]
     else:
         why = "every rule ran"
     coverage = FbaCoverage(agent_id=AGENT_ID, client_id=client_id, covered=bool(ran), why=why, checks=checks,
-                           reports={k.value: _report_counts(reads[k]) for k in FbaReport})
+                           reports={k.value: report_counts(reads[k]) for k in FbaReport})
     findings = [f for r in results.values() for f in r.findings]
     return findings, coverage

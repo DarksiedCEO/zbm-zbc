@@ -556,14 +556,14 @@ def test_c2_a_zero_unit_refund_record_reaching_p2_is_left_out_with_a_count():
     """Defence behind the reader: should a 0-unit line ever reach P2 (a parser change, a new converter), it is left
     out and counted, never divided by."""
     reads = _reads([_refund("f-1", 0, "30.00"), _refund("f-2", 1, "12.00")])
-    result = fba.refund_not_returned(reads, rows_mod.canonical_events(reads), "acme", FbaReimbursementRules())
+    result = fba.refund_not_returned(rows_mod.canonical_events(reads), "acme", FbaReimbursementRules())
     assert [f.recoverable_value.amount_usd for f in result.findings] == [Decimal("12.00")]
     assert reads[FbaReport.REFUNDS].left_out == Counter({"refund_without_units": 1})
 
 
 def test_c2_only_zero_unit_refund_records_make_no_finding():
     reads = _reads([_refund("f-1", 0, "30.00", oid(7))])
-    result = fba.refund_not_returned(reads, rows_mod.canonical_events(reads), "acme", FbaReimbursementRules())
+    result = fba.refund_not_returned(rows_mod.canonical_events(reads), "acme", FbaReimbursementRules())
     assert result.findings == [] and reads[FbaReport.REFUNDS].left_out["refund_without_units"] == 1
 
 
