@@ -7,8 +7,10 @@ Parties: detection-py store connector (coverage note), orchestrator-go (scan), d
 - **detection-py store connector** (`store_connector/service.py`): the snapshot's coverage note says, per check id,
   whether the store's DATA feeds that check (`agents.<id>.covered`) and why. It makes no claim that any check ran.
 - **orchestrator-go** (`internal/orchestrator`): `ScanResult.agents_run` lists exactly the checks this scan called,
-  and is always sent (never omitted). `store_coverage` is the note's bytes unchanged, EXCEPT that a check the note marks
-  covered but missing from `agents_run` is passed on as `{"covered": false, "why": NotRunWhy}`
+  and is always sent (never omitted). It reads `covered` by exact key, the way rr_report does. When every check the
+  note marks covered ran, `store_coverage` is the note's bytes unchanged. Otherwise only the entries of the covered
+  checks missing from `agents_run` change, to `{"covered": false, "why": NotRunWhy}`; every other value keeps its JSON
+  text (no HTML escaping) and the top-level members are re-written compactly in sorted key order
   (`coverage_honest.go`). The ledger's started record names only checks that ran (unchanged, AEGIS golive-rr L5).
 - **rr_report**: a check is shown covered ("yes") only if the coverage note marks it covered AND the scan's
   `agents_run` names it. Otherwise it is NOT COVERED with the note's reason, or with `NOT_RUN_WHY` when it was fed
@@ -18,7 +20,10 @@ Parties: detection-py store connector (coverage note), orchestrator-go (scan), d
 
 - rr_report refuses a scan with no `agents_run`, or one that is not a list of check-id strings (`ReportInputError`):
   a check is never reported covered from the coverage note alone (Andre, Dec 11 2026 15:46, named approval Q-SF1-1).
-- orchestrator-go fails the scan (nothing written) if it must correct a coverage note that has no `agents` object.
+- orchestrator-go fails the scan (nothing written) on a coverage note two readers could read differently: no
+  `agents` object; a duplicate key at the top level, in `agents` or in an entry; a key that differs from `agents` or
+  `covered` only in case; an entry without a boolean `covered`; anything after the note; or a reading that
+  disagrees with the client's (`internal/client/store.go`, case-insensitive) one (round 3, rt-counterfeit).
 
 ## Known limits (open items)
 

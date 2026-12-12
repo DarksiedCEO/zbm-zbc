@@ -858,7 +858,7 @@ def _still_held(req: RecheckRequest, held: Optional[HeldStore]) -> Optional[Call
 READ_PAGE = 1000
 # Falcon sweep C3-03 (class C3, unbounded wait): one _sync call reads at most MAX_SYNC_PAGES pages and stops starting
 # new reads after SYNC_DEADLINE_S; past either it refuses (503) and keeps its progress, so the next request continues
-# from the cursor. 120 pages x 1,000 entries covers a full store (MAX_RECORDS results plus a supersede or void marker
+# from the cursor. Round 3 (rt-siphon): overlapping calls share one in-flight read sequence (_Flight). 120 pages x 1,000 entries covers a full store (MAX_RECORDS results plus a supersede or void marker
 # each). A single slow read is bounded by the ledger client (HttpLedger: Lane B's fix, C3-02). Local fix.
 SYNC_DEADLINE_S = 30.0
 MAX_SYNC_PAGES = 120
@@ -891,22 +891,32 @@ class _Ids:
                    (client, req.snapshot.snapshot_id), snapshot_sha256(req.snapshot)[:32], request_sha256(req)[:32])
 
 
-def _fresh(page: list, read_after: Optional[int], cursor: Optional[int]) -> list:
-    """The entries of ``page`` (read after seq ``read_after``) still to apply now that the index is at ``cursor``.
+@dataclass
+class _Flight:
+    """One in-flight ledger read sequence shared by every overlapping _sync call (round 3, rt-siphon)."""
+    done: threading.Event = field(default_factory=threading.Event)
+    final_tick: int = 0                        # the tick the flight's final (short) read was issued at
+    error: Optional["RecheckError"] = None     # set when the flight failed; sharers raise it with their own tail
 
-    If no other reader moved the cursor, every entry (apply_entry checks seq order). If another did, the leading run
-    of entries it already applied (int seqs, strictly increasing, at most ``cursor``) is dropped; everything from the
-    first other entry on still goes through apply_entry, so an out-of-order or malformed entry still fails closed.
-    Called under the index lock (the cursor only moves under it)."""
-    if cursor == read_after:
-        return page
-    skip, prev = 0, -1
-    for entry in page:
-        seq = entry.get("seq") if isinstance(entry, dict) else None
-        if type(seq) is not int or not prev < seq <= cursor:
-            break
-        skip, prev = skip + 1, seq
-    return page[skip:]
+
+_TAILS = ("the re-check may be recorded; no result is given, retry the same request", "nothing was stored")
+
+
+def _with_tail(message: str, tail: str) -> str:
+    """The flight leader's refusal message with this call's tail in place of the leader's (or a generic one when the
+    leader crashed with no message)."""
+    for t in _TAILS:
+        if message.endswith(t):
+            return message[: -len(t)] + tail
+    return f"the evidence ledger could not be read; {tail}"
+
+
+def _finite(value) -> bool:
+    """math.isfinite that answers False for an int too large for a float (rt-gremlin: never an OverflowError)."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _code(result: dict) -> str:
@@ -933,6 +943,8 @@ class RecheckService:
     max_sync_pages: int = MAX_SYNC_PAGES
     monotonic: Callable[[], float] = field(default=time.monotonic, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _flight: Optional["_Flight"] = field(default=None, repr=False)     # the in-flight ledger read, if any
+    _tick: int = field(default=0, repr=False)                          # orders sync arrivals and read issues
     _index: rl.Index = field(default_factory=rl.Index, repr=False)
     _cache: dict = field(default_factory=dict, repr=False)          # key40 -> (version event id, result JSON)
     _running: set = field(default_factory=set, repr=False)          # fix keys ((finding, fix) pairs) in flight
@@ -940,7 +952,7 @@ class RecheckService:
 
     def __post_init__(self) -> None:
         d, p = self.sync_deadline_s, self.max_sync_pages
-        if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d) or d <= 0:
+        if isinstance(d, bool) or not isinstance(d, (int, float)) or not _finite(d) or d <= 0:
             raise ValueError("sync_deadline_s must be a finite number of seconds above 0")
         if isinstance(p, bool) or not isinstance(p, int) or p < 1:
             raise ValueError("max_sync_pages must be a whole number of pages, at least 1")
@@ -1056,17 +1068,58 @@ class RecheckService:
         read = getattr(self.ledger, "read_events", None)
         if read is None:
             return                  # a ledger client that cannot read (tests' memory ledger): see _learn
-        tail = ("the re-check may be recorded; no result is given, retry the same request" if after_write
-                else "nothing was stored")
-        # Falcon sweep C3-03: no process-wide lock is held across a ledger read (one slow read used to serialise every
-        # re-check). Readers may overlap; each applies its page under the index lock, skipping only the leading run of
-        # entries another reader applied since this one read its cursor (_fresh). The loop is bounded (page cap,
-        # overall deadline) and keeps its progress when it refuses.
+        tail = _TAILS[0] if after_write else _TAILS[1]
+        # Falcon sweep C3-03 + round 3 (rt-siphon): no lock is held across a ledger read, and overlapping calls share
+        # ONE in-flight read sequence (single-flight): the first leads it, the others wait for it (bounded by their own
+        # deadline). A call returns only on a flight whose final read was issued after the call began, so it has every
+        # entry written before it began; otherwise it leads or joins the next flight.
         end = self.monotonic() + self.sync_deadline_s
+        with self._lock:
+            self._tick += 1
+            arrived = self._tick
+        while True:
+            with self._lock:
+                flight, lead = self._flight, self._flight is None
+                if lead:
+                    flight = self._flight = _Flight()
+            if lead:
+                try:
+                    flight.final_tick = self._read_to_end(read, tail, end)
+                except RecheckError as e:
+                    flight.error = e
+                    raise
+                except BaseException:
+                    flight.error = RecheckError(503, "LEDGER_UNAVAILABLE", "")
+                    raise
+                finally:
+                    with self._lock:
+                        self._flight = None
+                    flight.done.set()
+                return
+            left = end - self.monotonic()
+            if left <= 0 or not self._await_flight(flight, left):
+                raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
+                                   f"this request's bounds (progress is kept; retry); {tail}")
+            if flight.error is not None:
+                raise RecheckError(flight.error.http_status, flight.error.reason,
+                                   _with_tail(flight.error.message, tail))
+            if flight.final_tick > arrived:
+                return
+
+    @staticmethod
+    def _await_flight(flight: "_Flight", timeout: float) -> bool:
+        """Wait for another call's flight to finish (True) or ``timeout`` seconds (False). No lock is held."""
+        return flight.done.wait(timeout)
+
+    def _read_to_end(self, read, tail: str, end: float) -> int:
+        """Read and apply pages until a short one (the leader of a flight only). Returns the tick its final read was
+        issued at. Bounded by the page cap and ``end``; past either, 503 with the progress kept."""
         pages = 0
         while True:
             with self._lock:
                 after = self._index.cursor
+                self._tick += 1
+                issued = self._tick
             try:
                 page = read(after, READ_PAGE)
             except (LedgerUnreadable, LedgerNotRecorded):
@@ -1074,14 +1127,14 @@ class RecheckService:
                                    f"the evidence ledger could not be read; {tail}") from None
             pages += 1
             with self._lock:
-                for entry in _fresh(page, after, self._index.cursor):
+                for entry in page:
                     try:
                         self._index.apply_entry(entry)
                     except rl.LedgerStateError:
                         raise RecheckError(503, "LEDGER_STATE_UNREADABLE", "the evidence ledger holds a "
                                            f"re-check record this build cannot read; {tail}") from None
             if len(page) < READ_PAGE:
-                return
+                return issued
             if pages >= self.max_sync_pages or self.monotonic() >= end:
                 raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
                                    f"this request's bounds (progress is kept; retry); {tail}")

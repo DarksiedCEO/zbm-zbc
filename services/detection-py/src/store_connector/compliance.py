@@ -139,9 +139,15 @@ class HttpCompliance:
 
 def _seconds(value, name: str) -> float:
     """A finite, positive number of seconds; anything else (nan, inf, a bool, a string) is refused (classes C1/C2)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number of seconds above 0")
-    return float(value)
+    try:
+        seconds = float(value)              # rt-gremlin: an int too large for a float is a ValueError, not Overflow
+    except OverflowError:
+        raise ValueError(f"{name} must be a finite number of seconds above 0") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"{name} must be a finite number of seconds above 0")
+    return seconds
 
 
 def compliance_from_env(env):

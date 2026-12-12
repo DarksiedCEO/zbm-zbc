@@ -69,9 +69,10 @@ def _code(fn):
 
 
 # ---------------------------------------------------------------- no global lock across the read
-def test_a_slow_ledger_read_holds_no_lock_and_an_overlapping_sync_shares_it():
-    # Round 3 (rt-siphon): overlapping syncs share one in-flight read (single-flight). No lock is held across the
-    # read; the second sync waits on the flight (bounded by its own deadline) and returns when the read returns.
+def test_a_slow_ledger_read_holds_no_lock_and_an_overlapping_sync_waits_for_it_then_reads_on():
+    # Round 3 (rt-siphon): overlapping syncs share one in-flight read sequence (single-flight). No lock is held across
+    # the read; the second sync waits on the flight (bounded by its own deadline) instead of issuing a parallel read.
+    # It arrived while the flight's final read was already in flight, so (barrier) it reads once more afterwards.
     release, entered = threading.Event(), threading.Event()
 
     def hook(after, limit):
@@ -89,14 +90,15 @@ def test_a_slow_ledger_read_holds_no_lock_and_an_overlapping_sync_shares_it():
     done = threading.Event()
     b = threading.Thread(target=lambda: (svc._sync(), done.set()), daemon=True)
     b.start()
-    assert not done.wait(0.3)               # sharing the leader's read, not issuing its own
+    assert not done.wait(0.3)               # waiting on the leader's read, not issuing a parallel one
+    assert svc.ledger.reads == [None]
     release.set()
     try:
         assert done.wait(5), "the overlapping sync did not return when the shared read returned"
     finally:
         a.join(5)
         b.join(5)
-    assert svc.ledger.reads == [None]       # one read served both
+    assert svc.ledger.reads == [None, None]  # then one read of its own (it began after the final read was issued)
 
 
 # ---------------------------------------------------------------- the bounds
