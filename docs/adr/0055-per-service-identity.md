@@ -110,7 +110,7 @@ every allowlisted route must be recorded at least once.
 - orchestrator: `services/orchestrator-go/internal/client/route_evidence_test.go`. `TestRecordedRouteEvidence` calls
   every exported `DetectionClient` method (bearer and signed) and `LedgerClient` method against recording fake
   upstreams and judges what reached the fake detection-py against the orchestrator's entry of
-  `docs/security/service-identity-routes.json`. `TestRouteEvidenceCoverageGate` reruns only the `TestRecorded*` tests
+  `docs/security/service-identity-routes.json`. `TestRouteEvidenceCoverageGate` reruns only `TestRecordedRouteEvidence`
   under `go test -coverprofile -coverpkg=./...`, finds every transport call site in the module's non-test code with
   `go/types` (`http.NewRequest*`, `(*http.Client).Do/Get/Post/Head/PostForm`, `RoundTrip`, and any call or method value
   of a module function that contains one, such as `doJSON` or `rrCall`), and fails closed, naming file:line, on any

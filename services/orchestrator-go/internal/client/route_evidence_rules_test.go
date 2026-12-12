@@ -4,6 +4,7 @@ package client
 // twin (C7). The gate itself is route_evidence_test.go.
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -158,5 +159,24 @@ func TestJudgeEvidenceBothWays(t *testing.T) {
 	// A query string or a second slash never smuggles a route past the template match.
 	if v, _ := judgeEvidence([]string{"GET /stores/a/b/status"}, allowed, public); len(v) != 1 {
 		t.Fatalf("a two-segment value matched a one-segment parameter: %v", v)
+	}
+}
+
+// The escape guard names a request to any host but the recording upstreams, and lets those through.
+func TestEscapeGuardNamesAForeignHost(t *testing.T) {
+	det := newRecorder(t, detectionAnswer)
+	host := strings.TrimPrefix(det.srv.URL, "http://")
+	g := &escapeGuard{next: http.DefaultTransport, allowed: map[string]bool{host: true}}
+	c := &http.Client{Transport: g}
+	if resp, err := c.Get(det.srv.URL + "/health"); err != nil {
+		t.Fatalf("the recording upstream was refused: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+	if _, err := c.Post("http://detection.invalid:8000/stores/snapshot", "application/json", nil); err == nil {
+		t.Fatal("a foreign host was let through")
+	}
+	if got := g.list(); len(got) != 1 || got[0] != "POST http://detection.invalid:8000/stores/snapshot" {
+		t.Fatalf("escaped: %v", got)
 	}
 }

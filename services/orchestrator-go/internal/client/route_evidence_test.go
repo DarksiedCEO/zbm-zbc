@@ -12,7 +12,7 @@ package client
 //                                 fake detection-py must be on the orchestrator's entry of
 //                                 docs/security/service-identity-routes.json (= svc_identity.ROUTE_ALLOWLIST, held
 //                                 equal by detection-py's tests) or public, and every allowlisted route must be sent.
-//   TestRouteEvidenceCoverageGate runs ONLY the TestRecorded* tests of the whole module under
+//   TestRouteEvidenceCoverageGate runs ONLY TestRecordedRouteEvidence (this package) under
 //                                 `go test -coverprofile -coverpkg=./...`, then finds every transport call site in the
 //                                 module's non-test code with go/types (http.NewRequest*, (*http.Client).Do/Get/Post/
 //                                 Head/PostForm, RoundTrip, and every call of a module function that contains one, such
@@ -20,8 +20,8 @@ package client
 //                                 gate, named by file:line. A call the recording never saw cannot pass unnoticed: either
 //                                 it ran under the recording (and was judged) or it did not run (and is named here).
 //
-// A test elsewhere that calls a planted method against its own server does not count: only TestRecorded* tests feed
-// the coverage profile.
+// A test elsewhere that calls a planted method against its own server does not count: only TestRecordedRouteEvidence
+// feeds the coverage profile.
 
 import (
 	"bufio"
@@ -46,7 +46,10 @@ import (
 	"testing"
 )
 
-const evidenceChildEnv = "ZBM_ROUTE_EVIDENCE_CHILD"
+const (
+	evidenceChildEnv = "ZBM_ROUTE_EVIDENCE_CHILD"
+	evidenceTest     = "TestRecordedRouteEvidence" // the one test whose coverage is evidence
+)
 
 // --- recording upstreams ------------------------------------------------------------------------------------------
 
@@ -105,6 +108,32 @@ func ledgerAnswer(w http.ResponseWriter, r *http.Request) {
 	default:
 		_, _ = w.Write([]byte(`{}`))
 	}
+}
+
+// escapeGuard records every request a client sends through its transport, or through http.DefaultTransport (an
+// http.DefaultClient or a fresh &http.Client{}), whatever its host. A request to any host but the recording upstreams
+// is refused and named: a planted call with a hard-coded URL cannot run under the recording without being seen.
+type escapeGuard struct {
+	next    http.RoundTripper
+	allowed map[string]bool // host:port of the recording upstreams
+	mu      sync.Mutex
+	escaped []string
+}
+
+func (g *escapeGuard) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !g.allowed[r.URL.Host] {
+		g.mu.Lock()
+		g.escaped = append(g.escaped, r.Method+" "+r.URL.Scheme+"://"+r.URL.Host+r.URL.Path)
+		g.mu.Unlock()
+		return nil, fmt.Errorf("route evidence: request to %s escaped the recording", r.URL.Host)
+	}
+	return g.next.RoundTrip(r)
+}
+
+func (g *escapeGuard) list() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.escaped...)
 }
 
 // callEveryExported calls each exported method of v once with zero-ish arguments; errors do not matter, only which
@@ -205,10 +234,32 @@ func TestRecordedRouteEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hostOf := func(u string) string { return strings.TrimPrefix(strings.TrimPrefix(u, "http://"), "https://") }
+	allowed := map[string]bool{hostOf(det.srv.URL): true, hostOf(led.srv.URL): true}
+	plain, signed := NewDetectionClient(det.srv.URL, "fake-token"), NewDetectionClientSigned(det.srv.URL, s)
+	ledger := NewLedgerClient(led.srv.URL, "fake-token")
+	guards := []*escapeGuard{}
+	for _, c := range []*DetectionClient{plain, signed, ledger.base} {
+		g := &escapeGuard{next: c.httpClient.Transport, allowed: allowed}
+		c.httpClient.Transport = g
+		guards = append(guards, g)
+	}
+	dflt := &escapeGuard{next: http.DefaultTransport, allowed: allowed}
+	guards = append(guards, dflt)
+	http.DefaultTransport = dflt // clients are built above: newTransport clones the real one first
+	defer func() { http.DefaultTransport = dflt.next }()
 	var silent []string
-	silent = append(silent, callEveryExported(det, reflect.ValueOf(NewDetectionClient(det.srv.URL, "fake-token")), "DetectionClient.")...)
-	silent = append(silent, callEveryExported(det, reflect.ValueOf(NewDetectionClientSigned(det.srv.URL, s)), "signed DetectionClient.")...)
-	silent = append(silent, callEveryExported(led, reflect.ValueOf(NewLedgerClient(led.srv.URL, "fake-token")), "LedgerClient.")...)
+	silent = append(silent, callEveryExported(det, reflect.ValueOf(plain), "DetectionClient.")...)
+	silent = append(silent, callEveryExported(det, reflect.ValueOf(signed), "signed DetectionClient.")...)
+	silent = append(silent, callEveryExported(led, reflect.ValueOf(ledger), "LedgerClient.")...)
+	http.DefaultTransport = dflt.next
+	var escaped []string
+	for _, g := range guards {
+		escaped = append(escaped, g.list()...)
+	}
+	if len(escaped) != 0 {
+		t.Fatalf("requests that escaped the recording upstreams (a hard-coded or foreign URL; never judged): %v", escaped)
+	}
 	if len(silent) != 0 {
 		t.Fatalf("exported client methods that sent no request under the recording (cannot be judged): %v", silent)
 	}
@@ -497,20 +548,25 @@ func goTool() string {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-// TestRouteEvidenceCoverageGate: every transport call site in the module ran under a TestRecorded* test.
+// TestRouteEvidenceCoverageGate: every transport call site in the module ran under TestRecordedRouteEvidence.
 func TestRouteEvidenceCoverageGate(t *testing.T) {
 	if os.Getenv(evidenceChildEnv) != "" {
 		t.Skip("inside the gate's own recorded run")
 	}
 	root, modPath := moduleRootAndPath(t)
 	prof := filepath.Join(t.TempDir(), "evidence.cover")
-	cmd := exec.Command(goTool(), "test", "-count=1", "-run", "^TestRecorded", "-covermode=set", "-coverpkg=./...",
-		"-coverprofile="+prof, "./...")
+	// Only the evidence test, only in this package: coverage from any other test (one with its own server, or another
+	// package's TestRecorded* tests) must never count as evidence.
+	cmd := exec.Command(goTool(), "test", "-count=1", "-v", "-run", "^"+evidenceTest+"$", "-covermode=set",
+		"-coverpkg=./...", "-coverprofile="+prof, "./internal/client/")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), evidenceChildEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the recorded tests failed, so there is no evidence (fail closed): %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: "+evidenceTest+" ") {
+		t.Fatalf("%s did not run in the gate's child run, so there is no evidence (fail closed):\n%s", evidenceTest, out)
 	}
 	raw, err := os.ReadFile(prof)
 	if err != nil {
@@ -557,7 +613,7 @@ func TestRouteEvidenceCoverageGate(t *testing.T) {
 	}
 	un := uncoveredSites(sites, blocks, func(s transportSite) string { return s.Pkg + "/" + s.File })
 	if len(un) != 0 {
-		t.Fatalf("transport call sites that no TestRecorded* test ran, so their requests were never judged against "+
+		t.Fatalf("transport call sites that TestRecordedRouteEvidence never ran, so their requests were never judged against "+
 			"ROUTE_ALLOWLIST (fail closed; exercise each under the recording in route_evidence_test.go):\n  %s",
 			strings.Join(un, "\n  "))
 	}
