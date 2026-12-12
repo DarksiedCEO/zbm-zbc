@@ -130,6 +130,9 @@ def _load_required_token() -> str:
 # and no DETECTION_SVCID_* variable is read. on = signed requests only, so the shared token is not required.
 _SVCID_MODE = svc_identity.mode_from_env(os.environ)
 _REQUIRED_TOKEN = _load_required_token() if _SVCID_MODE is not svc_identity.Mode.ON else None
+# The bearer this process would accept if one is configured, whatever the mode: in `on` the shared token is not
+# required (so _REQUIRED_TOKEN is None), but an approval token equal to a configured ZBM_SERVICE_TOKEN is still refused.
+_LEGACY_BEARER = _REQUIRED_TOKEN if _REQUIRED_TOKEN is not None else (os.environ.get("ZBM_SERVICE_TOKEN") or None)
 
 
 def require_auth(authorization: str | None = Header(default=None)) -> None:
@@ -1025,7 +1028,7 @@ def revenue_recovery_recheck(req: rr_recheck.RecheckRequest = Depends(wire_body(
 
 FIXER = fix_service.FixPlanService(store=_HeldSnapshots(),
                                    ledger=ledger_from_env(os.environ, department=fix_service.DEPARTMENT),
-                                   gate=ApprovalGate.from_env(os.environ, _REQUIRED_TOKEN))
+                                   gate=ApprovalGate.from_env(os.environ, _LEGACY_BEARER))
 
 
 def _fix_answer(run: Callable[[], tuple[dict, bool]]) -> Response:

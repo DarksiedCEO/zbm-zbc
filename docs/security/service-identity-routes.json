@@ -3,7 +3,7 @@
  "audience": "detection-py",
  "callers": {
   "orchestrator": {
-   "derived_from": "services/orchestrator-go/internal/client/*.go (DetectionClient methods)",
+   "derived_from": "services/orchestrator-go/internal/client/*.go (DetectionClient transport calls, any func)",
    "routes": [
     ["GET", "/fixtures/orders"],
     ["GET", "/fixtures/subscriptions"],
@@ -42,7 +42,7 @@
    ]
   },
   "operator": {
-   "derived_from": "docs/deploy/railway.md (curl lines sending ~/zbm/det.hdr)",
+   "derived_from": "docs/deploy/railway.md (curl commands sending ~/zbm/det.hdr)",
    "routes": [
     ["GET", "/revenue-recovery/fix-plans/{plan_id}"],
     ["GET", "/stores/{client_id}/status"],

@@ -103,8 +103,11 @@ so a signed scan on the integration branch would have been refused 403).
 
 Drift rule: for every caller, the allowlist equals the routes that caller's code calls, no more and no fewer.
 `services/detection-py/tests/test_svc_identity_route_drift.py` derives them from the call sites (orchestrator-go's
-`DetectionClient` methods, onboarding-py's `revenue_recovery.py`, the runbook's operator curl lines), refuses a call
-it cannot read, and fails on any difference in either direction. The rendered inventory
+`DetectionClient` transport calls in any func or method, read through a Go lexer; onboarding-py's
+`revenue_recovery.py`; the runbook's operator curl commands, inline or fenced), refuses a call it cannot read (a route
+that is not a constant, an unaccounted route-shaped string constant, a curl option of unknown method effect), and
+fails on any difference in either direction. Each refusal has a planted-bypass rule in
+`tests/test_svc_identity_route_bypasses.py` (red team on 6431e98: V1-V4, E2). The rendered inventory
 `docs/security/service-identity-routes.json` is what orchestrator-go's tests read: `route_inventory_test.go` (the
 routes its client really sends) and `svcid_scan_e2e_test.go` (a signed scan through the real binary reaches all
 four store agents). A route added to a caller therefore fails a test until it is added here, and a call removed

@@ -6,13 +6,17 @@ deriving, so a test can hold the allowlist to the call sites exactly, in both di
   - a route on an allowlist that its caller no longer calls is privilege nobody uses (least privilege).
 
 Sources (read as text, never run):
-  orchestrator  services/orchestrator-go/internal/client/*.go (non-test): every request a *DetectionClient method makes
+  orchestrator  services/orchestrator-go/internal/client/*.go (non-test): every DetectionClient transport call in any
+                func or method (package-level helpers too), plus raw http.NewRequest in DetectionClient methods
   onboarding    services/onboarding-py/src/integrations/revenue_recovery.py: ROUTES + CORRELATION_ROUTE, all POST
-  operator      docs/deploy/runbook curl lines that send the detection header file (~/zbm/det.hdr)
+  operator      docs/deploy/railway.md curl commands (inline code and fenced blocks) that send ~/zbm/det.hdr
 
-Fail closed: a request whose route cannot be read off as a literal, a detection route named anywhere in
-orchestrator-go outside a recognised call site, a call to a route detection-py does not serve, or a runbook with no
-operator curl line, is an Underivable error, never a silent empty set.
+Go source is read through a real lexer (go_lex: comments, strings, raw strings, runes), never a comment regex.
+Fail closed: a request whose route cannot be read off as a literal (literal-only concatenations are folded), any
+route-shaped string constant in orchestrator-go or revenue_recovery.py that is not a recognised call-site literal (or,
+in Go, listed in NOT_DETECTION_CALLS with its reason), a call to a route detection-py does not serve, a curl option
+whose effect on the method is unknown, or a runbook with no operator curl line, is an Underivable error, never a
+silent empty set.
 
 The committed inventory docs/security/service-identity-routes.json is rendered from these derivations;
 orchestrator-go's own tests read it (internal/client/route_inventory_test.go, cmd/orchestrator/svcid_scan_e2e_test.go).
@@ -25,6 +29,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import shlex
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -76,7 +81,7 @@ def to_template(method: str, path: str, routes: Iterable[Route]) -> Route | None
 
 # --- orchestrator-go ---------------------------------------------------------------------------------------------
 
-_FUNC_RE = re.compile(r"^func \((\w+) \*?(\w+)\) (\w+)\(", re.M)
+_FUNC_RE = re.compile(r"^func (?:\((\w+) \*?(\w+)(?:\[[^\]]*\])?\) )?(\w+)(?:\[[^\]]*\])?\(", re.M)
 # A transport helper takes the method and the path as parameters and builds the request itself (doJSON, Lane W's
 # rrCall): its callers name the route, so the route is read at each call of it.
 _TRANSPORT_SIG_RE = re.compile(
@@ -90,19 +95,101 @@ _STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"\Z')
 PLACEHOLDER = "{}"  # one path segment whose value is only known at run time (matches a {param} of the route)
 
 
+def go_lex(src: str) -> list[tuple[str, str]]:
+    """Go source as (kind, text) tokens: "comment", "str" (interpreted "..."), "raw" (`...`), "rune" ('.') or "code".
+
+    A real lexer (the Go spec's comment, string and rune rules), never a regex over the whole text: "/*" inside a
+    string is a string, and a // inside a string is not a comment. An unterminated token is Underivable."""
+    out: list[tuple[str, str]] = []
+    i, n, start = 0, len(src), 0
+
+    def flush(end: int) -> None:
+        if end > start:
+            out.append(("code", src[start:end]))
+
+    while i < n:
+        ch = src[i]
+        two = src[i:i + 2]
+        if two in ("//", "/*"):
+            flush(i)
+            end = src.find("\n", i) if two == "//" else src.find("*/", i + 2)
+            if end < 0:
+                if two == "/*":
+                    raise Underivable("unterminated /* comment in Go source")
+                end = n
+            elif two == "/*":
+                end += 2
+            out.append(("comment", src[i:end]))
+            i = start = end
+            continue
+        if ch in "\"'`":
+            flush(i)
+            j = i + 1
+            while True:
+                if j >= n or (ch != "`" and src[j] == "\n"):
+                    raise Underivable(f"unterminated Go {ch} literal")
+                if ch != "`" and src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == ch:
+                    break
+                j += 1
+            out.append(({"\"": "str", "`": "raw", "'": "rune"}[ch], src[i:j + 1]))
+            i = start = j + 1
+            continue
+        i += 1
+    flush(n)
+    return out
+
+
 def _strip_go_comments(src: str) -> str:
-    """Line comments out (route-shaped text in a comment is not a call). No route literal contains //."""
-    return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", src, flags=re.S))
+    """The source with every comment blanked (a newline kept for each one it held); strings untouched."""
+    return "".join(("\n" * t.count("\n") or " ") if k == "comment" else t for k, t in go_lex(src))
+
+
+def _go_string_value(kind: str, text: str) -> str:
+    if kind == "raw":
+        return text[1:-1].replace("\r", "")
+    try:
+        return ast.literal_eval(text)
+    except (ValueError, SyntaxError) as exc:
+        raise Underivable(f"cannot read Go string literal {text[:40]}") from exc
+
+
+def go_string_constants(src: str) -> list[str]:
+    """Every string constant in the source, with literal-only concatenations ("a" + "b" + `c`) folded into one."""
+    toks = [t for t in go_lex(src) if t[0] != "comment"]
+    out: list[str] = []
+    i = 0
+    while i < len(toks):
+        kind, text = toks[i]
+        if kind not in ("str", "raw"):
+            i += 1
+            continue
+        value = _go_string_value(kind, text)
+        while (i + 2 < len(toks) and toks[i + 1][0] == "code" and toks[i + 1][1].strip() == "+"
+               and toks[i + 2][0] in ("str", "raw")):
+            value += _go_string_value(*toks[i + 2])
+            i += 2
+        out.append(value)
+        i += 1
+    return out
 
 
 def go_funcs(src: str) -> list[tuple[str, str, str]]:
-    """(receiver type, method name, body) for every top-level method; gofmt closes each with '}' in column 0."""
+    """(receiver type or "", name, body) for every top-level func or method; gofmt closes each with '}' in column 0."""
     out = []
     for m in _FUNC_RE.finditer(src):
+        eol = src.find("\n", m.start())
+        line = src[m.start():eol if eol >= 0 else len(src)]
+        code = "".join(t for k, t in go_lex(line) if k == "code")
+        if line.rstrip().endswith("}") and code.count("{") == code.count("}") > 0:
+            out.append((m.group(2) or "", m.group(3), line))  # a one-line func: gofmt keeps it on one line
+            continue
         end = re.compile(r"^}\s*$", re.M).search(src, m.end())
         if end is None:
             raise Underivable(f"cannot find the end of func {m.group(3)}")
-        out.append((m.group(2), m.group(3), src[m.start():end.end()]))
+        out.append((m.group(2) or "", m.group(3), src[m.start():end.end()]))
     return out
 
 
@@ -208,44 +295,63 @@ def derive_go_calls(sources: dict[str, str], recognised: set[str] | None = None)
     if not transports:
         raise Underivable("no DetectionClient transport (ctx, method, path string) found")
     call_re = re.compile(r"\.(" + "|".join(sorted(transports)) + r")\(\s*\w+,\s*http\.Method(\w+),\s*")
+    tokens = [f".{t}(" for t in sorted(transports)] + [".detectOrders("]
+    newreq_tokens = ["http.NewRequest(", "http.NewRequestWithContext("]
+    value_re = re.compile(r"\.(" + "|".join(sorted(transports | {"detectOrders"})) + r")\b(?!\()")
     for name, src in stripped.items():
+        if value_re.search(src):
+            raise Underivable(f"{name}: a transport is used as a method value; call it directly with a literal route")
+        file_requests = sum(src.count(t) for t in tokens)
+        file_found = 0
         for recv, fn, body in go_funcs(src):
-            if recv != "DetectionClient":
-                continue
-            if fn in transports:
+            # Every func and method is read (a package-level helper that calls c.doJSON is a call site too, V1);
+            # only DetectionClient methods may also build a raw http.NewRequest to c.baseURL.
+            if recv == "DetectionClient" and fn in transports:
                 if not re.search(r"\.baseURL\s*\+\s*path\b", body):
                     raise Underivable(f"{name}: transport {fn} does not build its URL from baseURL+path")
+                file_requests -= sum(body.count(t) for t in tokens)
                 continue  # the transport itself: takes the path as a parameter
-            if fn == "detectOrders":
+            if recv == "DetectionClient" and fn == "detectOrders":
                 if not re.search(r"\.doJSON\(\s*\w+,\s*http\.MethodPost,\s*path\b", body):
                     raise Underivable(f"{name}: detectOrders no longer posts its path through doJSON")
                 helper_method = "POST"
+                file_requests -= sum(body.count(t) for t in tokens)
                 continue
             found = 0
             for m in call_re.finditer(body):
                 path, lits = resolve_path(_go_arg(body, m.end()), body, fn, name)
-                calls.add((m.group(2).upper(), path))
+                if recv == "LedgerClient":
+                    # LedgerClient sends through its own base *DetectionClient pointed at the ledger service, never
+                    # at detection-py: such a site must say so (l.base.doJSON) and name a /ledger/ route.
+                    if not body[:m.start()].endswith(".base") or not path.startswith("/ledger/"):
+                        raise Underivable(f"{name}: LedgerClient.{fn} sends {path!r} not as l.base -> /ledger/...")
+                else:
+                    calls.add((m.group(2).upper(), path))
                 recognised.update(lits)
                 found += 1
             for m in _DETECT_ORDERS_RE.finditer(body):
                 calls.add(("DETECT_ORDERS", m.group(1)))
                 recognised.add(m.group(1))
                 found += 1
-            consts = dict(_CONST_RE.findall(body))
-            for m in _NEWREQ_RE.finditer(body):
-                if m.group(2) not in consts:
-                    raise Underivable(f"{name}: {fn} builds a request from {m.group(2)}, which is not a const route")
-                calls.add((m.group(1).upper(), consts[m.group(2)]))
-                recognised.add(consts[m.group(2)])
-                found += 1
-            tokens = [f".{t}(" for t in sorted(transports)] + [".detectOrders(", "http.NewRequest(",
-                                                                 "http.NewRequestWithContext("]
             requests = sum(body.count(t) for t in tokens)
+            if recv == "DetectionClient":
+                consts = dict(_CONST_RE.findall(body))
+                for m in _NEWREQ_RE.finditer(body):
+                    if m.group(2) not in consts:
+                        raise Underivable(f"{name}: {fn} builds a request from {m.group(2)}, not a const route")
+                    calls.add((m.group(1).upper(), consts[m.group(2)]))
+                    recognised.add(consts[m.group(2)])
+                    found += 1
+                requests += sum(body.count(t) for t in newreq_tokens)
+                if ".httpClient.Do(" in body and not _NEWREQ_RE.search(body):
+                    raise Underivable(f"{name}: DetectionClient.{fn} sends a request this check cannot read")
             if requests != found:
-                raise Underivable(f"{name}: DetectionClient.{fn} makes {requests} request(s) but only {found} have a "
-                                  "readable route; write the route as a literal (or a const) in the call")
-            if ".httpClient.Do(" in body and not _NEWREQ_RE.search(body):
-                raise Underivable(f"{name}: DetectionClient.{fn} sends a request this check cannot read")
+                raise Underivable(f"{name}: {recv + '.' if recv else ''}{fn} makes {requests} request(s) but only "
+                                  f"{found} have a readable route; write the route as a literal (or const) in the call")
+            file_found += sum(body.count(t) for t in tokens)
+        if file_requests != file_found:
+            raise Underivable(f"{name}: {file_requests - file_found} transport call(s) outside any top-level func "
+                              "this check can read")
     if any(m == "DETECT_ORDERS" for m, _ in calls):
         if helper_method is None:
             raise Underivable("detectOrders is called but its definition was not found")
@@ -253,7 +359,8 @@ def derive_go_calls(sources: dict[str, str], recognised: set[str] | None = None)
     return calls
 
 
-def go_sources(root: Path = GO_CLIENT_DIR) -> dict[str, str]:
+def go_sources(root: Path | None = None) -> dict[str, str]:
+    root = GO_CLIENT_DIR if root is None else root
     files = {p.name: p.read_text(encoding="utf-8")
              for p in sorted(root.glob("*.go")) if not p.name.endswith("_test.go")}
     if not files:
@@ -261,19 +368,34 @@ def go_sources(root: Path = GO_CLIENT_DIR) -> dict[str, str]:
     return files
 
 
-def stray_detection_literals(go_root: Path, recognised: set[str], routes: Iterable[Route]) -> list[str]:
-    """Route literals anywhere in orchestrator-go's non-test Go code that name a detection-py route but are not a
-    recognised DetectionClient call site: a request built some other way, which the derivation would miss."""
-    templates = sorted({t for _, t in routes})
+# Route-shaped string constants in orchestrator-go's non-test code that are NOT a request to detection-py, each with
+# why. Every other route-shaped constant must be a literal of a recognised call site (V4: no prefix list to slip past).
+NOT_DETECTION_CALLS = {
+    ("cmd/orchestrator/main.go", "/health"): "orchestrator-go's own health route (it serves it)",
+    ("cmd/stripe-gateway/main.go", "/health"): "stripe-gateway's own health route (it serves it)",
+    ("cmd/stripe-gateway/main.go", "/fin/v1/stripe/events"): "stripe-gateway's own webhook route (it serves it)",
+    ("internal/client/ledger.go", "/ledger/events"): "LedgerClient request to ledger-rust (l.base), not detection-py",
+    ("internal/client/ledger.go", "/ledger/verify"): "LedgerClient request to ledger-rust (l.base), not detection-py",
+    ("internal/client/ledger.go", "/ledger/entries"): "LedgerClient request to ledger-rust (l.base), not detection-py",
+    ("internal/client/ledger.go", "/ledger/head"): "LedgerClient request to ledger-rust (l.base), not detection-py",
+}
+_ROUTE_SHAPED_RE = re.compile(r"/[A-Za-z0-9_{.-]")
+
+
+def stray_detection_literals(go_root: Path, recognised: set[str], routes: Iterable[Route] = ()) -> list[str]:
+    """Route-shaped string constants (literal-only concatenations folded, comments lexed out) anywhere in
+    orchestrator-go's non-test Go code that are neither a recognised call-site literal nor listed in
+    NOT_DETECTION_CALLS: a request built some other way, which the derivation would miss. `routes` is unused (kept for
+    callers); the guard no longer depends on which routes detection-py serves today."""
     out = []
     for p in sorted(go_root.rglob("*.go")):
         if p.name.endswith("_test.go"):
             continue
-        for lit in _LITERAL_RE.findall(_strip_go_comments(p.read_text(encoding="utf-8"))):
-            if lit in recognised:
+        rel = p.relative_to(go_root).as_posix()
+        for lit in go_string_constants(p.read_text(encoding="utf-8")):
+            if not _ROUTE_SHAPED_RE.match(lit) or lit in recognised or (rel, lit) in NOT_DETECTION_CALLS:
                 continue
-            if any(_template_re(t).match(lit) for t in templates):
-                out.append(f"{p.relative_to(go_root)}: {lit}")
+            out.append(f"{rel}: {lit}")
     return out
 
 
@@ -315,7 +437,9 @@ def derive_onboarding_calls(src: str) -> set[Route]:
     if verbs != {"post"}:
         raise Underivable(f"onboarding-py revenue_recovery.py: client verbs {sorted(verbs)}, expected only post")
     paths = {p for group in values["ROUTES"].values() for p, _field in group} | {values["CORRELATION_ROUTE"]}
-    stray = {lit for lit in re.findall(r"[\"'](/(?:agents|fixtures|stores|correlation)[^\"']*)[\"']", src)} - paths
+    # Every route-shaped string constant in the module (f-string pieces included) must be one of those routes (V4).
+    consts = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    stray = {c for c in consts if _ROUTE_SHAPED_RE.match(c)} - paths
     if stray:
         raise Underivable(f"onboarding-py revenue_recovery.py names routes outside ROUTES: {sorted(stray)}")
     return {("POST", p) for p in paths}
@@ -332,19 +456,89 @@ def onboarding_routes(app_table: dict[Route, bool]) -> set[Route]:
 # --- operator (runbook) ------------------------------------------------------------------------------------------
 
 
-def derive_operator_calls(markdown: str) -> set[Route]:
-    """Every inline-code curl command in the runbook that sends the detection header file."""
-    calls = set()
-    for cmd in re.findall(r"`(curl [^`]*)`", markdown):
-        if OPERATOR_HEADER_FILE not in cmd:
+# curl options the runbook may use, by what they take and what they mean for the method. Anything else is refused.
+_CURL_BOOL = set("sSfLvk") | {"--silent", "--show-error", "--fail", "--location", "--verbose", "--insecure"}
+_CURL_ARG = {"-H", "--header", "-o", "--output", "-w", "--write-out", "-m", "--max-time", "--connect-timeout"}
+_CURL_BODY = {"-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "-F",
+              "--form", "--form-string"}
+_CURL_METHOD = {"-X", "--request"}
+
+
+def _curl_method_and_path(cmd: str) -> Route:
+    """(METHOD, path) of one curl command; Underivable for any option or shape this check cannot classify (E2)."""
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as exc:
+        raise Underivable(f"runbook curl cannot be split: {cmd[:80]}") from exc
+    if not argv or argv[0] != "curl":
+        raise Underivable(f"runbook command sending {OPERATOR_HEADER_FILE} is not a plain curl: {cmd[:80]}")
+    explicit, body, urls = None, False, []
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        opt, val = tok, None
+        if tok.startswith("--") and "=" in tok:
+            opt, val = tok.split("=", 1)
+        elif tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
+            if set(tok[1:]) <= _CURL_BOOL:
+                i += 1
+                continue
+            opt, val = tok[:2], tok[2:]  # attached short value: -XPOST, -d@file, -H@file
+        if not tok.startswith("-"):
+            urls.append(tok)
+        elif opt in _CURL_BOOL or (len(opt) == 2 and opt[1] in _CURL_BOOL and val is None):
+            if val is not None:
+                raise Underivable(f"runbook curl option {opt} takes no value: {cmd[:80]}")
+        elif opt in _CURL_ARG | _CURL_BODY | _CURL_METHOD:
+            if val is None:
+                i += 1
+                if i >= len(argv):
+                    raise Underivable(f"runbook curl option {opt} has no value: {cmd[:80]}")
+                val = argv[i]
+            if opt in _CURL_BODY:
+                body = True
+            elif opt in _CURL_METHOD:
+                explicit = val.upper()
+        else:
+            raise Underivable(f"runbook curl option {opt} cannot be classified (method unknown): {cmd[:80]}")
+        i += 1
+    if len(urls) != 1:
+        raise Underivable(f"runbook curl with {OPERATOR_HEADER_FILE} must name exactly one URL: {cmd[:80]}")
+    url = re.fullmatch(r"https?://[^/\s'\"]+(/\S*)", urls[0])
+    if url is None:
+        raise Underivable(f"runbook curl with {OPERATOR_HEADER_FILE} has no URL: {cmd[:80]}")
+    if explicit is not None and not re.fullmatch(r"[A-Z]+", explicit):
+        raise Underivable(f"runbook curl method {explicit!r} cannot be read: {cmd[:80]}")
+    return (explicit or ("POST" if body else "GET"), url.group(1))
+
+
+def _markdown_commands(markdown: str) -> list[str]:
+    """Inline code spans outside fenced blocks, plus every command line of every fenced block (\\-continuations
+    joined, a leading "$ " prompt dropped). An unclosed fence is Underivable."""
+    out, prose, block = [], [], None
+    for line in markdown.splitlines(keepends=True):
+        if re.match(r"[ \t]*(```|~~~)", line):  # list items indent their fences
+            if block is None:
+                block = []
+            else:
+                joined = re.sub(r"\\\n", " ", "".join(block))
+                out.extend(re.sub(r"^\s*\$\s+", "", ln) for ln in joined.splitlines() if ln.strip())
+                block = None
             continue
-        cmd = " ".join(cmd.split())
-        url = re.search(r"https?://[^/\s'\"]+(/[^\s'\"]*)", cmd)
-        if url is None:
-            raise Underivable(f"runbook curl with {OPERATOR_HEADER_FILE} has no URL: {cmd[:80]}")
-        verb = re.search(r"(?:-X|--request)\s+([A-Za-z]+)", cmd)
-        method = verb.group(1).upper() if verb else ("POST" if re.search(r"\s(-d|--data\S*)\s", cmd) else "GET")
-        calls.add((method, url.group(1)))
+        (prose if block is None else block).append(line)
+    if block is not None:
+        raise Underivable("the runbook has an unclosed fenced code block")
+    out.extend(re.findall(r"`([^`]+)`", "".join(prose)))
+    return out
+
+
+def derive_operator_calls(markdown: str) -> set[Route]:
+    """Every curl command in the runbook (inline code or fenced block) that sends the detection header file."""
+    calls = set()
+    for cmd in _markdown_commands(markdown):
+        if OPERATOR_HEADER_FILE not in cmd or not re.search(r"\bcurl\b", cmd):
+            continue
+        calls.add(_curl_method_and_path(" ".join(cmd.split())))
     if not calls:
         raise Underivable(f"no operator curl line with {OPERATOR_HEADER_FILE} in the runbook")
     return calls
@@ -374,9 +568,9 @@ def derive_all(app) -> dict:
 
 
 SOURCES = {
-    "orchestrator": "services/orchestrator-go/internal/client/*.go (DetectionClient methods)",
+    "orchestrator": "services/orchestrator-go/internal/client/*.go (DetectionClient transport calls, any func)",
     "onboarding": "services/onboarding-py/src/integrations/revenue_recovery.py (ROUTES, CORRELATION_ROUTE)",
-    "operator": f"docs/deploy/railway.md (curl lines sending ~/zbm/{OPERATOR_HEADER_FILE})",
+    "operator": f"docs/deploy/railway.md (curl commands sending ~/zbm/{OPERATOR_HEADER_FILE})",
 }
 
 

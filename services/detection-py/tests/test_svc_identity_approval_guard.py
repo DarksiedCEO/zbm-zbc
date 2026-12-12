@@ -39,6 +39,7 @@ def test_approval_token_equal_to_the_legacy_bearer_is_not_configured(monkeypatch
 @pytest.mark.parametrize("mode", ["on", None])
 def test_distinct_approval_token_is_configured(monkeypatch, tmp_path, mode):
     # Twin (C7): the same setup with a different approval token configures the gate, so the rule above can fail.
-    mod = load_api(monkeypatch, mode, _keys() if mode else None, ZBM_SERVICE_TOKEN="fake-bearer-" + secrets.token_hex(8),
+    bearer = "fake-bearer-" + secrets.token_hex(8)
+    mod = load_api(monkeypatch, mode, _keys() if mode else None, ZBM_SERVICE_TOKEN=bearer,
                    RR_FIX_APPROVAL_TOKEN_FILE=_approval_file(tmp_path, "fake-approval-" + secrets.token_hex(8)))
     assert mod.FIXER._gate.configured
