@@ -210,6 +210,7 @@ def test_estimated_and_unknown_findings_render_as_such():
     base = {"client_id": "acme", "entity_id": "o1", "cause_description": "c", "methodology": "m"}
     scan = {"scan_id": "s", "client_id": "acme", "as_of": "2026-10-24T12:00:00Z", "data_source": "shopify:snap-x",
             "non_live_data_source": False, "store_coverage": cov, "store_snapshot_id": "snap-x",
+            "agents_run": list(cov["agents"]),
             "ledger_verify": {"valid": True}, "overlapping_claims": {"acme|order|o1": []},
             "findings": [{**base, "finding_id": "f1", "agent_id": "affiliate-coupon-extension-v1",
                           "evidence_class": "ESTIMATED", "recoverable_value": {"amount_usd": "12.00",
@@ -233,7 +234,7 @@ def _projection_scan(window: dict, observed: str = "100.00", code: str = "SAVE10
          "recoverable_value": {"amount_usd": observed, "classification": "observed", "confidence": "high"}}
     return {"scan_id": "s", "client_id": "acme", "as_of": "2026-10-24T12:00:00Z", "data_source": "shopify:snap-x",
             "non_live_data_source": False, "store_coverage": cov, "store_snapshot_id": "snap-x", "findings": [f],
-            "ledger_verify": {"valid": True}}
+            "ledger_verify": {"valid": True}, "agents_run": list(cov["agents"])}
 
 
 def test_report_refuses_a_scan_whose_ledger_did_not_verify(tmp_path):

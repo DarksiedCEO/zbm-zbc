@@ -197,19 +197,17 @@ NOT_RUN_WHY = ("this scan did not run this check (the orchestrator has no call f
                "so it could not find anything")
 
 
-def _agents_run(scan: dict) -> frozenset | None:
-    """None when the scan has no ``agents_run`` (a hand-built or pre-orchestrator scan: the note alone decides, as
-    before). orchestrator-go always sends it (ScanResult.AgentsRun, never omitted)."""
-    if "agents_run" not in scan:
-        return None
-    ran = scan["agents_run"]
+def _agents_run(scan: dict) -> frozenset:
+    """The checks the scan ran. Required on every scan (Andre, Dec 11 2026, Q-SF1-1): without it no check is ever
+    reported covered from the coverage note alone. orchestrator-go always sends it (ScanResult.AgentsRun)."""
+    ran = scan.get("agents_run")
     if not isinstance(ran, list) or not all(isinstance(a, str) for a in ran):
         raise ReportInputError("the scan does not say which checks it ran (agents_run must be a list of check ids)")
     return frozenset(ran)
 
 
-def _ran_or_not(agent_id: str, c: dict, ran: frozenset | None) -> dict:
-    if ran is None or agent_id in ran or not c["covered"]:
+def _ran_or_not(agent_id: str, c: dict, ran: frozenset) -> dict:
+    if agent_id in ran or not c["covered"]:
         return c
     return {**c, "covered": False, "why": NOT_RUN_WHY}
 
