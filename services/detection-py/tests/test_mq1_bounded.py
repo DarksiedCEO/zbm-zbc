@@ -262,3 +262,36 @@ def test_the_gap_scan_stops_at_an_unterminated_string_and_reads_the_last_gap():
     assert f(b'"a" 1.5e5 "b" 2.5e5', zm._SUSPECT_BYTES, b'"', b" ", 9) == [b"1.5e5", b"2.5e5"]
     assert f('"1.5e5"', zm._SUSPECT_TEXT, '"', " ", 9) == []
     assert f('2.5e5', zm._SUSPECT_TEXT, '"', " ", 9) == ["2.5e5"]
+
+
+def test_known_json_skips_the_second_parse_on_the_http_path_and_the_model_path(client, monkeypatch):
+    """C5 for the commit claim 'no second parse': the model already parsed the text, so MQ-1 never calls from_json."""
+    def no_second_parse(*a, **k):
+        raise AssertionError("the body was parsed a second time")
+    monkeypatch.setattr(zm, "from_json", no_second_parse)
+    r = client.post(ROUTE, content=_body(1, INEXACT), headers=AUTH)
+    assert r.status_code == 422 and r.json()["detail"][0]["type"] == "value_error"
+    from pydantic import ValidationError
+    from zbm_schema import DiscountApplication
+    with pytest.raises(ValidationError):
+        DiscountApplication.model_validate_json('{"code": "X", "percent_off": %s}' % INEXACT)
+
+
+def test_the_many_quotes_switch_is_strictly_above_the_limit(monkeypatch):
+    seen = []
+    monkeypatch.setattr(zm, "_FEW_QUOTES", 2)
+    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: seen.append(many) or False)
+    zm.refuse_inexact_json_numbers(b'{"a": 1.5e5}')                    # 2 quotes: few
+    zm.refuse_inexact_json_numbers(b'{"a": 1.5e5, "b": 1}')            # 4 quotes: many
+    assert seen == [False, True]
+
+
+def test_float_counter_reads_annotated_fields():
+    from typing import Annotated
+    from pydantic import BaseModel, Field
+
+    class A(BaseModel):          # pydantic strips a top-level Annotated; a nested one reaches the counter as is
+        r: Annotated[float, Field(ge=0)]
+        rs: list[Annotated[float, Field(ge=0)]] = Field(max_length=3)
+        o: Annotated[float, Field(ge=0)] | None = None
+    assert request_limits.max_float_values(A) == 1 + 3 + 1
