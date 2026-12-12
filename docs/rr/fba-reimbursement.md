@@ -328,6 +328,24 @@ whose `covered` disagrees with them, a finding listed twice, or a scan whose cov
   Closed Dec 11 (red team round, C8): such a loss counts once (see "Re-keyed rows");
   `test_r2_rekeyed_duplicate_adjustment_state_recorded` is no longer an xfail.
 
+- **Review round 4** (Dec 11 2026, ground-truth oracle `oracle2.py`, red-team evidence
+  `/home/claude/aegis/rt-2026-12-11/lane-p-e20166e/probes/`): mode B on 43696d1 showed P3 1480 and P1 7 figures above
+  the money that moved (reproduced exactly). P3: copies that add or change the order id or re-spell the FNSKU were
+  separate P3 entities; both cells are now left out of P3's duplicate key (see "Re-keyed rows";
+  `test_c8_copies_that_differ_only_in_order_id_or_fnsku_are_one_p3_figure`). P1 (all 7) and the 114 P3 slips the
+  original oracle still showed after that fix: an artifact of the oracle's generator, not of the code. Its mode B
+  `residual()` re-timed a copy with the date text's first 10 characters after `harmless()` had re-spelled the date as
+  the same instant at -07:00 (2026-08-31 became 2026-08-30T17:00:00-07:00, then 2026-08-30T12:00:00Z), so the "copy"
+  fell on the previous UTC day, which the documented rule treats as a separate event. Every one of the 7 P1 and 114 P3
+  slips had such a copy. The fixed oracle (`oracle2_r4.py`, sha256 c9cffd86...) keeps the copy's UTC date and changes
+  only the time of day, which is what mode B claims to vary; it also counts a generated row the schema refuses (a
+  currency cell padded past 8 characters, a 422 at the API, pinned by
+  `test_a_padded_currency_cell_past_its_limit_is_a_422_never_a_500`) as refused input, not as a detector crash. The
+  fixed oracle still finds the round 4 P3 over-claim on 43696d1 (1381) and planted dedupe bugs. **Residual (disclosed,
+  not changed):** an export that writes one copy of an event with its local calendar date and another with its UTC
+  date puts them on two UTC dates; P1 and P3 then count them as two events. Merging rows across dates would instead
+  merge real separate events, so the UTC-date key stays.
+
 ## Worked example (the planted file)
 
 `services/detection-py/tests/_fba_fixtures.py` `planted()`, worked by hand. Reports Aug 1 - Nov 30 2026 (returns
