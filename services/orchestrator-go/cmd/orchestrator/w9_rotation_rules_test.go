@@ -346,8 +346,9 @@ func TestW9_CallerCancelDuringPhase3ResendsIsRunCancelled(t *testing.T) {
 	}
 }
 
-// W9-6b (kills C03's successor): the caller cancels exactly while a phase-3 item is being appended. Told and recorded
-// as the caller's cancel; the next run completes and every fix has exactly one `fixed` item.
+// W9-6b (kills C03's successor, M21, M24): the caller cancels exactly while a phase-3 item is being appended, after
+// every re-send was answered (so only the write is cut). Told and recorded as the caller's cancel; the next run
+// completes and every fix has exactly one `fixed` item.
 func TestW9_CallerCancelDuringAPhase3WriteIsRunCancelled(t *testing.T) {
 	const n = 6
 	e := newW9Env(t)
@@ -367,6 +368,16 @@ func TestW9_CallerCancelDuringAPhase3WriteIsRunCancelled(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		if bytes.Contains(raw, []byte(`"rr_recheck_run_item"`)) && bytes.Contains(raw, []byte(`o=rechecked`)) {
 			if c := cancelRun.Load(); c != nil && fired.CompareAndSwap(false, true) {
+				for i := 0; i < 200; i++ { // every re-send answered first: only the write is cut (kills M24)
+					e.mu.Lock()
+					k := len(e.calls)
+					e.mu.Unlock()
+					if k >= n {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				time.Sleep(150 * time.Millisecond)
 				(*c)()
 				time.Sleep(50 * time.Millisecond)
 			}
@@ -442,5 +453,56 @@ func TestW9_RouteEndToEnd(t *testing.T) {
 		e.appends.Load()-a1 != 2 {
 		t.Fatalf("run 3 = %d, entries added %d, appends %d, want 200, 2 and 2 %.300s", code, e.entries()-n1,
 			e.appends.Load()-a1, body)
+	}
+}
+
+// A phase-3 item append the ledger refuses (500 on every attempt, the run's context live) stops the writer there: the
+// run names that fix's ledger append, records its abort, and no later answer of the run is written (kills M22).
+func TestW9_AFailedPhase3WriteStopsTheWriterAndIsNamed(t *testing.T) {
+	const n = 10
+	e := newW9Env(t)
+	tn := e.tenant(t, "acme", n)
+	e.setAll(tn, w9Mode{status: http.StatusConflict})
+	if _, err, _ := e.run(t, tn, 0); err != nil {
+		t.Fatalf("run 1: %v", err)
+	}
+	e.setAll(tn, w9Mode{})
+	var mu sync.Mutex
+	failing := ""
+	e.setLed(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/ledger/events" {
+			return false
+		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		if !bytes.Contains(raw, []byte(`o=rechecked`)) {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, p := range tn.plans {
+			if bytes.Contains(raw, []byte(`"subject_id":"`+p+`"`)) && (failing == "" || failing == p) {
+				failing = p
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"detail":"boom"}`))
+				return true
+			}
+		}
+		return false
+	})
+	_, err, _ := e.run(t, tn, 0)
+	mu.Lock()
+	f := failing
+	mu.Unlock()
+	if f == "" || err == nil || !strings.Contains(orchestrator.PublicMessage(err), "ledger append for "+f) {
+		t.Fatalf("answer %v, want the failed ledger append of %s named", err, f)
+	}
+	for _, ev := range e.runEvents()["rr_recheck_run_item"] {
+		if strings.Contains(fmt.Sprint(ev["summary"]), " s=fixed ") {
+			t.Fatalf("an answer was written after the writer's ledger failure: %v", ev["subject_id"])
+		}
+	}
+	if s := e.lastSummary("rr_recheck_run_aborted"); !strings.Contains(s, "ledger append for "+f) {
+		t.Fatalf("abort %q does not name the failed append", s)
 	}
 }
