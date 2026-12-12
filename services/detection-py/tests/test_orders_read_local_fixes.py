@@ -263,3 +263,38 @@ def test_no_source_module_composes_a_declared_but_unwired_group():
     src = Path(oq.__file__).parent
     users = [p.name for p in src.glob("*.py") if "compose_declared" in p.read_text() and p.name != "orders_query.py"]
     assert users == []
+
+
+def test_plain_form_refused_at_the_size_its_superset_was_accepted_at_halves_once_not_re_asks():
+    """Customer form accepted at 10 on page 1, then refused at every size (cost 2000). Plain form starts at 10; if
+    Shopify refuses it there, it halves once to 5 (it never re-asks 10)."""
+    state = {"accepted": False}
+
+    def hook(fake, b, q, i):
+        first = b["variables"]["first"]
+        if "customer { id }" in q:
+            if state["accepted"]:
+                return _cost_refusal(fake, 2000)
+            state["accepted"] = True
+            return None
+        if first > 5:
+            return _cost_refusal(fake, 2000)
+    fake = AnyFormShopify([order(i) for i in range(1, 26)], hook=hook)
+    _, result, error, _ = run_sync(fake, **PAY_CUSTOMER)
+    assert error is None and result["orders_read"] == 25
+    plain = [b["variables"]["first"] for b in fake.orders_bodies if "customer { id }" not in b["query"]]
+    assert plain == [10, 5, 5, 5]
+
+
+@pytest.mark.parametrize("refused,first_plain", [(1000, 1), (1001, 10)])
+def test_a_customer_refusal_at_the_documented_cap_counts_as_under_it(refused, first_plain):
+    """S6: a single query may cost up to 1,000 points. A refusal at exactly 1,000 is not explained by the documented
+    cap, so the plain form starts at the known-safe size (1); above it, at the normal size."""
+    def hook(fake, b, q, i):
+        if "customer { id }" in q:
+            return _cost_refusal(fake, refused)
+    fake = AnyFormShopify([order(i) for i in range(1, 6)], hook=hook)
+    _, _, error, _ = run_sync(fake, **PAY_CUSTOMER)
+    assert error is None
+    plain = [b["variables"]["first"] for b in fake.orders_bodies if "customer { id }" not in b["query"]]
+    assert plain[0] == first_plain

@@ -64,7 +64,6 @@ class _Throttled(Exception):
 
 class _TooCostly(Exception):
     def __init__(self, requested: Optional[float] = None):
-        super().__init__("too costly")
         self.requested = requested          # the requestedQueryCost Shopify reported, if any
 
 
@@ -405,7 +404,9 @@ class ShopifySession:
                     self.stats.page_size_final = size
                     continue
                 if drop_to is not None:                       # the plain form's one refusal at its normal size
-                    size = drop_to if drop_to < size else max(1, size // 2)
+                    # drop_to <= the normal size the plain form started at; equal only when the customer form was
+                    # accepted at the normal size, and then the plain form halves once
+                    size = drop_to if drop_to < size else size // 2
                     drop_to = None
                     self.stats.page_size_final = size
                     continue
