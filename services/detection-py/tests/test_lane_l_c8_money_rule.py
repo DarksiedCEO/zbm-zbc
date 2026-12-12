@@ -269,3 +269,34 @@ def test_c8_the_replay_covers_a_read_that_starts_part_way_through_a_day():
     # Only a read that starts part-way through its first day gives 2026-09-22's days another id, so it is withheld.
     # Replaying whole first days only reported it.
     assert _labels(89, "2026-09-07T09:56:00+00:00", "2026-11-13T00:43:00+00:00") == ["2026-09-18"]
+
+
+def test_c8_the_block_of_the_partial_as_of_day_counts_as_one_newer_data_can_still_break():
+    # Only the block holding the (partial) as-of day could later open a run whose onset falls on 2026-10-18's days,
+    # so it is withheld. Treating that block as settled reported it.
+    assert _labels(22, "2026-08-28T23:55:00+00:00", "2026-11-02T07:08:00+00:00") == []
+
+
+def test_c8_a_newer_block_with_exactly_min_baseline_uses_before_it_is_judged():
+    # The block that could later open a run over 2026-10-21's days has exactly min_baseline_uses (5) before it: it is
+    # judged, so the episode is withheld. Requiring more than 5 reported it.
+    assert _labels(2025, "2026-09-17T06:42:00+00:00", "2026-10-26T11:44:00+00:00") == []
+
+
+def test_c8_a_newer_block_exactly_one_window_after_the_newest_run_chains_to_it():
+    # A block that could still break, starting exactly surge_window_days after the newest run's last breaking block,
+    # would extend that run (one episode), not open another, so 2026-10-08 is reported. Treating it as a new run
+    # withheld it.
+    assert _labels(6, "2026-08-31T13:20:00+00:00", "2026-10-19T19:45:00+00:00") == ["2026-10-08"]
+
+
+def test_c8_a_run_whose_newest_day_is_the_episodes_onset_day_shares_that_day():
+    # Another read's run ends exactly on 2026-10-05, the onset day of this episode: one shared day is a shared day,
+    # so it is withheld. Requiring the overlap to be more than that day reported it.
+    assert _labels(645, "2026-08-28T19:58:00+00:00", "2026-10-19T16:23:00+00:00") == []
+
+
+def test_c8_a_run_newer_data_could_open_with_the_same_onset_is_the_same_id():
+    # The run newer days could open has this episode's own onset (2026-10-23): same id, no second claim, so it is
+    # reported. Counting it as a conflict withheld it.
+    assert _labels(1148, "2026-09-21T14:54:00+00:00", "2026-10-23T21:00:00+00:00") == ["2026-10-23"]
