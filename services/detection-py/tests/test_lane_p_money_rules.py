@@ -248,14 +248,63 @@ def _floor(value: Decimal) -> Decimal:
 
 # ---- the money oracle: bounds from the rows, never from the agent ----------------------------------------------------
 
-def p1_bound(rows: list[dict], key: str) -> Decimal | None:
-    """Units lost or damaged under this FNSKU key x the most Amazon ever paid per cash unit for it (USD originals)."""
+def p1_bound_paid(rows: list[dict], key: str) -> Decimal | None:
+    """Across a sequence: units lost or damaged under this FNSKU key x the most Amazon ever paid per cash unit for it
+    (USD originals). Loose on purpose: another window may hold a cheaper payment that this one never saw."""
     units = sum(int(r["quantity"]) for r in rows if r["report"] == "inventory_adjustments"
                 and r["reason"] in ("lost_warehouse", "damaged_warehouse") and sku_key(r["fnsku"]) == key)
     per_unit = [_floor(Decimal(r["amount"]) / int(r["quantity_cash"])) for r in rows
                 if r["report"] == "reimbursements" and "original_reimbursement_id" not in r
                 and r["currency"] == "USD" and int(r["quantity_cash"]) >= 1 and sku_key(r["fnsku"]) == key]
     return units * max(per_unit) if per_unit else None
+
+
+def oracle_nets(rows: list[dict]) -> dict[str, tuple[dict, int, Decimal, bool]]:
+    """Each original reimbursement after the reversals that name it, worked from the rows alone: (row, cash units
+    kept, money kept, money known). Money is unknown when a reversal is in another currency, a reversal of it is
+    itself reversed, or a reversal takes back more than it paid (units or money)."""
+    reims = {r["record_id"]: r for r in rows if r["report"] == "reimbursements"}
+
+    def root(r: dict) -> tuple[dict | None, int]:
+        depth, seen, cur = 1, {r["record_id"]}, reims.get(r["original_reimbursement_id"])
+        while cur is not None and "original_reimbursement_id" in cur and cur["record_id"] not in seen:
+            seen.add(cur["record_id"])
+            depth += 1
+            cur = reims.get(cur["original_reimbursement_id"])
+        return (None, depth) if cur is None or "original_reimbursement_id" in cur else (cur, depth)
+
+    direct: dict[str, list[dict]] = defaultdict(list)
+    deep: set[str] = set()
+    for r in reims.values():
+        if "original_reimbursement_id" in r:
+            o, depth = root(r)
+            if o is not None and depth == 1:
+                direct[o["record_id"]].append(r)
+            elif o is not None:
+                deep.add(o["record_id"])
+    out = {}
+    for rid, o in reims.items():
+        if "original_reimbursement_id" in o:
+            continue
+        rev = direct.get(rid, [])
+        cash = int(o["quantity_cash"]) - sum(int(x["quantity_cash"]) for x in rev)
+        inv = int(o["quantity_inventory"]) - sum(int(x["quantity_inventory"]) for x in rev)
+        same = all(x["currency"].upper() == o["currency"].upper() for x in rev)
+        amount = Decimal(o["amount"]) - sum((Decimal(x["amount"]) for x in rev), Decimal(0)) if same else Decimal(0)
+        known = rid not in deep and same and cash >= 0 and inv >= 0 and amount >= 0
+        out[rid] = (o, cash, amount, known)
+    return out
+
+
+def p1_bound(rows: list[dict], key: str) -> Decimal | None:
+    """In one scan: units lost or damaged under this FNSKU key x the LOWEST amount per cash unit Amazon kept paid for
+    it (each the lower of before and after its reversals; USD, money known, a cash unit kept)."""
+    units = sum(int(r["quantity"]) for r in rows if r["report"] == "inventory_adjustments"
+                and r["reason"] in ("lost_warehouse", "damaged_warehouse") and sku_key(r["fnsku"]) == key)
+    per_unit = [min(_floor(Decimal(o["amount"]) / int(o["quantity_cash"])), _floor(amount / cash))
+                for o, cash, amount, known in oracle_nets(rows).values()
+                if known and cash >= 1 and o["currency"].upper() == "USD" and sku_key(o["fnsku"]) == key]
+    return units * min(per_unit) if per_unit else None
 
 
 def p2_bound(rows: list[dict], order: str) -> Decimal:
@@ -283,16 +332,30 @@ def p2_fully_returned(rows: list[dict], order: str) -> bool:
     return bool(most) and all(back[k] >= q for k, q in most.items())
 
 
-def p3_bound(rows: list[dict], record_id: str) -> Decimal | None:
-    """The merchant's recorded unit value (exact SKU spelling, compared basis, USD) x the cash units Amazon paid."""
-    (r,) = [x for x in rows if x["report"] == "reimbursements" and x["record_id"] == record_id]
-    if r["currency"] != "USD" or "sku" not in r or "original_reimbursement_id" in r:
+def _recorded_value(rows: list[dict], r: dict) -> Decimal | None:
+    if r["currency"].upper() != "USD" or "sku" not in r or "original_reimbursement_id" in r:
         return None
     values = [v for v in rows if v["report"] == "sku_values" and v["sku"] == r["sku"] and v["currency"] == "USD"
               and v["reason"] in DEFAULT_BASES]
-    if len(values) != 1:
+    return Decimal(values[0]["amount"]) if len(values) == 1 else None
+
+
+def p3_bound_recorded(rows: list[dict], record_id: str) -> Decimal | None:
+    """Across a sequence: the merchant's recorded unit value (exact SKU spelling, compared basis, USD) x the cash
+    units Amazon paid (money recorded)."""
+    (r,) = [x for x in rows if x["report"] == "reimbursements" and x["record_id"] == record_id]
+    value = _recorded_value(rows, r)
+    return None if value is None else value * int(r["quantity_cash"])
+
+
+def p3_bound(rows: list[dict], record_id: str) -> Decimal | None:
+    """In one scan: recorded value x the cash units Amazon KEPT reimbursed, minus the money it kept (net of
+    reversals; money known)."""
+    o, cash, amount, known = oracle_nets(rows)[record_id]
+    value = _recorded_value(rows, o)
+    if value is None or not known or cash < 1:
         return None
-    return Decimal(values[0]["amount"]) * int(r["quantity_cash"])
+    return value * cash - amount
 
 
 def check_scan(rows: list[dict], findings) -> list[str]:
@@ -356,11 +419,11 @@ def test_c8_no_figure_exceeds_money_in_any_scan_or_across_the_sequence(seed):
             if amount > p2_bound(everything, entity):
                 violations.append(f"sequence P2 {entity}: ${amount} > {p2_bound(everything, entity)}")
         else:
-            bound = p3_bound(everything, entity)
+            bound = p3_bound_recorded(everything, entity)
             if bound is None or amount > bound:
                 violations.append(f"sequence P3 {entity}: ${amount} > {bound}")
     for key, amount in p1_by_key.items():
-        bound = p1_bound(everything, key)
+        bound = p1_bound_paid(everything, key)
         if bound is None or amount > bound:
             violations.append(f"sequence P1 {key}: ${amount} over every id of the key > {bound}")
     usd_refunded = sum((Decimal(r["amount"]) for r in everything if r["report"] == "refunds"
