@@ -358,8 +358,23 @@ def p3_bound(rows: list[dict], record_id: str) -> Decimal | None:
     return value * cash - amount
 
 
+def normalized(rows: list[dict]) -> list[dict]:
+    """The rows as the reader reads them: cells trimmed, reasons as slugs, currencies upper-cased (so the oracle
+    judges any converter's spelling, not only this file's generator)."""
+    out = []
+    for r in rows:
+        r = {k: v.strip() if isinstance(v, str) and k != "report" else v for k, v in r.items()}
+        if "reason" in r and r["report"] in ("inventory_adjustments", "sku_values"):
+            r["reason"] = rows_mod._slug(r["reason"])
+        if "currency" in r:
+            r["currency"] = r["currency"].upper()
+        out.append(r)
+    return out
+
+
 def check_scan(rows: list[dict], findings) -> list[str]:
     """Every violation of C8 in one scan (empty when the money rule holds)."""
+    rows = normalized(rows)
     bad = []
     for f in findings:
         amount = f.recoverable_value.amount_usd if f.recoverable_value else None
@@ -411,6 +426,7 @@ def test_c8_no_figure_exceeds_money_in_any_scan_or_across_the_sequence(seed):
             if prior is None or amount > prior[2]:
                 ledger[f.finding_id] = (f.methodology_id, f.entity_id, amount)
     # Across the sequence: one id is one entity; the most any scan said is held against the whole world's money.
+    everything = normalized(everything)
     p1_by_key: dict[str, Decimal] = defaultdict(Decimal)
     for method, entity, amount in ledger.values():
         if method == P1:
