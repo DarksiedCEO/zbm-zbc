@@ -385,3 +385,84 @@ def test_concurrent_installs_on_one_app_succeed_once():
         for t in threads:
             t.join()
         assert len(ok) == 1 and len(refused) == 11
+
+
+# ---- added after the round-2 mutation run (897a90e) ---------------------------------------------------------------
+
+@pytest.mark.parametrize("detail,ok", [({"a": "1", "b": "2", "c": "3", "d": "4"}, True), ({"k": "v"}, True),
+                                       ({}, False), ({"k" * 64: "v"}, True), ({"k" * 65: "v"}, False)])
+def test_dict_detail_bounds(detail, ok):
+    app = FastAPI()
+
+    @app.get("/odd")
+    def odd():
+        raise _Odd(409, detail)
+    install_error_boundary(app, (ODD_RULE,))
+    assert _client(app).get("/odd").json() == {"detail": detail if ok else "fallback detail"}
+
+
+@pytest.mark.parametrize("status,want", [(400, 400), (499, 499), (399, 503), (500, 503), (401, 401)])
+def test_dynamic_status_bounds(status, want):
+    app = FastAPI()
+
+    @app.get("/odd")
+    def odd():
+        raise _Odd(status, "fine")
+    install_error_boundary(app, (ODD_RULE,))
+    assert _client(app).get("/odd").status_code == want
+
+
+def test_sub_apps_are_protected_from_install_time_and_verify_reaches_them():
+    app = _base_app()
+    sub = _sub()
+    app.mount("/sub", sub)
+    install_error_boundary(app, detection_py_rules())
+    verify_error_boundary(app)                 # before any request: the sub-app already has it
+    verify_error_boundary(sub)
+    sub.debug = True
+    with pytest.raises(BoundaryMisuse, match="debug"):
+        verify_error_boundary(app)
+
+
+def test_a_raw_asgi_mount_is_covered_by_the_parents_catch_all():
+    app = _base_app()
+
+    async def raw(scope, receive, send):
+        raise LedgerNotRecorded(CANARY)
+    app.mount("/raw", raw)
+    install_error_boundary(app, detection_py_rules())
+    r = _client(app).get("/raw/x")
+    assert r.status_code == 503 and CANARY not in r.text
+
+
+def test_a_later_500_handler_or_a_removed_build_check_is_caught():
+    app = _base_app()
+    install_error_boundary(app, detection_py_rules())
+
+    async def mine(request, exc):           # pragma: no cover - never called
+        raise AssertionError
+    app.add_exception_handler(500, mine)
+    with pytest.raises(BoundaryMisuse, match="catch-all"):
+        verify_error_boundary(app)
+    app2 = _base_app()
+    install_error_boundary(app2, detection_py_rules())
+    del app2.build_middleware_stack
+    with pytest.raises(BoundaryMisuse, match="build check"):
+        verify_error_boundary(app2)
+
+
+def test_a_second_install_is_refused():
+    app = _base_app()
+    install_error_boundary(app, detection_py_rules())
+    with pytest.raises(BoundaryMisuse):
+        install_error_boundary(app, detection_py_rules())
+
+
+def test_an_existing_handler_for_a_rule_type_is_refused_by_name():
+    app = _base_app()
+
+    async def mine(request, exc):           # pragma: no cover - never called
+        raise AssertionError
+    app.add_exception_handler(StoreError, mine)
+    with pytest.raises(BoundaryMisuse, match="StoreError"):
+        install_error_boundary(app, detection_py_rules())

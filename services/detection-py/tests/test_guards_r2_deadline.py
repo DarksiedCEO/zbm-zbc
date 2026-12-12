@@ -350,3 +350,123 @@ def test_internal_resolver_through_bounded_request_reaches_a_local_service():
     with DripServer(body_len=3, interval=0.0) as srv:
         r = InternalResolver(["drip.test"], ["127.0.0.0/8"], resolve=_answers({"drip.test": ["127.0.0.1"]}))
         assert bounded_request("GET", srv.named_url, deadline=3.0, resolver=r).content == b"xxx"
+
+
+# ---- added after the round-2 mutation run (897a90e): each closes a surviving mutant that marked a real gap --------
+
+def test_decode_step_is_pinned():
+    assert DECODE_STEP == 64 * 1024
+
+
+def test_a_clock_step_back_latches_even_if_the_clock_later_moves_forward():
+    clk = _Clock()
+    d = Deadline(10.0, clock=clk)
+    clk.t -= 10                         # back
+    assert d.expired()
+    clk.t += 12                         # forward again, still before the original end (1010): stays expired
+    assert d.remaining() == 0.0 and d.expired()
+
+
+class _ChunkStream(httpx.SyncByteStream):
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.chunks = chunks
+
+    def __iter__(self):
+        yield from self.chunks
+
+
+def test_the_deadline_is_checked_per_raw_chunk_even_when_nothing_decodes():
+    """Fifty empty gzip members sent a byte at a time decode to nothing: only the per-chunk check stops them."""
+    wire = gzip.compress(b"") * 50
+    chunks = [wire[i:i + 1] for i in range(len(wire))]
+    d = Deadline(40.0, clock=_StepClock())
+    tr = httpx.MockTransport(lambda r: httpx.Response(200, headers=[("content-encoding", "gzip")],
+                                                      stream=_ChunkStream(chunks)))
+    with pytest.raises(DeadlineExceeded):
+        bounded_request("GET", "http://x.example.com/", deadline=d, transport=tr)
+
+
+def test_async_deadline_is_checked_per_raw_chunk_even_when_nothing_decodes():
+    wire = gzip.compress(b"") * 50
+
+    class _AChunks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for i in range(len(wire)):
+                yield wire[i:i + 1]
+
+    async def go() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers=[("content-encoding", "gzip")], stream=_AChunks())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5.0) as c:
+            with pytest.raises(DeadlineExceeded):
+                await abounded_request(c, "GET", "http://x.example.com/", deadline=Deadline(40.0, clock=_StepClock()))
+    asyncio.run(go())
+
+
+def test_async_in_memory_answers_are_size_checked():
+    async def go() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=b"abcdef")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5.0) as c:
+            assert (await abounded_request(c, "GET", "http://x.example.com/", deadline=5.0)).content == b"abcdef"
+            with pytest.raises(ResponseTooLarge):
+                await abounded_request(c, "GET", "http://x.example.com/", deadline=5.0, max_bytes=5)
+    asyncio.run(go())
+
+
+def test_async_truncated_gzip_is_a_decode_error():
+    body = gzip.compress(b"x" * 5000)[:-10]
+
+    async def go() -> None:
+        async with httpx.AsyncClient(transport=_amock(body, "gzip"), timeout=5.0) as c:
+            with pytest.raises(ResponseDecodeError, match="truncated"):
+                await abounded_request(c, "GET", "http://x.example.com/", deadline=5.0)
+    asyncio.run(go())
+
+
+def test_sync_truncated_gzip_is_a_decode_error():
+    with pytest.raises(ResponseDecodeError, match="truncated"):
+        _get(_mock_raw(gzip.compress(b"x" * 5000)[:-10], "gzip"), deadline=5.0)
+
+
+def test_gzip_needs_the_full_window_and_never_accepts_zlib():
+    import random
+    block = random.Random(7).randbytes(20000)
+    body = gzip.compress(block * 2)                       # back-references 20000 bytes away: a 32 KiB window
+    assert _get(_mock_raw(body, "gzip"), deadline=5.0).content == block * 2
+    with pytest.raises(ResponseDecodeError):              # a zlib stream labelled gzip is not gzip
+        _get(_mock_raw(zlib.compress(b"labelled gzip"), "gzip"), deadline=5.0)
+
+
+def test_host_gate_defaults_and_slots_are_returned():
+    assert dl.HOST_GATES.per_host == 2 and dl.HOST_GATES.max_hosts == 16
+    g = dl.HostGates(per_host=1, max_hosts=1)
+    assert g.max_hosts == 1 and g.peek("none.example") is None
+    gate = g.for_host("one.example")
+    assert g.peek("ONE.example") is gate
+    r = InternalResolver(["svc.internal"], ["10.0.0.0/8"], resolve=_answers({"svc.internal": ["10.0.0.9"]}))
+    assert r._gate.workers == 2
+    assert r("svc.internal", 80, 2.0) == ["10.0.0.9"]
+    for _ in range(50):
+        if r._gate.busy == 0:
+            break
+        time.sleep(0.01)
+    assert r._gate.busy == 0                                # the slot comes back when the lookup ends
+
+
+def test_a_failing_lookup_is_a_connect_error():
+    def boom(host: str, port: int) -> list[str]:
+        raise OSError("resolver down")
+    r = InternalResolver(["svc.internal"], ["10.0.0.0/8"], resolve=boom)
+    with pytest.raises(httpcore.ConnectError, match="does not resolve"):
+        r("svc.internal", 80, 2.0)
+
+
+def test_too_many_names_resolving_is_refused(monkeypatch):
+    monkeypatch.setattr(dl, "HOST_GATES", dl.HostGates(per_host=1, max_hosts=1))
+    busy = dl.HOST_GATES.for_host("held.example").try_take()
+    try:
+        with pytest.raises(httpcore.ConnectError, match="too many host names"):
+            dl._DefaultResolver()("other.example", 80, 1.0)
+    finally:
+        busy.release()

@@ -391,8 +391,7 @@ def test_record_runs_on_the_base_tree_and_scrubs_the_switch(tmp_path, monkeypatc
     out = tmp_path / "fx" / "demo.json"
     monkeypatch.setenv("RR_DEMO_ENABLED", "true")        # must not reach the recording run
     got = record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:scenario",
-                          scenario_dirs=[scen], out=out, switches=("RR_DEMO_ENABLED",),
-                          forbid_dirs=[repo / "svc" / "src"])
+                          scenario_dirs=[scen], out=out, switches=("RR_DEMO_ENABLED",))
     assert got == sha
     cap = load_baseline(out, scenario="demo_scenario:scenario", expected_base=sha)
     assert cap.channels["report_md"] == (b"main-output|<absent>|<scrubbed>",)
@@ -409,8 +408,7 @@ def test_record_refuses_a_run_that_imported_branch_code(tmp_path):
     """), encoding="utf-8")
     with pytest.raises(ParityFixtureError, match="outside main"):
         record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:scenario",
-                        scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",),
-                        forbid_dirs=[repo / "svc" / "src"])
+                        scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",))
     assert not (tmp_path / "o.json").exists()
 
 

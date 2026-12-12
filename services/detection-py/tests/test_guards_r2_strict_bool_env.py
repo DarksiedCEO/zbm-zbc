@@ -211,3 +211,9 @@ def test_env_number_clamp_uses_the_exact_value():
     assert env_number({"N": "10.0000000000000001"}, "N", default=5.0, lo=0.0, hi=10.0, clamp=True) == 10.0
     assert str(env_number({"N": "-0"}, "N", default=5.0, lo=-1.0, hi=10.0, clamp=True)) == "0.0"
     assert env_number({"N": "-0.5"}, "N", default=5.0, lo=0.0, hi=10.0, clamp=True) == 0.0
+
+
+def test_the_types_cannot_be_instantiated():
+    for t in (StrictBool, WireBool, wire_bool({"on": True})):
+        with pytest.raises(TypeError):
+            t()

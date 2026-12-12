@@ -40,9 +40,9 @@ what ``verify`` is for (p40 D).
 
 ``record`` (p41, p50): the scenario runs in a child Python (``-I``) on COPIES only: main's tree from ``git archive``,
 a copy of this package and a copy of each scenario dir, with its own temp dir. An audit hook in the child refuses
-opening any file outside those copies and the Python installation, refuses writing outside its temp dir, and refuses
-starting processes; a refusal refuses the recording even if the scenario caught the error. The repo's working tree
-and every scenario dir's working tree are denied explicitly.
+opening any file outside those copies, the Python installation and a few system dirs (/dev, /proc, /sys, /etc, locale
+and zoneinfo data), refuses writing outside its temp dir (and /dev/null), and refuses starting processes; a refusal
+refuses the recording even if the scenario caught the error. The repo's working tree is outside all of them.
 
 Parity compares bytes, so a scenario must be deterministic (fix clocks, ids, temp paths). Both the check and the
 recorder run the first off form twice and refuse a scenario whose two runs differ, naming the channel.
@@ -65,7 +65,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -129,7 +128,7 @@ def encode(data: bytes | bytearray | str | Mapping[str, object] | list[object]) 
     if isinstance(data, (Mapping, list)) and type(data) is not tuple:
         _check_json(data)
         return json.dumps(dict(data) if isinstance(data, Mapping) else data, ensure_ascii=False,
-                          separators=(",", ":"), allow_nan=False).encode("utf-8")
+                          separators=(",", ":")).encode("utf-8")      # _check_json already refused nan/inf
     raise ParityFixtureError(f"a channel takes bytes, str, dict or list, not {type(data).__name__}")
 
 
@@ -212,7 +211,10 @@ def scenario_name(scenario: Scenario) -> str:
 
 def scenario_source_sha256(scenario: Scenario) -> str:
     """sha256 of the source file that defines ``scenario`` (a changed scenario needs a new baseline)."""
-    path = inspect.getsourcefile(scenario)
+    try:
+        path = inspect.getsourcefile(scenario)
+    except TypeError:                        # a builtin or C function
+        path = None
     if path is None:
         raise ParityFixtureError("the scenario has no source file")
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -387,15 +389,6 @@ def _git(repo: Path, *args: str) -> bytes:
         raise ParityFixtureError(f"git {args[0]} failed: {type(e).__name__}") from None
 
 
-def _toplevel(path: Path) -> Path | None:
-    try:
-        out = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"], capture_output=True,
-                             text=True, timeout=GIT_TIMEOUT_S)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    return Path(out.stdout.strip()).resolve() if out.returncode == 0 and out.stdout.strip() else None
-
-
 _BOOT = """import json, sys
 cfg = json.loads(sys.argv[1])
 sys.path[:0] = cfg["path"]
@@ -405,8 +398,8 @@ raise SystemExit(_child_main(cfg))
 
 
 def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: str, scenario_dirs: Iterable[Path | str],
-                    out: Path | str, switches: Sequence[str], forbid_dirs: Iterable[Path | str] = (),
-                    extra_paths: Sequence[str] = (), timeout_s: float = RECORD_TIMEOUT_S) -> str:
+                    out: Path | str, switches: Sequence[str], extra_paths: Sequence[str] = (),
+                    timeout_s: float = RECORD_TIMEOUT_S) -> str:
     """Run ``scenario`` on ``ref``'s tree of ``service_dir`` (switches absent) in a sandboxed child; write ``out``.
 
     Returns the full sha of ``ref``. Refused: a recording that tried to open a file outside the copies and the
@@ -420,15 +413,6 @@ def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: s
     tree_id = _git(repo_p, "rev-parse", "--verify", "--quiet", f"{sha}:{service_dir}").decode().strip()
     archive = _git(repo_p, "archive", "--format=tar", sha, "--", service_dir, *extra_paths)
     scen_srcs = [Path(d).resolve() for d in scenario_dirs]
-    deny = {repo_p, *(Path(d).resolve() for d in forbid_dirs)}
-    for d in scen_srcs:
-        deny.add(d)
-        top = _toplevel(d)
-        if top is not None:
-            deny.add(top)
-    top = _toplevel(repo_p)
-    if top is not None:
-        deny.add(top)
     with tempfile.TemporaryDirectory(prefix="zbm-parity-") as tmp:
         root = Path(tmp).resolve()
         tree, guards, ctmp, child_out = root / "tree", root / "guards", root / "tmp", root / "out.json"
@@ -445,8 +429,7 @@ def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: s
         boot = root / "boot.py"
         boot.write_text(_BOOT, encoding="utf-8")
         cfg = {"path": [str(tree / service_dir / "src"), str(guards), *scen_copies], "scenario": scenario,
-               "out": str(child_out), "base": sha, "tree": tree_id, "root": str(root),
-               "deny": sorted(str(d) for d in deny)}
+               "out": str(child_out), "base": sha, "tree": tree_id, "root": str(root)}
         env = {k: v for k, v in os.environ.items() if k not in names and not k.startswith("PYTHON")}
         env.update(TMPDIR=str(ctmp), TMP=str(ctmp), TEMP=str(ctmp))
         try:
@@ -490,51 +473,37 @@ def verify_baseline(fixture: Path | str, *, repo: Path | str, service_dir: str, 
 _PROCESS_EVENTS: Final = frozenset({"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn",
                                     "os.fork", "os.forkpty", "pty.spawn", "os.startfile"})
 _WRITE_FLAGS: Final = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+_SYSTEM_READ: Final = ("/dev", "/proc", "/sys", "/etc", "/usr/share/zoneinfo", "/usr/lib/locale", "/usr/share/locale")
 
 
 def _under(path: str, roots: Iterable[str]) -> bool:
     return any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
 
 
-def _install_sandbox(root: str, deny: list[str], violations: list[str]) -> None:
-    allow_read = sorted({os.path.realpath(p) for p in (sys.prefix, sys.exec_prefix, sys.base_prefix,
-                                                       sys.base_exec_prefix, *sys.path) if p and os.path.isdir(p)}
-                        | {"/dev", "/proc", "/sys", "/etc", "/usr/share/zoneinfo", "/usr/lib/locale",
-                           "/usr/share/locale"})
-    prefixes = [os.path.realpath(p) for p in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix)]
+def _install_sandbox(root: str, violations: list[str]) -> None:
+    """Reads: the recording's temp root (the copies), the Python installation, system dirs. Writes: the temp root
+    and /dev/null. Processes: none. Everything else (the repo's working tree included) is refused."""
     root_real = os.path.realpath(root)
-    deny_real = [os.path.realpath(d) for d in deny]
-    busy = threading.local()
-
-    def allowed(path: str, write: bool) -> bool:
-        if _under(path, [root_real]):
-            return True
-        if write:
-            return path in ("/dev/null",)
-        if _under(path, prefixes):
-            return True
-        if _under(path, deny_real):
-            return False
-        return _under(path, allow_read)
+    readable = [os.path.realpath(p) for p in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix)]
+    readable += list(_SYSTEM_READ)
 
     def hook(event: str, args: tuple[Any, ...]) -> None:
-        if getattr(busy, "on", False):
-            return
-        if event in _PROCESS_EVENTS or event.startswith("os.exec") or event.startswith("os.spawn"):
+        if event in _PROCESS_EVENTS:
             violations.append(f"start a process ({event})")
             raise PermissionError("zbm_guards record: starting a process is refused")
-        if event != "open" or not args or not isinstance(args[0], (str, bytes, os.PathLike)):
+        if event != "open":
             return
-        busy.on = True
-        try:
-            raw = os.fsdecode(args[0])
-            path = os.path.realpath(raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw))
-            mode = args[1] if len(args) > 1 else None
-            flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
-            write = bool((isinstance(mode, str) and any(c in mode for c in "wax+")) or flags & _WRITE_FLAGS)
-            ok = allowed(path, write)
-        finally:
-            busy.on = False
+        target, _mode, flags = args
+        if not isinstance(target, (str, bytes, os.PathLike)):
+            return                                       # an already-open file descriptor
+        raw = os.fsdecode(target)
+        path = os.path.realpath(raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw))
+        if _under(path, [root_real]):
+            return
+        if flags & _WRITE_FLAGS:
+            ok = path == "/dev/null"
+        else:
+            ok = _under(path, readable)
         if not ok:
             violations.append(path)
             raise PermissionError(f"zbm_guards record: {path} is outside main's archived tree")
@@ -552,15 +521,17 @@ def _child_main(cfg: dict[str, Any]) -> int:
     violations: list[str] = []
     try:
         mod_name, _, qual = cfg["scenario"].partition(":")
-        _install_sandbox(cfg["root"], cfg["deny"], violations)
+        _install_sandbox(cfg["root"], violations)
         try:
             target: object = importlib.import_module(mod_name)
             for part in qual.split("."):
                 target = getattr(target, part)
-        except (ImportError, AttributeError) as e:
-            if violations:
+        except Exception as e:
+            if violations:                   # a refused open while importing (at import time)
                 raise _violation(violations) from None
-            raise ParityFixtureError(f"scenario {cfg['scenario']!r} not found: {type(e).__name__}") from None
+            if isinstance(e, (ImportError, AttributeError)):
+                raise ParityFixtureError(f"scenario {cfg['scenario']!r} not found: {type(e).__name__}") from None
+            raise
         if not callable(target):
             raise ParityFixtureError(f"scenario {cfg['scenario']!r} is not callable")
         scenario: Scenario = target      # type: ignore[assignment]
@@ -595,14 +566,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--extra-path", action="append", default=[])
     rec.add_argument("--ref", default=MAIN_BASE)
     rec.add_argument("--out", required=True)
-    rec.add_argument("--forbid-dir", action="append", default=[])
     ver.add_argument("--fixture", required=True)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "record":
             sha = record_baseline(repo=a.repo, ref=a.ref, service_dir=a.service_dir, scenario=a.scenario,
                                   scenario_dirs=a.scenario_dir, out=a.out, switches=a.switch,
-                                  forbid_dirs=a.forbid_dir, extra_paths=a.extra_path)
+                                  extra_paths=a.extra_path)
             print(f"recorded {a.out} from {sha}")
         else:
             verify_baseline(a.fixture, repo=a.repo, service_dir=a.service_dir, scenario=a.scenario,

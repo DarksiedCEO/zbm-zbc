@@ -373,3 +373,144 @@ def test_the_worked_example_fixture_is_bound_to_main_by_tree():
     doc = json.loads(fx.read_text(encoding="utf-8"))
     assert doc["format"] == "zbm-parity/2" and doc["base"] == MAIN_BASE
     assert doc["tree"] == par.MAIN_SERVICE_TREE
+
+
+# ---- added after the round-2 mutation run (897a90e) ---------------------------------------------------------------
+
+SCN_WRITE_OUT = '''import os
+def scenario(rec, env):
+    with open(os.environ["LEAK_FILE"], "w") as f:
+        f.write("leak")
+    import lanemod
+    rec.report_json({"out": lanemod.out()})
+'''
+SCN_SYSTEM = '''def scenario(rec, env):
+    with open("/dev/null", "w") as f:
+        f.write("discarded")
+    with open("/proc/self/status") as f:
+        f.read()
+    import lanemod
+    rec.report_json({"out": lanemod.out()})
+'''
+SCN_IMPORT_TIME = '''import os
+open(os.environ["BRANCH_FILE"]).read()
+def scenario(rec, env):
+    rec.report_json({"out": "x"})
+'''
+SCN_TWO = '''import os
+def scenario(rec, env):
+    for p in (os.environ["BRANCH_FILE"], os.environ["BRANCH_FILE"] + ".other"):
+        try:
+            open(p).read()
+        except OSError:
+            pass
+    import lanemod
+    rec.report_json({"out": lanemod.out()})
+'''
+
+
+def _add(repo: Path, name: str, body: str) -> None:
+    (repo / "services/svc/tests" / f"{name}.py").write_text(body)
+
+
+def test_record_refuses_writing_outside_its_temp_dir(tmp_path, monkeypatch):
+    repo, sha = _repo(tmp_path)
+    _add(repo, "scn_write_out", SCN_WRITE_OUT)
+    leak = tmp_path / "leak.txt"
+    monkeypatch.setenv("LEAK_FILE", str(leak))
+    with pytest.raises(ParityFixtureError, match=r"^the recording run failed \(exit 2\): refused: the recording run "
+                                                 r"tried to read outside main's archived tree"):
+        _record(repo, sha, "scn_write_out:scenario", tmp_path / "o.json")
+    assert not leak.exists()
+
+
+def test_record_allows_dev_null_and_system_reads(tmp_path):
+    repo, sha = _repo(tmp_path)
+    _add(repo, "scn_system", SCN_SYSTEM)
+    out = tmp_path / "o.json"
+    _record(repo, sha, "scn_system:scenario", out)
+    assert _out_of(out) == '{"out":"MAIN-OUTPUT"}'
+
+
+def test_a_refused_read_at_import_time_is_named(tmp_path, monkeypatch):
+    repo, sha = _repo(tmp_path)
+    _add(repo, "scn_import_time", SCN_IMPORT_TIME)
+    branch_file = repo / "services/svc/src/lanemod.py"
+    monkeypatch.setenv("BRANCH_FILE", str(branch_file))
+    with pytest.raises(ParityFixtureError, match=f"refused: the recording run tried to read outside main's archived "
+                                                 f"tree \\({branch_file}\\)"):
+        _record(repo, sha, "scn_import_time:scenario", tmp_path / "o.json")
+
+
+def test_the_first_refused_path_is_the_one_reported(tmp_path, monkeypatch):
+    repo, sha = _repo(tmp_path)
+    _add(repo, "scn_two", SCN_TWO)
+    branch_file = repo / "services/svc/src/lanemod.py"
+    monkeypatch.setenv("BRANCH_FILE", str(branch_file))
+    with pytest.raises(ParityFixtureError) as e:
+        _record(repo, sha, "scn_two:scenario", tmp_path / "o.json")
+    assert f"({branch_file})" in str(e.value) and ".other" not in str(e.value)
+
+
+def test_an_uncaught_refusal_is_reported_as_a_refusal_not_a_crash(tmp_path, monkeypatch):
+    repo, sha = _repo(tmp_path)
+    monkeypatch.setenv("BRANCH_FILE", str(repo / "services/svc/src/lanemod.py"))
+    with pytest.raises(ParityFixtureError, match=r"\(exit 2\): refused: the recording run tried to read outside"):
+        _record(repo, sha, "scn_abs:scenario", tmp_path / "o.json")
+
+
+def test_a_refused_process_start_is_reported_exactly(tmp_path):
+    repo, sha = _repo(tmp_path)
+    with pytest.raises(ParityFixtureError, match=r"\(exit 2\): refused: the recording run tried to start a process "
+                                                 r"\(subprocess\.Popen\)"):
+        _record(repo, sha, "scn_spawn:scenario", tmp_path / "o.json")
+
+
+def test_verify_refuses_a_fixture_recorded_from_an_older_scenario_source(tmp_path):
+    repo, sha = _repo(tmp_path)
+    out = tmp_path / "o.json"
+    _record(repo, sha, "scn_plain:scenario", out)
+    (repo / "services/svc/tests/scn_plain.py").write_text(SCN_PLAIN + "\n# edited\n")
+    with pytest.raises(ParityFixtureError, match="scenario source changed"):
+        verify_baseline(out, repo=repo, service_dir="services/svc", scenario="scn_plain:scenario",
+                        scenario_dirs=[repo / "services/svc/tests"], switches=("RR_X",))
+
+
+def test_verify_refuses_a_fixture_whose_base_is_not_a_commit_sha(tmp_path):
+    repo, sha = _repo(tmp_path)
+    out = tmp_path / "o.json"
+    _record(repo, sha, "scn_plain:scenario", out)
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    doc["base"] = "HEAD"
+    out.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ParityFixtureError, match="not a commit sha"):
+        verify_baseline(out, repo=repo, service_dir="services/svc", scenario="scn_plain:scenario",
+                        scenario_dirs=[repo / "services/svc/tests"], switches=("RR_X",))
+
+
+def test_verify_cli_prints_its_verdict_and_needs_a_fixture(tmp_path, capsys):
+    repo, sha = _repo(tmp_path)
+    out = tmp_path / "o.json"
+    _record(repo, sha, "scn_plain:scenario", out)
+    args = ["verify", "--repo", str(repo), "--service-dir", "services/svc", "--scenario", "scn_plain:scenario",
+            "--scenario-dir", str(repo / "services/svc/tests"), "--switch", "RR_X"]
+    assert par.main([*args, "--fixture", str(out)]) == 0
+    assert f"verified {out}: it is the base commit's output" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as e:
+        par.main(args)
+    assert e.value.code == 2
+
+
+@pytest.mark.parametrize("kw,match", [({"tree": "abc"}, "tree"), ({"tree": 5}, "tree"),
+                                      ({"scenario_sha256": "x"}, "sha256"), ({"scenario_sha256": None}, "sha256")])
+def test_the_private_writer_validates_its_binding(tmp_path, kw, match):
+    args = {"base": MAIN_BASE, "tree": "a" * 40, "scenario": "m:s", "scenario_sha256": "b" * 64} | kw
+    rec = ParityRecorder()
+    rec.report_md("x")
+    with pytest.raises(ParityFixtureError, match=match):
+        par._write_baseline(tmp_path / "x.json", rec.capture(), **args)
+
+
+def test_a_scenario_without_a_source_file_is_refused():
+    with pytest.raises(ParityFixtureError, match="no source file"):
+        par.scenario_source_sha256(len)            # a builtin: inspect finds no source file

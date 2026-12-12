@@ -289,9 +289,10 @@ def _coding(headers: httpx.Headers) -> str | None:
         return None
     if len(tokens) > 1:
         raise ResponseRefused("more than one content-coding layer")
-    if tokens[0] in ("gzip", "x-gzip"):
+    (only,) = tokens
+    if only in ("gzip", "x-gzip"):
         return "gzip"
-    if tokens[0] == "deflate":
+    if only == "deflate":
         return "deflate"
     raise ResponseRefused("unsupported content-coding")
 

@@ -26,8 +26,9 @@ Staying in force (red team on 465b214, p30): Starlette reads ``debug`` and the h
 middleware stack on the first request. Install wraps that build: it first gives the boundary to any Starlette sub-app
 mounted after install, then runs ``verify_error_boundary``, so debug switched on later, a later catch-all, a replaced
 or removed rule handler, a later handler that shadows a rule, or a late sub-app the boundary cannot be installed on
-make the app refuse to serve (the server answers a plain 500, no traceback) instead of leaking. Call ``verify_error_boundary(app)`` in a startup check or a test to see the same verdict as an exception.
-After the stack is built, Starlette ignores changes to ``debug`` and to the handler table.
+make the app refuse to serve (the server answers a plain 500, no traceback) instead of leaking. Call
+``verify_error_boundary(app)`` in a startup check or a test to see the same verdict as an exception. After the stack
+is built, Starlette ignores changes to ``debug`` and to the handler table.
 
 Not covered (the status line is already sent): an error in a background task (it runs after the answer) and an
 error raised by a streaming body after its first chunk. A raw ASGI app mounted inside the app is covered by the
@@ -42,7 +43,7 @@ import weakref
 from builtins import BaseExceptionGroup     # explicit: the repo's lint targets pre-3.11 names
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import httpx
 from starlette.applications import Starlette
@@ -197,8 +198,7 @@ def _catch_all(by_type: dict[type, ErrorRule]) -> Handler:
     return handle
 
 
-@dataclass(frozen=True, slots=True)
-class _Installed:
+class _Installed(NamedTuple):
     rules: tuple[ErrorRule, ...]
     handlers: dict[type, Handler]
     catch_all: Handler
@@ -215,22 +215,18 @@ def _mounted(app: Starlette) -> Iterator[Starlette]:
 
 
 def _install(app: Starlette, got: tuple[ErrorRule, ...]) -> None:
-    if app in _REGISTRY:
-        raise BoundaryMisuse("the error boundary is already installed on this app")
     if app.debug:
         raise BoundaryMisuse("refusing a debug app: debug mode returns tracebacks whatever the handler")
     if app.middleware_stack is not None:
         raise BoundaryMisuse("install before the app serves its first request; later handlers are ignored")
     types = [r.exc_type for r in got]
     taken = set(app.exception_handlers)
-    if Exception in taken or 500 in taken:
+    if Exception in taken or 500 in taken:      # also refuses a second install: its catch-all is in place
         raise BoundaryMisuse("the app already has a catch-all handler")
     for key in taken:
-        if isinstance(key, type) and key in types:
-            raise BoundaryMisuse(f"the app already has a handler for {key.__name__}")
         if isinstance(key, type) and any(issubclass(key, t) for t in types):
-            raise BoundaryMisuse(f"the app has a handler for {key.__name__}, a subclass of a rule type: it would "
-                                 "shadow the rule")
+            raise BoundaryMisuse(f"the app already has a handler for {key.__name__}, a rule type or a subclass of "
+                                 "one: it would replace or shadow the rule")
     for sub in _mounted(app):
         if sub not in _REGISTRY:
             _install(sub, got)
