@@ -176,3 +176,62 @@ def test_the_default_page_read_is_the_http_ledgers_default_deadline():
     assert rr_recheck.PAGE_READ_S == 10.0 == HttpLedger("http://127.0.0.1:9", Secret("t")).deadline_s
     led = type("L", (), {"read_events": staticmethod(lambda a, b: [])})()
     assert rr_recheck.RecheckService(ledger=led)._page_read_s() == 10.0
+
+
+def test_a_waiter_that_retried_into_another_callers_flight_does_not_retry_again():
+    """W shares flight 1 (fails), retries by JOINING flight 2 that Y leads (fails too): W answers the failure; it
+    never starts a third flight (at most one retry, whether it leads or shares the new flight)."""
+    gates = [threading.Event(), threading.Event()]
+    entered = [threading.Event(), threading.Event()]
+    lk = threading.Lock()
+    n = [0]
+
+    class Led:
+        deadline_s = 0.2
+
+        def read_events(self, after, limit, budget=None):
+            with lk:
+                i = n[0]
+                n[0] += 1
+            if i < 2:
+                entered[i].set()
+                assert gates[i].wait(5)
+                raise LedgerUnreadable("down")
+            return [{"seq": 0}]
+
+    svc = rr_recheck.RecheckService(ledger=Led(), sync_deadline_s=5.0)
+    svc._index = CursorOnlyIndex()
+    orig = svc._await_flight
+    calls, got = [0], {}
+
+    def run(name):
+        try:
+            svc._sync()
+            got[name] = "ok"
+        except rr_recheck.RecheckError as e:
+            got[name] = e.reason
+
+    def spy(fl, timeout):
+        if threading.current_thread().name != "W":
+            return orig(fl, timeout)
+        calls[0] += 1
+        res = orig(fl, timeout)
+        if calls[0] == 1:                               # flight 1 ended: Y leads flight 2 before W looks again
+            threading.Thread(target=run, args=("Y",), name="Y", daemon=True).start()
+            assert entered[1].wait(5)
+        return res
+    svc._await_flight = spy
+    lt = threading.Thread(target=run, args=("L",), name="L", daemon=True)
+    lt.start()
+    assert entered[0].wait(5)
+    wt = threading.Thread(target=run, args=("W",), name="W", daemon=True)
+    wt.start()
+    while calls[0] == 0:
+        threading.Event().wait(0.005)
+    gates[0].set()
+    while calls[0] < 2:
+        threading.Event().wait(0.005)
+    gates[1].set()
+    wt.join(5)
+    lt.join(5)
+    assert got.get("W") == "LEDGER_UNAVAILABLE" and n[0] == 2, (got, n)
