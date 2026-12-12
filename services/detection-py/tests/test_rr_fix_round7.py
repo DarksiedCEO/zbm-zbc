@@ -213,7 +213,7 @@ def test_r7a_the_watchdog_tracks_the_tls_stream_after_start_tls(tls):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(L._Watchdog, "track", track)
         assert led.read_events(None, 10) == []
-    assert seen == ["socket", "SSLSocket"]
+    assert seen == ["socket", "socket", "SSLSocket"]                # the dup, the plain socket, then the TLS socket
 
 
 # ---- R7b (C5): a cut that fails is recorded, never silent --------------------------------------------------------
@@ -302,13 +302,15 @@ class _SlowFirst:
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    return World(tmp_path, monkeypatch)
+    w = World(tmp_path, monkeypatch)
+    w.set_catalog(w.pre)
+    return w
 
 
 def test_r7c_two_cold_requests_for_one_existing_plan_both_find_it_20_trials(world):
     fid = world.finding(DEAD)
     plan = world.plan(fid, OPT_A).json()["plan"]
-    assert world.approve(plan).status_code == 200
+    assert world.approve(plan).status_code == 201
     base = world.ledger
     codes: list = []
     for _ in range(20):

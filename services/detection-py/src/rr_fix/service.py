@@ -255,10 +255,17 @@ class FixPlanService:
         if st is not None:
             return st
         self._catch_up()
+        # Pending first, then the clients (AEGIS rt-splitsecond sx1, Dec 11 2026): the catch-up read is off the locks,
+        # so a concurrent first request may have created this client and drained its pending events meanwhile. _drain
+        # pops pending entries only for a client _client already created, so a client absent from both is unknown.
         with self._sync_lock:
             known = client_id in self._pending
         if not known:
-            raise FixError("PLAN_NOT_FOUND")
+            with self._guard:
+                st = self._clients.get(client_id)
+            if st is None:
+                raise FixError("PLAN_NOT_FOUND")
+            return st
         return self._client(client_id)
 
     def _reserve(self, st: S.Client) -> None:

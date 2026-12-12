@@ -18,9 +18,12 @@ fails, so no store can be read (fail closed).
 Every call (``record``, ``read_events``) has ONE overall deadline across its tries, 10 s by default (AEGIS
 rt-blackout, Dec 11 2026): httpx's timeout is per operation, so a ledger that dripped its answer one byte every 2 s
 held a call for as long as it liked. Each try gets the per-operation timeout or what is left of the deadline, whichever
-is less, and at the deadline a watchdog shuts the try's socket down whatever it is doing (connecting, sending, reading
-headers or body). A call cut at its deadline fails like an unreachable ledger (``LedgerNotRecorded`` /
-``LedgerUnreadable``). The request bytes are unchanged.
+is less, and at the deadline a watchdog shuts the try's connection down whatever it is doing once it is connected
+(sending, the TLS handshake, reading headers or body; over http and https). A call cut at its deadline fails like an
+unreachable ledger (``LedgerNotRecorded`` / ``LedgerUnreadable``). The request bytes are unchanged. Not bounded by the
+deadline: resolving the ledger's host name (the system resolver, before any socket exists); a host name stuck in DNS
+holds a try for as long as the resolver takes. Configure the ledger URL with an IP address or a name the resolver
+answers locally.
 """
 
 from __future__ import annotations
@@ -76,21 +79,30 @@ def _check(event_id: str, event_type: str, subject_id: str, summary: str) -> Non
         raise LedgerNotRecorded("ledger event fails the contract")
 
 
-def _shut(sock: socket.socket) -> None:
+def _shut(sock) -> bool:
+    """Shut ``sock`` down for both directions; False when it could not be (closed, detached by an ssl wrap)."""
     try:
         sock.shutdown(socket.SHUT_RDWR)
     except OSError:
-        pass
+        return False
+    return True
 
 
 class _Watchdog:
-    """One try's deadline: after ``seconds`` it shuts down every socket the try opened, and any socket the try opens
-    later (a connect that completes after the deadline). ``trace`` is httpcore's trace extension (it reports each
-    TCP connection's stream); ``expired`` tells the body reader to stop. ``cancel`` when the try is over."""
+    """One try's deadline: after ``seconds`` it shuts down every connection the try opened, and any connection the try
+    opens later (a connect that completes after the deadline). ``trace`` is httpcore's trace extension: it reports each
+    TCP connection's socket and, for https, the TLS socket start_tls wraps it in. ssl's wrap_socket DETACHES the plain
+    socket object (AEGIS rt-blackout bx1, Dec 11 2026), so the watchdog keeps its own duplicate of the connection's file
+    descriptor (shutdown acts on the connection, not on one descriptor): the cut reaches the connection during the TLS
+    handshake and after it. A connection none of whose handles could be shut down is closed instead (best effort) and
+    recorded in ``cut_failed``. ``expired`` tells the body reader to stop. ``cancel`` when the try is over: it closes
+    the duplicates."""
 
     def __init__(self, seconds: float) -> None:
         self.expired = threading.Event()
-        self._socks: list[socket.socket] = []
+        self.cut_failed = False
+        self._socks: list = []
+        self._dups: list[socket.socket] = []
         self._lock = threading.Lock()
         self._timer = threading.Timer(seconds, self.expire)
         self._timer.daemon = True                  # a pending watchdog never keeps the process alive
@@ -100,26 +112,45 @@ class _Watchdog:
 
     def cancel(self) -> None:
         self._timer.cancel()
+        with self._lock:
+            dups = list(self._dups)
+        for dup in dups:
+            dup.close()
 
-    def track(self, sock: socket.socket) -> None:
+    def track(self, sock) -> None:
         with self._lock:
             self._socks.append(sock)
             late = self.expired.is_set()
         if late:
-            _shut(sock)
+            self._cut([sock])
+
+    def _cut(self, socks: list) -> None:
+        if socks and not any([_shut(s) for s in socks]):
+            self.cut_failed = True
+            for s in socks:
+                try:
+                    s.close()
+                except OSError:
+                    pass
 
     def expire(self) -> None:
         with self._lock:
             self.expired.set()
             socks = list(self._socks)
-        for sock in socks:
-            _shut(sock)
+        self._cut(socks)
 
     def trace(self, event: str, info: dict) -> None:
-        if event == "connection.connect_tcp.complete" and info.get("return_value") is not None:
+        if event in ("connection.connect_tcp.complete", "connection.start_tls.complete") \
+                and info.get("return_value") is not None:
             sock = info["return_value"].get_extra_info("socket")
-            if sock is not None:
-                self.track(sock)
+            if sock is None:
+                return
+            if event == "connection.connect_tcp.complete":
+                dup = sock.dup()               # survives the ssl wrap that detaches ``sock``
+                with self._lock:
+                    self._dups.append(dup)
+                self.track(dup)
+            self.track(sock)
 
 
 class HttpLedger:
