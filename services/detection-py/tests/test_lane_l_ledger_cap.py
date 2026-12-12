@@ -772,3 +772,36 @@ def test_a_negative_capped_figure_is_refused_by_the_guard_itself():
     (_key, eid, display, ep), = cl.episodes(uses, as_of=as_of)
     with pytest.raises(ValueError, match="whole number of cents"):
         cl.capped_finding("acme", eid, display, ep, -1)
+
+
+def test_the_summary_takes_24_digit_cents_and_refuses_25_or_a_leading_zero():
+    head = "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 "
+    assert cc.Claim.parse(head + "9" * 24 + " " + "1" + "0" * 23).rec_cents == 10 ** 24 - 1
+    assert cc.Claim.parse(head + "0 0").cents == 0 and cc.Claim.parse(head + "10 1").rec_cents == 10
+    for bad in ("1" + "0" * 24 + " 1", "1 " + "1" + "0" * 24, "01 1", "1 01"):
+        with pytest.raises(ValueError):
+            cc.Claim.parse(head + bad)
+
+
+def test_a_claim_already_on_the_ledger_does_not_stop_a_new_one_after_it():
+    """Two codes: the first's claim is on the ledger from an earlier read; the second's must still be recorded."""
+    uses, as_of = _surge_uses()
+    a = [u.model_copy(update={"code": "AAA", "order_id": "a" + u.order_id}) for u in uses]
+    b = [u.model_copy(update={"code": "BBB", "order_id": "b" + u.order_id}) for u in uses]
+    led = MemoryLedger()
+    book = cc.ClaimBook(led)
+    book.report(a, client_id="acme", as_of=as_of)
+    out = book.report(a + b, client_id="acme", as_of=as_of)
+    assert len(led.entries) == 2 and [f.recoverable_value is not None for f in out] == [True, True]
+
+
+def test_an_effective_figure_never_goes_below_zero_when_others_claim_more_than_recorded():
+    led = MemoryLedger()
+    d = DAY0.date()
+    big = cc.Claim(scope="0" * 40, finding_id="rrf1-" + "1" * 40, lo=d, hi=d, rec_cents=900, cents=900)
+    small = cc.Claim(scope="0" * 40, finding_id="rrf1-" + "2" * 40, lo=d, hi=d, rec_cents=100, cents=50)
+    for c in (big, small):
+        led.record(c.event_id(), cc.EVENT_TYPE, c.finding_id, c.payload(), c.summary())
+    book = cc.ClaimBook(led)
+    book.sync()
+    assert book.effective(big.event_id()) == 900 and book.effective(small.event_id()) == 0
