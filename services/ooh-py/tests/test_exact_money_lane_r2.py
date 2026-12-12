@@ -191,3 +191,43 @@ def test_a_purchase_funded_to_the_exact_cent_is_authorized(h):
     ctx.update(approval_id=c["client_approval"]["approval_id"], terms_id=c["commercial"]["terms_id"])
     a = h.ok(h.authorize(ctx), 201)
     assert a["authorization_id"]
+
+
+def test_r076_the_gate_counts_every_other_open_vendor_commitment(h):
+    """Gate rule (round 3, red team R076, class C8): the submit-time funds gate adds every OTHER open commitment on
+    the campaign to this order's amount. Funded 6000.00, this order 5000.00, another ACCEPTED order 1500.00:
+    6500.00 > 6000.00 received, so the submit is refused FUNDS_INSUFFICIENT. The other order is injected into the
+    in-memory records (as in probe p70); the API path to it is noted in the round-3 report."""
+    h.tenant("acme")
+    ctx = h.authorized()
+    svc = h.svc
+    c = svc.campaigns[ctx["cid"]]
+    assert svc.exposure(c)["client_funds_received"] == "6000.00"
+    other = dict(svc.authorizations[ctx["aid"]])
+    other.update(authorization_id="auth-other-r076", authorized_amount="1500.00", submission_state="ACCEPTED",
+                 status="AUTHORIZED", exact_quote_refs=[], inventory_ids=[])
+    svc.authorizations[other["authorization_id"]] = other
+    c["authorization_ids"].append(other["authorization_id"])
+    h.refused(h.submit(ctx), 409, "FUNDS_INSUFFICIENT")
+    assert svc.authorizations[ctx["aid"]]["submission_state"] not in P.SUBMISSION_OPEN
+
+
+def test_x075_reconfirmation_at_exactly_the_approved_amount_is_accepted(h):
+    """Reconfirm boundary (round 3, red team X075): cleared funds minus vendor commitment EQUAL to the approved amount
+    cover it in full; the campaign moves to FUNDS_VERIFIED, never FUNDS_INSUFFICIENT."""
+    from helpers import rid
+    h.tenant("acme")
+    ctx = h.funded()
+    for to, andre in (("CHANGE_REQUESTED", True), ("PLAN_DRAFTED", False), ("PLAN_APPROVED", True),
+                      ("AVAILS_REQUESTED", False), ("QUOTES_VALIDATED", False), ("PROPOSAL_SENT", True)):
+        h.ok(h.go("acme", ctx["cid"], to, andre=andre))
+    h.ok(h.approve(ctx))
+    c = h.view("acme", ctx["cid"])
+    x = h.svc.exposure(h.svc.campaigns[ctx["cid"]])
+    assert x["client_funds_received"] == ctx["sell"] == c["client_approval"]["amount"] == "6000.00"
+    assert Decimal(x["vendor_commitment"]) == 0
+    c = h.ok(h.post(f"/tenants/acme/campaigns/{ctx['cid']}/funds-reconfirmations",
+                    {"request_id": rid(), "expected_version": c["version"], "approved_amount": ctx["sell"],
+                     "currency": "USD"}, andre=True))
+    assert c["state"] == "FUNDS_VERIFIED"
+    assert c["history"][-1]["reason"] == "CLEARED_FUNDS_RECONFIRMED"
