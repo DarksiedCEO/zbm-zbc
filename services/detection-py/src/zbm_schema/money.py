@@ -253,11 +253,11 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 # digits), whose start and end are kept; a malformed number (text that is not JSON only), skipped; or the end of
 # the text. No match ever fails mid-text (no retry, no backtracking: every repeat is possessive), so the body is read
 # once (a string with an escape, or a number that turns out suspect, twice). The scan stops after max_suspect + 1
-# suspect numbers. Extra memory: an array of 2 offsets per suspect number, at most max_suspect + 1 of them; the body
+# suspect numbers. Extra memory: 2 offsets per suspect number, at most max_suspect + 1 of them; the body
 # is never copied, split, joined or decoded, and no match text is taken. No fast path, no fallback, no heuristic.
 #
 # Each suspect number is then checked in place from its offsets (`_exact_token`: its parts are read again with one C
-# match, then leading and trailing zeros are skipped in place, at most 18 significant digits are copied, and the
+# match, then leading and trailing zeros are skipped in place, at most 17 significant digits are copied, and the
 # exponent is read only if it has at most _MAX_EXPONENT_DIGITS digits), so a 36 MB number costs a few C scans,
 # never a 36 MB Decimal.
 #
@@ -266,11 +266,11 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 # api.MAX_SUSPECT_NUMBERS = request_limits.max_number_values); one more is refused (SuspectNumberLimitError, a coded
 # 422) before any of them is checked.
 
-# A number token's parts, captured: (1) sign, (2) integer digits, (3) fraction digits, (4) exponent sign, (5) exponent
-# digits. The trailing conditional makes it SUSPECT only: it needs an exponent, or a fraction ending a run of 17+
-# digits-or-point characters (16+ digits; the character before a JSON number is never a digit or a point).
-_NUMBER_PARTS = r"(-?+)([0-9]++)(?:\.([0-9]++))?+(?:[eE]([+\-]?+)([0-9]++))?+"
-_SUSPECT_PARTS = _NUMBER_PARTS + r"(?(5)|(?(3)(?<=[0-9.]{17})|(?!)))"
+# A number token's parts, captured by name: sign, integer digits, fraction digits, exponent digits. The trailing
+# conditional makes it SUSPECT only: it needs an exponent, or a fraction ending a run of 17+ digits-or-point
+# characters (16+ digits; the character before a JSON number is never a digit or a point).
+_NUMBER_PARTS = r"(?P<sign>-?+)(?P<int>[0-9]++)(?:\.(?P<frac>[0-9]++))?+(?:[eE][+\-]?+(?P<exp>[0-9]++))?+"
+_SUSPECT_PARTS = _NUMBER_PARTS + r"(?(exp)|(?(frac)(?<=[0-9.]{17})|(?!)))"
 
 
 def _scanner(top: str) -> str:
@@ -290,7 +290,7 @@ def _scanner(top: str) -> str:
         rf"-(?![0-9]){gap}*+",                                                        # a minus sign alone
     ))
     malformed = r"-?+[0-9]++(?:\.[0-9]*+)?+(?:[eE][+\-]?+[0-9]*+)?+"
-    return rf"(?:{skip})*+(?:{_SUSPECT_PARTS}|{malformed}|[\s\S]|\Z)"
+    return rf"(?:{skip})*+(?:(?P<suspect>{_SUSPECT_PARTS})|{malformed}|[\s\S]|\Z)"
 
 
 _SCAN_TEXT = re.compile(_scanner(r"\U0010ffff"))
@@ -336,62 +336,52 @@ def _inexact() -> InexactNumberError:
                               "it would be silently changed, so it is refused")
 
 
-def _parts(m) -> tuple:
-    """The 7 offsets _exact_number reads from a match of _NUMBER_PARTS / _SUSPECT_PARTS / the scanner."""
-    return (m.end(1) - m.start(1), m.start(2), m.end(2), m.start(3), m.end(3), m.end(4) - m.start(4), m.start(5))
-
-
-def _exact_number(raw, negative: int, i0: int, i1: int, f0: int, f1: int, exp_signed: int, e0: int,
-                  e1: int) -> float:
-    """The double of a JSON number token given by its parts in `raw` (sign length, integer digits [i0, i1), fraction
-    digits [f0, f1) or -1, exponent sign length, exponent digits [e0, e1) or -1), or InexactNumberError if the double
-    is not exactly the token's decimal value. Bounded work and memory whatever the token's length: only offsets and at
-    most _SIGNIFICANT_DIGITS + 1 digits are copied, and no Decimal or int is built from more than that."""
+def _exact_number(raw, m) -> float:
+    """The double of the JSON number token matched by `m` (a match of _NUMBER_PARTS on `raw`), or InexactNumberError if
+    the double is not exactly the token's decimal value. Bounded work and memory whatever the token's length: only
+    offsets and at most _SIGNIFICANT_DIGITS digits are copied, and no Decimal or int is built from more than that.
+    An absent part has the span (-1, -1), on which every search finds nothing."""
     nonzero = _NONZERO_TEXT if isinstance(raw, str) else _NONZERO_BYTES
+    i1 = m.end("int")
+    f0, f1 = m.span("frac")
+    e0, e1 = m.span("exp")
     exponent = 0
-    if e0 >= 0:
-        lead = nonzero.search(raw, e0, e1)
-        if lead is not None:
-            if e1 - lead.start() > _MAX_EXPONENT_DIGITS:
-                raise _inexact()
-            exponent = int(raw[lead.start():e1])
-            if exp_signed and raw[e0 - 1:e0] in ("-", b"-"):
-                exponent = -exponent
-    first = nonzero.search(raw, i0, i1) or (nonzero.search(raw, f0, f1) if f0 >= 0 else None)
+    lead = nonzero.search(raw, e0, e1)                    # the exponent's first non-zero digit
+    if lead is not None:
+        if e1 - lead.start() > _MAX_EXPONENT_DIGITS:
+            raise _inexact()
+        exponent = int(raw[lead.start():e1])
+        if raw[e0 - 1:e0] in ("-", b"-"):
+            exponent = -exponent
+    first = nonzero.search(raw, m.start(), i1) or nonzero.search(raw, f0, f1)
     if first is None:                                     # every digit is zero: exactly +/-0.0
-        return -0.0 if negative else 0.0
-    take = _SIGNIFICANT_DIGITS + 1
+        return -0.0 if m.group("sign") else 0.0
+    take = _SIGNIFICANT_DIGITS
     s = first.start()
-    rest = []
     if s < i1:                                            # the first significant digit is in the integer part
         a = min(i1, s + take)
         digits = raw[s:a]
-        rest.append((a, i1))
         place = i1 - a                                    # power of ten of the last digit taken
-        if f0 >= 0:
-            b = min(f1, f0 + take - (a - s))
-            if b > f0:
-                digits += raw[f0:b]
-                place = f0 - b
-            rest.append((b, f1))
+        b = min(f1, f0 + take - (a - s))                  # no fraction: f0 = f1 = -1, so b = -1
+        if b > f0:
+            digits += raw[f0:b]
+            place = f0 - b
+        rest = ((a, i1), (b, f1))
     else:                                                 # in the fraction
         b = min(f1, s + take)
         digits = raw[s:b]
-        rest.append((b, f1))
         place = f0 - b
-    if any(lo < hi and nonzero.search(raw, lo, hi) for lo, hi in rest):
-        raise _inexact()                                  # more than take significant digits: no double has them
+        rest = ((b, f1),)
+    if any(nonzero.search(raw, lo, hi) for lo, hi in rest):
+        raise _inexact()                                  # more than 17 significant digits: no double's repr has them
     if not isinstance(digits, str):
         digits = digits.decode("ascii")
     kept = digits.rstrip("0")
-    place += len(digits) - len(kept)
-    if len(kept) > _SIGNIFICANT_DIGITS:                   # a double's shortest repr has at most 17
-        raise _inexact()
-    canonical = f"{'-' if negative else ''}{kept}E{place + exponent}"   # same exact value as the token
-    try:
+    canonical = f"{'-' if m.group('sign') else ''}{kept}E{place + len(digits) - len(kept) + exponent}"
+    try:                                                  # canonical has the token's exact value, in <= 17 digits
         value = float(canonical)
         exact = math.isfinite(value) and Decimal(repr(value)) == Decimal(canonical)  # both constructions are exact
-    except (ArithmeticError, ValueError):
+    except (ArithmeticError, ValueError):                 # never expected (bounded digits and exponent): refuse
         exact = False
     if not exact:
         raise _inexact()
@@ -403,13 +393,16 @@ def _exact_token(raw, start: int, end: int) -> float:
     m = (_TOKEN_TEXT if isinstance(raw, str) else _TOKEN_BYTES).fullmatch(raw, start, end)
     if m is None:
         raise _inexact()
-    return _exact_number(raw, *_parts(m), m.end(5))
+    return _exact_number(raw, m)
 
 
 def _exact_json_float(token: str) -> float:
     """json.loads parse_float form of the check (probes and tests use it): the double of the JSON number `token`, or
     InexactNumberError."""
-    return _exact_token(token, 0, len(token))
+    m = _TOKEN_TEXT.fullmatch(token)
+    if m is None:
+        raise _inexact()
+    return _exact_number(token, m)
 
 
 def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT_NUMBERS,
@@ -424,21 +417,21 @@ def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT
         scan = _SCAN_BYTES
     else:
         return
-    found = array("q")                                  # start and end of each suspect number, nothing else
+    starts, ends = array("q"), array("q")              # where each suspect number starts and ends, nothing else
     for m in scan.finditer(raw):
-        start = m.start(1)
+        start = m.start("suspect")
         if start >= 0:                                   # the match ended at a suspect number (it ends the match)
-            found.append(start)
-            found.append(m.end())
-            if len(found) > 2 * max_suspect:
+            starts.append(start)
+            ends.append(m.end())
+            if len(starts) > max_suspect:
                 break
     try:
-        if len(found) > 2 * max_suspect:
+        if len(starts) > max_suspect:
             raise SuspectNumberLimitError(
                 f"the body holds more than {max_suspect} numbers with a fraction or exponent and an exponent or 16+ "
                 "digits, more than any valid request; refused without checking them")
-        for k in range(0, len(found), 2):
-            _exact_token(raw, found[k], found[k + 1])
+        for start, end in zip(starts, ends):
+            _exact_token(raw, start, end)
     except InexactNumberError:
         if not known_json:
             try:

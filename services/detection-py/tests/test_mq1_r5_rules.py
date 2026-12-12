@@ -441,3 +441,94 @@ def test_e2e_every_orders_route_keeps_exact_rates_and_refuses_cut_or_string_ones
         r = client.post(route, content=_orders_body(rate, field), headers=AUTH)
         assert r.status_code == 422 and r.json()["detail"][0]["type"], (rate, r.status_code, r.text[:200])
         assert rate.strip('"') not in r.text
+
+
+# ---- X: the exact check itself, token by token (rules the differential cannot reach often enough) -----------------
+@pytest.mark.parametrize("tok,want", [
+    ("12.5", 12.5), ("-12.5", -12.5), ("1.5e-3", 0.0015), ("1.5E+3", 1500.0), ("2e-308", 2e-308),
+    ("100000000000000000000.0", 1e20), ("0.000000000000000000000000000000000001e36", 1.0),
+    ("0.30000000000000004", 0.1 + 0.2), ("33333333333333336e-15", 33.333333333333336),
+    ("1e-0000000000001", 0.1), ("1e0000000000", 1.0), ("0e-999999999", 0.0), ("5e-324", 5e-324),
+])
+def test_x_an_exact_token_returns_its_double(tok, want):
+    for raw in (tok, tok.encode()):
+        got = zm._exact_token(raw, 0, len(raw))
+        assert got == want and type(got) is float, (raw, got)
+    assert zm._exact_json_float(tok) == want
+
+
+def test_x_a_zero_keeps_its_sign():
+    assert math.copysign(1, zm._exact_json_float("-0.0e5")) == -1
+    assert math.copysign(1, zm._exact_json_float("0e0")) == 1 and zm._exact_json_float("0.000") == 0.0
+
+
+@pytest.mark.parametrize("tok", [
+    "1000000000000000000005.0",        # an 18th+ significant digit in the integer part
+    "0.50000000000000000001",          # ... in the fraction
+    "12345678901234567.05",            # ... just across the point
+    "123456789012345670000000001e-5",  # ... integer part only, with an exponent
+    "2e+308", "1e400", "-1e-400",      # out of a double's range
+    "0e-1000000000",                   # an exponent of 10 digits
+    "0.12345678901234567891",
+])
+def test_x_an_inexact_token_is_refused(tok):
+    for raw in (tok, tok.encode()):
+        with pytest.raises(zm.InexactNumberError):
+            zm._exact_token(raw, 0, len(raw))
+
+
+@pytest.mark.parametrize("tok", ["abc", "1.5x", "", "-", "1.", "e5"])
+def test_x_text_that_is_not_one_number_is_refused_not_crashed(tok):
+    with pytest.raises(zm.InexactNumberError):
+        zm._exact_json_float(tok)
+    with pytest.raises(zm.InexactNumberError):
+        zm._exact_token(tok.encode(), 0, len(tok))
+
+
+def test_x_a_failing_float_or_decimal_construction_is_a_refusal(monkeypatch):
+    from decimal import InvalidOperation
+
+    def broken(*a, **k):
+        raise InvalidOperation("planted")
+    monkeypatch.setattr(zm, "Decimal", broken)
+    with pytest.raises(zm.InexactNumberError):
+        zm.refuse_inexact_json_numbers(b'[1.5e5]', 10, True)
+
+
+def test_x_every_suspect_number_is_checked_not_just_the_first():
+    for raw in ('[1.5e1, 2.5e1, 49.9999999999999999]', b'{"a": 1.5e1, "b": [2.5e1, 1e400]}'):
+        with pytest.raises(zm.InexactNumberError):
+            zm.refuse_inexact_json_numbers(raw, 3, True)
+
+
+class _CountingScan:
+    def __init__(self, real):
+        self.real, self.suspects = real, 0
+
+    def finditer(self, raw):
+        for m in self.real.finditer(raw):
+            self.suspects += m.start("suspect") >= 0
+            yield m
+
+
+def test_x_the_scan_stops_at_cap_plus_one_suspect_numbers(monkeypatch):
+    counter = _CountingScan(zm._SCAN_BYTES)
+    monkeypatch.setattr(zm, "_SCAN_BYTES", counter)
+    with pytest.raises(zm.SuspectNumberLimitError):
+        zm.refuse_inexact_json_numbers(b"[" + b", ".join([b"1.5e1"] * 50) + b"]", 3, True)
+    assert counter.suspects == 4
+
+
+@pytest.mark.parametrize("value,ok", [(0, True), (100, True), (12.5, True), (-0.5, False), (100.5, False),
+                                      (float("nan"), False), (float("inf"), False), (True, False), ("12.5", False)])
+def test_x_exact_rate_bounds_and_strictness(value, ok):
+    for model, base, name in ((DiscountApplication, {"code": "X"}, "percent_off"),
+                              (AffiliateAttribution, _MINIMAL[AffiliateAttribution], "commission_rate_percent")):
+        if ok:
+            assert getattr(model.model_validate({**base, name: value}), name) == value
+        else:
+            with pytest.raises(ValidationError):
+                model.model_validate({**base, name: value})
+    for text in ("NaN", "Infinity", "-0.5", "100.5"):
+        with pytest.raises(ValidationError):
+            DiscountApplication.model_validate_json('{"code": "X", "percent_off": %s}' % text)
