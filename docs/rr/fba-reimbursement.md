@@ -59,9 +59,11 @@ counted once (`left_out.duplicate_row`) and does not make the report unusable.
 **Re-keyed rows** (red team Dec 11, C8; rt-revenant `rekeyed_p3.py`, round 3 R2-DUP-REKEYED-ADJ): two rows alike in
 every money-relevant cell but the record id (FNSKU and SKU compared under the one SKU key) may be one event that an
 export or converter re-keyed; the file cannot tell. A row that can only **add** to a figure counts once:
-- a lost or damaged inventory adjustment (same date, FNSKU, SKU, units, kind): the copy is counted
+- a lost or damaged inventory adjustment (same UTC date, FNSKU, units, kind; the SKU and time of day are not
+  compared, and the copy kept never depends on row order): the copy is counted
   `inventory_adjustments.left_out.possible_duplicate_loss` and not added to P1's units;
-- a reimbursement as a P3 entity (same date, FNSKU, SKU, order, cash and inventory units, amount, currency): the
+- a reimbursement as a P3 entity (same UTC date whatever the time of day, FNSKU, SKU, order, cash and inventory
+  units, amount, currency, reversed id): the
   copies give at most **one** P3 figure, the lowest any copy supports, under that copy's id (none when any copy
   supports none); the others are counted `reimbursements.left_out.possible_duplicate_reimbursement`, and the
   finding's text says so.
