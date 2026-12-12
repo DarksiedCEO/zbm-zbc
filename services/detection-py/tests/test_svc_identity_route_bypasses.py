@@ -158,3 +158,87 @@ def test_e2_curl_form_that_cannot_be_classified_is_refused(flags):
 def test_e2_det_hdr_command_that_is_not_a_plain_curl_is_refused():
     with pytest.raises(R.Underivable):
         R.derive_operator_calls(f"```bash\nsudo curl -sS -H @$HOME/zbm/det.hdr {URL}\n```\n")
+
+
+# --- C7: each new guard has a planted twin -------------------------------------------------------------------------
+
+
+def test_lexer_keeps_strings_and_drops_comments():
+    src = 'package x\n\nvar a = "http://h/agents/x" // "/stores/sync" is a comment\n/* "/fixtures/orders" */\n' \
+          'var b = `/raw/` + "/cat"\nvar r = \'"\'\n'
+    assert R.go_string_constants(src) == ["http://h/agents/x", "/raw//cat"]
+    assert "/stores/sync" not in R._strip_go_comments(src) and '"http://h/agents/x"' in R._strip_go_comments(src)
+    with pytest.raises(R.Underivable):
+        R.go_lex('package x\nvar a = "/open\n')
+    with pytest.raises(R.Underivable):
+        R.go_lex("package x\n/* never closed\n")
+
+
+def test_raw_string_route_outside_a_call_site_refuses(tmp_path):
+    (tmp_path / "a.go").write_text("package x\n\nvar p = `/agents/coupon-leaks/detect`\n", encoding="utf-8")
+    assert R.stray_detection_literals(tmp_path, set()) == ["a.go: /agents/coupon-leaks/detect"]
+
+
+def test_split_literal_route_outside_a_call_site_refuses(tmp_path):
+    (tmp_path / "a.go").write_text('package x\n\nvar p = "/agents/" + "coupon-leaks/detect"\n', encoding="utf-8")
+    assert R.stray_detection_literals(tmp_path, set()) == ["a.go: /agents/coupon-leaks/detect"]
+
+
+def test_route_fragment_outside_a_call_site_refuses(tmp_path):
+    # Inverted guard: a fragment ("/agents/" + name) matches no template, but it is route-shaped and unaccounted.
+    (tmp_path / "a.go").write_text('package x\n\nfunc f(n string) string { return "/agents/" + n }\n',
+                                   encoding="utf-8")
+    assert R.stray_detection_literals(tmp_path, set()) == ["a.go: /agents/"]
+
+
+def test_not_detection_calls_excuse_only_their_own_file(tmp_path):
+    (tmp_path / "cmd/orchestrator").mkdir(parents=True)
+    (tmp_path / "cmd/orchestrator/main.go").write_text('package main\n\nvar h = "/health"\n', encoding="utf-8")
+    (tmp_path / "other.go").write_text('package x\n\nvar h = "/health"\n', encoding="utf-8")
+    assert R.stray_detection_literals(tmp_path, set()) == ["other.go: /health"]
+
+
+GO_HEAD = '''package client
+
+func (c *DetectionClient) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
+	_, _ = c.httpClient.Do(req)
+	return err
+}
+'''
+
+
+@pytest.mark.parametrize("tail", [
+    # a transport used as a method value
+    'func F(c *DetectionClient) { f := c.doJSON; _ = f }\n',
+    # a transport call outside any top-level func this check reads (package-level func literal)
+    'var g = func(c *DetectionClient) error {\n'
+    '\treturn c.doJSON(nil, http.MethodPost, "/agents/x/detect", nil, nil)\n}\n',
+    # a package-level helper whose route is not a constant
+    'func H(c *DetectionClient, p string) error {\n\treturn c.doJSON(nil, http.MethodPost, p, nil, nil)\n}\n',
+])
+def test_unreadable_transport_use_refuses(tail):
+    with pytest.raises(R.Underivable):
+        R.derive_go_calls({"x.go": GO_HEAD + "\n" + tail})
+
+
+def test_package_level_helper_call_is_derived():
+    tail = 'func H(c *DetectionClient) error {\n' \
+           '\treturn c.doJSON(nil, http.MethodPost, "/agents/a"+"/detect", nil, nil)\n}\n'
+    assert R.derive_go_calls({"x.go": GO_HEAD + "\n" + tail}) == {("POST", "/agents/a/detect")}
+
+
+def test_ledger_site_must_be_l_base_to_a_ledger_route():
+    ok = 'func (l *LedgerClient) H(ctx context.Context) error {\n' \
+         '\treturn l.base.doJSON(ctx, http.MethodGet, "/ledger/head", nil, nil)\n}\n'
+    assert R.derive_go_calls({"x.go": GO_HEAD + "\n" + ok}) == set()
+    for bad in (ok.replace("/ledger/head", "/agents/x/detect"), ok.replace("l.base.doJSON", "l.det.doJSON")):
+        with pytest.raises(R.Underivable):
+            R.derive_go_calls({"x.go": GO_HEAD + "\n" + bad})
+
+
+def test_unclosed_fence_and_indented_fence():
+    with pytest.raises(R.Underivable):
+        R.derive_operator_calls(f"```bash\ncurl -sS -H @$HOME/zbm/det.hdr {URL}\n")
+    md = f"1. step:\n\n    ```sh\n    curl -sS -X POST -H @$HOME/zbm/det.hdr \\\n      {URL}\n    ```\n"
+    assert R.derive_operator_calls(md) == {("POST", "/revenue-recovery/recheck")}
