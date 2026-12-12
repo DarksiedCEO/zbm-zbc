@@ -207,9 +207,13 @@ func putFixEvent(led *memLedger, client, eventID, eventType, summary string) {
 	led.byEvent[eventID] = led.push(e)
 }
 
-func putApplied(led *memLedger, client, planID string) {
+func putApplied(led *memLedger, client, planID string) { putAppliedKind(led, client, planID, "fix") }
+
+// putAppliedKind writes the applied record with the plan's kind, as detection-py rr_fix/service.py does
+// (kind=entry.plan['kind']): an undo plan's applied record says kind=undo.
+func putAppliedKind(led *memLedger, client, planID, kind string) {
 	putFixEvent(led, client, "rrx."+planID+".applied", "rr_fix_plan_applied_by_human",
-		"rrx1 applied by human client="+client+" plan="+planID+" kind=fix by=op-andre at=2026-12-09T07:00:00Z steps=1")
+		"rrx1 applied by human client="+client+" plan="+planID+" kind="+kind+" by=op-andre at=2026-12-09T07:00:00Z steps=1")
 }
 
 type rcRig struct {
@@ -346,7 +350,11 @@ func TestRecheckRun_EveryAppliedFixIsRecheckedOnTheCurrentSnapshotAndRecorded(t 
 	rig.front.plans[pNoFinding] = [2]any{200, planView(rcClient, pNoFinding, other, "fix", "applied", true)}
 	putFixEvent(rig.led, rcClient, "rrx."+pFixed+".created", "rr_fix_plan_created", "rrx1 fix planned")
 	for _, p := range []string{pFixed, pUndone, pUndo, pNoFinding} {
-		putApplied(rig.led, rcClient, p)
+		kind := "fix"
+		if p == pUndo { // Wiring-7: an undo is final only when the ledger's applied record says so too
+			kind = "undo"
+		}
+		putAppliedKind(rig.led, rcClient, p, kind)
 	}
 	putApplied(rig.led, "other-client", planIDOf("x")) // another tenant's: never read
 	putFixEvent(rig.led, rcClient, "rrx."+planIDOf("y")+".applied", "rr_fix_plan_approved", "rrx1 approved")

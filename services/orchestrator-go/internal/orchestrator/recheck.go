@@ -134,6 +134,10 @@ type recheckInputs struct {
 	findings map[string]client.Finding // finding_id -> the finding the caller sent
 	recorded map[string]map[string]bool
 	snap     client.RecheckSnapshot
+	// ledgerUndo: plans whose own applied record on the ledger says kind=undo. A detection-py view of kind "undo"
+	// is final (not_a_fix_plan) only for these; for any other plan it is one answer against the ledger's own
+	// record, so it is out of contract and decided again on the next run (rt-gremlin undo parking).
+	ledgerUndo map[string]bool
 }
 
 // RunRecheck re-checks every fix applied for req.ClientID (see the package comment above for every source).
@@ -180,7 +184,7 @@ func (o *Orchestrator) RunRecheck(ctx context.Context, req RecheckRunRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	in.recorded = view.recorded
+	in.recorded, in.ledgerUndo = view.recorded, view.undoKind
 	res := &RecheckRunResult{RunID: runID, ClientID: in.tenant, SnapshotID: snap.SnapshotID,
 		SnapshotTakenAt: snap.TakenAt, AppliedFixes: len(view.plans), Items: []RecheckItem{}}
 	w := &runWriter{o: o, res: res}
@@ -239,8 +243,10 @@ const recheckVerifyWorkers = 8
 // a fix leaves the serial first phase for good once ANY outcome of it is recorded on this snapshot (a skip or a
 // refusal included, not only `rechecked`):
 //
-//  0. a fix recorded `not_a_fix_plan` is final with no read: a Lane B plan id is the hash of the plan body, kind
-//     included (detection-py rr_fix/plan.py), so an undo plan's id never names a fix plan;
+//  0. a fix recorded `not_a_fix_plan` whose own applied record on the ledger also says kind=undo is final with no
+//     read: a Lane B plan id is the hash of the plan body, kind included (detection-py rr_fix/plan.py), so an undo
+//     plan's id never names a fix plan. A `not_a_fix_plan` for a plan the ledger records as anything else is read
+//     again in phase 2 (one detection-py answer never parks a fix the ledger calls a fix);
 //  1. fixes with no outcome recorded on this snapshot go first, one at a time, in ledger order, each fully decided
 //     (plan read, re-check, item written): a re-run always reaches the fixes the earlier runs did not, and whatever a
 //     run records there never comes back to this phase;
@@ -271,7 +277,7 @@ func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *
 		switch {
 		case !ok:
 			pending = append(pending, pid)
-		case r.undoPlan != nil:
+		case r.undoPlan != nil && view.undoKind[pid]: // final only when the ledger's applied record is an undo too
 			recordedBefore++
 			accept(pid, r.undoPlan.item, r.undoPlan.event)
 		default:
@@ -551,7 +557,7 @@ type recordedItem struct {
 // recordedFix is every outcome earlier runs recorded for one fix on this snapshot (W2-3: each outcome is one event).
 type recordedFix struct {
 	rechecked *recordedItem        // the latest `rechecked` outcome: honoured while the fix is still applied (W2-5)
-	undoPlan  *recordedItem        // a `not_a_fix_plan` outcome: final (a plan id commits to its kind)
+	undoPlan  *recordedItem        // a `not_a_fix_plan` outcome: final when the ledger's applied record is an undo
 	events    map[string][3]string // event id -> (event id, payload hash, summary) of every outcome recorded
 }
 
@@ -574,6 +580,7 @@ type recheckLedger struct {
 	plans    []string                   // the tenant's applied fix plans, ledger order, each once
 	recorded map[string]map[string]bool // finding id -> payload hashes counted scans recorded
 	done     map[string]*recordedFix    // plan id -> outcomes already recorded on this snapshot
+	undoKind map[string]bool            // plan id -> its applied record on the ledger says kind=undo
 }
 
 func (v *recheckLedger) addRecorded(pid string, it recordedItem) {
@@ -600,7 +607,8 @@ func (v *recheckLedger) addRecorded(pid string, it recordedItem) {
 func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID string, before int) (*recheckLedger,
 	error) {
 	fold := &ledgerFold{scans: map[string]*scanEvents{}, legacyRows: []client.LegacyFindingEntry{}}
-	v := &recheckLedger{plans: []string{}, recorded: map[string]map[string]bool{}, done: map[string]*recordedFix{}}
+	v := &recheckLedger{plans: []string{}, recorded: map[string]map[string]bool{}, done: map[string]*recordedFix{},
+		undoKind: map[string]bool{}}
 	seen := map[string]bool{}
 	read, gap, malformed := 0, false, false
 	err := o.entryPages(ctx, func(p *client.LedgerEntriesPage) {
@@ -616,6 +624,7 @@ func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID
 				} else if !seen[m[1]] {
 					seen[m[1]] = true
 					v.plans = append(v.plans, m[1])
+					v.undoKind[m[1]] = appliedKindIsUndo(ev.Summary, m[1])
 				}
 			case ev.Department == ledgerDepartment && ev.EventType == eventTypeRecheckItem:
 				if it, ok := priorItem(ev, tenant, snapshotID); ok {
@@ -649,6 +658,27 @@ func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID
 		}
 	}
 	return v, nil
+}
+
+// appliedKindIsUndo: Lane B's applied record of plan says kind=undo (detection-py rr_fix/service.py writes
+// "rrx1 applied by human client=<c> plan=<id> kind=<kind> by=... at=... steps=<n>"): exactly one plan= token naming
+// this plan and exactly one kind= token, equal to "undo". Anything else is not an undo by the ledger's record.
+func appliedKindIsUndo(summary, planID string) bool {
+	plan, kind := 0, 0
+	undo := false
+	for _, f := range strings.Fields(summary) {
+		switch {
+		case strings.HasPrefix(f, "plan="):
+			plan++
+			if f != "plan="+planID {
+				return false
+			}
+		case strings.HasPrefix(f, "kind="):
+			kind++
+			undo = f == "kind=undo"
+		}
+	}
+	return plan == 1 && kind == 1 && undo
 }
 
 // priorItem reads an item event an earlier run recorded for this tenant, fix and snapshot. Every outcome of the
@@ -747,10 +777,11 @@ func (o *Orchestrator) decideOne(ctx context.Context, in *recheckInputs, planID 
 	}
 	item.FindingID = v.Plan.FindingID
 	switch {
-	case v.Plan.Kind == "undo": // final on later runs (recheckAll): only Lane B's own kind for an undo plan
+	case v.Plan.Kind == "undo" && in.ledgerUndo[planID]: // final on later runs: detection-py and the ledger agree
 		item.Reason = SkipNotAFixPlan
 		return item, nil, nil
-	case v.Plan.Kind != "fix": // Lane B writes only "fix" and "undo" (rr_fix/plan.py)
+	case v.Plan.Kind != "fix": // Lane B writes only "fix" and "undo" (rr_fix/plan.py); an "undo" the ledger's own
+		// applied record does not confirm is one answer against the ledger: out of contract, decided again next run
 		item.Reason = SkipFixPlanOutOfContract
 		return item, nil, nil
 	case v.State == "undone":

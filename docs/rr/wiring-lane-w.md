@@ -34,7 +34,8 @@ POST /revenue-recovery/recheck-applied-fixes?client_id=<tenant>        orchestra
             refusal counts only if it is exactly the event this step writes for its fields. Wiring-5 (AEGIS
             rt-siphon): ANY recorded outcome takes the fix out of the serial first phase of later runs, so a re-run
             always reaches the fixes no run has decided yet; `not_a_fix_plan` is final with no read (a Lane B plan
-            id is the hash of the plan body, kind included); every other recorded outcome is read again in the
+            id is the hash of the plan body, kind included) only when the plan's own applied record on the ledger
+            also says kind=undo (Wiring-7: one detection-py answer never parks a fix the ledger calls a fix); every other recorded outcome is read again in the
             bounded parallel phase, not written again when unchanged, and a refusal is re-checked after new work
      5. ledger: rrk.<run_id>.started (department revenue_recovery)
      6. per applied plan, in ledger order (W2-4: none is started with less than 12 s left before the handler
@@ -43,7 +44,9 @@ POST /revenue-recovery/recheck-applied-fixes?client_id=<tenant>        orchestra
           detection-py GET /revenue-recovery/fix-plans/{plan_id}?client_id=   (Lane B: state, plan.kind, recheck_fix)
             refusal (PLAN_STALE, PLAN_NOT_FOUND, ...)  -> skipped fix_plan_refused (code kept)
             not the contract                            -> skipped fix_plan_out_of_contract
-            kind undo / state undone / not applied      -> skipped not_a_fix_plan / fix_undone / fix_not_applied
+            kind undo, ledger applied record kind=undo  -> skipped not_a_fix_plan (final on later runs)
+            kind undo, ledger applied record not undo   -> skipped fix_plan_out_of_contract (read again next run)
+            state undone / not applied                  -> skipped fix_undone / fix_not_applied
           the finding: the caller's, used only if sha256(its JSON) is a payload hash a counted scan recorded for it
             not sent                                    -> skipped finding_not_supplied
             not what the ledger holds                   -> skipped finding_not_on_ledger (closes Lane H seam 8 here)

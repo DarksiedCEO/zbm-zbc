@@ -217,4 +217,3 @@ func TestW7_RecordedNotAFixPlanForALedgerFixIsReadAgain(t *testing.T) {
 		t.Errorf("plan read %v, item %+v; want the ledger fix read again and re-checked fixed", read, it)
 	}
 }
-
