@@ -1,0 +1,31 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 600,
+  "copy": [
+   "docs",
+   "fixtures"
+  ],
+  "deselect": [
+   "tests/test_frontdesk_lane_f.py::test_an_unreadable_number_is_refused_and_quarantined_by_hash"
+  ],
+  "lane_head": "821cfa1d5d5291646793d0c489d3709a322bfda1",
+  "modules": [
+   "src/frontdesk.py",
+   "src/frontdesk_calls.py"
+  ],
+  "seed": 1,
+  "shards": 20,
+  "tests": [
+   "tests/test_frontdesk_lane_f_round7.py",
+   "tests/test_frontdesk_lane_f_round6.py",
+   "tests/test_frontdesk_lane_f_send_contract.py",
+   "tests/test_frontdesk_lane_f_redteam_kills.py",
+   "tests/test_frontdesk_lane_f.py",
+   "tests/test_frontdesk_lane_f_redteam.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "service-py",
+ "shards": 8
+}
