@@ -46,8 +46,7 @@ import (
 )
 
 const (
-	evidenceChildEnv = "ZBM_ROUTE_EVIDENCE_CHILD"
-	evidenceTest     = "TestRecordedRouteEvidence" // the one test whose coverage is evidence
+	evidenceTest = "TestRecordedRouteEvidence" // the one test whose coverage is evidence
 )
 
 // --- recording upstreams ------------------------------------------------------------------------------------------
@@ -555,7 +554,7 @@ func TestRouteEvidenceCoverageGate(t *testing.T) {
 	cmd := exec.Command(goTool(), "test", "-count=1", "-v", "-run", "^"+evidenceTest+"$", "-covermode=set",
 		"-coverpkg=./...", "-coverprofile="+prof, "./internal/client/")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), evidenceChildEnv+"=1")
+	cmd.Env = childEnv() // scrubbed: a parent GOFLAGS or ZBM_* cannot reach the evidence run
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the recorded tests failed, so there is no evidence (fail closed): %v\n%s", err, out)

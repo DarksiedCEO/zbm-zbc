@@ -15,8 +15,12 @@
 //     *http.Client (or a func that takes an *http.Request) to one that is not;
 //   - //go:linkname and import "C" anywhere outside the exceptions.
 //
-// A package that does not build or type-check is a failure (fail closed), never skipped. There is no environment
-// switch that skips any of this.
+// A package that does not build or type-check is a failure (fail closed), never skipped. No test of this package
+// reads the environment or can skip (gate_test.go judges that on types); child go commands get childEnv().
+//
+// This is a LINT (defence in depth), not the guarantee: a static reading of Go cannot prove that no code reaches the
+// network (round 4 found os.StartProcess, syscall in an exempt package, a nested module under testdata, assembly).
+// What is guaranteed is detection-py's verifier allowlist per caller identity (ADR 0055).
 //
 // Not judged here (ADR 0055 says so): code inside an exempt package (each is listed in exemptPackages with its
 // reason; the choke point's own shape is pinned by TestDetectionCallSurface), and _test.go files, which never ship.
@@ -284,7 +288,7 @@ func goList(root, tags string) ([]listedPkg, error) {
 	}
 	cmd := exec.Command(goTool(), append(args, "./...")...)
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOTELEMETRY=off")
+	cmd.Env = childEnv()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -375,8 +379,11 @@ func mentions(t types.Type, bad func(string) bool, seen map[types.Type]bool) boo
 }
 
 // typeProblems type-checks every module package of one build configuration and judges what it uses.
+// listPackages is goList; the fail-closed test replaces it to hand the checker a package that does not type-check.
+var listPackages = goList
+
 func typeProblems(root, modPath, tags string) ([]problem, error) {
-	pkgs, err := goList(root, tags)
+	pkgs, err := listPackages(root, tags)
 	if err != nil {
 		return nil, err
 	}

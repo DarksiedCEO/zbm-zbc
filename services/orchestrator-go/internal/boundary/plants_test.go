@@ -356,3 +356,57 @@ func TestSurfaceNamesARemovedRoute(t *testing.T) {
 		t.Fatalf("an inventory route with no method must be named alone: %v", probs)
 	}
 }
+
+// TestATypeErrorIsAProblemNotASilentPass: a module package that builds for go list but does not type-check here
+// (b-typeerr-silent, rt-mutagen round 4) is named "does not type-check", never dropped.
+func TestATypeErrorIsAProblemNotASilentPass(t *testing.T) {
+	root := moduleRoot(t)
+	modPath, err := modulePath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bad.go"), []byte("package rtbad\n\nvar x int = \"not an int\"\n"),
+		0o644); err != nil {
+		t.Fatal(err)
+	}
+	saved := listPackages
+	t.Cleanup(func() { listPackages = saved })
+	listPackages = func(r, tags string) ([]listedPkg, error) {
+		pkgs, err := saved(r, tags)
+		return append(pkgs, listedPkg{ImportPath: modPath + "/internal/rtbad", Dir: dir, GoFiles: []string{"bad.go"},
+			Module: &struct{ Path string }{modPath}}), err
+	}
+	probs, err := typeProblems(root, modPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range probs {
+		if p.Pos == "internal/rtbad" && strings.Contains(p.What, "does not type-check") {
+			return
+		}
+	}
+	t.Fatalf("a package that does not type-check was not named: %v", probs)
+}
+
+// TestImportingTheBoundaryPackageIsNamedAtTheFile: b-boundary-import-allowed (rt-mutagen round 4) - the plant must
+// be named at its file for the test-only-package reason, not only by the build failure of its package.
+func TestImportingTheBoundaryPackageIsNamedAtTheFile(t *testing.T) {
+	root := moduleRoot(t)
+	tree := copyModule(t, root)
+	rel := "internal/orchestrator/zz_b_imports_boundary.go"
+	src := "package orchestrator\n\nimport _ \"github.com/DarksiedCEO/zbm-zbc/services/orchestrator-go/internal/boundary\"\n"
+	if err := os.WriteFile(filepath.Join(tree, filepath.FromSlash(rel)), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	probs, err := checkModule(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range probs {
+		if p.Pos == rel && strings.Contains(p.What, "test-only package") {
+			return
+		}
+	}
+	t.Fatalf("an import of internal/boundary was not named at its file: %v", probs)
+}

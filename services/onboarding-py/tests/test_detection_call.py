@@ -79,3 +79,36 @@ def test_not_configured_and_fake_clients():
     f = FakeRevenueRecovery(overlaps={"k": [1]})
     assert f.findings == [] and f.detect({"orders": [1]}) == [] and f.calls == [{"orders": [1]}]
     assert f.overlaps([]) == {"k": [1]}
+
+
+# PY-D (rt-labyrinth, round 4): the choke point read the module global ROUTES at __init__ time, so rebinding it
+# before construction re-aimed an allowlisted function at an off-allowlist route. Rule: the routes (and everything
+# else the closure uses: the httpx client class and error, the reply and error types) are frozen at import time;
+# rebinding any module attribute afterwards changes nothing that is sent.
+def test_rebinding_module_globals_before_construction_changes_nothing():
+    from integrations import detection_call as dc
+    seen = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    saved = {k: getattr(dc, k) for k in ("ROUTES", "httpx", "DetectionReply", "DetectionUnreachable", "_bind")}
+    try:
+        dc.ROUTES = (("POST", "/revenue-recovery/recheck", "post_correlation_overlaps"),)
+        dc.httpx = None
+        dc.DetectionReply = None
+        dc._bind = None
+        c = dc.DetectionCall("http://det.invalid", "tok", transport=httpx.MockTransport(answer))
+        r = c.post_correlation_overlaps({})
+    finally:
+        for k, v in saved.items():
+            setattr(dc, k, v)
+    assert seen == ["/correlation/overlaps"] and r.status_code == 200
+
+
+def test_frozen_routes_cannot_be_changed():
+    from integrations import detection_call as dc
+    with pytest.raises(TypeError):
+        dc.FROZEN_ROUTES["post_correlation_overlaps"] = ("POST", "/revenue-recovery/recheck")
+    assert dict(dc.FROZEN_ROUTES) == {n: (m, p) for m, p, n in dc.ROUTES}

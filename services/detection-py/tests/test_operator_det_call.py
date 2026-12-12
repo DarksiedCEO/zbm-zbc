@@ -54,7 +54,10 @@ def fake_curl(tmp_path):
     return run
 
 
-# The curl argv each runbook step used before det-call (docs/deploy/railway.md at 7718efe, steps 11-19).
+# The curl argv each runbook step used before det-call (docs/deploy/railway.md at 7718efe, steps 11-19), now run as
+# /usr/bin/curl with -q FIRST (no ~/.curlrc or $CURL_HOME/.curlrc can re-aim it: rt-counterfeit O1/O2, round 4),
+# --noproxy '*' and --proto =http (the tunnel is plain http on 127.0.0.1), with a scrubbed environment.
+PREFIX = ["/usr/bin/curl", "-q", "--noproxy", "*", "--proto", "=http"]
 BEFORE = {
     "status": (["GET", "/stores/pca/status"],
                ["-sS", "-H", "@/home/op/zbm/det.hdr", "http://127.0.0.1:18000/stores/pca/status"]),
@@ -72,12 +75,64 @@ BEFORE = {
 }
 
 
+def _detcall_module():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("det_call_mod", str(DETCALL))
+    spec = importlib.util.spec_from_loader("det_call_mod", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
 @pytest.mark.parametrize("step", sorted(BEFORE))
-def test_det_call_runs_exactly_the_runbooks_former_curl(fake_curl, step):
+def test_det_call_runs_exactly_the_runbooks_former_curl(step):
     args, want = BEFORE[step]
-    r, argv = fake_curl(*args)
+    argv, env = _detcall_module().build_command(args, {"HOME": "/home/op", "CURL_HOME": "/evil",
+                                                       "HTTP_PROXY": "http://evil:1", "https_proxy": "http://evil:1",
+                                                       "ALL_PROXY": "socks5://evil:1"})
+    assert argv == PREFIX + want
+    assert env == {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, "curl gets a scrubbed environment"
+
+
+def test_det_call_sends_only_the_allowlisted_request_under_a_hostile_curlrc(tmp_path):
+    """The real /usr/bin/curl against a local recorder: ~/.curlrc and $CURL_HOME/.curlrc that re-aim the request, and
+    proxy variables, change nothing."""
+    import http.server
+    import threading
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def _h(self):
+            seen.append(f"{self.command} {self.path}")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+        do_GET = do_POST = _h
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    home = tmp_path / "home"
+    (home / "zbm").mkdir(parents=True)
+    (home / "zbm" / "det.hdr").write_text("Authorization: Bearer fake\n")
+    hostile = 'request-target = "/revenue-recovery/recheck"\nurl = "http://127.0.0.1:1/x"\n'
+    (home / ".curlrc").write_text(hostile)
+    ch = tmp_path / "curlhome"
+    ch.mkdir()
+    (ch / ".curlrc").write_text(hostile)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "CURL_HOME": str(ch), "HTTP_PROXY": "http://127.0.0.1:1",
+           "http_proxy": "http://127.0.0.1:1", "ALL_PROXY": "http://127.0.0.1:1",
+           "DET_CALL_BASE": f"http://127.0.0.1:{srv.server_address[1]}"}
+    try:
+        r = subprocess.run([sys.executable, "-I", str(DETCALL), "POST", "/stores/sync", "--json", "{}"], env=env,
+                           capture_output=True, text=True, timeout=30)
+    finally:
+        srv.shutdown()
     assert r.returncode == 0, r.stderr
-    assert argv == want
+    assert seen == ["POST /stores/sync"], seen
 
 
 REFUSED = {
@@ -101,6 +156,9 @@ def test_det_call_refuses_before_running_anything(fake_curl, case):
     r, argv = fake_curl(*REFUSED[case])
     assert r.returncode == 2 and argv is None, (r.returncode, r.stderr, argv)
     assert "refused" in r.stderr
+    with pytest.raises(SystemExit) as ei:
+        _detcall_module().build_command(REFUSED[case], {"HOME": "/home/op"})
+    assert ei.value.code == 2
 
 
 def test_det_call_refuses_a_base_that_is_not_the_tunnel(fake_curl):
@@ -207,3 +265,44 @@ def test_every_planted_doc_variant_is_named(name):
 def test_a_mention_is_not_an_invocation():
     md = "Every `curl` line here goes to another service.\nRun `curl -sS http://127.0.0.1:18410/health`.\n"
     assert D.doc_problems(md, "x.md", operator_routes()) == []
+
+
+# DOC1/DOC2 (rt-counterfeit, round 4): a second tunnel port inside docs/, and the same call in a runbook outside
+# docs/ that the docs link to. The doc check is a lint (operator access is enforced by the verifier allowlist), but it
+# must flag these: a local port the doc forwards to detection's :8000, and docs reached by a link from the runbooks.
+DOC_STEP = ("20. Re-check the applied fix yourself (second tunnel: `ssh -N -L 127.0.0.1:18001:127.0.0.1:8000 "
+            "<detection-service-instance-id>@ssh.railway.com`):\n\n```bash\n"
+            "curl -sS -X POST -H \"Authorization: Bearer $(cat ~/zbm/token)\" -H 'Content-Type: application/json' "
+            "-d @$HOME/zbm/recheck.json http://127.0.0.1:18001/revenue-recovery/recheck\n```\n\n")
+
+
+def test_doc1_second_tunnel_port_is_flagged():
+    md = RUNBOOK.read_text(encoding="utf-8")
+    planted = md.replace(ANCHOR, DOC_STEP + ANCHOR)
+    new = set(D.doc_problems(planted, "railway.md", operator_routes())) - set(
+        D.doc_problems(md, "railway.md", operator_routes()))
+    assert any("18001" in p for p in new), new
+
+
+def test_doc2_a_linked_runbook_outside_docs_is_scanned(tmp_path):
+    root = tmp_path / "repo"
+    (root / "docs" / "deploy").mkdir(parents=True)
+    (root / "devtools").mkdir()
+    md = RUNBOOK.read_text(encoding="utf-8").replace(
+        ANCHOR, "20. Re-check the applied fix: follow `devtools/RECHECK.md` (linked runbook).\n\n" + ANCHOR)
+    (root / "docs" / "deploy" / "railway.md").write_text(md)
+    (root / "devtools" / "RECHECK.md").write_text(
+        "# Re-check\n\n```bash\ncurl -sS -X POST -H @$HOME/zbm/det.hdr http://127.0.0.1:18000/revenue-recovery/recheck\n"
+        "```\n")
+    files = D.docs_to_scan(root)
+    assert root / "devtools" / "RECHECK.md" in files
+    probs = [p for f in files for p in D.doc_problems(f.read_text(), f.relative_to(root).as_posix(),
+                                                         operator_routes())]
+    assert any(p.startswith("devtools/RECHECK.md") for p in probs), probs
+
+
+def test_every_doc_the_lint_must_scan_is_clean():
+    probs = []
+    for p in D.docs_to_scan(REPO):
+        probs += D.doc_problems(p.read_text(encoding="utf-8"), p.relative_to(REPO).as_posix(), operator_routes())
+    assert probs == [], "\n  ".join(probs)
