@@ -205,3 +205,29 @@ func TestW6_ResendRecordsInLedgerOrder(t *testing.T) {
 }
 
 func w6Subject(ev map[string]any) string { s, _ := ev["subject_id"].(string); return s }
+
+// W6-3 (info): a caller that cancels is not told, nor recorded as, the orchestrator's own budget running out.
+func TestW6_CallerCancelIsNotTheDeadline(t *testing.T) {
+	e := newW6Env(t)
+	acme := e.tenant(t, "acme", 3)
+	e.mu.Lock()
+	e.delayPass[acme.plans[0]] = 2 * time.Second
+	e.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	_, err, _ := e.run(ctx, acme)
+	var re *orchestrator.RequestError
+	if !errors.As(err, &re) || re.Reason != "RUN_CANCELLED" || strings.Contains(re.Msg, "time budget") {
+		t.Fatalf("answer %v, want RUN_CANCELLED not naming the time budget", err)
+	}
+	ab := e.runEvents()["rr_recheck_run_aborted"]
+	if len(ab) == 0 {
+		t.Fatalf("no abort recorded")
+	}
+	sum := w6Summary(ab[len(ab)-1])
+	if !strings.Contains(sum, "caller cancelled") || strings.Contains(sum, "deadline") {
+		t.Fatalf("abort reason %q, want the caller's cancel", sum)
+	}
+}
+
+func w6Summary(ev map[string]any) string { s, _ := ev["summary"].(string); return s }
