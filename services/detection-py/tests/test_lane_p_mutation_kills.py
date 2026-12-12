@@ -273,3 +273,17 @@ def test_p3_a_recorded_value_in_another_currency_is_counted_as_such(on):
     answer = post([paid("T-1", "X00MK1", 1, 0, "3.00"), worth("v-1", "TST-A", "10.00", currency="EUR")])
     assert figures(answer, P3) == {}
     assert answer["coverage"]["reports"]["reimbursements"]["left_out"] == {"recorded_value_not_usd": 1}
+
+
+def test_p2_money_at_exactly_the_ceiling_still_names_the_principal_refunded(on):
+    # MUT-P-06 (p.money <= MAX_MONEY -> <): a refund of exactly the money ceiling is still in range.
+    f = finding(post([refunded("f-1", oid(1), "TST-A", 2, "999999999999999.99")]), P2)
+    assert f["recoverable_value"]["amount_usd"] == "999999999999999.99"
+    assert "; $999999999999999.99 of $999999999999999.99 refunded)" in f["cause_description"]
+
+
+def test_p2_a_zero_dollar_refund_says_no_principal_was_refunded(on):
+    # MUT-P-07 (total <= 0 -> <= -1): a $0.00 refund is "no principal", never "beyond the money range".
+    f = finding(post([refunded("f-1", oid(1), "TST-A", 1, "0.00")]), P2)
+    assert f["recoverable_value"] is None
+    assert f["cause_description"].endswith("No dollar figure: no principal refunded for these units is in the file.")
