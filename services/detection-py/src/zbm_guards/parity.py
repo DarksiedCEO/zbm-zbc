@@ -417,6 +417,11 @@ raise SystemExit(_child_main(cfg))
 """
 
 ISOLATIONS: Final = ("auto", "landlock", "audit")
+# The layers each mode turns on. ``_layers=`` (tests only) runs a subset, so each layer is shown to work alone.
+LAYERS: Final = frozenset({"ns", "landlock", "hook", "imports", "digest", "strace"})
+_MODE_LAYERS: Final = MappingProxyType({"auto": frozenset({"ns", "landlock", "hook", "imports", "digest"}),
+                                        "landlock": frozenset({"landlock", "hook", "imports", "digest"}),
+                                        "audit": frozenset({"hook", "imports", "digest", "strace"})})
 _SYSTEM_READ: Final = ("/dev", "/proc", "/sys", "/etc", "/usr/share/zoneinfo", "/usr/lib/locale", "/usr/share/locale",
                        "/lib", "/lib64", "/usr/lib", "/usr/lib64")
 _STRIPPED_ENV: Final = ("PYTHON", "LD_")
@@ -567,7 +572,8 @@ def _strace_findings(log: Path, hidden: Sequence[str], write: Sequence[str]) -> 
 
 def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: str, scenario_dirs: Iterable[Path | str],
                     out: Path | str, switches: Sequence[str], extra_paths: Sequence[str] = (),
-                    timeout_s: float = RECORD_TIMEOUT_S, isolation: str = "auto") -> str:
+                    timeout_s: float = RECORD_TIMEOUT_S, isolation: str = "auto",
+                    _layers: Iterable[str] | None = None) -> str:
     """Run ``scenario`` on ``ref``'s tree of ``service_dir`` (switches absent) in an isolated child; write ``out``.
 
     Returns the full sha of ``ref``. ``isolation``: ``"auto"`` (default: Landlock, plus a private mount namespace
@@ -582,7 +588,10 @@ def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: s
         raise ParityFixtureError(f"isolation must be one of {ISOLATIONS}")
     if scenario.count(":") != 1:
         raise ParityFixtureError("scenario must be 'module:qualname'")
-    if isolation != "audit" and landlock_abi() < 1:
+    layers = _MODE_LAYERS[isolation] if _layers is None else frozenset(_layers)
+    if not layers <= LAYERS:
+        raise ParityFixtureError(f"unknown isolation layers {sorted(layers - LAYERS)}")
+    if "landlock" in layers and landlock_abi() < 1:
         raise ParityFixtureError("no kernel isolation (Landlock) on this platform: the branch tree would stay "
                                  "reachable from the recording; isolation='audit' is the weak mode, by name only")
     repo_p = Path(repo).resolve()
@@ -619,18 +628,19 @@ def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: s
         copies = [str(tree), str(guards), *scen_copies, str(boot)]
         before = [_tree_digest(c) if os.path.isdir(c) else hashlib.sha256(Path(c).read_bytes()).hexdigest()
                   for c in copies]
-        use_ns = isolation == "auto" and namespace_available()
+        use_ns = "ns" in layers and namespace_available()
         cfg = {"path": [str(tree / service_dir / "src"), str(guards), *scen_copies], "scenario": scenario,
                "out": str(outd / "baseline.json"), "base": sha, "tree": tree_id, "root": root,
                "read": [root, *readable], "write": [str(ctmp), str(outd)], "imports": [root, *_prefixes()],
-               "landlock": isolation != "audit", "hide": hidden if use_ns else []}
+               "landlock": "landlock" in layers, "hook": "hook" in layers, "imports_check": "imports" in layers,
+               "hide": hidden if use_ns else []}
         env = {k: v for k, v in os.environ.items() if k not in names and not k.startswith(_STRIPPED_ENV)}
         env.update(TMPDIR=str(ctmp), TMP=str(ctmp), TEMP=str(ctmp))
         argv = [sys.executable, "-I", "-B", str(boot), json.dumps(cfg)]
         if use_ns:
             argv = [*_unshare_argv(), *argv]
         trace = rootp / "strace.log"
-        if isolation == "audit" and shutil.which("strace"):
+        if "strace" in layers and shutil.which("strace"):
             argv = ["strace", "-f", "-qq", "-e", "trace=%file,%process", "-o", str(trace), *argv]
         try:
             r = subprocess.run(argv, cwd=tree / service_dir, env=env, capture_output=True, text=True,
@@ -641,7 +651,7 @@ def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: s
             raise ParityFixtureError(f"the recording run failed (exit {r.returncode}): {r.stderr.strip()[-1500:]}")
         after = [_tree_digest(c) if os.path.isdir(c) else hashlib.sha256(Path(c).read_bytes()).hexdigest()
                  for c in copies]
-        if after != before:
+        if "digest" in layers and after != before:
             raise ParityFixtureError("the recording run changed main's archived tree or the copies")
         if trace.exists():
             found = _strace_findings(trace, hidden, cfg["write"])
@@ -807,9 +817,10 @@ def _child_main(cfg: dict[str, Any]) -> int:
                 _landlock(cfg["read"], [*cfg["write"], "/dev/null"])
             except OSError as e:
                 raise ParityFixtureError(f"the kernel isolation could not be applied: {e}") from None
-        _refuse_spawn(violations)
-        _install_sandbox(cfg, violations)
-        _check_imports(allowed, install, violations)
+        if cfg["hook"]:
+            _refuse_spawn(violations)
+            _install_sandbox(cfg, violations)
+        check = cfg["imports_check"]
         mod_name, _, qual = cfg["scenario"].partition(":")
         try:
             target: object = importlib.import_module(mod_name)
@@ -824,7 +835,8 @@ def _child_main(cfg: dict[str, Any]) -> int:
         if not callable(target):
             raise ParityFixtureError(f"scenario {cfg['scenario']!r} is not callable")
         scenario: Scenario = target      # type: ignore[assignment]
-        _check_imports(allowed, install, violations)
+        if check:
+            _check_imports(allowed, install, violations)
         if violations:
             raise _violation(violations)
         try:
@@ -834,7 +846,8 @@ def _child_main(cfg: dict[str, Any]) -> int:
             if violations:
                 raise _violation(violations) from None
             raise
-        _check_imports(allowed, install, violations)
+        if check:
+            _check_imports(allowed, install, violations)
         if violations:                   # refused opens the scenario caught still refuse the recording
             raise _violation(violations)
         _write_baseline(cfg["out"], cap, base=cfg["base"], tree=cfg["tree"], scenario=cfg["scenario"],

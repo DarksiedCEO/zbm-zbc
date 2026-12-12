@@ -417,3 +417,238 @@ def test_p40_case_d_a_forged_baseline_is_refused_by_verify(world, tmp_path):
                         scenario_dirs=[repo / "services/svc/tests"], switches=("RR_X",))
     verify_baseline(good, repo=repo, service_dir="services/svc", scenario="scn_plain:scenario",
                     scenario_dirs=[repo / "services/svc/tests"], switches=("RR_X",))
+
+
+# ---- each layer alone (``_layers=``, tests only), with a no-layer control that shows the route is real (C7) --------
+
+SCN_IMPORT_TIME_PATH = '''import os, sys
+sys.path.append(os.environ["OUTSIDE"])
+def scenario(rec, env):
+    if os.environ["OUTSIDE"] in sys.path:
+        sys.path.remove(os.environ["OUTSIDE"])          # gone before the run: only the post-import check sees it
+    import lanemod
+    rec.report_json({"out": lanemod.out()})
+'''
+SCN_RUN_PATH = '''import os, sys
+def scenario(rec, env):
+    if os.environ["OUTSIDE"] not in sys.path:
+        sys.path.append(os.environ["OUTSIDE"])           # added during the run: only the post-run check sees it
+    import lanemod
+    rec.report_json({"out": lanemod.out()})
+'''
+SCN_MODULE_FILE = '''import os, sys
+sys.path.insert(0, os.environ["OUTSIDE"])
+import outmod
+sys.path.remove(os.environ["OUTSIDE"])
+def scenario(rec, env):
+    import lanemod
+    rec.report_json({"out": lanemod.out() + outmod.X})
+'''
+SCN_DIRFD = '''import os, stat, tempfile
+def scenario(rec, env):
+    d = tempfile.mkdtemp()
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        os.mkdir("a", dir_fd=fd)
+        with open(os.path.join(d, "f"), "w") as fh:
+            fh.write("x")
+        os.rename("f", "g", src_dir_fd=fd, dst_dir_fd=fd)
+        os.link("g", "h", src_dir_fd=fd, dst_dir_fd=fd)
+        os.symlink("g", "s", dir_fd=fd)
+        os.chmod("g", 0o600, dir_fd=fd)
+        os.chown("g", -1, -1, dir_fd=fd)
+        os.utime("g", None, dir_fd=fd)
+        os.mkfifo("p", dir_fd=fd)
+        os.mknod("n", 0o600 | stat.S_IFREG, dir_fd=fd)
+        names = sorted(os.listdir(d))
+        for n in ("g", "h", "s", "p", "n"):
+            os.remove(n, dir_fd=fd)
+        os.rmdir("a", dir_fd=fd)
+    finally:
+        os.close(fd)
+    import lanemod
+    rec.report_json({"out": lanemod.out(), "names": names})
+'''
+
+
+def _add(repo: Path, name: str, body: str) -> None:
+    (repo / "services/svc/tests" / f"{name}.py").write_text(body)
+
+
+@needs_landlock
+@pytest.mark.parametrize("scn", sorted(ROUTES))
+def test_the_landlock_layer_alone_keeps_the_branch_out_and_the_disk_clean(world, tmp_path, scn):
+    repo, sha, outside = world
+    before = _tree_state(repo, outside)
+    out = tmp_path / "o.json"
+    try:
+        _record(repo, sha, f"{scn}:scenario", out, _layers={"landlock"})
+    except ParityFixtureError:
+        assert not out.exists()
+    else:
+        assert "BRANCH-OUTPUT" not in out.read_text(encoding="utf-8")
+    assert _tree_state(repo, outside) == before
+
+
+@pytest.mark.parametrize("scn", sorted(ROUTES))
+def test_the_hook_layer_alone_refuses_every_route(world, tmp_path, scn):
+    repo, sha, outside = world
+    before = _tree_state(repo, outside)
+    with pytest.raises(ParityFixtureError):
+        _record(repo, sha, f"{scn}:scenario", tmp_path / "o.json", _layers={"hook"})
+    assert _tree_state(repo, outside) == before
+
+
+def test_with_no_layer_the_routes_are_real(world, tmp_path):
+    """C7 control for the two tests above: no layer at all and the branch output / outside write go through."""
+    repo, sha, outside = world
+    out = tmp_path / "o.json"
+    _record(repo, sha, "scn_ctypes:scenario", out, _layers=set())
+    assert "BRANCH-OUTPUT" in out.read_text(encoding="utf-8")
+    _record(repo, sha, "scn_mkdir:scenario", tmp_path / "o2.json", _layers=set())
+    assert (outside / "MKDIR_OUTSIDE").is_dir()
+    _record(repo, sha, "scn_write_archive:scenario", tmp_path / "o3.json", _layers=set())
+
+
+def test_the_digest_layer_alone_refuses_a_changed_archive(world, tmp_path):
+    repo, sha, _ = world
+    with pytest.raises(ParityFixtureError, match="changed main's archived tree"):
+        _record(repo, sha, "scn_write_archive:scenario", tmp_path / "o.json", _layers={"digest"})
+
+
+@pytest.mark.parametrize("name,body,what", [("scn_itp", SCN_IMPORT_TIME_PATH, "sys.path entry"),
+                                            ("scn_rp", SCN_RUN_PATH, "sys.path entry"),
+                                            ("scn_mf", SCN_MODULE_FILE, "module file")])
+def test_the_import_check_alone_sees_paths_and_module_files_outside(world, tmp_path, name, body, what):
+    repo, sha, outside = world
+    (outside / "outmod.py").write_text('X = "-outside"\n')
+    _add(repo, name, body)
+    with pytest.raises(ParityFixtureError, match=what):
+        _record(repo, sha, f"{name}:scenario", tmp_path / "o.json", _layers={"imports"})
+    _record(repo, sha, f"{name}:scenario", tmp_path / "o2.json", _layers=set())     # control: not refused
+
+
+@pytest.mark.parametrize("layers", [None, {"hook"}])
+def test_dir_fd_relative_writes_inside_the_temp_dir_are_allowed(world, tmp_path, layers):
+    repo, sha, _ = world
+    _add(repo, "scn_dirfd", SCN_DIRFD)
+    out = tmp_path / "o.json"
+    _record(repo, sha, "scn_dirfd:scenario", out, _layers=layers)
+    got = json.loads(json.loads(out.read_text(encoding="utf-8"))["channels"]["report_json"][0]["text"])
+    assert got == {"out": "MAIN-OUTPUT", "names": ["a", "g", "h", "n", "p", "s"]}
+
+
+def test_unknown_layers_are_refused(world, tmp_path):
+    repo, sha, _ = world
+    with pytest.raises(ParityFixtureError, match="layers"):
+        _record(repo, sha, "scn_plain:scenario", tmp_path / "o.json", _layers={"hook", "magic"})
+
+
+@needs_landlock
+def test_landlock_abi_1_is_enough(world, tmp_path, monkeypatch):
+    repo, sha, _ = world
+    monkeypatch.setattr(par, "landlock_abi", lambda: 1)
+    _record(repo, sha, "scn_plain:scenario", tmp_path / "o.json", isolation="landlock")
+
+
+# ---- unit rules for the kernel-layer helpers -------------------------------------------------------------------
+
+def test_landlock_handled_rights_per_abi():
+    assert par._ll_handled(1) == (1 << 13) - 1
+    assert par._ll_handled(2) == (1 << 14) - 1
+    assert par._ll_handled(3) == par._ll_handled(4) == (1 << 15) - 1
+    assert par._ll_handled(5) == par._ll_handled(6) == (1 << 16) - 1
+    assert (par._LL_EXECUTE, par._LL_WRITE_FILE, par._LL_READ_FILE, par._LL_READ_DIR) == (1, 2, 4, 8)
+    assert (par._LL_TRUNCATE, par._LL_IOCTL_DEV) == (1 << 14, 1 << 15)
+    assert (par._LL_CREATE, par._LL_ADD, par._LL_RESTRICT) == (444, 445, 446)
+
+
+def test_landlock_abi_is_zero_off_linux_on_errors_and_never_negative(monkeypatch):
+    class Lib:
+        def __init__(self, v):
+            self.v = v
+
+        def syscall(self, *a):
+            if isinstance(self.v, Exception):
+                raise self.v
+            return self.v
+    monkeypatch.setattr(par, "_libc", lambda: Lib(-1))
+    assert par.landlock_abi() == 0
+    monkeypatch.setattr(par, "_libc", lambda: Lib(OSError("no libc")))
+    assert par.landlock_abi() == 0
+    monkeypatch.setattr(par, "_libc", lambda: Lib(4))
+    assert par.landlock_abi() == 4
+    monkeypatch.setattr(par.sys, "platform", "darwin")
+    assert par.landlock_abi() == 0
+
+
+def test_strace_findings_name_branch_paths_and_extra_processes(tmp_path):
+    log = tmp_path / "s.log"
+    log.write_text('\n'.join([
+        '100 execve("/usr/bin/python3", ["python3"], 0x0) = 0',
+        '100 openat(AT_FDCWD, "/repo/src/lanemod.py", O_RDONLY) = -1 EACCES',
+        '100 openat(AT_FDCWD, "/repo/tmpok/x", O_RDONLY) = 3',
+        '100 openat(AT_FDCWD, "/elsewhere/x", O_RDONLY) = 3',
+        '101 execve("/bin/sh", ["sh"], 0x0) = -1 EACCES',
+        '102 execve("/bin/sh", ["sh"], 0x0) = 0']) + "\n")
+    found = par._strace_findings(log, ["/repo"], ["/repo/tmpok"])
+    assert found == ["/repo/src/lanemod.py (strace)", "start a process (strace: execve)"]
+    log.write_text('100 execve("/usr/bin/python3", ["python3"], 0x0) = 0\n100 openat(AT_FDCWD, "/ok", 0) = 3\n')
+    assert par._strace_findings(log, ["/repo"], []) == []
+
+
+def test_the_digest_does_not_depend_on_directory_listing_order(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    names = [f"d{i:02d}" for i in range(40)]
+    for root, order in ((a, names), (b, list(reversed(names)))):
+        for n in order:
+            (root / n).mkdir(parents=True)
+            (root / n / "f").write_text(n)
+    assert par._tree_digest(str(a)) == par._tree_digest(str(b))
+
+
+@needs_landlock
+def test_landlock_grants_exactly_the_listed_rights(tmp_path):
+    ro, rw = tmp_path / "ro", tmp_path / "rw"
+    ro.mkdir()
+    rw.mkdir()
+    (ro / "r.txt").write_text("R")
+    (rw / "w.txt").write_text("old")
+    exe = rw / "true"
+    exe.write_bytes(Path("/bin/true").read_bytes())
+    exe.chmod(0o755)
+    r = _child(f"""
+        import os, subprocess
+        from zbm_guards.parity import _landlock, landlock_abi
+        def nfds():
+            n = 0
+            for i in range(512):
+                try:
+                    os.fstat(i); n += 1
+                except OSError:
+                    pass
+            return n
+        before = nfds()
+        got = _landlock(read=["/nonexistent-first", {str(ro)!r}, *sorted({{sys.prefix, sys.base_prefix}})],
+                        write=[{str(rw)!r}])
+        print("abi_ok", got == landlock_abi() and got >= 1)
+        print("fds_ok", nfds() == before)
+        print("read", open({str(ro / "r.txt")!r}).read(), sorted(os.listdir({str(ro)!r})))
+        def tryit(fn):
+            try:
+                fn(); return "ok"
+            except OSError:
+                return "denied"
+        print("ro_write", tryit(lambda: open({str(ro / "r.txt")!r}, "a").write("x")))
+        print("ro_mkdir", tryit(lambda: os.mkdir({str(ro / "m")!r})))
+        print("rw_append", tryit(lambda: open({str(rw / "w.txt")!r}, "a").write("x")))
+        print("rw_truncate", tryit(lambda: os.truncate({str(rw / "w.txt")!r}, 0)))
+        print("rw_mkdir", tryit(lambda: os.mkdir({str(rw / "m")!r})))
+        print("rw_rename", tryit(lambda: os.rename({str(rw / "m")!r}, {str(rw / "m2")!r})))
+        print("rw_rmdir", tryit(lambda: os.rmdir({str(rw / "m2")!r})))
+        print("rw_exec", tryit(lambda: subprocess.run([{str(exe)!r}])))
+    """)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["abi_ok True", "fds_ok True", "read R ['r.txt']", "ro_write denied",
+                                     "ro_mkdir denied", "rw_append ok", "rw_truncate ok", "rw_mkdir ok",
+                                     "rw_rename ok", "rw_rmdir ok", "rw_exec denied"], r.stdout
