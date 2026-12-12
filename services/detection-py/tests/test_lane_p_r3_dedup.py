@@ -86,7 +86,7 @@ def test_c8_p1_same_date_copy_differing_only_in_unread_cells_counts_once(on, sec
 
 
 @pytest.mark.parametrize(("second", "units"), [
-    ({"date": "2026-09-02"}, 3),                        # D03: another UTC date
+    ({"date": "2026-09-04"}, 3),                        # D03: another date (round 5: 3 days on, see the span rule)
     ({"quantity": "3"}, 4),                             # D05: other units
     ({"reason": "damaged_warehouse"}, 3),               # D08: other kind
     ({"fnsku": "X00R3F"}, None),                        # D04: other FNSKU
@@ -102,11 +102,14 @@ def test_c8_p1_key_cells_that_remain_still_split(on, second, units):
 
 
 def test_c8_p1_a_late_utc_offset_is_another_utc_date(on):
-    # 2026-09-01T20:00-08:00 is 2026-09-02 UTC: two dates, both count (the key is the UTC date, as documented).
+    # Round 5 (red team H3, canonical events): was "two dates, both count, $8.00". 2026-09-01T20:00-08:00 is 2026-09-02
+    # UTC, but a local date-time next to a date-only 2026-09-01 may be the same event written in two time zones: one
+    # loss (an accepted under-claim), so 1 lost - 1 reimbursed leaves nothing. Exact UTC instants on two UTC dates
+    # still count twice (test_lane_p_r5_canonical.py::test_two_utc_instants_on_different_utc_dates_stay_two_events).
     answer = post([adj("a-1", "X00R3G", 1), adj("a-2", "X00R3G", 1, date="2026-09-01T20:00:00-08:00"),
                    paid("T-1", "X00R3G", 1, 0, "8.00")])
-    assert figures(answer, P1) == {"X00R3G": "8.00"}
-    assert left_out(answer, "inventory_adjustments") == {}
+    assert figures(answer, P1) == {}
+    assert left_out(answer, "inventory_adjustments") == {"possible_duplicate_loss": 1}
 
 
 def test_c8_p3_same_date_another_time_of_day_counts_once(on):

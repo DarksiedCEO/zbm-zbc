@@ -253,8 +253,9 @@ def test_p2_a_zero_dollar_sku_beside_a_paid_one_shows_no_money_for_it(on):
 def test_p2_one_refund_line_is_not_described_as_several(on):
     f = finding(post([refunded("f-1", oid(1), "TST-A", 2, "30.00")]), P2)
     assert "refunded in" not in f["cause_description"]
-    f2 = finding(post([refunded("f-1", oid(1), "TST-A", 1, "15.00"), refunded("f-2", oid(1), "TST-A", 1, "15.00")]),
-                 P2)
+    # Round 5: f-2 dated 09-05 (equal lines within two date-only days are one line).
+    f2 = finding(post([refunded("f-1", oid(1), "TST-A", 1, "15.00"),
+                       refunded("f-2", oid(1), "TST-A", 1, "15.00", date="2026-09-05")]), P2)
     assert ", refunded in 2 lines, counted as the largest single line" in f2["cause_description"]
 
 

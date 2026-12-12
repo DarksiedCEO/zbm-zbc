@@ -130,7 +130,9 @@ def test_r2_one_returned_unit_refunded_in_several_lines_has_no_figure(on, amount
     (["30.00", "25.00"], "25.00"),            # R2-T1-GENUINE-UNEQUAL: <= 55.00
 ])
 def test_r2_lines_not_returned_claim_one_unit_at_the_lowest_line(on, amounts, figure):
-    rows = [refunded(f"f-{i}", oid(1), "TST-A", 1, a) for i, a in enumerate(amounts)] + [other_return()]
+    # Round 5: each line on its own day, four days apart (equal lines within two date-only days are one line).
+    rows = [refunded(f"f-{i}", oid(1), "TST-A", 1, a, date=f"2026-09-{1 + 4 * i:02d}")
+            for i, a in enumerate(amounts)] + [other_return()]
     answer = post(rows)
     assert figures(answer, P2) == {oid(1): figure}
     text = next(f["cause_description"] for f in answer["findings"] if f["methodology_id"] == P2)
@@ -196,7 +198,9 @@ def test_r2_skukey_every_open_spelling_paid_uses_the_lowest_under_the_key(on):
     # Input changed Dec 11 (red team round, C8): a-2 was dated like a-1, making it a possible re-key of one loss under
     # sku_key. A second day keeps this test about the per-spelling amount; the expected figure is unchanged.
     rows = [lost("a-1", "X00R2B", 2), paid("T-1", "X00R2B", 1, 0, "5.00"),
-            lost("a-2", "x00r2b", 2, date="2026-09-02"), paid("T-2", "x00r2b", 1, 0, "100.00")]
+            lost("a-2", "x00r2b", 2, date="2026-09-08"), paid("T-2", "x00r2b", 1, 0, "100.00", date="2026-09-12")]
+    # Round 5: a-2 moved to 09-08 and T-2 to 09-12 (date-only days within two days may be one day in two time zones;
+    # T-1 and T-2 differ in amount, so only the losses could merge).
     assert figures(post(rows), P1) == {"X00R2B": "10.00"}
 
 
@@ -262,7 +266,8 @@ def test_r2_fx_reversal_other_usd_payment(on):
     rows = [lost("a-1", "X00R2F", 3), paid("T-1", "X00R2F", 2, 0, "18.00"),
             paid("T-2", "X00R2F", 1, 0, "1.00", original="T-1", currency="CAD"),
             paid("T-3", "X00R2F", 1, 0, "4.00", date="2026-09-07")]
-    assert figures(post(rows), P1) == {"X00R2F": "4.00"}
+    # Round 5 (fail closed): was "4.00". T-1's money is unknown (reversed in CAD) and may be the lowest: no figure.
+    assert figures(post(rows), P1) == {"X00R2F": None}
 
 
 def test_r2_lower_case_usd_reversal_is_same_currency(on):

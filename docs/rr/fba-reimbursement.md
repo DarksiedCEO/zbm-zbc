@@ -56,24 +56,49 @@ record id, two rows of `sku_values` do not give one SKU two values, and the rows
 `row_count`. Otherwise every rule that needs it is NOT COVERED, with that reason. An identical row sent twice is
 counted once (`left_out.duplicate_row`) and does not make the report unusable.
 
-**Re-keyed rows** (red team Dec 11, C8; rt-revenant `rekeyed_p3.py`, round 3 R2-DUP-REKEYED-ADJ): two rows alike in
-every money-relevant cell but the record id (FNSKU and SKU compared under the one SKU key) may be one event that an
-export or converter re-keyed; the file cannot tell. A row that can only **add** to a figure counts once:
-- a lost or damaged inventory adjustment (same UTC date, FNSKU, units, kind; the SKU and time of day are not
-  compared, and the copy kept never depends on row order): the copy is counted
-  `inventory_adjustments.left_out.possible_duplicate_loss` and not added to P1's units;
-- a reimbursement as a P3 entity (same UTC date whatever the time of day, SKU, cash and inventory units, amount,
-  currency, reversed id; the **FNSKU and the order id are not compared**, review round 4: P3's money never reads
-  them, and copies that added an order id or re-spelled the FNSKU gave a second figure for one payment): the
-  copies give at most **one** P3 figure, the lowest any copy supports, under that copy's id (none when any copy
-  supports none); the others are counted `reimbursements.left_out.possible_duplicate_reimbursement`, and the
-  finding's text says so.
-A row that can only **subtract** (a found record, a customer return, units reimbursed in P1 and P2) still counts every
-copy: that can only hide a finding. **Disclosed limit (accepted under-claim):** two real events alike in every one of
-those cells are counted once: two equal losses of one FNSKU on one day, and two genuinely separate payments on one
-day that match on every money cell (SKU, cash and inventory units, amount, currency) even when they name different
-orders or different FNSKUs. P3 then shows one shortfall where there were two, and counts the other as a possible
-duplicate; it never shows more than one payment's shortfall. Rows that differ in any compared cell count separately.
+**Canonical events** (round 5, Dec 11 2026; red team on 7354ffd H1-H3, coordinator: STRUCTURAL, redesign). One
+layer, `_fba_rows.canonical_events`, runs once after the file is read and before any rule; it is the only owner of
+deduplication and netting, and the rules read only its events, never raw rows (`tests/test_lane_p_r5_canonical.py`
+checks the source). Before round 5 the re-keyed-copy rule lived inside P3 only, while netting, P1 and P2 counted every
+copy as its own event: a copy of a fully reversed payment escaped the reversal and lent P1 $30.00 a unit (H1; $500
+billion at the schema's limits), a copy of a reversal row was netted twice (H2), and one event dated once with its
+UTC instant and once with its local date counted twice (H3).
+
+- **Copies.** Rows of one report alike in content may be one event that an export or converter re-keyed; the file
+  cannot tell. They become one event that keeps every row as a copy. Content compared: a loss: FNSKU (under the SKU
+  key), units, kind (the SKU is not compared); a found record: FNSKU, units; a payment (reimbursement that is not a
+  reversal): SKU (under the SKU key), cash and inventory units, amount, currency (**record id, FNSKU, order id and
+  reason are not part of a payment's identity**, as review round 4 approved for P3); a reversal: the canonical
+  payment it leads to, cash and inventory units, amount, currency; a refund line: order, SKU, units, amount,
+  currency; a return: order, SKU, units. The record id is never compared.
+- **Dates.** Rows are one event only when their dates may be the same day. A date-time in UTC stands for its whole UTC
+  calendar date (as before: copies on one UTC date are one event, whatever the time of day). A **date-only** cell D
+  may be D in any offset from -12:00 to +14:00, i.e. any instant from D 00:00 at +14:00 to D+1 00:00 at -12:00. A
+  date-time with another offset (**local**) also stands for its wall-clock time read in any such offset (an export
+  may have got the offset wrong). Rows whose spans overlap, directly or through other rows, are one event. So a
+  date-only day merges with UTC rows of the day before and after it, and with date-only days up to two days away;
+  exact UTC instants on two UTC dates never merge.
+- **Direction.** An event's effect that can only **raise** a figure counts once; an effect that can only **lower**
+  one counts every copy (that can only hide a finding): a loss adds to P1 once (and only when every copy is dated in
+  the judged window); a refund line adds to P2 once (same window rule); a payment gives P3 at most one figure; a
+  reversal takes back from its canonical payment once. Every copy of a found record and of a return subtracts, and
+  every copy of a payment subtracts the units that payment kept, each under its own FNSKU, order id and SKU.
+- **Reversals** are attached to the canonical payment they lead to, so a reversal that names **any** copy reverses
+  the one payment (and so every copy of it). A reversal of a reversal, a reversal in another currency and an
+  inconsistent reversal are read as below.
+- **Counted**, in each report's `left_out`, every copy after the first where the event counts once:
+  `possible_duplicate_loss` (inventory adjustments), `possible_duplicate_reimbursement` and
+  `possible_duplicate_reversal` (reimbursements), `possible_duplicate_refund` (refunds). A P3 finding whose payment
+  had copies says so in its text.
+- **Disclosed limit (accepted under-claim, the same posture as round 4's):** real separate events alike in every
+  compared cell, on dates that may be one day, count once: two equal losses of one FNSKU on neighbouring days (in
+  date-only files, up to two days apart, and a chain of such days), two genuinely separate payments that match on
+  every money cell even when they name different orders or FNSKUs, two equal refund lines (P2 already counts the
+  largest single line, so only its text changes). P3 then shows one shortfall where there were two; P1 shows fewer
+  lost units. Every copy of a subtracting row still subtracts, so a merge never raises a figure. Rows that differ in
+  any compared cell, or whose dates cannot be one day, count separately. Rows that keep **one record id** with
+  different cells (other date text included) are still a conflict: the report is unusable and every rule that needs
+  it is NOT COVERED.
 
 ### Cells per report
 
@@ -127,20 +152,26 @@ How each cell is read:
   that reimbursement, its quantities and amount being what was taken back, as positive values. How Seller Central
   shows a reversal (negative values? its own reason?) is unverified; the converter must produce this form.
   A reversal's money is netted only in its original's **currency** (code as written, upper-cased): a reversal in
-  another currency nets the units only, and makes that reimbursement's money **unknown** (no P1 unit amount from it,
-  no P3 figure; counted `left_out.reversal_currency_differs` per reversal row and
+  another currency nets the units only, and makes that reimbursement's money **unknown** (no P3 figure, and no P1
+  figure for its FNSKU at all, see P1; counted `left_out.reversal_currency_differs` per canonical reversal and
   `left_out.reimbursement_money_unknown` when P3 leaves it out). AEGIS round 1, FBA-T3 / NEW-1.
-- **Reversal larger than its original** (red team Dec 11, info): reversals that together take back more cash units,
-  inventory units or money than the original paid make that reimbursement's money **unknown** (counted
-  `left_out.reversal_exceeds_original`; no P1 amount per unit from it; P3 leaves it out as
-  `reimbursement_money_unknown`, never "kept $0.00"). Its units are netted down to zero, as before.
+- **Inconsistent reversals fail closed** (red team Dec 11, info; review R1, round 5): reversals of one canonical
+  payment that together take back more cash units, more inventory units, more money, or **more money per cash unit**
+  than the payment paid (taken x paid units > paid amount x units taken) say the file is inconsistent. They never
+  raise any figure: the payment's units count **as if those reversals were absent** (more units reimbursed can only
+  hide P1 and P2), and its money is **unknown** (counted `left_out.reversal_exceeds_original`; no P1 figure for its
+  FNSKU; P3 leaves it out as `reimbursement_money_unknown`, never "kept $0.00"). Chosen over a per-rule clamp because
+  it is one rule for every figure: a reversal taking $19.00 a unit back from a $10.00-a-unit payment would otherwise
+  raise P3 (it leaves less money kept per unit kept) and P2 (fewer units reimbursed). Before round 5 such a reversal
+  that stayed within the totals was netted, and P3 claimed more (red team mode C, 16 seeds).
 - **Reversal of a reversal** (AEGIS round 2, review `fba_reimbursement.py:197`): a reversal whose original is itself
   a reversal is **not interpreted** (whether it re-pays or takes back again is unverified). Each such row is counted
   `left_out.reversal_of_reversal` (no longer mislabelled `reversal_without_original`). The money of the chain's
-  original becomes **unknown** (no P1 amount per unit from it, no P3 figure: `reimbursement_money_unknown`), and
-  its units are the most any reading allows: the original's, minus only the reversals nothing reverses, plus every
-  reversal further down the chain as if it re-paid. More units counted reimbursed can only hide a finding. A chain
-  that never reaches an original in the file (or loops) counts each row as `reversal_without_original`.
+  original becomes **unknown** (no P1 figure for its FNSKU, no P3 figure: `reimbursement_money_unknown`), and its
+  units are an upper bound of every reading (round 5): the original's, plus every row further down a chain as if
+  it re-paid (direct reversals are not subtracted). More units counted reimbursed can only hide a finding. A chain
+  that never reaches an original in the file (or loops) counts each row as `reversal_without_original`; the walk
+  along `original_reimbursement_id` links never visits a row twice and is bounded by the number of rows.
 - `reason` of `sku_values`: the basis of the value: `manufacturing_cost`, `replacement_cost`, `sale_price`, `other`.
 
 ## Overlap analysis (done before building)
@@ -161,7 +192,8 @@ Conservative choices that keep them apart (each can only hide a finding, never m
 - P2 subtracts every return received for the order and SKU at any date, and every reimbursement for the order with
   that SKU **or with no SKU**.
 - A reversal whose original is not in the file is ignored (the original keeps counting as reimbursed); a reversal of
-  a reversal counts the most units any reading allows and makes the money unknown.
+  a reversal counts an upper bound of units and makes the money unknown; an inconsistent reversal counts units as
+  if it were absent and makes the money unknown.
 
 Where they could still touch (recorded, not built around): a unit Amazon records as lost **in the returns flow**
 might appear both as a warehouse adjustment and as an unreturned refund; whether Seller Central records it that way
@@ -191,17 +223,20 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   least 1, at most 3,660). If that range is empty, the rule is NOT COVERED ("the files cover N days, less than the
   30-day waiting period"). 30 days stands for the time Amazon takes to find or reimburse a unit on its own
   (unverified: needs a docs check).
-- Per FNSKU: left = lost/damaged judged - found (all dates) - units reimbursed (cash + inventory, net of reversals,
-  all dates, any reason). Flag when left >= 1.
-- Figure: left x the **lowest** amount per unit Amazon paid in cash for that FNSKU in the file. Per reimbursement
-  the amount per unit is the **lower** of (original amount / original cash units) and (net amount / net cash units),
-  each rounded down to the cent, so a reversal that takes units without (all of) their money can never raise it
-  (AEGIS round 1, FBA-T4); USD only; a reimbursement whose money is unknown (reversed in another currency) gives none. **ESTIMATED**, labels attributed/low,
-  cause UNCERTAIN. Assumption (in the text): Amazon would pay that again. Never above money that moved: the unit
-  amount is Amazon's own lowest payment. When Amazon paid no cash for the FNSKU in the file (or every payment was
-  reversed, or its money is unknown because of a reversal in another currency), or the product is beyond the money
-  bound: **UNKNOWN**, no figure, no dollar amount in the text, and the
-  text says which.
+- Per FNSKU: left = lost/damaged judged (each canonical loss once, only when every copy is in the window) - found
+  (every copy, all dates) - units reimbursed (every copy of every canonical payment, the units it kept net of its
+  reversals, all dates, any reason). Flag when left >= 1.
+- Figure: left x the **lowest** amount per unit among the USD cash payments of that FNSKU in the file that Amazon
+  kept (a payment whose every cash unit was taken back documents none). A payment's amount per unit is what it paid
+  per cash unit, rounded down to the cent; a consistent reversal takes back at most that much per unit, so what
+  Amazon kept per unit is never lower (AEGIS round 1, FBA-T4, now by construction). **Fail closed** (round 5): when
+  the money one cash payment of the FNSKU kept is unknown (a reversal in another currency, a reversal of a reversal,
+  an inconsistent reversal), that payment may have been the lowest, so the lowest is unknown and there is **no
+  figure**, even when another payment is known (before round 5 the others were used). **ESTIMATED**, labels
+  attributed/low, cause UNCERTAIN. Assumption (in the text): Amazon would pay that again. Never above money that
+  moved: the unit amount is Amazon's own lowest kept payment. When Amazon kept no USD cash payment for the FNSKU in
+  the file, a payment's money is unknown, or the product is beyond the money bound: **UNKNOWN**, no figure, no
+  dollar amount in the text, and the text says which.
 - False positives: units reimbursed under another FNSKU, or before the reimbursements report starts; units found
   after the files end; an adjustment code mapped wrongly by the converter.
 
@@ -248,7 +283,8 @@ of those reports' periods, so a reimbursement or return outside what was exporte
 ### P3 `fba_below_recorded_value` (entity `reimbursement`)
 
 - Needs: `reimbursements`, `sku_values`.
-- Per reimbursement (not a reversal) with cash units kept >= 1, USD, a SKU, and a recorded value of that SKU whose
+- Per canonical payment (a reimbursement that is not a reversal, its copies counted once; the finding names its
+  lowest record id) with cash units kept >= 1, USD, a SKU, and a recorded value of that SKU whose
   basis is in `rules.value_bases` (default **manufacturing_cost, replacement_cost**; sale price left out because it
   holds the merchant's margin, which Amazon's policy may not pay; question Q-P3): shortfall = recorded value x cash
   units kept - money kept. Flag when shortfall >= `min_shortfall_usd` (default **$1.00**; a cent of rounding is not a
@@ -258,7 +294,7 @@ of those reports' periods, so a reimbursement or return outside what was exporte
   recorded value on that basis. The recorded value is the merchant's, not Amazon's: this is the one figure in this
   check that is not bounded by money Amazon moved, only by the merchant's own documented value (question Q-P3).
 - Left out, counted under `reimbursements.left_out`: `reimbursement_not_usd`, `reimbursement_money_unknown`
-  (reversed in another currency, or a reversal of it reversed), `reimbursement_without_sku`, `no_recorded_value`,
+  (reversed in another currency, a reversal of it reversed, or an inconsistent reversal), `reimbursement_without_sku`, `no_recorded_value`,
   `recorded_value_sku_spelled_differently`, `recorded_value_not_usd`, `value_basis_not_compared`, and
   `beyond_money_range` (recorded value x units above the money bound: never a failed request, never silently
   dropped).
@@ -303,6 +339,14 @@ whose `covered` disagrees with them, a finding listed twice, or a scan whose cov
 
 ## Known limits
 
+- **Totals are per request** (review R2, round 5). Each request is judged alone; nothing is kept between requests,
+  and no cross-request state is built. A file sent as two requests (two "pages", each with its own headers and row
+  counts) can give a page a figure the whole file would not (red team `order_pages.py`: a loss in page 1 and the
+  reimbursement that settles it in page 2: P1 $50.00 on page 1, $10.00 for the whole file). Finding ids come from
+  content: a P1 finding's id from the FNSKU as written (lowest spelling), P2's from the order id, P3's from the lowest
+  record id among the payment's copies (`compute_finding_id`), so the same rows in two requests give the same ids
+  and downstream can merge them (`tests/test_lane_p_r5_canonical.py`). A copy spelled or keyed differently in each
+  page can still give two ids; the totals of two requests must never be added.
 - **1,000 rows per request**, every report together (the service's batch cap and the body-limit test's shape). A
   larger export is not cut: its header declares more rows than arrive, so its rules are NOT COVERED with "N rows
   received of the M the export declared". A real FBA seller's quarter can exceed this (question Q-P2).
@@ -341,10 +385,11 @@ whose `covered` disagrees with them, a finding listed twice, or a scan whose cov
   only the time of day, which is what mode B claims to vary; it also counts a generated row the schema refuses (a
   currency cell padded past 8 characters, a 422 at the API, pinned by
   `test_a_padded_currency_cell_past_its_limit_is_a_422_never_a_500`) as refused input, not as a detector crash. The
-  fixed oracle still finds the round 4 P3 over-claim on 43696d1 (1381) and planted dedupe bugs. **Residual (disclosed,
+  fixed oracle still finds the round 4 P3 over-claim on 43696d1 (1381) and planted dedupe bugs. ~~**Residual (disclosed,
   not changed):** an export that writes one copy of an event with its local calendar date and another with its UTC
-  date puts them on two UTC dates; P1 and P3 then count them as two events. Merging rows across dates would instead
-  merge real separate events, so the UTC-date key stays.
+  date puts them on two UTC dates; P1 and P3 then count them as two events.~~ Closed in round 5 (red team H3): such
+  dates may be one day, so the rows are one event (see "Canonical events"; the price is the disclosed under-claim
+  there).
 
 ## Worked example (the planted file)
 

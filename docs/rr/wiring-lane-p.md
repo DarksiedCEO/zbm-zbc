@@ -19,7 +19,11 @@ POST /agents/fba-reimbursement/detect                  detection-py api.py detec
      -> agents/fba_reimbursement.detect
         -> agents/_fba_rows.read_reports               per-row parse; unreadable / partial / header-less / ambiguous
                                                        report -> unusable (reason, row positions, never content)
-        -> net_reimbursements                          reversals applied; orphan reversals counted
+        -> agents/_fba_rows.canonical_events           ONE canonical event layer, run once before any rule
+                                                       (round 5): copies of every kind merged by content and date
+                                                       span; reversals attached to their canonical payment and
+                                                       netted once; inconsistent reversals fail closed; the rules
+                                                       read only these events (AST test)
         -> lost_unreimbursed (P1, entity fnsku)        ESTIMATED (lowest cash unit amount paid) or UNKNOWN
         -> refund_not_returned (P2, entity amazon_order) ESTIMATED (refunded principal for the units) or UNKNOWN
         -> below_recorded_value (P3, entity reimbursement) ESTIMATED (recorded value x units - money kept)

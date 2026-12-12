@@ -1,9 +1,17 @@
-"""Reading the FBA reimbursement input file (Lane P, docs/rr/fba-reimbursement.md "Accepted file").
+"""Reading the FBA reimbursement input file (Lane P, docs/rr/fba-reimbursement.md "Accepted file") and turning it
+into canonical events.
 
-Turns the request's text cells (``zbm_schema.fba.FbaRow``) into typed records, one report at a time, and decides
-whether each report is usable. A report is usable only when it has a header, every one of its rows was read, no two
-different rows share one record id, and the number of rows received is the number its header declares. Anything
-else makes it partial: the rules that need it are NOT COVERED, with the reason, and never shown as clean.
+1. ``read_reports`` turns the request's text cells (``zbm_schema.fba.FbaRow``) into typed records, one report at a
+   time, and decides whether each report is usable. A report is usable only when it has a header, every one of its
+   rows was read, no two different rows share one record id, and the number of rows received is the number its
+   header declares. Anything else makes it partial: the rules that need it are NOT COVERED, with the reason, and
+   never shown as clean.
+2. ``canonical_events`` (round 5, Dec 11 2026; red team H1-H3 on 7354ffd, coordinator: STRUCTURAL) runs once, before
+   any rule, and is the ONLY owner of deduplication and netting. Rows that may be one event (alike in content; record
+   id, order id and FNSKU are not part of a reimbursement's identity; dates that could be one instant) become one
+   event that keeps every row as a copy; every reversal is attached to its canonical payment, so it reverses every
+   copy. The rules (``fba_reimbursement``) read only these events, never ``ReportRead.records``
+   (``tests/test_lane_p_r5_canonical.py`` checks that in the source).
 
 Pure functions; no I/O. Money is Decimal (two decimals at most), counts are ints, times are timezone-aware.
 """
@@ -12,15 +20,15 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from decimal import Decimal
+from datetime import datetime, timedelta, timezone
+from decimal import ROUND_DOWN, Decimal
 from enum import Enum
 
 from zbm_schema.fba import FbaReport, FbaReportHeader, FbaRow, RecordedValueBasis
 from zbm_schema.limits import ID_PATTERN
-from zbm_schema.money import MAX_MONEY
+from zbm_schema.money import MAX_MONEY, money_context
 
 _ID = re.compile(ID_PATTERN)
 _DATE_ONLY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
@@ -87,6 +95,7 @@ class Adjustment:
     sku: str | None
     quantity: int
     kind: AdjustmentKind
+    date_only: bool = False  # the date cell held a calendar date only (no time, no offset)
 
 
 @dataclass(frozen=True)
@@ -106,6 +115,7 @@ class Reimbursement:
     usd: bool
     original_id: str | None
     currency: str  # the currency code as written (upper case): a reversal is netted only in the same currency
+    date_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -117,6 +127,7 @@ class CustomerReturn:
     order_id: str
     sku: str
     quantity: int
+    date_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,6 +141,7 @@ class Refund:
     quantity: int
     amount: Decimal
     usd: bool
+    date_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -228,6 +240,10 @@ def _when(value: str) -> datetime:
     return at
 
 
+def _is_date_only(value: str) -> bool:
+    return bool(_DATE_ONLY.fullmatch(value))
+
+
 def _slug(value: str) -> str:
     return _SLUG_SEPARATORS.sub("_", value.strip()).lower()
 
@@ -247,9 +263,10 @@ def _adjustment(row: FbaRow) -> Adjustment:
     quantity = _count(_cell(row, "quantity"), "quantity")
     if quantity < 1:
         raise RowError("quantity must be at least 1")
-    return Adjustment(record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(_cell(row, "date")),
+    date = _cell(row, "date")
+    return Adjustment(record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(date),
                       fnsku=_ident(_cell(row, "fnsku"), "fnsku"), sku=_opt(row, "sku"), quantity=quantity,
-                      kind=kind)
+                      kind=kind, date_only=_is_date_only(date))
 
 
 def _reimbursement(row: FbaRow) -> Reimbursement:
@@ -262,8 +279,9 @@ def _reimbursement(row: FbaRow) -> Reimbursement:
         raise RowError("money reimbursed for no cash unit")
     reason = _opt(row, "reason")
     currency = _cell(row, "currency").upper()
+    date = _cell(row, "date")
     return Reimbursement(
-        record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(_cell(row, "date")),
+        record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(date), date_only=_is_date_only(date),
         fnsku=_ident(_cell(row, "fnsku"), "fnsku"), sku=_opt(row, "sku"),
         order_id=_ident(_opt(row, "amazon_order_id"), "amazon_order_id"),
         reason=_slug(reason) if reason else None, quantity_cash=cash, quantity_inventory=inventory, amount=amount,
@@ -276,19 +294,21 @@ def _customer_return(row: FbaRow) -> CustomerReturn:
     if quantity < 1:
         raise RowError("quantity must be at least 1")
     _ident(_opt(row, "fnsku"), "fnsku")
-    return CustomerReturn(record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(_cell(row, "date")),
+    date = _cell(row, "date")
+    return CustomerReturn(record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(date),
                           order_id=_ident(_cell(row, "amazon_order_id"), "amazon_order_id"),
-                          sku=_cell(row, "sku"), quantity=quantity)
+                          sku=_cell(row, "sku"), quantity=quantity, date_only=_is_date_only(date))
 
 
 def _refund(row: FbaRow) -> Refund:
     quantity = _count(_cell(row, "quantity"), "quantity")
     if quantity < 1:
         raise RowError("quantity must be at least 1")
-    return Refund(record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(_cell(row, "date")),
+    date = _cell(row, "date")
+    return Refund(record_id=_ident(_cell(row, "record_id"), "record_id"), at=_when(date),
                   order_id=_ident(_cell(row, "amazon_order_id"), "amazon_order_id"), sku=_cell(row, "sku"),
                   quantity=quantity, amount=_amount(_cell(row, "amount"), "amount"),
-                  usd=_cell(row, "currency").upper() == "USD")
+                  usd=_cell(row, "currency").upper() == "USD", date_only=_is_date_only(date))
 
 
 def _basis(row: FbaRow) -> RecordedValueBasis:
@@ -361,3 +381,222 @@ def _sku_value_conflicts(read: ReportRead) -> None:
         prior = seen.setdefault(sku_key(value.sku), value)
         if (prior.value, prior.usd, prior.basis) != (value.value, value.usd, value.basis):
             read.conflicts.append(value.record_id)
+
+
+# ---- canonical events (round 5): the one owner of deduplication and netting ----------------------------------------
+
+DAY = timedelta(days=1)
+EARLIEST_OFFSET = timedelta(hours=14)  # UTC+14:00, the easternmost offset in use
+LATEST_OFFSET = timedelta(hours=12)    # UTC-12:00, the westernmost
+CENT = Decimal("0.01")
+
+
+def span(record) -> tuple[datetime, datetime]:
+    """The instants a row's date may stand for, as [start, end). A date-time in UTC stands for its whole UTC calendar
+    date (the C8 rule: copies on one UTC date are one event, whatever the time of day). A date-only cell D may be D in
+    any offset from -12:00 to +14:00: from D 00:00 at +14:00 to D+1 00:00 at -12:00. A date-time with another offset
+    ("local") may be a wall-clock time whose offset an export got wrong, so it also covers that wall-clock time read
+    in any offset. Two rows whose spans overlap may be one event."""
+    at = record.at
+    if record.date_only:
+        return at - EARLIEST_OFFSET, at + DAY + LATEST_OFFSET
+    day = at.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    start, end = day, day + DAY
+    if at.utcoffset():
+        wall = at.replace(tzinfo=timezone.utc)
+        start, end = min(start, wall - EARLIEST_OFFSET), max(end, wall + LATEST_OFFSET)
+    return start, end
+
+
+@dataclass(frozen=True)
+class Event:
+    """One canonical event and every row the file holds for it (its copies), lowest record id first."""
+
+    copies: tuple
+
+    @property
+    def first(self):
+        """The copy with the lowest record id: the one a finding names."""
+        return self.copies[0]
+
+
+@dataclass(frozen=True)
+class Payment(Event):
+    """One canonical reimbursement (not a reversal) after every reversal attached to it: what Amazon kept paid.
+
+    ``money_known`` is False when a reversal of it is in another currency, a reversal of it was itself reversed, or
+    its reversals take back more units, more money, or more money per cash unit than it paid: what Amazon kept paid
+    is then not known, and ``amount`` is never used as money."""
+
+    cash: int = 0
+    inventory: int = 0
+    amount: Decimal = Decimal(0)
+    money_known: bool = True
+
+    @property
+    def units(self) -> int:
+        """Cash and inventory units kept, together."""
+        return self.cash + self.inventory
+
+    def cash_unit_amount(self) -> Decimal | None:
+        """The USD amount per cash unit this payment documents, rounded down: what it paid per unit. A consistent
+        reversal takes back at most that much per unit, so what Amazon kept per unit is never lower. None when no
+        USD cash unit is kept or the money is not known."""
+        if not self.first.usd or not self.money_known or self.cash < 1:
+            return None
+        with money_context():
+            return (self.first.amount / self.first.quantity_cash).quantize(CENT, rounding=ROUND_DOWN)
+
+
+@dataclass
+class Events:
+    """Every canonical event of the file, by kind; a kind whose report is not usable is empty."""
+
+    losses: list[Event] = field(default_factory=list)
+    founds: list[Event] = field(default_factory=list)
+    payments: list[Payment] = field(default_factory=list)
+    refunds: list[Event] = field(default_factory=list)
+    returns: list[Event] = field(default_factory=list)
+    values: dict[str, SkuValue] = field(default_factory=dict)
+
+
+def _group(records: list, key) -> list[tuple]:
+    """Rows alike under ``key`` whose spans overlap (directly or through other rows) as one tuple of copies, lowest
+    record id first. Never depends on row order."""
+    buckets: dict[tuple, list] = defaultdict(list)
+    for r in records:
+        buckets[key(r)].append(r)
+    groups = []
+    for members in buckets.values():
+        current: list = []
+        end = None
+        for r in sorted(members, key=lambda m: (*span(m), m.record_id)):
+            start, stop = span(r)
+            if current and start >= end:
+                groups.append(current)
+                current = []
+            end = stop if not current else max(end, stop)
+            current.append(r)
+        groups.append(current)
+    return sorted((tuple(sorted(g, key=lambda m: m.record_id)) for g in groups), key=lambda g: g[0].record_id)
+
+
+def _resolve(r: Reimbursement, by_id: dict[str, Reimbursement]) -> tuple[Reimbursement | None, int]:
+    """The original (non-reversal) row a reversal leads back to through ``original_id`` links, and how many links (1:
+    it reverses the original itself). None when a link leaves the file or the links loop. The walk is bounded by the
+    number of rows and never visits a row twice (red-team triage, ``seen.add`` deleted: a 2-cycle hung)."""
+    depth, seen = 1, {r.record_id}
+    current = by_id.get(r.original_id)
+    while current is not None and current.original_id is not None:
+        if current.record_id in seen or depth > len(by_id):
+            return None, depth
+        seen.add(current.record_id)
+        depth += 1
+        current = by_id.get(current.original_id)
+    return current, depth
+
+
+def _copies(counts: Counter, name: str, copies: tuple) -> None:
+    """Counts every copy after the first as a possible duplicate (no key at all when there is none)."""
+    if len(copies) > 1:
+        counts[name] += len(copies) - 1
+
+
+def _payment_key(r: Reimbursement) -> tuple:
+    """What two copies of one payment share: SKU under ``sku_key``, cash and inventory units, amount, currency. Record
+    id, FNSKU, order id, reason and date are not part of it (C8, review round 4; the date is compared by span)."""
+    return sku_key(r.sku) if r.sku is not None else None, r.quantity_cash, r.quantity_inventory, r.amount, r.currency
+
+
+def _net(payment: tuple, reversals: list[tuple], deep: list[Reimbursement], counts: Counter) -> Payment:
+    """One canonical payment after its canonical reversals (each counted once, whatever number of copies)."""
+    paid = payment[0]
+    if deep:
+        # A reversal of a reversal is not interpreted (AEGIS round 2): the money is unknown, and units are an upper
+        # bound of every reading: the payment's, plus every row further down a chain (as if each re-paid). More units
+        # reimbursed can only hide a finding.
+        cash = paid.quantity_cash + sum(x.quantity_cash for x in deep)
+        inventory = paid.quantity_inventory + sum(x.quantity_inventory for x in deep)
+        return Payment(copies=payment, cash=cash, inventory=inventory, money_known=False)
+    taken = [g[0] for g in reversals]
+    cash = paid.quantity_cash - sum(x.quantity_cash for x in taken)
+    inventory = paid.quantity_inventory - sum(x.quantity_inventory for x in taken)
+    foreign = sum(1 for x in taken if x.currency != paid.currency)
+    with money_context():
+        money = sum((x.amount for x in taken), Decimal(0))
+        per_unit_over = money * paid.quantity_cash > paid.amount * (paid.quantity_cash - cash)
+    if cash < 0 or inventory < 0 or (not foreign and (money > paid.amount or per_unit_over)):
+        # Review R1 (fail closed): reversals that take back more units, more money, or more money per cash unit than
+        # the payment paid say the file is inconsistent. They never raise a figure: units count as if they were
+        # absent (more reimbursed only hides), and the money is unknown (no P1 amount, no P3 figure).
+        counts["reversal_exceeds_original"] += 1
+        return Payment(copies=payment, cash=paid.quantity_cash, inventory=paid.quantity_inventory,
+                       money_known=False)
+    if foreign:
+        counts["reversal_currency_differs"] += foreign
+        return Payment(copies=payment, cash=cash, inventory=inventory, money_known=False)
+    with money_context():
+        amount = paid.amount - money
+    return Payment(copies=payment, cash=cash, inventory=inventory, amount=amount)
+
+
+def _payments(records: list[Reimbursement], counts: Counter) -> list[Payment]:
+    """Canonical payments, each net of the canonical reversals attached to it."""
+    groups = _group([r for r in records if r.original_id is None], _payment_key)
+    canon = {r.record_id: i for i, g in enumerate(groups) for r in g}
+    by_id = {r.record_id: r for r in records}
+    root_of: dict[str, int] = {}
+    deep: dict[int, list[Reimbursement]] = defaultdict(list)
+    for r in records:
+        if r.original_id is None:
+            continue
+        root, depth = _resolve(r, by_id)
+        if root is None:
+            counts["reversal_without_original"] += 1
+        elif depth == 1:
+            root_of[r.record_id] = canon[root.record_id]
+        else:
+            deep[canon[root.record_id]].append(r)
+            counts["reversal_of_reversal"] += 1
+    reversals: dict[int, list[tuple]] = defaultdict(list)
+    direct = [by_id[rid] for rid in root_of]
+    for g in _group(direct, lambda x: (root_of[x.record_id], x.quantity_cash, x.quantity_inventory, x.amount,
+                                       x.currency)):
+        reversals[root_of[g[0].record_id]].append(g)
+        _copies(counts, "possible_duplicate_reversal", g)
+    for g in groups:
+        _copies(counts, "possible_duplicate_reimbursement", g)
+    return [_net(g, reversals[i], deep[i], counts) for i, g in enumerate(groups)]
+
+
+def canonical_events(reads: dict[FbaReport, ReportRead]) -> Events:
+    """Every usable report's rows as canonical events (the only reader of ``ReportRead.records`` besides the reader
+    itself). Copies are counted in each report's ``left_out`` as possible duplicates where a rule counts the event
+    once (losses, payments, reversals, refunds); found records and returns keep every copy (they only subtract)."""
+    events = Events()
+    adjustments = reads[FbaReport.INVENTORY_ADJUSTMENTS]
+    if adjustments.usable:
+        losses = [a for a in adjustments.records if a.kind in (AdjustmentKind.LOST_WAREHOUSE,
+                                                               AdjustmentKind.DAMAGED_WAREHOUSE)]
+        events.losses = [Event(g) for g in _group(losses, lambda a: (sku_key(a.fnsku), a.quantity, a.kind))]
+        for e in events.losses:
+            _copies(adjustments.left_out, "possible_duplicate_loss", e.copies)
+        founds = [a for a in adjustments.records if a.kind is AdjustmentKind.FOUND]
+        events.founds = [Event(g) for g in _group(founds, lambda a: (sku_key(a.fnsku), a.quantity))]
+    reimbursements = reads[FbaReport.REIMBURSEMENTS]
+    if reimbursements.usable:
+        events.payments = _payments(reimbursements.records, reimbursements.left_out)
+    refunds = reads[FbaReport.REFUNDS]
+    if refunds.usable:
+        events.refunds = [Event(g) for g in _group(refunds.records, lambda r: (r.order_id, sku_key(r.sku), r.quantity,
+                                                                               r.amount, r.usd))]
+        for e in events.refunds:
+            _copies(refunds.left_out, "possible_duplicate_refund", e.copies)
+    returns = reads[FbaReport.CUSTOMER_RETURNS]
+    if returns.usable:
+        events.returns = [Event(g) for g in _group(returns.records, lambda r: (r.order_id, sku_key(r.sku),
+                                                                               r.quantity))]
+    values = reads[FbaReport.SKU_VALUES]
+    if values.usable:
+        events.values = {sku_key(v.sku): v for v in values.records}
+    return events

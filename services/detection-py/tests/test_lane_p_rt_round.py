@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 import api
 from agents import fba_reimbursement as fba
-from agents._fba_rows import Refund, ReportRead
+from agents._fba_rows import Refund, ReportRead, canonical_events
 from conftest import TEST_SERVICE_TOKEN
 from zbm_schema import fba as schema
 from zbm_schema.fba import FbaReimbursementRules, FbaReport, FbaReportHeader, FbaRow
@@ -158,11 +158,13 @@ def test_c8_a_re_keyed_copy_that_was_partly_reversed_gives_the_lower_figure(on):
     t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
     rows = [t1, dict(t1, record_id="T-1B"), paid("T-2", "X00RT1", 1, 0, "9.00", original="T-1B"),
             worth("v-1", "TST-A", "14.00")]
-    # T-1: 2 x 14 - 18 = 10.00; T-1B after T-2: 1 x 14 - 9 = 5.00. One payment: the lower, under its own copy.
-    assert figures(post(rows), P3) == {"T-1B": "5.00"}
+    # One payment: T-2 reverses it (every copy): 1 x 14 - 9 = 5.00. Round 5: under the payment's lowest record id
+    # (was under T-1B, the copy T-2 names).
+    assert figures(post(rows), P3) == {"T-1": "5.00"}
 
 
-@pytest.mark.parametrize("change", [{"date": "2026-09-02"}, {"amount": "17.00"}, {"quantity_cash": "3"},
+# Round 5: the other date moved from 09-02 to 09-04 (date-only days within two days may be one day in two zones).
+@pytest.mark.parametrize("change", [{"date": "2026-09-04"}, {"amount": "17.00"}, {"quantity_cash": "3"},
                                     {"sku": "TST-B"}], ids=["date", "amount", "cash", "sku"])
 def test_c8_two_payments_that_differ_in_a_money_cell_both_count(on, change):
     # P3's figure reads the date (which payment), amount, cash units and SKU (whose recorded value): a difference in
@@ -191,8 +193,9 @@ def test_c8_copies_that_differ_only_in_order_id_or_fnsku_are_one_p3_figure(on, c
     assert figures(answer, P3) == {"T-1": "10.00"}
     assert left_out(answer) == {"possible_duplicate_reimbursement": 1}
     (f,) = [f for f in answer["findings"] if f["methodology_id"] == P3]
-    assert ("1 other reimbursement row(s) on the same date alike in SKU, units, amount, currency and reversal "
-            "(record id, FNSKU, order id, reason and time of day not compared) are counted once, as possible "
+    # Round 5: the text names the span rule (was "on the same date ... and reversal").
+    assert ("1 other reimbursement row(s) alike in SKU, units, amount and currency, dated on what may be the same "
+            "day (record id, FNSKU, order id, reason and time of day not compared), are counted once, as possible "
             "duplicates.") in f["cause_description"]
 
 
@@ -211,8 +214,9 @@ def test_c8_merged_copies_with_different_fnsku_give_the_lowest_figure_whatever_t
     t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
     rows = [t1, dict(t1, record_id="T-1B", fnsku="x00rt1-b", amazon_order_id=oid(5)),
             paid("T-2", "X00RT1", 1, 0, "9.00", original="T-1B"), worth("v-1", "TST-A", "14.00")]
-    assert figures(post(rows), P3) == {"T-1B": "5.00"}
-    assert figures(post(rows[::-1]), P3) == {"T-1B": "5.00"}
+    # Round 5: T-2 reverses the one payment; the figure is under its lowest record id (was T-1B).
+    assert figures(post(rows), P3) == {"T-1": "5.00"}
+    assert figures(post(rows[::-1]), P3) == {"T-1": "5.00"}
 
 
 def test_c8_a_loss_re_keyed_under_another_id_is_counted_once(on):
@@ -222,7 +226,8 @@ def test_c8_a_loss_re_keyed_under_another_id_is_counted_once(on):
 
 
 def test_c8_two_losses_on_different_days_both_count(on):
-    answer = post([lost("a-1", "X00RT3", 2), lost("a-2", "X00RT3", 2, date="2026-09-02"),
+    # Round 5: a-2 moved from 09-02 to 09-04 (date-only days within two days may be one day in two time zones).
+    answer = post([lost("a-1", "X00RT3", 2), lost("a-2", "X00RT3", 2, date="2026-09-04"),
                    paid("T-1", "X00RT3", 1, 0, "8.00")])
     assert figures(answer, P1) == {"X00RT3": "24.00"}
     assert left_out(answer, "inventory_adjustments") == {}
@@ -279,7 +284,7 @@ def test_m17_a_zero_unit_refund_in_another_currency_is_counted_as_having_no_unit
     refund = Refund(record_id="f-1", at=datetime(2026, 9, 1, tzinfo=UTC), order_id=oid(1), sku="TST-A", quantity=0,
                     amount=Decimal("5.00"), usd=False)
     reads[FbaReport.REFUNDS] = ReportRead(report=FbaReport.REFUNDS, header=header, received=1, records=[refund])
-    fba.refund_not_returned(reads, [], "acme", FbaReimbursementRules())
+    fba.refund_not_returned(reads, canonical_events(reads), "acme", FbaReimbursementRules())
     assert reads[FbaReport.REFUNDS].left_out == Counter({"refund_without_units": 1})
 
 

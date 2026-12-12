@@ -512,7 +512,9 @@ def test_worst_case_legal_body_with_the_switch_on_is_read_and_not_covered(on):
 def test_amounts_beyond_the_money_range_never_fail_the_request_and_are_disclosed(on):
     big = "999999999999999.99"
     rows = [refund("rf-1", "2026-09-01", order_id(1), "FAKE-MUG", 2, big),
-            refund("rf-2", "2026-09-02", order_id(1), "FAKE-MUG", 2, big),
+            # Round 5 (canonical events): rf-2 moved from 09-02 to 09-05. Date-only days within two days of each
+            # other may be one day in two time zones, so two equal lines then are one refund line.
+            refund("rf-2", "2026-09-05", order_id(1), "FAKE-MUG", 2, big),
             # AEGIS round 2 (DOUBLE_SPEND fba_reimbursement.py:361): two refund lines of one SKU are never added up
             # (they may be partials of the same units): 2 units refunded (the largest single line), 1 returned.
             # Was "3 returned, 1 of 4 left", which assumed the summing reading the file cannot prove.

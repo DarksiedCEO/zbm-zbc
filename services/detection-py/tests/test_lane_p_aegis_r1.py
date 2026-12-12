@@ -190,20 +190,25 @@ def test_new1_another_known_usd_payment_still_gives_the_unit_amount(on):
     rows = [lost("a-1", "X00R1B", 4), paid("T-1", "X00R1B", 2, 0, "18.00"),
             paid("T-2", "X00R1B", 1, 0, "1.00", original="T-1", currency="CAD"),
             paid("T-3", "X00R1B", 1, 0, "12.00", date="2026-09-06")]
-    # 4 lost - 1 (T-1 net) - 1 (T-3) = 2 left x $12.00, the only USD amount per unit known; never T-1's 17.00.
-    assert figures(post(rows), P1) == {"X00R1B": "24.00"}
+    # 4 lost - 1 (T-1 net) - 1 (T-3) = 2 left. Round 5 (fail closed): was $24.00 from T-3's $12.00. T-1's money is
+    # unknown (reversed in CAD) and T-1 may have been the lowest payment, so the lowest amount per unit is unknown:
+    # no figure, never T-1's 17.00 either.
+    assert figures(post(rows), P1) == {"X00R1B": None}
+    assert "is not known" in cause(post(rows), P1, "X00R1B")
 
 
 @pytest.mark.parametrize(("reversal_cash", "reversal_amount", "unit"), [
     (1, "0.00", "7.50"),   # units-only reversal (T4): 15.00/2 before, 15.00/1 after -> the lower, 7.50
     (1, "7.50", "7.50"),   # proportional reversal: unchanged
-    (1, "10.00", "5.00"),  # takes more money than its share: the net 5.00/1 is lower
+    # Round 5 (review R1, fail closed): was "5.00". Taking more money per unit than paid ($10.00 against $7.50) is an
+    # inconsistent reversal: units count as if it were absent and the money is unknown, so no figure.
+    (1, "10.00", None),
 ])
 def test_t4_p1_unit_amount_is_the_lower_of_before_and_after_reversal(on, reversal_cash, reversal_amount, unit):
     rows = [lost("a-1", "X00R1C", 3), paid("T-1", "X00R1C", 2, 0, "15.00"),
             paid("T-2", "X00R1C", reversal_cash, 0, reversal_amount, original="T-1")]
     left = 3 - (2 - reversal_cash)
-    assert figures(post(rows), P1) == {"X00R1C": f"{Decimal(unit) * left:.2f}"}
+    assert figures(post(rows), P1) == {"X00R1C": f"{Decimal(unit) * left:.2f}" if unit else None}
 
 
 # ---- NEW-7 + FBA-T6: one SKU key in every rule; P2 and P3 never claim one unit ----------------------------------
@@ -240,7 +245,8 @@ def test_new7_fnsku_spellings_merge_and_the_finding_names_the_first_spelling(on)
     # one lost unit is reimbursed); Amazon paid nothing for x00r1e, and X00R1E's $8.00 is never lent to it.
     # Input changed Dec 11 (red team round, C8): a-2 was dated like a-1; two losses alike in every cell but the record
     # id (spelling under sku_key) are now one possible re-keyed loss. A second day keeps this test about spellings.
-    rows = [lost("a-1", "X00R1E", 1), lost("a-2", "x00r1e", 1, date="2026-09-02"), paid("T-1", "X00R1E", 1, 0, "8.00")]
+    # Round 5: a-2 moved from 09-02 to 09-05 (date-only days within two days may be one day in two time zones).
+    rows = [lost("a-1", "X00R1E", 1), lost("a-2", "x00r1e", 1, date="2026-09-05"), paid("T-1", "X00R1E", 1, 0, "8.00")]
     answer = post(rows)
     assert figures(answer, P1) == {"X00R1E": None}
     assert "another letter case" in cause(answer, P1, "X00R1E")

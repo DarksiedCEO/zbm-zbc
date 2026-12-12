@@ -71,8 +71,12 @@ def test_merged_copies_keep_the_lowest_shortfall_not_the_lowest_amount_owed(on):
     # Mutant 610 (``om[0][0]`` -> ``om[0][1]``: pick the copy owed least) raised the figure: copy T-1B had 1 cash unit
     # and $16.00 taken back, so it is owed less ($14.00) but short more ($12.00) than T-1 ($28.00 owed, $10.00 short).
     # The rule is the lowest figure any copy supports (C8): $10.00 under T-1, in any row order.
+    # Round 5 (canonical events + review R1): was {"T-1": "10.00"}. T-2 reverses the one payment (every copy), taking
+    # $16.00 for 1 unit of a payment of $9.00 a unit: an inconsistent reversal, so the money is unknown and P3 gives
+    # no figure, in any row order.
     t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
     rows = [t1, dict(t1, record_id="T-1B"), paid("T-2", "X00RT1", 1, 0, "16.00", original="T-1B"),
             worth("v-1", "TST-A", "14.00")]
-    assert figures(post(rows), P3) == {"T-1": "10.00"}
-    assert figures(post(rows[::-1]), P3) == {"T-1": "10.00"}
+    assert figures(post(rows), P3) == {}
+    assert figures(post(rows[::-1]), P3) == {}
+    assert left_out(post(rows))["reversal_exceeds_original"] == 1

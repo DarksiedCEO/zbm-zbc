@@ -177,8 +177,14 @@ def test_h2_a_reversal_copy_is_netted_once(seed):
 
 
 def test_h2_a_reversal_copy_naming_another_copy_of_the_payment_is_still_one_reversal():
-    rows = H2 + [dict(H2[1], record_id="R1-K"), dict(H2[2], record_id="V1-K", original_reimbursement_id="R1-K")]
-    assert figures(run(rows)[0], P1) == {"X00RTP2": Decimal("40.00")}
+    rows = H2 + [dict(H2[1], record_id="R1-K"), dict(H2[2], record_id="V1-K", original_reimbursement_id="R1-K"),
+                 value("RT-SKU-P2", "30.00")]
+    findings, cov = run(rows)
+    # R1 kept 2 cash units for $40.00 (one reversal): 2 x $30.00 - $40.00 = $20.00. Netted twice it would keep none.
+    assert figures(findings, P3)["R1"] == Decimal("20.00")
+    assert left_out(cov)["possible_duplicate_reversal"] == 1
+    # P1: each copy of the payment still subtracts its 2 units kept (a subtracting copy can only hide a finding).
+    assert figures(findings, P1) == {}
 
 
 def test_reversal_copy_netting_gives_p3_the_net_of_one_reversal():
