@@ -2,9 +2,14 @@
   "notes": "Dogfood lane file: devtools/preflight.py checked by its own pre-check.",
   "mutation": {
     "devtools/preflight.py": {
-      "tests": ["devtools/test_preflight.py"],
+      "tests": [
+        "devtools/test_preflight.py"
+      ],
       "workdir": ".",
-      "copy": ["devtools/preflight.py", "devtools/test_preflight.py", "devtools/preflight_money_modules.json"],
+      "copy": [
+        "devtools/preflight.py",
+        "devtools/test_preflight.py"
+      ],
       "timeout": 300,
       "deadline": 14400
     }

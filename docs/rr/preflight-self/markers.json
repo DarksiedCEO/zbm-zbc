@@ -1,4 +1,0 @@
-{"repros": [
-  {"id": "self-parity-timing", "finding": "self-found during the build (C4/determinism), not a red-team finding",
-   "cmd": ["python3", "{repros}/parity_timing.py"], "marker": "BREAK-PARITY-TIMING", "expect_exit": 0}
-]}

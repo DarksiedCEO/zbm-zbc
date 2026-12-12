@@ -1,0 +1,8 @@
+{
+  "schema": "zbm-preflight-lanes/1",
+  "notes": "Read by devtools/preflight.py from MAIN only. The fixed base commit per lane; a lane not listed here uses the merge-base of main and its HEAD. A copy on a lane branch has no effect until it is merged to main.",
+  "lanes": {
+    "preflight-self": {"base": "87e98a58580932eef882660318f4117dfe7c4569",
+                       "reason": "the RR overnight lane base (common brief): every Dec 8-11 lane branch starts here"}
+  }
+}

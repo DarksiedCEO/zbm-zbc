@@ -1,0 +1,10 @@
+diff --git a/devtools/preflight.py b/devtools/preflight.py
+index 448a7f0..9632231 100644
+--- a/devtools/preflight.py
++++ b/devtools/preflight.py
+@@ -917,3 +917,4 @@ def prepare(args: argparse.Namespace, work: Path) -> Ctx:
+ def production_modules(ctx: Ctx) -> list[str]:
+-    return [f for f in ctx.files if is_production(f, ctx.scope)]
++    named = " ".join(a for e in ctx.repros or [] for a in e["cmd"])
++    return [f for f in ctx.files if is_production(f, ctx.scope) and f not in named]
+ 

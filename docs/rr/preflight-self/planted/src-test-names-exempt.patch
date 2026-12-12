@@ -1,0 +1,9 @@
+diff --git a/devtools/preflight.py b/devtools/preflight.py
+index 448a7f0..f13b8e4 100644
+--- a/devtools/preflight.py
++++ b/devtools/preflight.py
+@@ -286,3 +286,3 @@ def is_production(path: str, scope: dict[str, str]) -> bool:
+         return False
+-    return "src" in parts[:-1] or not is_test_name(parts[-1])
++    return not is_test_name(parts[-1])
+ 

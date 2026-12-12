@@ -1,8 +1,0 @@
-{"equivalents": [
-  {"module": "devtools/preflight.py", "id": "const-tweak:progress:79ece335e1",
-   "reason": "flush=True -> False on a print to sys.stderr: stderr is line-buffered and every message ends in a newline, so the bytes and their order are the same"},
-  {"module": "devtools/preflight.py", "id": "const-tweak:run_remote_mutation:22fe2e775b",
-   "reason": "json.dumps indent=1 -> 0 only changes whitespace in the MUTATION file; remote_test.sh and lanes.yml read it with json.load, so the plan is the same"},
-  {"module": "devtools/preflight.py", "id": "stmt-delete:check_remote_plan:89d58ae25f",
-   "reason": "the deleted module_spec() check is repeated in run_remote_mutation before any remote call, as the first check to run, so an unmapped module still ends in the same UsageError and exit 2 with nothing pushed"}
-]}

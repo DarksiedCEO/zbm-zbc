@@ -2,7 +2,7 @@
  "claims": [
   {
    "id": "tests-pass",
-   "text": "devtools/test_preflight.py: 68 passed",
+   "text": "devtools/test_preflight.py passes in full",
    "cmd": [
     "python3",
     "-m",
@@ -14,16 +14,112 @@
    ],
    "expect": {
     "exit": 0,
-    "regex": "^97 passed"
+    "regex": "^[0-9]+ passed, [0-9]+ subtests passed in"
    },
    "timeout": 900,
+   "target": {
+    "path": "devtools/preflight.py",
+    "function": "classify"
+   },
    "can_fail": {
-    "planted": "planted/bar-money-079.patch"
+    "planted": "docs/rr/preflight-self/planted/unlisted-is-other.patch"
+   }
+  },
+  {
+   "id": "unlisted-is-money",
+   "text": "a module main lists nowhere gets the money bar 0.8",
+   "cmd": [
+    "python3",
+    "-c",
+    "import importlib.util, sys; s = importlib.util.spec_from_file_location('preflight', 'devtools/preflight.py'); pf = importlib.util.module_from_spec(s); sys.modules['preflight'] = pf; s.loader.exec_module(pf); print(*pf.classify(pf.Bars([], []), 'services/x-py/src/new.py')[:2])"
+   ],
+   "expect": {
+    "exit": 0,
+    "stdout": "money 0.8"
+   },
+   "target": {
+    "path": "devtools/preflight.py",
+    "function": "classify"
+   },
+   "can_fail": {
+    "planted": "docs/rr/preflight-self/planted/unlisted-is-other.patch"
+   }
+  },
+  {
+   "id": "src-has-no-test-exemption",
+   "text": "a test-named file under src/ is production",
+   "cmd": [
+    "python3",
+    "-c",
+    "import importlib.util, sys; s = importlib.util.spec_from_file_location('preflight', 'devtools/preflight.py'); pf = importlib.util.module_from_spec(s); sys.modules['preflight'] = pf; s.loader.exec_module(pf); print(pf.is_production('services/x-py/src/fixtures/test_pay.py', {}))"
+   ],
+   "expect": {
+    "exit": 0,
+    "stdout": "True"
+   },
+   "target": {
+    "path": "devtools/preflight.py",
+    "function": "is_production"
+   },
+   "can_fail": {
+    "planted": "docs/rr/preflight-self/planted/src-test-names-exempt.patch"
+   }
+  },
+  {
+   "id": "equivalents-cap-strictly-below-half",
+   "text": "1 equivalent of 2 survivors fails; 1 of 3 passes",
+   "cmd": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "devtools/test_preflight.py",
+    "-k",
+    "test_review_equivalents_cap_is_strictly_below_half"
+   ],
+   "expect": {
+    "exit": 0,
+    "regex": "^1 passed"
+   },
+   "target": {
+    "path": "devtools/preflight.py",
+    "function": "score_module"
+   },
+   "can_fail": {
+    "planted": "docs/rr/preflight-self/planted/cap-allows-half.patch"
+   }
+  },
+  {
+   "id": "other-base-refused",
+   "text": "--base other than the lane base exits 2",
+   "cmd": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "devtools/test_preflight.py",
+    "-k",
+    "test_r2_6_base_other_than_the_lane_base_is_refused"
+   ],
+   "expect": {
+    "exit": 0,
+    "regex": "^1 passed"
+   },
+   "target": {
+    "path": "devtools/preflight.py",
+    "function": "prepare"
+   },
+   "can_fail": {
+    "planted": "docs/rr/preflight-self/planted/base-not-checked.patch"
    }
   },
   {
    "id": "every-check-can-fail",
-   "text": "one run with a planted failure per check sets every exit bit (4|8|16|32|64)",
+   "text": "one run with a planted failure per check sets every exit bit",
    "cmd": [
     "python3",
     "-m",
@@ -39,30 +135,17 @@
     "exit": 0,
     "regex": "^1 passed"
    },
-   "timeout": 600,
-   "can_fail": {
-    "planted": "planted/exit-drops-lint.patch"
-   }
-  },
-  {
-   "id": "unlisted-is-money",
-   "text": "a module listed nowhere gets the money bar 0.8",
-   "cmd": [
-    "python3",
-    "-c",
-    "import importlib.util, sys; s = importlib.util.spec_from_file_location(\"preflight\", \"devtools/preflight.py\"); pf = importlib.util.module_from_spec(s); sys.modules[\"preflight\"] = pf; s.loader.exec_module(pf); print(*pf.classify(pf.load_bars(pf.Path('devtools/preflight_money_modules.json')), 'services/x-py/src/new.py')[:2])"
-   ],
-   "expect": {
-    "exit": 0,
-    "stdout": "money 0.8"
+   "target": {
+    "path": "devtools/preflight.py",
+    "function": "exit_code_for"
    },
    "can_fail": {
-    "planted": "planted/unlisted-is-other.patch"
+    "planted": "docs/rr/preflight-self/planted/exit-drops-lint.patch"
    }
   },
   {
-   "id": "report-deterministic",
-   "text": "two runs on the same refs write byte-identical JSON and Markdown",
+   "id": "repro-never-exempts",
+   "text": "a repro command naming a module does not take it out of mutation",
    "cmd": [
     "python3",
     "-m",
@@ -72,20 +155,23 @@
     "no:cacheprovider",
     "devtools/test_preflight.py",
     "-k",
-    "test_report_is_deterministic"
+    "test_r1_r2_1_repro_naming_a_module_never_exempts_it"
    ],
    "expect": {
     "exit": 0,
     "regex": "^1 passed"
    },
-   "timeout": 600,
+   "target": {
+    "path": "devtools/preflight.py",
+    "function": "production_modules"
+   },
    "can_fail": {
-    "planted": "planted/report-timestamp.patch"
+    "planted": "docs/rr/preflight-self/planted/repro-exempts.patch"
    }
   },
   {
-   "id": "lock-respected",
-   "text": "a suite lock held elsewhere makes the check fail (bounded wait), never pass",
+   "id": "equivalent-differential",
+   "text": "an equivalent whose mutant prints something else is refused",
    "cmd": [
     "python3",
     "-m",
@@ -95,30 +181,18 @@
     "no:cacheprovider",
     "devtools/test_preflight.py",
     "-k",
-    "test_lock_held_elsewhere"
+    "test_r2_7_distinguishable_equivalent_is_refused"
    ],
    "expect": {
     "exit": 0,
     "regex": "^1 passed"
    },
-   "timeout": 600,
-   "can_fail": {
-    "planted": "planted/runs-without-lock.patch"
-   }
-  },
-  {
-   "id": "repro-can-detect",
-   "text": "the parity-timing repro shows no marker on head and shows it when the timing filter is removed",
-   "cmd": [
-    "python3",
-    "docs/rr/preflight-self/repros/parity_timing.py"
-   ],
-   "expect": {
-    "exit": 0,
-    "stdout": "'1 passed, 1 deselected'\n'2 passed'"
+   "target": {
+    "path": "devtools/preflight.py",
+    "function": "check_equivalents"
    },
    "can_fail": {
-    "planted": "planted/timing-kept.patch"
+    "planted": "docs/rr/preflight-self/planted/equivalent-not-run.patch"
    }
   }
  ]

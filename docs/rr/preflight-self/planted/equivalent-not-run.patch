@@ -1,0 +1,9 @@
+diff --git a/devtools/preflight.py b/devtools/preflight.py
+index 448a7f0..378563f 100644
+--- a/devtools/preflight.py
++++ b/devtools/preflight.py
+@@ -965,3 +965,3 @@ def check_equivalents(ctx: Ctx, tree: Path, module: str, listed: dict[str, dict]
+             reasons.append(f"equivalent {mid}: the differential input command did not run to completion")
+-        elif seen[0] != seen[1]:
++        elif seen[0] is None:
+             reasons.append(f"equivalent {mid}: observable difference between original and mutant on its inputs "
