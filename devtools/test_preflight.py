@@ -658,6 +658,7 @@ class TestEndToEnd(TmpCase):
         code, rep = fx.run("--only", "mutation")
         self.assertEqual(mut(rep)["status"], "fail")
         self.assertIn("unused name", mut(rep)["reasons"][0])
+        self.assertIn("the mapped tests fail (exit 1) when", mut(rep)["reasons"][0])
         self.assertTrue(code & pf.EXIT_BITS["mutation"])
 
     def test_timeouts_need_a_timeout_well_above_the_baseline(self):
@@ -727,6 +728,14 @@ class TestEndToEnd(TmpCase):
         self.assertEqual(pf.main(["--lane", LANE, "--repo", str(fx.tmp)]), 2)
         self.pin(MAIN_URL=str(fx.tmp / "missing.git"))
         self.assertEqual(pf.main(fx.argv()), 2)
+
+    def test_invalid_json_on_main_or_head_is_usage(self):
+        fx = self.fixture(main={pf.BARS_FILE: "{not json"})
+        self.assertEqual(pf.main(fx.argv("--only", "lint")), 2)
+        self.tearDown()
+        self.setUp()
+        fx = self.fixture(head={f"docs/rr/{LANE}/claims.json": "[1,"})
+        self.assertEqual(pf.main(fx.argv("--only", "lint")), 2)
 
     def test_main_commit_must_be_local(self):
         fx = self.fixture()
@@ -1032,7 +1041,10 @@ class TestUnits(unittest.TestCase):
         self.assertFalse(pf.is_production("svc/tests/conftest.py", {}))
         self.assertTrue(pf.is_production("svc/tests/helpers.py", {}))
         self.assertFalse(pf.is_production("svc/src/x.py", {"svc/src/x.py": "r"}))
-        self.assertFalse(pf.is_production("svc/src/x.json", {}))
+        self.assertIs(pf.is_production("svc/src/x.json", {}), False)
+        self.assertIs(pf.is_production("svc/src/x.py", {"svc/src/x.py": "r"}), False)
+        self.assertIs(pf.is_production("svc/tests/test_x.py", {}), False)
+        self.assertIs(pf.is_production("svc/src/x.py", {}), True)
 
     def test_diff_ranges(self):
         diff = ("+++ b/a.py\n@@ -1,0 +2,3 @@\n+x\n@@ -9 +12 @@\n+y\n@@ -20,2 +23,0 @@\n+++ b/c d.py\t\n"
@@ -1047,6 +1059,9 @@ class TestUnits(unittest.TestCase):
         self.assertEqual(pf.patch_files("--- /dev/null\n+++ b/x\n"), [(None, "x")])
         self.assertEqual(pf.patch_files("--- a/x\n+++ /dev/null\n"), [("x", None)])
         self.assertEqual(pf.patch_files("--- a/x\n+++ b/y\n"), [("x", "y")])
+        self.assertEqual(pf.patch_files("--- a/x\n context\n+++ b/y\n"), [])
+        self.assertEqual(pf.patch_files("@@ -1 +1 @@\n--- removed dashes\n+++ added pluses\n--- a/x\n"), [
+            ("removed dashes", "added pluses")])
 
     def test_function_span(self):
         src = "import x\n\n\nclass K:\n    @dec\n    def m(self):\n        return 1\n\n\ndef f():\n    pass\n"
@@ -1074,6 +1089,8 @@ class TestUnits(unittest.TestCase):
         self.assertEqual([s["id"] for s in r["not_killed"]], ["a"])
         r = pf.score_module({"counts": {"killed": 9}, "complete": False, "target_unchanged": True}, 0, 0.7)
         self.assertIn("the harness report is incomplete", r["reasons"])
+        r = pf.score_module({"counts": {"killed": 9}}, 0, 0.7)
+        self.assertEqual(r["reasons"], ["the harness report is incomplete", "the target changed during the run"])
 
     def test_expect(self):
         e = pf.validate_expect({"exit": 1, "contains": ["a"], "regex": "^b$"}, "c")
@@ -1110,10 +1127,26 @@ class TestUnits(unittest.TestCase):
         self.assertEqual((pf.BAR_MONEY, pf.BAR_OTHER, pf.MUTATION_SEED, pf.MUTATION_CAP), (0.8, 0.7, 1, 40))
         self.assertEqual(pf.EXIT_BITS, {"mutation": 4, "lint": 8, "repro": 16, "claims": 32, "parity": 64})
         self.assertEqual((pf.EXIT_USAGE, pf.EXIT_INCOMPLETE), (2, 128))
+        self.assertEqual((pf.GIT_TIMEOUT_S, pf.TOOL_TIMEOUT_S, pf.MIN_MUTANT_TIMEOUT_S, pf.TIMEOUT_BASELINE_FACTOR,
+                          pf.MIN_REASON_CHARS, pf.OUTPUT_TAIL_CHARS), (120, 900, 60, 3, 20, 2000))
         self.assertTrue(pf.LANE_RE.fullmatch("preflight-self"))
         for bad in ("", "-x", "A", "a/b", "a" * 50):
             self.assertIsNone(pf.LANE_RE.fullmatch(bad))
         self.assertEqual(pf.tail("x" * 3000), "x" * pf.OUTPUT_TAIL_CHARS)
+
+    def test_repro_and_claim_loaders(self):
+        r = pf.parse_repros({"repros": [{"id": "r", "files": [], "cmd": "python3 x.py", "marker": "M",
+                                         "expect_exit": 3}]}, "r")
+        self.assertEqual(r, [{"id": "r", "files": [], "cmd": ["python3", "x.py"], "marker": "M", "expect_exit": 3,
+                              "timeout": 600}])
+        for bad in ({}, {"claims": 5}, {"claims": None}):
+            with self.assertRaises(pf.UsageError):
+                pf.parse_claims(bad, "c")
+        c = pf.parse_claims({"claims": [{"id": "c", "cmd": ["true"], "expect": {"stdout": ""},
+                                         "target": {"path": "a.py", "lines": [2, 2]},
+                                         "can_fail": {"planted": "p.patch"}}]}, "c")
+        self.assertEqual((c[0]["timeout"], c[0]["planted"], c[0]["target"]), (600, "p.patch",
+                                                                              {"path": "a.py", "lines": [2, 2]}))
 
     def test_equivalents_loader(self):
         ok = {"module": "m.py", "id": "i", "reason": "r" * 20, "inputs": ["true"]}
@@ -1128,6 +1161,10 @@ class TestUnits(unittest.TestCase):
     def test_lane_loader(self):
         lane = pf.parse_lane({"mutation": {"m.py": {"tests": ["t.py"]}}, "parity": {"paths": ["p"], "timeout": 10}},
                              "l")
+        self.assertEqual(pf.parse_lane({"parity": {"timeout": 14400}}, "l").parity_timeout, 14400)
+        self.assertEqual(pf.parse_lane({}, "l").parity_timeout, 1800)
+        with self.assertRaises(pf.UsageError):
+            pf.parse_lane({"parity": {"timeout": 14401}}, "l")
         self.assertEqual((lane.parity_paths, lane.parity_require, lane.parity_timeout), (["p"], False, 10))
         spec = pf.module_spec("services/x-py/src/a/b.py", {"tests": ["t.py"]})
         self.assertEqual((spec.workdir, spec.copy, spec.env, spec.timeout, spec.deadline),
@@ -1150,9 +1187,41 @@ class TestUnits(unittest.TestCase):
         for bad in ({"schema": "x", "lanes": {}}, {"schema": pf.LANES_SCHEMA, "lanes": []},
                     {"schema": pf.LANES_SCHEMA, "lanes": {"a": {"base": "abc", "reason": "r" * 20}}},
                     {"schema": pf.LANES_SCHEMA, "lanes": {"a": {"base": "a" * 40}}},
+                    {"schema": pf.LANES_SCHEMA, "lanes": {"a": {"base": "a" * 40, "reason": "r" * 20, "x": 1}}},
+                    {"schema": pf.LANES_SCHEMA, "lanes": {"a": "x"}}, {"schema": pf.LANES_SCHEMA, "lanes": {}, "x": 1},
                     {"schema": pf.LANES_SCHEMA, "lanes": {"A!": {"base": "a" * 40, "reason": "r" * 20}}}):
             with self.assertRaises(pf.UsageError):
                 pf.parse_lanes(bad, "x")
+
+    def test_suite_lock_polls_off_the_main_thread_with_a_pause(self):
+        import threading
+        with tempfile.TemporaryDirectory() as td:
+            path = str(Path(td) / "l")
+            fd = os.open(path, os.O_RDWR | os.O_CREAT)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            calls, real, seen = [], pf.fcntl.flock, {}
+
+            def counting(f, op):
+                calls.append(op)
+                return real(f, op)
+
+            def worker():
+                try:
+                    with pf.SuiteLock(path, 0.5):
+                        seen["got"] = True
+                except pf.LockTimeout as exc:
+                    seen["timeout"] = str(exc)
+            pf.fcntl.flock = counting
+            try:
+                th = threading.Thread(target=worker)
+                th.start()
+                th.join(10)
+            finally:
+                pf.fcntl.flock = real
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+            self.assertIn("suite lock", seen.get("timeout", ""))
+            self.assertLess(len(calls), 20)
 
     def test_suite_lock_restores_the_alarm_handler(self):
         with tempfile.TemporaryDirectory() as td:
