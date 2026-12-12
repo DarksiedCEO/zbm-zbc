@@ -570,10 +570,16 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 	}
 	completed := completedEvent(scanID, tenant, len(all), manifest)
 
+	// Falcon sweep C6-01: a check the note marks covered but this scan did not
+	// run is passed on as not covered (nothing written yet if this fails).
+	coverage, err := honestCoverage(src.coverage, src.covered, agentsRun)
+	if err != nil {
+		return nil, stepErr("store coverage", err)
+	}
 	res := &ScanResult{
 		ScanID: scanID, ClientID: tenant, TenantDefaulted: defaulted, DataSource: src.name,
 		AsOf: asOfWire, Findings: all, OverlappingClaims: overlaps, AgentsRun: agentsRun, NonLiveDataSource: src.fixture,
-		StoreSnapshotID: src.snapshotID, StoreCoverage: src.coverage,
+		StoreSnapshotID: src.snapshotID, StoreCoverage: coverage,
 	}
 	write := func(ev client.EventInput) error {
 		r, err := o.ledger.AppendEvent(ctx, ev)

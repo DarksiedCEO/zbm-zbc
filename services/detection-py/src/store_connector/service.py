@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import secrets
 import threading
@@ -256,6 +257,11 @@ class StoreService:
                       shipping_fee_checks_enabled=shipping_fee_checks_enabled,
                       payment_checks_enabled=payment_checks_enabled,
                       payment_customer_matching_enabled=payment_customer_matching_enabled)
+        # Falcon sweep C2-01 (class C2): the deadline is checked here, never first inside a sync (ShopifySession's
+        # 1..900 rule), so a bad value can never fail a sync after its requested event and budget slot are spent.
+        if isinstance(sync_deadline_s, bool) or not isinstance(sync_deadline_s, (int, float)) \
+                or not 1.0 <= sync_deadline_s <= 900.0:
+            raise ValueError("sync_deadline_s must be a number of seconds, 1..900")
         self._connections_file = connections_file
         self._kill_file = kill_file
         self._disabled = disabled
@@ -299,6 +305,8 @@ class StoreService:
         try:
             deadline = float(env.get("RR_STORE_SYNC_DEADLINE_SECONDS") or DEFAULT_SYNC_DEADLINE_S)
         except ValueError:
+            deadline = DEFAULT_SYNC_DEADLINE_S
+        if not math.isfinite(deadline):         # Falcon sweep C2-01: nan passes min/max; nan and inf mean the default
             deadline = DEFAULT_SYNC_DEADLINE_S
         try:
             cap = int(env.get("RR_STORE_MAX_CONCURRENT_SYNCS") or DEFAULT_MAX_CONCURRENT_SYNCS)

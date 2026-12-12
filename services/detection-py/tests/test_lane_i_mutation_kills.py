@@ -97,7 +97,8 @@ def _report(findings: list[dict], snap: dict, as_of: datetime) -> Row:
             "as_of": as_of.isoformat(), "findings": findings, "overlapping_claims": {},
             "non_live_data_source": False, "ledger_events_created": 0, "ledger_events_already_present": 0,
             "ledger_verify": {"valid": True}, "store_snapshot_id": snap["snapshot_id"],
-            "store_coverage": snap["coverage"]}
+            "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
     rep = rr_report.build_report(scan)
     row = next(a for a in rep["agents"] if a["agent_id"] == fp.AGENT_ID)
     row["markdown"] = rr_report.render_markdown(rep)

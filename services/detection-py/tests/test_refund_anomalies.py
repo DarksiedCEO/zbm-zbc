@@ -361,7 +361,8 @@ def _scan(client: TestClient, client_id: str) -> dict:
             "as_of": NOW.isoformat(), "findings": findings, "overlapping_claims": overlaps,
             "non_live_data_source": False, "ledger_events_created": len(findings) + 2,
             "ledger_events_already_present": 0, "ledger_verify": {"valid": True},
-            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
 
 
 def test_planted_store_end_to_end_finds_every_planted_case_with_evidence(client, tmp_path, monkeypatch):
@@ -450,7 +451,8 @@ def test_rf2_records_that_do_not_fit_are_dropped_and_the_check_is_not_covered(tm
     scan = {"scan_id": "1" * 32, "client_id": "acme", "data_source": f"shopify:{snap['snapshot_id']}",
             "as_of": NOW.isoformat(), "findings": [], "overlapping_claims": {}, "non_live_data_source": False,
             "ledger_events_created": 2, "ledger_events_already_present": 0, "ledger_verify": {"valid": True},
-            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
     md = rr_report.render_markdown(rr_report.build_report(scan))
     assert "| Refund anomalies | NOT COVERED — the refund records of this read would not fit" in md
     monkeypatch.setattr(svc_mod, "MAX_SNAPSHOT_BYTES", len(plain) - 1)       # without refunds it does not fit either

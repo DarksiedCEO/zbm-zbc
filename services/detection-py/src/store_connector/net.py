@@ -129,15 +129,22 @@ class Resolver:
 
     _thread = threading.Thread
 
-    def __init__(self, resolve: Callable[[str, int], list] = system_resolve, gate: Optional[DnsGate] = None):
+    def __init__(self, resolve: Callable[[str, int], list] = system_resolve, gate: Optional[DnsGate] = None,
+                 allow_internal: bool = False):
         self._resolve = resolve
         self._gate = gate if gate is not None else DNS_GATE
+        # Falcon sweep C3-01: an OPERATOR-set internal service URL (Compliance: loopback, *.railway.internal, https)
+        # gets the same deadline plumbing; it may name a literal or resolve to a private address. Never for a store.
+        self._allow_internal = allow_internal is True
 
     def __call__(self, host: str, port: int, timeout: float) -> list:
-        if ip_literal(host) is not None:
+        literal = ip_literal(host)
+        if literal is not None and not self._allow_internal:
             raise httpcore.ConnectError("an address literal is never connected to")
         if timeout <= 0:
             raise httpcore.ConnectTimeout("the deadline has passed")
+        if literal is not None:
+            return [literal]
         slot = self._gate.try_take()
         if slot is None:
             raise httpcore.ConnectError("every DNS worker is busy")
@@ -168,7 +175,7 @@ class Resolver:
                 ip = ip_literal(a) if isinstance(a, str) else None
                 if ip is None:
                     raise httpcore.ConnectError("the host resolved to something that is not an address")
-                if not is_public(ip):
+                if not self._allow_internal and not is_public(ip):
                     raise httpcore.ConnectError("the host resolved to a non-public address")
                 if ip not in out:
                     out.append(ip)

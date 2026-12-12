@@ -308,7 +308,8 @@ def _scan(snap: dict) -> dict:
             "as_of": snap["coverage"]["taken_at"], "findings": [], "overlapping_claims": {},
             "non_live_data_source": False, "ledger_verify": {"valid": True}, "ledger_events_created": 2,
             "ledger_events_already_present": 0, "store_snapshot_id": snap["snapshot_id"],
-            "store_coverage": snap["coverage"]}
+            "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
 
 
 def _inject(result: dict, where: str) -> dict:

@@ -363,7 +363,8 @@ def run_fake(client, tmp_path, monkeypatch, fake, **switches):
     scan = {"scan_id": "1" * 32, "client_id": "acme", "data_source": f"shopify:{snap['snapshot_id']}",
             "as_of": NOW.isoformat(), "findings": findings, "overlapping_claims": {}, "non_live_data_source": False,
             "ledger_events_created": 0, "ledger_events_already_present": 0, "ledger_verify": {"valid": True},
-            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
     md = rr_report.render_markdown(rr_report.build_report(scan))
     return snap, findings, md, svc
 

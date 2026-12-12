@@ -237,7 +237,8 @@ def test_lm2_a_read_that_lets_no_day_be_judged_is_not_covered(tmp_path):
     scan = {"scan_id": "1" * 32, "client_id": "acme", "data_source": "shopify:snap-x", "as_of": NOW.isoformat(),
             "findings": [], "overlapping_claims": {}, "non_live_data_source": False, "ledger_events_created": 2,
             "ledger_events_already_present": 0, "ledger_verify": {"valid": True}, "store_snapshot_id": "snap-x",
-            "store_coverage": cov}
+            "store_coverage": cov,
+            "agents_run": list(cov["agents"])}
     md = rr_report.render_markdown(rr_report.build_report(scan))
     assert ("| Revenue and order-volume anomalies | NOT COVERED — no store day had a baseline busy enough to judge "
             "(at least 5 counted orders on a median day; this store's median day over the read: 4)") in md
@@ -495,7 +496,8 @@ def _scan(client: TestClient, client_id: str) -> dict:
             "as_of": NOW.isoformat(), "findings": findings, "overlapping_claims": overlaps,
             "non_live_data_source": False, "ledger_events_created": len(findings) + 2,
             "ledger_events_already_present": 0, "ledger_verify": {"valid": True},
-            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
 
 
 def _wire(tmp_path, monkeypatch, name: str) -> dict:

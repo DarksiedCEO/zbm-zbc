@@ -133,7 +133,8 @@ def scan_from(client: TestClient, snap: dict, findings: list[dict], client_id: s
     return {"scan_id": "2" * 32, "client_id": client_id, "data_source": f"shopify:{snap['snapshot_id']}",
             "as_of": snap["coverage"]["taken_at"], "findings": allf, "overlapping_claims": {},
             "non_live_data_source": False, "ledger_verify": {"valid": True}, "ledger_events_created": len(allf),
-            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
 
 
 def baseline_orders(seq: Seq, count: int, sku: str = "BASE-A", price: str = "30.00", qty: int = 2,

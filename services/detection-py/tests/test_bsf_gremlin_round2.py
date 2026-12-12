@@ -113,7 +113,8 @@ def test_q06_the_connector_and_the_report_refuse_wrong_kind_counts(client, tmp_p
             "as_of": out["snap"]["coverage"]["taken_at"], "findings": out["findings"], "overlapping_claims": {},
             "non_live_data_source": False, "ledger_events_created": 2, "ledger_events_already_present": 0,
             "ledger_verify": {"valid": True}, "store_snapshot_id": out["snap"]["snapshot_id"],
-            "store_coverage": out["snap"]["coverage"]}
+            "store_coverage": out["snap"]["coverage"],
+            "agents_run": list(out["snap"]["coverage"]["agents"])}
     rr_report.build_report(scan)
     scan["store_coverage"]["catalog"]["products_variants_over_cap"] = -5
     with pytest.raises(rr_report.ReportInputError):

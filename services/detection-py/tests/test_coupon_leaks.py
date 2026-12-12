@@ -326,7 +326,8 @@ def _scan(client: TestClient, client_id: str) -> dict:
             "as_of": NOW.isoformat(), "findings": findings, "overlapping_claims": overlaps,
             "non_live_data_source": False, "ledger_events_created": len(findings) + 2,
             "ledger_events_already_present": 0, "ledger_verify": {"valid": True},
-            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"],
+            "agents_run": list(snap["coverage"]["agents"])}
 
 
 def _wire(tmp_path, monkeypatch, nodes: list) -> StoreService:

@@ -83,6 +83,7 @@ def _report_row(snap_or_none: dict | None, findings: list[dict]) -> dict:
     if snap_or_none is not None:
         scan["store_snapshot_id"] = snap_or_none["snapshot_id"]
         scan["store_coverage"] = snap_or_none["coverage"]
+        scan["agents_run"] = list(snap_or_none["coverage"]["agents"])
     rep = rr_report.build_report(scan)
     return next(a for a in rep["agents"] if a["agent_id"] == AGENT)
 
