@@ -247,8 +247,6 @@ class HostGates:
         name = host.casefold()
         if name.endswith("."):
             name = name[:-1]
-        if not name:
-            raise ValueError("an empty host name")
         try:
             ascii_name = name.encode("idna").decode("ascii")
         except UnicodeError:
@@ -336,11 +334,7 @@ class _DefaultResolver:
     """``net.Resolver`` (public addresses only, no literals) on this host's gate, plus the extra v6 refusals."""
 
     def __call__(self, host: str, port: int, timeout: float) -> list[str]:
-        if timeout <= 0:
-            raise httpcore.ConnectTimeout("the deadline has passed")
-        if ip_literal(host) is not None:
-            raise httpcore.ConnectError("an address literal is never connected to")
-        start = time.monotonic()
+        start = time.monotonic()           # net.Resolver refuses literals and a passed deadline (slot given back)
         slot = HOST_GATES.take(host, timeout)
         one = _OneSlot(slot)
         left = timeout - (time.monotonic() - start)

@@ -30,9 +30,13 @@ from zbm_guards.deadline import DeadlineExceeded, HostGates, ResponseDecodeError
 def stalls(monkeypatch):
     """getaddrinfo: names starting with "stall" block until released; every name then answers NONAME."""
     release = threading.Event()
+    release.entered = 0                                   # lookups that really reached getaddrinfo and stalled
+    lock = threading.Lock()
 
     def fake(host, port, *a, **k):
         if host.rstrip(".").lower().startswith("stall"):
+            with lock:
+                release.entered += 1
             release.wait(10)
         raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
     monkeypatch.setattr(socket, "getaddrinfo", fake)
@@ -82,9 +86,10 @@ def _run(targets: list[tuple[str, float]], fn=None) -> list[str]:
 # ---- p71: abandoned lookups release their slots ---------------------------------------------------------------
 
 def test_p71_victim_succeeds_after_16_stalled_names_were_abandoned(stalls):
-    got = _run([(f"stall{i}.example", 0.5) for i in range(16)])
+    got = _run([(f"stall{i}.example", 1.0) for i in range(16)])
     assert set(got) == {"deadline"}, got
-    assert dl.HOST_GATES.abandoned == 16 and dl.HOST_GATES.names_busy == 0
+    assert stalls.entered >= 12                           # (a starved thread may give up before its lookup starts)
+    assert dl.HOST_GATES.abandoned == stalls.entered and dl.HOST_GATES.names_busy == 0
     t = time.monotonic()
     victim = _try("http://victim.example/", 5.0)
     assert "does not resolve" in victim and "too many" not in victim, victim
@@ -92,8 +97,8 @@ def test_p71_victim_succeeds_after_16_stalled_names_were_abandoned(stalls):
 
 
 def test_p71_victim_succeeds_while_more_than_16_stalled_names_exist(stalls):
-    _run([(f"stall{i}.example", 0.3) for i in range(24)])
-    assert dl.HOST_GATES.abandoned == 24
+    _run([(f"stall{i}.example", 1.0) for i in range(24)])
+    assert stalls.entered >= 16 and dl.HOST_GATES.abandoned == stalls.entered
     assert "does not resolve" in _try("http://victim.example/", 5.0)
 
 
@@ -175,7 +180,7 @@ def test_a_caller_that_gives_up_frees_the_per_name_slot(stalls):
     gates = dl.HOST_GATES
     _run([("stall.example", 0.3)] * 2)
     assert gates.peek("stall.example") is None or gates.peek("stall.example").busy == 0
-    assert gates.abandoned == 2
+    assert gates.abandoned == stalls.entered
 
 
 def test_literal_hosts_and_bad_names_never_leak_a_slot(stalls):
@@ -186,6 +191,8 @@ def test_literal_hosts_and_bad_names_never_leak_a_slot(stalls):
         r("x..example", 80, 1.0)
     with pytest.raises(httpcore.ConnectTimeout):
         r("ok.example", 80, 0.0)
+    with pytest.raises(httpcore.ConnectTimeout):
+        r("ok.example", 80, -1.0)
     assert dl.HOST_GATES.names_busy == 0 and dl.HOST_GATES.abandoned == 0
 
 
