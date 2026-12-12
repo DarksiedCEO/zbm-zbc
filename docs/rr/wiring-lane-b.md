@@ -378,6 +378,14 @@ Rules first (test_rr_fix_round7.py, commit a63a41a), then the fixes:
   code. Operators should configure the ledger URL with an IP address or a locally answered name. The shared guards
   module (round 2, another branch) is the place for a bounded resolver.
 
+## Fix round 8 (Dec 11 2026): ledger client mutation gap
+
+Remote mutation run 48925442050 on 442ff3e scored store_connector/ledger.py 0.6984 (88/126), under the 0.80 money
+bar. Cause (C7): the client's own rules (contract check, read_events bounds, retry shape, unconfigured, constants)
+were only exercised through the service, which never sends a bad event or a bad page size. No code change: the rules
+are now behaviour tests (tests/test_ledger_contract_r8.py, L1-L6). Each of the 38 survivors, planted one at a time,
+fails that file. Remote mutation run 48937118271 on d99c5fb: ledger.py 126/126 killed, score 1.0, no equivalents.
+
 ## Unverified (needs a docs check; no web access tonight)
 
 - `productUpdate` (product status) and `productVariantsBulkUpdate` (variant inventory policy) as the operation names
