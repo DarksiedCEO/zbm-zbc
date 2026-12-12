@@ -1,8 +1,7 @@
 """Falcon sweep fixes, round 2 (Dec 11 2026): behaviour tests for the bounds that round-1 mutation left unpinned.
 
-C3-03 (rr_recheck._sync / _fresh): the default page cap is 120 pages; a page cap of 1 is valid; the deadline is
-reached at exactly ``end`` (not one read later); a ledger that cannot be read is 503 LEDGER_UNAVAILABLE; a negative
-seq in another reader's leading run is never skipped.
+C3-03 (rr_recheck._sync): the default page cap is 120 pages; a page cap of 1 is valid; the deadline is reached at
+exactly ``end`` (not one read later); a ledger that cannot be read is 503 LEDGER_UNAVAILABLE.
 
 C3-01 (store_connector.compliance): the first-attempt / retry decision uses the time left exactly (0 left = no
 retry; some left = a retry); the body read stops at exactly ``end``; a transport that cannot carry the deadline is
@@ -25,7 +24,7 @@ from store_connector.config import Secret
 from store_connector.ledger import LedgerNotRecorded, LedgerUnreadable
 from store_connector.reasons import StoreError
 from test_sweepfix_c3_compliance_deadline import ALLOW, CLIENT, Loopback, _timed
-from test_sweepfix_c3_recheck_sync import CursorOnlyIndex, Scripted, _code, _other_reader_applies, _populate, led  # noqa: F401
+from test_sweepfix_c3_recheck_sync import CursorOnlyIndex, Scripted, _code
 
 
 # ================================================================ C3-03
@@ -73,20 +72,6 @@ def test_a_ledger_that_cannot_be_read_is_503_ledger_unavailable(exc, after_write
         svc._sync(after_write=after_write)
     assert (e.value.http_status, e.value.reason) == (503, "LEDGER_UNAVAILABLE")
     assert e.value.message.startswith("the evidence ledger could not be read; ") and tail in e.value.message
-
-
-def test_a_negative_seq_in_another_readers_run_is_never_skipped(led):  # noqa: F811
-    es = _populate(led, 3)
-    svc = None
-
-    def hook(after, limit):
-        if after is None:
-            _other_reader_applies(svc, es[:2])
-            return [dict(es[0], seq=-1), es[2]]
-        return []
-
-    svc = rr_recheck.RecheckService(ledger=Scripted(hook))
-    assert _code(svc._sync) == (503, "LEDGER_STATE_UNREADABLE")
 
 
 # ================================================================ C3-01

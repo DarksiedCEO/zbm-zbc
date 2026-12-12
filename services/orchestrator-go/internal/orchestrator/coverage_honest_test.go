@@ -1,11 +1,18 @@
 package orchestrator
 
-// Falcon sweep fix C6-01 (class C6): honestCoverage passes the note on
-// unchanged unless a covered check did not run; then only that check's entry
-// changes, to not covered with NotRunWhy. Every other value keeps its bytes.
+// Falcon sweep fix C6-01 (class C6): honestCoverage passes the note on byte
+// for byte unless a covered check did not run; then only that check's entry
+// changes, to not covered with NotRunWhy, and every other value keeps its
+// JSON text (no HTML escaping). Round 3 (rt-counterfeit): "covered" is read by
+// exact key, and an ambiguous note (duplicate keys, case variants of
+// "covered"/"agents", a missing or non-bool flag, a reading the client map
+// disagrees with) is refused.
 
 import (
 	"encoding/json"
+	"fmt"
+	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -15,17 +22,18 @@ func TestHonestCoverage_NothingToCorrectIsByteIdentical(t *testing.T) {
 		covered map[string]bool
 		ran     []string
 	}{
-		{nil, nil}, // a fixture scan: no note
 		{map[string]bool{"a": true}, []string{"a", "b"}},
-		{map[string]bool{}, []string{}},
+		{map[string]bool{"a": true}, []string{"a"}},
 	} {
 		got, err := honestCoverage(raw, tc.covered, tc.ran)
 		if err != nil || string(got) != string(raw) {
 			t.Fatalf("%v %v: got %s err %v", tc.covered, tc.ran, got, err)
 		}
 	}
-	if got, err := honestCoverage(nil, map[string]bool{"a": true}, nil); err != nil || got != nil {
-		t.Fatalf("nil note: %s %v", got, err)
+	for _, covered := range []map[string]bool{nil, {"a": true}} { // a fixture scan: no note
+		if got, err := honestCoverage(nil, covered, nil); err != nil || got != nil {
+			t.Fatalf("nil note: %s %v", got, err)
+		}
 	}
 }
 
@@ -62,6 +70,134 @@ func TestHonestCoverage_AMalformedNoteIsAnError(t *testing.T) {
 	for _, raw := range []string{`[]`, `{"agents":[]}`, `{"agents":`, `{}`, `{"agents":null}`} {
 		if _, err := honestCoverage(json.RawMessage(raw), map[string]bool{"a": true}, nil); err == nil {
 			t.Fatalf("%s: want an error", raw)
+		}
+	}
+}
+
+func TestHonestCoverage_AnAmbiguousNoteIsRefused(t *testing.T) {
+	for _, raw := range []string{
+		`{"agents":{"c-v1":{"covered":true,"Covered":false,"why":"fed"}}}`, // rt-counterfeit repro
+		`{"agents":{"c-v1":{"COVERED":true,"covered":false}}}`,
+		`{"agents":{"c-v1":{"Covered":true}}}`,   // only a case variant: no exact key
+		`{"agents":{"c-v1":{"why":"w"}}}`,        // no flag at all
+		`{"agents":{"c-v1":{"covered":"true"}}}`, // not a bool
+		`{"agents":{"c-v1":{"covered":1}}}`,
+		`{"agents":{"c-v1":{"covered":null}}}`,
+		`{"agents":{"c-v1":{"covered":true,"covered":false}}}`,          // duplicate key in an entry
+		`{"agents":{"c-v1":{"covered":true},"c-v1":{"covered":false}}}`, // duplicate check id
+		`{"agents":{"c-v1":{"covered":false}},"agents":{"c-v1":{"covered":true}}}`,
+		`{"Agents":{"c-v1":{"covered":true}},"agents":{"c-v1":{"covered":false}}}`,
+		`{"AGENTS":{"c-v1":{"covered":true}}}`,
+		`{"agents":{"c-v1":[]}}`,
+		`{"agents":{"c-v1":{"covered":true}}} trailing`,
+		`{"agents":{"c-v1":{"covered":true}}}{}`,
+	} {
+		if out, err := honestCoverage(json.RawMessage(raw), map[string]bool{"c-v1": true}, nil); err == nil {
+			t.Errorf("%s: passed on as %s, want a refusal", raw, out)
+		}
+		if out, err := honestCoverage(json.RawMessage(raw), map[string]bool{}, nil); err == nil {
+			t.Errorf("%s: passed on as %s, want a refusal", raw, out)
+		}
+	}
+}
+
+func TestHonestCoverage_TheClientMapMustAgreeWithTheExactReading(t *testing.T) {
+	raw := json.RawMessage(`{"agents":{"a":{"covered":true},"b":{"covered":false}}}`)
+	for _, covered := range []map[string]bool{{}, {"a": true, "b": true}, {"b": true}, {"a": true, "x": true}, nil} {
+		if _, err := honestCoverage(raw, covered, []string{"a", "b"}); err == nil {
+			t.Errorf("client map %v accepted for %s", covered, raw)
+		}
+	}
+	if _, err := honestCoverage(raw, map[string]bool{"a": true, "b": false}, []string{"a"}); err != nil {
+		t.Fatalf("a false entry in the client map is the same reading: %v", err)
+	}
+}
+
+func TestHonestCoverage_AUnicodeEscapedKeyReadsAsItsText(t *testing.T) {
+	raw := json.RawMessage(`{"agents":{"c-v1":{"\u0063overed":true}}}`)
+	got, err := honestCoverage(raw, map[string]bool{"c-v1": true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Agents map[string]map[string]any `json:"agents"`
+	}
+	if err := json.Unmarshal(got, &doc); err != nil || doc.Agents["c-v1"]["covered"] != false {
+		t.Fatalf("an escaped key is the same key: %s %v", got, err)
+	}
+}
+
+func TestHonestCoverage_TheRewriteKeepsEveryOtherValuesText(t *testing.T) {
+	raw := json.RawMessage(`{"agents":{"a-v1":{"covered":false,"why":"x < y & z > w"},"c-v1":{"covered":true}},` +
+		`"n":1.10,"big":12345678901234567890,"s":"\u003c&amp;"}`)
+	got, err := honestCoverage(raw, map[string]bool{"c-v1": true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"why":"x < y & z > w"`, `"n":1.10`, `"big":12345678901234567890`,
+		`"s":"\u003c&amp;"`, `"c-v1":{"covered":false,"why":"` + NotRunWhy + `"}`} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("%s not in %s", want, got)
+		}
+	}
+	if strings.Contains(string(got), `\u0026`) || strings.Contains(string(got), `\u003e`) {
+		t.Errorf("the rewrite HTML-escaped a value: %s", got)
+	}
+}
+
+func TestHonestCoverage_PropertyNoUnrunCheckIsPassedOnCovered(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	ids := []string{"broken-store-flows-v1", "coupon-leaks-v1", "revenue-anomalies-v1", "refund-anomalies-v1"}
+	keys := []string{"covered", "covered", "covered", "Covered", "COVERED"}
+	for i := 0; i < 5000; i++ {
+		var parts []string
+		exact := map[string]bool{}
+		for _, id := range ids {
+			if r.Intn(4) == 0 {
+				continue
+			}
+			var kv []string
+			for j := 0; j < 1+r.Intn(2); j++ {
+				v := r.Intn(2) == 0
+				k := keys[r.Intn(len(keys))]
+				kv = append(kv, fmt.Sprintf(`"%s":%v`, k, v))
+				if k == "covered" {
+					exact[id] = v
+				}
+			}
+			parts = append(parts, fmt.Sprintf(`"%s":{%s}`, id, strings.Join(kv, ",")))
+		}
+		raw := json.RawMessage(`{"agents":{` + strings.Join(parts, ",") + `}}`)
+		var ran []string
+		did := map[string]bool{}
+		for _, id := range ids {
+			if r.Intn(2) == 0 {
+				ran, did[id] = append(ran, id), true
+			}
+		}
+		client := map[string]bool{}
+		for id, v := range exact {
+			if v {
+				client[id] = true
+			}
+		}
+		out, err := honestCoverage(raw, client, ran)
+		if err != nil {
+			continue // refused: nothing is passed on
+		}
+		var doc struct {
+			Agents map[string]map[string]json.RawMessage `json:"agents"`
+		}
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatal(err)
+		}
+		for id, e := range doc.Agents {
+			if string(e["covered"]) == "true" && !did[id] {
+				t.Fatalf("unrun %s passed on covered: raw=%s out=%s", id, raw, out)
+			}
+			if len(e) != 0 && string(e["covered"]) == "" {
+				t.Fatalf("%s passed on without an exact covered key: %s", id, out)
+			}
 		}
 	}
 }

@@ -1,12 +1,11 @@
 """Falcon sweep fix C3-03 (class C3, unbounded wait), Dec 11 2026.
 
 Rules for RecheckService._sync (the read of every rr_recheck ledger entry not read yet):
-- no process-wide lock is held across a ledger read: one slow read never serialises every other re-check;
+- no lock is held across a ledger read; overlapping syncs share one in-flight read (single-flight, round 3), each
+  bounded by its own deadline;
 - the loop is bounded by an overall deadline and a page cap; past either it refuses (503 LEDGER_UNAVAILABLE) and keeps
   the progress it made, so the next request continues from the cursor;
-- concurrent readers stay correct: entries another reader already applied are skipped only as the leading run of the
-  page, in increasing seq order, decided under the index lock; anything else still goes through apply_entry and its
-  seq-order check (an out-of-order entry still fails closed).
+- concurrent syncs stay correct: the index equals one reader's, and an out-of-order or malformed entry fails closed.
 Real entries come from the ledger-rust stand-in (tests/_ledger_standin.py) over the HttpLedger api.py builds."""
 
 from __future__ import annotations
@@ -70,28 +69,34 @@ def _code(fn):
 
 
 # ---------------------------------------------------------------- no global lock across the read
-def test_a_slow_ledger_read_does_not_hold_every_other_sync():
+def test_a_slow_ledger_read_holds_no_lock_and_an_overlapping_sync_shares_it():
+    # Round 3 (rt-siphon): overlapping syncs share one in-flight read (single-flight). No lock is held across the
+    # read; the second sync waits on the flight (bounded by its own deadline) and returns when the read returns.
     release, entered = threading.Event(), threading.Event()
 
     def hook(after, limit):
         if not entered.is_set():
             entered.set()
-            release.wait(10)                # the first reader is stuck in its read
+            release.wait(10)                # the leader is stuck in its read
         return []
 
     svc = rr_recheck.RecheckService(ledger=Scripted(hook))
     a = threading.Thread(target=svc._sync, daemon=True)
     a.start()
     assert entered.wait(5)
+    assert svc._lock.acquire(timeout=1), "a lock is held across the ledger read"
+    svc._lock.release()
     done = threading.Event()
     b = threading.Thread(target=lambda: (svc._sync(), done.set()), daemon=True)
     b.start()
+    assert not done.wait(0.3)               # sharing the leader's read, not issuing its own
+    release.set()
     try:
-        assert done.wait(3), "the second sync waited for the first one's ledger read (global lock held across I/O)"
+        assert done.wait(5), "the overlapping sync did not return when the shared read returned"
     finally:
-        release.set()
         a.join(5)
         b.join(5)
+    assert svc.ledger.reads == [None]       # one read served both
 
 
 # ---------------------------------------------------------------- the bounds
@@ -175,47 +180,19 @@ def test_the_default_bounds_are_finite_and_cover_a_full_store():
     assert svc.max_sync_pages * rr_recheck.READ_PAGE >= 2 * rr_recheck.MAX_RECORDS
 
 
-# ---------------------------------------------------------------- concurrent readers stay correct
-def _other_reader_applies(svc, entries):
-    with svc._lock:
-        for e in entries:
-            svc._index.apply_entry(e)
-
-
-def test_entries_another_reader_applied_meanwhile_are_skipped_as_a_leading_run(led):
-    es = _populate(led, 4)
-    svc = None
-
-    def hook(after, limit):
-        if after is None:
-            _other_reader_applies(svc, es[:2])       # another reader got there between our read and our apply
-            return list(es)
-        return []
-
-    svc = rr_recheck.RecheckService(ledger=Scripted(hook))
-    svc._sync()
-    assert svc._index.cursor == es[-1]["seq"] and len(svc._index.records) == 4
-
-
-@pytest.mark.parametrize("page", [lambda es: [es[0], es[1], es[2], es[1]],     # out of order after the run
-                                  lambda es: [es[1], es[0], es[2]],            # the run itself goes backwards
-                                  lambda es: [es[0], es[1], es[1], es[2]],     # the run repeats a seq
+# ---------------------------------------------------------------- hostile pages fail closed (one reader per service)
+@pytest.mark.parametrize("page", [lambda es: [es[0], es[1], es[2], es[1]],     # out of order
+                                  lambda es: [es[1], es[0], es[2]],            # goes backwards
+                                  lambda es: [es[0], es[1], es[1], es[2]],     # repeats a seq
+                                  lambda es: [dict(es[0], seq=-1), es[2]],     # a negative seq
                                   lambda es: [dict(es[0], seq=str(es[0]["seq"])), es[2]]])   # a seq not an int
-def test_out_of_order_entries_still_fail_closed_when_another_reader_moved(led, page):
+def test_out_of_order_or_malformed_entries_fail_closed(led, page):
     es = _populate(led, 3)
-    svc = None
-
-    def hook(after, limit):
-        if after is None:
-            _other_reader_applies(svc, es[:2])
-            return page(es)
-        return []
-
-    svc = rr_recheck.RecheckService(ledger=Scripted(hook))
+    svc = rr_recheck.RecheckService(ledger=Scripted(lambda after, limit: page(es) if after is None else []))
     assert _code(svc._sync) == (503, "LEDGER_STATE_UNREADABLE")
 
 
-def test_without_another_reader_a_repeated_entry_still_fails_closed(led):
+def test_a_repeated_entry_fails_closed(led):
     es = _populate(led, 2)
     svc = rr_recheck.RecheckService(ledger=Scripted(lambda after, limit: [es[0], es[0]] if after is None else []))
     assert _code(svc._sync) == (503, "LEDGER_STATE_UNREADABLE")
