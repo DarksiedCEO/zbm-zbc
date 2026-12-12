@@ -49,6 +49,12 @@ func badBases(srvURL string) map[string]string {
 		"empty":                      "",
 		"opaque":                     "http:" + host,
 		"space":                      srvURL + " /x",
+		"empty-fragment":             srvURL + "#",
+		"empty-query":                srvURL + "?",
+		"no-hostname":                "http://:" + strings.Split(host, ":")[1],
+		"user-only":                  "http://user@" + host,
+		"port-0":                     "http://127.0.0.1:0",
+		"port-65536":                 "http://127.0.0.1:65536",
 	}
 }
 
@@ -95,5 +101,21 @@ func TestGoodBaseSendsExactlyTheRoute(t *testing.T) {
 	}
 	if strings.Join(rec.seen, ",") != "POST /correlation/overlaps,POST /correlation/overlaps" {
 		t.Fatalf("sent %v", rec.seen)
+	}
+}
+
+// TestPortBoundsAndAParsedBaseKeepOnlySchemeAndHost pins parseBase directly (mutation run of round 5).
+func TestPortBoundsAndAParsedBaseKeepOnlySchemeAndHost(t *testing.T) {
+	for _, ok := range []string{"http://127.0.0.1:1", "http://127.0.0.1:65535", "https://detection.example", "http://h/"} {
+		u, err := parseBase(ok)
+		if err != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			t.Fatalf("%q: %v %#v", ok, err, u)
+		}
+	}
+	for _, bad := range []string{"http://127.0.0.1:0", "http://127.0.0.1:65536", "http://h#", "http://h?", "http://:80",
+		"http://u@h", "ftp://h", "http:h"} {
+		if u, err := parseBase(bad); err == nil || u != nil {
+			t.Fatalf("%q accepted: %#v", bad, u)
+		}
 	}
 }
