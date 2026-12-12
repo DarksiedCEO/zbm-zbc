@@ -31,8 +31,9 @@ package orchestrator
 //	                                                                                  outcome, whichever run)
 //	rrk.<run_id>.completed            rr_recheck_run_completed  subject = client_id (payload: manifest hash)
 //	rrk.<run_id>.aborted              rr_recheck_run_aborted    best effort, when a run fails after it started
-//	rrk.r.<key>.<run_id>              rr_recheck_resend_refused subject = plan_id   (one per phase-3 re-send that
-//	                                                                                  detection-py refused, per run)
+//
+// Nothing else: phase-3 fairness keeps no state of its own (Wiring-9; see resendStartOrder). Round 8's
+// rrk.r.<key>.<run_id> rr_recheck_resend_refused events, where a ledger still holds them, are read by nothing.
 //
 // The "rrk." prefix keeps these out of the scan fold (recorded.go reads only "rr.<scan_id>." ids). No dollar figure
 // is added up anywhere: each item carries detection-py's result unchanged, one entry per evidence class.
@@ -40,6 +41,8 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,11 +64,7 @@ const (
 	eventTypeRecheckItem      = "rr_recheck_run_item"
 	eventTypeRecheckCompleted = "rr_recheck_run_completed"
 	eventTypeRecheckAborted   = "rr_recheck_run_aborted"
-	// eventTypeRecheckResend counts a phase-3 re-send detection-py refused (one per fix and run): the item outcome is
-	// recorded once per (client, fix, snapshot, outcome), so a refusal that repeats leaves no other trace, and phase 3
-	// orders its re-sends by these counts (WQ5-2 by construction, see resendOrder).
-	eventTypeRecheckResend = "rr_recheck_resend_refused"
-	recheckSummaryVersion  = "rrk1"
+	recheckSummaryVersion     = "rrk1"
 
 	// MaxRecheckFindings bounds the findings one request may send (detection-py's batch cap).
 	MaxRecheckFindings = 1000
@@ -96,6 +95,9 @@ const (
 var ErrRecheckInProgress = errors.New("a Revenue Recovery re-check run is already running; one runs at a time")
 
 var appliedEventIDRE = regexp.MustCompile(`^rrx\.(rrfp1-[0-9a-f]{40})\.applied$`)
+
+// startedEventIDRE is the id of a run's started event (recheckEventID with a randomScanID run id).
+var startedEventIDRE = regexp.MustCompile(`^rrk\.([0-9a-f]{32})\.started$`)
 
 // RecheckRunRequest is what the caller sends: the tenant and the findings exactly as a scan of it returned them.
 type RecheckRunRequest struct {
@@ -219,6 +221,7 @@ func (o *Orchestrator) RunRecheck(ctx context.Context, req RecheckRunRequest) (*
 
 // recheckReserve is the time a run keeps in hand: it starts no further fix once less than this is left before its
 // deadline (one fix is a fix-plan read and a re-check, each bounded by the client's 10 s, plus two ledger writes).
+// Phase 3 starts no re-send past the same reserve; what that guarantees there is stated at resendStartOrder.
 const recheckReserve = 12 * time.Second
 
 // deadlineStop is the truthful answer of a run that stopped at the orchestrator's own deadline (W2-4). decided: the
@@ -245,7 +248,7 @@ func deadlineStop(decided, total, recordedBefore, newLeft int) error {
 const recheckVerifyWorkers = 8
 
 // recheckAll decides every applied fix and records each outcome, returning the completion manifest. Items are
-// answered in ledger order. A run must make forward progress when it is run again after a deadline stop (W2-4), so
+// answered in ledger order (phase 3 writes in its start order). A run must make forward progress when it is run again after a deadline stop (W2-4), so
 // a fix leaves the serial first phase for good once ANY outcome of it is recorded on this snapshot (a skip or a
 // refusal included, not only `rechecked`):
 //
@@ -262,14 +265,11 @@ const recheckVerifyWorkers = 8
 //     outcome is honoured while the fix is still applied; an outcome the ledger already holds is not written again;
 //     a changed outcome is written;
 //  3. last, the fixes whose fresh read needs a re-check call (a refusal, possibly transient, or a fix applied again)
-//     are sent up to recheckVerifyWorkers at once, started fewest refused re-sends on this snapshot first, then
-//     oldest refused re-send first, then ledger order (resendOrder). Each re-send detection-py refuses is counted on
-//     the ledger (rr_recheck_resend_refused), so the fixes a run re-sent go behind the ones it did not reach, and
-//     every refused fix is re-sent within ceil(S/recheckVerifyWorkers)+1 runs that reach phase 3, whatever S
-//     persistent slow refusals hold the head of the ledger (WQ5-2, by construction). Answers are recorded in ledger
-//     order (settleResends): with no failure, every answered re-send is recorded and an unsent one ends the run at
-//     the deadline afterwards; a failure that is not the deadline is named, the first in ledger order, after the
-//     answers before it and before the first unsent re-send are recorded.
+//     are sent up to recheckVerifyWorkers at once, in the run's start order (resendStartOrder: a rotation that keeps
+//     no state of its own and writes nothing for fairness), and each answer is recorded as its turn in that order
+//     comes, while later re-sends are still in flight (resendAndRecord). An answer the ledger already holds exactly
+//     is not written again. A re-send that fails (no closed code) is never recorded and halts further starts; every
+//     answer received is still recorded. See resendStartOrder for the bound and its conditions.
 //
 // The deadline is checked before every plan read, every phase-2 ledger write and every re-check call; a failure
 // while the run's context is done is the deadline, never the dependency that was being called.
@@ -377,41 +377,29 @@ func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *
 			return nil, err
 		}
 	}
-	countResend := func(pid, code string) error { // a refused re-send is counted after its item is recorded
-		ev, err := resendRefusedEvent(in.tenant, in.snap.SnapshotID, pid, runID, code)
-		if err == nil {
-			err = w.write(ctx, ev)
-		}
-		if err != nil && ctx.Err() != nil {
-			return stop()
-		}
-		if err != nil {
-			o.abortRecheck(ctx, runID, in.tenant, "ledger append for "+pid, err)
-			return stepErr("ledger append for "+pid, err)
-		}
-		return nil
-	}
 	pids := make([]string, len(resend))
+	sendChecks := make([]earlierCheck, len(resend))
 	for k, i := range resend {
-		pids[k] = earlier[i]
+		pids[k], sendChecks[k] = earlier[i], checks[i]
 	}
-	sends := o.resendEarlier(ctx, checks, resend, resendOrder(pids, view.resends))
-	write, fail, halted := settleResends(sends, ctx.Err() != nil)
-	for _, k := range write { // recorded in ledger order, whatever order the calls started or answered in
-		if err := record(pids[k], sends[k].item); err != nil {
-			return nil, err
-		}
-		if sends[k].item.Outcome == RecheckOutcomeRefused {
-			if err := countResend(pids[k], sends[k].item.Code); err != nil {
-				return nil, err
-			}
-		}
+	order := resendStartOrder(len(pids), view.priorRuns, runID)
+	p3 := o.resendAndRecord(ctx, in, view, pids, sendChecks, order, w, accept)
+	if p3.writeErr != nil { // the ledger refused or lost a write while the run's context was live: named first
+		pid := pids[p3.writeAt]
+		o.abortRecheck(ctx, runID, in.tenant, "ledger append for "+pid, p3.writeErr)
+		return nil, stepErr("ledger append for "+pid, p3.writeErr)
+	}
+	write, fail, halted := settlePhase3(p3.sends, order)
+	if !p3.writeCut && p3.recorded != len(write) { // the writer follows settlePhase3's rule; anything else is a bug
+		err := fmt.Errorf("phase 3 recorded %d answers, settlePhase3 says %d", p3.recorded, len(write))
+		o.abortRecheck(ctx, runID, in.tenant, "phase 3 writer", err)
+		return nil, stepErr("phase 3 writer", err)
 	}
 	if fail >= 0 {
-		o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pids[fail], sends[fail].err)
-		return nil, stepErr("re-check of "+pids[fail], sends[fail].err)
+		o.abortRecheck(ctx, runID, in.tenant, "re-check of "+pids[fail], p3.sends[fail].err)
+		return nil, stepErr("re-check of "+pids[fail], p3.sends[fail].err)
 	}
-	if halted {
+	if halted || p3.writeCut {
 		return nil, stop()
 	}
 	for _, pid := range view.plans {
@@ -474,16 +462,36 @@ func (o *Orchestrator) verifyEarlier(ctx context.Context, in *recheckInputs, vie
 type resendResult struct {
 	item    RecheckItem
 	err     error
-	stopped bool // not sent: the deadline was near, or another re-send of this run failed
+	cut     bool // err came while the run's context was done (the deadline or the caller's cancel): never named
+	stopped bool // not sent: the deadline was near, or a failure halted further starts
 }
 
-// resendEarlier sends the re-check of every fix checks[idx[k]] needs (WQ5-2), with at most recheckVerifyWorkers
-// calls in flight and the deadline checked before each call starts. Calls start in the order given (order is a
-// permutation of the positions of idx: resendOrder), out[k] is the answer of idx[k]. It returns once every call it
-// started has answered and writes nothing: recheckAll records the answers in ledger order. A call that fails stops
-// further calls.
-func (o *Orchestrator) resendEarlier(ctx context.Context, checks []earlierCheck, idx, order []int) []resendResult {
-	out := make([]resendResult, len(idx))
+// answered: detection-py answered this re-send (a result or a closed-code refusal), so its outcome is recordable.
+func (r resendResult) answered() bool { return !r.stopped && r.err == nil }
+
+// phase3Result is what resendAndRecord leaves for recheckAll to decide on.
+type phase3Result struct {
+	sends    []resendResult // by position in pids (ledger order)
+	writeErr error          // a ledger append failed while the run's context was live (writes stopped there)
+	writeAt  int            // its position in pids
+	writeCut bool           // a ledger append was cut because the run's context was done (writes stopped there)
+	recorded int            // answers the writer recorded (written, or already on the ledger exactly)
+}
+
+// resendAndRecord sends the re-check every fix pids[k] needs (sendChecks[k].send), with at most recheckVerifyWorkers
+// calls in flight, starting them in order (a permutation of the positions of pids: resendStartOrder) and checking the
+// deadline before each start. One writer records the answers in that same order, each as soon as it and every answer
+// before it in the order are back, while later calls are still in flight; an answer the ledger already holds exactly
+// (onLedger) is accepted with no write; a re-send that failed or was not sent is skipped, never recorded. A failed
+// re-send, a failed or cut write, or the reserve stops further starts. It returns once every call it started has
+// answered and the writer is done.
+func (o *Orchestrator) resendAndRecord(ctx context.Context, in *recheckInputs, view *recheckLedger, pids []string,
+	sendChecks []earlierCheck, order []int, w *runWriter, accept func(string, RecheckItem, [3]string)) *phase3Result {
+	res := &phase3Result{sends: make([]resendResult, len(pids)), writeAt: -1}
+	done := make([]chan struct{}, len(pids))
+	for k := range done {
+		done[k] = make(chan struct{})
+	}
 	var next atomic.Int64
 	var halt atomic.Bool
 	var wg sync.WaitGroup
@@ -498,128 +506,157 @@ func (o *Orchestrator) resendEarlier(ctx context.Context, checks []earlierCheck,
 				}
 				k := order[n]
 				if halt.Load() || deadlineNear(ctx) {
-					out[k].stopped = true
+					res.sends[k].stopped = true
 					halt.Store(true)
+					close(done[k])
 					continue
 				}
-				c := checks[idx[k]]
+				c := sendChecks[k]
 				item, err := o.sendRecheck(ctx, c.item, c.send)
-				out[k] = resendResult{item: item, err: err}
+				res.sends[k] = resendResult{item: item, err: err, cut: err != nil && ctx.Err() != nil}
 				if err != nil {
 					halt.Store(true)
 				}
+				close(done[k])
 			}
 		}()
 	}
+	writer := make(chan struct{})
+	go func() { // the only writer of this phase: recheckAll waits for it before touching the run's state again
+		defer close(writer)
+		for _, k := range order {
+			<-done[k]
+			r := res.sends[k]
+			if !r.answered() {
+				continue
+			}
+			ev, err := recheckItemEvent(in.tenant, in.snap.SnapshotID, r.item)
+			if err == nil {
+				if held, ok := view.done[pids[k]].onLedger(in.tenant, in.snap.SnapshotID, r.item); ok {
+					accept(pids[k], r.item, held)
+					res.recorded++
+					continue
+				}
+				err = w.write(ctx, ev)
+			}
+			if err != nil {
+				halt.Store(true)
+				if ctx.Err() != nil {
+					res.writeCut = true
+				} else {
+					res.writeErr, res.writeAt = err, k
+				}
+				return
+			}
+			accept(pids[k], r.item, [3]string{ev.EventID, ev.PayloadSHA256, ev.Summary})
+			res.recorded++
+		}
+	}()
 	wg.Wait()
-	return out
+	<-writer
+	return res
 }
 
-// resendHistory is what the ledger holds of one fix's refused phase-3 re-sends on this snapshot.
-type resendHistory struct {
-	count int // rr_recheck_resend_refused events of this fix on this snapshot
-	last  int // read position of the latest one
+// settlePhase3 is the rule resendAndRecord's writer and recheckAll follow (sends by position in pids, order the start
+// order): write is every answered re-send, in start order (each is detection-py's own answer; nothing else is ever
+// recorded); fail is the first re-send in ledger order that failed while the run's context was live (-1: none), the
+// failure the run names; halted is true when any re-send failed, was cut or was not sent (the run is not completed).
+func settlePhase3(sends []resendResult, order []int) (write []int, fail int, halted bool) {
+	fail = -1
+	for _, k := range order {
+		if sends[k].answered() {
+			write = append(write, k)
+		}
+	}
+	for k, r := range sends {
+		if fail < 0 && r.err != nil && !r.cut && !r.stopped {
+			fail = k
+		}
+		halted = halted || !r.answered()
+	}
+	return write, fail, halted
 }
 
-// resendOrder is the order phase 3 starts its re-sends in (positions into pids, which is in ledger order): fewest
-// refused re-sends recorded on this snapshot first, then the oldest latest refused re-send first, then ledger order.
-// A run that reaches phase 3 before its reserve starts the first re-sends of this order, at least one per worker,
-// and (the reserve outlasting the client's timeout) records their answers; each refusal among them is counted, so
-// they go behind every fix that was not reached. So with S persistent slow refusals ahead of a fix, it is started
-// within ceil(S/recheckVerifyWorkers)+1 such runs (a fast answer frees its worker at once).
-func resendOrder(pids []string, hist map[string]resendHistory) []int {
-	order := make([]int, len(pids))
-	for i := range order {
-		order[i] = i
+// resendWindow is the size of each of phase 3's two start windows; the two together are the workers' first starts.
+const resendWindow = recheckVerifyWorkers / 2
+
+// resendStartOrder is the order phase 3 starts its s re-sends in (positions into the phase-3 list, which is in ledger
+// order). It is a pure function of s, the number of this tenant's earlier runs on the ledger (priorRuns: distinct
+// rrk.<run_id>.started events, written by every run since round 2) and this run's own id, so fairness writes nothing
+// and reads nothing a run did not already write:
+//
+//	positions 0..h-1    the deterministic window: d, d+1, ... (mod s), d = (priorRuns x h) mod s
+//	positions h..2h-1   the random window: from r = rotationOffset(run_id, s), cyclic, skipping placed positions
+//	the rest            cyclic from d+h, skipping placed positions
+//
+// with h = resendWindow (4); ledger order breaks every tie. The bound, and what it rests on:
+//
+//  1. Recorded when answered. A run whose phase 3 begins with more than recheckReserve (12 s) left starts the first
+//     min(2h, s) = min(8, s) positions at once (each worker's first start). Every call answers within the client's
+//     10 s timeout (client.upstreamCallTimeout). The writer records the answer at start position p as soon as the
+//     answers at positions 0..p are back, so it is recorded in that run when those (p+1) answers' appends, the ones
+//     not already on the ledger, fit in what is left: at worst 12 s - 10 s = 2 s, i.e. appends of at most 0.5 s each
+//     for p < 4 and 0.25 s for p < 8 (a ledger append may retry for up to ~41 s: past those latencies the guarantee
+//     does not hold and the run stops at its deadline, truthfully). When answers come early the margin is the rest
+//     of the budget. No answer waits behind a later start, and which fixes come first moves every run, so no position
+//     is cut on every run.
+//  2. Deterministic: for an unchanged phase-3 set of s fixes, consecutive runs (priorRuns + 1 each: no forged or
+//     concurrent run starts), each meeting (1), every fix is in a deterministic window, so started and recorded,
+//     within ceil(s/4) runs. A change of the set (a fix answered `rechecked` leaves; a newly refused or re-applied fix
+//     enters) restarts the count: the set changes only when some fix's outcome changed.
+//  3. Unforgeable: whatever the ledger holds (forged run starts can steer d anywhere), the run id is drawn by this
+//     process after the ledger read, so in each run meeting (1) every fix is among the first 8 starts with probability
+//     >= min(4, s)/s, independently per run: not started within k such runs with probability <= (1 - 4/s)^k.
+//
+// A fix whose re-send fails is never recorded and moves with the rotation like any other: it is never pinned first.
+func resendStartOrder(s, priorRuns int, runID string) []int {
+	if s <= 0 {
+		return []int{}
 	}
-	key := func(i int) (int, int) {
-		if h, ok := hist[pids[i]]; ok {
-			return h.count, h.last
-		}
-		return 0, -1
+	return resendStartOrderAt(s, (priorRuns%s)*resendWindow%s, rotationOffset(runID, s))
+}
+
+// ResendStartOrder is resendStartOrder, exported so the route tests can pin the documented order of a real run.
+func ResendStartOrder(s, priorRuns int, runID string) []int {
+	return resendStartOrder(s, priorRuns, runID)
+}
+
+// resendStartOrderAt builds the order from the deterministic offset d and the random offset r (both in [0, s)).
+func resendStartOrderAt(s, d, r int) []int {
+	order := make([]int, 0, max(s, 0))
+	if s <= 0 {
+		return order
 	}
-	sort.SliceStable(order, func(a, b int) bool {
-		ca, la := key(order[a])
-		cb, lb := key(order[b])
-		if ca != cb {
-			return ca < cb
+	placed := make([]bool, s)
+	take := func(p int) {
+		order = append(order, p)
+		placed[p] = true
+	}
+	for k := 0; k < min(resendWindow, s); k++ {
+		take((d + k) % s)
+	}
+	for k, n := 0, 0; k < s && n < resendWindow; k++ {
+		if p := (r + k) % s; !placed[p] {
+			take(p)
+			n++
 		}
-		return la < lb
-	})
+	}
+	for k := 0; k < s; k++ {
+		if p := (d + resendWindow + k) % s; !placed[p] {
+			take(p)
+		}
+	}
 	return order
 }
 
-// settleResends decides, from the phase-3 answers (ledger order) and whether the run's context was done when they
-// were all back, which answers recheckAll records (positions, ledger order), the first failure that is not the
-// deadline (-1: none) and whether the run stops after the writes. With a failure, only the answers before it and
-// before the first re-send that was not sent are recorded (a halted pool: nothing after it is told as decided), and
-// the failure is named even when an unsent re-send comes before it in ledger order. With no failure, every answered
-// re-send is recorded and any re-send not sent (or cut by the deadline) stops the run at the deadline: answers a run
-// had are never thrown away because a re-send earlier in ledger order was not reached (WQ5-2).
-func settleResends(sends []resendResult, deadline bool) (write []int, fail int, halted bool) {
-	fail = -1
-	if !deadline {
-		for k, s := range sends {
-			if !s.stopped && s.err != nil {
-				fail = k
-				break
-			}
-		}
+// rotationOffset is the random window's start: sha256("rrk-rot\n" + runID)[:8], big-endian, mod s. The run id is
+// randomScanID (128 random bits) drawn after the ledger read, so no ledger writer can choose or predict it.
+func rotationOffset(runID string, s int) int {
+	if s <= 0 {
+		return 0
 	}
-	for k, s := range sends {
-		if fail >= 0 && (k >= fail || s.stopped) {
-			break
-		}
-		if s.stopped || s.err != nil {
-			halted = true
-			continue
-		}
-		write = append(write, k)
-	}
-	return write, fail, halted || fail >= 0
-}
-
-// resendRefusedEvent counts one refused phase-3 re-send of planID in run runID (one per fix and run: a run re-sends a
-// fix at most once):
-//
-//	rrk.r.<itemKey 40 hex>.<run_id>   rr_recheck_resend_refused   subject = plan_id
-//	rrk1 resend_refused fix=<plan_id> run=<run_id> c=<code>
-func resendRefusedEvent(tenant, snapshotID, planID, runID, code string) (client.EventInput, error) {
-	payload, _ := json.Marshal(struct { // strings only: cannot fail
-		ClientID   string `json:"client_id"`
-		SnapshotID string `json:"snapshot_id"`
-		FixID      string `json:"fix_id"`
-		RunID      string `json:"run_id"`
-		Code       string `json:"code"`
-	}{tenant, snapshotID, planID, runID, code})
-	s := strings.Join([]string{recheckSummaryVersion, "resend_refused", "fix=" + planID, "run=" + runID,
-		"c=" + dashIfEmpty(code)}, " ")
-	if len(s) > maxSummaryChars {
-		return client.EventInput{}, fmt.Errorf("refused re-send of %s: ledger summary is %d characters (max %d)",
-			planID, len(s), maxSummaryChars)
-	}
-	return client.EventInput{
-		EventID: "rrk.r." + itemKey(tenant, planID, snapshotID) + "." + runID, Department: ledgerDepartment,
-		EventType: eventTypeRecheckResend, Actor: ledgerActor, SubjectID: planID, PayloadSHA256: sha256Hex(payload),
-		Summary: s,
-	}, nil
-}
-
-// priorResend reads a refused re-send an earlier run counted for this tenant, fix and snapshot: honoured only when it
-// is exactly the event resendRefusedEvent writes for its fix, run and code (id, payload hash and summary).
-func priorResend(ev client.LedgerEvent, tenant, snapshotID string) bool {
-	parts := strings.Split(ev.Summary, " ")
-	if !client.ValidPlanID(ev.SubjectID) || len(parts) != 5 || parts[1] != "resend_refused" ||
-		!strings.HasPrefix(parts[3], "run=") || !strings.HasPrefix(parts[4], "c=") {
-		return false
-	}
-	code := strings.TrimPrefix(parts[4], "c=")
-	if code == "-" {
-		code = ""
-	}
-	want, err := resendRefusedEvent(tenant, snapshotID, ev.SubjectID, strings.TrimPrefix(parts[3], "run="), code)
-	return err == nil && want.EventID == ev.EventID && want.PayloadSHA256 == ev.PayloadSHA256 &&
-		want.Summary == ev.Summary
+	h := sha256.Sum256([]byte("rrk-rot\n" + runID))
+	return int(binary.BigEndian.Uint64(h[:8]) % uint64(s))
 }
 
 // checkRecheckRequest validates the tenant and every finding sent (the scan contract: checkFinding), refusing 400 /
@@ -722,7 +759,8 @@ type recheckLedger struct {
 	recorded map[string]map[string]bool // finding id -> payload hashes counted scans recorded
 	done     map[string]*recordedFix    // plan id -> outcomes already recorded on this snapshot
 	undoKind map[string]bool            // plan id -> its applied record on the ledger says kind=undo
-	resends  map[string]resendHistory   // plan id -> refused phase-3 re-sends counted on this snapshot
+	// priorRuns: this tenant's earlier runs of this step (distinct rrk.<run_id>.started ids), phase 3's rotation.
+	priorRuns int
 }
 
 func (v *recheckLedger) addRecorded(pid string, it recordedItem) {
@@ -741,15 +779,6 @@ func (v *recheckLedger) addRecorded(pid string, it recordedItem) {
 	}
 }
 
-// addResend counts a refused re-send an earlier run recorded for this tenant and snapshot (priorResend), at read
-// position pos (later events have larger positions).
-func (v *recheckLedger) addResend(ev client.LedgerEvent, tenant, snapshotID string, pos int) {
-	if priorResend(ev, tenant, snapshotID) {
-		h := v.resends[ev.SubjectID]
-		v.resends[ev.SubjectID] = resendHistory{count: h.count + 1, last: pos}
-	}
-}
-
 // readRecheckLedger reads the ledger once. The read must be the whole ledger (W2-1): a caller-scoped read (ledger-rust
 // F-4, orchestrator-go's caller without read access to rr_fix) leaves departments out, and "no fix applied" must
 // never be told from "cannot see the fixes" by an empty list. So the entries read must be every seq from 0 with no
@@ -759,15 +788,14 @@ func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID
 	error) {
 	fold := &ledgerFold{scans: map[string]*scanEvents{}, legacyRows: []client.LegacyFindingEntry{}}
 	v := &recheckLedger{plans: []string{}, recorded: map[string]map[string]bool{}, done: map[string]*recordedFix{},
-		undoKind: map[string]bool{}, resends: map[string]resendHistory{}}
-	seen := map[string]bool{}
-	read, gap, malformed, pos := 0, false, false, 0
+		undoKind: map[string]bool{}}
+	seen, runs := map[string]bool{}, map[string]bool{}
+	read, gap, malformed := 0, false, false
 	err := o.entryPages(ctx, func(p *client.LedgerEntriesPage) {
 		fold.add(p)
 		read += p.Entries
 		gap = gap || (p.Entries > 0 && uint64(read) != p.LastSeq+1)
 		for _, ev := range p.Events {
-			pos++
 			switch {
 			case ev.Department == fixDepartment && ev.EventType == fixAppliedEventType && ev.SubjectID == tenant:
 				m := appliedEventIDRE.FindStringSubmatch(ev.EventID)
@@ -782,8 +810,10 @@ func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID
 				if it, ok := priorItem(ev, tenant, snapshotID); ok {
 					v.addRecorded(ev.SubjectID, it)
 				}
-			case ev.Department == ledgerDepartment && ev.EventType == eventTypeRecheckResend:
-				v.addResend(ev, tenant, snapshotID, pos)
+			case ev.Department == ledgerDepartment && ev.EventType == eventTypeRecheckStarted && ev.SubjectID == tenant:
+				if m := startedEventIDRE.FindStringSubmatch(ev.EventID); m != nil {
+					runs[m[1]] = true
+				}
 			}
 		}
 	})
@@ -798,6 +828,7 @@ func (o *Orchestrator) readRecheckLedger(ctx context.Context, tenant, snapshotID
 	if malformed {
 		return nil, ErrLedgerStateInvalid
 	}
+	v.priorRuns = len(runs)
 	for _, id := range fold.order {
 		s := fold.scans[id]
 		sum, _, reason, _ := s.validate()

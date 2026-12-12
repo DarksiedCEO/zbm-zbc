@@ -164,43 +164,48 @@ func TestW6_ResendPhaseMakesProgressAcrossRuns(t *testing.T) {
 	}
 }
 
-// W6-2: the re-send order is deterministic: the ledger writes of two identical histories are in the same order.
-func TestW6_ResendRecordsInLedgerOrder(t *testing.T) {
-	order := func() []string {
-		e := newW6Env(t)
-		acme := e.tenant(t, "acme", 12)
-		e.det.mu.Lock()
-		e.det.recheckStatus = http.StatusConflict
-		e.det.mu.Unlock()
-		if _, err, _ := e.run(context.Background(), acme); err != nil {
-			t.Fatalf("run 1: %v", err)
-		}
-		e.det.mu.Lock()
-		e.det.recheckStatus = 0
-		e.det.mu.Unlock()
-		e.mu.Lock()
-		for i, p := range acme.plans { // later fixes answer first: completion order is the reverse of ledger order
-			e.delayPass[p] = time.Duration(len(acme.plans)-i) * 40 * time.Millisecond
-		}
-		e.mu.Unlock()
-		n0 := len(e.runEvents()["rr_recheck_run_item"])
-		if _, err, _ := e.run(context.Background(), acme); err != nil {
-			t.Fatalf("run 2: %v", err)
-		}
-		var subj []string
-		for _, ev := range e.runEvents()["rr_recheck_run_item"][n0:] {
-			subj = append(subj, w6Subject(ev))
-		}
-		for i, p := range acme.plans {
-			if i >= len(subj) || subj[i] != p {
-				t.Fatalf("item %d written for %v, want ledger order %v", i, subj, acme.plans)
-			}
-		}
-		return subj
+// W6-2 (edited in wiring-9): phase 3 records its answers in the run's start order (orchestrator.ResendStartOrder of
+// the phase-3 set's size, this tenant's earlier runs and the run id), whatever order they arrive in: here later fixes
+// answer first (completion order is the reverse of ledger order), and every item is still written in start order.
+func TestW6_ResendRecordsInStartOrder(t *testing.T) {
+	e := newW6Env(t)
+	acme := e.tenant(t, "acme", 12)
+	e.det.mu.Lock()
+	e.det.recheckStatus = http.StatusConflict
+	e.det.mu.Unlock()
+	if _, err, _ := e.run(context.Background(), acme); err != nil {
+		t.Fatalf("run 1: %v", err)
 	}
-	a, b := order(), order()
-	if strings.Join(a, ",") != strings.Join(b, ",") {
-		t.Fatalf("not deterministic")
+	e.det.mu.Lock()
+	e.det.recheckStatus = 0
+	e.det.mu.Unlock()
+	e.mu.Lock()
+	for i, p := range acme.plans {
+		e.delayPass[p] = time.Duration(len(acme.plans)-i) * 40 * time.Millisecond
+	}
+	e.mu.Unlock()
+	n0 := len(e.runEvents()["rr_recheck_run_item"])
+	res, err, _ := e.run(context.Background(), acme)
+	if err != nil {
+		t.Fatalf("run 2: %v", err)
+	}
+	var subj []string
+	for _, ev := range e.runEvents()["rr_recheck_run_item"][n0:] {
+		subj = append(subj, w6Subject(ev))
+	}
+	order := orchestrator.ResendStartOrder(len(acme.plans), 1, res.RunID) // one earlier run of this tenant
+	if len(subj) != len(order) {
+		t.Fatalf("%d items written, want %d", len(subj), len(order))
+	}
+	for k, pos := range order {
+		if subj[k] != acme.plans[pos] {
+			t.Fatalf("item %d written for %s, want start order %v (ledger positions)", k, subj[k], order)
+		}
+	}
+	for i, it := range res.Items { // the answer's items stay in ledger order
+		if it.FixID != acme.plans[i] {
+			t.Fatalf("answer item %d is %s, want ledger order", i, it.FixID)
+		}
 	}
 }
 

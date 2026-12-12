@@ -402,3 +402,45 @@ func TestW9_CallerCancelDuringAPhase3WriteIsRunCancelled(t *testing.T) {
 		}
 	}
 }
+
+// End to end through the HTTP route (POST /revenue-recovery/recheck-applied-fixes, the bearer token, the body limit and
+// the JSON answer): 10 fixes refused on run 1; run 2 re-sends all of them (phase 3) with the last one now fixable and
+// answers 200 with that fix `fixed` and the other 9 still refused; the ledger grew by exactly started + completed +
+// one changed item, and a third identical run grows it by started + completed only.
+func TestW9_RouteEndToEnd(t *testing.T) {
+	const n = 10
+	e := newW9Env(t)
+	tn := e.tenant(t, "acme", n)
+	e.setAll(tn, w9Mode{status: http.StatusConflict})
+	if code, _, body := e.recheck(t, "acme", tn.findings); code != http.StatusOK {
+		t.Fatalf("run 1 = %d %.300s", code, body)
+	}
+	e.set(tn.plans[n-1], w9Mode{})
+	n0, a0 := e.entries(), e.appends.Load()
+	code, run, body := e.recheck(t, "acme", tn.findings)
+	if code != http.StatusOK || len(run.Items) != n {
+		t.Fatalf("run 2 = %d with %d items %.300s", code, len(run.Items), body)
+	}
+	for i, it := range run.Items {
+		want := "refused"
+		if i == n-1 {
+			want = "rechecked"
+		}
+		if it.FixID != tn.plans[i] || it.Outcome != want {
+			t.Fatalf("item %d = %s %s, want %s %s", i, it.FixID, it.Outcome, tn.plans[i], want)
+		}
+	}
+	if run.Items[n-1].Status != "fixed" || e.entries()-n0 != 3 {
+		t.Fatalf("last fix status %q; entries added %d, want 3 (started, one changed item, completed)",
+			run.Items[n-1].Status, e.entries()-n0)
+	}
+	if a := e.appends.Load() - a0; a != 3 { // an answer the ledger already holds exactly is not sent to it again
+		t.Fatalf("run 2 made %d ledger appends, want 3", a)
+	}
+	n1, a1 := e.entries(), e.appends.Load()
+	if code, _, body := e.recheck(t, "acme", tn.findings); code != http.StatusOK || e.entries()-n1 != 2 ||
+		e.appends.Load()-a1 != 2 {
+		t.Fatalf("run 3 = %d, entries added %d, appends %d, want 200, 2 and 2 %.300s", code, e.entries()-n1,
+			e.appends.Load()-a1, body)
+	}
+}

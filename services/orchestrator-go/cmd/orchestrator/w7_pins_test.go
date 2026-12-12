@@ -41,10 +41,11 @@ func w7FixIDOf(r *http.Request) string {
 	return b.Fix.FixID
 }
 
-// M02, M03: a phase-3 re-send that fails (500, no closed code) halts the pool. The first wave (at most 8 calls,
-// started before the orchestrator has the failure's answer) finishes, but no worker starts another re-send once it is
-// back: no call arrives later than 300 ms after the failure was answered (every other re-send takes 600 ms), the
-// calls stay within the pool's 8, and nothing is recorded for the run.
+// M02, M03 (edited in wiring-9 for the new write rule): a phase-3 re-send that fails (500, no closed code) halts the
+// pool. The first wave (at most 8 calls, started before the orchestrator has the failure's answer) finishes, but no
+// worker starts another re-send once it is back: no call arrives later than 300 ms after the failure was answered
+// (every other re-send takes 600 ms) and the calls stay within the pool's 8. The run names the failed fix; every
+// answer received is recorded (the 7 slow ones), the failed fix is not.
 func TestW7_NoResendStartsAfterAFailedResend(t *testing.T) {
 	const nFix = 20
 	rig := newW5Rig(t)
@@ -59,18 +60,24 @@ func TestW7_NoResendStartsAfterAFailedResend(t *testing.T) {
 	items := rig.count("rr_recheck_run_item")
 	var mu sync.Mutex
 	var failedAt time.Time
+	var failed string
 	var calls, after atomic.Int64
 	rig.setDet(func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost || r.URL.Path != "/revenue-recovery/recheck" {
 			return false
 		}
 		calls.Add(1)
+		fix := w7FixIDOf(r)
 		mu.Lock()
 		if !failedAt.IsZero() && time.Since(failedAt) > 300*time.Millisecond {
 			after.Add(1)
 		}
+		first := failed == ""
+		if first {
+			failed = fix
+		}
 		mu.Unlock()
-		if w7FixIDOf(r) == acme.plans[0] { // the first re-send fails at once, not a refusal
+		if first { // the first re-send to arrive fails at once, not a refusal
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"detail":"boom"}`))
@@ -83,15 +90,21 @@ func TestW7_NoResendStartsAfterAFailedResend(t *testing.T) {
 		return false
 	})
 	_, err := rig.run(context.Background(), t, acme)
-	if msg := orchestrator.PublicMessage(err); err == nil || !strings.Contains(msg, "re-check of "+acme.plans[0]) {
-		t.Fatalf("answer %v (%q), want the failed re-check of the first fix", err, msg)
+	if msg := orchestrator.PublicMessage(err); err == nil || !strings.Contains(msg, "re-check of "+failed) {
+		t.Fatalf("answer %v (%q), want the failed re-check of %s", err, msg, failed)
 	}
 	if after.Load() != 0 || calls.Load() > 8 {
 		t.Errorf("re-sends started more than 300 ms after the failure %d (want 0), in all %d (want <= 8, the pool)", after.Load(),
 			calls.Load())
 	}
-	if n := rig.count("rr_recheck_run_item"); n != items {
-		t.Errorf("a run halted by a failed re-send wrote %d items", n-items)
+	if n := rig.count("rr_recheck_run_item") - items; int64(n) != calls.Load()-1 {
+		t.Errorf("a run halted by a failed re-send wrote %d items, want %d: every answer received, not the failure", n,
+			calls.Load()-1)
+	}
+	for _, ev := range rig.runEvents()["rr_recheck_run_item"][items:] {
+		if ev["subject_id"] == failed {
+			t.Errorf("the failed re-send of %s was recorded", failed)
+		}
 	}
 }
 

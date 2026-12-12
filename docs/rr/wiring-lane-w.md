@@ -58,10 +58,8 @@ POST /revenue-recovery/recheck-applied-fixes?client_id=<tenant>        orchestra
           ledger: rrk.i.<sha(client,fix,snapshot)>.<sha(outcome)>  rr_recheck_run_item  (subject plan_id;
                   W2-3: keyed on the fix, snapshot and outcome, not the run, so a re-run reaching the same outcome
                   is the ledger's identical 200; payload = the outcome's fields, without the run id)
-          ledger: rrk.r.<sha(client,fix,snapshot)>.<run_id>  rr_recheck_resend_refused  (subject plan_id; Wiring-8:
-                  one per phase-3 re-send detection-py refused, per run, written after the item; summary
-                  "rrk1 resend_refused fix=<plan_id> run=<run_id> c=<code>"; counted only when it is exactly the
-                  event this step writes for its tenant, fix, snapshot, run and code)
+          (Wiring-9: no other event. Round 8's rrk.r.<key>.<run_id> rr_recheck_resend_refused events are no longer
+                  written; where a ledger still holds them, nothing reads them.)
      7. ledger: rrk.<run_id>.completed (payload: hash of every item event), then GET /ledger/verify
   storage: ledger-rust (the run's events, department revenue_recovery; each re-check's own rr_recheck event is
            detection-py's); no process state
@@ -77,14 +75,28 @@ aborted events. Each outcome is one event per (client, fix, snapshot, outcome), 
 embeds the payload's hash, a 409 cannot come from a different outcome and is treated as ledger corruption (the run
 stops). A re-run on the same snapshot sends no fix already recorded `rechecked` (while still applied); skipped and
 refused fixes are decided again (plan read in the parallel phase; a refusal re-checked last, up to 8 at once), and a
-new outcome is its own event. Wiring-8 (WQ5-2 by construction, AEGIS rt-siphon RT6_POOL_STALL): phase-3 re-sends start
-fewest refused re-sends recorded on this snapshot first (rr_recheck_resend_refused), then the oldest latest refused
-re-send first, then ledger order; with no failure every answered re-send is recorded (ledger order) before an unsent
-one stops the run at the deadline. A run that reaches phase 3 before its reserve starts at least 8 re-sends (one per worker; the 12 s
-reserve outlasts the 10 s client timeout, so their answers and counts are written), and each refused one goes behind
-every fix not reached, so with S persistent slow refusals ahead of it a fix is re-sent within ceil(S/8)+1 such runs
-(fast answers free their worker at once). Writes stay in ledger order; a failure that is not the deadline is named,
-the first in ledger order, after the answers before it and before the first unsent re-send are written. Wiring-5: the deadline is checked before every plan read, every phase-2 item write and
+new outcome is its own event. Wiring-9 (AEGIS red team at 15b52342, classified STRUCTURAL; replaces round 8's
+per-attempt rr_recheck_resend_refused counts, which grew the ledger by one entry per refused fix per run, were cut at
+the same ledger position every run, could be forged, and never counted a failing fix): phase-3 fairness keeps no state
+of its own and writes nothing. A run's re-sends start in `resendStartOrder` (recheck.go): the first 4 positions are a
+deterministic window at d = (this tenant's earlier runs x 4) mod S, counted from the `rrk.<run_id>.started` events
+every run already writes; the next 4 a random window from sha256 of the run's own id; then the rest, cyclic, ledger
+order breaking ties. The 8 workers' first starts are those 8 positions. One writer records each answer as its turn in
+that start order comes, while later re-sends are still in flight; an answer the ledger already holds exactly is not
+written again, so a run adds 2 entries (started, completed) plus one per changed outcome. A re-send that fails (no
+closed code) is never recorded and halts further starts, every answer received is still recorded (start order), and
+the failure named is the first in ledger order among re-sends that failed while the run's context was live; a ledger
+append that fails is named first. Bound and conditions (stated in the code too): (1) a run whose phase 3 begins with
+more than the 12 s reserve left starts the first min(8, S) positions at once; each answers within the client's 10 s;
+the answer at start position p is recorded in that run if the appends of positions 0..p not already on the ledger fit
+in what is left, at worst 2 s (0.5 s an append for p < 4, 0.25 s for p < 8; a ledger append that retries for longer
+breaks this, and the run stops at its deadline, truthfully); (2) with no forged or concurrent run starts and every run
+meeting (1), every fix of an unchanged phase-3 set is started and recorded within ceil(S/4) runs; a change of the set
+(a fix answered `rechecked` leaves, a newly refused or re-applied fix enters) restarts that count; (3) whatever the
+ledger holds, each run meeting (1) starts each fix among its first 8 with probability >= min(4, S)/S, independently
+(the run id is drawn after the ledger read): not started within k such runs with probability <= (1 - 4/S)^k. Phase 1-2
+still read every earlier fix's plan before phase 3 (8 at a time): if those reads alone outlast the budget, phase 3 never
+starts (disclosed precondition, unchanged). Wiring-5: the deadline is checked before every plan read, every phase-2 item write and
 every re-check sent again, and a call or write cut off because the run's own context ended is answered and recorded
 as the deadline (503 RUN_DEADLINE_REACHED), never as the dependency. The 503 text says how many fixes with no
 recorded outcome a re-run will take first, or that none are left (then a re-run repeats the re-verification). The `rrk.` prefix keeps run events out of the
