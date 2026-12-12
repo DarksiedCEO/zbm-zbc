@@ -163,12 +163,53 @@ def test_c8_a_re_keyed_copy_that_was_partly_reversed_gives_the_lower_figure(on):
 
 
 @pytest.mark.parametrize("change", [{"date": "2026-09-02"}, {"amount": "17.00"}, {"quantity_cash": "3"},
-                                    {"fnsku": "X00RT2"}, {"amazon_order_id": oid(1)}])
+                                    {"sku": "TST-B"}], ids=["date", "amount", "cash", "sku"])
 def test_c8_two_payments_that_differ_in_a_money_cell_both_count(on, change):
+    # P3's figure reads the date (which payment), amount, cash units and SKU (whose recorded value): a difference in
+    # any of them is a different payment, so both count.
     t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
-    answer = post([t1, dict(t1, record_id="T-1B", **change), worth("v-1", "TST-A", "14.00")])
+    answer = post([t1, dict(t1, record_id="T-1B", **change), worth("v-1", "TST-A", "14.00"),
+                   worth("v-2", "TST-B", "14.00")])
     assert set(figures(answer, P3)) == {"T-1", "T-1B"} and figures(answer, P3)["T-1"] == "10.00"
     assert "possible_duplicate_reimbursement" not in left_out(answer)
+
+
+@pytest.mark.parametrize("change", [{"amazon_order_id": oid(1)}, {"fnsku": "X00RT2"},
+                                    {"fnsku": "X00RT2", "amazon_order_id": oid(2)}],
+                         ids=["change4", "fnsku", "fnsku_and_order"])
+def test_c8_copies_that_differ_only_in_order_id_or_fnsku_are_one_p3_figure(on, change):
+    # Review round 4 (coordinator decision Dec 11, oracle2 mode B P3 1480): P3's money never reads the order id or the
+    # FNSKU (the figure is value of the SKU x cash units kept - amount kept). A re-keyed copy that adds or changes
+    # either cell (an export that fills the order in, a converter that re-spells the FNSKU) is the same money, so it
+    # must not give a second figure. Was: two figures, $20.00 for one $10.00 shortfall (C8 over-claim). The price is
+    # a disclosed under-claim: two genuinely separate payments alike in every cell P3 reads merge into one.
+    t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
+    answer = post([t1, dict(t1, record_id="T-1B", **change), worth("v-1", "TST-A", "14.00")])
+    assert figures(answer, P3) == {"T-1": "10.00"}
+    assert left_out(answer) == {"possible_duplicate_reimbursement": 1}
+    (f,) = [f for f in answer["findings"] if f["methodology_id"] == P3]
+    assert ("1 other reimbursement row(s) on the same date alike in SKU, units, amount, currency and reversal "
+            "(record id, FNSKU, order id, reason and time of day not compared) are counted once, as possible "
+            "duplicates.") in f["cause_description"]
+
+
+def test_c8_two_real_payments_alike_in_every_money_cell_merge_disclosed_under_claim(on):
+    # The accepted under-claim, pinned so the docs line stays true (C5): two separate orders, two FNSKUs, one SKU,
+    # one day, one amount: one $10.00 figure, never $20.00; the second is counted as a possible duplicate.
+    rows = [paid("T-1", "X00RT1", 2, 0, "18.00", amazon_order_id=oid(3)),
+            paid("T-2", "X00RT9", 2, 0, "18.00", amazon_order_id=oid(4)), worth("v-1", "TST-A", "14.00")]
+    answer = post(rows)
+    assert figures(answer, P3) == {"T-1": "10.00"}
+    assert left_out(answer) == {"possible_duplicate_reimbursement": 1}
+
+
+def test_c8_merged_copies_with_different_fnsku_give_the_lowest_figure_whatever_the_row_order(on):
+    # The copy whose reversal leaves the lower shortfall wins, under its own id, in any row order.
+    t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
+    rows = [t1, dict(t1, record_id="T-1B", fnsku="x00rt1-b", amazon_order_id=oid(5)),
+            paid("T-2", "X00RT1", 1, 0, "9.00", original="T-1B"), worth("v-1", "TST-A", "14.00")]
+    assert figures(post(rows), P3) == {"T-1B": "5.00"}
+    assert figures(post(rows[::-1]), P3) == {"T-1B": "5.00"}
 
 
 def test_c8_a_loss_re_keyed_under_another_id_is_counted_once(on):
