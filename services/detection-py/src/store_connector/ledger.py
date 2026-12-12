@@ -27,13 +27,14 @@ answers locally.
 
 A caller with its own overall deadline (the fixer's per-request deadline, the re-check flight's sync deadline) passes
 ``budget``: the seconds it has left. It can only shorten the call's own deadline, never lengthen it; no budget left:
-the call fails at once without connecting. No ``budget``: the call is exactly as before. ``accepts_budget`` tells a
-caller this client takes one (test fakes without it are called without it).
+the call fails at once without connecting. No ``budget``: the call is exactly as before. ``call_within`` passes it
+only to a method that has a ``budget`` parameter (``takes_budget``).
 """
 
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -180,8 +181,6 @@ class HttpLedger:
             raise ValueError("ledger deadline must be positive")
         self._transport = transport
 
-    accepts_budget = True
-
     def __repr__(self) -> str:
         return f"HttpLedger({self._base!r})"
 
@@ -269,10 +268,19 @@ class HttpLedger:
         raise LedgerUnreadable("the ledger's entries could not be read")
 
 
+def takes_budget(method) -> bool:
+    """True when the ledger client's ``method`` has a ``budget`` parameter (``HttpLedger``; not a fake, not a
+    subclass that overrides the method without it)."""
+    try:
+        return "budget" in inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def call_within(method, budget: float, *args):
-    """Call a ledger client's ``method`` with the caller's ``budget`` (seconds left) when the client takes one
-    (``accepts_budget``, as ``HttpLedger``), otherwise without it (a fake or an unconfigured ledger)."""
-    if getattr(getattr(method, "__self__", None), "accepts_budget", False) is True:
+    """Call a ledger client's ``method`` with the caller's ``budget`` (seconds left) when it takes one
+    (``takes_budget``), otherwise without it (a fake or an unconfigured ledger: not cut short)."""
+    if takes_budget(method):
         return method(*args, budget=budget)
     return method(*args)
 

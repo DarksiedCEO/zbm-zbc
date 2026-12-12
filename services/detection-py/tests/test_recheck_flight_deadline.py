@@ -2,8 +2,8 @@
 written before the fix (falcon).
 
 - R1/R3 (C3): the flight's leader keeps its OWN deadline: it checks the clock before it starts a page and gives the
-  page only what is left (``budget`` on a ledger client that takes one, as HttpLedger does), so a leader never answers
-  past ``sync_deadline_s`` (it overran by about one page, 2 s in so_backlog).
+  page only what is left (``budget`` on a ledger client whose read takes one, as HttpLedger's does), so a leader never
+  answers past ``sync_deadline_s`` (it overran by about one page, 2 s in so_backlog).
 - Q-SF4-2: a waiter refused only because the flight it shared failed retries ONCE, as the leader of or a sharer in a
   NEW flight (the existing single-flight), and only when its own time left is at least one page read (the ledger
   client's overall call deadline, ``deadline_s``). Never two live flights; the leader never retries; a waiter with
@@ -27,8 +27,6 @@ PAGE = rr_recheck.READ_PAGE
 class Paged:
     """``total`` entries (seq 0..total-1); every read takes ``pause`` s, cut short by a budget (then it fails, as
     HttpLedger's watchdog does). ``fail`` (a list of bools, consumed per read) makes a read fail at once."""
-
-    accepts_budget = True
 
     def __init__(self, total, pause=0.0, deadline_s=10.0, fail=()):
         self.total, self.pause, self.deadline_s = total, pause, deadline_s
@@ -178,7 +176,6 @@ def test_qsf42_retries_never_make_two_live_flights_and_every_ok_is_caught_up():
     state = {"in": 0, "max": 0, "total": 5}
 
     class Flappy:
-        accepts_budget = True
         deadline_s = 0.01
 
         def read_events(self, after, limit, budget=None):

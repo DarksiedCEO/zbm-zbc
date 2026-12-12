@@ -123,7 +123,7 @@ import rr_recheck_catalog
 import rr_recheck_ledger as rl
 from agents import abandoned_cart_coverage, broken_store_flows, dollar_range, recovery_reconciler, recurrence_monitor
 from store_connector.ledger import (Ledger, LedgerConflict, LedgerNotRecorded, LedgerUnreadable, call_within,
-                                     payload_sha256)
+                                     payload_sha256, takes_budget)
 from rr_fix.service import SnapshotSource   # the one held-snapshot accessor type (api._HeldSnapshots)
 from store_connector.reasons import StoreError
 from zbm_schema import (
@@ -902,6 +902,7 @@ class _Flight:
     done: threading.Event = field(default_factory=threading.Event)
     final_tick: Optional[int] = None           # the tick the flight's final (short) read was issued at
     error: Optional["RecheckError"] = None     # set when the flight failed; sharers raise it with their own tail
+    retryable: bool = False                    # the flight failed reading the ledger (not a crash, not a bad entry)
 
 
 _TAILS = ("the re-check may be recorded; no result is given, retry the same request", "nothing was stored")
@@ -1080,9 +1081,10 @@ class RecheckService:
         # leader's deadline. A waiter that joined later than the leader can still be refused at its own deadline
         # while the flight is reading (it joined with less time than the leader has left); it never starts a second
         # flight beside a running one: two flights would apply pages to one index out of order.
-        # Q-SF4-2: a waiter whose shared flight FAILED retries once, as the leader of or a sharer in a NEW flight (the
-        # failed one is cleared before its sharers wake), only when its own time left is at least one page read
-        # (``_page_read_s``); otherwise, and on the second failure, it answers the flight's error with its own tail.
+        # Q-SF4-2: a waiter whose shared flight failed READING THE LEDGER (LEDGER_UNAVAILABLE; never a crashed flight
+        # or an unreadable entry) retries once, as the leader of or a sharer in a NEW flight (the failed one is cleared
+        # before its sharers wake), only when its own time left is at least one page read (``_page_read_s``);
+        # otherwise, and on the second failure, it answers the flight's error with its own tail.
         end = self.monotonic() + self.sync_deadline_s
         with self._lock:
             arrived = next(self._ticks)
@@ -1096,7 +1098,7 @@ class RecheckService:
                 try:
                     flight.final_tick = self._read_to_end(read, tail, end)
                 except RecheckError as e:
-                    flight.error = e
+                    flight.error, flight.retryable = e, e.reason == "LEDGER_UNAVAILABLE"
                     raise
                 except BaseException:
                     flight.error = RecheckError(503, "LEDGER_UNAVAILABLE", "")
@@ -1110,7 +1112,7 @@ class RecheckService:
                 raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
                                    f"this request's bounds (progress is kept; retry); {tail}")
             if flight.error is not None:
-                if not retried and end - self.monotonic() >= self._page_read_s():
+                if flight.retryable and not retried and end - self.monotonic() >= self._page_read_s():
                     retried = True
                     continue
                 raise RecheckError(flight.error.http_status, flight.error.reason,
@@ -1133,22 +1135,27 @@ class RecheckService:
     def _read_to_end(self, read, tail: str, end: float) -> int:
         """Read and apply pages until a short one (the leader of a flight only). Returns the tick its final read was
         issued at. Bounded by the page cap and ``end``: the clock is checked before every page and each page gets only
-        what is left (``budget``); past either bound, 503 with the progress kept."""
-        pages = 0
+        what is left (``budget``). With a client that cuts a page at its budget, a page is started only with at least
+        as much time left as this flight's last page took (a page cut at the deadline is wasted ledger work). Past
+        either bound, 503 with the progress kept."""
+        cuts = takes_budget(read)
+        pages, last = 0, 0.0
         while True:
             left = end - self.monotonic()
-            if left <= 0:
+            if left <= 0 or left < last:
                 raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
                                    f"this request's bounds (progress is kept; retry); {tail}")
             with self._lock:
                 after = self._index.cursor
                 issued = next(self._ticks)
+            started = self.monotonic()
             try:
                 page = call_within(read, left, after, READ_PAGE)
             except (LedgerUnreadable, LedgerNotRecorded):
                 raise RecheckError(503, "LEDGER_UNAVAILABLE",
                                    f"the evidence ledger could not be read; {tail}") from None
             pages += 1
+            last = self.monotonic() - started if cuts else 0.0
             with self._lock:
                 for entry in page:
                     try:

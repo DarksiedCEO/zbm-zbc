@@ -81,7 +81,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Protocol, TypeVar
 
 from agents import broken_store_flows as bsf
-from store_connector.ledger import Ledger, LedgerNotRecorded, LedgerUnreadable, call_within
+from store_connector.ledger import Ledger, LedgerNotRecorded, LedgerUnreadable, call_within, takes_budget
 from zbm_schema import Finding
 from zbm_schema.catalog import StoreCatalog
 
@@ -181,27 +181,31 @@ class FixPlanService:
         """Read every rr_fix event after the cursor into ``_pending`` (fail closed), within the request's deadline.
 
         The ledger is read OFF every lock (AEGIS rt-blackout, Dec 11 2026: one client's slow ledger read held every
-        other client; integration-7 H1: and the same client's queued requests): each page is read from where this
-        reader is, checked for seq order on its own, and only then merged under ``_sync_lock``, which skips what
-        another reader already merged (the ledger is append-only, so an entry's seq names it). Each page gets only
-        what is left of the request's deadline; past the deadline or ``MAX_CATCHUP_PAGES`` pages: 503
-        LEDGER_READ_INCOMPLETE with what was read kept (never a truncated read taken as the end)."""
+        other client; integration-7 H1: and the same client's queued requests): each page is read from where this reader
+        is, checked for seq order on its own, and only then merged under ``_sync_lock``, which skips what another reader
+        already merged (the ledger is append-only, so an entry's seq names it). Each page gets only what is left of the
+        request's deadline and, with a client that cuts a page at its budget, is started only with at least as much time
+        left as the last page took (a page cut at the deadline is wasted); past the deadline or ``MAX_CATCHUP_PAGES``
+        pages: 503 LEDGER_READ_INCOMPLETE with what was read kept (never a truncated read taken as the end)."""
         with self._request():
             self._read_to_end()
 
     def _read_to_end(self) -> None:
         with self._sync_lock:
             after = self._cursor
-        pages = 0
+        cuts = takes_budget(self._ledger.read_events)
+        pages, last = 0, 0.0
         while True:
             left = self._left()
-            if pages >= MAX_CATCHUP_PAGES or left <= 0:
+            if pages >= MAX_CATCHUP_PAGES or left <= 0 or left < last:
                 raise FixError("LEDGER_READ_INCOMPLETE")
+            started = time.monotonic()
             try:
                 page = call_within(self._ledger.read_events, left, after, READ_PAGE)
             except (LedgerUnreadable, ValueError):
                 raise FixError("LEDGER_UNAVAILABLE") from None
             pages += 1
+            last = time.monotonic() - started if cuts else 0.0
             parsed = []
             for raw in page:
                 item, client_id, seq = self._parse(raw)

@@ -46,8 +46,6 @@ class Hole:
     """A black-holed ledger with HttpLedger's shape: every call stalls for its overall deadline (``own``, cut short
     by a ``budget``), then fails."""
 
-    accepts_budget = True
-
     def __init__(self, own: float = D) -> None:
         self.own, self.reads, self.lock = own, 0, threading.Lock()
 
@@ -65,8 +63,6 @@ class Hole:
 class Backlog:
     """``total`` well-formed rr_fix entries of another client (pending markers for that client only), each page
     taking ``pause`` seconds (cut short by a budget: then the read fails, as HttpLedger's watchdog does)."""
-
-    accepts_budget = True
 
     def __init__(self, total: int, pause: float = 0.0) -> None:
         self.total, self.pause, self.reads, self.lock = total, pause, 0, threading.Lock()
@@ -89,8 +85,6 @@ class Backlog:
 class Slowed:
     """Delegates to a ContractLedger; every call first takes ``delay`` (a random one when ``rnd`` is set); a call
     whose budget is shorter than its delay waits out the budget and fails without reaching the inner ledger."""
-
-    accepts_budget = True
 
     def __init__(self, inner, delay: float, rnd: random.Random | None = None, stall_p: float = 0.0) -> None:
         self.inner, self.delay, self.rnd, self.stall_p = inner, delay, rnd, stall_p
@@ -345,7 +339,7 @@ def hole():
 def test_http_ledger_budget_cuts_a_read_and_a_record_short(hole, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
     led = HttpLedger(hole.url, Secret("t"), timeout=5.0, department="rr_fix")
-    assert led.accepts_budget is True and led.deadline_s == 10.0
+    assert led.deadline_s == 10.0
     t0 = time.monotonic()
     with pytest.raises(LedgerUnreadable):
         led.read_events(None, 10, budget=0.3)
