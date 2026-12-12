@@ -1,0 +1,5 @@
+{
+ "go": false,
+ "service": "compliance-py",
+ "shards": 8
+}
