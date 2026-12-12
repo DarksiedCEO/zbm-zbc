@@ -257,18 +257,21 @@ def _try(url: str, deadline: float) -> str:
         return f"{type(e).__name__}:{e}"
 
 
-def test_stalled_lookups_for_one_name_do_not_starve_other_names(fake_dns):
-    stalls = [threading.Thread(target=_try, args=("http://stall.example/", 0.3)) for _ in range(2)]
-    for s in stalls:
-        s.start()
-    for s in stalls:
-        s.join()
+def test_stalled_lookups_for_one_name_do_not_starve_other_names(fake_dns, monkeypatch):
+    # Round 4 (red team on 2348e293, p210): the round-3 edit checked only 2 stalls, below the global abandoned cap,
+    # so it could not fail. Restored: at least 64 stalls on ONE name (the global cap), then other names still resolve.
+    monkeypatch.setattr(dl, "HOST_GATES", dl.HostGates())
+    for _ in range(40):                                     # 80 callers, two at a time, each giving up at once
+        stalls = [threading.Thread(target=_try, args=("http://stall.example/", 0.05)) for _ in range(2)]
+        for s in stalls:
+            s.start()
+        for s in stalls:
+            s.join()
+    third = _try("http://stall.example/", 5.0)              # the stalled name is held to its own bound
+    assert "abandoned" in third or "busy" in third, third
     victim = _try("http://victim.example/", 5.0)
-    assert "does not resolve" in victim and "busy" not in victim, victim
-    # Round 3 redesign (approved Dec 11 19:47 PT): callers that gave up free the name's slots; the stuck threads are
-    # bounded by HOST_GATES.max_abandoned instead (tests/test_guards_r3_deadline.py), so a third caller is not "busy".
-    assert dl.HOST_GATES.peek("stall.example") is None or dl.HOST_GATES.peek("stall.example").busy == 0
-    assert dl.HOST_GATES.abandoned <= dl.HOST_GATES.max_abandoned
+    assert "does not resolve" in victim and "busy" not in victim and "abandoned" not in victim, victim
+    assert dl.HOST_GATES.abandoned <= dl.HOST_GATES.per_host < dl.HOST_GATES.max_abandoned
 
 
 def test_host_gates_are_bounded_and_idle_gates_are_reused():
