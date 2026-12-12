@@ -591,10 +591,11 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], nets: list[NetReimb
     values: dict[str, SkuValue] = {sku_key(v.sku): v for v in reads[FbaReport.SKU_VALUES].records}
     left_out = reads[FbaReport.REIMBURSEMENTS].left_out
     # C8 (red team Dec 11, rt-revenant rekeyed_p3): reimbursements alike in the cells ``_payment_content`` compares
-    # (same UTC date; not the record id, reason or time of day) may be one payment re-keyed by an export or converter;
-    # the file cannot tell. They give at most ONE figure: the lowest any copy supports, under that copy's id, and none
-    # when any copy supports none. The other copies are counted as possible duplicates. Two real payments that alike are then
-    # under-claimed (accepted; spec). P1 and P2 still subtract every copy's units (that can only hide a finding).
+    # (same UTC date; not the record id, FNSKU, order id, reason or time of day) may be one payment re-keyed by an
+    # export or converter; the file cannot tell. They give at most ONE figure: the lowest any copy supports, under that
+    # copy's id, and none when any copy supports none. The other copies are counted as possible duplicates. Two real
+    # payments that alike are then under-claimed (accepted; spec, docs/rr/fba-reimbursement.md). P1 and P2 still
+    # subtract every copy's units (that can only hide a finding).
     groups: dict[tuple, list[NetReimbursement]] = defaultdict(list)
     for n in sorted(nets, key=lambda x: x.record.record_id):
         groups[_payment_content(n.record)].append(n)
@@ -612,8 +613,8 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], nets: list[NetReimb
                  f"${format_money(owed)} for them. Estimated shortfall ${format_money(shortfall)}; assumes Amazon's "
                  f"policy pays that value.")
         if len(members) > 1:
-            cause += (f" {len(members) - 1} other reimbursement row(s) on the same date alike in FNSKU, SKU, order, "
-                      f"units, amount, currency and reversal (record id, reason and time of day not compared) are "
+            cause += (f" {len(members) - 1} other reimbursement row(s) on the same date alike in SKU, units, amount, "
+                      f"currency and reversal (record id, FNSKU, order id, reason and time of day not compared) are "
                       f"counted once, as possible duplicates.")
         findings.append(_finding(client_id, EntityType.REIMBURSEMENT, n.record.record_id, cause, shortfall,
                                  METHOD_BELOW, METHODOLOGY_BELOW, CauseCertainty.NAMED))
@@ -633,11 +634,12 @@ def _loss_content(a) -> tuple:
 
 
 def _payment_content(r: Reimbursement) -> tuple:
-    """The cells of a reimbursement compared for P3's re-keyed rule: UTC date (not the instant: review round 3), FNSKU
-    and SKU under ``sku_key`` (a merge can only lower a figure), order id, cash and inventory units, amount, currency
-    and the reimbursement it reverses. The record id, the reason and the time of day are not compared."""
-    return (_utc_date(r.at), sku_key(r.fnsku), sku_key(r.sku) if r.sku is not None else None, r.order_id,
-            r.quantity_cash,
+    """The cells of a reimbursement compared for P3's re-keyed rule: UTC date (not the instant: review round 3), SKU
+    under ``sku_key`` (a merge can only lower a figure), cash and inventory units, amount, currency and the
+    reimbursement it reverses. The record id, FNSKU, order id, reason and time of day are not compared: P3's money
+    never reads them, so a copy that adds or changes one must not give a second figure (review round 4, oracle2
+    mode B). Two real payments alike in every compared cell merge: a disclosed under-claim."""
+    return (_utc_date(r.at), sku_key(r.sku) if r.sku is not None else None, r.quantity_cash,
             r.quantity_inventory, r.amount, r.currency, r.original_id)
 
 

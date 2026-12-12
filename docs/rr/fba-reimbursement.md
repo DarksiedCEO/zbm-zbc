@@ -62,15 +62,18 @@ export or converter re-keyed; the file cannot tell. A row that can only **add** 
 - a lost or damaged inventory adjustment (same UTC date, FNSKU, units, kind; the SKU and time of day are not
   compared, and the copy kept never depends on row order): the copy is counted
   `inventory_adjustments.left_out.possible_duplicate_loss` and not added to P1's units;
-- a reimbursement as a P3 entity (same UTC date whatever the time of day, FNSKU, SKU, order, cash and inventory
-  units, amount, currency, reversed id): the
+- a reimbursement as a P3 entity (same UTC date whatever the time of day, SKU, cash and inventory units, amount,
+  currency, reversed id; the **FNSKU and the order id are not compared**, review round 4: P3's money never reads
+  them, and copies that added an order id or re-spelled the FNSKU gave a second figure for one payment): the
   copies give at most **one** P3 figure, the lowest any copy supports, under that copy's id (none when any copy
   supports none); the others are counted `reimbursements.left_out.possible_duplicate_reimbursement`, and the
   finding's text says so.
 A row that can only **subtract** (a found record, a customer return, units reimbursed in P1 and P2) still counts every
-copy: that can only hide a finding. **Disclosed limit:** two real events alike in every one of those cells (two equal
-losses of one FNSKU on one day, two equal payments on one day) are counted once: an accepted under-claim. Rows that
-differ in any of those cells count separately.
+copy: that can only hide a finding. **Disclosed limit (accepted under-claim):** two real events alike in every one of
+those cells are counted once: two equal losses of one FNSKU on one day, and two genuinely separate payments on one
+day that match on every money cell (SKU, cash and inventory units, amount, currency) even when they name different
+orders or different FNSKUs. P3 then shows one shortfall where there were two, and counts the other as a possible
+duplicate; it never shows more than one payment's shortfall. Rows that differ in any compared cell count separately.
 
 ### Cells per report
 

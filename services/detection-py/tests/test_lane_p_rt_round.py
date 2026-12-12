@@ -166,7 +166,10 @@ def test_c8_a_re_keyed_copy_that_was_partly_reversed_gives_the_lower_figure(on):
                                     {"sku": "TST-B"}], ids=["date", "amount", "cash", "sku"])
 def test_c8_two_payments_that_differ_in_a_money_cell_both_count(on, change):
     # P3's figure reads the date (which payment), amount, cash units and SKU (whose recorded value): a difference in
-    # any of them is a different payment, so both count.
+    # any of them is a different payment, so both count. Review round 4 (coordinator decision Dec 11): the former
+    # cases [change4] (amazon_order_id added) and [fnsku] (FNSKU re-spelled) moved to
+    # test_c8_copies_that_differ_only_in_order_id_or_fnsku_are_one_p3_figure: P3's money never reads either cell, and
+    # oracle2 mode B showed such re-keyed copies gave a second figure for one payment (1480 P3 over-claims).
     t1 = paid("T-1", "X00RT1", 2, 0, "18.00")
     answer = post([t1, dict(t1, record_id="T-1B", **change), worth("v-1", "TST-A", "14.00"),
                    worth("v-2", "TST-B", "14.00")])
