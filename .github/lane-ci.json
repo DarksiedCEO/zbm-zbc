@@ -1,0 +1,53 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 2000,
+  "copy": [
+   "fixtures",
+   "docs"
+  ],
+  "deselect": [],
+  "lane_head": "fdce9ba49f6c8abb4d6a5a4a6c5cacd87c1418f3",
+  "min_timeout": 60,
+  "modules": [
+   "src/stripe_incoming.py"
+  ],
+  "seed": 1,
+  "shards": 20,
+  "tests": [
+   "tests/test_aegis_c0869c4.py",
+   "tests/test_aegis_f751017.py",
+   "tests/test_aegis_r11_fin.py",
+   "tests/test_aegis_r12_fin.py",
+   "tests/test_aegis_r13_fin.py",
+   "tests/test_compliance_bank_rtm.py",
+   "tests/test_compliance_gate_adr0024.py",
+   "tests/test_compliance_hold_r5.py",
+   "tests/test_compliance_hold_r6.py",
+   "tests/test_compliance_hold_r7.py",
+   "tests/test_compliance_hold_r8.py",
+   "tests/test_compliance_hold_r9.py",
+   "tests/test_compliance_job_r10.py",
+   "tests/test_compliance_outflows_r9.py",
+   "tests/test_compliance_unapplied_r10.py",
+   "tests/test_exact_money_lane.py",
+   "tests/test_exact_money_lane_r2.py",
+   "tests/test_invoice_void.py",
+   "tests/test_money_redteam_rtm.py",
+   "tests/test_mutants_r10.py",
+   "tests/test_seo_route_allowlist.py",
+   "tests/test_stripe_adapter.py",
+   "tests/test_stripe_close_fairness.py",
+   "tests/test_stripe_incoming.py",
+   "tests/test_sweep_fixes.py",
+   "tests/test_sweep_followup.py",
+   "tests/test_unknown_checkout.py",
+   "tests/test_stripe_incoming_rules.py",
+   "tests/test_stripe_failure_txn_e2e.py",
+   "tests/test_stripe_currency_gate_r3.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "finance-py",
+ "shards": 8
+}
