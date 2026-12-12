@@ -20,8 +20,10 @@ from types import TracebackType
 
 class DripServer:
     def __init__(self, *, body_len: int = 400, interval: float = 0.02, drip_head: bool = False,
-                 silent: bool = False) -> None:
+                 silent: bool = False, body: bytes | None = None, headers: dict[str, str] | None = None) -> None:
         self.body_len, self.interval, self.drip_head, self.silent = body_len, interval, drip_head, silent
+        self.body = body if body is not None else b"x" * body_len
+        self.extra_headers = headers or {}
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._sock: socket.socket | None = None
@@ -108,8 +110,9 @@ class DripServer:
             if self.silent:
                 self._stop.wait()
                 return
-            status = (b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n"
-                      b"content-length: %d\r\nconnection: close\r\n\r\n" % self.body_len)
+            extra = "".join(f"{k}: {v}\r\n" for k, v in self.extra_headers.items()).encode("ascii")
+            status = (b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n" + extra +
+                      b"content-length: %d\r\nconnection: close\r\n\r\n" % len(self.body))
             if self.drip_head:
                 if not self._send_slowly(conn, status):
                     return
@@ -118,4 +121,11 @@ class DripServer:
                     conn.sendall(status)
                 except OSError:
                     return
-            self._send_slowly(conn, b"x" * self.body_len)
+            if self.interval:
+                self._send_slowly(conn, self.body)
+            else:
+                try:
+                    conn.sendall(self.body)
+                    self.bytes_sent += len(self.body)
+                except OSError:
+                    return
