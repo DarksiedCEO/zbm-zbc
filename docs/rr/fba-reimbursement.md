@@ -339,6 +339,10 @@ whose `covered` disagrees with them, a finding listed twice, or a scan whose cov
 
 ## Known limits
 
+- **Parked for Andre's docs check (round 5, unverified: needs a docs check):** whether real Seller Central exports
+  ever re-key a row's id, write local date-only dates, or repeat reversal rows. The canonical layer assumes they may
+  (the cost is the under-claim under "Canonical events"); if none of them happens in real exports, the merging
+  rules could be narrowed. Not decided here (questions Q-P8, Q-P9 in the lane's question file).
 - **Totals are per request** (review R2, round 5). Each request is judged alone; nothing is kept between requests,
   and no cross-request state is built. A file sent as two requests (two "pages", each with its own headers and row
   counts) can give a page a figure the whole file would not (red team `order_pages.py`: a loss in page 1 and the
