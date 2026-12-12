@@ -1070,6 +1070,11 @@ class RecheckService:
         # ONE in-flight read sequence (single-flight): the first leads it, the others wait for it (bounded by their own
         # deadline). A call returns only on a flight whose final read was issued after the call began, so it has every
         # entry written before it began; otherwise it leads or joins the next flight.
+        # Round 4 (M1): a waiter is given only the time left on its own deadline, on every flight it joins.
+        # Round 4 (B1): a leader whose single read is drip-fed (each byte inside the client's per-read timeout) keeps
+        # its flight open past its own deadline, and waiters are refused 503 at theirs; the leader's overall bound is
+        # the ledger client's overall deadline (Lane B, HttpLedger), not this loop. Waiters do not start a second
+        # flight beside a running one: two flights would apply pages to one index out of order.
         end = self.monotonic() + self.sync_deadline_s
         with self._lock:
             arrived = next(self._ticks)
