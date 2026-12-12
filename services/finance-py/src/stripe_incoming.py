@@ -120,6 +120,13 @@ def form_pairs(params: dict, prefix: str = "") -> list[tuple[str, str]]:
     return out
 
 
+def _usd_txn(t) -> bool:
+    """A balance transaction's figures are read only when it is in USD (money lane, Dec 11 2026): Stripe reports
+    ``amount``/``fee`` in the transaction's own currency, so a figure in another currency must never be read as USD
+    cents. Shared by the payment's balance transaction and its failure balance transaction."""
+    return isinstance(t, dict) and t.get("currency") == "usd"
+
+
 def _iso(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
 
@@ -292,7 +299,7 @@ class StripeIncoming:
             method = ptype if ptype in ("card", "us_bank_account") else ("other" if ptype else None)
             meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
             inv = meta.get("invoice_id")
-            usd_bt = bt and bt.get("currency") == "usd"
+            usd_bt, usd_ft = _usd_txn(bt), _usd_txn(ft)
             return StripePayment(
                 True, found=True, payment_intent=doc.get("id"), status=doc.get("status"),
                 amount_received=from_cents(doc["amount_received"]), currency=doc.get("currency"),
@@ -300,9 +307,9 @@ class StripeIncoming:
                 charge=ch.get("id"), charge_status=ch.get("status"),
                 balance_txn=bt.get("id") if usd_bt else None,
                 gross=from_cents(bt["amount"]) if usd_bt else None, fee=from_cents(bt["fee"]) if usd_bt else None,
-                failure_txn=ft.get("id") if ft else None,
-                failure_amount=from_cents(ft["amount"]) if ft else None,
-                failure_fee=from_cents(ft["fee"]) if ft else None,
+                failure_txn=ft.get("id") if usd_ft else None,
+                failure_amount=from_cents(ft["amount"]) if usd_ft else None,
+                failure_fee=from_cents(ft["fee"]) if usd_ft else None,
                 amount_refunded=from_cents(ch["amount_refunded"]) if isinstance(ch.get("amount_refunded"), int)
                 and ch["amount_refunded"] >= 0 else None,
                 livemode=doc.get("livemode") is True)
