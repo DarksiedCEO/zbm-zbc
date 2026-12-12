@@ -177,3 +177,17 @@ def test_the_static_rule_ignores_non_money_arithmetic():
 def test_the_static_rule_passes_helper_calls():
     assert money_arithmetic_outside_helpers(
         "def f(c):\n    return P.minus(P.total(Decimal(x) for x in c), Decimal(1))\n") == []
+
+
+def test_a_purchase_funded_to_the_exact_cent_is_authorized(h):
+    """Gate boundary: at markup 0 the client's funds equal the order's cost exactly (others + amount == received).
+    That purchase is 100% prepaid and must be authorized, never refused as FUNDS_INSUFFICIENT (mutant R077)."""
+    h.tenant("acme")
+    ctx = h.to_proposal_sent(amount="4999.99", markup="0.00")
+    assert ctx["sell"] == "4999.99"
+    h.ok(h.approve(ctx))
+    c = h.ok(h.funds(ctx, ctx["sell"]))
+    assert c["state"] == "FUNDS_VERIFIED"
+    ctx.update(approval_id=c["client_approval"]["approval_id"], terms_id=c["commercial"]["terms_id"])
+    a = h.ok(h.authorize(ctx), 201)
+    assert a["authorization_id"]
