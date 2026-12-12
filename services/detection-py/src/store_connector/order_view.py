@@ -22,6 +22,7 @@ switch off the sync's output is main's, byte for byte.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations
 
 from pydantic import BaseModel
 
@@ -51,7 +52,7 @@ class OrderView:
 
 
 def _fields(node: BaseModel) -> dict:
-    return node.model_dump(mode="json", by_alias=True)
+    return node.model_dump(mode="json")
 
 
 def _agree(a: dict, b: dict) -> bool:
@@ -71,7 +72,7 @@ def build(nodes) -> OrderView:
     orders, conflicted, duplicates = [], [], 0
     for group in copies.values():                       # dicts keep first-insertion order: first-copy order
         dumped = [_fields(n) for n in group]
-        if all(_agree(dumped[i], dumped[j]) for i in range(len(group)) for j in range(i + 1, len(group))):
+        if all(_agree(a, b) for a, b in combinations(dumped, 2)):
             orders.append(group[0])
             duplicates += len(group) - 1
         else:

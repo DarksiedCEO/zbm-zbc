@@ -392,3 +392,42 @@ def test_the_client_report_discloses_conflicted_orders_for_both_money_checks():
     assert any(line.startswith("- NOT COVERED: 2 orders came back more than once") for line in pay)
     assert not any("came back more than once" in line for line in rr_report._payment_lines(
         {"orders_checked": 3, "by_status": {"authorized": 3}, "left_out": {}, "matched_to_paid": {}}))
+
+
+# ---- mutation follow-ups (remote run 48946734330: survivors on changed lines) -----------------------------------
+
+def test_the_view_keeps_the_first_copy_object_and_is_immutable():
+    first, again = _node(order(1)), _node(order(1))
+    view = ov.build([first, _node(order(2)), again])
+    assert view.orders[0] is first and view.duplicates == 1
+    with pytest.raises(Exception):
+        view.orders = ()                                   # frozen: a check cannot rewrite the view it was handed
+
+
+def test_the_view_refuses_a_model_without_a_string_order_id():
+    from pydantic import BaseModel
+
+    class NoId(BaseModel):
+        name: str = "x"
+
+    class IntId(BaseModel):
+        legacyResourceId: int = 5001
+
+    for bad in (NoId(), IntId()):
+        with pytest.raises(TypeError):
+            ov.build([_node(order(1)), bad])
+
+
+def test_cancelled_paid_copies_of_a_conflicted_order_are_disclosed_as_conflicted_not_as_cancelled_still_paid():
+    """A conflicted order's copies may lower figures, but its count is ``order_copies_conflict`` only: the p16
+    ``cancelled_still_paid`` disclosure counts the view's own orders, never the conflicted copies."""
+    from store_connector.payments import translate_payments
+    paid = order(1, status="PAID", cancelled=True)
+    other = dict(json.loads(json.dumps(paid)), displayFinancialStatus="PARTIALLY_REFUNDED")
+    view = ov.build([_node(paid), _node(order(2, status="AUTHORIZED")), _node(other)])
+    _, counts = translate_payments(list(view.orders), conflicted=view.conflicted)
+    assert "cancelled_still_paid" not in counts
+    mine = order(3, status="PAID", cancelled=True)
+    view = ov.build([_node(paid), _node(mine), _node(other)])
+    _, counts = translate_payments(list(view.orders), conflicted=view.conflicted)
+    assert counts["cancelled_still_paid"] == 1
