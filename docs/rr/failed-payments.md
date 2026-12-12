@@ -191,8 +191,12 @@ shares nothing (AEGIS r3 review, $240 for one cart) cannot be told from two cust
 both stay OBSERVED.
 
 Left out of the records, and counted in `coverage.payments.left_out`: test orders, cancelled orders, non-USD orders,
-a second copy of an order id in one read (`duplicate_in_read`: the FIRST copy is the order, whatever its status, as in
-`translate`, so an order is never both analysed as paid and reported as unpaid; tester FP-T2), and an order the record
+an extra IDENTICAL copy of an order id in one read (`duplicate_in_read`, counted over every status: the store sync's
+order view collapses it, see docs/rr/contracts/order-identity.md), an order whose copies in one read DISAGREE
+(`order_copies_conflict`, tester FP-T2 as amended Dec 11 2026: AUTHORIZED on page 1 and PAID on page 2 gives no record
+and no figure from either copy, since either may be the stale one; each copy still only LOWERS other figures: a copy in
+which money moved may share an item with an attempt, and a completed copy may complete an attempt of its items), and
+an order the record
 model refuses (`schema_refused`: one bad order never fails the whole read). The coverage note lists `failed-payments-v1` as covered, with the counts per status.
 
 `GET /stores/{client_id}/status` carries `payment_checks: true` only when the switch is on; off, the key is absent and

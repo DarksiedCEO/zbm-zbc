@@ -3,8 +3,10 @@
 Inputs: ``shopify_models.OrderNodeShipFee`` (today's order fields plus ``presentmentCurrencyCode``, ``totalPriceSet``
 in both currencies and up to five ``shippingLines``). Nothing about a person is read or kept (ADR 0020 S11).
 
-Every order read is kept, whatever its status, so the counts say what the check saw. Left out, and counted: test
-orders, a second copy of an order already read, orders with money the connector cannot read exactly (not USD in the
+Every order read is kept, whatever its status, so the counts say what the check saw. The store sync passes only its
+order view (store_connector.order_view): identical copies collapsed, and an order whose copies disagree left out with
+``order_copies_conflict`` (no figure from either copy; the sync adds both counts). Left out here, and counted: test
+orders, a second copy of an order already read (only when called with raw repeats), orders with money the connector cannot read exactly (not USD in the
 shop currency, over-precise, or line totals beyond the money range), and records the schema refuses. An order with
 more line items or shipping lines than one page holds is kept with that part marked incomplete (and empty). Kept but
 not scored, and counted under ``not_checked`` with the reason: ``PARTIALLY_PAID`` orders (amount received not read).
@@ -116,8 +118,10 @@ def _not_checked(records: list[ShipFeeOrderRecord]) -> dict[str, int]:
 
 
 def translate_shipping_fee(nodes: list) -> tuple[list[ShipFeeOrderRecord], dict]:
-    """(one record per order read, aggregate counts). The first copy of an order read twice decides. ``nodes`` must
-    be ``OrderNodeShipFee`` (the shipping-fee query's answer); any other node is a programming error."""
+    """(one record per order read, aggregate counts). The store sync passes the order view, so each id comes once and
+    no conflicted order reaches here (docs/rr/contracts/order-identity.md); called directly with raw repeats, the first
+    copy of an id is kept and the rest counted ``duplicate_in_read``. ``nodes`` must be ``OrderNodeShipFee`` (the
+    shipping-fee query's answer); any other node is a programming error."""
     records: list[ShipFeeOrderRecord] = []
     left_out: Counter = Counter()
     seen: set[str] = set()

@@ -342,3 +342,43 @@ def test_with_every_switch_off_the_view_is_never_built(monkeypatch):
     assert error is None and result is not None
     assert CONFLICT not in json.dumps(snap)
     assert snap["coverage"]["counts"]["orders_excluded"].get("duplicate_in_read") == 4
+
+
+# ---- the contract (docs/rr/contracts/order-identity.md) names what the code does ----------------------------------
+
+CONTRACT = Path(__file__).resolve().parents[3] / "docs" / "rr" / "contracts" / "order-identity.md"
+AGENTS_BY_HANDLING = {"no record, no figure": ("shipping-fee-leaks-v1", "failed-payments-v1"),
+                      "NOT COVERED": ("refund-anomalies-v1", "coupon-leaks-v1", "revenue-anomalies-v1")}
+
+
+def _contract_table(text: str) -> dict:
+    rows = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0].split(" ")[0].endswith("-v1"):
+            rows[cells[0].split(" ")[0]] = cells[2]
+    return rows
+
+
+def check_identity_contract(text: str) -> None:
+    rows = _contract_table(text)
+    assert set(rows) == {a for agents in AGENTS_BY_HANDLING.values() for a in agents}
+    for handling, agents in AGENTS_BY_HANDLING.items():
+        for a in agents:
+            assert rows[a].startswith("no record, no figure" if handling.startswith("no") else "check NOT COVERED"), a
+    assert f"left_out.{ov.CONFLICT_REASON}" in text and f"left_out.{ov.DUPLICATE_REASON}" in text
+    assert "(order_copies_conflict)" in text and "(order_copies_conflict)" in service_mod.ORDER_COPIES_CONFLICT_WHY
+
+
+def test_the_identity_contract_matches_the_code():
+    check_identity_contract(CONTRACT.read_text())
+
+
+@pytest.mark.parametrize("swap", [("| check NOT COVERED for the read, no records |", "| no record, no figure |"),
+                                  ("| no record, no figure; counted |", "| check NOT COVERED for the read |"),
+                                  ("left_out.order_copies_conflict", "left_out.copies")])
+def test_the_identity_contract_check_fails_on_a_wrong_copy(swap):
+    text = CONTRACT.read_text()
+    assert swap[0] in text
+    with pytest.raises(AssertionError):
+        check_identity_contract(text.replace(swap[0], swap[1]))

@@ -31,7 +31,7 @@ MODELED range ("median day minus this day"), labelled as such; that is a decisio
 
 | Field (Admin GraphQL `Order`, API 2026-10) | Used for |
 |---|---|
-| `legacyResourceId` | the record's id, `shopify-order-<id>`; the first copy of an id in a read is the order (as in `translate`) |
+| `legacyResourceId` | the record's id, `shopify-order-<id>`; identical copies of an id in a read are one order (`duplicate_in_read`); when copies disagree (`order_copies_conflict`) no day is judged for that read and the check is NOT COVERED (docs/rr/contracts/order-identity.md) |
 | `createdAt` | which store day the order falls on |
 | `test` | test orders are dropped (counted in `left_out.test_order`) |
 | `cancelledAt` | cancelled orders are recorded as `cancelled`, not counted |

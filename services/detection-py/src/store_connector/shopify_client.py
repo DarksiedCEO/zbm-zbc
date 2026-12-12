@@ -348,7 +348,13 @@ class ShopifySession:
         throttling, cost, shop state or a server error; an envelope that does not parse; too costly even one order per
         page), the same page is asked again without the customer field (``ORDERS_QUERY``, or
         ``ORDERS_QUERY_SHIPPING_FEE`` when ``shipping_fee`` is on) and so is every later page, and
-        ``customer_form_refused`` says why: the read never fails because of the customer field alone.
+        ``customer_form_refused`` says why. A refusal of the customer form alone never fails the read; but data the
+        customer model refuses (a malformed customer node) and an answer over the size cap still fail it
+        STORE_RESPONSE_INVALID, as any malformed answer does. After the fallback, every error answer is handled as
+        without customer matching: it fails the read (H5, Dec 11 2026), it is never taken for another customer
+        refusal. The page size after a fallback never grows back past the last size Shopify accepted in this read
+        (one order per page if none was accepted): the plain form costs less than the customer form at the same
+        size, so it is never asked at a size already refused for being too costly (rt-siphon, Dec 11 2026).
 
         Both on (integration-7): ``ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER``, each switch adding only its own fields.
 
@@ -369,6 +375,7 @@ class ShopifySession:
         orders: list = []
         after: Optional[str] = None
         size = m.ORDERS_PAGE_SIZE
+        accepted: Optional[int] = None                       # the last page size Shopify accepted in this read
         truncated: Optional[str] = None
         if self.stats.cost_points >= max_cost_points:
             raise StoreError("STORE_COST_BUDGET_EXHAUSTED")
@@ -384,7 +391,8 @@ class ShopifySession:
             except _TooCostly:
                 if size == 1 and use_customer:
                     use_customer, customer_refused = False, "customer_query_too_costly"
-                    size = m.ORDERS_PAGE_SIZE
+                    # never back past the last accepted size (rt-siphon): 1 if Shopify accepted no page yet
+                    size = accepted if accepted is not None else 1
                     self.stats.page_size_final = size
                     continue
                 if size == 1:
@@ -393,6 +401,7 @@ class ShopifySession:
                 self.stats.page_size_final = size
                 continue
             self.stats.pages += 1
+            accepted = want
             conn = data.orders
             if len(conn.nodes) > want:
                 raise StoreError("STORE_RESPONSE_INVALID")

@@ -64,6 +64,14 @@ COVERAGE_WHY_CUSTOMER_REFUSED = ("orders in authorized, pending, partially paid,
                                  "for but Shopify refused it, so no customer was compared and none is kept; the "
                                  "outstanding balance, any other customer data and payment attempts are not read")
 
+# The switch on and the field given, but no order of the read named a customer (guest checkouts only, rt-counterfeit
+# Dec 11 2026): nothing was compared, so the note must not say it was.
+COVERAGE_WHY_CUSTOMER_NONE = ("orders in authorized, pending, partially paid, expired and voided payment states are "
+                              "read from the store (id, date, status, item prices); the customer's id was asked for, "
+                              "but no order in this read named a customer (guest checkouts), so no customer was "
+                              "compared and none is kept; the outstanding balance, any other customer data and payment "
+                              "attempts are not read")
+
 Signature = tuple[tuple[str, int, str, str], ...]
 
 
@@ -133,9 +141,11 @@ def _merchandise_net(n: m.OrderNode) -> tuple[AmountBasis, Decimal | None]:
 
 
 def _first_copies(nodes: list) -> set[int]:
-    """The positions of each order id's first copy in the read (as ``translate`` keeps it): FP-T2, an order read
-    twice with two statuses (paged reads are not a transaction) must not be both analysed as paid and reported as
-    unpaid. Keyed on the id and the position, never on object identity (FP-T4: one object passed twice)."""
+    """The positions of each order id's first copy in ``nodes``. The store sync passes the order view, in which each
+    id comes once and an order whose copies disagree is absent (FP-T2 as amended Dec 11 2026: no figure from either
+    copy; ``translate_payments(conflicted=...)``). For a direct caller with raw repeats the first copy still decides,
+    so an order is never both analysed as paid and reported as unpaid. Keyed on the id and the position, never on
+    object identity (FP-T4: one object passed twice)."""
     seen: set[str] = set()
     first: set[int] = set()
     for i, n in enumerate(nodes):
@@ -215,14 +225,16 @@ class _MoneyMoved:
     indexed by sku key, for "the nearest one that may share an item with this attempt" (AEGIS r3 F2). An order whose
     items cannot be read (no signature: lines past one page, an unreadable price) may share any item."""
 
-    def __init__(self, nodes: list, first: set[int]):
+    def __init__(self, nodes: list, first: set[int], disclosed: int | None = None):
         by_key: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
         everyone: list[tuple[datetime, str]] = []
         self.cancelled = 0           # cancelled orders still marked paid that were counted (disclosed)
         for i, n in enumerate(nodes):
             if not _moved_money(n, i, first):
                 continue
-            self.cancelled += n.cancelledAt is not None
+            # ``disclosed``: only the first ``disclosed`` nodes are counted in ``cancelled`` (the copies of conflicted
+            # orders appended after them lower figures but are disclosed as conflicted, not here)
+            self.cancelled += n.cancelledAt is not None and (disclosed is None or i < disclosed)
             sig = _signature(n)
             keys = _items_keys(sig)[1] if sig is not None else [UNKNOWN_ITEM_KEY]
             entry = (n.createdAt, n.legacyResourceId)
@@ -331,11 +343,23 @@ def _complete(records: list[tuple[OrderPaymentState, Signature | None, int | Non
     return out
 
 
-def translate_payments(nodes: list, *, customers: bool = False) -> tuple[list[OrderPaymentState], dict]:
+def translate_payments(nodes: list, *, customers: bool = False,
+                       conflicted: tuple = ()) -> tuple[list[OrderPaymentState], dict]:
     """(one record per order in a checked payment state, aggregate counts for the coverage note). ``customers``: the
-    customer-matching switch (the nodes then carry ``customer``); off, the result is exactly as before."""
-    first = _first_copies(nodes)
-    who = _customer_slots(nodes, customers)
+    customer-matching switch (the nodes then carry ``customer``); off, the result is exactly as before.
+
+    ``conflicted`` (the store sync's order view, store_connector.order_view): per order whose copies in this read
+    DISAGREE, every copy. Such an order is never an attempt and never gets a record or a figure (FP-T2, Dec 11 2026:
+    either copy may be the stale one). It still only LOWERS other figures, as any copy could be the truth: each copy in
+    which money moved may share an item with an attempt (``shared_item_paid_at``), and each completed copy may complete
+    an attempt of its items (``completed_by_paid``). Empty (the default): the result is exactly as before. The sync
+    passes ``nodes`` already de-duplicated; called directly with repeats, the first copy of an id still decides."""
+    extra = [copy for group in conflicted for copy in group]
+    pool = list(nodes) + extra
+    # every copy of a conflicted order is a candidate payer (never an attempt: they are not in ``nodes``)
+    first = _first_copies(nodes) | set(range(len(nodes), len(pool)))
+    who_all = _customer_slots(pool, customers)
+    who = who_all[:len(nodes)]
     built: list[tuple[OrderPaymentState, Signature | None, int | None]] = []
     left_out: Counter = Counter()
     for i, n in enumerate(nodes):
@@ -365,12 +389,15 @@ def translate_payments(nodes: list, *, customers: bool = False) -> tuple[list[Or
             left_out["schema_refused"] += 1      # one order the record cannot hold never fails the whole read
             continue
         built.append((record, sig, who[i]))
-    moved = _MoneyMoved(nodes, first)
+    moved = _MoneyMoved(pool, first, disclosed=len(nodes))
     unknown_side: set[int] = set()
-    records = _complete(built, _paid_by_signature(nodes, first, who), moved, unknown_side)
+    records = _complete(built, _paid_by_signature(pool, first, who_all), moved, unknown_side)
+    named = [w for _, _, w in built]
     if customers:
-        # Q-I8b: each record says customers were compared (the check's wording follows it); off: the key is absent
-        records = [r.model_copy(update={"customer_compared": True}) for r in records]
+        # Q-I8b: a record says customers were compared (the check's wording follows it) only when its own order named
+        # a customer (rt-counterfeit, Dec 11: a guest order compared nothing); off, or a guest order: the key is absent
+        records = [r.model_copy(update={"customer_compared": True}) if w is not None else r
+                   for r, w in zip(records, named)]
     by_status = Counter(r.financial_status.value for r in records)
     counts = {
         "orders_checked": len(records),
@@ -386,7 +413,8 @@ def translate_payments(nodes: list, *, customers: bool = False) -> tuple[list[Or
     if customers:
         # Customer matching on: said in the counts (off: these keys are absent). How many matches had no customer on
         # one side (a guest order: may be another customer's purchase, as before), per status. Numbers only.
-        counts["customer_compared"] = True
+        # True only when at least one order of the read named a customer (a guest-only read compared nothing)
+        counts["customer_compared"] = any(w is not None for w in who_all)
         counts["matched_without_customer"] = dict(sorted(Counter(
             records[k].financial_status.value for k in unknown_side).items()))
     if moved.cancelled:

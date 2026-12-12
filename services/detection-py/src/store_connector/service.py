@@ -93,6 +93,7 @@ import httpx
 from zbm_schema import Order
 from zbm_schema.shipping_fee import ShippingFeeRules
 
+from . import order_view
 from . import shopify_models as m
 from .compliance import NotConfiguredCompliance, compliance_from_env
 from zbm_schema.catalog import (MAX_CATALOG_COLLECTIONS, MAX_CATALOG_MENUS, MAX_CATALOG_PRODUCTS, StoreCatalog,
@@ -109,6 +110,7 @@ from .ledger import Ledger, LedgerNotRecorded, UnconfiguredLedger
 from .payments import AGENT_ID as PAYMENTS_AGENT_ID
 from .payments import COVERAGE_WHY as PAYMENTS_COVERAGE_WHY
 from .payments import COVERAGE_WHY_CUSTOMER as PAYMENTS_COVERAGE_WHY_CUSTOMER
+from .payments import COVERAGE_WHY_CUSTOMER_NONE as PAYMENTS_COVERAGE_WHY_CUSTOMER_NONE
 from .payments import COVERAGE_WHY_CUSTOMER_REFUSED as PAYMENTS_COVERAGE_WHY_CUSTOMER_REFUSED
 from .payments import translate_payments
 from .net import DnsGate, system_resolve
@@ -175,6 +177,17 @@ CUSTOMER_DATA_ID_REFUSED = ("customer id (Order.customer.id) asked for, but Shop
                             "customer was compared; any id received before the refusal was dropped unused: not kept "
                             "in the snapshot, the ledger or the findings; no name, email, phone, address or IP was "
                             "requested")
+# Customer matching on and the field given on every page, but no order of the read named a customer (guest checkouts
+# only, rt-counterfeit Dec 11 2026): nothing was compared.
+CUSTOMER_DATA_ID_NONE_GIVEN = ("customer id (Order.customer.id) asked for, but no order in this read named a customer "
+                               "(guest checkouts), so no customer was compared and none is kept in the snapshot, the "
+                               "ledger or the findings; no name, email, phone, address or IP was requested")
+# Order identity within one read (store_connector.order_view): a check whose figures compare an order with the rest of
+# the store is NOT COVERED when any order's copies in the read disagree (leaving one out can raise another figure).
+ORDER_COPIES_CONFLICT_WHY = ("not checked for this read (order_copies_conflict): {n} order(s) came back more than once "
+                             "with copies that disagree (paged reads are not a transaction), and this check compares "
+                             "each order with the rest of the store, so leaving them out could raise another figure; "
+                             "no figure is given until a read is consistent")
 
 
 def payment_checks_enabled(env) -> bool:
@@ -548,22 +561,39 @@ class StoreService:
                                    shipping_fee=ship_fee_on,
                                    # the decided bool itself, never a literal (rt-gremlin G3); off: the call is main's
                                    **({"with_customer": self._customer_matching} if self._customer_matching else {}))
-        orders, counts = translate(read.orders)
+        orders, counts = translate(read.orders)         # main's translate, main's own first-copy rule (untouched)
         catalog = catalog_counts = None
         if with_catalog:
             cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
                                          max_menus=MAX_CATALOG_MENUS, max_cost_points=conn.budget.max_cost_points)
             catalog, catalog_counts = translate_catalog(cread)
-        refunds = translate_refunds(read.orders) if self._refunds_enabled else None
-        coupons = translate_coupon_uses(read.orders, orders) if self._coupons_enabled else None
-        revenue = self._revenue(conn, now, read) if self._revenue_enabled else None
-        ship_fee = translate_shipping_fee(read.orders) if ship_fee_on else None
-        # Customer matching: only when the read kept the customer form on every page (a refused form: no compare)
-        compare = self._customer_matching and read.customer_form_refused is None
-        payments = (translate_payments(read.orders, **({"customers": True} if compare else {}))
-                    if self._payments_enabled else None)
-        if payments is not None and read.customer_form_refused is not None:
-            payments[1]["customer_matching_not_covered"] = read.customer_form_refused
+        refunds = coupons = revenue = ship_fee = payments = None
+        if self._refunds_enabled or self._coupons_enabled or self._revenue_enabled or ship_fee_on or \
+                self._payments_enabled:
+            # Every RR check reads ONLY the order view (docs/rr/contracts/order-identity.md): one node per order id,
+            # identical copies collapsed, orders whose copies disagree left out (and, for payments, kept only as
+            # possible payers). With every switch off the view is never built: the output is main's.
+            view = order_view.build(read.orders)
+            rr = list(view.orders)
+            conflict = len(view.conflicted)
+            if self._refunds_enabled:
+                refunds = self._fail_closed(translate_refunds(rr), view)
+            if self._coupons_enabled:
+                coupons = self._fail_closed(translate_coupon_uses(rr, orders), view)
+            if self._revenue_enabled:
+                revenue = self._revenue(conn, now, read, rr, view)
+            if ship_fee_on:
+                ship_fee = translate_shipping_fee(rr)
+                ship_fee = ship_fee[0], view.disclose(ship_fee[1])
+            if self._payments_enabled:
+                # Customer matching: only when the read kept the customer form on every page (a refused form: no
+                # compare)
+                compare = self._customer_matching and read.customer_form_refused is None
+                payments = translate_payments(rr, **({"customers": True} if compare else {}),
+                                              **({"conflicted": view.conflicted} if conflict else {}))
+                payments = payments[0], view.disclose(payments[1])
+                if read.customer_form_refused is not None:
+                    payments[1]["customer_matching_not_covered"] = read.customer_form_refused
         snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
                            revenue, ship_fee, payments)
         extra: dict = {}
@@ -590,13 +620,28 @@ class StoreService:
             pass
 
     @staticmethod
-    def _revenue(conn: Connection, now: datetime, read) -> tuple[list, dict, dict]:
+    def _fail_closed(result: tuple[list, dict], view) -> tuple[list, dict]:
+        """A cross-order check's (records, counts) with the view's disclosures; when any order's copies conflict, no
+        records and ``order_copies_conflict`` in the counts (the coverage entry then says NOT COVERED, in _build)."""
+        records, counts = result
+        counts = view.disclose(counts)
+        return ([], counts) if view.conflicted else (records, counts)
+
+    @staticmethod
+    def _revenue(conn: Connection, now: datetime, read, nodes: Optional[list] = None,
+                 view=None) -> tuple[list, dict, dict]:
         """(revenue records, their counts for the ledger and the coverage note, the check's coverage facts with
         ``covered`` and ``why``). Gremlin sync_probe: an optional check never takes the other checks' snapshot away,
         so anything that fails here marks only revenue-anomalies-v1 NOT COVERED, with the reason, and the snapshot
         carries no revenue records."""
         try:
-            records, counts = translate_revenue(read.orders)
+            records, counts = translate_revenue(nodes if nodes is not None else list(read.orders))
+            if view is not None:
+                counts = view.disclose(counts)
+                if view.conflicted:                  # order identity: day totals cannot be trusted, no day is judged
+                    return [], counts, {**unusable_facts(registered=conn.store_timezone, error="OrderCopiesConflict"),
+                                        "reason_not_judged": order_view.CONFLICT_REASON,
+                                        "why": ORDER_COPIES_CONFLICT_WHY.format(n=len(view.conflicted))}
             facts = revenue_facts(records, as_of=now, complete_from=complete_from(read),
                                   registered=conn.store_timezone, truncated_by=read.truncated_by)
         except Exception as e:  # noqa: BLE001 - fail closed for this one check only; the class name is the reason
@@ -624,8 +669,12 @@ class StoreService:
             "newest_order_analysed": max(created).isoformat() if created else None,
         }
         refused = getattr(read, "customer_form_refused", None)
+        # a read in which no order named a customer compared nothing (payments counts say so; rt-counterfeit Dec 11)
+        none_given = (payments is not None and refused is None
+                      and payments[1].get("customer_compared") is False)
         customer_data = (CUSTOMER_DATA_NONE if not self._customer_matching
-                         else CUSTOMER_DATA_ID_REFUSED if refused is not None else CUSTOMER_DATA_ID_ONLY)
+                         else CUSTOMER_DATA_ID_REFUSED if refused is not None
+                         else CUSTOMER_DATA_ID_NONE_GIVEN if none_given else CUSTOMER_DATA_ID_ONLY)
         agents = agent_coverage()
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agents,
@@ -639,8 +688,10 @@ class StoreService:
         if coupons is not None:
             records, coupon_counts = coupons
             over = coupon_counts["over_request_cap"]
-            coverage["agents"][COUPON_AGENT_ID] = {"covered": not over,
-                                                   "why": COUPON_COVERAGE_WHY_OVER_CAP if over else COUPON_COVERAGE_WHY}
+            conflict = coupon_counts["left_out"].get(order_view.CONFLICT_REASON, 0)
+            coverage["agents"][COUPON_AGENT_ID] = (
+                {"covered": False, "why": ORDER_COPIES_CONFLICT_WHY.format(n=conflict)} if conflict else
+                {"covered": not over, "why": COUPON_COVERAGE_WHY_OVER_CAP if over else COUPON_COVERAGE_WHY})
             coverage["coupon_uses"] = coupon_counts
             hashed_extra["coupon_uses"] = [] if over else [r.model_dump(mode="json") for r in records]
         if revenue is not None:
@@ -662,6 +713,7 @@ class StoreService:
             payment_records, payment_counts = payments
             why = (PAYMENTS_COVERAGE_WHY if not self._customer_matching
                    else PAYMENTS_COVERAGE_WHY_CUSTOMER_REFUSED if refused is not None
+                   else PAYMENTS_COVERAGE_WHY_CUSTOMER_NONE if none_given
                    else PAYMENTS_COVERAGE_WHY_CUSTOMER)
             coverage["agents"][PAYMENTS_AGENT_ID] = {"covered": True, "why": why}
             coverage["payments"] = payment_counts
@@ -671,8 +723,10 @@ class StoreService:
         snapshot_id, body = self._encode(conn, coverage, order_json, hashed_extra)
         if refunds is not None:
             records, refund_counts = refunds
-            with_refunds = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID:
-                                                   {"covered": True, "why": REFUNDS_COVERAGE_WHY}},
+            conflict = refund_counts["left_out"].get(order_view.CONFLICT_REASON, 0)
+            entry = ({"covered": False, "why": ORDER_COPIES_CONFLICT_WHY.format(n=conflict)} if conflict
+                     else {"covered": True, "why": REFUNDS_COVERAGE_WHY})
+            with_refunds = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID: entry},
                             "refunds": refund_counts}
             full_id, full = self._encode(conn, with_refunds, order_json,
                                          {**hashed_extra, "refunds": [r.model_dump(mode="json") for r in records]})
