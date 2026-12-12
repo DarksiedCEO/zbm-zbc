@@ -21,8 +21,8 @@ POST /stores/sync {client_id}                          detection-py api.py store
      -> translate_refunds(read.orders)                 store_connector/refunds.py, ONLY when the switch is on;
                                                        adjustments taken off refund lines; per-line amounts written
                                                        only when each is <= the record's adjustments, on a refunded
-                                                       line, and entry + refunded subtotal <= qty x unit price
-                                                       (leak-47); else "not recorded", order kept;
+                                                       line, and entry + refunded subtotal <= the line's value
+                                                       after discounts (leak-47); else "not recorded", order kept;
                                                        read-but-beyond-range orders counted apart (leak-44);
                                                        customer id -> keyed HMAC customer_key (customer switch
                                                        only), id dropped
@@ -40,12 +40,12 @@ POST /revenue-recovery/scan?client_id=...              orchestrator-go (the real
 POST /agents/refund-anomalies/detect                   api.py detect_refund_anomalies (bearer token; no side effect)
      {client_id, refunds: snapshot.refunds (<= 1000), rules?}
   -> RefundAnomaliesRequest                            body limit computed from the model (request_limits); two
-                                                       different records under one order_id -> 422; a per-line
-                                                       adjustment that with its line's refunded subtotal exceeds
-                                                       qty x unit price -> 422 (zbm_schema/refunds.py, leak-47);
-                                                       d8dbb47-connector shapes (entry above the record's
-                                                       adjustments, entry on an unrefunded line) accepted and read
-                                                       as today's connector writes them (leak-47, rt-revenant p102)
+                                                       different records under one order_id -> 422; per-line
+                                                       lists: 422 only for structural shapes no connector version
+                                                       wrote (zbm_schema/refunds.py); every record an earlier
+                                                       connector wrote is accepted and read as today's connector
+                                                       writes it ('not recorded' where a value check fails;
+                                                       leak-47 round 5, rt-revenant p102 / p106)
   -> _run_agent(refund_anomalies.detect, group "store") agents/refund_anomalies.py: R1-R4 over the whole batch
   -> findings (leak_category refund_anomaly; entity order | sku | discount_code; evidence ESTIMATED (R1, R2) or
      UNKNOWN (R3, R4); this check makes no OBSERVED figure since AEGIS fix round 1)
@@ -71,7 +71,7 @@ rr_report.build_report(scan) / render_markdown         rr_report.py: "Refund ano
 | Worst-case legal batch fits the route's computed body limit | `services/detection-py/tests/test_body_limits.py` (a `refunds` worst-case item added) |
 | orchestrator-go scan route -> snapshot -> refund-anomalies route -> ledger (sku and discount_code entities accepted) | `services/orchestrator-go/cmd/orchestrator/store_refunds_scan_test.go` (fake detection-py) |
 | AEGIS @d8dbb47 fix round 3: customer tie-break gives the lowest figure (property test + direction shapes), per-line adjustments checked against the record, beyond-range coverage count, cause-length margin, mutation kills | `services/detection-py/tests/test_lane_j_leak44.py` (eng-leak-44, Dec 11 2026) |
-| AEGIS @bd3bd3e fix round 4: customer step uses the largest refunder wherever it sorts (property test, p100 oracle), per-line bound (p101) and the connector never breaking it (property over random fake orders), d8dbb47 records accepted (p102), no amount without a per-line list (p67), stated adjustments bounded by the SKU's lines (property), changed-line mutation kills | `services/detection-py/tests/test_lane_j_leak47.py` (eng-leak-47, Dec 11 2026) |
+| AEGIS @bd3bd3e fix round 4: customer step uses the largest refunder wherever it sorts (property test, p100 oracle), per-line bound (p101) and the connector never breaking it (property over random fake orders), d8dbb47 records accepted (p102), no amount without a per-line list (p67), stated adjustments bounded by the SKU's lines (property), changed-line mutation kills | `services/detection-py/tests/test_lane_j_leak47.py` (eng-leak-47, Dec 11 2026; round 5: p106 earlier-connector records, p107 price lift, the only remaining 422s) |
 
 Not run: orchestrator-go against a live detection-py process (each side is tested against a fake of the other), and
 anything against a real Shopify store (none is in scope tonight).

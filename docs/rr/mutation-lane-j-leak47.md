@@ -79,3 +79,35 @@ Four probes encode rules this round changes on purpose:
 MUTATION=<file with the config above> /home/claude/tools/remote_test.sh eng-leak-47 detection-py
 python3 -I devtools/mutation_harness.py list --root . --target services/detection-py/src/<module> --lines <range> ...
 ```
+
+## Round 5 (AEGIS @fdb03a6: p106, p107, C5), census on the changed lines d8dbb47..094af4a
+
+Same harness, config and filter as above; run 48912171966 (read from the mutation-merge job log). Changed ranges at
+094af4a: agent `57 124-129 289-291 293 357-368 371-373 375 378-405 475-494 501-506 511-527 529-530 535-536 551-555
+564-565 571 577-590 608-609 647-648`; connector `33-34 57-61 88 92-93 128 141-144 148-151 172-188 209 216 260 270
+272-277 285 289-290`; schema `121-125 160-163 186-192`.
+
+| module | changed-line mutants | census @ 094af4a | after the kills below | equivalent |
+|---|---|---|---|---|
+| src/agents/refund_anomalies.py | 81 | 72/81, **0.889** | **73/81, 0.901** | 8 (round 4's list, lines moved: `:481` x2, `:485`, `:490` x2, `:511`, `:513`, `:520`) |
+| src/store_connector/refunds.py | 21 | 19/19 judged, **1.000** (2 not run: shard 9 had no report) | **21/21, 1.000** (the 2 planted on a copy of the head: killed) | 0 |
+| src/zbm_schema/refunds.py | 12 | 11/12, **0.917** | 11/12, 0.917 | 1 (`:123`, round 4's reason) |
+
+Kills after the census (each planted on a copy of the head; the test fails):
+
+- agent `:391` `_entry_within_line` `refunded_subtotal_usd or 0` -> `or (-1)`: round 4's test of this case had a
+  $10.00 refund total, so the new refund-total cap hid the mutant; the order's refund total is now $20.00.
+- connector `:128` `return BEYOND_RANGE` -> `return None` (not run in the census): killed by the existing lane tests.
+- connector `:276` `r.refunded_usd > 0` -> `> 1` (not run in the census):
+  `test_census_a_refund_under_a_dollar_with_unread_lines_is_counted`.
+
+Whole-module census, for reference only: agent 321/361, connector 132/136 run (shard 9 missing), schema 122/138.
+
+Round-5 replay on 094af4a: p106 (both record sets) 200 and p110 SAME for the p102 and p106 records; p107
+`lift_variants_overstating=0`; p100 0 violations (1,500 stores, 72,267 cases); p40 refund-off block and switch-off
+query hash byte-identical to main; every other probe of the round-4 set byte-identical to fdb03a6 except p70
+(run-to-run counts) and p109 (the zero-quantity-line entry is now 200, was 422; never 500). p65b: the same 147
+round-4 differences; p65d (p65c plus the round-5 statement cap in its oracle): 0 violations on 1,200 and 3,600
+orders; the cap fires on 152 of p65b's 1,200 orders (stated SKU amounts 112 -> 85). p66: its two original
+expectation lines remain (adj_lines is now 200 with HOT's genuine figure, was 422; adj_legacy as in round 4); p66b
+(the overflow made legal: MAX entry on a MAX-priced line, MAX refund totals): BREAKS 0.
