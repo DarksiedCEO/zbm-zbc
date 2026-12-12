@@ -249,8 +249,9 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 #   A suspect token is a JSON float (it has a fraction or an exponent; integers are never checked) that has an
 #   exponent or 16+ digits. A float with at most 15 digits and no exponent always round-trips through a double
 #   (DBL_DIG = 15), so only a suspect token can be cut. `_SUSPECT_TEXT` / `_SUSPECT_BYTES` match exactly the
-#   suspect tokens of valid JSON, from the token's first character: the first character is matched first (so `re` can skip ahead by character class) and
-#   a fixed-width lookbehind refuses a start inside a token, so the scan is linear even for a 30 MB number.
+#   suspect tokens of valid JSON, from the token's first character: that character is matched first (so `re` can
+#   skip ahead by character class) and a fixed-width lookbehind refuses a start inside a token, so the scan is
+#   linear even for a 30 MB number.
 #
 #   Strings never hide numbers and never count: escapes are neutralised with two bytes.replace calls (`\\` pairs
 #   first, left to right as a JSON decoder pairs them, then every remaining `\"`), after which every `"` is a real
