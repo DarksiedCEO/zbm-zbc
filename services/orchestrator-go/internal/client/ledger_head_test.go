@@ -49,3 +49,19 @@ func TestLedgerHead_404IsUnsupported(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// TestAppendEvent_ConflictErrorNamesTheRequest: the 409 is ErrEventConflict inside an UpstreamError that names
+// POST /ledger/events and the 409 (mutation run of this round).
+func TestAppendEvent_ConflictErrorNamesTheRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"different content"}`))
+	}))
+	t.Cleanup(srv.Close)
+	_, err := NewLedgerClient(srv.URL, "t").AppendEvent(context.Background(), sampleEvent())
+	var ue *UpstreamError
+	if !errors.Is(err, ErrEventConflict) || !errors.As(err, &ue) || ue.Method != "POST" || ue.Path != "/ledger/events" ||
+		ue.StatusCode != 409 || ue.Kind != UpstreamStatus || ue.Service != "ledger-rust" {
+		t.Fatalf("got %#v", err)
+	}
+}
