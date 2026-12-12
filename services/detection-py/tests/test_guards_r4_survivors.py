@@ -218,3 +218,85 @@ def test_the_sys_path_cut_drops_empty_and_outside_entries(tmp_path):
     paths = ["", str(root / "a"), str(out), str(inst / "lib"), str(root)]
     assert par._cut_sys_path(paths, [str(root), str(inst)], [str(inst)]) == [str(root / "a"), str(inst / "lib"),
                                                                             str(root)]
+
+
+# ---- remote mutation on 5002ee7c (run 48952373398): survivors on changed lines ---------------------------------
+
+def test_the_child_output_cap_is_pinned():
+    assert par.MAX_CHILD_OUTPUT == 256 * 1024 * 1024 and par.MAX_TRACE == 512 * 1024 * 1024 and par.SCOPE_ABI == 6
+
+
+@needs_landlock
+@pytest.mark.parametrize("fault,step", [("fault:landlock", "landlock_create_ruleset failed"),
+                                        ("fault:seccomp", "PR_SET_SECCOMP")])
+def test_a_failed_kernel_layer_names_the_step_that_failed(repo, tmp_path, fault, step):
+    r, sha = repo
+    with pytest.raises(ParityFixtureError, match=step):
+        _rec(r, sha, "scn_honest:scenario", tmp_path / "o.json", _layers={"landlock", "seccomp", fault})
+
+
+@needs_landlock
+def test_abi_1_with_the_allowance_records_and_says_so(repo, tmp_path):
+    r, sha = repo
+    out = tmp_path / "o.json"
+    _rec(r, sha, "scn_honest:scenario", out, _max_abi=1, allow_old_landlock=True)
+    iso = json.loads(out.read_text(encoding="utf-8"))["isolation"]
+    assert iso["landlock_abi"] == 1 and iso["old_landlock_allowed"] is True and iso["handled_access_net"] == 0
+    audit = tmp_path / "a.json"
+    _rec(r, sha, "scn_honest:scenario", audit, isolation="audit")
+    assert json.loads(audit.read_text(encoding="utf-8"))["isolation"]["old_landlock_allowed"] is False
+
+
+STRACE_READ = '''import os
+def scenario(rec, env):
+    data = open(os.environ["BRANCH_FILE"]).read()
+    rec.report_json({"n": len(data) > 0})
+'''
+
+
+@pytest.mark.skipif(__import__("shutil").which("strace") is None, reason="strace is not installed")
+def test_the_strace_layer_alone_sees_a_branch_read(repo, tmp_path, monkeypatch):
+    r, sha = repo
+    (r / "services/svc/tests" / "scn_strace.py").write_text(STRACE_READ)
+    monkeypatch.setenv("BRANCH_FILE", str(r / "services/svc/src/lanemod.py"))
+    with pytest.raises(ParityFixtureError, match="strace"):
+        _rec(r, sha, "scn_strace:scenario", tmp_path / "o.json", _layers={"strace"})
+    _rec(r, sha, "scn_strace:scenario", tmp_path / "o2.json", _layers=set())          # C7 control
+
+
+def test_verify_refuses_an_audit_rerecording_before_recording_anything(repo, tmp_path, monkeypatch):
+    r, sha = repo
+    good = tmp_path / "g.json"
+    par._write_baseline(good, par.run_scenario(lambda rec, env: rec.report_json({"out": 1}), {}), base=sha,
+                        tree=_git(r, "rev-parse", f"{sha}:services/svc"), scenario="scn_honest:scenario",
+                        scenario_sha256="a" * 64,
+                        isolation=par._isolation_record("landlock", ["landlock", "seccomp"], 8, "deny-socket"))
+
+    def no_recording(**kw):
+        raise AssertionError("verify recorded although it must refuse first")
+    monkeypatch.setattr(par, "record_baseline", no_recording)
+    with pytest.raises(ParityFixtureError, match="fresh recording in 'audit' mode"):
+        par.verify_baseline(good, repo=r, service_dir="services/svc", scenario="scn_honest:scenario",
+                            scenario_dirs=[r / "services/svc/tests"], switches=("RR_X",), isolation="audit")
+
+
+def test_verify_refuses_a_fresh_recording_that_came_out_in_audit_mode(repo, tmp_path, monkeypatch):
+    """Defence in depth: whatever produced the fresh recording, an audit-mode one cannot vouch for a fixture."""
+    r, sha = repo
+    tree = _git(r, "rev-parse", f"{sha}:services/svc")
+    cap = par.run_scenario(lambda rec, env: rec.report_json({"out": 1}), {})
+    good = tmp_path / "g.json"
+    par._write_baseline(good, cap, base=sha, tree=tree, scenario="scn_honest:scenario", scenario_sha256="a" * 64,
+                        isolation=par._isolation_record("landlock", ["landlock", "seccomp"], 8, "deny-socket"))
+
+    def audit_recording(*, out, **kw):
+        par._write_baseline(out, cap, base=sha, tree=tree, scenario="scn_honest:scenario", scenario_sha256="a" * 64,
+                            isolation=par._isolation_record("audit", ["hook"]))
+        return sha
+    monkeypatch.setattr(par, "record_baseline", audit_recording)
+    with pytest.raises(ParityFixtureError, match="fresh recording was recorded in 'audit' mode"):
+        par.verify_baseline(good, repo=r, service_dir="services/svc", scenario="scn_honest:scenario",
+                            scenario_dirs=[r / "services/svc/tests"], switches=("RR_X",))
+    rep = par.verify_baseline(good, repo=r, service_dir="services/svc", scenario="scn_honest:scenario",
+                              scenario_dirs=[r / "services/svc/tests"], switches=("RR_X",), allow_audit=True)
+    assert rep["fresh"]["mode"] == "audit" and rep["fixture"]["mode"] == "landlock"

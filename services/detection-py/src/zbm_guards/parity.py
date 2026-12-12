@@ -1118,10 +1118,7 @@ def _faulty_libc(faults: Sequence[str]) -> Callable[[], Any]:
         import ctypes
         lib = real()
 
-        class _Faulty:
-            def __getattr__(self, name: str) -> Any:
-                return getattr(lib, name)
-
+        class _Faulty:                       # only what _landlock and _seccomp_deny_sockets call
             def syscall(self, nr: int, *args: Any) -> int:
                 if "fault:landlock" in faults and nr == _LL_CREATE and args and args[0] is not None:
                     ctypes.set_errno(1)
@@ -1140,7 +1137,7 @@ def _faulty_libc(faults: Sequence[str]) -> Callable[[], Any]:
 def _write_child(path: str, cap: ParityCapture, scenario_sha256: str) -> None:
     doc = {"format": _CHILD_FORMAT, "scenario_sha256": scenario_sha256,
            "channels": {c: [_item_out(d) for d in cap.channels[c]] for c in CHANNELS}}
-    Path(path).write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    Path(path).write_text(json.dumps(doc), encoding="utf-8")
 
 
 def _child_main(cfg: dict[str, Any]) -> int:
@@ -1162,7 +1159,7 @@ def _child_main(cfg: dict[str, Any]) -> int:
                 applied["seccomp"] = _seccomp_deny_sockets()
         except OSError as e:
             raise ParityFixtureError(f"the kernel isolation could not be applied: {e}") from None
-        sys.stdout.write(_ISO_LINE + json.dumps(applied, sort_keys=True) + "\n")
+        sys.stdout.write(_ISO_LINE + json.dumps(applied) + "\n")
         sys.stdout.flush()
         if cfg["hook"]:
             _refuse_spawn(violations)
