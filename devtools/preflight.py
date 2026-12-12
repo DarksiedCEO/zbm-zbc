@@ -111,6 +111,8 @@ PLACEHOLDER_REASONS = frozenset({"equivalent", "todo", "tbd", "n/a", "na", "none
 GIT_TIMEOUT_S = 120
 TOOL_TIMEOUT_S = 900
 OUTPUT_TAIL_CHARS = 2000
+MIN_MUTANT_TIMEOUT_S = 60      # a timed-out mutant counts as detected: the per-mutant timeout cannot be squeezed
+TIMEOUT_BASELINE_FACTOR = 3    # ... and must be at least 3x the baseline run when any mutant timed out
 REPRO_DIR = ".aegis-repro"
 SERVICE_SRC = re.compile(r"^(services/[a-z0-9-]+-py)/(src/.+\.py)$")
 SERVICE_DIR = re.compile(r"^(services/[a-z0-9-]+-py)/")
@@ -365,10 +367,15 @@ def function_span(source: str, qualname: str) -> tuple[int, int] | None:
 # ------------------------------------------------------------------------------------------------ git
 
 
+# Every git call: replace refs ignored (a local `git replace` cannot swap main's objects), no hooks.
+GIT_ENV = {"GIT_NO_REPLACE_OBJECTS": "1"}
+GIT_OPTS = ("-c", "core.quotepath=off", "-c", "core.hooksPath=/dev/null")
+
+
 def git(repo: Path, *args: str, check: bool = True) -> str:
     try:
-        proc = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off", *args], capture_output=True,
-                              text=True, timeout=GIT_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        proc = subprocess.run(["git", "-C", str(repo), *GIT_OPTS, *args], capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT_S, stdin=subprocess.DEVNULL, env=os.environ | GIT_ENV)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise UsageError(f"git {' '.join(args)}: {exc}") from exc
     if check and proc.returncode != 0:
@@ -385,8 +392,9 @@ def resolve(repo: Path, ref: str) -> str:
 
 def show(repo: Path, rev: str, path: str) -> bytes | None:
     """A file's bytes in a commit (never the working tree); None when the commit has no such file."""
-    proc = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{rev}:{path}"], capture_output=True,
-                          timeout=GIT_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    proc = subprocess.run(["git", "-C", str(repo), *GIT_OPTS, "cat-file", "blob", f"{rev}:{path}"],
+                          capture_output=True, timeout=GIT_TIMEOUT_S, stdin=subprocess.DEVNULL,
+                          env=os.environ | GIT_ENV)
     return proc.stdout if proc.returncode == 0 else None
 
 
@@ -418,7 +426,7 @@ def remote_main(repo: Path, work: Path) -> str:
 
 def changed_files(repo: Path, base: str, head: str) -> list[str]:
     """Paths that exist at head and differ from base (added, modified, renamed or copied)."""
-    parts = git(repo, "diff", "--no-ext-diff", "--name-status", "-z", "-M", base, head).split("\0")
+    parts = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", base, head).split("\0")
     out, i = [], 0
     while i < len(parts) and parts[i]:
         status = parts[i]
@@ -618,7 +626,7 @@ def module_spec(module: str, entry: dict | None) -> ModuleSpec:
         tests=str_list(entry["tests"], f"{name}.tests"), workdir=workdir_in,
         copy=str_list(entry.get("copy", copy), f"{name}.copy"), env=dict(env_in),
         deselect=str_list(entry.get("deselect", []), f"{name}.deselect", allow_empty=True),
-        timeout=strict_int(entry.get("timeout", 300), f"{name}.timeout", 5, 7200),
+        timeout=strict_int(entry.get("timeout", 300), f"{name}.timeout", MIN_MUTANT_TIMEOUT_S, 7200),
         deadline=strict_int(entry.get("deadline", 7200), f"{name}.deadline", 30, 86400),
     )
 
@@ -876,8 +884,7 @@ def prepare(args: argparse.Namespace, work: Path) -> Ctx:
     if args.lane in lanes:
         base, source = lanes[args.lane], f"{LANES_FILE} on main"
         if git(repo, "cat-file", "-t", base, check=False).strip() != "commit" or \
-                subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", base, head],
-                               capture_output=True, timeout=GIT_TIMEOUT_S).returncode != 0:
+                git(repo, "merge-base", base, head, check=False).strip() != base:
             raise UsageError(f"lane {args.lane}: main's base {base[:12]} is not an ancestor of HEAD {head[:12]}")
     else:
         base, source = git(repo, "merge-base", main, head).strip(), "merge-base with main"
@@ -885,7 +892,8 @@ def prepare(args: argparse.Namespace, work: Path) -> Ctx:
         raise UsageError(f"--base {args.base} is not lane {args.lane}'s base {base[:12]} ({source}): refused")
     files = changed_files(repo, base, head)
     py = [f for f in files if f.endswith(".py")]
-    diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--unified=0", "-M", base, head, "--", *py) if py else ""
+    diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--unified=0", "-M", base, head,
+               "--", *py) if py else ""
     bars_data = show_json(repo, main, BARS_FILE)
     scope_data = show_json(repo, main, SCOPE_FILE)
     ctx = Ctx(args=args, repo=repo, lane_name=args.lane, main=main, base=base, base_source=source, head=head,
@@ -973,6 +981,22 @@ def check_equivalents(ctx: Ctx, tree: Path, module: str, listed: dict[str, dict]
     return accepted, rows, reasons
 
 
+def neutral_probe(ctx: Ctx, module: str, spec: ModuleSpec, test_cmd: list[str]) -> str | None:
+    """The mapped tests must pass when the target only gains an unused name (a name the commit cannot predict).
+    Tests that fail on that react to the source text (a hash, a snapshot), not to behaviour: their kills prove
+    nothing, so the module fails."""
+    name = "_preflight_neutral_" + sha256_bytes(f"{ctx.head}:{module}".encode())[:12]
+    with head_tree(ctx, "tree-neutral") as tree:
+        target = tree / module
+        target.write_bytes(target.read_bytes() + f"\n\n{name} = None  # preflight: behaviour-neutral probe\n".encode())
+        r = ctx.runner.run(test_cmd, cwd=tree / spec.workdir, timeout=spec.timeout, env=spec.env)
+    if r.exit_code == 0:
+        return None
+    why = r.error or ("timed out" if r.timed_out else f"exit {r.exit_code}")
+    return (f"the mapped tests fail ({why}) when the target only gains an unused name: they react to the source "
+            "text, not to behaviour, so their kills prove nothing")
+
+
 def run_local_mutation(ctx: Ctx, tree: Path, module: str) -> dict:
     kind, bar, why = classify(ctx.bars, module)
     lines = ctx.lines.get(module, [])
@@ -1009,6 +1033,10 @@ def run_local_mutation(ctx: Ctx, tree: Path, module: str) -> dict:
                            encoding="utf-8")
         argv += ["--equivalents", str(eq_file)]
     rec["harness_argv"] = [ctx.runner.clean(a) for a in argv]
+    neutral = neutral_probe(ctx, module, spec, test_cmd)
+    if neutral:
+        rec.update(status="fail", reasons=[neutral, *eq_reasons])
+        return rec
     progress(f"mutation: {module} ({kind}, bar {bar}), lines {lines}")
     res = ctx.runner.run(argv, cwd=tree, timeout=spec.deadline, locked=False)
     report_path = out / "report.json"
@@ -1024,6 +1052,12 @@ def run_local_mutation(ctx: Ctx, tree: Path, module: str) -> dict:
                        if r.get("marked_equivalent") and r.get("status") != "survived"]
     if report.get("seed") != MUTATION_SEED or report.get("max_mutants") != MUTATION_CAP:
         rec["reasons"].append("the harness did not run with seed 1 / cap 40")
+    baseline = (report.get("baseline") or {}).get("seconds")
+    if rec["counts"]["timeout"] and not (isinstance(baseline, (int, float))
+                                         and baseline * TIMEOUT_BASELINE_FACTOR <= spec.timeout):
+        rec["reasons"].append(f"{rec['counts']['timeout']} mutant(s) timed out with a per-mutant timeout of "
+                              f"{spec.timeout} s, under {TIMEOUT_BASELINE_FACTOR}x the baseline run ({baseline} s): "
+                              "timeouts would count as kills")
     if rec["reasons"]:
         rec["status"] = "fail"
         rec["output_tail"] = ctx.runner.clean(tail(res.output))

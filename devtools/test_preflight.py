@@ -109,6 +109,7 @@ FAKE_HARNESS = textwrap.dedent('''
         report = {"complete": True, "target": target, "target_unchanged": ctl.get("target_unchanged", True),
                   "counts": counts, "failures": ctl.get("failures", []), "seed": int(val("--seed")[0]),
                   "max_mutants": int(val("--max-mutants")[0]), "results": results,
+                  "baseline": {"exit_code": 0, "seconds": ctl.get("baseline_seconds", 0.5)},
                   "lines": [[int(x) for x in v.split("-")] for v in val("--lines")],
                   "argv_seen": {"lock": val("--lock"), "copy": val("--copy"), "test_cmd": val("--test-cmd")}}
         Path(val("--report")[0]).write_text(json.dumps(report))
@@ -517,6 +518,17 @@ class TestRedTeamHighs(TmpCase):
         self.assertEqual(mut(rep, "services/demo-py/src/pay.py")["kind"], "money")
         self.assertEqual(mut(rep)["kind"], "other")   # main lists calc.py as other
 
+    def test_r1_local_replace_ref_cannot_swap_mains_manifests(self):
+        fx = self.fixture()
+        git(fx.repo, "checkout", "-q", "-b", "forge", fx.base)
+        forged = fx.commit({pf.BARS_FILE: json.dumps({"schema": "zbm-preflight-bars/1", "money": [], "other": [
+            {"path": "*", "reason": "forged: everything is other"}]})}, "forged main")
+        git(fx.repo, "checkout", "-q", "claude/rr-demo-1-20261211")
+        git(fx.repo, "replace", "-f", fx.base, forged)
+        fx.amend_head({"services/demo-py/src/pay.py": "def f():\n    return 1\n"})
+        _, rep = fx.run("--only", "mutation")
+        self.assertEqual(mut(rep, "services/demo-py/src/pay.py")["kind"], "money")
+
     def test_inputs_are_read_from_the_head_commit_not_the_working_tree(self):
         fx = self.fixture(fakemut={"statuses": {"killed": 1, "survived": 9}})
         write(fx.repo, {"fakemut.json": json.dumps({"statuses": {"killed": 10}}),
@@ -634,6 +646,28 @@ class TestEndToEnd(TmpCase):
                 self.assertEqual(mut(rep)["status"], "fail" if needle else "pass")
                 if needle:
                     self.assertTrue(any(needle in r for r in mut(rep)["reasons"]), mut(rep)["reasons"])
+
+    def test_tests_that_react_to_source_text_fail_the_module(self):
+        head_sha = sha(CALC_HEAD)
+        hash_test = ("import hashlib\nimport pathlib\n\n\ndef test_source():\n"
+                     "    data = pathlib.Path('src/calc.py').read_bytes()\n"
+                     f"    assert hashlib.sha256(data).hexdigest() == '{head_sha}'\n")
+        lane = {"mutation": {CALC: {"tests": ["tests/test_calc.py", "tests/test_hash.py"]}}}
+        fx = self.fixture(head={"services/demo-py/tests/test_hash.py": hash_test,
+                                f"docs/rr/{LANE}/lane.json": json.dumps(lane)})
+        code, rep = fx.run("--only", "mutation")
+        self.assertEqual(mut(rep)["status"], "fail")
+        self.assertIn("unused name", mut(rep)["reasons"][0])
+        self.assertTrue(code & pf.EXIT_BITS["mutation"])
+
+    def test_timeouts_need_a_timeout_well_above_the_baseline(self):
+        fx = self.fixture(fakemut={"statuses": {"killed": 5, "timeout": 5}, "baseline_seconds": 101})
+        _, rep = fx.run("--only", "mutation")
+        self.assertEqual(mut(rep)["status"], "fail")
+        self.assertIn("timed out", mut(rep)["reasons"][0])
+        fx.amend_head({"fakemut.json": json.dumps({"statuses": {"killed": 5, "timeout": 5}, "baseline_seconds": 100})})
+        _, rep = fx.run("--only", "mutation")
+        self.assertEqual(mut(rep)["status"], "pass", mut(rep))
 
     def test_killed_equivalent_fails(self):
         eq = {"module": CALC, "id": "eq1", "reason": "x == limit returns limit either way, so >= and > agree",
@@ -1105,7 +1139,7 @@ class TestUnits(unittest.TestCase):
             with self.assertRaises(pf.UsageError):
                 pf.parse_lane(bad, "l")
         for entry in (None, {}, {"tests": ["t"], "env": {"a": 1}}, {"tests": ["t"], "workdir": ""},
-                      {"tests": ["t"], "timeout": 4}):
+                      {"tests": ["t"], "timeout": 59}):
             with self.assertRaises(pf.UsageError):
                 pf.module_spec("m.py", entry)
 
