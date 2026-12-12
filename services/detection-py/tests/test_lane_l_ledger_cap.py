@@ -278,6 +278,10 @@ def test_a_claim_the_ledger_did_not_record_is_not_reported():
     {"event_type": "rr_coupon_other"},
     {"department": "rr_other"},
     {"seq": -1},
+    {"event_type": cc.EVENT_TYPE, "summary": "garbage"},
+    {"event_id": "rrcc1-" + "0" * 48},
+    {"subject_id": "rrf1-" + "0" * 40},
+    {"kind": None},
 ])
 def test_an_entry_the_book_cannot_read_refuses_the_report(bad):
     uses, as_of = _surge_uses()
@@ -566,3 +570,127 @@ def test_the_route_caps_a_back_filled_second_read_through_one_ledger(monkeypatch
     uncapped = sum(f.recoverable_value.amount_usd for f in cl.detect(uses, client_id="acme", as_of=as_of)
                    + cl.detect(uses + _backfill(as_of), client_id="acme", as_of=as_of))
     assert uncapped > union                       # C7: without the book these two reads over-claim
+
+
+# ---------------------------------------------------------------- edges (C7: each line below kills a planted bug)
+
+def test_the_deadline_is_inclusive_and_a_read_at_exactly_the_deadline_goes_on():
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    ticks = iter([0.0] + [10.0] * 50)
+    out = cc.ClaimBook(led, deadline_s=10.0, clock=lambda: next(ticks)).report(uses, client_id="acme", as_of=as_of)
+    assert len(out) == 1 and len(led.entries) == 1
+
+
+def test_a_ledger_of_exactly_max_entries_is_read():
+    led = MemoryLedger()
+    for i in range(6):
+        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+    cc.ClaimBook(led, page=3, max_entries=6).sync()
+
+
+def test_a_full_page_is_read_and_a_longer_page_refused():
+    led = MemoryLedger()
+    for i in range(4):
+        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+    book = cc.ClaimBook(led, page=4)
+    book.sync()
+    assert led.reads == 2                        # a full page means: read on
+    led2 = MemoryLedger()
+    led2.read_events = lambda after_seq, limit: [{"seq": i, "department": "rr_store"} for i in range(limit + 1)]
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led2, page=4).sync()
+    assert e.value.code == "COUPON_LEDGER_STATE_UNREADABLE"
+
+
+@pytest.mark.parametrize("page", [None, {"seq": 0}, "x"])
+def test_an_answer_that_is_not_an_entry_page_is_refused(page):
+    led = MemoryLedger()
+    led.read_events = lambda after_seq, limit: page
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led).sync()
+    assert e.value.code == "COUPON_LEDGER_STATE_UNREADABLE"
+
+
+@pytest.mark.parametrize("seq", [True, "1", 1.0, None])
+def test_a_seq_that_is_not_an_integer_is_refused(seq):
+    led = MemoryLedger()
+    led.read_events = lambda after_seq, limit: [{"seq": seq, "department": "rr_store"}]
+    with pytest.raises(cc.ClaimsUnavailable):
+        cc.ClaimBook(led).sync()
+
+
+def test_seq_zero_is_a_valid_first_entry():
+    led = MemoryLedger()
+    led.record("s0", "rr_store_sync_completed", "acme", {}, "sync")
+    assert led.entries[0]["seq"] == 0
+    cc.ClaimBook(led).sync()
+
+
+def test_unpriced_findings_record_nothing_and_are_the_detectors_own():
+    uses, as_of = _surge_uses()
+    uses = [u.model_copy(update={"sole_code_discount_usd": None}) for u in uses]
+    led = MemoryLedger()
+    out = cc.ClaimBook(led).report(uses, client_id="acme", as_of=as_of)
+    assert led.records == 0 and len(out) == 1 and out[0].recoverable_value is None
+    assert out[0].model_dump(exclude={"detected_at"}) == \
+        cl.detect(uses, client_id="acme", as_of=as_of)[0].model_dump(exclude={"detected_at"})
+
+
+def test_a_claim_already_on_the_ledger_is_not_recorded_again():
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    book = cc.ClaimBook(led)
+    book.report(uses, client_id="acme", as_of=as_of)
+    book.report(uses, client_id="acme", as_of=as_of)
+    assert led.records == 1
+
+
+def test_no_surge_needs_no_ledger():
+    uses, as_of = _surge_uses()
+    quiet = [u for u in uses if u.order_id.startswith("o") and int(u.order_id[1:]) <= 30]
+    led = MemoryLedger()
+    led.fail_read = True
+    assert cl.detect(quiet, client_id="acme", as_of=as_of) == []
+    assert cc.ClaimBook(led).report(quiet, client_id="acme", as_of=as_of) == [] and led.reads == 0
+
+
+def test_a_recorded_claim_the_ledger_does_not_show_refuses_the_report():
+    """The ledger said 'recorded' but a read does not show the claim: never report an unchecked figure."""
+    uses, as_of = _surge_uses()
+    led = MemoryLedger()
+    led.record = lambda *a: None
+    with pytest.raises(cc.ClaimsUnavailable) as e:
+        cc.ClaimBook(led).report(uses, client_id="acme", as_of=as_of)
+    assert e.value.code == "COUPON_LEDGER_STATE_UNREADABLE"
+
+
+def test_a_capped_figure_is_whole_cents_below_the_detectors_own():
+    uses, as_of = _surge_uses()
+    (_key, eid, display, ep), = cl.episodes(uses, as_of=as_of)
+    full = cl.figure_cents(ep)
+    for bad in (full, full + 1, -1, 1.0, True):
+        with pytest.raises(ValueError):
+            cl.capped_finding("acme", eid, display, ep, bad)
+    one = cl.capped_finding("acme", eid, display, ep, full - 1)
+    assert one.recoverable_value.amount_usd == Decimal(full - 1) / 100
+    assert one.methodology_id == cl.METHODOLOGY_ID_CAPPED and "already claimed" in one.cause_description
+    assert one.cause_description.count("$") == 1
+    zero = cl.capped_finding("acme", eid, display, ep, 0)
+    assert zero.recoverable_value is None and zero.methodology_id == cl.METHODOLOGY_ID_CLAIMED
+    assert "$" not in zero.cause_description and zero.evidence_class.value == "UNKNOWN"
+    assert one.finding_id == zero.finding_id == cl.detect(uses, client_id="acme", as_of=as_of)[0].finding_id
+    assert cl.new_finding_id("acme", eid, ep) == one.finding_id
+
+
+def test_a_capped_finding_for_a_long_code_keeps_its_span_in_the_text():
+    """The longest legal code still gives a capped cause naming first and last day (the cap is checked by them). Its
+    text stays under CAUSE_DESCRIPTION_MAX_CHARS (887 of 1024 here), so the short form is not reached by any legal
+    code: mutants on that branch are equivalent (unreachable)."""
+    uses, as_of = _surge_uses()
+    code = "Z" * 64
+    uses = [u.model_copy(update={"code": code}) for u in uses]
+    (_key, eid, display, ep), = cl.episodes(uses, as_of=as_of)
+    f = cl.capped_finding("acme", eid, display, ep, 1)
+    assert len(f.cause_description) < 1024
+    assert SPAN.search(f.cause_description).groups() == (ep.start.isoformat(), ep.end.isoformat())

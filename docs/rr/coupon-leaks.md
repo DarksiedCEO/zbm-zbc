@@ -230,7 +230,8 @@ The route reports only through `agents/coupon_claims.py` `ClaimBook.report`:
 
 1. `coupon_leaks.episodes()` finds the episodes (the same ones `detect` turns into findings).
 2. The book reads every entry of department `rr_store` after the last one it holds (`HttpLedger.read_events`, pages
-   of 10,000, one overall deadline of 20 s, at most 1,000,000 entries held). Entries of event type `rr_coupon_claim`
+   of 10,000, one overall deadline of 20 s checked before each page, so a page already in flight can overrun it by
+   its own two 5 s tries; at most 1,000,000 entries held). Entries of event type `rr_coupon_claim`
    are claims; the department's other events (store syncs) are skipped.
 3. For each priced finding it records a claim (`ll1 <scope> <finding id> <first day> <last day> <recorded cents>
    <figure cents>`; scope = 40 hex of SHA-256 over client id and code key, so no code text or client name is on the
