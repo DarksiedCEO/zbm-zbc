@@ -222,6 +222,9 @@ func TestW8_PriorResendHonoursOnlyItsOwnEvent(t *testing.T) {
 		"summary code key": func(e *client.LedgerEvent) {
 			e.Summary = strings.Replace(e.Summary, "c=", "d=", 1)
 		},
+		"summary version": func(e *client.LedgerEvent) {
+			e.Summary = "rrk2" + strings.TrimPrefix(e.Summary, "rrk1")
+		},
 		"id":      func(e *client.LedgerEvent) { e.EventID += "0" },
 		"subject": func(e *client.LedgerEvent) { e.SubjectID = "not-a-plan" },
 	}
@@ -294,6 +297,9 @@ func TestW8_ReadRecheckLedgerKeepsTheLatestRefusedReSend(t *testing.T) {
 		PayloadSHA256: strings.Repeat("a", 64), Summary: "x"})
 	add(other, strings.Repeat("1", 32))
 	add(w5Plan, strings.Repeat("2", 32))
+	foreign, _ := resendRefusedEvent(w5Tenant, w5Snap, other, strings.Repeat("3", 32), "RECHECK_IN_PROGRESS")
+	foreign.Department = "seo" // the same event written by another department is not this step's count
+	c.event(foreign)
 	fl := &fakeLedger{entries: c.json(t)}
 	o := New(failingDetection(t).URL, "d", fl.server(t).URL, "l")
 	v, err := o.readRecheckLedger(context.Background(), w5Tenant, w5Snap, len(c.entries))
