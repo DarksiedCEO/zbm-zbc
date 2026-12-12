@@ -89,6 +89,7 @@ GITLEAKS_FALLBACK = "/home/claude/tools/gitleaks/gitleaks"
 KINDS = ("mutation", "lint", "repro", "claims", "parity")
 EXIT_BITS = {"mutation": 4, "lint": 8, "repro": 16, "claims": 32, "parity": 64}
 EXIT_USAGE = 2
+EXIT_INCOMPLETE = 128   # set whenever the report is not complete (exit 0 = every required check ran)
 MIN_REASON_CHARS = 20
 PLACEHOLDER_REASONS = frozenset({"equivalent", "todo", "tbd", "n/a", "na", "none", "same", "-"})
 GIT_TIMEOUT_S = 120
@@ -182,11 +183,15 @@ def tail(text: str) -> str:
 class Bars:
     money: list[tuple[str, str]]
     other: list[tuple[str, str]]
+    base: "Bars | None" = None   # the classification at the merge-base: a module money there stays money
 
 
 def load_bars(path: Path) -> Bars:
     """The checked-in module classification. Bars are fixed in code; the file only says which modules are money."""
-    data = load_structured(path)
+    return parse_bars(load_structured(path), path)
+
+
+def parse_bars(data: object, path: object) -> Bars:
     if not isinstance(data, dict):
         raise UsageError(f"{path}: expected an object")
     only_keys(data, {"schema", "notes", "money", "other"}, str(path))
@@ -213,7 +218,12 @@ def load_bars(path: Path) -> Bars:
 
 
 def classify(bars: Bars, module: str) -> tuple[str, float, str]:
-    """(kind, bar, why). A money match wins over an 'other' match; a module listed nowhere is money."""
+    """(kind, bar, why). A money match wins over an 'other' match; a module listed nowhere is money. A module that is
+    money in the base classification stays money: a bar is only lowered on main, never by the diff under test."""
+    if bars.base is not None and classify(bars.base, module)[0] == "money":
+        head_kind = classify(Bars(bars.money, bars.other), module)
+        if head_kind[0] != "money":
+            return "money", BAR_MONEY, "money at the merge-base: the diff under test cannot lower its bar"
     for pattern, _ in bars.money:
         if fnmatch.fnmatchcase(module, pattern):
             return "money", BAR_MONEY, f"listed as money ({pattern})"
@@ -565,6 +575,8 @@ def load_markers(path: Path) -> list[dict]:
     entries = data.get("repros") if isinstance(data, dict) else None
     if not isinstance(entries, list):
         raise UsageError(f"{path}: expected {{\"repros\": [{{\"id\", \"cmd\", \"marker\"}}]}}")
+    if not entries:
+        raise UsageError(f"{path}: the repros list is empty: with --repros, at least one repro must run")
     seen, out = set(), []
     for i, e in enumerate(entries):
         if not isinstance(e, dict):
@@ -611,9 +623,13 @@ def load_claims(path: Path) -> list[dict]:
             if not isinstance(proof, dict):
                 raise UsageError(f"claim {cid}: can_fail must be an object")
             only_keys(proof, {"planted", "fixture", "cmd"}, f"claim {cid}: can_fail")
-            if ("planted" in proof) == ("fixture" in proof):
-                raise UsageError(f"claim {cid}: can_fail needs exactly one of planted / fixture")
-            kind = "planted" if "planted" in proof else "fixture"
+            if "fixture" in proof or "planted" not in proof:
+                raise UsageError(f"claim {cid}: can_fail needs a planted patch (fixture proofs are refused: the "
+                                 "proof must run the claim's own command against a planted change)")
+            if "cmd" in proof and as_argv(proof["cmd"], f"claim {cid}: can_fail.cmd") != claim["cmd"]:
+                raise UsageError(f"claim {cid}: can_fail.cmd differs from the claim's command: the proof must run "
+                                 "the claim's own command")
+            kind = "planted"
             if not isinstance(proof[kind], str) or not proof[kind]:
                 raise UsageError(f"claim {cid}: can_fail.{kind} must be a path")
             target = (base / proof[kind]).resolve()
@@ -654,6 +670,9 @@ def score_module(report: dict, harness_exit: int, bar: float) -> dict:
         reasons.append(f"score without equivalents {adjusted} is below the bar {bar}")
     if judged == 0 and c["equivalent"] and not reasons:
         reasons.append("every mutant on the changed lines is listed as equivalent")
+    if c["equivalent"] and c["equivalent"] * 2 > c["equivalent"] + c["survived"]:
+        reasons.append(f"{c['equivalent']} of {c['equivalent'] + c['survived']} survivors are listed as equivalent "
+                       "(more than half): needs review")
     survivors = [{k: r.get(k) for k in ("id", "line", "operator", "original", "replacement", "status")}
                  for r in report.get("results", [])
                  if r.get("status") != "killed" and not (r.get("marked_equivalent") and r.get("status") == "survived")]
@@ -693,6 +712,7 @@ class Ctx:
     code_harness: dict = field(default_factory=dict)
     incomplete: list[str] = field(default_factory=list)
     trees: list[Path] = field(default_factory=list)
+    repro_files: set[str] = field(default_factory=set)
 
 
 @contextlib.contextmanager
@@ -717,10 +737,8 @@ def remove_tree(ctx: Ctx, path: Path) -> None:
 
 
 def mutation_modules(ctx: Ctx) -> list[str]:
-    """Changed non-test Python modules. Files under the --repros directory are red-team test code, not modules."""
-    repros = Path(ctx.args.repros).resolve() if ctx.args.repros else None
-    return [f for f in ctx.files if f.endswith(".py") and not is_test_path(f)
-            and not (repros is not None and (ctx.repo / f).resolve().is_relative_to(repros))]
+    """Changed non-test Python modules. Only files a marker command names (repro scripts) are left out."""
+    return [f for f in ctx.files if f.endswith(".py") and not is_test_path(f) and f not in ctx.repro_files]
 
 
 def resolve_harness(ctx: Ctx) -> None:
@@ -778,6 +796,47 @@ def resolve_code_harness(ctx: Ctx) -> None:
     ctx.code_harness = {"dir": d, "pinned": not bad}
 
 
+def committed_bars(repo: Path, rev: str) -> Bars | None:
+    """The classification file as committed at ``rev`` (never the working tree); None when it is not there."""
+    text = git(repo, "show", f"{rev}:{DEFAULT_BARS}", check=False)
+    if not text.strip():
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise UsageError(f"{DEFAULT_BARS} at {rev[:12]}: invalid JSON: {exc}") from exc
+    return parse_bars(data, f"{DEFAULT_BARS}@{rev[:12]}")
+
+
+def check_repro_inputs(ctx: Ctx) -> None:
+    """Only the files the marker commands name are repro scripts. A repros directory holding any other changed
+    production module is refused (it would otherwise hide that module from mutation)."""
+    rdir = Path(ctx.args.repros).resolve()
+    named = set()
+    for e in ctx.markers or []:
+        for a in substitute(e["cmd"], {"repros": str(rdir), "tree": str(ctx.repo)}):
+            q = Path(a)
+            if q.is_absolute() and q.resolve().is_relative_to(rdir) and q.resolve().is_relative_to(ctx.repo):
+                named.add(q.resolve().relative_to(ctx.repo).as_posix())
+    ctx.repro_files = named
+    hidden = [f for f in ctx.files if f.endswith(".py") and not is_test_path(f) and f not in named
+              and (ctx.repo / f).resolve().is_relative_to(rdir)]
+    if hidden:
+        raise UsageError(f"--repros {ctx.args.repros} contains changed production modules {hidden}: point it at the "
+                         "repro scripts' own directory")
+
+
+def check_equivalents_committed(ctx: Ctx, path: Path) -> None:
+    rp = path.resolve()
+    if not rp.is_relative_to(ctx.repo):
+        ctx.incomplete.append("equivalents file is outside the repository (not committed)")
+        return
+    rel = rp.relative_to(ctx.repo).as_posix()
+    committed = git(ctx.repo, "show", f"{ctx.head}:{rel}", check=False)
+    if committed != rp.read_text(encoding="utf-8"):
+        ctx.incomplete.append(f"equivalents file {rel} differs from (or is missing in) the head commit")
+
+
 def prepare(args: argparse.Namespace, work: Path) -> Ctx:
     repo = Path(args.repo).resolve()
     if not (repo / ".git").exists():
@@ -799,17 +858,24 @@ def prepare(args: argparse.Namespace, work: Path) -> Ctx:
     files = changed_files(repo, mb, head)
     py = [f for f in files if f.endswith(".py")]
     diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--unified=0", "-M", mb, head, "--", *py) if py else ""
-    bars_path = Path(args.bars) if args.bars else repo / DEFAULT_BARS
-    if not args.bars and not bars_path.is_file():
-        bars_path = Path(__file__).resolve().with_name(Path(DEFAULT_BARS).name)
+    if args.bars:
+        bars = load_bars(Path(args.bars))
+        incomplete.append("--bars override: the classification is not the committed one")
+    else:
+        bars = committed_bars(repo, head) or Bars([], [])
+        bars.base = committed_bars(repo, mb) or Bars([], [])
     ctx = Ctx(args=args, repo=repo, base=base, head=head, merge_base=mb, kinds=kinds, files=files,
-              lines=parse_changed_lines(diff), bars=load_bars(bars_path),
+              lines=parse_changed_lines(diff), bars=bars,
               lane=load_lane(Path(args.lane) if args.lane else None),
               equivalents=load_equivalents(Path(args.equivalents) if args.equivalents else None),
               markers=load_markers(Path(args.markers)) if args.markers else None,
               claims=load_claims(Path(args.claims)) if args.claims else None,
               runner=Runner(args.lock, args.lock_timeout, args.nice, [(str(work), "<work>")]), work=work,
               incomplete=incomplete)
+    if ctx.markers is not None:
+        check_repro_inputs(ctx)
+    if args.equivalents:
+        check_equivalents_committed(ctx, Path(args.equivalents))
     if "mutation" in kinds:
         if args.mutation_remote:
             check_remote_plan(ctx)
@@ -1223,6 +1289,15 @@ CHECKS = {"mutation": check_mutation, "lint": check_lint, "repro": check_repro, 
           "parity": check_parity}
 
 
+def completeness(ctx: Ctx, checks: dict) -> None:
+    """Things that make a green report not a full one."""
+    if checks["lint"].get("gitleaks", {}).get("status") == "deferred to CI":
+        ctx.incomplete.append("gitleaks did not run locally (deferred to CI)")
+    for m, r in sorted(checks["mutation"].get("modules", {}).items()):
+        if r.get("status") == "no-mutants" and r.get("lines"):
+            ctx.incomplete.append(f"{m}: changed lines but no mutant on them (mutation did not test this change)")
+
+
 def build_report(ctx: Ctx) -> dict:
     """Run the selected checks; with --lock-scope run, under one hold of the suite lock (a lock not obtained in
     --lock-timeout fails every selected check)."""
@@ -1250,6 +1325,7 @@ def assemble(ctx: Ctx, lock_error: str | None) -> dict:
             progress(f"{kind}: {checks[kind]['status']}")
         else:
             checks[kind] = {"status": "skipped", "reasons": []}
+    completeness(ctx, checks)
     failures = [{"kind": k, "detail": r} for k in KINDS if checks[k]["status"] == "fail"
                 for r in (checks[k].get("reasons") or ["failed"])]
     failed = sorted({f["kind"] for f in failures})
@@ -1258,7 +1334,7 @@ def assemble(ctx: Ctx, lock_error: str | None) -> dict:
         "base": ctx.base, "merge_base": ctx.merge_base, "head": ctx.head,
         "complete": not ctx.incomplete, "incomplete_reasons": ctx.incomplete,
         "changed_files": ctx.files, "checks": checks, "failures": failures, "failed_kinds": failed,
-        "exit_code": exit_code_for(failed), "exit_bits": EXIT_BITS,
+        "exit_code": exit_code_for(failed) | (0 if not ctx.incomplete else EXIT_INCOMPLETE), "exit_bits": EXIT_BITS,
     }
 
 
@@ -1294,7 +1370,8 @@ def render_markdown(rep: dict) -> str:
         lines.append("Failures:")
         lines += [f"- {f['kind']}: {f['detail']}" for f in rep["failures"]]
         lines.append("")
-    lines.append("Exit bits: " + ", ".join(f"{k} {v}" for k, v in EXIT_BITS.items()) + "; 2 usage error.")
+    lines.append("Exit bits: " + ", ".join(f"{k} {v}" for k, v in EXIT_BITS.items())
+                 + f", incomplete {EXIT_INCOMPLETE}; 2 usage error.")
     return "\n".join(lines) + "\n"
 
 

@@ -216,3 +216,20 @@ History (each run's numbers come from its own preflight-report.json):
   - two planted patches had gone stale after later edits, so "planted change does not apply". They are now
     regenerated. The claims check caught this as designed.
 - The final run's numbers are in the hand-back report for the final head.
+
+## Round 2 (rt-counterfeit on edb8ed8: three Highs where the gate went green when it should not)
+
+- **Exit 128 = incomplete.** It is set whenever the report is not complete, so exit 0 means every required check
+  ran with pinned tools. All of these count as incomplete:
+  - `--only`, `--allow-unpinned` or `--bars`;
+  - gitleaks "deferred to CI";
+  - a module with changed lines but no mutant on them;
+  - an equivalents file that is not committed at head.
+- **Repros:** only the files a marker command names (via `{repros}/...`) are left out of mutation. A `--repros`
+  directory that holds any other changed production module is refused (exit 2). An empty markers list is refused.
+- **Bars:** the classification is read from the committed head (`git show <head>:devtools/preflight_money_modules.json`),
+  never from the working tree. A module that is money at the merge-base stays money: the diff under test cannot lower
+  its bar, only main can.
+- **Claims:** the can-fail proof must run the claim's own command against a planted patch. A different
+  `can_fail.cmd` is refused, and so are fixture proofs. (The fixture sections above describe round 1.)
+- **Equivalents:** a module fails for review when more than half of its survivors are listed as equivalent.
