@@ -245,12 +245,14 @@ def test_r2_skukey_p3_spelled_differently_is_left_out(on):
 
 
 def test_r2_skukey_p3_two_spellings_same_value(on):
-    answer = post([paid("T-1", "X00R2E", 1, 0, "10.00"), worth("v-1", "TST-A", "25.00"), worth("v-2", "tst-a", "25.00")])
+    answer = post([paid("T-1", "X00R2E", 1, 0, "10.00"), worth("v-1", "TST-A", "25.00"),
+                   worth("v-2", "tst-a", "25.00")])
     assert total(answer, P3) <= Decimal("15.00")
 
 
 def test_r2_skukey_p3_conflicting_values_not_covered(on):
-    answer = post([paid("T-1", "X00R2E", 1, 0, "10.00"), worth("v-1", "TST-A", "25.00"), worth("v-2", "tst-a", "90.00")])
+    answer = post([paid("T-1", "X00R2E", 1, 0, "10.00"), worth("v-1", "TST-A", "25.00"),
+                   worth("v-2", "tst-a", "90.00")])
     assert figures(answer, P3) == {} and answer["coverage"]["checks"][P3]["covered"] is False
 
 
