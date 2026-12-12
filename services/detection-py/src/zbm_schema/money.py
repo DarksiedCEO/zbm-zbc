@@ -309,20 +309,31 @@ _FEW_QUOTES = 100_000
 _DIGITS = b"0123456789"
 
 
-def _prefer_parity(raw, quote) -> bool:
+def _quote_positions(raw, quote, limit: int) -> list:
+    """Positions of the first limit + 1 quotes (bytes.find is memchr: several times faster than bytes.count)."""
+    found: list = []
+    at = raw.find(quote)
+    while at >= 0 and len(found) <= limit:
+        found.append(at)
+        at = raw.find(quote, at + 1)
+    return found
+
+
+def _prefer_parity(raw, quote, many_quotes: bool) -> bool:
     """Pick the cheaper scan. Removing strings costs about one C step per quote (split); scanning text costs about
-    one `re` step per digit. A body with few quotes has its strings removed first (cheap); a body with many quotes
+    one `re` step per digit. A body with few quotes is scanned between its strings (cheap); a body with many quotes
     is scanned in place with quote parity if it has more quotes than digits (many strings, few digits)."""
-    quotes = raw.count(quote)
-    if quotes <= _FEW_QUOTES:
+    if not many_quotes:
         return False
     data = raw.encode("utf-8", "surrogatepass") if isinstance(raw, str) else raw
-    return quotes > len(data) - len(data.translate(None, _DIGITS))
+    return raw.count(quote) > len(data) - len(data.translate(None, _DIGITS))
 
 
 def _suspects_outside_strings(raw, pattern, quote, space, max_suspect: int) -> list:
     """Up to max_suspect + 1 suspect tokens outside strings in `raw` (escapes already neutralised), in order."""
-    if _prefer_parity(raw, quote):
+    quotes_at = _quote_positions(raw, quote, _FEW_QUOTES)
+    many_quotes = len(quotes_at) > _FEW_QUOTES
+    if _prefer_parity(raw, quote, many_quotes):
         budget = _PARITY_SCAN_FACTOR * (max_suspect + 1)
         found: list = []
         quotes = last = 0
@@ -337,16 +348,14 @@ def _suspects_outside_strings(raw, pattern, quote, space, max_suspect: int) -> l
                     return found
         else:
             return found
-    if raw.count(quote) > _FEW_QUOTES:                  # many strings: remove them all with one C split + join
+    if many_quotes:                                     # many strings: remove them all with one C split + join
         text = space.join(raw.split(quote)[0::2])
         spans = [(0, len(text))]
     else:                                               # few strings: scan the gaps between them in place, no copy
-        text, spans, start = raw, [], 0
-        while start >= 0:
-            open_at = raw.find(quote, start)
-            spans.append((start, len(raw) if open_at < 0 else open_at))
-            close_at = -1 if open_at < 0 else raw.find(quote, open_at + 1)
-            start = -1 if close_at < 0 else close_at + 1  # no closing quote: not JSON, nothing after it counts
+        text = raw
+        starts = [0] + [q + 1 for q in quotes_at[1::2]]          # after each closing quote
+        ends = quotes_at[0::2] + [len(raw)]                      # at each opening quote, then the end
+        spans = list(zip(starts, ends))[:len(quotes_at) // 2 + 1]  # an unterminated string ends the scan
     found = []
     for lo, hi in spans:
         found.extend(m.group() for m in islice(pattern.finditer(text, lo, hi), max_suspect + 1 - len(found)))

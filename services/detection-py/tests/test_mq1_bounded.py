@@ -39,7 +39,7 @@ def client():
 def scan_path(request, monkeypatch):
     """Run a test through every scan path: quote parity, parity giving up at once, removing strings first (pieces
     scanned one by one), and removing strings first with the pieces joined into one text."""
-    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote: request.param.startswith("parity"))
+    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: request.param.startswith("parity"))
     if request.param == "parity-budget-0":
         monkeypatch.setattr(zm, "_PARITY_SCAN_FACTOR", 0)
     if request.param == "strip-joined":
@@ -190,21 +190,26 @@ def test_invalid_json_is_left_to_the_model_even_over_the_cap(scan_path):
 
 
 def test_the_cheaper_scan_is_chosen_by_quotes_against_digits(monkeypatch):
-    assert zm._prefer_parity(b'["a", "b"]' * 10_000, b'"') is False     # 40,000 quotes: few, strip is cheap
-    assert zm._prefer_parity('["a", "b", "c"]' * 16_667, '"') is True    # 100,002 quotes, no digits
-    assert zm._prefer_parity(b'"a"' * 50_000, b'"') is False            # exactly 100,000: few
-    assert zm._prefer_parity(b'"a"' * 50_001, b'"') is True
+    def pp(raw, quote):
+        return zm._prefer_parity(raw, quote, len(zm._quote_positions(raw, quote, zm._FEW_QUOTES)) > zm._FEW_QUOTES)
+    assert zm._quote_positions(b'a"b"c"', b'"', 1) == [1, 3]               # stops after limit + 1
+    assert zm._quote_positions(b'a"b"c"', b'"', 5) == [1, 3, 5]
+    assert zm._quote_positions('xyz', '"', 5) == []
+    assert pp(b'["a", "b"]' * 10_000, b'"') is False     # 40,000 quotes: few, strip is cheap
+    assert pp('["a", "b", "c"]' * 16_667, '"') is True    # 100,002 quotes, no digits
+    assert pp(b'"a"' * 50_000, b'"') is False            # exactly 100,000: few
+    assert pp(b'"a"' * 50_001, b'"') is True
     monkeypatch.setattr(zm, "_FEW_QUOTES", 0)
-    assert zm._prefer_parity(b'["a", "b", 1.5]', b'"') is True          # 6 quotes > 2 digits
-    assert zm._prefer_parity('["a", "b", 1.5]', '"') is True
-    assert zm._prefer_parity(b'["12345", 1.5]', b'"') is False          # 2 quotes < 7 digits
-    assert zm._prefer_parity(b'["ab", 1]', b'"') is True                # 2 > 1
-    assert zm._prefer_parity(b'["a", 12]', b'"') is False               # 2 == 2: strip
-    assert zm._prefer_parity('["\u00e9\u00e9", 1]', '"') is True
+    assert pp(b'["a", "b", 1.5]', b'"') is True          # 6 quotes > 2 digits
+    assert pp('["a", "b", 1.5]', '"') is True
+    assert pp(b'["12345", 1.5]', b'"') is False          # 2 quotes < 7 digits
+    assert pp(b'["ab", 1]', b'"') is True                # 2 > 1
+    assert pp(b'["a", 12]', b'"') is False               # 2 == 2: strip
+    assert pp('["\u00e9\u00e9", 1]', '"') is True
 
 
 def test_many_digit_strings_switch_to_one_strip_pass(monkeypatch):
-    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote: True)
+    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote, many: True)
     """Parity pass budget: past 4 x (cap + 1) matches it stops and strips the strings once (still exact)."""
     seen = []
     real = zm._exact_json_float
