@@ -53,7 +53,7 @@ for p in (ROOT / "src", POOLS):
 
 import consent_keeper as ck  # noqa: E402
 import frontdesk_quiet_hours as quiet  # noqa: E402
-from frontdesk import FrontDesk, epoch  # noqa: E402
+from frontdesk import FrontDesk, consent_key, epoch  # noqa: E402
 from frontdesk_store import LOG_NAME, SUBDIR  # noqa: E402
 
 BASE = datetime(2026, 11, 2, 0, 0, tzinfo=timezone.utc)
@@ -178,8 +178,8 @@ def run_consent(seed: str, threads: int = 4) -> dict:
         changed_after_restart = 0
         for s, res in results:
             clock.set(BASE + timedelta(seconds=s["t"]))
-            again = fd._decide(s["client_id"], s["number"], s["message_class"], s["send_id"] + "-recheck", epoch(
-                clock.now()))
+            again = fd._decide(consent_key(s["client_id"], s["number"]), s["message_class"], s["send_id"] + "-recheck",
+                               epoch(clock.now()))
             changed_after_restart += int(again[0] != res.decision)
         with ThreadPoolExecutor(max_workers=threads) as pool:
             for out in pool.map(work, [(f"{seed}|{i}", ep) for i, ep in enumerate(episodes[half:], half)]):

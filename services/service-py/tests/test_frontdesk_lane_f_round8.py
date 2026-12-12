@@ -25,10 +25,11 @@ from pathlib import Path
 
 import pytest
 
+import consent_keeper as ck
 import frontdesk
 import frontdesk_calls
 from frontdesk import FrontDesk, FrontDeskError
-from frontdesk_fakes import DedupingProvider, wait_until
+from frontdesk_fakes import DedupingProvider
 from test_frontdesk_lane_f_send_contract import CLIENT, FROM, NUM, World, caller
 
 SRC = Path(__file__).resolve().parent.parent / "src"
@@ -247,7 +248,8 @@ def _calls_to_store_funcs(path: Path) -> list:
     return found
 
 
-@pytest.mark.parametrize("module", ["frontdesk.py", "frontdesk_calls.py"])
+@pytest.mark.parametrize("module", ["frontdesk.py", "frontdesk_calls.py", "frontdesk_routes.py", "api.py",
+                                    "../devtools/frontdesk_replay.py"])
 def test_no_consent_store_call_in_src_passes_raw_strings(module):
     """AST scan: every call to a consent-store function passes ONE key expression first (never a literal, a tuple, a
     string expression, or a (client, number) pair as two positional arguments), and no consent index is read or
@@ -358,8 +360,11 @@ def test_a_newer_reply_a_reviewer_could_clear_never_clears_an_unfiled_stop(tmp_p
     _unfiled_stop(w, "e3")
     _stop(w, "e6", text)
     assert w.fd.status()["opt_outs_unfiled"] == 1 and w.fd.opt_out_arriving(CLIENT, NUM)
+    view = w.fd.consent_view(CLIENT, NUM)
+    seen = ck.seen_digest(CLIENT, NUM, [(u["t"], u["text"]) for u in view["unread_replies"]])
+    w.clock.advance(5)
     w.fd.record_event("dashboard", {"event_id": "rv-1", "kind": "staff_review", "client_id": CLIENT, "number": NUM,
-                                    "reviewer": "Andre", "ruling": "not_opt_out", "seen": "e6"})
+                                    "reviewer": "Reviewer One", "ruling": "not_an_opt_out", "seen": seen})
     assert _send(w).result == "not_attempted" and w.provider.deliveries == []
 
 

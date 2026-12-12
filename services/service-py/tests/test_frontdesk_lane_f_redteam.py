@@ -22,6 +22,7 @@ import pytest
 
 import frontdesk_calls as fc
 from clock import FixedClock
+from frontdesk import consent_key
 from helpers import T0, Harness, rid
 from ports import Ports
 
@@ -407,13 +408,13 @@ def test_two_holders_of_one_key_still_exclude_each_other_and_share_one_lock(tmp_
     inside, go, order = threading.Event(), threading.Event(), []
 
     def first():
-        with fd.key_lock(CLIENT, CALLER_A):
+        with fd.key_lock(consent_key(CLIENT, CALLER_A)):
             inside.set()
             assert go.wait(10)
             order.append("first-out")
 
     def second():
-        with fd.key_lock(CLIENT, CALLER_A):
+        with fd.key_lock(consent_key(CLIENT, CALLER_A)):
             order.append("second-in")
 
     a = threading.Thread(target=first)
@@ -422,7 +423,7 @@ def test_two_holders_of_one_key_still_exclude_each_other_and_share_one_lock(tmp_
     b = threading.Thread(target=second)
     b.start()
     for _ in range(1000):                                        # the second has registered and is waiting
-        if fd._key_locks._held[(CLIENT, CALLER_A)][1] == 2:
+        if fd._key_locks._held[consent_key(CLIENT, CALLER_A)][1] == 2:
             break
         threading.Event().wait(0.001)
     assert len(fd._key_locks) == 1 and order == []
@@ -430,8 +431,8 @@ def test_two_holders_of_one_key_still_exclude_each_other_and_share_one_lock(tmp_
     a.join(10)
     b.join(10)
     assert order == ["first-out", "second-in"] and len(fd._key_locks) == 0
-    with fd.key_lock(CLIENT, CALLER_A):                          # re-entrant
-        with fd.key_lock(CLIENT, CALLER_A):
+    with fd.key_lock(consent_key(CLIENT, CALLER_A)):                          # re-entrant
+        with fd.key_lock(consent_key(CLIENT, CALLER_A)):
             assert len(fd._key_locks) == 1
 
 

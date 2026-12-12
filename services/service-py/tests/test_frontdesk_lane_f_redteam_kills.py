@@ -14,7 +14,7 @@ import frontdesk_calls as fc
 import textback
 import transfer_router as tr
 from clock import FixedClock
-from frontdesk import FrontDeskError
+from frontdesk import FrontDeskError, consent_key
 from helpers import T0, Harness, rid
 from ports import Ports
 
@@ -176,7 +176,7 @@ def test_a_deferred_retry_that_fails_stays_deferred_and_pending(tmp_path, monkey
     out = h.ok(h.post(f"{FD}/jobs/textback-tick", {"request_id": rid()}, caller="scheduler"))
     assert out["errors"] == [{"missed_call_id": "mc-p1", "code": code}]
     assert [r["missed_call_id"] for r in out["results"]] == ["mc-p2"]
-    assert fd._pending == {(CLIENT, CALLER_A): "mc-p1"}
+    assert fd._pending == {consent_key(CLIENT, CALLER_A): "mc-p1"}
     assert h.ok(missed(h, "mc-p3", CALLER_A), 201)["reason"] == "text_already_pending"
     assert h.ok(h.get(f"{FD}/status"))["deferred_textbacks"] == 1
 
@@ -382,7 +382,7 @@ def test_two_missed_calls_from_one_number_never_decide_at_the_same_time(tmp_path
     active, overlap, first = [0], [], [True]
     lock = threading.Lock()
     body = dict(caller(CALLER_A), client_id=CLIENT, spanish=False)
-    key = (CLIENT, CALLER_A)
+    key = consent_key(CLIENT, CALLER_A)
 
     def queued() -> bool:
         with fd._key_locks._mu:

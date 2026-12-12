@@ -301,26 +301,13 @@ class CallDesk:
             now_us = instant_us(self.fd.clock.now())
             late = sorted(c for c in self._open if past_deadline(now_us, self._transfers[c]))
         for case_id in late:
-            # a lock is not fair: an opt-out being filed gets the front-desk lock before this transfer (bounded wait)
-            self.fd.yield_to_opt_outs(OPT_OUT_YIELD_SECONDS)
-            # the front-desk lock is taken per transfer (one outcome append, one fsync), never across the whole
-            # list: a STOP waits on at most one of these, not on the tick (rt-splitsecond). Under it the transfer is
-            # judged again from a fresh clock reading, the one that stamps its outcome (F-06)
-            try:
-                with self.fd._lock:
-                    if case_id not in self._open:
-                        continue                  # reported (or ended by another tick) since the scan
-                    now_dt = self.fd.clock.now()
-                    if not past_deadline(instant_us(now_dt), self._transfers[case_id]):
-                        continue                  # the clock stepped back: not late by this reading
-                    self._record_outcome(case_id, {}, "outcome_not_reported_by_deadline", None, now_dt)
-            except FrontDeskError as exc:
-                errors.append({"case_id": case_id, "step": "outcome", "code": exc.code})
-                continue
-            except Exception:
-                errors.append({"case_id": case_id, "step": "outcome", "code": "FD_INTERNAL_ERROR"})
-                continue
-            ended.append(case_id)
+            # one transfer's step never decides whether the next runs: the loop has no early exit, and every
+            # failure is recorded in ``errors`` by ``_end_late`` itself
+            code = self._end_late(case_id)
+            if code is True:
+                ended.append(case_id)
+            elif code:
+                errors.append({"case_id": case_id, "step": "outcome", "code": code})
         with self.fd._lock:
             now_s = epoch(self.fd.clock.now())
             owed = sorted(c for c in self._fallback_due if self._fallback_retry_at.get(c, now_s) <= now_s)
@@ -344,6 +331,28 @@ class CallDesk:
         if settled:
             out["settled"] = settled          # reported by the tick that settles them, once (never owed again)
         return out
+
+    def _end_late(self, case_id: str):
+        """End one late transfer in the fallback. True when this call ended it; None when there was nothing to end
+        (reported, or ended by another tick, since the scan; or not late by a fresh reading: the clock stepped back);
+        else the error code (the transfer stays open and the next tick tries again).
+
+        A lock is not fair: an opt-out being filed gets the front-desk lock before this transfer (at most
+        OPT_OUT_YIELD_SECONDS). The front-desk lock is then taken for this transfer alone (one outcome append, one
+        fsync), never across the whole list: a STOP waits on at most one of these, not on the tick (rt-splitsecond).
+        Under it the transfer is judged again from a fresh clock reading, the one that stamps its outcome (F-06)."""
+        self.fd.yield_to_opt_outs(OPT_OUT_YIELD_SECONDS)
+        try:
+            with self.fd._lock:
+                now_dt = self.fd.clock.now()
+                if case_id not in self._open or not past_deadline(instant_us(now_dt), self._transfers[case_id]):
+                    return None
+                self._record_outcome(case_id, {}, "outcome_not_reported_by_deadline", None, now_dt)
+        except FrontDeskError as exc:
+            return exc.code
+        except Exception:
+            return "FD_INTERNAL_ERROR"
+        return True
 
     def _record_outcome(self, case_id: str, behaviour: dict, note: Optional[str], extra: Optional[list],
                         now_dt: datetime) -> bool:

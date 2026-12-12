@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from frontdesk import FrontDesk, FrontDeskError
+from frontdesk import FrontDesk, FrontDeskError, consent_key
 from frontdesk_fakes import DedupingProvider, SimulatedCrash, wait_until
 from test_frontdesk_lane_f_send_contract import CLIENT, FROM, NUM, VClock, World, caller
 
@@ -277,7 +277,7 @@ def test_no_send_passes_the_fence_while_a_stop_is_arriving(tmp_path):
     hold, release = threading.Event(), threading.Event()
 
     def holder():                                                        # something long holds the number's lock
-        with w.fd.key_lock(CLIENT, NUM):
+        with w.fd.key_lock(consent_key(CLIENT, NUM)):
             hold.set()
             release.wait(10)
     threading.Thread(target=holder, daemon=True).start()
@@ -300,7 +300,7 @@ def test_the_final_check_refuses_while_a_stop_is_arriving(tmp_path):
     box = {}
 
     def deliver(h):                                                      # S1: decided allow, not yet dispatched
-        with w.fd._arriving(CLIENT, NUM):
+        with w.fd._arriving(consent_key(CLIENT, NUM)):
             box["r"] = real(h)
         return box["r"]
     w.fd._send_deliver = deliver
@@ -311,7 +311,7 @@ def test_the_final_check_refuses_while_a_stop_is_arriving(tmp_path):
 
 def test_a_decision_made_while_a_stop_is_arriving_blocks(tmp_path):
     w = World(tmp_path, DedupingProvider())
-    with w.fd._arriving(CLIENT, NUM):
+    with w.fd._arriving(consent_key(CLIENT, NUM)):
         r = w.fd.send(CLIENT, NUM, "informational", "hi", "d-1", FROM, "p")
         assert w.fd.blocked(CLIENT, NUM)
     assert (r.decision, r.reason, r.result) == ("block", "opt_out_arriving", "not_attempted")
@@ -358,8 +358,8 @@ def test_a_failed_help_leaves_no_mark(tmp_path, monkeypatch):
 
 def test_the_mark_counts_overlapping_stops(tmp_path):
     w = World(tmp_path, DedupingProvider())
-    with w.fd._arriving(CLIENT, NUM):
-        with w.fd._arriving(CLIENT, NUM):
+    with w.fd._arriving(consent_key(CLIENT, NUM)):
+        with w.fd._arriving(consent_key(CLIENT, NUM)):
             pass
         assert w.fd.opt_out_arriving(CLIENT, NUM)
     assert not w.fd.opt_out_arriving(CLIENT, NUM)
@@ -399,11 +399,11 @@ def test_the_yield_returns_at_once_when_no_opt_out_is_arriving(tmp_path):
 def test_the_yield_wakes_when_the_opt_out_is_filed_and_is_bounded(tmp_path):
     w = World(tmp_path, DedupingProvider())
     done, box = threading.Event(), {}
-    with w.fd._arriving(CLIENT, NUM):
+    with w.fd._arriving(consent_key(CLIENT, NUM)):
         threading.Thread(target=lambda: (box.update(r=w.fd.yield_to_opt_outs(5)), done.set()), daemon=True).start()
         assert not done.wait(0.2)                                        # waits while the opt-out is arriving
     assert done.wait(2) and box["r"] is True                             # woken by the signal, well before 5 s
-    with w.fd._arriving(CLIENT, NUM):
+    with w.fd._arriving(consent_key(CLIENT, NUM)):
         t0 = time.monotonic()
         assert w.fd.yield_to_opt_outs(1) is False                        # never past its ceiling
         assert 0.9 < time.monotonic() - t0 < 3

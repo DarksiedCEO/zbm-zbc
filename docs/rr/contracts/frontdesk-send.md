@@ -78,13 +78,25 @@ The steps of one send, and the record that is on file after each:
   decision is on file before the call; a decided send id is never decided again). Per idempotency key, at most one
   delivery when the adapter honours the key (section 7). When the sender has no `send_once`, an attempt whose outcome
   is unknown (dispatched, no result) is never resent: at most one delivery, at the cost of possibly none.
+- **G0 (identity, round 8)**: every consent fact and every send is keyed by ONE canonical consent key
+  (`frontdesk.ConsentKey`: the client id trimmed and case-folded, the number in E.164), built only by
+  `frontdesk.consent_key`; any spelling of one person is one key (decision, lock, mark, history, final check, fence,
+  send id identity, the number handed to the provider). Unreadable input is refused: 422 `FD_CLIENT_UNREADABLE` /
+  `FD_NUMBER_UNREADABLE` (a yes/no query such as `blocked` answers True). Every consent-store function takes a key,
+  never raw strings (checked by signature, at run time, and by an AST scan of every call site).
 - **G3 (STOP latency)**: a STOP is acknowledged without waiting on the provider. No lock a STOP takes (the number's,
   the front-desk lock) is ever held across a provider call or the front desk's send deadline. Before it takes any
-  lock, a STOP (any opt-out) marks its (client, number) as "opt-out arriving" (an in-memory mark under its own leaf
+  lock, a STOP (any opt-out) marks its consent key as "opt-out arriving" (an in-memory mark under its own leaf
   mutex); while the mark is set the decision blocks (`opt_out_arriving`), the final check answers `withdrawn` and the
-  fence answers False. An opt-out that cannot be filed (any error) leaves the mark set until one for the number is
-  filed (fail closed; counted in status as `opt_outs_unfiled`). The mark lives in memory only: it holds until an
-  opt-out for the number is filed or the process restarts. After a restart the mark is gone and that STOP is not on
+  fence answers False. An opt-out that cannot be filed (any error) is remembered by identity (its event id, its
+  receipt order, a hash of its fields) and keeps the key marked (fail closed; status `opt_outs_unfiled` counts the
+  unfiled opt-out events). The mark clears only when, for that key, the same event is filed (that event's entry), or
+  a STOP no review can clear (a carrier opt-out, a reassignment, a reviewer's opt_out ruling, a reply read as
+  `opted_out`) at least as new as the newest unfiled one is filed (every entry). A duplicate of an event already on
+  file clears nothing; a reply held for a person (`unrecognised_reply`, `possible_opt_out`) clears no other event's
+  entry. Receipt order is the order opt-outs take the key's lock in (the order the log's seq records filed events
+  in), never a clock reading. The mark lives in memory only: it holds until cleared as above or the process
+  restarts. After a restart the mark is gone and that STOP is not on
   file, so what restores the block is the gateway's retry of the STOP (it was answered with an error, so it retries);
   until then the number is not blocked by it. Accepted for now (coordinator, Dec 11 2026). The longest a STOP can wait: the work already holding
   the number's lock (one send decision, one final check, or one text-back decision: a keeper replay and one append,
