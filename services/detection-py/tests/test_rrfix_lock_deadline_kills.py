@@ -192,3 +192,38 @@ def test_a_ledger_without_budgets_is_read_and_its_pages_are_never_estimated(cloc
     with pytest.raises(FixError) as e:
         svc.get("acme", "p")
     assert e.value.code == "PLAN_NOT_FOUND" and led.reads == 3     # 0.4 + 0.4 + 0.4 s, the last starting at 0.2 left
+
+
+def test_a_client_marked_broken_while_a_request_waits_for_its_lock_is_refused(monkeypatch):
+    """The catch-up runs before the lock, so the broken check is made again once the lock is held: another request may
+    have found an unreadable entry for this client meanwhile (it marks the client broken, then releases the lock)."""
+    led = Paging(Clock(), 0, 0.0)
+    svc = fix_service.FixPlanService(store=None, ledger=led, gate=None, deadline_s=5.0)
+    st = svc._clients["acme"] = S.Client()
+    assert st.lock.acquire(timeout=1)
+    out = []
+    waiting = threading.Event()
+    orig = st.lock
+
+    class Spy:
+        def acquire(self, blocking=True, timeout=-1):
+            waiting.set()
+            return orig.acquire(blocking, timeout)
+
+        def release(self):
+            orig.release()
+    st.lock = Spy()
+
+    def run():
+        try:
+            svc.get("acme", "p")
+            out.append("ok")
+        except FixError as e:
+            out.append(e.code)
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    assert waiting.wait(5)
+    st.broken = True
+    orig.release()
+    th.join(5)
+    assert out == ["LEDGER_STATE_INVALID"]
