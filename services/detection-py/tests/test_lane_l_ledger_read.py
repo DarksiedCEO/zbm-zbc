@@ -142,13 +142,13 @@ def test_the_page_bound_is_ledger_rusts_max_page():
 def test_read_events_never_takes_proxy_settings_from_the_environment(monkeypatch):
     import store_connector.ledger as ledger_mod
     seen = []
-    real = httpx.Client
 
     def client(*args, **kwargs):
         seen.append(kwargs.get("trust_env"))
-        return real(*args, **kwargs)
+        raise httpx.ConnectError("no network in this test")
 
     monkeypatch.setattr(ledger_mod.httpx, "Client", client)
     led, _ = _client(lambda r: httpx.Response(200, json=[]))
-    led.read_events(None, 10)
-    assert seen == [False]
+    with pytest.raises(LedgerUnreadable):
+        led.read_events(None, 10)
+    assert seen == [False, False]               # both tries, never the environment's proxy settings
