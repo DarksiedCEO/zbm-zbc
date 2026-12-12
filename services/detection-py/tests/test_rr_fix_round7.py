@@ -68,6 +68,7 @@ class _TlsServer:
         self.ls = socket.socket()
         self.ls.bind(("127.0.0.1", 0))
         self.ls.listen(16)
+        self.ls.settimeout(0.1)        # closing a listener does not wake accept(): the loop polls ``stop`` instead
         self.url = f"https://127.0.0.1:{self.ls.getsockname()[1]}"
         self.threads: list[threading.Thread] = []
         self.loop = threading.Thread(target=self._accept)
@@ -77,8 +78,11 @@ class _TlsServer:
         while not self.stop.is_set():
             try:
                 c, _ = self.ls.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
+            c.settimeout(None)
             t = threading.Thread(target=self._handle, args=(c,))
             self.threads.append(t)
             t.start()
@@ -152,10 +156,11 @@ class _TlsServer:
 
     def close(self) -> None:
         self.stop.set()
-        self.ls.close()
         self.loop.join(5)
+        self.ls.close()
         for t in self.threads:
             t.join(5)
+        assert not self.loop.is_alive() and not any(t.is_alive() for t in self.threads)
 
 
 @pytest.fixture
