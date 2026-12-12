@@ -180,3 +180,27 @@ def test_a_blocked_send_never_counts_as_a_text(tmp_path):
     tb = w.fd.missed_call("voice_gateway", dict(caller(), client_id=CLIENT, missed_call_id="mc-1"),
                           w.cd.config(CLIENT))
     assert tb["action"] == "sent" and len(w.provider.deliveries) == 1
+
+
+# =================================================================== the two caps, at their stated values
+def test_the_text_cap_is_ten_thousand_characters_at_the_boundary(tmp_path):
+    """Contract value: 10000 characters accepted, 10001 refused (in-process; the route reads the same constant)."""
+    w = World(tmp_path, DedupingProvider())
+    assert _stop(w, "at-cap", "STOP " + "x" * (10_000 - 5))["duplicate"] is False
+    with pytest.raises(FrontDeskError) as e:
+        _stop(w, "over-cap", "STOP " + "x" * (10_001 - 5))
+    assert e.value.code == "FD_EVENT_TOO_LARGE"
+
+
+def _record_of_line_length(n: int) -> dict:
+    """data whose stored line (canonical JSON of the whole record, first record of a fresh log) is n bytes."""
+    probe = frontdesk_store.FrontDeskLog(None)
+    base = len(frontdesk_store.canonical(probe.append("k", "r", 0, {"p": ""}).record))
+    return {"p": "x" * (n - base)}
+
+
+def test_the_log_line_cap_is_160_kib_at_the_boundary():
+    cap = 160 * 1024
+    assert frontdesk_store.FrontDeskLog(None).append("k", "r", 0, _record_of_line_length(cap)).duplicate is False
+    with pytest.raises(ValueError):
+        frontdesk_store.FrontDeskLog(None).append("k", "r", 0, _record_of_line_length(cap + 1))
