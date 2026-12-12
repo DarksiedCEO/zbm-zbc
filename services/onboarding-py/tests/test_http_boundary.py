@@ -1,5 +1,9 @@
 """onboarding-py's HTTP import boundary (ADR 0055, creds-4 redesign #2): one module owns detection-py HTTP.
 
+A LINT (defence in depth), not the guarantee: a static reading of Python cannot prove no code reaches the network
+(round 4: getattr(os, "system"), inspect.getclosurevars, logging.handlers.HTTPHandler). The guarantee is
+detection-py's verifier allowlist per caller identity. What follows is what the lint checks.
+
 By construction, not by observation: src/integrations/detection_call.py is the only module that may send HTTP to
 detection-py. It holds its httpx client inside a closure and exposes one typed function per route of onboarding's
 entry in docs/security/service-identity-routes.json (TestChokeSurface). Every other module is judged on what it

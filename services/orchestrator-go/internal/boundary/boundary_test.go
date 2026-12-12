@@ -4,7 +4,7 @@
 // detection-py route, plus the ledger-rust client that shares its transport) may send HTTP. Every other package is
 // judged on what it IMPORTS and on the TYPES it uses, never on which lines a test happened to execute, so init(),
 // goroutines, error paths, aliases, method values and interface dispatch (red-team G1-G4b, P1-P2) cannot hide a
-// call: a package that cannot name net/http, and holds no value whose type is from it, cannot send a request.
+// call that uses the standard library's HTTP client. (It is a lint: see the note below.)
 //
 // What is judged, for every non-test .go file of the module:
 //   - imports, read from EVERY file whatever its build constraint (go/parser, constraints not evaluated), so a
