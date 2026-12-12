@@ -150,7 +150,7 @@ def test_the_anchor_offsets_are_read_only_and_are_where_compose_splices():
             del oq._ANCHOR_AT[name]
     assert dict(oq._ANCHOR_AT) == oq.anchor_positions(m.ORDERS_QUERY)
     for subset in ALL_SUBSETS:
-        text = oq.compose(subset)
+        text = oq.compose_declared(subset)
         by_anchor: dict = {}
         for key in oq.selections_for(subset):
             sel = oq.SELECTIONS[key]
@@ -173,16 +173,16 @@ def test_the_anchor_offsets_are_read_only_and_are_where_compose_splices():
 def test_composition_is_the_same_bytes_for_any_order_and_any_duplicates(subset):
     # round 2 (C1, rt-gremlin G1): only a set / frozenset is accepted, so "order" is the set's insertion order and
     # "duplicates" are repeats while building it; a list, tuple or iterator is refused (test_orders_query_round2.py)
-    want = oq.compose(subset)
+    want = oq.compose_declared(subset)
     items = sorted(subset)
     for perm in itertools.permutations(items):
-        assert oq.compose(set(perm)) == want
-        assert oq.compose(set(list(perm) + list(perm))) == want
-        assert oq.compose(frozenset(reversed(perm))) == want
+        assert oq.compose_declared(set(perm)) == want
+        assert oq.compose_declared(set(list(perm) + list(perm))) == want
+        assert oq.compose_declared(frozenset(reversed(perm))) == want
         if perm:
             with pytest.raises(TypeError):
-                oq.compose(perm)
-    assert oq.compose(set(subset)) == oq.compose(frozenset(subset)) == want
+                oq.compose_declared(perm)
+    assert oq.compose_declared(set(subset)) == oq.compose_declared(frozenset(subset)) == want
     assert oq.selections_for(set(reversed(items))) == oq.selections_for(frozenset(items))
 
 
@@ -192,7 +192,7 @@ def test_composition_is_the_same_bytes_for_any_order_and_any_duplicates(subset):
                                  {"customer_id": False}])
 def test_compose_refuses_anything_but_a_set_of_group_names(bad):
     with pytest.raises(TypeError):
-        oq.compose(bad)
+        oq.compose_declared(bad)
     with pytest.raises(TypeError):
         oq.selections_for(bad)
 
@@ -200,13 +200,17 @@ def test_compose_refuses_anything_but_a_set_of_group_names(bad):
 @pytest.mark.parametrize("bad", [{"lane_o"}, {"customer"}, {"Shipping_Fee"}, {"shipping_fee", ""}, {" refunds"}])
 def test_compose_refuses_an_unknown_group(bad):
     with pytest.raises(ValueError):
-        oq.compose(bad)
+        oq.compose_declared(bad)
 
 
 @pytest.mark.parametrize("ship", [False, True])
 @pytest.mark.parametrize("customer", [False, True])
 @pytest.mark.parametrize("refunds", [False, True])
 def test_switches_map_to_groups(ship, customer, refunds):
+    if refunds:      # orders-read fix 1: the unwired refunds group is refused until Lane J wires it
+        with pytest.raises(LookupError):
+            oq.groups_for_switches(shipping_fee=ship, customer=customer, refunds=refunds)
+        return
     got = oq.groups_for_switches(shipping_fee=ship, customer=customer, refunds=refunds)
     assert got == frozenset(g for g, on in (("shipping_fee", ship), ("customer_id", customer),
                                             ("refunds", refunds)) if on)
@@ -236,19 +240,19 @@ def test_all_switches_off_is_main_byte_for_byte():
 
 @pytest.mark.parametrize("subset", list(BASE_FORM_SHA256), ids=_label)
 def test_the_composer_reproduces_every_hand_written_variant_it_replaces(subset):
-    assert _sha(oq.compose(subset)) == BASE_FORM_SHA256[subset]
+    assert _sha(oq.compose_declared(subset)) == BASE_FORM_SHA256[subset]
 
 
 def test_the_old_constant_names_are_the_composed_forms():
-    assert m.ORDERS_QUERY_SHIPPING_FEE == oq.compose({"shipping_fee"})
-    assert m.ORDERS_QUERY_WITH_CUSTOMER == oq.compose({"customer_id"})
-    assert m.ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER == oq.compose({"shipping_fee", "customer_id"})
+    assert m.ORDERS_QUERY_SHIPPING_FEE == oq.compose_declared({"shipping_fee"})
+    assert m.ORDERS_QUERY_WITH_CUSTOMER == oq.compose_declared({"customer_id"})
+    assert m.ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER == oq.compose_declared({"shipping_fee", "customer_id"})
 
 
 def test_lane_j_refund_group_reproduces_lane_j_head_and_its_customer_form_differs_only_in_position():
-    assert _sha(oq.compose({"refunds"})) == LANE_J_REFUNDS_SHA256
-    both = oq.compose({"refunds", "customer_id"})
-    assert both.replace(m.CUSTOMER_ID_SELECTION, "", 1) == oq.compose({"refunds"})
+    assert _sha(oq.compose_declared({"refunds"})) == LANE_J_REFUNDS_SHA256
+    both = oq.compose_declared({"refunds", "customer_id"})
+    assert both.replace(m.CUSTOMER_ID_SELECTION, "", 1) == oq.compose_declared({"refunds"})
     # one position for customer { id } in every form: after displayFinancialStatus (Lane I's, on main's line)
     assert "displayFinancialStatus " + m.CUSTOMER_ID_SELECTION in both
 
@@ -285,7 +289,7 @@ def test_all_switches_off_sends_mains_raw_request_bodies(tmp_path):
 
 @pytest.mark.parametrize("subset", ALL_SUBSETS, ids=_label)
 def test_each_group_adds_exactly_its_own_fields(subset):
-    root = gq.parse(oq.compose(subset))
+    root = gq.parse(oq.compose_declared(subset))
     order_fields, line_fields = gq.names(gq.order_node(root)), gq.names(gq.line_node(root))
     # nothing is selected twice at any level, so overlapping lanes (N and J both want totalPriceSet) merge
     assert len(order_fields) == len(set(order_fields)) and len(line_fields) == len(set(line_fields))
@@ -307,7 +311,7 @@ def test_each_group_adds_exactly_its_own_fields(subset):
 
 @pytest.mark.parametrize("subset", ALL_SUBSETS, ids=_label)
 def test_a_wider_selection_replaces_a_narrower_one_of_the_same_field(subset):
-    q = oq.compose(subset)
+    q = oq.compose_declared(subset)
     root = gq.parse(q)
     if "totalPriceSet" in gq.names(gq.order_node(root)):
         tps = gq.child(gq.order_node(root), "totalPriceSet")
@@ -318,7 +322,7 @@ def test_a_wider_selection_replaces_a_narrower_one_of_the_same_field(subset):
 
 @pytest.mark.parametrize("subset", ALL_SUBSETS, ids=_label)
 def test_no_customer_field_unless_the_customer_switch_is_on(subset):
-    q = oq.compose(subset)
+    q = oq.compose_declared(subset)
     words = gq.all_names(gq.parse(q))
     if "customer_id" in subset:
         assert words.count("customer") == 1 and q.count("customer") == 1
@@ -347,7 +351,7 @@ def _node_model(data_model):
 @pytest.mark.parametrize("subset", WIRED_SUBSETS, ids=_label)
 def test_each_wired_form_parses_with_a_model_of_exactly_its_fields(subset):
     query, model = m.orders_form(subset)
-    assert query == oq.compose(subset)
+    assert query == oq.compose_declared(subset)
     node = _node_model(model)
     aliases = {f.alias or k for k, f in node.model_fields.items()}
     assert aliases == set(gq.names(gq.order_node(gq.parse(query))))
@@ -389,7 +393,7 @@ def test_the_cost_estimator_matches_a_hand_count_of_main():
 def _cost_rows() -> list[str]:
     rows = []
     for s in ALL_SUBSETS:
-        q = oq.compose(s)
+        q = oq.compose_declared(s)
         rows.append(f"| `{_label(s)}` | {'yes' if s in WIRED_SUBSETS else 'no'} | {gq.estimated_cost(q, 1)} | "
                     f"{gq.estimated_cost(q, m.ORDERS_PAGE_SIZE)} | {gq.max_page_size(q, m.ORDERS_PAGE_SIZE)} |")
     return rows
@@ -397,20 +401,20 @@ def _cost_rows() -> list[str]:
 
 @pytest.mark.parametrize("subset", WIRED_SUBSETS, ids=_label)
 def test_every_wired_combination_fits_the_single_query_cap_at_page_size_one(subset):
-    assert gq.estimated_cost(oq.compose(subset), 1) <= gq.MAX_SINGLE_QUERY_COST
+    assert gq.estimated_cost(oq.compose_declared(subset), 1) <= gq.MAX_SINGLE_QUERY_COST
 
 
 def test_a_group_may_be_wired_only_if_every_combination_with_it_fits_at_page_size_one():
     for s in ALL_SUBSETS:
-        if gq.estimated_cost(oq.compose(s), 1) > gq.MAX_SINGLE_QUERY_COST:
+        if gq.estimated_cost(oq.compose_declared(s), 1) > gq.MAX_SINGLE_QUERY_COST:
             assert not all(oq.GROUPS[g].wired for g in s), _label(s)
 
 
 @pytest.mark.parametrize("subset", ALL_SUBSETS, ids=_label)
 def test_cost_grows_with_every_group_added(subset):
-    base = gq.estimated_cost(oq.compose(subset), 1)
+    base = gq.estimated_cost(oq.compose_declared(subset), 1)
     for g in set(GROUP_NAMES) - subset:
-        assert gq.estimated_cost(oq.compose(subset | {g}), 1) > base
+        assert gq.estimated_cost(oq.compose_declared(subset | {g}), 1) > base
 
 
 # ---- the contract (C5) ----------------------------------------------------------------------------------------
@@ -561,7 +565,7 @@ def test_every_service_switch_combination_sends_exactly_its_composed_form(tmp_pa
                             payment_checks_enabled=payments, payment_customer_matching_enabled=customer)
     want = oq.groups_for_switches(shipping_fee=ship and rules, customer=payments and customer)
     sent = {b["query"] for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY}
-    assert sent == {oq.compose(want)}
+    assert sent == {oq.compose_declared(want)}
     blob = b"".join(raw)
     assert (b"customer" in blob) == (payments and customer)
     assert (b"shippingLines" in blob) == (ship and rules)
@@ -609,8 +613,8 @@ def test_a_refused_customer_form_drops_only_the_soft_group(ship):
                          with_customer=True)
     sent = [b["query"] for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
     keep = {"shipping_fee"} if ship else set()
-    assert sent[0] == oq.compose(keep | {"customer_id"})
-    assert set(sent[1:]) == {oq.compose(keep)}
+    assert sent[0] == oq.compose_declared(keep | {"customer_id"})
+    assert set(sent[1:]) == {oq.compose_declared(keep)}
     assert read.customer_form_refused == "customer_field_access_denied" and read.orders
 
 
@@ -704,9 +708,10 @@ def test_customer_form_too_costly_at_every_size_is_tried_at_one_then_dropped():
     cust = [f for q, f, _ in fake.sent if _has_customer(q)]
     plain = [(f, a) for q, f, a in fake.sent if not _has_customer(q)]
     assert cust == [10, 5, 2, 1]
-    assert plain == [(10, None)]                       # page size back to the start, same page re-asked
+    # orders-read fix 1 (rt-siphon, Dec 11 2026): never back past the last accepted size; none was accepted -> 1
+    assert plain == [(1, None), (1, "c:1"), (1, "c:2")]
     assert read.customer_form_refused == "customer_query_too_costly"
-    assert len(read.orders) == 3 and s.stats.pages == 1 and s.stats.page_size_final == m.ORDERS_PAGE_SIZE
+    assert len(read.orders) == 3 and s.stats.pages == 3 and s.stats.page_size_final == 1
 
 
 def test_plain_form_too_costly_at_every_size_fails_after_trying_size_one():
