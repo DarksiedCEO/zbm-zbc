@@ -96,9 +96,11 @@ def test_after_the_customer_form_is_too_costly_at_one_order_the_page_size_stays_
     assert result["cost_points"] < 14549
 
 
-def test_after_a_later_fallback_the_page_size_never_exceeds_the_size_last_accepted():
-    """The customer form is accepted at 5 on page 1 (refused at 10), then refused at every size on page 2: the plain
-    form goes on at 5 at most, never back at 10."""
+def test_after_a_later_fallback_the_plain_form_is_refused_at_most_once_then_keeps_the_size_known_safe():
+    """Q-ORF-1 (coordinator, Dec 12 2026): page sizes are remembered PER FORM. The customer form is accepted at 5 on
+    page 1 (refused at 10), then refused at every size on page 2 with a cost over the documented 1,000-point cap. The
+    plain form was never asked, so it starts at the normal size and may be refused once; it then goes on at 5, the
+    size at which the customer form (a superset of it) was accepted, never at a size below that."""
     state = {"accepted": False}
 
     def hook(fake, b, q, i):
@@ -114,7 +116,39 @@ def test_after_a_later_fallback_the_page_size_never_exceeds_the_size_last_accept
     _, result, error, _ = run_sync(fake, **PAY_CUSTOMER)
     assert error is None and result["orders_read"] == 25
     plain = [b["variables"]["first"] for b in fake.orders_bodies if "customer { id }" not in b["query"]]
-    assert plain and max(plain) <= 5
+    assert plain[0] == 10 and plain[1:] == [5, 5, 5, 5]
+    refused_plain = sum(1 for f in plain if f > 5)
+    assert refused_plain == 1
+
+
+def _refuse_customer_over_cap(fake, b, q, i):
+    """rt-blackout b_fallback ``kind=max_cost persistent=1``: every customer form refused, requested cost 1200."""
+    if "customer { id }" in q:
+        return _cost_refusal(fake, 1200)
+
+
+@pytest.mark.parametrize("ship", [False, True])
+def test_b_fallback_only_the_customer_form_too_costly_keeps_the_plain_form_at_the_normal_size(ship):
+    """Q-ORF-1: b_fallback's 25-order read. Only the refused form drops; the plain form, never refused, reads at the
+    normal size: 4 customer requests (10, 5, 2, 1, all refused) + 3 plain pages = 7 requests (f8c9f041: 29), and no
+    plain request refused (refused cost no higher than before)."""
+    fake = AnyFormShopify([order(i) for i in range(1, 26)], hook=_refuse_customer_over_cap)
+    _, result, error, _ = run_sync(fake, rules=ship, shipping_fee_checks_enabled=ship, **PAY_CUSTOMER)
+    assert error is None and result["orders_read"] == 25
+    sizes = [("C" if "customer { id }" in b["query"] else "P", b["variables"]["first"]) for b in fake.orders_bodies]
+    assert sizes == [("C", 10), ("C", 5), ("C", 2), ("C", 1), ("P", 10), ("P", 10), ("P", 10)]
+    assert len(fake.orders_bodies) == 7
+
+
+def test_the_plain_form_alone_still_halves_exactly_as_main():
+    """Switch off (no customer form): the plain form is refused at 10 and 5 and read at 2, as main does."""
+    def hook(fake, b, q, i):
+        if b["variables"]["first"] > 2:
+            return _cost_refusal(fake, 1200)
+    fake = AnyFormShopify([order(i) for i in range(1, 6)], hook=hook)
+    _, result, error, _ = run_sync(fake)
+    assert error is None
+    assert [b["variables"]["first"] for b in fake.orders_bodies] == [10, 5, 2, 2, 2]
 
 
 # ---- the contract's columns are the code's ----------------------------------------------------------------------
