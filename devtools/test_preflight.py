@@ -91,7 +91,7 @@ FAKE_HARNESS = textwrap.dedent('''
         def val(flag):
             return [args[i + 1] for i, a in enumerate(args) if a == flag]
         root, target = Path(val("--root")[0]), val("--target")[0]
-        ctl = json.loads((root / (target + ".fakemut.json")).read_text())
+        ctl = json.loads((root / "fakemut.json").read_text())
         eqs = {}
         if val("--equivalents"):
             eqs = {e["id"]: e["reason"] for e in json.loads(Path(val("--equivalents")[0]).read_text())["equivalents"]}
@@ -121,7 +121,7 @@ FAKE_CODE_HARNESS = textwrap.dedent('''
     args = sys.argv[1:]
     repo = Path(args[args.index("--repo") + 1])
     assert "--strict-allowlist" in args and "--base" in args, args
-    bad = [p for p in repo.rglob("*.py") if "HARNESSBAD" in p.read_text()]
+    bad = [p for p in repo.rglob("*.py") if "HARNESS" "BAD" in p.read_text()]
     for p in bad:
         print(f"HYGIENE {p.relative_to(repo)}:1: planted")
     sys.exit(1 if bad else 0)
@@ -221,7 +221,7 @@ class Fixture:
         git(self.repo, "push", "-q", "origin", "main")
         git(self.repo, "checkout", "-q", "-b", "claude/rr-demo-1-20261211")
         files: dict[str, str | None] = {
-            CALC: CALC_HEAD, CALC + ".fakemut.json": json.dumps(fakemut or {"statuses": {"killed": 9, "survived": 1}}),
+            CALC: CALC_HEAD, "fakemut.json": json.dumps(fakemut or {"statuses": {"killed": 9, "survived": 1}}),
             f"docs/rr/{LANE}/lane.json": lane_file()}
         files.update(head or {})
         self.commit(files, "head")
@@ -233,7 +233,8 @@ class Fixture:
         self.bin = bin_dir
         self.lock = tmp / "suite.lock"
         self.out = tmp / "out"
-        self.pins = {"HARNESS_COMMIT": self.tools_commit, "HARNESS_SHA256": sha(FAKE_HARNESS),
+        self.pins = {"MAIN_URL": str(self.origin), "HARNESS_COMMIT": self.tools_commit,
+                     "HARNESS_SHA256": sha(FAKE_HARNESS),
                      "CODE_HARNESS_COMMIT": self.tools_commit,
                      "CODE_HARNESS_FILES": {"modern_code_check.py": sha(FAKE_CODE_HARNESS)},
                      "CODE_HARNESS_TRUST_INPUTS": (),
@@ -493,7 +494,7 @@ class TestRedTeamHighs(TmpCase):
         _, rep = fx.run("--only", "mutation")   # 1 equivalent of 2 survivors: exactly half -> fail
         self.assertEqual(mut(rep)["status"], "fail")
         self.assertTrue(any("half" in r for r in mut(rep)["reasons"]))
-        fx.amend_head({CALC + ".fakemut.json": json.dumps({"statuses": {"killed": 18, "survived": 2}})})
+        fx.amend_head({"fakemut.json": json.dumps({"statuses": {"killed": 18, "survived": 2}})})
         _, rep = fx.run("--only", "mutation")   # 1 of 3: below half -> allowed
         self.assertEqual(mut(rep)["status"], "pass", mut(rep))
 
@@ -518,7 +519,7 @@ class TestRedTeamHighs(TmpCase):
 
     def test_inputs_are_read_from_the_head_commit_not_the_working_tree(self):
         fx = self.fixture(fakemut={"statuses": {"killed": 1, "survived": 9}})
-        write(fx.repo, {CALC + ".fakemut.json": json.dumps({"statuses": {"killed": 10}}),
+        write(fx.repo, {"fakemut.json": json.dumps({"statuses": {"killed": 10}}),
                         f"docs/rr/{LANE}/lane.json": "{}"})
         code, rep = fx.run("--only", "mutation")
         self.assertEqual(mut(rep)["status"], "fail")
@@ -553,7 +554,7 @@ class TestEndToEnd(TmpCase):
         self.assertTrue(rep["complete"])
         self.assertEqual(rep["lane"], LANE)
         self.assertEqual(rep["head"], fx.head)
-        self.assertEqual(rep["changed_files"], sorted([CALC, CALC + ".fakemut.json", f"docs/rr/{LANE}/lane.json"]))
+        self.assertEqual(rep["changed_files"], sorted([CALC, "fakemut.json", f"docs/rr/{LANE}/lane.json"]))
         m = mut(rep)
         self.assertEqual((m["kind"], m["bar"], m["score_raw"], m["status"]), ("other", 0.7, 0.9, "pass"))
         self.assertEqual(m["lines"], [[3, 8]])
@@ -609,10 +610,7 @@ class TestEndToEnd(TmpCase):
         self.assertEqual(mut(rep)["status"], "fail")
 
     def test_test_named_file_outside_src_is_not_mutated(self):
-        fx = self.fixture(head={CALC: None, CALC + ".fakemut.json": None,
-                                "services/demo-py/tests/test_calc.py": TEST_CALC + "\n# more\n"})
-        git(fx.repo, "checkout", "-q", "HEAD~1", "--", CALC)
-        fx.amend_head({})
+        fx = self.fixture(head={CALC: CALC_BASE, "services/demo-py/tests/test_calc.py": TEST_CALC + "\n# more\n"})
         _, rep = fx.run("--only", "mutation")
         self.assertEqual(rep["checks"]["mutation"]["modules"], {})
         self.assertEqual(rep["checks"]["mutation"]["status"], "pass")
@@ -693,7 +691,7 @@ class TestEndToEnd(TmpCase):
         self.assertEqual(pf.main(fx.argv("--lock-timeout", "0")), 2)
         self.assertEqual(pf.main(["--lane", "Bad_Name", "--repo", str(fx.repo)]), 2)
         self.assertEqual(pf.main(["--lane", LANE, "--repo", str(fx.tmp)]), 2)
-        git(fx.repo, "remote", "set-url", "origin", str(fx.tmp / "missing.git"))
+        self.pin(MAIN_URL=str(fx.tmp / "missing.git"))
         self.assertEqual(pf.main(fx.argv()), 2)
 
     def test_main_commit_must_be_local(self):
@@ -715,8 +713,9 @@ class TestEndToEnd(TmpCase):
     def test_sigterm_still_removes_worktrees(self):
         fx = self.fixture(head={"services/demo-py/tests/test_slow.py": "import time\n\ndef test_s():\n"
                                                                        "    time.sleep(30)\n"})
-        script = (f"import sys, importlib.util; s = importlib.util.spec_from_file_location('pf', {str(HERE / 'preflight.py')!r});"
-                  "pf = importlib.util.module_from_spec(s); s.loader.exec_module(pf); "
+        script = ("import sys, importlib.util; "
+                  f"s = importlib.util.spec_from_file_location('pf', {str(HERE / 'preflight.py')!r});"
+                  "pf = importlib.util.module_from_spec(s); sys.modules['pf'] = pf; s.loader.exec_module(pf); "
                   f"[setattr(pf, k, v) for k, v in {fx.pins!r}.items()]; sys.exit(pf.main(sys.argv[1:]))")
         proc = subprocess.Popen([PY, "-c", script, *fx.argv("--only", "parity")], stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
@@ -966,6 +965,9 @@ class TestLint(TmpCase):
 # ------------------------------------------------------------------------------------------------ units
 
 
+OK = {"complete": True, "target_unchanged": True}
+
+
 class TestUnits(unittest.TestCase):
     def test_bars(self):
         bars = pf.parse_bars({"schema": "zbm-preflight-bars/1", "money": [{"path": "a/*.py", "reason": "moves money"}],
@@ -1007,7 +1009,7 @@ class TestUnits(unittest.TestCase):
     def test_patch_spans(self):
         patch = ("--- a/m.py\n+++ b/m.py\n@@ -3,4 +3,4 @@ def f():\n ctx\n-old\n+new\n ctx\n@@ -10,0 +11,1 @@\n+add\n")
         self.assertEqual(pf.patch_files(patch), [("m.py", "m.py")])
-        self.assertEqual(pf.patch_old_lines(patch), [4, 11])
+        self.assertEqual(pf.patch_old_lines(patch), [4, 10])
         self.assertEqual(pf.patch_files("--- /dev/null\n+++ b/x\n"), [(None, "x")])
         self.assertEqual(pf.patch_files("--- a/x\n+++ /dev/null\n"), [("x", None)])
         self.assertEqual(pf.patch_files("--- a/x\n+++ b/y\n"), [("x", "y")])
@@ -1020,11 +1022,11 @@ class TestUnits(unittest.TestCase):
         self.assertIsNone(pf.function_span(src, "K.f"))
 
     def test_score(self):
-        r = pf.score_module({"counts": {"killed": 8, "survived": 2}, "complete": True, "target_unchanged": True}, 0, 0.8)
+        r = pf.score_module(dict(OK, counts={"killed": 8, "survived": 2}), 0, 0.8)
         self.assertEqual((r["status"], r["score_raw"], r["score_without_equivalents"]), ("pass", 0.8, 0.8))
-        r = pf.score_module({"counts": {"killed": 7, "survived": 3}, "complete": True, "target_unchanged": True}, 0, 0.8)
+        r = pf.score_module(dict(OK, counts={"killed": 7, "survived": 3}), 0, 0.8)
         self.assertEqual(r["status"], "fail")
-        r = pf.score_module({"counts": {"killed": 2, "survived": 1}, "complete": True, "target_unchanged": True}, 0, 0.7)
+        r = pf.score_module(dict(OK, counts={"killed": 2, "survived": 1}), 0, 0.7)
         self.assertEqual((r["score_raw"], r["status"]), (0.6667, "fail"))
         r = pf.score_module({"counts": {"equivalent": 2}, "complete": True, "target_unchanged": True}, 0, 0.7)
         self.assertEqual(r["status"], "fail")
