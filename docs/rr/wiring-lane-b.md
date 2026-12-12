@@ -239,11 +239,37 @@ round 6 added the overall deadline below (same API, same request bytes; open ite
   (`deadline`, the old worst case of a silent hang: two tries of 5 s). Each try gets the per-operation timeout (5 s) or
   what is left, whichever is less; at the deadline a watchdog shuts the try's socket down whatever it is doing
   (connecting, sending, reading headers or body), and the body read checks the clock per chunk. A ledger that drips its
-  answer one byte every 2 s held one `POST /fix-plans` for about 60 s; it is now 503 `LEDGER_UNAVAILABLE` at 10 s.
+  answer one byte every 2 s held one `POST /fix-plans` for about 60 s; since the per-request deadline below
+  (integration-7 H1) the whole request, every ledger call and the lock wait included, is a 503 (`LEDGER_UNAVAILABLE`,
+  `LEDGER_READ_INCOMPLETE` or `FIX_BUSY`) by 10 s plus its own CPU work. (Before that fix, one call was bounded at
+  10 s but a request makes several, and the same client's requests queued: 10, 20, ... 50 s, rt-blackout on
+  integration-7.)
 - The fixer reads the ledger OFF its service-wide lock (`_sync_lock`): each page is read from where that reader is,
   checked for seq order on its own (out of order: 503 `LEDGER_STATE_INVALID`), and merged under the lock, which skips
   entries another reader already merged (an entry's seq names it; the ledger is append-only). So one client's slow
-  ledger read no longer holds every other client. The per-client lock is still held across that client's own action.
+  ledger read no longer holds every other client. The per-client lock is still held across that client's own action,
+  within the request's deadline (below).
+
+### One deadline per fixer request (AEGIS rt-blackout on integration-7, Dec 12 2026, H1/R2/R4)
+
+- Every fixer action (`create_plan`, `approve`, `record_applied`, `plan_undo`, `get`) has ONE overall deadline,
+  `REQUEST_DEADLINE_S` = 10 s (the ledger client's own per-call deadline), set when the request begins. It covers the
+  catch-up read, the wait for the client's lock, the record and its read-back. Each ledger call gets only what is left
+  (`HttpLedger` `budget`: it can only shorten the call's own deadline; no time left fails at once without connecting).
+- The catch-up read runs BEFORE the client's lock (off every lock). A request whose client's lock does not come free
+  within what is left is 503 `FIX_BUSY` at once; nothing is written. So concurrent requests for one client on a stalled
+  ledger each answer within one deadline (10 s plus CPU work), never N x 10 s.
+- The catch-up stops at `MAX_CATCHUP_PAGES` (120) pages or at the deadline: 503 `LEDGER_READ_INCOMPLETE`, never a
+  truncated read taken as the end; what was read is kept, so the next request continues from there.
+- Plan state under concurrency: the state drained under the lock holds at least every entry the ledger held when the
+  request began; anything later is judged by the record-then-read-back fold (an action decided on older state is
+  inert: 409, never a success). Event ids are deterministic, so two attempts at one event are one entry.
+- No single-flight for the fixer's catch-up (unlike `rr_recheck`): one stalled reader would hold every request
+  (rt-splitsecond sx1, pinned by `test_rr_fix_round7.py` R7c). Concurrent catch-ups read on their own; their duplicate
+  reads are bounded per request by the deadline and the page cap, and the merge skips entries another reader merged.
+- Known limit (unchanged): a write whose read-back runs out of time answers 503 (`LEDGER_UNAVAILABLE` /
+  `LEDGER_READ_INCOMPLETE`, "nothing was stored") although the record may have landed; the next request folds it.
+- Tests: `tests/test_rrfix_lock_deadline.py`.
 
 An rr_fix entry this build cannot read blocks only the client it names (503 `LEDGER_STATE_INVALID` for that client);
 an entry that names no well-formed client and seq still fails closed for every client.
