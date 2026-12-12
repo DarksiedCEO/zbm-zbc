@@ -73,6 +73,33 @@ def test_property_exposure_never_depends_on_the_ambient_context():
             assert CampaignsMixin.exposure(FakeSvc(auths), c) == exact
 
 
+def test_exposure_figures_are_the_hand_computed_values():
+    """Fixed values (not a self-comparison): which authorizations count as vendor commitment and as authorized-but-not-
+    submitted, and when funding is NONE / PARTIAL / CLEARED_FULL."""
+    auths = {
+        "a1": {"authorized_amount": "100.00", "submission_state": "ACCEPTED", "status": "SUBMITTED"},
+        "a2": {"authorized_amount": "20.00", "submission_state": "NOT_SUBMITTED", "status": "AUTHORIZED"},
+        "a3": {"authorized_amount": "3.00", "submission_state": "NOT_SUBMITTED", "status": "SUBMITTED"},
+        "a4": {"authorized_amount": "0.40", "submission_state": "ACCEPTED", "status": "AUTHORIZED"},
+        "a5": {"authorized_amount": "0.05", "submission_state": "SUBMISSION_UNKNOWN", "status": "AUTHORIZED"},
+    }
+    c = _campaign(["500.00", "0.01"], "1000.00", sorted(auths))
+    x = CampaignsMixin.exposure(FakeSvc(auths), c)
+    assert x["client_funds_received"] == "500.01" and x["funding_state"] == "PARTIAL"
+    assert x["vendor_commitment"] == "100.45"                 # a1 + a4 + a5 (submission open)
+    assert x["authorized_not_submitted"] == "20.00"           # a2 only: AUTHORIZED and NOT_SUBMITTED
+    assert x["client_funds_available"] == "379.56"            # 500.01 - 100.45 - 0 - 20.00
+    assert x["unsecured_exposure"] == "0.00" and x["approved_client_commitment"] == "1000.00"
+    none = CampaignsMixin.exposure(FakeSvc(), _campaign([], "1000.00", []))
+    assert none["funding_state"] == "NONE" and none["client_funds_received"] == "0.00"
+    one_cent = CampaignsMixin.exposure(FakeSvc(), _campaign(["0.01"], "1000.00", []))
+    assert one_cent["funding_state"] == "PARTIAL"
+    one_dollar = CampaignsMixin.exposure(FakeSvc(), _campaign(["1.00"], "1.00", []))
+    assert one_dollar["funding_state"] == "CLEARED_FULL"
+    short = CampaignsMixin.exposure(FakeSvc(auths), _campaign(["50.00"], "40.00", sorted(auths)))
+    assert short["unsecured_exposure"] == "50.45"            # 100.45 committed - 50.00 received
+
+
 def test_policy_helpers_are_exact_and_context_free():
     big = [Decimal("999999999999999.99"), Decimal("0.01"), Decimal("123456789012.34")]
     with hostile_decimal_context(3):
