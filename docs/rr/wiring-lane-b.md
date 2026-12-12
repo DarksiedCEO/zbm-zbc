@@ -362,6 +362,22 @@ c1: markers gone; every HELD attempt still HELD; the 7 mutant repros kill their 
 switch-off parity: every main route and every `HttpLedger.record` outcome byte-identical to main (87e98a5) on the
 wire, and 26e77d7 vs this head identical, with the probe shown to fail on a planted one-byte change.
 
+## Fix round 7 (Dec 11 2026): AEGIS red team lane-b-0e560ec, final cleanup
+
+Rules first (test_rr_fix_round7.py, commit a63a41a), then the fixes:
+
+- bx1 (C3) cause: the watchdog held the plain socket, and ssl's wrap_socket (httpcore start_tls) detaches it, so the
+  deadline cut nothing over https. Fix: at connect_tcp the watchdog keeps a dup of the connection's descriptor
+  (shutdown acts on the connection) and also tracks the TLS socket from start_tls. If no handle shuts down, it closes
+  them and sets `cut_failed`. Rules: a TLS ledger that drips the handshake, headers or body, or hangs, is cut at the
+  deadline (read and write). Shown to fail on the old ledger.py: still held at 150 s against a 2 s bound.
+- sx1 (C3) cause: a check-then-act across the unlocked catch-up. Fix: `_existing` checks pending, then the clients
+  (`_drain` pops pending only for a client already created), and holds no lock across the ledger read. Rule: 20 cold
+  trials with no PLAN_NOT_FOUND, shown to fail 20/20 on the old service.py.
+- bx2 info (C5): the module docstring now says that host-name resolution is NOT bounded by the deadline. Not fixed in
+  code. Operators should configure the ledger URL with an IP address or a locally answered name. The shared guards
+  module (round 2, another branch) is the place for a bounded resolver.
+
 ## Unverified (needs a docs check; no web access tonight)
 
 - `productUpdate` (product status) and `productVariantsBulkUpdate` (variant inventory policy) as the operation names
