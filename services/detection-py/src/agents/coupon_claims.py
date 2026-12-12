@@ -51,12 +51,12 @@ DEPARTMENT = "rr_store"
 EVENT_TYPE = "rr_coupon_claim"
 PREFIX = "ll1 "
 EVENT_PREFIX = "rrcc1-"
-MAX_CENTS = 10 ** 15 - 1
+MAX_CENTS = 10 ** 24 - 1                    # 1000 uses of MAX_MONEY is under 10**21 cents
 DEFAULT_PAGE = 10_000                       # ledger-rust MAX_PAGE
 DEFAULT_MAX_ENTRIES = 1_000_000
 DEFAULT_DEADLINE_S = 20.0
 _SUMMARY = re.compile(r"ll1 ([0-9a-f]{40}) (rrf1-[0-9a-f]{40}) (\d{4}-\d\d-\d\d) (\d{4}-\d\d-\d\d) "
-                      r"(0|[1-9][0-9]{0,14}) (0|[1-9][0-9]{0,14})", re.ASCII)
+                      r"(0|[1-9][0-9]{0,23}) (0|[1-9][0-9]{0,23})", re.ASCII)
 
 
 class ClaimsUnavailable(Exception):

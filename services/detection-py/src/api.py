@@ -16,6 +16,7 @@ import asyncio
 import functools
 import hmac
 import os
+import threading
 
 from datetime import datetime, timedelta, timezone
 from typing import Callable, TypeVar
@@ -30,7 +31,7 @@ from agents import (
     abandoned_cart_coverage,
     affiliate_coupon_extension,
     contract_pricing_term_drift,
-    coupon_leaks,
+    coupon_claims,
     cross_channel_attribution,
     discount_misuse,
     platform_integration,
@@ -51,6 +52,7 @@ from zbm_schema import Finding, Order, Subscription
 from zbm_schema.coupons import CouponLeakRules, CouponUse, code_key
 from zbm_schema.limits import ClientId
 from zbm_schema.correlation import find_overlapping_entities
+from store_connector.ledger import ledger_from_env
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
 from zbm_schema.tier2 import (
@@ -631,16 +633,41 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
         req.subscriptions, "subscriptions"))
 
 
+# docs/rr/coupon-leaks.md section 9: coupon figures are reported only through the claim book, which caps each one by
+# the claims already on the evidence ledger (C8). One book per process (its cache of the ledger only grows); built on
+# first use from DETECTION_LEDGER_URL / DETECTION_LEDGER_TOKEN_FILE. No ledger configured: every request with a
+# finding is refused (503 COUPON_LEDGER_UNREADABLE), never answered with an uncapped figure.
+_COUPON_BOOK: coupon_claims.ClaimBook | None = None
+_COUPON_BOOK_LOCK = threading.Lock()
+COUPON_REFUSAL_MESSAGE = ("Coupon findings are not reported: the evidence ledger's earlier claims could not be read "
+                          "or this claim could not be recorded, and a figure is never reported uncapped.")
+
+
+def coupon_claim_book() -> coupon_claims.ClaimBook:
+    global _COUPON_BOOK
+    with _COUPON_BOOK_LOCK:
+        if _COUPON_BOOK is None:
+            _COUPON_BOOK = coupon_claims.ClaimBook(ledger_from_env(os.environ))
+        return _COUPON_BOOK
+
+
 @app.post("/agents/coupon-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_coupon_leaks(req: CouponLeaksRequest = Depends(wire_body(CouponLeaksRequest))) -> Response:
     """docs/rr/coupon-leaks.md: discount codes redeemed far above their own earlier rate, from a snapshot's
-    ``coupon_uses`` records. Read-only; one finding per code per surge episode. Records are grouped per code (simple
-    case variants merged), so a refused group names its own rows; every code key of the request is passed along so
-    two codes never share an entity id (LL11-F2)."""
+    ``coupon_uses`` records. One finding per code per surge episode. Records are grouped per code (simple case
+    variants merged), so a refused group names its own rows; every code key of the request is passed along so two
+    codes never share an entity id (LL11-F2). Each priced finding is recorded on the evidence ledger as a claim and
+    its figure capped by earlier claims (agents/coupon_claims.py); the ledger unreadable or a claim not recorded:
+    503 with a reason code and no findings at all (fail closed)."""
     keys = frozenset(code_key(u.code) for u in req.coupon_uses)
-    detect = functools.partial(coupon_leaks.detect, client_id=req.client_id, as_of=req.as_of, rules=req.rules,
-                               request_keys=keys)
-    return _findings_json(_run_agent(detect, req.coupon_uses, "coupon_uses", group_by=lambda u: code_key(u.code)))
+    report = functools.partial(coupon_claim_book().report, client_id=req.client_id, as_of=req.as_of,
+                               rules=req.rules, request_keys=keys)
+    try:
+        findings = _run_agent(report, req.coupon_uses, "coupon_uses", group_by=lambda u: code_key(u.code))
+    except coupon_claims.ClaimsUnavailable as e:
+        return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            content={"detail": {"reason": e.code, "message": COUPON_REFUSAL_MESSAGE}})
+    return _findings_json(findings)
 
 
 @app.post("/agents/server-side-attribution/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

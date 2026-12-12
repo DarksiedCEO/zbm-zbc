@@ -53,3 +53,14 @@ class RecordOnlyLedger:
 
     def record(self, event_id, event_type, subject_id, payload, summary) -> None:
         self.records += 1
+
+
+def use_memory_claim_book(monkeypatch, api_module) -> "MemoryLedger":
+    """Route tests: the coupon route's claim book on one in-memory ledger for the whole test (repeated reads in one
+    test see each other's claims, as in production). Returns the ledger."""
+    from agents.coupon_claims import ClaimBook
+
+    led = MemoryLedger()
+    book = ClaimBook(led)
+    monkeypatch.setattr(api_module, "coupon_claim_book", lambda: book)
+    return led

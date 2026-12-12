@@ -22,6 +22,14 @@ from conftest import TEST_SERVICE_TOKEN
 from test_lane_l_support import use
 from zbm_schema.coupons import CouponUse
 
+
+@pytest.fixture(autouse=True)
+def _coupon_claim_ledger(monkeypatch):
+    """docs/rr/coupon-leaks.md section 9: the route reports only through the claim book; one in-memory ledger."""
+    from _coupon_ledger import use_memory_claim_book
+    return use_memory_claim_book(monkeypatch, api)
+
+
 AUTH = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
 ROUTE = "/agents/coupon-leaks/detect"
 STORE_READ_DAYS = 60            # store_connector.config: default lookback_days

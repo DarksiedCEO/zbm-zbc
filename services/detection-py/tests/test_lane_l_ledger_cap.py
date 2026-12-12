@@ -398,14 +398,15 @@ def test_hostile_ledger_entries_never_raise_the_effective_claim_above_the_cap():
         others: dict[str, int] = {}
         for e2 in led.entries[:entry["seq"]]:
             c2 = cc.Claim.parse(e2["summary"])
-            if c2.scope == claim.scope and c2.finding_id != claim.finding_id and c2.lo <= claim.hi and claim.lo <= c2.hi:
+            if (c2.scope == claim.scope and c2.finding_id != claim.finding_id
+                    and c2.lo <= claim.hi and claim.lo <= c2.hi):
                 others[c2.finding_id] = max(others.get(c2.finding_id, 0), book.effective(e2["event_id"]))
         assert eff == max(0, min(claim.cents, claim.rec_cents - sum(others.values())))
 
 
 def test_the_summary_round_trips_and_fits_the_ledger_contract():
     c = cc.Claim(scope=cc.scope_digest("c" * 64, "x"), finding_id="rrf1-" + "f" * 40,
-                 lo=DAY0.date(), hi=DAY0.date() + timedelta(days=9), rec_cents=10 ** 15 - 1, cents=10 ** 15 - 1)
+                 lo=DAY0.date(), hi=DAY0.date() + timedelta(days=9), rec_cents=10 ** 24 - 1, cents=10 ** 24 - 1)
     s = c.summary()
     assert len(s) <= 280 and s.isascii() and s.isprintable()
     assert cc.Claim.parse(s) == c
@@ -417,7 +418,7 @@ def test_the_summary_round_trips_and_fits_the_ledger_contract():
     "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-02 2026-09-01 5 5",       # lo after hi
     "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 05 5",      # a leading zero
     "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 -5 5",      # negative
-    "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 5 1000000000000000",  # over 15 digits
+    "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 5 " + "1" + "0" * 24,  # over 24 digits
     "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-02-30 2026-03-01 5 5",       # not a date
     "ll1 " + "0" * 40 + " rrf1-" + "f" * 40 + " 2026-09-01 2026-09-01 5 5 ",      # trailing text
 ])
@@ -520,3 +521,48 @@ def test_the_recorded_claim_holds_exact_cents():
     days = {u.placed_at.date() for u in uses if claim.lo <= u.placed_at.date() <= claim.hi}
     assert claim.rec_cents == 100 * 10 * sum(1 for u in uses if u.placed_at.date() in days)
     assert Decimal(claim.cents) / 100 == out[0].recoverable_value.amount_usd
+
+
+# ---------------------------------------------------------------- the route (fail closed, wiring)
+
+def _route_body(uses, as_of) -> dict:
+    return {"client_id": "acme", "as_of": as_of.isoformat(),
+            "coupon_uses": [u.model_dump(mode="json") for u in uses]}
+
+
+def test_the_route_with_no_ledger_configured_answers_503_with_a_code_and_no_findings(monkeypatch):
+    """C2 / fail closed through the real app: no DETECTION_LEDGER_URL, so the claim book cannot read prior claims."""
+    from fastapi.testclient import TestClient
+
+    import api
+    from conftest import TEST_SERVICE_TOKEN
+    monkeypatch.delenv("DETECTION_LEDGER_URL", raising=False)
+    monkeypatch.setattr(api, "_COUPON_BOOK", None)
+    uses, as_of = _surge_uses()
+    r = TestClient(api.app).post("/agents/coupon-leaks/detect", json=_route_body(uses, as_of),
+                                 headers={"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"})
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"reason": "COUPON_LEDGER_UNREADABLE", "message": api.COUPON_REFUSAL_MESSAGE}}
+    assert "\"findings\"" not in r.text and "$" not in r.text
+
+
+def test_the_route_caps_a_back_filled_second_read_through_one_ledger(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import api
+    from _coupon_ledger import use_memory_claim_book
+    from conftest import TEST_SERVICE_TOKEN
+    led = use_memory_claim_book(monkeypatch, api)
+    c, auth = TestClient(api.app), {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
+    uses, as_of = _surge_uses()
+    first = c.post("/agents/coupon-leaks/detect", json=_route_body(uses, as_of), headers=auth).json()["findings"]
+    second = c.post("/agents/coupon-leaks/detect", json=_route_body(uses + _backfill(as_of), as_of),
+                    headers=auth).json()["findings"]
+    assert first[0]["finding_id"] != second[0]["finding_id"] and len(led.entries) == 2
+    total = sum(Decimal((f["recoverable_value"] or {"amount_usd": "0"})["amount_usd"]) for f in first + second)
+    union = recorded_union(uses + _backfill(as_of), cl.detect(uses, client_id="acme", as_of=as_of)
+                           + cl.detect(uses + _backfill(as_of), client_id="acme", as_of=as_of))
+    assert total <= union
+    uncapped = sum(f.recoverable_value.amount_usd for f in cl.detect(uses, client_id="acme", as_of=as_of)
+                   + cl.detect(uses + _backfill(as_of), client_id="acme", as_of=as_of))
+    assert uncapped > union                       # C7: without the book these two reads over-claim
