@@ -14,7 +14,6 @@ must either refuse (Underivable) or derive the planted route (so the allowlist c
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
 
 import pytest
 
@@ -67,7 +66,8 @@ import (
 // ScanCouponLeaks runs the coupon-leaks agent for one client (planted).
 func ScanCouponLeaks(ctx context.Context, c *DetectionClient, clientID string) error {
 	var out findingsResponse
-	return c.doJSON(ctx, http.MethodPost, "/agents/coupon-leaks"+"/detect", map[string]string{"client_id": clientID}, &out)
+	body := map[string]string{"client_id": clientID}
+	return c.doJSON(ctx, http.MethodPost, "/agents/coupon-leaks"+"/detect", body, &out)
 }
 ''', encoding="utf-8")
     route = ("POST", "/agents/coupon-leaks/detect")
@@ -88,7 +88,8 @@ const rtNoteOpen = "/*"
 // {name} runs the revenue-anomalies agent for one client (planted).
 func (c *DetectionClient) {name}(ctx context.Context, clientID string) error {{
 	var out findingsResponse
-	return c.doJSON(ctx, http.MethodPost, "/agents/revenue-anomalies/detect", map[string]string{{"client_id": clientID}}, &out)
+	body := map[string]string{{"client_id": clientID}}
+	return c.doJSON(ctx, http.MethodPost, "/agents/revenue-anomalies/detect", body, &out)
 }}
 
 const rtNoteClose = "*/"
