@@ -532,3 +532,77 @@ def test_copies_of_founds_and_returns_still_subtract_and_copies_of_refunds_add_o
     # P2: 3 refunded (copies are one line) - 2 returned (copies subtract) = 1 x $20.00.
     assert figures(findings, P2) == {O1: Decimal("20.00")}
     assert left_out(cov, "refunds")["possible_duplicate_refund"] == 1
+
+
+# ---- span edges, window edges and consistent reversals (pins for the canonical layer's own boundaries) ---------------
+
+@pytest.mark.parametrize(("other", "merged"), [
+    # A local date-time W at +01:00 may be W read in any offset: from W-14h. 2026-08-30 (date-only) may end as late as
+    # 2026-08-31T12:00Z (-12:00). They touch at 2026-09-01T02:00+01:00 (W-14h = 2026-08-31T12:00Z).
+    ("2026-09-01T01:59:59+01:00", True),
+    ("2026-09-01T02:00:00+01:00", False),
+    # A local date-time may be as early as W+12h; 2026-08-30 may start as early as 2026-08-29T10:00Z (+14:00).
+    ("2026-08-28T22:00:01-01:00", True),
+    ("2026-08-28T22:00:00-01:00", False),
+])
+def test_a_local_date_time_spans_its_wall_clock_in_every_offset(other, merged):
+    rows = [value(), pay("R1", "2026-08-30", "X00TZ", 2, "20.00"), pay("R2", other, "X00TZ", 2, "20.00")]
+    got = figures(run(rows)[0], P3)
+    assert len(got) == (1 if merged else 2), got
+
+
+def test_a_copy_inside_the_window_never_pulls_its_event_into_p1():
+    # The loss is dated after the P1 cutoff (2026-10-31T23:59:59Z); its date-only copy reads as 2026-10-31 00:00Z.
+    rows = [loss("L1", "2026-11-01T02:00:00Z", "X00W", 2), loss("L1-K", "2026-10-31", "X00W", 2)]
+    assert figures(run(rows)[0], P1) == {}
+    assert figures(run(rows[:1] + [dict(rows[1], date="2026-10-28")])[0], P1) == {"X00W": None}
+
+
+def test_a_copy_inside_the_window_never_pulls_its_refund_into_p2():
+    # The refund is dated after the P2 cutoff (2026-10-16T23:59:59Z); its date-only copy reads as 2026-10-16 00:00Z.
+    rows = [refund("D1", "2026-10-17T02:00:00Z", O1, "RT-SKU", 1, "30.00"),
+            refund("D1-K", "2026-10-16", O1, "RT-SKU", 1, "30.00")]
+    assert figures(run(rows)[0], P2) == {}
+
+
+def test_a_reversal_of_every_unit_and_all_the_money_is_consistent():
+    # R1 fully reversed, exactly: no unit kept, so it documents no amount per unit; R2's $10.00 prices the 2 left.
+    rows = [loss("L", "2026-07-01T10:00:00Z", "X1", 3), pay("R1", "2026-07-05T10:00:00Z", "X1", 2, "20.00"),
+            pay("V1", "2026-07-15T10:00:00Z", "X1", 2, "20.00", of="R1"),
+            pay("R2", "2026-07-06T10:00:00Z", "X1", 1, "10.00")]
+    findings, cov = run(rows)
+    assert figures(findings, P1) == {"X1": Decimal("20.00")}
+    assert "reversal_exceeds_original" not in left_out(cov)
+
+
+def test_a_reversal_of_every_inventory_unit_is_consistent():
+    rows = [loss("L", "2026-07-01T10:00:00Z", "X1", 3), pay("R1", "2026-07-05T10:00:00Z", "X1", 1, "10.00", inv=1),
+            pay("V1", "2026-07-15T10:00:00Z", "X1", 0, "0.00", inv=1, of="R1")]
+    assert figures(run(rows)[0], P1) == {"X1": Decimal("20.00")}
+
+
+def test_a_reversal_in_another_currency_is_never_judged_inconsistent_by_its_amount():
+    # 50.00 CAD against $18.00: amounts in two currencies are not compared. Units are netted (1 kept), money unknown.
+    rows = [loss("L", "2026-07-01T10:00:00Z", "X1", 3), pay("R1", "2026-07-05T10:00:00Z", "X1", 2, "18.00"),
+            pay("V1", "2026-07-15T10:00:00Z", "X1", 1, "50.00", of="R1", cur="CAD")]
+    findings, cov = run(rows)
+    assert left_out(cov)["reversal_currency_differs"] == 1 and "reversal_exceeds_original" not in left_out(cov)
+    assert "2 units of FNSKU X1" in cause(findings, P1, "X1") and figures(findings, P1) == {"X1": None}
+
+
+def test_an_inventory_only_payment_with_unknown_money_never_withholds_p1():
+    # No cash unit was paid, so its money cannot be the lowest amount per unit: R2's $10.00 prices the 2 units left.
+    rows = [loss("L", "2026-07-01T10:00:00Z", "X1", 4), pay("R1", "2026-07-05T10:00:00Z", "X1", 0, "0.00", inv=1),
+            pay("V1", "2026-07-15T10:00:00Z", "X1", 0, "0.00", inv=2, of="R1"),
+            pay("R2", "2026-07-06T10:00:00Z", "X1", 1, "10.00")]
+    findings, cov = run(rows)
+    assert figures(findings, P1) == {"X1": Decimal("20.00")}
+    assert left_out(cov)["reversal_exceeds_original"] == 1
+
+
+def test_every_copy_of_a_payment_subtracts_under_its_own_order():
+    # The copy with no order id comes first (lowest record id); the copy naming the order still settles its refund.
+    rows = [refund("D1", "2026-07-10T10:00:00Z", O1, "RT-SKU", 2, "40.00"),
+            pay("R1", "2026-07-12T10:00:00Z", "X1", 2, "20.00"),
+            pay("R1-K", "2026-07-12T10:00:00Z", "X1", 2, "20.00", order=O1)]
+    assert figures(run(rows)[0], P2) == {}
