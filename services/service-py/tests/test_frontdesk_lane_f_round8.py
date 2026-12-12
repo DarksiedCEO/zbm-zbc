@@ -30,7 +30,7 @@ import frontdesk
 import frontdesk_calls
 from frontdesk import FrontDesk, FrontDeskError
 from frontdesk_fakes import DedupingProvider
-from test_frontdesk_lane_f_send_contract import CLIENT, FROM, NUM, World, caller
+from test_frontdesk_lane_f_send_contract import CLIENT, FROM, NUM, VClock, World, caller
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 # the 7 spellings of client-a / +13105550142 the red team used (fmt_probe.py); the last is the canonical form
@@ -581,3 +581,128 @@ def test_end_to_end_both_highs_through_the_service_routes(tmp_path):
     assert (r2.decision, r2.reason) == ("block", "opt_out_arriving")
     assert h.ok(missed(h, "mc-2", number=other), 201)["action"] == "do_not_send"
     assert sent(h) == []
+
+
+# =================================================================== mutation follow-ups (round 8)
+def test_a_consent_key_refuses_an_unreadable_client_as_well_as_a_respelled_one():
+    for bad in ("client a", "clíent-a", ""):
+        with pytest.raises(ValueError):
+            frontdesk.ConsentKey(bad, NUM)
+    with pytest.raises(ValueError):
+        frontdesk.ConsentKey(CLIENT, "not a number")
+
+
+def test_a_consent_index_behaves_as_a_dict_for_keys_only():
+    idx = frontdesk._KeyIndex()
+    k = frontdesk.consent_key(CLIENT, NUM)
+    idx[k] = 5
+    assert k in idx and idx[k] == 5 and idx.get(k) == 5 and idx.setdefault(k, 9) == 5
+    assert idx.pop(k) == 5 and idx.pop(k, "gone") == "gone" and k not in idx
+    idx[k] = 1
+    del idx[k]
+    assert dict(idx) == {}
+
+
+def _legacy_world(tmp_path, records) -> World:
+    """A data directory whose log holds records older code wrote (raw spellings), then a start that rebuilds."""
+    w = World(tmp_path, DedupingProvider())
+    for kind, rid, data in records:
+        w.fd.log.append(kind, rid, int(w.clock.now().timestamp()), data)
+    w.start()
+    return w
+
+
+def test_a_legacy_send_decision_in_a_raw_spelling_counts_for_the_person(tmp_path):
+    """Older code filed send records under the caller's raw spelling: they are read canonically (a text counted and a
+    stamp held for the person)."""
+    future = int(VClock().now().timestamp()) + 3600
+    w = _legacy_world(tmp_path, [("send_decision", "old-1", {
+        "send_id": "old-1", "client_id": "Client-A", "number": "(310) 555-0142", "message_class": "informational",
+        "purpose": "p", "decision": "allow", "reason": None, "evidence": [], "t": future, "text_sha256": "0" * 64})])
+    out = _stop(w, "e1")
+    rec = [r for r in w.fd.log.records() if r["kind"] == "consent"][-1]
+    assert rec["data"]["stamped_t"] == future                   # never stamped before the legacy send
+    assert out["informational_send_now"]["decision"] == "block"
+    assert w.fd.send(CLIENT, NUM, "informational", "x", "old-1", FROM, "p").result.startswith("duplicate:")
+
+
+def test_a_legacy_allowed_send_in_a_raw_spelling_counts_as_a_recent_text(tmp_path):
+    now = int(VClock().now().timestamp())
+    w = _legacy_world(tmp_path, [("send_decision", "old-2", {
+        "send_id": "old-2", "client_id": " client-a", "number": "310-555-0142", "message_class": "informational",
+        "purpose": "p", "decision": "allow", "reason": None, "evidence": [], "t": now, "text_sha256": "0" * 64})])
+    out = w.fd.missed_call("voice_gateway", dict(caller(), client_id=CLIENT, missed_call_id="mc-r"),
+                           w.cd.config(CLIENT))
+    assert (out["action"], out["reason"]) == ("do_not_send", "texted_within_5_minutes") and w.provider.deliveries == []
+
+
+def test_a_consent_record_with_no_readable_person_closes_the_log(tmp_path):
+    w = _legacy_world(tmp_path, [("consent", "bad-1", {
+        "event": {"kind": "inbound_sms", "t": 1, "client_id": CLIENT, "number": "garbage", "text": "STOP"},
+        "event_id": "bad-1", "actor": "sms_gateway", "received_t": 1})])
+    assert w.fd.closed is True
+    r = _send(w)
+    assert (r.decision, r.reason) == ("block", "store_closed")
+
+
+def test_a_legacy_sent_result_in_a_raw_spelling_counts_as_a_recent_text(tmp_path):
+    now = int(VClock().now().timestamp())
+    for result, action in (("sent", "do_not_send"), ("failed", "sent")):
+        w = _legacy_world(tmp_path / result, [("send_result", "old-3", {
+            "send_id": "old-3", "client_id": "Client-A", "number": "13105550142", "result": result, "t": now})])
+        out = w.fd.missed_call("voice_gateway", dict(caller(), client_id=CLIENT, missed_call_id="mc-s"),
+                               w.cd.config(CLIENT))
+        assert out["action"] == action, result
+
+
+@pytest.mark.parametrize("kind, actor, extra", [
+    ("carrier_opt_out", "sms_gateway", {}), ("number_reassigned", "compliance_38", {}),
+    ("staff_review", "dashboard", {"reviewer": "Reviewer One", "ruling": "opt_out"})])
+def test_a_newer_carrier_reassignment_or_reviewer_opt_out_clears_an_unfiled_stop(tmp_path, kind, actor, extra):
+    w = World(tmp_path, DedupingProvider())
+    _unfiled_stop(w, "e3")
+    w.clock.advance(5)
+    w.fd.record_event(actor, dict({"event_id": "k-1", "kind": kind, "client_id": CLIENT, "number": NUM}, **extra))
+    assert w.fd.status()["opt_outs_unfiled"] == 0 and not w.fd.opt_out_arriving(CLIENT, NUM)
+    assert w.fd.blocked(CLIENT, NUM)
+
+
+def test_the_decision_refuses_a_raw_key_even_with_the_log_closed(tmp_path):
+    w = World(tmp_path, DedupingProvider())
+    w.fd.log.close("test")
+    with pytest.raises(TypeError, match="ConsentKey"):
+        w.fd._decide((CLIENT, NUM), "informational", "probe", 0)
+
+
+def test_a_conflicting_opt_out_keeps_its_derived_id_format(tmp_path):
+    """The derived id of an opt-out under a reused id hashes its fields with sorted keys (records already on file
+    use it): the same event re-delivered lands on the same record."""
+    import hashlib
+    import json
+    w = World(tmp_path, DedupingProvider())
+    _stop(w, "e1", "hello there")                               # e1 is held by another event
+    out = _stop(w, "e1")
+    fields = {"actor": "sms_gateway", "event": {"kind": "inbound_sms", "client_id": CLIENT, "number": NUM,
+                                                 "text": "STOP"}}
+    want = "e1#conflict-" + hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
+    assert out["record_id"] == want
+    assert _stop(w, "e1")["duplicate"] is True
+
+
+@pytest.mark.parametrize("send_id, key", [(None, None), (7, None), ("ok-1", 7), ("ok-1", b"k")])
+def test_a_send_id_or_key_that_is_not_text_is_refused(tmp_path, send_id, key):
+    w = World(tmp_path, DedupingProvider())
+    with pytest.raises(FrontDeskError) as e:
+        w.fd.send(CLIENT, NUM, "informational", "hi", send_id, FROM, "p", idempotency_key=key)
+    assert (e.value.status, e.value.code) == (422, "FD_ID_RESERVED")
+    assert w.provider.submits == []
+
+
+@pytest.mark.parametrize("first, second", [(NUM, NUM), ("not a number", "not a number")])
+def test_a_missed_call_redelivered_for_another_client_is_refused(tmp_path, first, second):
+    w = World(tmp_path, DedupingProvider())
+    body = dict(caller(), missed_call_id="mc-c")
+    w.fd.missed_call("voice_gateway", dict(body, caller_id=first, client_id=CLIENT), w.cd.config(CLIENT))
+    with pytest.raises(FrontDeskError) as e:
+        w.fd.missed_call("voice_gateway", dict(body, caller_id=second, client_id="client-b"), w.cd.config(CLIENT))
+    assert (e.value.status, e.value.code) == (409, "FD_TEXTBACK_ID_TAKEN")

@@ -195,8 +195,9 @@ class _KeyIndex(dict):
 
 
 # Every FrontDesk method that reads or writes consent state, and the indexes it lives in. Each takes a ConsentKey as
-# its first argument (a raw value raises TypeError); tests/test_frontdesk_lane_f_round8.py checks the signatures, the
-# run-time refusal and every call site in src (AST).
+# its first argument; a raw value raises TypeError, from ``_need_key`` (key_lock, _decide) or from the _KeyIndex the
+# method reads first (every other one). tests/test_frontdesk_lane_f_round8.py checks the signatures, the run-time
+# refusal and every call site in src, routes, api and the replay devtool (AST).
 CONSENT_STORE_FUNCS = ("key_lock", "stamp", "_arriving", "_marked", "_receipt_order", "_mark_unfiled",
                        "_clear_unfiled", "_history", "_decide", "_state", "_count_text", "_since_last_text")
 CONSENT_INDEXES = ("_events", "_watermark", "_texts", "_pending", "_arriving_n", "_unfiled")
@@ -386,7 +387,7 @@ class FrontDesk:
             listener(rec)
 
     def _count_text(self, key: ConsentKey, send_id: str, t: int) -> None:
-        texts = self._texts.setdefault(_need_key(key), {})
+        texts = self._texts.setdefault(key, {})
         texts[send_id] = max(texts.get(send_id, t), t)
 
     def _append(self, kind: str, rid: str, data: dict, at: Optional[int] = None):
@@ -403,10 +404,9 @@ class FrontDesk:
     def stamp(self, key: ConsentKey) -> int:
         """The time to stamp a receipt or a send for this person: the clock, never earlier than the latest stamp
         already on file for them."""
-        _need_key(key)
         now = epoch(self.clock.now())
         with self._lock:
-            return max(now, self._watermark.get(key, now))
+            return max(now, self._watermark.get(key, now))         # a _KeyIndex: a raw key raises TypeError
 
     def key_lock(self, key: ConsentKey):
         """The lock (a context manager) that serialises every check, send decision, text-back decision and consent
@@ -450,7 +450,7 @@ class FrontDesk:
             with self.key_lock(key):
                 if kind != "opt_in":
                     event["t"] = data["stamped_t"] = self.stamp(key)
-                order = self._receipt_order(key, body["event_id"]) if suppressive else 0
+                order = self._receipt_order(key, body["event_id"]) if suppressive else None
                 try:
                     out = self._store_event(body["event_id"], event, data)
                 except BaseException:
@@ -471,7 +471,6 @@ class FrontDesk:
     @contextmanager
     def _arriving(self, key: ConsentKey) -> Iterator[None]:
         """Mark an opt-out for ``key`` as arriving for the duration (counted, so overlapping ones nest)."""
-        _need_key(key)
         with self._arriving_mu:
             self._arriving_n[key] = self._arriving_n.get(key, 0) + 1
         try:
@@ -486,7 +485,6 @@ class FrontDesk:
 
     def _marked(self, key: ConsentKey) -> bool:
         """True while an opt-out for ``key`` is being filed, or one could not be filed (fail closed)."""
-        _need_key(key)
         with self._arriving_mu:
             return key in self._arriving_n or bool(self._unfiled.get(key))
 
@@ -502,7 +500,6 @@ class FrontDesk:
     def _receipt_order(self, key: ConsentKey, event_id: str) -> int:
         """The receipt order of an opt-out being filed (caller holds the person's lock): an event id already unfiled
         for ``key`` keeps the place it was first received in; any other event is the newest."""
-        _need_key(key)
         with self._arriving_mu:
             held = (self._unfiled.get(key) or {}).get(event_id)
             if held is not None:
@@ -512,7 +509,6 @@ class FrontDesk:
 
     def _mark_unfiled(self, key: ConsentKey, event_id: str, order: int, fields: str) -> None:
         """An opt-out for ``key`` could not be filed: remember which one (fail closed until ``_clear_unfiled``)."""
-        _need_key(key)
         with self._arriving_mu:
             self._unfiled.setdefault(key, {})[event_id] = (order, fields)
 
@@ -520,13 +516,13 @@ class FrontDesk:
         """A suppressive event for ``key`` was just filed (never a duplicate). Its own unfiled entry goes when the same
         event (same id and fields) is now on file; every entry goes when it is an opt-out no review can clear and it is
         at least as new as the newest unfiled one. Anything else clears nothing."""
-        _need_key(key)
         with self._arriving_mu:
             entries = self._unfiled.get(key)
             if not entries:
                 return
             newest = max(o for o, _f in entries.values())
-            if entries.get(event_id, (0, None))[1] == fields:
+            own = entries.get(event_id)
+            if own is not None and own[1] == fields:
                 del entries[event_id]
             if definitive and order >= newest:
                 entries.clear()
@@ -607,14 +603,11 @@ class FrontDesk:
 
     @staticmethod
     def _definitive(event: dict) -> bool:
-        """A STOP on file: a carrier opt-out, a reassignment, a reviewer's opt_out ruling, or a reply read as
-        ``opted_out``. A reply held for a person (``unrecognised_reply``, which a review clears) or a likely opt-out
-        (``possible_opt_out``) is not: it never clears another event's unfiled mark (fail closed)."""
-        if event["kind"] in SUPPRESSIVE:
-            return True
-        if event["kind"] == "inbound_sms":
-            return ck.opt_out_reading(event["text"]) == "opted_out"
-        return event["kind"] == "staff_review" and event.get("ruling") == "opt_out"
+        """For a suppressive event (``_suppressive``, the only caller's precondition): is it a STOP on file? A carrier
+        opt-out, a reassignment and a reviewer's opt_out ruling are; a reply is only when read as ``opted_out``. A reply
+        held for a person (``unrecognised_reply``, which a review clears) or a likely opt-out (``possible_opt_out``) is
+        not: it never clears another event's unfiled mark (fail closed)."""
+        return event["kind"] != "inbound_sms" or ck.opt_out_reading(event["text"]) == "opted_out"
 
     @staticmethod
     def _suppressive(event: dict) -> bool:
@@ -643,7 +636,6 @@ class FrontDesk:
     # ------------------------------------------------------------------ the one consent check
     def _history(self, key: ConsentKey) -> list:
         """The person's consent events on file, oldest first, as (record id, event) pairs (a copy)."""
-        _need_key(key)
         with self._lock:
             return list(self._events.get(key, ()))
 
@@ -1057,7 +1049,6 @@ class FrontDesk:
                 or (self._send_outcome(i) in ("unknown",) and dedupes and i in self._dispatched)))
 
     def _since_last_text(self, key: ConsentKey, now: int, exclude: frozenset[str] = frozenset()) -> Optional[int]:
-        _need_key(key)
         with self._lock:
             times = [t for sid, t in self._texts.get(key, {}).items() if sid not in exclude]
         return None if not times else max(0, now - max(times))
@@ -1103,28 +1094,14 @@ class FrontDesk:
             # unchanged), and the rest still run
             try:
                 body = dict(d["call"], client_id=d["client_id"], missed_call_id=d["missed_call_id"])
-                key = _record_key(d)
-                with self._lock:
-                    if key is not None:
-                        self._pending.pop(key, None)
                 out.append(self._textback_attempt(d["client_id"], d["missed_call_id"], body,
                                                   configs(d["client_id"]), d["attempt"] + 1,
                                                   d.get("transfer_case_id")))
             except FrontDeskError as exc:
-                self._repend(d)
                 errors.append({"missed_call_id": d["missed_call_id"], "code": exc.code})
             except Exception:
-                self._repend(d)
                 errors.append({"missed_call_id": d["missed_call_id"], "code": "FD_INTERNAL_ERROR"})
         return {"retried": len(out), "results": out, "errors": errors}
-
-    def _repend(self, d: dict) -> None:
-        """Put back the pending mark of a deferred text-back whose retry failed (its defer record is still the
-        latest on file, so it stays due)."""
-        with self._lock:
-            key = _record_key(d)
-            if key is not None and self._textbacks.get(d["missed_call_id"]) is d:
-                self._pending.setdefault(key, d["missed_call_id"])
 
     def _unfiled_count(self) -> int:
         """How many opt-out events are not on file (fail-closed marks held in memory)."""
