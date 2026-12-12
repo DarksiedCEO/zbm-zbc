@@ -627,6 +627,13 @@ class TestEndToEnd(TmpCase):
         self.assertEqual(rep["checks"]["mutation"]["modules"], {})
         self.assertEqual(rep["checks"]["mutation"]["status"], "pass")
 
+    def test_changed_lines_without_mutants_are_incomplete(self):
+        fx = self.fixture(fakemut={"statuses": {}})
+        code, rep = fx.run("--only", "mutation")
+        self.assertEqual(mut(rep)["status"], "no-mutants")
+        self.assertIn(f"{CALC}: changed lines but no mutant on them (mutation did not test this change)",
+                      rep["incomplete_reasons"])
+
     def test_non_python_file_under_src_is_incomplete(self):
         fx = self.fixture(head={"services/demo-py/src/rates.json": "{}"})
         code, rep = fx.run("--only", "mutation")
@@ -989,6 +996,30 @@ class TestLint(TmpCase):
         code, rep = fx.run("--only", "lint")
         self.assertEqual([rep["checks"]["lint"][k]["status"] for k in ("ruff", "code_harness", "gitleaks")],
                          ["pass"] * 3)
+
+    def test_code_harness_trust_inputs(self):
+        trust = '{"approvers": ["a@example.com"]}\n'
+        fx = self.fixture()
+        git(fx.repo, "checkout", "-q", "--orphan", "harness-pin")
+        pin = fx.commit({"devtools/modern_code_check.py": FAKE_CODE_HARNESS, "devtools/trust.json": trust}, "pin")
+        git(fx.repo, "checkout", "-q", "-f", "claude/rr-demo-1-20261211")
+        self.pin(CODE_HARNESS_COMMIT=pin, CODE_HARNESS_TRUST_INPUTS=("trust.json",),
+                 CODE_HARNESS_FILES={"modern_code_check.py": sha(FAKE_CODE_HARNESS), "trust.json": sha(trust)})
+        _, rep = fx.run("--only", "lint")
+        self.assertEqual(rep["checks"]["lint"]["code_harness"]["status"], "pass")   # absent: pinned copy installed
+        fx.amend_head({"devtools/trust.json": trust})
+        _, rep = fx.run("--only", "lint")
+        self.assertEqual(rep["checks"]["lint"]["code_harness"]["status"], "pass")   # identical
+        fx.amend_head({"devtools/trust.json": '{"approvers": ["self@example.com"]}\n'})
+        code, rep = fx.run("--only", "lint")
+        self.assertEqual(rep["checks"]["lint"]["code_harness"],
+                         {"status": "fail", "detail": "devtools/trust.json differs from the pinned harness copy"})
+        self.assertTrue(code & pf.EXIT_BITS["lint"])
+        (fx.repo / "devtools/trust.json").unlink()
+        os.symlink("../README.md", fx.repo / "devtools/trust.json")
+        fx.amend_head({})
+        _, rep = fx.run("--only", "lint")
+        self.assertEqual(rep["checks"]["lint"]["code_harness"]["detail"], "devtools/trust.json is a symlink")
 
     def test_missing_pinned_tool_is_incomplete(self):
         fx = self.fixture()

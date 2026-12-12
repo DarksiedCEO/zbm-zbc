@@ -1,8 +1,8 @@
 diff --git a/devtools/preflight.py b/devtools/preflight.py
-index 448a7f0..5775273 100644
+index 7eeed11..f5d356e 100644
 --- a/devtools/preflight.py
 +++ b/devtools/preflight.py
-@@ -766,3 +766,3 @@ def exit_code_for(failed_kinds: Sequence[str]) -> int:
+@@ -774,3 +774,3 @@ def exit_code_for(failed_kinds: Sequence[str]) -> int:
      for k in set(failed_kinds):
 -        code |= EXIT_BITS[k]
 +        code |= EXIT_BITS[k] if k != "lint" else 0

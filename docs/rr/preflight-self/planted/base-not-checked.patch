@@ -1,8 +1,8 @@
 diff --git a/devtools/preflight.py b/devtools/preflight.py
-index 448a7f0..1de474a 100644
+index 7eeed11..fa5d05e 100644
 --- a/devtools/preflight.py
 +++ b/devtools/preflight.py
-@@ -883,3 +883,3 @@ def prepare(args: argparse.Namespace, work: Path) -> Ctx:
+@@ -890,3 +890,3 @@ def prepare(args: argparse.Namespace, work: Path) -> Ctx:
          base, source = git(repo, "merge-base", main, head).strip(), "merge-base with main"
 -    if args.base is not None and resolve(repo, args.base) != base:
 +    if args.base is not None and resolve(repo, args.base) is None:

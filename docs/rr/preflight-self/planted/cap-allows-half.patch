@@ -1,8 +1,8 @@
 diff --git a/devtools/preflight.py b/devtools/preflight.py
-index 448a7f0..9c9f2db 100644
+index 7eeed11..07646de 100644
 --- a/devtools/preflight.py
 +++ b/devtools/preflight.py
-@@ -752,3 +752,3 @@ def score_module(report: dict, harness_exit: int, bar: float) -> dict:
+@@ -760,3 +760,3 @@ def score_module(report: dict, harness_exit: int, bar: float) -> dict:
          reasons.append("every mutant on the changed lines is listed as equivalent")
 -    if c["equivalent"] and c["equivalent"] * 2 >= c["equivalent"] + c["survived"]:
 +    if c["equivalent"] and c["equivalent"] * 2 > c["equivalent"] + c["survived"]:
