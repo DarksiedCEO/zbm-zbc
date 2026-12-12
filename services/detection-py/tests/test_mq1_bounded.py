@@ -249,3 +249,11 @@ def test_the_fast_path_never_skips_a_number_the_exact_check_refuses():
             assert zm._SUSPECT_TEXT.search(text) and zm._SUSPECT_TEXT.search(text).group() == tok, tok
             with pytest.raises(zm.InexactNumberError):
                 zm.refuse_inexact_json_numbers(text)
+
+
+def test_the_gap_scan_stops_at_an_unterminated_string_and_reads_the_last_gap():
+    f = zm._suspects_outside_strings
+    assert f(b'1.5e5 "abc 2.5e5', zm._SUSPECT_BYTES, b'"', b" ", 9) == [b"1.5e5"]
+    assert f(b'"a" 1.5e5 "b" 2.5e5', zm._SUSPECT_BYTES, b'"', b" ", 9) == [b"1.5e5", b"2.5e5"]
+    assert f('"1.5e5"', zm._SUSPECT_TEXT, '"', " ", 9) == []
+    assert f('2.5e5', zm._SUSPECT_TEXT, '"', " ", 9) == ["2.5e5"]

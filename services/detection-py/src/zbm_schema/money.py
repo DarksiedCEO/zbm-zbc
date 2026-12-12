@@ -258,7 +258,8 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 #   string delimiter, so quote parity (a C count over the gap since the previous match) says whether a token is
 #   inside a string. That in-place scan is used only for a body with more than _FEW_QUOTES quotes and more quotes
 #   than digits; any other body (or one with more than _PARITY_SCAN_FACTOR x (max_suspect + 1) suspect matches,
-#   inside strings or not) has its strings removed with one C split on quotes and the rest scanned instead.
+#   inside strings or not) is scanned only between its strings: in place between quote positions found with
+#   bytes.find when it has at most _FEW_QUOTES quotes, else after one C split on quotes and join.
 #
 #   At most `max_suspect` suspect tokens outside strings are accepted (the most a LEGAL body can hold, from the
 #   schema: api.MAX_SUSPECT_NUMBERS = 1,000 orders x (10 percent_off + 1 commission_rate_percent) = 11,000); one
@@ -336,12 +337,19 @@ def _suspects_outside_strings(raw, pattern, quote, space, max_suspect: int) -> l
                     return found
         else:
             return found
-    pieces = raw.split(quote)[0::2]                     # the text between strings, in C
-    if len(pieces) > _FEW_QUOTES:
-        pieces = [space.join(pieces)]                   # many pieces: one C join, not a Python loop per piece
+    if raw.count(quote) > _FEW_QUOTES:                  # many strings: remove them all with one C split + join
+        text = space.join(raw.split(quote)[0::2])
+        spans = [(0, len(text))]
+    else:                                               # few strings: scan the gaps between them in place, no copy
+        text, spans, start = raw, [], 0
+        while start >= 0:
+            open_at = raw.find(quote, start)
+            spans.append((start, len(raw) if open_at < 0 else open_at))
+            close_at = -1 if open_at < 0 else raw.find(quote, open_at + 1)
+            start = -1 if close_at < 0 else close_at + 1  # no closing quote: not JSON, nothing after it counts
     found = []
-    for piece in pieces:
-        found.extend(m.group() for m in islice(pattern.finditer(piece), max_suspect + 1 - len(found)))
+    for lo, hi in spans:
+        found.extend(m.group() for m in islice(pattern.finditer(text, lo, hi), max_suspect + 1 - len(found)))
         if len(found) > max_suspect:
             break
     return found
