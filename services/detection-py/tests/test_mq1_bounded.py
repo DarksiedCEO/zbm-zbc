@@ -96,14 +96,15 @@ def test_a_body_at_the_cap_is_accepted_and_one_more_is_refused_http(client):
 
 
 def test_a_legal_max_batch_whose_every_rate_is_suspect_is_accepted():
-    order = {"order_id": "o-%d", "customer_id": "c-1", "placed_at": "2026-12-01T00:00:00Z", "status": "paid",
+    order = {"order_id": "o-__N__", "customer_id": "c-1", "placed_at": "2026-12-01T00:00:00Z", "status": "paid",
              "line_items": [{"sku": "A", "unit_price_usd": "100.00", "quantity": 1}],
              "discounts": [{"code": "D%d" % k, "percent_off": "__R__"} for k in range(10)],
              "affiliate": {"affiliate_id": "a1", "commission_rate_percent": "__R__",
                            "click_timestamp": "2026-11-30T00:00:00Z", "order_timestamp": "2026-12-01T00:00:00Z",
                            "attribution_window_hours": 48},
              "source_platform": "shopify"}
-    text = json.dumps({"client_id": "acme", "orders": [order] * 1000}).replace('"__R__"', EXACT_SUSPECT)
+    one = json.dumps(order).replace('"__R__"', EXACT_SUSPECT)
+    text = '{"client_id": "acme", "orders": [%s]}' % ", ".join(one.replace("__N__", str(n)) for n in range(1000))
     assert text.count(EXACT_SUSPECT) == 11_000
     req = api.OrdersRequest.model_validate_json(text)      # the schema admits it ...
     assert req.orders[999].discounts[9].percent_off == 0.1 + 0.2

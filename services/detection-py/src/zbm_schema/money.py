@@ -48,10 +48,11 @@ Input rules (`to_money`):
 
 from __future__ import annotations
 
-import json
+import json  # noqa: F401  (kept: tests patch zm.json.loads to prove the body is never re-parsed)
 import math
 import re
 from contextlib import contextmanager
+from itertools import islice
 from decimal import (
     ROUND_HALF_UP,
     Context,
@@ -64,6 +65,7 @@ from decimal import (
 from typing import Annotated, Any, Iterator
 
 from pydantic import BeforeValidator, Field, PlainSerializer, ValidationInfo
+from pydantic_core import from_json
 
 CENT = Decimal("0.01")
 HUNDRED = Decimal(100)
@@ -239,16 +241,43 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 # rate field is bounded to [0, 100].
 # ---------------------------------------------------------------------------
 
-# Prefilter, never a false negative: a JSON float token with at most 15
-# digits and no exponent always round-trips through a double (DBL_DIG = 15),
-# so only a 16+-digit run or an exponent can be cut. Hits inside strings are
-# harmless: the full check below parses the JSON and looks at numbers only.
-_SUSPECT_NUMBER_TEXT = re.compile(r"[0-9](?:\.?[0-9]){15}|(?<![A-Za-z0-9_.])-?[0-9]+(?:\.[0-9]+)?[eE]")
-_SUSPECT_NUMBER_BYTES = re.compile(_SUSPECT_NUMBER_TEXT.pattern.encode("ascii"))
+# Bounded work (money lane round 4, rt-siphon p64). The old check re-parsed the whole body with json.loads and a
+# Python callback per float: a 36 MB body of 1.9M floats took ~1.2-4.5 s against ~0.1-0.4 s for the model parse.
+# Now the raw text is scanned with C-level `re` and bytes methods only, and Python touches only SUSPECT tokens:
+#
+#   A suspect token is a JSON float (it has a fraction or an exponent; integers are never checked) that has an
+#   exponent or 16+ digits. A float with at most 15 digits and no exponent always round-trips through a double
+#   (DBL_DIG = 15), so only a suspect token can be cut. `_SUSPECT` matches exactly the suspect tokens, from the
+#   token's first character: the first character is matched first (so `re` can skip ahead by character class) and
+#   a fixed-width lookbehind refuses a start inside a token, so the scan is linear even for a 30 MB number.
+#
+#   Strings never hide numbers and never count: escapes are neutralised with two bytes.replace calls (`\\` pairs
+#   first, left to right as a JSON decoder pairs them, then every remaining `\"`), after which every `"` is a real
+#   string delimiter, so quote parity says whether a token is inside a string.
+#
+#   At most `max_suspect` suspect tokens outside strings are accepted (the most a LEGAL body can hold, from the
+#   schema: api.MAX_SUSPECT_NUMBERS = 1,000 orders x (10 percent_off + 1 commission_rate_percent) = 11,000); one
+#   more is refused (SuspectNumberLimitError, a coded 422) before any of them is checked, so the exact check runs on
+#   at most `max_suspect` tokens.
+_SUSPECT_BODY = r"[0-9]*+(?:\.[0-9]++(?:[eE][+\-]?[0-9]++|(?<=[0-9.]{17}))|[eE][+\-]?[0-9]++)"
+_SUSPECT_TEXT = re.compile(r"(?:-(?<![0-9.eE+\-]-)[0-9]|[0-9](?<![0-9.eE+\-][0-9]))" + _SUSPECT_BODY)
+_SUSPECT_BYTES = re.compile(_SUSPECT_TEXT.pattern.encode("ascii"))
+
+# The most suspect numbers a legal request body holds (see api.MAX_SUSPECT_NUMBERS, which is derived from the
+# schema with request_limits.max_float_values and pinned equal to this by tests/test_mq1_bounded.py).
+DEFAULT_MAX_SUSPECT_NUMBERS = 11_000
 
 
 class InexactNumberError(ValueError):
     """A JSON number a binary double cannot hold exactly (it would be silently cut)."""
+
+    code = "value_error"
+
+
+class SuspectNumberLimitError(InexactNumberError):
+    """More suspect JSON numbers than any legal request body holds; refused before checking any of them."""
+
+    code = "suspect_number_limit"
 
 
 def _exact_json_float(token: str) -> float:
@@ -259,23 +288,49 @@ def _exact_json_float(token: str) -> float:
     return value
 
 
-def refuse_inexact_json_numbers(raw: Any) -> None:
-    """Raise InexactNumberError if the JSON text `raw` (str or bytes) holds a
-    number a double cannot hold exactly. Text that is not JSON is left to the
-    model's own parser (which gives its own, clearer error)."""
+def _outside_strings(raw, quote, backslash, space):
+    """`raw` with every JSON string removed (escape-aware); numbers outside strings keep their text."""
+    if backslash in raw:
+        raw = raw.replace(backslash + backslash, raw[:0]).replace(backslash + quote, raw[:0])
+    return space.join(raw.split(quote)[0::2])
+
+
+def _is_json(raw) -> bool:
+    try:
+        from_json(raw, allow_inf_nan=True)  # pydantic's own parser, at its most permissive: what the model reads
+    except ValueError:
+        return False
+    return True
+
+
+def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT_NUMBERS,
+                                known_json: bool = False) -> None:
+    """Raise InexactNumberError if the JSON text `raw` (str or bytes) holds, outside strings, a number a double
+    cannot hold exactly, or SuspectNumberLimitError if it holds more than `max_suspect` suspect numbers (see
+    above). Text that is not JSON is left to the model's own parser (which gives its own, clearer error); pass
+    known_json=True when pydantic's parser has already accepted `raw`, to skip that confirmation."""
     if isinstance(raw, str):
-        if not _SUSPECT_NUMBER_TEXT.search(raw):
-            return
+        pattern, quote, backslash, space = _SUSPECT_TEXT, '"', "\\", " "
     elif isinstance(raw, (bytes, bytearray)):
-        if not _SUSPECT_NUMBER_BYTES.search(raw):
-            return
+        raw = bytes(raw)
+        pattern, quote, backslash, space = _SUSPECT_BYTES, b'"', b"\\", b" "
     else:
         return
+    if pattern.search(raw) is None:  # fast path: no suspect token anywhere, not even inside a string
+        return
+    text = _outside_strings(raw, quote, backslash, space)
+    suspects = list(islice(pattern.finditer(text), max_suspect + 1))
     try:
-        json.loads(raw, parse_float=_exact_json_float)
+        if len(suspects) > max_suspect:
+            raise SuspectNumberLimitError(
+                f"the body holds more than {max_suspect} numbers with an exponent or 16+ digits, more than any "
+                "valid request; refused without checking them")
+        for m in suspects:
+            token = m.group()
+            _exact_json_float(token if isinstance(token, str) else token.decode("ascii"))
     except InexactNumberError:
-        raise
-    except (ValueError, TypeError, RecursionError):
+        if known_json or _is_json(raw):
+            raise
         return
 
 

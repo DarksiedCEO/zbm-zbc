@@ -136,12 +136,13 @@ class ExactJsonNumbers(BaseModel):
 
     @classmethod
     def model_validate_json(cls, json_data: Any, **kwargs: Any):
+        result = super().model_validate_json(json_data, **kwargs)   # the model's own errors first (known JSON after)
         try:
-            refuse_inexact_json_numbers(json_data)
+            refuse_inexact_json_numbers(json_data, known_json=True)
         except InexactNumberError as e:
             raise ValidationError.from_exception_data(
                 cls.__name__, [{"type": "value_error", "loc": (), "input": None, "ctx": {"error": e}}]) from None
-        return super().model_validate_json(json_data, **kwargs)
+        return result
 
 
 class OrderLineItem(BaseModel):

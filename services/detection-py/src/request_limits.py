@@ -161,3 +161,23 @@ def body_limit_for(model: type[BaseModel]) -> int:
     """The route's body limit: the worst case plus HEADROOM, rounded up to
     a whole MiB."""
     return math.ceil(worst_case_json_bytes(model) * HEADROOM / MIB) * MIB
+
+
+def max_float_values(tp, meta: list | tuple = (), where: str = "") -> int:
+    """The most JSON float values a legal instance of `tp` holds: every float field at its list limits (money lane
+    round 4). It bounds MQ-1's exact-rate check (zbm_schema.money.refuse_inexact_json_numbers): a body with more
+    suspect numbers than this holds them outside any field the model keeps, so it is refused unchecked."""
+    meta = _flatten(meta)
+    origin = typing.get_origin(tp)
+    if origin is typing.Annotated:
+        base, *extra = typing.get_args(tp)
+        return max_float_values(base, [*meta, *extra], where)
+    if origin in (typing.Union, types.UnionType):
+        return max(max_float_values(a, meta, where) for a in typing.get_args(tp))
+    if origin is list:
+        (item,) = typing.get_args(tp)
+        return _max_len(meta, where) * max_float_values(item, (), f"{where}[]")
+    if isinstance(tp, type) and issubclass(tp, BaseModel):
+        return sum(max_float_values(f.annotation, f.metadata, f"{tp.__name__}.{name}")
+                   for name, f in tp.model_fields.items())
+    return 1 if tp is float else 0
