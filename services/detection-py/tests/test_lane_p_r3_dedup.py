@@ -170,3 +170,12 @@ def test_h03_a_zero_shortfall_is_never_a_finding_even_with_a_zero_minimum(on):
     body = payload(rows)
     body["rules"] = {"min_shortfall_usd": "0.00"}
     assert figures(http.post(ROUTE, json=body).json(), P3) == {"T-1": "0.01"}
+
+
+def test_o01_an_inventory_only_over_reversal_is_not_counted_as_cash_money_unknown(on):
+    # No cash was ever paid: P3 has nothing to compare, so only the over-reversal is counted (mutant 649 `> 0`).
+    rows = [paid("T-1", "X00R3M", 0, 1, "0.00"), paid("T-2", "X00R3M", 0, 2, "0.00", original="T-1"),
+            worth("v-1", "TST-A", "30.00")]
+    answer = post(rows)
+    assert figures(answer, P3) == {}
+    assert left_out(answer) == {"reversal_exceeds_original": 1}
