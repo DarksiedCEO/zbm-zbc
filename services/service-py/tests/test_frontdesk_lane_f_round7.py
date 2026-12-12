@@ -386,3 +386,34 @@ def test_a_hung_adapter_leaves_one_thread_per_send_until_it_returns(tmp_path):
     assert live() - base == 3                                            # exactly one per hung send, no more
     p.release.set()
     wait_until(lambda: live() == base, what="the hung adapter threads end once the adapter returns")
+
+
+# ------------------------------------------------------------------- the tick's yield is a signal, bounded
+def test_the_yield_returns_at_once_when_no_opt_out_is_arriving(tmp_path):
+    w = World(tmp_path, DedupingProvider())
+    t0 = time.monotonic()
+    assert w.fd.yield_to_opt_outs(1) is True
+    assert time.monotonic() - t0 < 0.5
+
+
+def test_the_yield_wakes_when_the_opt_out_is_filed_and_is_bounded(tmp_path):
+    w = World(tmp_path, DedupingProvider())
+    done, box = threading.Event(), {}
+    with w.fd._arriving(CLIENT, NUM):
+        threading.Thread(target=lambda: (box.update(r=w.fd.yield_to_opt_outs(5)), done.set()), daemon=True).start()
+        assert not done.wait(0.2)                                        # waits while the opt-out is arriving
+    assert done.wait(2) and box["r"] is True                             # woken by the signal, well before 5 s
+    with w.fd._arriving(CLIENT, NUM):
+        t0 = time.monotonic()
+        assert w.fd.yield_to_opt_outs(1) is False                        # never past its ceiling
+        assert 0.9 < time.monotonic() - t0 < 3
+
+
+def test_an_unfiled_opt_out_never_stalls_the_tick(tmp_path, monkeypatch):
+    w = World(tmp_path, DedupingProvider())
+    monkeypatch.setattr(w.fd, "_store_event", lambda *a: (_ for _ in ()).throw(FrontDeskError(503, "X")))
+    with pytest.raises(FrontDeskError):
+        w.event("stop-1", "STOP")
+    t0 = time.monotonic()
+    assert w.fd.yield_to_opt_outs(1) is True
+    assert time.monotonic() - t0 < 0.5

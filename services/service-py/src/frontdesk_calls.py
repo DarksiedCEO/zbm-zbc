@@ -45,7 +45,6 @@ Rules (fail closed):
 
 from __future__ import annotations
 
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -303,9 +302,7 @@ class CallDesk:
             late = sorted(c for c in self._open if past_deadline(now_us, self._transfers[c]))
         for case_id in late:
             # a lock is not fair: an opt-out being filed gets the front-desk lock before this transfer (bounded wait)
-            yield_until = time.monotonic() + OPT_OUT_YIELD_SECONDS
-            while self.fd.any_opt_out_arriving() and time.monotonic() < yield_until:
-                time.sleep(0.001)
+            self.fd.yield_to_opt_outs(OPT_OUT_YIELD_SECONDS)
             # the front-desk lock is taken per transfer (one outcome append, one fsync), never across the whole
             # list: a STOP waits on at most one of these, not on the tick (rt-splitsecond). Under it the transfer is
             # judged again from a fresh clock reading, the one that stamps its outcome (F-06)

@@ -223,6 +223,7 @@ class FrontDesk:
         # own leaf mutex, and read by the decision, the final check and the fence, which refuse while it is set. An
         # opt-out that could not be filed stays in ``_unfiled`` (fail closed) until one for the number is filed.
         self._arriving_mu = threading.Lock()              # leaf: never held while waiting for anything else
+        self._arriving_cv = threading.Condition(self._arriving_mu)   # signalled when no opt-out is arriving
         self._arriving_n: dict[tuple[str, str], int] = {}
         self._unfiled: set[tuple[str, str]] = set()
         # per (client, number): send id -> when it counts as a text (its allow decision, or its delivery)
@@ -384,6 +385,8 @@ class FrontDesk:
                 self._arriving_n[key] -= 1
                 if self._arriving_n[key] == 0:
                     del self._arriving_n[key]
+                if not self._arriving_n:
+                    self._arriving_cv.notify_all()
 
     def opt_out_arriving(self, client: str, number: str) -> bool:
         """True while an opt-out for the number is being filed, or one could not be filed (fail closed)."""
@@ -395,6 +398,12 @@ class FrontDesk:
         """True while any opt-out is being filed now (not counting unfiled ones): long loops yield to it."""
         with self._arriving_mu:
             return bool(self._arriving_n)
+
+    def yield_to_opt_outs(self, timeout: int) -> bool:
+        """Wait (at most ``timeout`` seconds, on a signal, no polling) until no opt-out is being filed; True when
+        none is. Called with no other lock held, so the opt-out gets the locks it needs first."""
+        with self._arriving_cv:
+            return self._arriving_cv.wait_for(lambda: not self._arriving_n, timeout)
 
     @staticmethod
     def _client(raw: str) -> str:

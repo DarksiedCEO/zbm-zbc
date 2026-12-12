@@ -83,11 +83,15 @@ The steps of one send, and the record that is on file after each:
   lock, a STOP (any opt-out) marks its (client, number) as "opt-out arriving" (an in-memory mark under its own leaf
   mutex); while the mark is set the decision blocks (`opt_out_arriving`), the final check answers `withdrawn` and the
   fence answers False. An opt-out that cannot be filed (any error) leaves the mark set until one for the number is
-  filed (fail closed; counted in status as `opt_outs_unfiled`). The longest a STOP can wait: the work already holding
+  filed (fail closed; counted in status as `opt_outs_unfiled`). The mark lives in memory only: it holds until an
+  opt-out for the number is filed or the process restarts. After a restart the mark is gone and that STOP is not on
+  file, so what restores the block is the gateway's retry of the STOP (it was answered with an error, so it retries);
+  until then the number is not blocked by it. Accepted for now (coordinator, Dec 11 2026). The longest a STOP can wait: the work already holding
   the number's lock (one send decision, one final check, or one text-back decision: a keeper replay and one append,
   an fsync), then one append holding the front-desk lock. The transfer tick takes the front-desk lock per transfer
-  (one outcome append each), never across its list, and before each transfer yields (at most
-  OPT_OUT_YIELD_SECONDS = 1 s) to an opt-out being filed, because a lock alone is not fair.
+  (one outcome append each), never across its list, and before each transfer yields to an opt-out being filed, because a lock alone is not fair: it waits on a signal the
+  filer gives when its mark clears (no polling), at most OPT_OUT_YIELD_SECONDS = 1 s per transfer. An unfiled
+  opt-out never holds the tick.
 - **G4 (liveness, fallback only)**: an owed transfer fallback is sent, refused by consent, deferred, or settled with a
   stated reason within FALLBACK_MAX_SENDS attempts; it is never retried forever. A fallback whose text-back id is held
   by another owner (409) is settled at once, durably, and disclosed (section 6).
