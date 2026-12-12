@@ -138,9 +138,7 @@ class ClaimBook:
     def sync(self) -> None:
         """Read every entry after the last one held, page by page. The overall deadline is checked before each page:
         a page already in flight may overrun it by the client's own per-request timeouts (HttpLedger: two 5 s tries)."""
-        read = getattr(self._ledger, "read_events", None)
-        if not callable(read):
-            raise ClaimsUnavailable("COUPON_LEDGER_UNREADABLE", "this ledger client cannot read the ledger")
+        read = getattr(self._ledger, "read_events", None)    # a record-only client: calling None fails below
         start = self._clock()
         with self._lock:
             after = self._after
