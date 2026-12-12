@@ -354,28 +354,55 @@ def _attribute(r: OrderRefundRecord, rules: RefundAnomalyRules | None = None) ->
 
 
 def _adjusted_by_sku(r: OrderRefundRecord) -> tuple[dict[str, Fraction], frozenset[str]]:
-    """RQ-4 disclosure for one order: ({SKU: money the order adjustments took off its lines}, SKUs whose amount was
-    not recorded). From ``refund_adjustment_lines`` when recorded, each entry at most the line's value less what
-    stayed on it (the schema's per-line bound, AEGIS rt-gremlin p101). A SKU's amount from one order is never above
-    the record's own refund_adjustments_usd (AEGIS rt-gremlin p64): two lines of one SKU in one refund (each bearing
-    the whole adjustment), or an entry above it (the d8dbb47 connector wrote one for a line named twice in a refund,
-    AEGIS rt-revenant p102), are stated as the record's amount, as the current connector writes them.
-    Not recorded (no amount stated; every named line with units or money off is counted): no per-line list, with
-    one line or several (AEGIS rt-revenant p67: a single line's refund lines can be floored at $0.00, so the record's
-    total can exceed what came off it), or a list naming a line with no refund (a d8dbb47 record, p102: which line
-    bore the adjustment is then unknown; the current connector writes no list for that shape)."""
+    """RQ-4 disclosure for one order: ({SKU: money the order adjustments took off its lines}, SKUs whose amount was not
+    recorded). From ``refund_adjustment_lines`` when every entry is one the current connector would write
+    (``_entry_within_line``) and no SKU's amount is above ``_statement_cap``. A SKU's amount from one order is never
+    above the record's own refund_adjustments_usd (AEGIS rt-gremlin p64): two lines of one SKU in one refund (each
+    bearing the whole adjustment), or an entry above it (the d8dbb47 connector wrote one for a line named twice in a
+    refund, AEGIS rt-revenant p102), are stated as the record's amount, as the current connector writes them. Not
+    recorded (no amount stated; every named line with units or money off is counted): no per-line list, with one line
+    or several (AEGIS rt-revenant p67: a single line's refund lines can be floored at $0.00, so the record's total can
+    exceed what came off it), or a list naming a line with no refund (a d8dbb47 record, p102: which line bore the
+    adjustment is then unknown; the current connector writes no list for that shape), an entry whose line would hold
+    more than its value after discounts (p101/p106), or a SKU amount above the order's refund total or order total
+    (p107)."""
     if r.refund_adjustments_usd is None or r.refund_adjustments_usd <= 0:
         return {}, frozenset()
     entries = r.refund_adjustment_lines
-    if entries is not None and all(line_has_refund(r.lines[a.line]) for a in entries):
+    if entries is not None and all(_entry_within_line(r, a) for a in entries):
         total = Fraction(r.refund_adjustments_usd)
         out: dict[str, Fraction] = {}
         for a in entries:
             sku = r.lines[a.line].sku
             if sku:
                 out[sku] = min(out.get(sku, Fraction(0)) + Fraction(a.usd), total)
-        return out, frozenset()
+        if all(v <= _statement_cap(r) for v in out.values()):
+            return out, frozenset()
     return {}, frozenset(li.sku for li in r.lines if li.sku and line_has_refund(li))
+
+
+def _entry_within_line(r: OrderRefundRecord, a) -> bool:
+    """A per-line entry the current connector would also write: on a line with units or money refunded, and with
+    what stayed on the line at most the line's value after its discounts (AEGIS rt-gremlin p101; rt-revenant p106:
+    records the d8dbb47 / bd3bd3e connectors wrote for refund lines above the line's value are read as today's
+    connector writes them, 'not recorded', never refused). The price after discounts is what the connector reads
+    (originalUnitPriceSet less discountAllocations)."""
+    li = r.lines[a.line]
+    left = Fraction(li.refunded_subtotal_usd or 0)
+    return line_has_refund(li) and Fraction(a.usd) + left <= Fraction(li.net_value_usd)
+
+
+def _statement_cap(r: OrderRefundRecord) -> Fraction:
+    """The most a SKU's stated adjustment from one order may be (AEGIS rt-gremlin p107): the order's refund total and,
+    when read, the order's total. Above it the order is 'not recorded' (no amount), never a clamped amount: a fee
+    larger than the money given back is a real shape (the $0.00 floor), and stating less than the record says would
+    be as untrue as stating more. These caps bind a forger who lifts the record's prices (fields the figure does not
+    use); a forger who also lifts refunded_usd and order_total_usd is not bound by anything in the record (disclosed
+    limit: only a signed snapshot closes it, Q-J44-2 / Q-J47-3)."""
+    cap = Fraction(r.refunded_usd)
+    if r.order_total_usd is not None:
+        cap = min(cap, Fraction(r.order_total_usd))
+    return cap
 
 
 def _sku_tallies(records: list[OrderRefundRecord],

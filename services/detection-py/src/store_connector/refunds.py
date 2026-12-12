@@ -173,10 +173,12 @@ def _lines(n: m.OrderNode, beyond: list | None = None) -> tuple[bool, list[Refun
         per_line = [{"line": i, "usd": min(off[li.id], taken_off)} for i, li in enumerate(n.lineItems.nodes)
                     if off[li.id] > 0]
         with money_context():
-            # AEGIS rt-gremlin p101: entry + what stayed on the line <= quantity x unit price (the schema refuses
-            # more). Here entry + refunded_subtotal_usd is at most the line's refund line subtotals; whether Shopify
-            # ever has those above the line's value is unverified (docs check), so the connector checks it itself.
-            over_value = any(e["usd"] + out[e["line"]].refunded_subtotal_usd > out[e["line"]].value_usd
+            # AEGIS rt-gremlin p101 / p107: entry + what stayed on the line <= the line's value after its discounts
+            # (the price the connector reads: originalUnitPriceSet less discountAllocations). entry + refunded
+            # subtotal is at most the line's refund line subtotals; whether Shopify ever has those above that value
+            # (rounding, tax-inclusive shops, a line refunded twice) is unverified (Q-J47-1), so the order's amounts
+            # are then not recorded. The agent applies the same rule to records earlier connectors wrote.
+            over_value = any(e["usd"] + out[e["line"]].refunded_subtotal_usd > out[e["line"]].net_value_usd
                              for e in per_line)
         if len(per_line) > MAX_ADJUSTED_LINES or over_value or \
                 not all(line_has_refund(out[e["line"]]) for e in per_line):
