@@ -24,12 +24,18 @@ unreachable ledger (``LedgerNotRecorded`` / ``LedgerUnreadable``). The request b
 deadline: resolving the ledger's host name (the system resolver, before any socket exists); a host name stuck in DNS
 holds a try for as long as the resolver takes. Configure the ledger URL with an IP address or a name the resolver
 answers locally.
+
+A caller with its own overall deadline (the fixer's per-request deadline, the re-check flight's sync deadline) passes
+``budget``: the seconds it has left. It can only shorten the call's own deadline, never lengthen it; no budget left:
+the call fails at once without connecting. No ``budget``: the call is exactly as before. ``accepts_budget`` tells a
+caller this client takes one (test fakes without it are called without it).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import socket
 import threading
@@ -174,8 +180,22 @@ class HttpLedger:
             raise ValueError("ledger deadline must be positive")
         self._transport = transport
 
+    accepts_budget = True
+
     def __repr__(self) -> str:
         return f"HttpLedger({self._base!r})"
+
+    @property
+    def deadline_s(self) -> float:
+        """One call's overall deadline across its tries (seconds)."""
+        return self._deadline
+
+    def _end(self, budget: Optional[float]) -> float:
+        """The monotonic time this call must end by: its own deadline, shortened by the caller's ``budget``."""
+        if budget is not None and (type(budget) not in (int, float) or not math.isfinite(budget)):
+            raise ValueError("budget must be a finite number of seconds")
+        allowed = self._deadline if budget is None else min(self._deadline, budget)
+        return time.monotonic() + allowed
 
     def _try(self, method: str, path: str, end: float, **kwargs) -> Optional[tuple[int, bytes]]:
         """One try of a call whose deadline is ``end`` (``time.monotonic``): (status, body), or None when the try
@@ -200,11 +220,11 @@ class HttpLedger:
         finally:
             watchdog.cancel()
 
-    def record(self, event_id, event_type, subject_id, payload, summary) -> None:
+    def record(self, event_id, event_type, subject_id, payload, summary, budget: Optional[float] = None) -> None:
         _check(event_id, event_type, subject_id, summary)
+        end = self._end(budget)
         body = {"event_id": event_id, "department": self._department, "event_type": event_type, "actor": ACTOR,
                 "subject_id": subject_id, "payload_sha256": payload_sha256(payload), "summary": summary}
-        end = time.monotonic() + self._deadline
         for _ in range(2):                        # deterministic id: a retry is idempotent on the ledger
             got = self._try("POST", "/ledger/events", end, json=body,
                             headers={"Authorization": f"Bearer {self._token.reveal()}"})
@@ -219,7 +239,7 @@ class HttpLedger:
                 break
         raise LedgerNotRecorded("the ledger did not record the event")
 
-    def read_events(self, after_seq: Optional[int], limit: int) -> list:
+    def read_events(self, after_seq: Optional[int], limit: int, budget: Optional[float] = None) -> list:
         """One page of this client's department: ``GET /ledger/entries?department=&limit=[&after_seq=]`` (ledger-rust
         sweep F-2: entries with seq > after_seq, in seq order; fewer than ``limit`` means the end). LedgerUnreadable
         on anything but a 200 with a JSON list, within the call's overall deadline."""
@@ -227,10 +247,10 @@ class HttpLedger:
             raise ValueError("limit must be 1-10000")
         if after_seq is not None and (type(after_seq) is not int or after_seq < 0):
             raise ValueError("after_seq must be a non-negative integer")
+        end = self._end(budget)
         params = {"department": self._department, "limit": str(limit)}
         if after_seq is not None:
             params["after_seq"] = str(after_seq)
-        end = time.monotonic() + self._deadline
         for _ in range(2):                        # a read has no side effect: one retry on a transport error
             got = self._try("GET", "/ledger/entries", end, params=params,
                             headers={"Authorization": f"Bearer {self._token.reveal()}"})
@@ -247,6 +267,14 @@ class HttpLedger:
                 return page
             break
         raise LedgerUnreadable("the ledger's entries could not be read")
+
+
+def call_within(method, budget: float, *args):
+    """Call a ledger client's ``method`` with the caller's ``budget`` (seconds left) when the client takes one
+    (``accepts_budget``, as ``HttpLedger``), otherwise without it (a fake or an unconfigured ledger)."""
+    if getattr(getattr(method, "__self__", None), "accepts_budget", False) is True:
+        return method(*args, budget=budget)
+    return method(*args)
 
 
 class UnconfiguredLedger:

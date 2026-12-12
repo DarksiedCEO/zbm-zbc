@@ -122,7 +122,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, St
 import rr_recheck_catalog
 import rr_recheck_ledger as rl
 from agents import abandoned_cart_coverage, broken_store_flows, dollar_range, recovery_reconciler, recurrence_monitor
-from store_connector.ledger import Ledger, LedgerConflict, LedgerNotRecorded, LedgerUnreadable, payload_sha256
+from store_connector.ledger import (Ledger, LedgerConflict, LedgerNotRecorded, LedgerUnreadable, call_within,
+                                     payload_sha256)
 from rr_fix.service import SnapshotSource   # the one held-snapshot accessor type (api._HeldSnapshots)
 from store_connector.reasons import StoreError
 from zbm_schema import (
@@ -859,10 +860,13 @@ READ_PAGE = 1000
 # Falcon sweep C3-03 (class C3, unbounded wait): one _sync call reads at most MAX_SYNC_PAGES pages and stops starting
 # new reads after SYNC_DEADLINE_S; past either it refuses (503) and keeps its progress, so the next request continues
 # from the cursor. Round 3 (rt-siphon): overlapping calls share one in-flight read sequence (_Flight). 120 pages x
-# 1,000 entries covers a full store (MAX_RECORDS results plus a supersede or void marker each). A single slow read is
-# bounded by the ledger client (HttpLedger: Lane B's fix, C3-02). Local fix.
+# 1,000 entries covers a full store (MAX_RECORDS results plus a supersede or void marker each). Each page read is
+# bounded by what is left of the leader's own deadline (``budget`` on a ledger client that takes one, HttpLedger) and
+# by the ledger client's own per-call deadline (C3-02), so a flight never runs past its leader's sync_deadline_s
+# (rt-blackout on integration-7, Dec 11 2026, R1/R3: it overran by about one page). Local fix.
 SYNC_DEADLINE_S = 30.0
 MAX_SYNC_PAGES = 120
+PAGE_READ_S = 10.0          # one page read's bound when the ledger client does not state one (HttpLedger.deadline_s)
 VOID_MARKS_PER_REQUEST = 16
 SUPERSEDE_EVENT_TYPE = rl.EVENT_SUPERSEDED
 VOID_RULE = ("A re-check result recorded under a fix id or snapshot id whose first record in ledger order has other "
@@ -1071,13 +1075,18 @@ class RecheckService:
         # deadline). A call returns only on a flight whose final read was issued after the call began, so it has every
         # entry written before it began; otherwise it leads or joins the next flight.
         # Round 4 (M1): a waiter is given only the time left on its own deadline, on every flight it joins.
-        # Round 4 (B1): a leader whose single read is drip-fed (each byte inside the client's per-read timeout) keeps
-        # its flight open past its own deadline, and waiters are refused 503 at theirs; the leader's overall bound is
-        # the ledger client's overall deadline (Lane B, HttpLedger), not this loop. Waiters do not start a second
+        # B1, corrected (rt-blackout on integration-7, Dec 11 2026): the leader gives each page only what is left of
+        # ITS OWN deadline (HttpLedger ``budget``) and checks the clock before every page, so a flight ends by its
+        # leader's deadline. A waiter that joined later than the leader can still be refused at its own deadline
+        # while the flight is reading (it joined with less time than the leader has left); it never starts a second
         # flight beside a running one: two flights would apply pages to one index out of order.
+        # Q-SF4-2: a waiter whose shared flight FAILED retries once, as the leader of or a sharer in a NEW flight (the
+        # failed one is cleared before its sharers wake), only when its own time left is at least one page read
+        # (``_page_read_s``); otherwise, and on the second failure, it answers the flight's error with its own tail.
         end = self.monotonic() + self.sync_deadline_s
         with self._lock:
             arrived = next(self._ticks)
+        retried = False
         while True:
             with self._lock:
                 flight, lead = self._flight, self._flight is None
@@ -1101,10 +1110,19 @@ class RecheckService:
                 raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
                                    f"this request's bounds (progress is kept; retry); {tail}")
             if flight.error is not None:
+                if not retried and end - self.monotonic() >= self._page_read_s():
+                    retried = True
+                    continue
                 raise RecheckError(flight.error.http_status, flight.error.reason,
                                    _with_tail(flight.error.message, tail))
             if flight.final_tick > arrived:
                 return
+
+    def _page_read_s(self) -> float:
+        """How long one page read may take: the ledger client's overall per-call deadline (``deadline_s``), or
+        PAGE_READ_S when it states none."""
+        d = getattr(self.ledger, "deadline_s", None)
+        return d if type(d) in (int, float) and d > 0 else PAGE_READ_S
 
     @staticmethod
     def _await_flight(flight: "_Flight", timeout: float) -> bool:
@@ -1114,14 +1132,19 @@ class RecheckService:
 
     def _read_to_end(self, read, tail: str, end: float) -> int:
         """Read and apply pages until a short one (the leader of a flight only). Returns the tick its final read was
-        issued at. Bounded by the page cap and ``end``; past either, 503 with the progress kept."""
+        issued at. Bounded by the page cap and ``end``: the clock is checked before every page and each page gets only
+        what is left (``budget``); past either bound, 503 with the progress kept."""
         pages = 0
         while True:
+            left = end - self.monotonic()
+            if left <= 0:
+                raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
+                                   f"this request's bounds (progress is kept; retry); {tail}")
             with self._lock:
                 after = self._index.cursor
                 issued = next(self._ticks)
             try:
-                page = read(after, READ_PAGE)
+                page = call_within(read, left, after, READ_PAGE)
             except (LedgerUnreadable, LedgerNotRecorded):
                 raise RecheckError(503, "LEDGER_UNAVAILABLE",
                                    f"the evidence ledger could not be read; {tail}") from None
@@ -1135,7 +1158,7 @@ class RecheckService:
                                            f"re-check record this build cannot read; {tail}") from None
             if len(page) < READ_PAGE:
                 return issued
-            if pages >= self.max_sync_pages or self.monotonic() >= end:
+            if pages >= self.max_sync_pages:
                 raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
                                    f"this request's bounds (progress is kept; retry); {tail}")
 

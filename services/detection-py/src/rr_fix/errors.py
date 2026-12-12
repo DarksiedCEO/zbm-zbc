@@ -50,6 +50,11 @@ REASONS: dict[str, tuple[int, str]] = {
     "PLAN_NOT_STORED_APPROVAL_VOIDED": (503, "the earlier plan's approval was voided (recorded on the ledger), then "
                                              "the ledger did not record the new plan: the new plan was not stored; "
                                              "retry it"),
+    "FIX_BUSY": (503, "another request for this client still holds it (it is waiting on the evidence ledger) and "
+                      "this request's deadline ran out before it could start: nothing was stored; retry"),
+    "LEDGER_READ_INCOMPLETE": (503, "the evidence ledger was not read to its end within this request's deadline or "
+                                    "page cap (what was read is kept, so a retry continues from there): nothing was "
+                                    "stored; retry"),
     "FIX_STORE_FULL": (503, "the fix-plan store is full for this client or this process"),
     "PLAN_UNDONE": (409, "the plan was applied and then undone: an undone plan is final and cannot be planned again, "
                          "approved or recorded as applied (choose another option for the finding, or see "

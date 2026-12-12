@@ -4,14 +4,25 @@ Nothing here writes to a store or calls one. The only outbound calls are the evi
 the record of each state change, and the read of its own events (``HttpLedger.read_events``, ledger-rust
 ``GET /ledger/entries``). Plans are built from the client's HELD store snapshot (``StoreService.snapshot``).
 
-The ledger is the system of record (AEGIS Revenant fix round 1, Dec 9 2026; ``rr_fix.state``). Before every action,
-under the client's lock, the service reads the rr_fix events it has not seen yet and applies them; its own records go
-through the same function once the ledger confirms them. So the guards (a finding's current plan, the applied-and-not-
-undone guard, applied step keys, approval and re-selection counts, voided approvals) survive a restart and hold across
-processes. A plan's content is rebuilt from the held snapshot (or, for an undo, from its parent) and accepted only when
-its id and every recorded payload hash match the ledger's. Cannot read the ledger: 503 LEDGER_UNAVAILABLE, nothing
-changes. A ledger entry this build cannot read or that contradicts itself: 503 LEDGER_STATE_INVALID for the client it
-names (for every client when it names none).
+The ledger is the system of record (AEGIS Revenant fix round 1, Dec 9 2026; ``rr_fix.state``). Before every action the
+service reads the rr_fix events it has not seen yet (off every lock), then, under the client's lock, applies them; its
+own records go through the same function once the ledger confirms them. So the guards (a finding's current plan, the
+applied-and-not-undone guard, applied step keys, approval and re-selection counts, voided approvals) survive a restart
+and hold across processes. A plan's content is rebuilt from the held snapshot (or, for an undo, from its parent) and
+accepted only when its id and every recorded payload hash match the ledger's. Cannot read the ledger: 503
+LEDGER_UNAVAILABLE, nothing changes. A ledger entry this build cannot read or that contradicts itself: 503
+LEDGER_STATE_INVALID for the client it names (for every client when it names none).
+
+One deadline per request (AEGIS rt-blackout on integration-7, Dec 11 2026, H1/R2; class C3): every public action
+has ONE overall deadline, ``REQUEST_DEADLINE_S`` (10 s, the ledger client's own per-call deadline), that covers the
+catch-up read, waiting for the client's lock, the record and its read-back. Every ledger call gets only what is left
+(``HttpLedger`` ``budget``); a client lock that does not come free in what is left is 503 FIX_BUSY at once, so a
+queued request never waits behind another's ledger wait; the catch-up stops at ``MAX_CATCHUP_PAGES`` pages or at the
+deadline with 503 LEDGER_READ_INCOMPLETE (what was read is kept, never a truncated answer). So every request, the
+same client's concurrent ones included, answers within one deadline plus its own CPU work (detector runs, folding),
+never N x 10 s. Concurrent catch-ups read independently (no single-flight): a single-flight reader would let one
+stalled connection hold every request (rt-splitsecond sx1, pinned by test_rr_fix_round7 R7c); their duplicate reads
+are bounded by the deadline and the page cap per request, and the merge skips entries another reader merged.
 
 Actions, each under the client's own lock (clients never wait on each other):
 
@@ -62,13 +73,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Protocol, TypeVar
 
 from agents import broken_store_flows as bsf
-from store_connector.ledger import Ledger, LedgerNotRecorded, LedgerUnreadable
+from store_connector.ledger import Ledger, LedgerNotRecorded, LedgerUnreadable, call_within
 from zbm_schema import Finding
 from zbm_schema.catalog import StoreCatalog
 
@@ -82,6 +95,8 @@ MAX_PLANS_PER_CLIENT = 10_000
 MAX_PLANS = 50_000
 CLOCK_SKEW = timedelta(seconds=60)
 READ_PAGE = 1000
+REQUEST_DEADLINE_S = 10.0       # one request's overall deadline: catch-up, lock wait, record and read-back
+MAX_CATCHUP_PAGES = 120         # pages one request's catch-up reads at most (as rr_recheck's MAX_SYNC_PAGES)
 STATES = ("draft", "ready", "approved", "applied", "undone", "superseded")
 T = TypeVar("T")
 
@@ -121,7 +136,13 @@ class FixPlanService:
 
     def __init__(self, *, store: SnapshotSource, ledger: Ledger, gate: ApprovalGate,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 max_per_client: int = MAX_PLANS_PER_CLIENT, max_total: int = MAX_PLANS) -> None:
+                 max_per_client: int = MAX_PLANS_PER_CLIENT, max_total: int = MAX_PLANS,
+                 deadline_s: float | None = None) -> None:
+        d = REQUEST_DEADLINE_S if deadline_s is None else deadline_s
+        if type(d) not in (int, float) or not math.isfinite(d) or d <= 0:
+            raise ValueError("deadline_s must be a finite number of seconds above 0")
+        self._deadline_s = float(d)
+        self._req = threading.local()                # this thread's request: its deadline (monotonic end)
         self._store = store
         self._ledger = ledger
         self._gate = gate
@@ -138,21 +159,49 @@ class FixPlanService:
     def __repr__(self) -> str:
         return f"FixPlanService(gate={self._gate!r})"
 
+    # ---- one deadline per request ---------------------------------------------------------------------------------
+    @contextlib.contextmanager
+    def _request(self):
+        """This thread's request deadline: set by the outermost call, shared by every nested one."""
+        if getattr(self._req, "end", None) is not None:
+            yield
+            return
+        self._req.end = time.monotonic() + self._deadline_s
+        try:
+            yield
+        finally:
+            self._req.end = None
+
+    def _left(self) -> float:
+        """Seconds left on this thread's request deadline (inside ``_request``)."""
+        return self._req.end - time.monotonic()
+
     # ---- the ledger: read, apply, write --------------------------------------------------------------------------
     def _catch_up(self) -> None:
-        """Read every rr_fix event after the cursor into ``_pending`` (fail closed).
+        """Read every rr_fix event after the cursor into ``_pending`` (fail closed), within the request's deadline.
 
-        The ledger is read OFF the service-wide lock (AEGIS rt-blackout, Dec 11 2026: one client's slow ledger read
-        held every other client): each page is read from where this reader is, checked for seq order on its own, and
-        only then merged under the lock, which skips what another reader already merged (the ledger is append-only,
-        so an entry's seq names it). Each read has the ledger client's overall deadline (``HttpLedger``)."""
+        The ledger is read OFF every lock (AEGIS rt-blackout, Dec 11 2026: one client's slow ledger read held every
+        other client; integration-7 H1: and the same client's queued requests): each page is read from where this
+        reader is, checked for seq order on its own, and only then merged under ``_sync_lock``, which skips what
+        another reader already merged (the ledger is append-only, so an entry's seq names it). Each page gets only
+        what is left of the request's deadline; past the deadline or ``MAX_CATCHUP_PAGES`` pages: 503
+        LEDGER_READ_INCOMPLETE with what was read kept (never a truncated read taken as the end)."""
+        with self._request():
+            self._read_to_end()
+
+    def _read_to_end(self) -> None:
         with self._sync_lock:
             after = self._cursor
+        pages = 0
         while True:
+            left = self._left()
+            if pages >= MAX_CATCHUP_PAGES or left <= 0:
+                raise FixError("LEDGER_READ_INCOMPLETE")
             try:
-                page = self._ledger.read_events(after, READ_PAGE)
+                page = call_within(self._ledger.read_events, left, after, READ_PAGE)
             except (LedgerUnreadable, ValueError):
                 raise FixError("LEDGER_UNAVAILABLE") from None
+            pages += 1
             parsed = []
             for raw in page:
                 item, client_id, seq = self._parse(raw)
@@ -213,8 +262,11 @@ class FixPlanService:
         refused answer is read back the same way: the same event is the answer; another event under that id is
         _Moved (decide again against it); no event: LEDGER_UNAVAILABLE."""
         ev = S.make(client_id, plan_id, step, n, summary, payload, _iso(self._now()))
+        left = self._left()
+        if left <= 0:                                   # no time left on the request: nothing is written
+            raise FixError("LEDGER_UNAVAILABLE")
         with contextlib.suppress(LedgerNotRecorded):    # recorded or not: the read-back below decides
-            self._ledger.record(ev.event_id, ev.event_type, client_id, payload, summary)
+            call_within(self._ledger.record, left, ev.event_id, ev.event_type, client_id, payload, summary)
         self._catch_up()
         self._drain(st, client_id)
         have = st.seen.get(ev.event_id)
@@ -227,19 +279,34 @@ class FixPlanService:
             raise FixError(inert.reason, {"ledger_event": inert.as_dict()})
 
     def _locked(self, st: S.Client, client_id: str, action: Callable[[], T]) -> T:
-        """Run ``action`` under the client's lock on state caught up with the ledger; once more if it moved."""
-        with st.lock:
-            for attempt in (1, 2):
-                if st.broken:
-                    raise FixError("LEDGER_STATE_INVALID")
-                self._catch_up()
-                self._drain(st, client_id)
-                try:
-                    return action()
-                except _Moved:
+        """Run ``action`` under the client's lock on state caught up with the ledger; once more if it moved.
+
+        The catch-up runs BEFORE the lock (integration-7 H1): it reads up to at least every entry the ledger held when
+        this request began, so the state drained under the lock is at least that current; anything later is judged
+        by the record-then-read-back fold (an action decided on older state is inert: 409, never a success). The lock
+        is waited for only for what is left of the request's deadline (FIX_BUSY at once past it), and is held across
+        ledger calls only within that deadline."""
+        with self._request():
+            if st.broken:
+                raise FixError("LEDGER_STATE_INVALID")
+            self._catch_up()
+            if not st.lock.acquire(timeout=max(0.0, self._left())):
+                raise FixError("FIX_BUSY")
+            try:
+                for attempt in (1, 2):
+                    if st.broken:
+                        raise FixError("LEDGER_STATE_INVALID")
                     if attempt == 2:
-                        raise FixError("LEDGER_STATE_INVALID") from None
-            raise FixError("LEDGER_STATE_INVALID")
+                        self._catch_up()
+                    self._drain(st, client_id)
+                    try:
+                        return action()
+                    except _Moved:
+                        if attempt == 2:
+                            raise FixError("LEDGER_STATE_INVALID") from None
+                raise FixError("LEDGER_STATE_INVALID")
+            finally:
+                st.lock.release()
 
     # ---- plumbing ------------------------------------------------------------------------------------------------
     def _client(self, client_id: str) -> S.Client:
@@ -408,9 +475,10 @@ class FixPlanService:
     # ---- create ----------------------------------------------------------------------------------------------
     def create_plan(self, client_id: str, finding_id: str, choices: dict[str, str]) -> tuple[dict, bool]:
         """A fix plan for one finding the held snapshot reproduces. Returns (view, replayed)."""
-        self._catalog(client_id)                # refuses an unknown or catalog-less client before any state exists
-        st = self._client(client_id)
-        return self._locked(st, client_id, lambda: self._create(st, client_id, finding_id, choices))
+        with self._request():
+            self._catalog(client_id)            # refuses an unknown or catalog-less client before any state exists
+            st = self._client(client_id)
+            return self._locked(st, client_id, lambda: self._create(st, client_id, finding_id, choices))
 
     def _create(self, st: S.Client, client_id: str, finding_id: str, choices: dict[str, str]) -> tuple[dict, bool]:
         catalog, snapshot_id = self._catalog(client_id)
@@ -467,8 +535,9 @@ class FixPlanService:
                 token: str | None) -> tuple[dict, bool]:
         """Approve a ready plan for exactly ``plan_sha256``. Returns (view, replayed)."""
         self._gate.verify(token)
-        st = self._existing(client_id)
-        return self._locked(st, client_id, lambda: self._approve(st, client_id, plan_id, plan_sha256, approver))
+        with self._request():
+            st = self._existing(client_id)
+            return self._locked(st, client_id, lambda: self._approve(st, client_id, plan_id, plan_sha256, approver))
 
     def _approve(self, st: S.Client, client_id: str, plan_id: str, plan_sha256: str,
                  approver: str) -> tuple[dict, bool]:
@@ -512,9 +581,10 @@ class FixPlanService:
                        applied_at: datetime, token: str | None) -> tuple[dict, bool]:
         """Record that a person applied an approved plan. Returns (view with ``recheck_fix``, replayed)."""
         self._gate.verify(token)
-        st = self._existing(client_id)
-        return self._locked(st, client_id, lambda: self._record_applied(
-            st, client_id, plan_id, plan_sha256, step_keys, applied_by, applied_at))
+        with self._request():
+            st = self._existing(client_id)
+            return self._locked(st, client_id, lambda: self._record_applied(
+                st, client_id, plan_id, plan_sha256, step_keys, applied_by, applied_at))
 
     def _record_applied(self, st: S.Client, client_id: str, plan_id: str, plan_sha256: str, step_keys: list[str],
                         applied_by: str, applied_at: datetime) -> tuple[dict, bool]:
@@ -542,8 +612,9 @@ class FixPlanService:
     # ---- undo ------------------------------------------------------------------------------------------------
     def plan_undo(self, client_id: str, plan_id: str) -> tuple[dict, bool]:
         """The exact reverse plan of an applied fix plan. Returns (view, replayed)."""
-        st = self._existing(client_id)
-        return self._locked(st, client_id, lambda: self._undo(st, client_id, plan_id))
+        with self._request():
+            st = self._existing(client_id)
+            return self._locked(st, client_id, lambda: self._undo(st, client_id, plan_id))
 
     def _undo(self, st: S.Client, client_id: str, plan_id: str) -> tuple[dict, bool]:
         e = self._entry(st, client_id, plan_id)
@@ -566,5 +637,6 @@ class FixPlanService:
     def get(self, client_id: str, plan_id: str) -> dict:
         """The plan, its state, approval, applied record and audit entries. Reads the store only to rebuild a plan's
         content after a restart."""
-        st = self._existing(client_id)
-        return self._locked(st, client_id, lambda: self._view(st, self._entry(st, client_id, plan_id)))
+        with self._request():
+            st = self._existing(client_id)
+            return self._locked(st, client_id, lambda: self._view(st, self._entry(st, client_id, plan_id)))
