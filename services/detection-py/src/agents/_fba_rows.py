@@ -95,7 +95,7 @@ class Adjustment:
     sku: str | None
     quantity: int
     kind: AdjustmentKind
-    date_only: bool = False  # the date cell held a calendar date only (no time, no offset)
+    date_only: bool  # the date cell held a calendar date only (no time, no offset)
 
 
 @dataclass(frozen=True)
@@ -115,7 +115,7 @@ class Reimbursement:
     usd: bool
     original_id: str | None
     currency: str  # the currency code as written (upper case): a reversal is netted only in the same currency
-    date_only: bool = False
+    date_only: bool
 
 
 @dataclass(frozen=True)
@@ -127,7 +127,7 @@ class CustomerReturn:
     order_id: str
     sku: str
     quantity: int
-    date_only: bool = False
+    date_only: bool
 
 
 @dataclass(frozen=True)
@@ -141,7 +141,7 @@ class Refund:
     quantity: int
     amount: Decimal
     usd: bool
-    date_only: bool = False
+    date_only: bool
 
 
 @dataclass(frozen=True)
@@ -428,9 +428,9 @@ class Payment(Event):
     its reversals take back more units, more money, or more money per cash unit than it paid: what Amazon kept paid
     is then not known, and ``amount`` is never used as money."""
 
-    cash: int = 0
-    inventory: int = 0
-    amount: Decimal = Decimal(0)
+    cash: int
+    inventory: int
+    amount: Decimal | None = None  # None when the money is not known
     money_known: bool = True
 
     @property
@@ -478,7 +478,8 @@ def _group(records: list, key) -> list[tuple]:
             end = stop if not current else max(end, stop)
             current.append(r)
         groups.append(current)
-    return sorted((tuple(sorted(g, key=lambda m: m.record_id)) for g in groups), key=lambda g: g[0].record_id)
+    ordered = (tuple(sorted(g, key=lambda m: m.record_id)) for g in groups)
+    return sorted(ordered, key=lambda g: min(m.record_id for m in g))
 
 
 def _resolve(r: Reimbursement, by_id: dict[str, Reimbursement]) -> tuple[Reimbursement | None, int]:
@@ -510,7 +511,7 @@ def _payment_key(r: Reimbursement) -> tuple:
 
 def _net(payment: tuple, reversals: list[tuple], deep: list[Reimbursement], counts: Counter) -> Payment:
     """One canonical payment after its canonical reversals (each counted once, whatever number of copies)."""
-    paid = payment[0]
+    paid, *_ = payment
     if deep:
         # A reversal of a reversal is not interpreted (AEGIS round 2): the money is unknown, and units are an upper
         # bound of every reading: the payment's, plus every row further down a chain (as if each re-paid). More units
@@ -518,7 +519,7 @@ def _net(payment: tuple, reversals: list[tuple], deep: list[Reimbursement], coun
         cash = paid.quantity_cash + sum(x.quantity_cash for x in deep)
         inventory = paid.quantity_inventory + sum(x.quantity_inventory for x in deep)
         return Payment(copies=payment, cash=cash, inventory=inventory, money_known=False)
-    taken = [g[0] for g in reversals]
+    taken = [first for first, *_ in reversals]
     cash = paid.quantity_cash - sum(x.quantity_cash for x in taken)
     inventory = paid.quantity_inventory - sum(x.quantity_inventory for x in taken)
     foreign = sum(1 for x in taken if x.currency != paid.currency)
@@ -562,7 +563,8 @@ def _payments(records: list[Reimbursement], counts: Counter) -> list[Payment]:
     direct = [by_id[rid] for rid in root_of]
     for g in _group(direct, lambda x: (root_of[x.record_id], x.quantity_cash, x.quantity_inventory, x.amount,
                                        x.currency)):
-        reversals[root_of[g[0].record_id]].append(g)
+        first, *_ = g
+        reversals[root_of[first.record_id]].append(g)
         _copies(counts, "possible_duplicate_reversal", g)
     for g in groups:
         _copies(counts, "possible_duplicate_reimbursement", g)

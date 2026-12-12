@@ -549,7 +549,7 @@ def _reads(refunds: list[Refund]) -> dict[FbaReport, ReportRead]:
 
 def _refund(rid: str, qty: int, amount: str, order: str = oid(1)) -> Refund:
     return Refund(record_id=rid, at=datetime(2026, 9, 1, tzinfo=timezone.utc), order_id=order, sku="TST-A",
-                  quantity=qty, amount=Decimal(amount), usd=True)
+                  quantity=qty, amount=Decimal(amount), usd=True, date_only=False)
 
 
 def test_c2_a_zero_unit_refund_record_reaching_p2_is_left_out_with_a_count():

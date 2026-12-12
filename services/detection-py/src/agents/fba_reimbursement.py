@@ -285,37 +285,32 @@ def lost_unreimbursed(reads: dict[FbaReport, ReportRead], events: Events, client
 
 
 def _lost_finding(client_id: str, fnsku: str, left: int, tally: tuple[int, int, int], unit: Decimal | None,
-                  dates: tuple[datetime, datetime, datetime], money_unknown: bool = False,
-                  other_spelling: bool = False) -> Finding:
+                  dates: tuple[datetime, datetime, datetime], money_unknown: bool, other_spelling: bool) -> Finding:
     lost, found, reimbursed = tally
     start, cutoff, end = dates
     cause = (f"{_units(left)} of FNSKU {fnsku} recorded lost or damaged in an Amazon fulfilment centre between "
              f"{_day(start)} and {_day(cutoff)} have no found record and no reimbursement in the files (to "
              f"{_day(end)}): {lost} lost or damaged, {found} found again, {reimbursed} reimbursed for this FNSKU.")
-    amount = None
     if unit is not None and unit > 0:
         with money_context():
             amount = unit * left
-        if amount > MAX_MONEY:
-            amount = None
-    if amount is None:
-        if unit is not None and unit > 0:
-            cause += " No dollar figure: the amount is beyond the money range."
-        elif other_spelling:
-            cause += (" No dollar figure: Amazon paid cash in the file only for this FNSKU spelled in another letter "
-                      "case, which is never used as the amount for these units.")
-        elif money_unknown:
-            cause += (" No dollar figure: the money Amazon kept paid for a reimbursement of this FNSKU is not known "
-                      "(it was reversed in another currency, a reversal of it was itself reversed, or a reversal "
-                      "took back more than it paid), so the lowest amount per unit Amazon kept paid is not known.")
-        else:
-            cause += " No dollar figure: Amazon paid no cash for this FNSKU in the file."
-        return _finding(client_id, EntityType.FNSKU, fnsku, cause, None, METHOD_LOST, METHODOLOGY_LOST_NO_FIGURE,
-                        CauseCertainty.UNCERTAIN)
-    cause += (f" Estimated at ${format_money(amount)}: ${format_money(unit)} a unit, the lowest amount per unit "
-              f"among the cash payments for this FNSKU in the file that Amazon kept; assumes it would pay that "
-              f"again.")
-    return _finding(client_id, EntityType.FNSKU, fnsku, cause, amount, METHOD_LOST, METHODOLOGY_LOST,
+        if amount <= MAX_MONEY:
+            cause += (f" Estimated at ${format_money(amount)}: ${format_money(unit)} a unit, the lowest amount per "
+                      f"unit among the cash payments for this FNSKU in the file that Amazon kept; assumes it would "
+                      f"pay that again.")
+            return _finding(client_id, EntityType.FNSKU, fnsku, cause, amount, METHOD_LOST, METHODOLOGY_LOST,
+                            CauseCertainty.UNCERTAIN)
+        cause += " No dollar figure: the amount is beyond the money range."
+    elif other_spelling:
+        cause += (" No dollar figure: Amazon paid cash in the file only for this FNSKU spelled in another letter "
+                  "case, which is never used as the amount for these units.")
+    elif money_unknown:
+        cause += (" No dollar figure: the money Amazon kept paid for a reimbursement of this FNSKU is not known "
+                  "(it was reversed in another currency, a reversal of it was itself reversed, or a reversal "
+                  "took back more than it paid), so the lowest amount per unit Amazon kept paid is not known.")
+    else:
+        cause += " No dollar figure: Amazon paid no cash for this FNSKU in the file."
+    return _finding(client_id, EntityType.FNSKU, fnsku, cause, None, METHOD_LOST, METHODOLOGY_LOST_NO_FIGURE,
                     CauseCertainty.UNCERTAIN)
 
 
@@ -473,8 +468,8 @@ def _refund_finding(client_id: str, order: str, lines: list[tuple[str, _Pair, in
     cause = (f"{_units(units)} refunded to the customer on Amazon order {order} between {_day(start)} and "
              f"{_day(cutoff)} were neither received back nor reimbursed in the files (to {_day(end)}): {listed}.")
     if not figure:
-        cause += (" No dollar figure: no principal refunded for these units is in the file." if total <= 0
-                  else " No dollar figure: the amount is beyond the money range.")
+        cause += (" No dollar figure: the amount is beyond the money range." if total > MAX_MONEY
+                  else " No dollar figure: no principal refunded for these units is in the file.")
         return _finding(client_id, EntityType.AMAZON_ORDER, order, cause, None, METHOD_REFUND,
                         METHODOLOGY_REFUND_NO_FIGURE, CauseCertainty.UNCERTAIN)
     cause += f" Estimated at ${format_money(total)}, the principal refunded for them; assumes Amazon reimburses it."
@@ -499,12 +494,11 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], events: Events, cli
     # that may be one day, are then under-claimed (accepted; spec).
     findings = []
     for p in events.payments:
-        outcomes = [_shortfall(p, c, events.values, rules, left_out if i == 0 else None)
-                    for i, c in enumerate(p.copies)]
-        if any(o is None for o in outcomes):
+        n, *others = p.copies
+        outcome = _shortfall(p, n, events.values, rules, left_out)
+        if outcome is None or any(_shortfall(p, c, events.values, rules, None) is None for c in others):
             continue
-        shortfall, owed, value = outcomes[0]
-        n = p.first
+        shortfall, owed, value = outcome
         cause = (f"Amazon reimbursement {n.record_id} ({_day(n.at)}, FNSKU {n.fnsku}, SKU {_sku_text(n.sku)}) kept "
                  f"${format_money(p.amount)} paid for {_units(p.cash)} in cash; the merchant's recorded "
                  f"{value.basis.value.replace('_', ' ')} is ${format_money(value.value)} a unit, "
@@ -532,9 +526,9 @@ def _shortfall(p: Payment, copy: Reimbursement, values: dict[str, SkuValue], rul
         return None
     value = values.get(sku_key(copy.sku)) if copy.sku is not None else None
     reason = _value_left_out(p, copy, value, rules)
-    if reason is not None or value is None:
+    if reason is not None:
         if left_out is not None:
-            left_out[reason or "no_recorded_value"] += 1
+            left_out[reason] += 1
         return None
     with money_context():
         owed = value.value * p.cash

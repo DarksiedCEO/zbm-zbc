@@ -282,7 +282,7 @@ def test_m17_a_zero_unit_refund_in_another_currency_is_counted_as_having_no_unit
                                                             k is FbaReport.CUSTOMER_RETURNS else START,
                                                             period_end=END, row_count=0)) for k in FbaReport}
     refund = Refund(record_id="f-1", at=datetime(2026, 9, 1, tzinfo=UTC), order_id=oid(1), sku="TST-A", quantity=0,
-                    amount=Decimal("5.00"), usd=False)
+                    amount=Decimal("5.00"), usd=False, date_only=False)
     reads[FbaReport.REFUNDS] = ReportRead(report=FbaReport.REFUNDS, header=header, received=1, records=[refund])
     fba.refund_not_returned(reads, canonical_events(reads), "acme", FbaReimbursementRules())
     assert reads[FbaReport.REFUNDS].left_out == Counter({"refund_without_units": 1})

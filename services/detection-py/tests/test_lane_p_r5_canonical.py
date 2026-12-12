@@ -606,3 +606,77 @@ def test_every_copy_of_a_payment_subtracts_under_its_own_order():
             pay("R1", "2026-07-12T10:00:00Z", "X1", 2, "20.00"),
             pay("R1-K", "2026-07-12T10:00:00Z", "X1", 2, "20.00", order=O1)]
     assert figures(run(rows)[0], P2) == {}
+
+
+# ---- pins for survivors of remote mutation run 48946331916 (b114788) -------------------------------------------------
+
+def test_a_utc_row_stands_for_its_whole_utc_day_to_the_microsecond():
+    # span(): a UTC row covers [00:00:00.000000, next 00:00) of its UTC date. The local -10:00 wall clock
+    # 2026-08-31T12:00:00.000001 read at -12:00 is 2026-09-01T00:00:00.000001Z, one microsecond into that day.
+    rows = [value(), pay("R1", "2026-09-01T10:00:00Z", "X00TZ", 2, "20.00"),
+            pay("R2", "2026-08-31T12:00:00.000001-10:00", "X00TZ", 2, "20.00")]
+    assert len(figures(run(rows)[0], P3)) == 1
+    rows[2] = dict(rows[2], date="2026-08-31T12:00:00-10:00")       # ends exactly at 2026-09-01T00:00Z: two events
+    assert len(figures(run(rows)[0], P3)) == 2
+
+
+def test_p3_findings_come_in_record_id_order_of_their_payments():
+    rows = [value(), pay("A1", "2026-07-05T10:00:00Z", "X1", 1, "10.00"), pay("Z1", "2026-07-05", "X1", 1, "10.00"),
+            pay("M1", "2026-07-20T10:00:00Z", "X1", 1, "11.00")]
+    assert [f.entity_id for f in run(rows)[0] if f.methodology_id == P3] == ["A1", "M1"]
+
+
+def test_a_cash_unit_fully_reversed_in_another_currency_is_counted_once_as_money_unknown():
+    findings, cov = run([pay("R1", "2026-07-05T10:00:00Z", "X1", 1, "10.00"),
+                         pay("V1", "2026-07-15T10:00:00Z", "X1", 1, "5.00", of="R1", cur="CAD"), value()])
+    assert figures(findings, P3) == {}
+    assert left_out(cov) == {"reversal_currency_differs": 1, "reimbursement_money_unknown": 1}
+
+
+def test_a_payment_with_no_recorded_value_is_counted_under_that_reason():
+    findings, cov = run([pay("R1", "2026-07-05T10:00:00Z", "X1", 1, "10.00", sku="NO-VALUE"), value()])
+    assert figures(findings, P3) == {} and left_out(cov) == {"no_recorded_value": 1}
+
+
+def test_p1_keeps_a_figure_below_one_dollar_a_unit():
+    findings, _ = run([loss("L", "2026-07-01T10:00:00Z", "X1", 3), pay("R1", "2026-07-05T10:00:00Z", "X1", 2, "1.00")])
+    assert figures(findings, P1) == {"X1": Decimal("0.50")}
+
+
+def test_p2_names_a_share_below_one_dollar():
+    findings, _ = run([refund("D1", "2026-07-10T10:00:00Z", O1, "RT-SKU", 1, "0.50")])
+    assert figures(findings, P2) == {O1: Decimal("0.50")}
+    assert "$0.50 of $0.50 refunded" in cause(findings, P2, O1)
+
+
+def test_p2_lists_exactly_three_skus_without_a_more_note():
+    rows = [refund(f"D{i}", "2026-07-10T10:00:00Z", O1, f"RT-SKU-{i}", 1, "5.00") for i in range(3)]
+    text = cause(run(rows)[0], P2, O1)
+    assert "more SKUs" not in text and "RT-SKU-2" in text
+    text4 = cause(run(rows + [refund("D3", "2026-07-10T10:00:00Z", O1, "RT-SKU-3", 1, "5.00")])[0], P2, O1)
+    assert "; and 1 more SKUs" in text4
+
+
+def test_a_sku_that_is_not_an_identifier_is_shown_as_its_16_hex_digest():
+    import hashlib
+    sku = "RT SKU <b>"
+    digest = "sha256-" + hashlib.sha256(sku.encode()).hexdigest()[:16]
+    text = cause(run([refund("D1", "2026-07-10T10:00:00Z", O1, sku, 1, "5.00")])[0], P2, O1)
+    assert f"SKU {digest} (" in text and sku not in text
+
+
+def test_a_date_that_is_not_iso_8601_makes_the_row_unreadable_never_a_crash():
+    rows = [loss("L", "2026-07-01T10:00:00Z", "X1", 1), loss("L2", "the first of July", "X1", 1)]
+    _, cov = run(rows)
+    assert cov.reports["inventory_adjustments"].why == (
+        "1 of 2 inventory adjustments rows could not be read (row 1: date is not ISO 8601)")
+
+
+def test_a_row_dated_exactly_at_the_period_end_is_read():
+    _, cov = run([loss("L", "2026-11-30T23:59:59Z", "X1", 1)])
+    assert cov.reports["inventory_adjustments"].usable
+
+
+def test_every_row_outside_the_period_is_counted():
+    _, cov = run([loss("L1", "2026-12-01T00:00:00Z", "X1", 1), loss("L2", "2026-12-02T00:00:00Z", "X1", 1)])
+    assert cov.reports["inventory_adjustments"].why.startswith("2 of 2 inventory adjustments rows could not be read")
