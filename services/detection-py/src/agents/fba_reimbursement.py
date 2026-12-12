@@ -591,9 +591,9 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], nets: list[NetReimb
     values: dict[str, SkuValue] = {sku_key(v.sku): v for v in reads[FbaReport.SKU_VALUES].records}
     left_out = reads[FbaReport.REIMBURSEMENTS].left_out
     # C8 (red team Dec 11, rt-revenant rekeyed_p3): reimbursements alike in the cells ``_payment_content`` compares
-    # (same UTC date; not the record id, reason or time of day) may be one payment re-keyed by an export or converter; the file cannot
-    # tell. They give at most ONE figure: the lowest any copy supports, under that copy's id, and none when any copy
-    # supports none. The other copies are counted as possible duplicates. Two real payments that alike are then
+    # (same UTC date; not the record id, reason or time of day) may be one payment re-keyed by an export or converter;
+    # the file cannot tell. They give at most ONE figure: the lowest any copy supports, under that copy's id, and none
+    # when any copy supports none. The other copies are counted as possible duplicates. Two real payments that alike are then
     # under-claimed (accepted; spec). P1 and P2 still subtract every copy's units (that can only hide a finding).
     groups: dict[tuple, list[NetReimbursement]] = defaultdict(list)
     for n in sorted(nets, key=lambda x: x.record.record_id):
@@ -636,7 +636,8 @@ def _payment_content(r: Reimbursement) -> tuple:
     """The cells of a reimbursement compared for P3's re-keyed rule: UTC date (not the instant: review round 3), FNSKU
     and SKU under ``sku_key`` (a merge can only lower a figure), order id, cash and inventory units, amount, currency
     and the reimbursement it reverses. The record id, the reason and the time of day are not compared."""
-    return (_utc_date(r.at), sku_key(r.fnsku), sku_key(r.sku) if r.sku is not None else None, r.order_id, r.quantity_cash,
+    return (_utc_date(r.at), sku_key(r.fnsku), sku_key(r.sku) if r.sku is not None else None, r.order_id,
+            r.quantity_cash,
             r.quantity_inventory, r.amount, r.currency, r.original_id)
 
 

@@ -16,10 +16,15 @@ import random
 
 import pytest
 
-from test_lane_p_rt_round import (P1, P2, P3, figures, http, left_out, lost, oid, on, paid, payload, post,  # noqa: F401
-                                  worth)
+from agents import fba_reimbursement as fba
+from test_lane_p_rt_round import P1, P2, P3, figures, http, left_out, lost, oid, paid, payload, post, worth
 
 ROUTE = "/agents/fba-reimbursement/detect"
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv(fba.SWITCH_ENV, "1")
 
 
 def adj(rid: str, fnsku: str, qty: int, date: str = "2026-09-01", **cells: str) -> dict:
