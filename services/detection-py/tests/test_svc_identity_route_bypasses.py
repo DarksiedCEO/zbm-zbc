@@ -34,7 +34,8 @@ def tree(tmp_path, monkeypatch):
     (root / "docs/deploy").mkdir(parents=True)
     shutil.copy(R.RUNBOOK, root / "docs/deploy/railway.md")
     monkeypatch.setattr(R, "GO_ROOT", root / "services/orchestrator-go")
-    monkeypatch.setattr(R, "GO_CLIENT_DIR", root / "services/orchestrator-go/internal/client")
+    # creds-4 redesign #2: the orchestrator's call sites are the choke point's route methods.
+    monkeypatch.setattr(R, "GO_CLIENT_DIR", root / "services/orchestrator-go/internal/detectioncall")
     monkeypatch.setattr(R, "ONBOARDING_CLIENT", root / "services/onboarding-py/src/integrations/revenue_recovery.py")
     monkeypatch.setattr(R, "RUNBOOK", root / "docs/deploy/railway.md")
     return root

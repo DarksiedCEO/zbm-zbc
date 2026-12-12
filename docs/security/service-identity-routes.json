@@ -3,7 +3,7 @@
  "audience": "detection-py",
  "callers": {
   "orchestrator": {
-   "derived_from": "services/orchestrator-go/internal/client/*.go (DetectionClient transport calls, any func)",
+   "derived_from": "services/orchestrator-go/internal/detectioncall/*.go (the choke point's route methods)",
    "routes": [
     ["GET", "/fixtures/orders"],
     ["GET", "/fixtures/subscriptions"],
@@ -28,7 +28,7 @@
    ]
   },
   "onboarding": {
-   "derived_from": "services/onboarding-py/src/integrations/revenue_recovery.py (ROUTES, CORRELATION_ROUTE)",
+   "derived_from": "services/onboarding-py/src/integrations/revenue_recovery.py (ROUTES, CORRELATION_ROUTE) = detection_call.py ROUTES",
    "routes": [
     ["POST", "/agents/abandoned-cart-coverage/detect"],
     ["POST", "/agents/affiliate-coupon-extension/detect"],
@@ -42,7 +42,7 @@
    ]
   },
   "operator": {
-   "derived_from": "docs/deploy/railway.md (curl commands sending ~/zbm/det.hdr)",
+   "derived_from": "docs/deploy/railway.md (devtools/det-call lines)",
    "routes": [
     ["GET", "/revenue-recovery/fix-plans/{plan_id}"],
     ["GET", "/stores/{client_id}/status"],

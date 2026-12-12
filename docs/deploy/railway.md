@@ -1630,12 +1630,13 @@ an app that has any other scope.
 10. Open a tunnel to detection (as for seo above) and leave it running:
     `ssh -N -L 127.0.0.1:18000:127.0.0.1:8000 <detection-service-instance-id>@ssh.railway.com`.
     Put `Authorization: Bearer <ZBM_SERVICE_TOKEN>` in a file only you can read (`chmod 600`), e.g. `~/zbm/det.hdr`,
-    so the token is never on a command line.
-11. Status (no outbound call): `curl -sS -H @$HOME/zbm/det.hdr http://127.0.0.1:18000/stores/pca/status` →
+    so the token is never on a command line. `devtools/det-call` (in a checkout of this repository) reads the header
+    from that file and sends through the tunnel above; it refuses any route that is not on detection's operator
+    allowlist (ADR 0055) before it sends anything. Every call to detection below goes through it.
+11. Status (no outbound call): `devtools/det-call GET /stores/pca/status` →
     `"connected": true`, `"kill_switch": false`.
-12. Sync (the only call that reaches Shopify): `curl -sS -X POST -H @$HOME/zbm/det.hdr -H 'Content-Type:
-    application/json' -d '{"client_id": "pca"}' http://127.0.0.1:18000/stores/sync` → 200 with `snapshot_id`,
-    `orders_read`, `orders_analysed`. A reason code instead: `LEDGER_UNAVAILABLE` (step 6/7), `STORE_AUTH_REFUSED`
+12. Sync (the only call that reaches Shopify): `devtools/det-call POST /stores/sync --json '{"client_id": "pca"}'`
+    → 200 with `snapshot_id`, `orders_read`, `orders_analysed`. A reason code instead: `LEDGER_UNAVAILABLE` (step 6/7), `STORE_AUTH_REFUSED`
     (step 4/5; the store is not in the app's organization: the fallback after step 5), `STORE_SCOPE_MISSING` / `STORE_TOKEN_EXCESS_SCOPE` (step 2), `STORE_CONFIG_INVALID` (step 9 JSON),
     `STORE_CREDENTIAL_UNREADABLE` (step 8).
 13. Scan, within 24 hours of the sync and with no detection redeploy in between (the snapshot lives in memory):
@@ -1646,30 +1647,27 @@ an app that has any other scope.
     from a checkout of the commit detection runs: `python3 services/detection-py/devtools/rr_report.py
     ~/zbm/scan-pca.json --md ~/zbm/report-pca.md`. Review before anyone else sees it.
 15. Fix plan for one broken-store-flows finding (Lane B, `docs/rr/wiring-lane-b.md`; a plan is data you apply by hand,
-    ZBM never writes to the store): `curl -sS -X POST -H @$HOME/zbm/det.hdr -H 'Content-Type: application/json' -d
-    '{"client_id": "pca", "finding_id": "<finding_id>"}' http://127.0.0.1:18000/revenue-recovery/fix-plans` → 201, a
-    decision plan (state `draft`). Send it again with `"choices": {"s1": "<option_id>"}` added for the change plan
+    ZBM never writes to the store): `devtools/det-call POST /revenue-recovery/fix-plans --json
+    '{"client_id": "pca", "finding_id": "<finding_id>"}'` → 201, a decision plan (state `draft`). Send it again with `"choices": {"s1": "<option_id>"}` added for the change plan
     (state `ready`).
-16. Read a plan, its state, approval, applied record and audit entries: `curl -sS -H @$HOME/zbm/det.hdr
-    "http://127.0.0.1:18000/revenue-recovery/fix-plans/<plan_id>?client_id=pca"`.
+16. Read a plan, its state, approval, applied record and audit entries: `devtools/det-call GET
+    "/revenue-recovery/fix-plans/<plan_id>?client_id=pca"`.
 17. Approve it. This needs the approval token as well as the service credential: put `X-Andre-Approval-Token: <the
     secret in detection's RR_FIX_APPROVAL_TOKEN_FILE>` in `~/zbm/approval.hdr` (`chmod 600`), and
     `{"client_id": "pca", "plan_id": "<plan_id>", "plan_sha256": "<plan_sha256>", "approver": "<your operator
-    reference id>"}` in `~/zbm/approve.json`: `curl -sS -X POST -H @$HOME/zbm/det.hdr -H @$HOME/zbm/approval.hdr -H
-    'Content-Type: application/json' -d @$HOME/zbm/approve.json
-    http://127.0.0.1:18000/revenue-recovery/fix-plans/approve`.
+    reference id>"}` in `~/zbm/approve.json`: `devtools/det-call POST /revenue-recovery/fix-plans/approve
+    --header-file $HOME/zbm/approval.hdr --json @$HOME/zbm/approve.json`.
 18. Apply the plan by hand in the store's admin, then record it with `{"client_id", "plan_id", "plan_sha256",
-    "step_keys", "applied_by", "applied_at"}` in `~/zbm/applied.json`: `curl -sS -X POST -H @$HOME/zbm/det.hdr -H
-    @$HOME/zbm/approval.hdr -H 'Content-Type: application/json' -d @$HOME/zbm/applied.json
-    http://127.0.0.1:18000/revenue-recovery/fix-plans/applied` → the `recheck_fix` record.
-19. Undo (optional): `curl -sS -X POST -H @$HOME/zbm/det.hdr -H 'Content-Type: application/json' -d '{"client_id":
-    "pca", "plan_id": "<plan_id>"}' http://127.0.0.1:18000/revenue-recovery/fix-plans/undo` → the reverse plan,
-    approved (17) and recorded (18) like any plan.
+    "step_keys", "applied_by", "applied_at"}` in `~/zbm/applied.json`: `devtools/det-call POST
+    /revenue-recovery/fix-plans/applied --header-file $HOME/zbm/approval.hdr --json @$HOME/zbm/applied.json` → the
+    `recheck_fix` record.
+19. Undo (optional): `devtools/det-call POST /revenue-recovery/fix-plans/undo --json '{"client_id": "pca",
+    "plan_id": "<plan_id>"}'` → the reverse plan, approved (17) and recorded (18) like any plan.
 
 The re-check of an applied fix (`POST /revenue-recovery/recheck`) is not one of your calls: the orchestrator's
 re-check step will make it (Lane W, not merged yet). Steps 11, 12 and 15-19 are the operator's call sites for
 detection's per-service identity (ADR 0055): with `DETECTION_SERVICE_IDENTITY=on` each needs a signed request as caller
-`operator` instead of the bearer in `det.hdr`; the signing helper for these commands is not written yet.
+`operator` instead of the bearer det-call sends; det-call cannot sign yet (not written).
 
 What the first run can show: only the discount-misuse check is fed by Shopify orders (seven agents are NOT COVERED by
 this source), and orders with automatic discounts or refunds are left out (ADR 0020 Limitations). A store with few or

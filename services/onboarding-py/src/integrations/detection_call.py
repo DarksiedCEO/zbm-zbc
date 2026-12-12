@@ -62,7 +62,8 @@ class DetectionCall:
 
     def __init__(self, base_url: str, token: str, timeout_s: float = 10.0, transport: Optional[Any] = None):
         client = httpx.Client(
-            base_url=base_url.rstrip("/"), headers={"Authorization": f"Bearer {token}"}, timeout=timeout_s, transport=transport
+            base_url=base_url.rstrip("/"), headers={"Authorization": f"Bearer {token}"}, timeout=timeout_s,
+            transport=transport,
         )
 
         def send(path: str, body: dict) -> DetectionReply:

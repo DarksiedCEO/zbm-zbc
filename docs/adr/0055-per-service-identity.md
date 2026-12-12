@@ -101,45 +101,76 @@ which since Dec 11 includes the four store-snapshot agents `broken-store-flows`,
 `refund-anomalies` and `shipping-fee-leaks` (Q-I7-1: the first table, written from main's call sites, lacked them,
 so a signed scan on the integration branch would have been refused 403).
 
-Drift rule: for every caller, the allowlist equals the routes that caller's code calls, no more and no fewer. Since
-Dec 11 (creds-4 redesign: two red-team rounds fooled a static reading of the call sites nine times, while the
-verifier's allowlist held every time) the check is **runtime evidence** of what each caller actually sends, judged in
-both directions: every recorded (caller, METHOD, route template) must be on that caller's allowlist or public, and
-every allowlisted route must be recorded at least once.
+Drift rule: for every caller, the allowlist equals the routes that caller's code calls, no more and no fewer.
 
-- orchestrator: `services/orchestrator-go/internal/client/route_evidence_test.go`. `TestRecordedRouteEvidence` calls
-  every exported `DetectionClient` method (bearer and signed) and `LedgerClient` method against recording fake
-  upstreams and judges what reached the fake detection-py against the orchestrator's entry of
-  `docs/security/service-identity-routes.json`. `TestRouteEvidenceCoverageGate` reruns only `TestRecordedRouteEvidence`
-  under `go test -coverprofile -coverpkg=./...`, finds every transport call site in the module's non-test code with
-  `go/types` (`http.NewRequest*`, `(*http.Client).Do/Get/Post/Head/PostForm`, `RoundTrip`, and any call or method value
-  of a module function that contains one, such as `doJSON` or `rrCall`), and fails closed, naming file:line, on any
-  site no recorded test ran. The Stripe gateway package is exempt only while it neither imports the client package nor
-  mentions detection. This half runs in the Go job (`remote_test.sh` with `GO=1`).
-- onboarding and operator: `services/detection-py/tests/test_svc_identity_route_evidence.py` (library
-  `tests/_svcid_evidence.py`). Onboarding's real client runs against a recording `httpx` transport (a request that
-  escapes to a real transport is recorded and refused); line coverage (stdlib `sys.monitoring`; coverage.py is not in
-  the pinned requirements) must show every transport call site in onboarding's code ran, except the named ledger and
-  compliance functions that reach other services. Every `curl ` in the runbook, in any markdown form (prose, inline
-  code, fenced or indented block, header in a variable), is executed by bash with a recording `curl` as the only
-  program on `PATH`; method and URL come from curl's own arguments. A curl that cannot be run, names no judgeable host,
-  or uses a feature that hides or rewrites the target (`-K`, `--connect-to`, `--resolve`, curl variables, a program run
-  by path in a substitution) fails closed with its file:line. A request to port 18000 (the operator's tunnel), a host
-  naming detection, or a detection route through an unset variable counts as a detection call. No other doc under
-  `docs/` may hold a detection call.
+The authoritative control is the verifier: in signed mode detection-py refuses (403) any route that is not on the
+signing caller's allowlist, whatever the caller's code does. Three red-team rounds on Dec 11 never widened a route
+past it. What they did defeat, every round and a different way each time, was the CI promise that drift is caught
+before production: a static reading of the call sites (9 bypasses), then runtime evidence with a coverage gate (8:
+a call that shares a coverage block with an allowed one, a goroutine, `init()`, an error path behind an interface, a
+package-level helper, a shared line or an alias in Python, a curl through a variable or a full path). Any check that
+tries to observe or predict every call can be dodged, because a caller's code is free to send HTTP however it likes.
+So since creds-4 redesign #2 each caller has **one choke point that alone can send to detection-py, enforced by
+construction**, and the drift check is a comparison of that choke point's closed surface with the inventory.
 
-What this does NOT check: code that no test exercises and that has no transport call site the gate recognises (for
-example a request sent through a third-party HTTP library added to orchestrator-go, or through `urllib` in onboarding),
-and runbook commands other than `curl `. Each caller's set is also pinned literally in
-`test_svc_identity_route_drift.py`, so widening or narrowing needs an edit there too (sweep C7-01).
+- orchestrator-go: `internal/detectioncall` is the only package that may import `net` or `net/http` (exceptions,
+  each by package path with its reason: `cmd/orchestrator` and `internal/edge` serve and may not build or use an
+  outbound client; `cmd/stripe-gateway` forwards to finance-py). `internal/boundary` checks every non-test `.go` file:
+  imports are read from every file whatever its build constraint; types are checked with `go/types` over
+  `go list -export`, once for the default build and once per build tag found in the module, and any expression or
+  object in a non-exempt package whose type comes from `net`, `net/http`, `crypto/tls`, `os/exec`, `syscall`,
+  `reflect` or `unsafe` is named, so an exempt package cannot hand out an `*http.Client` or a func taking an
+  `*http.Request`. `reflect`, `unsafe`, `os/exec`, `syscall`, cgo, `//go:linkname` and any third-party module are
+  refused outside the exceptions; a package that does not build or type-check fails closed. Because the rule judges
+  imports and types, not executed lines, `init()`, goroutines, error paths, aliases and interface dispatch cannot hide
+  a request (G1-G4b). `TestDetectionCallSurface` holds the choke point's exported surface to one method per route of
+  the orchestrator's entry in `docs/security/service-identity-routes.json` (named from the route, body exactly `return c.doJSON|exchange(ctx,
+  http.MethodX, "<route>", ...)`), the four ledger-rust methods and a fixed list of constructors, types and test
+  hooks; inside it, only the two transports may touch the `http.Client` field or build a request, there is no
+  `init()`, goroutine or package-level request. `internal/client` keeps its API on top of it and imports no network
+  package. Every red-team variant of rounds 1-3 is planted in `plants_test.go` and must be named.
+- onboarding-py: `src/integrations/detection_call.py` is the only module that may send to detection-py. It holds its
+  `httpx` client only inside a closure and exposes one function per route of onboarding's inventory entry, as
+  `__slots__`; there is no function that takes a path. `tests/test_http_boundary.py` (onboarding) checks every other
+  module: imports from a positive list only; the names of HTTP and process libraries, dynamic import (`__import__`,
+  `importlib`, `sys.modules`, `eval`/`exec`/`compile`), the dunders that reach a closure, frame or module, computed
+  `getattr` outside four reviewed modules, `os.system`/`exec*`/`spawn*`, HTTP-verb calls (`.post`, `.request`,
+  `.stream` ...) and `._client` read off anything but `self` are refused; `revenue_recovery.py` may name no detection
+  route the choke point lacks. Exceptions by module with their reason: `ledger.py` (ledger-rust) and
+  `integrations/compliance38.py` (compliance-py) own `httpx` for those services; `api.py`, `serve.py` and
+  `graceful_close.py` serve; `service.py` and `intelligences/__init__.py` import the intelligence modules by name.
+- operator: `devtools/det-call` (arguments METHOD PATH) is the only way the docs call detection-py. It reads the
+  operator allowlist from the committed inventory (`docs/security/service-identity-routes.json`), refuses anything else before running anything, and runs exactly the curl
+  the runbook used to spell out (same arguments). The doc check (`services/detection-py/tests/_svcid_doccheck.py`,
+  `test_operator_det_call.py`) reads every line of every doc under `docs/` as text, whatever its markdown form, and
+  fails on detection's address or credential (the tunnel port, the operator's header file and the variable that
+  overrides it, and detection's private host on a line that runs an HTTP client), in any quoting, outside a det-call line and three reviewed lines; on a
+  variable or substitution in command position next to a URL or an HTTP client; on a URL host built from a variable
+  joined to text; on curl options that take the target or the connection from elsewhere (`-K`, `--resolve`,
+  `--connect-to`, `--proxy`, `--url`, `--next`); and on a det-call route off the allowlist.
 
-The static deriver (`tests/_svcid_routes.py`, run by `test_svc_identity_route_drift.py` and
-`test_svc_identity_route_bypasses.py`) stays as a **secondary check**: it still renders the inventory and refuses call
-sites it cannot read, but its passing alone no longer satisfies the drift rule. `route_inventory_test.go` and
-`svcid_scan_e2e_test.go` (a signed scan through the real binary reaches all four store agents) keep reading the
-rendered inventory. Lane W's re-check calls (`GET /revenue-recovery/fix-plans/{plan_id}`, `POST
-/revenue-recovery/recheck`, open item C6-04) will fail the evidence gate, by route, at W's merge unless the allowlist
-moves with them.
+The runtime evidence (`internal/client/route_evidence_test.go`: `TestRecordedRouteEvidence` and
+`TestRouteEvidenceCoverageGate`; `services/detection-py/tests/test_svc_identity_route_evidence.py`, which now also
+runs every runbook det-call line for real under a recording curl) and the static deriver (`tests/_svcid_routes.py`,
+which now reads the choke points) stay as **secondary checks**: they still render the inventory and must agree, but
+the guarantee rests on the choke points. The coverage gate no longer skips itself on an environment variable (it
+did on `ZBM_ROUTE_EVIDENCE_CHILD`, which could be set from the parent environment); `internal/boundary` refuses any
+`Skip` or `os.Getenv` in the gate tests.
+
+What is guaranteed now, and what is not:
+- Guaranteed by CI: a non-exempt orchestrator-go package or onboarding module cannot contain code that sends to
+  detection-py without failing the boundary test, whether or not any test runs that code; the choke points'
+  surfaces equal the inventory in both directions; the docs call detection-py only through det-call, whose routes
+  are the operator allowlist.
+- NOT guaranteed by CI: code inside an exempt package or module (a detection call planted in `cmd/stripe-gateway`,
+  `ledger.py`, `compliance38.py`, or the server packages beyond the outbound-object rule, or in one of the four
+  reflection-reviewed onboarding modules through a computed `getattr`) is not judged by the boundary; those services
+  hold no detection credential, and the verifier still refuses them. Test files are not judged (they do not ship).
+  The operator's own shell outside the docs is out of scope. A Python program can always reach anything through
+  enough reflection; the onboarding rules refuse the known primitives, they cannot prove there is no other.
+  Each caller's set is also pinned literally in `test_svc_identity_route_drift.py` (sweep C7-01), and Lane W's
+  re-check calls (`GET /revenue-recovery/fix-plans/{plan_id}`, `POST /revenue-recovery/recheck`, open item C6-04)
+  must add a route method to the choke point and move the allowlist with it, or the surface test fails at W's merge.
 
 ### Keys: issuance, storage, rotation, revocation
 

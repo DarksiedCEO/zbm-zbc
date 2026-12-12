@@ -5,11 +5,14 @@ deriving, so a test can hold the allowlist to the call sites exactly, in both di
   - a route a caller calls that its allowlist lacks would be a 403 the moment signed mode is on (Q-I7-1);
   - a route on an allowlist that its caller no longer calls is privilege nobody uses (least privilege).
 
-Sources (read as text, never run):
-  orchestrator  services/orchestrator-go/internal/client/*.go (non-test): every DetectionClient transport call in any
-                func or method (package-level helpers too), plus raw http.NewRequest in DetectionClient methods
-  onboarding    services/onboarding-py/src/integrations/revenue_recovery.py: ROUTES + CORRELATION_ROUTE, all POST
-  operator      docs/deploy/railway.md curl commands (inline code and fenced blocks) that send ~/zbm/det.hdr
+Sources (read as text, never run). Since creds-4 redesign #2 each caller has ONE choke point that alone may send to
+detection-py (enforced on imports by internal/boundary and onboarding's test_http_boundary.py, and by the operator
+doc check); this module derives the routes from those choke points and is a secondary check:
+  orchestrator  services/orchestrator-go/internal/detectioncall/*.go (non-test): every transport call of the choke
+                point's route methods
+  onboarding    services/onboarding-py/src/integrations/revenue_recovery.py: ROUTES + CORRELATION_ROUTE, all POST,
+                which must equal integrations/detection_call.py ROUTES
+  operator      docs/deploy/railway.md devtools/det-call lines (and any curl command that sends ~/zbm/det.hdr)
 
 Go source is read through a real lexer (go_lex: comments, strings, raw strings, runes), never a comment regex.
 Fail closed: a request whose route cannot be read off as a literal (literal-only concatenations are folded), any
@@ -35,9 +38,13 @@ from collections.abc import Iterable
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-GO_CLIENT_DIR = REPO / "services" / "orchestrator-go" / "internal" / "client"
+# The choke point (ADR 0055, creds-4 redesign #2): the only package of orchestrator-go that may send HTTP
+# (internal/boundary). Its route methods are the orchestrator's call sites.
+GO_CLIENT_DIR = REPO / "services" / "orchestrator-go" / "internal" / "detectioncall"
 GO_ROOT = REPO / "services" / "orchestrator-go"
 ONBOARDING_CLIENT = REPO / "services" / "onboarding-py" / "src" / "integrations" / "revenue_recovery.py"
+# onboarding's choke point: the only module that may send to detection-py (tests/test_http_boundary.py there).
+ONBOARDING_CHOKE = REPO / "services" / "onboarding-py" / "src" / "integrations" / "detection_call.py"
 RUNBOOK = REPO / "docs" / "deploy" / "railway.md"
 INVENTORY = REPO / "docs" / "security" / "service-identity-routes.json"
 OPERATOR_HEADER_FILE = "det.hdr"
@@ -388,9 +395,11 @@ def stray_detection_literals(go_root: Path, recognised: set[str], routes: Iterab
     NOT_DETECTION_CALLS: a request built some other way, which the derivation would miss. `routes` is unused (kept for
     callers); the guard no longer depends on which routes detection-py serves today."""
     recognised = set(recognised)
-    client_dir = go_root / "internal" / "client"
-    if client_dir.is_dir():  # the literals of every recognised call site in this tree (fragments of "/x/" + id too)
-        derive_go_calls(go_sources(client_dir), recognised)
+    for sub in ("detectioncall", "client"):  # the literals of every recognised call site in this tree
+        client_dir = go_root / "internal" / sub
+        if client_dir.is_dir() and any(_TRANSPORT_SIG_RE.search(_strip_go_comments(t))
+                                       for t in go_sources(client_dir).values()):
+            derive_go_calls(go_sources(client_dir), recognised)
     out = []
     for p in sorted(go_root.rglob("*.go")):
         if p.name.endswith("_test.go"):
@@ -437,8 +446,10 @@ def derive_onboarding_calls(src: str) -> set[Route]:
             values[target.id] = ast.literal_eval(node.value)
     if set(values) != {"ROUTES", "CORRELATION_ROUTE"}:
         raise Underivable("onboarding-py revenue_recovery.py: ROUTES / CORRELATION_ROUTE not found as literals")
+    # Since creds-4 redesign #2 the module sends nothing itself (integrations/detection_call.py does); a verb
+    # called on self._client other than post is still refused here.
     verbs = set(re.findall(r"self\._client\.(\w+)\(", src))
-    if verbs != {"post"}:
+    if not verbs <= {"post"}:
         raise Underivable(f"onboarding-py revenue_recovery.py: client verbs {sorted(verbs)}, expected only post")
     paths = {p for group in values["ROUTES"].values() for p, _field in group} | {values["CORRELATION_ROUTE"]}
     # Every route-shaped string constant in the module (f-string pieces included) must be one of those routes (V4).
@@ -449,9 +460,23 @@ def derive_onboarding_calls(src: str) -> set[Route]:
     return {("POST", p) for p in paths}
 
 
+def onboarding_choke_routes(src: str) -> set[Route]:
+    """(METHOD, route) of every function of onboarding's choke point (detection_call.ROUTES, a literal)."""
+    for node in ast.parse(src).body:
+        target = node.target if isinstance(node, ast.AnnAssign) else (
+            node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else None)
+        if isinstance(target, ast.Name) and target.id == "ROUTES" and node.value is not None:
+            return {(m, p) for m, p, _name in ast.literal_eval(node.value)}
+    raise Underivable("onboarding-py detection_call.py: ROUTES not found as a literal")
+
+
 def onboarding_routes(app_table: dict[Route, bool]) -> set[Route]:
-    authed, public = _split(derive_onboarding_calls(ONBOARDING_CLIENT.read_text(encoding="utf-8")), app_table,
-                            "onboarding-py")
+    calls = derive_onboarding_calls(ONBOARDING_CLIENT.read_text(encoding="utf-8"))
+    choke = onboarding_choke_routes(ONBOARDING_CHOKE.read_text(encoding="utf-8"))
+    if calls != choke:
+        raise Underivable(f"onboarding-py: revenue_recovery.py routes and detection_call.ROUTES differ: "
+                          f"{sorted(calls ^ choke)}")
+    authed, public = _split(calls, app_table, "onboarding-py")
     if public:
         raise Underivable(f"onboarding-py calls public routes {sorted(public)}: list them in the inventory")
     return authed
@@ -536,15 +561,28 @@ def _markdown_commands(markdown: str) -> list[str]:
     return out
 
 
+_DETCALL_RE = re.compile(r"(?<![\w/.-])(?:\./)?devtools/det-call\s+([A-Za-z]+)\s+(\"[^\"]*\"|'[^']*'|[^\s`]+)")
+
+
 def derive_operator_calls(markdown: str) -> set[Route]:
-    """Every curl command in the runbook (inline code or fenced block) that sends the detection header file."""
+    """Every devtools/det-call METHOD PATH in the runbook (creds-4 redesign #2: the operator's only way to call
+    detection-py), plus any curl command (inline code or fenced block) that sends the detection header file. det-call
+    reads that header file, so the runbook must still tell the operator where it is."""
     calls = set()
+    for m in _DETCALL_RE.finditer(markdown):
+        method, path = m.group(1), m.group(2).strip("\"'").split("?", 1)[0]
+        if method not in ("GET", "POST") or not path.startswith("/"):
+            raise Underivable(f"runbook det-call line cannot be read: {m.group(0)[:80]}")
+        calls.add((method, path))
+    if calls and OPERATOR_HEADER_FILE not in markdown:
+        raise Underivable(f"the runbook uses devtools/det-call but never says where its header file "
+                          f"({OPERATOR_HEADER_FILE}) is")
     for cmd in _markdown_commands(markdown):
         if OPERATOR_HEADER_FILE not in cmd or not re.search(r"\bcurl\b", cmd):
             continue
         calls.add(_curl_method_and_path(" ".join(cmd.split())))
     if not calls:
-        raise Underivable(f"no operator curl line with {OPERATOR_HEADER_FILE} in the runbook")
+        raise Underivable(f"no operator det-call or curl line with {OPERATOR_HEADER_FILE} in the runbook")
     return calls
 
 
@@ -572,9 +610,10 @@ def derive_all(app) -> dict:
 
 
 SOURCES = {
-    "orchestrator": "services/orchestrator-go/internal/client/*.go (DetectionClient transport calls, any func)",
-    "onboarding": "services/onboarding-py/src/integrations/revenue_recovery.py (ROUTES, CORRELATION_ROUTE)",
-    "operator": f"docs/deploy/railway.md (curl commands sending ~/zbm/{OPERATOR_HEADER_FILE})",
+    "orchestrator": "services/orchestrator-go/internal/detectioncall/*.go (the choke point's route methods)",
+    "onboarding": "services/onboarding-py/src/integrations/revenue_recovery.py (ROUTES, CORRELATION_ROUTE) = "
+                  "detection_call.py ROUTES",
+    "operator": "docs/deploy/railway.md (devtools/det-call lines)",
 }
 
 

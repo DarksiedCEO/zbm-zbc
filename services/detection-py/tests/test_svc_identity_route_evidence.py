@@ -24,6 +24,8 @@ from __future__ import annotations
 import textwrap
 from pathlib import Path
 
+import importlib.util
+
 import pytest
 
 import _svcid_evidence as E
@@ -206,13 +208,27 @@ def _plant_onboarding(tmp_path: Path, extra: str, replace: tuple[str, str] | Non
     return root
 
 
+def _onboarding_boundary(root):
+    """onboarding-py's import boundary (services/onboarding-py/tests/test_http_boundary.py) over a scratch tree."""
+    path = E.REPO / "services" / "onboarding-py" / "tests" / "test_http_boundary.py"
+    spec = importlib.util.spec_from_file_location("_zbm_onb_boundary", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.check_tree(root) + mod.vocabulary_problems(root, {p for _m, p in mod._inventory_onboarding()})
+
+
+# creds-4 redesign #2 changed what these three plants do: revenue_recovery.py no longer holds an HTTP client, so a
+# new route through its helper, or a direct httpx call, can no longer SEND (the choke point has no function for the
+# route; httpx is not imported). Each test now proves both halves: nothing reaches the recording, and the onboarding
+# import boundary names the plant. (Before: "recorded and refused" / "named by the coverage gate".)
 def test_planted_onboarding_method_is_recorded_and_refused(app_table, tmp_path):
     anchor = '        return self._post(CORRELATION_ROUTE, {"findings": findings})\n'
     root = _plant_onboarding(tmp_path, "", (anchor, anchor + "\n    def recheck(self, body: dict) -> Any:\n"
                                             "        return self._post(\"/revenue-recovery/recheck\", body)\n"))
     ev = E.onboarding_evidence(app_table, src_root=root)
     viol, _ = E.judge(ev.records, si.ROUTE_ALLOWLIST["onboarding"], app_table)
-    assert [x.route for x in viol] == ["/revenue-recovery/recheck"], (ev.records, viol)
+    assert viol == [], (ev.records, viol)
+    assert any("revenue-recovery/recheck" in p for p in _onboarding_boundary(root))
 
 
 def test_planted_direct_httpx_call_is_named_by_the_coverage_gate(app_table, tmp_path):
@@ -225,7 +241,8 @@ def test_planted_direct_httpx_call_is_named_by_the_coverage_gate(app_table, tmp_
 def test_planted_unexercised_helper_call_is_named_by_the_coverage_gate(app_table, tmp_path):
     root = _plant_onboarding(tmp_path, "\n\ndef _rt(client):\n    return client._post('/stores/snapshot', {})\n")
     ev = E.onboarding_evidence(app_table, src_root=root)
-    assert any("_rt" in u for u in ev.uncovered), ev.uncovered
+    assert not any(r.route == "/stores/snapshot" for r in ev.records)
+    assert any("'/stores/snapshot'" in p for p in _onboarding_boundary(root))
 
 
 def test_planted_transport_in_a_new_onboarding_module_fails_closed(app_table, tmp_path):
@@ -242,7 +259,8 @@ def test_onboarding_client_building_its_own_transport_is_still_recorded(app_tabl
                                             " json={})\n"))
     ev = E.onboarding_evidence(app_table, src_root=root)
     viol, _ = E.judge(ev.records, si.ROUTE_ALLOWLIST["onboarding"], app_table)
-    assert [x.route for x in viol] == ["/stores/snapshot"], (ev.records, viol)
+    assert viol == [], (ev.records, viol)  # httpx is not imported there any more: the call cannot run
+    assert any("names httpx" in p for p in _onboarding_boundary(root))
 
 
 # --- the Python transport-site finder (what the coverage gate counts) ---------------------------------------------

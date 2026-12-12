@@ -10,7 +10,8 @@ Section 1's route table is also rendered, from the callers' code, as `docs/secur
 Q-I7-1). `svc_identity.ROUTE_ALLOWLIST` must equal it exactly, caller by caller:
 `services/detection-py/tests/test_svc_identity_route_drift.py` fails on a route a caller calls but is not allowed
 (a 403 in signed mode) and on a route a caller is allowed but never calls (least privilege). orchestrator-go's
-`internal/client/route_inventory_test.go` checks the same file against the routes its client actually sends.
+`internal/client/route_inventory_test.go` checks the same file against the routes its client actually sends, and
+`internal/boundary` holds the choke point `internal/detectioncall` to it route by route.
 
 Companion design: `docs/adr/0055-per-service-identity.md`.
 
@@ -21,9 +22,9 @@ One value, three names, three holders:
 | Name | Service | Role | Where |
 |---|---|---|---|
 | `ZBM_SERVICE_TOKEN` | detection-py | **compared** (verifier) | `services/detection-py/src/api.py` `_load_required_token` (read at import, fail closed if unset) and `require_auth` (`hmac.compare_digest`, `TypeError` -> 401) |
-| `DETECTION_SERVICE_TOKEN` | orchestrator-go | **read + forwarded** as `Authorization: Bearer` | `cmd/orchestrator/main.go` (`main`: required, `checkRef`, passed to `checkInboundToken` so the inbound token must differ); `internal/orchestrator/orchestrator.go` `New` -> `internal/client/client.go` `NewDetectionClient` -> `doJSON` sets the header, **and** `internal/client/store.go` `StoreSnapshot` builds its own request and sets it a second time (both now go through one `authorize`) |
+| `DETECTION_SERVICE_TOKEN` | orchestrator-go | **read + forwarded** as `Authorization: Bearer` | `cmd/orchestrator/main.go` (`main`: required, `checkRef`, passed to `checkInboundToken` so the inbound token must differ); `internal/orchestrator/orchestrator.go` `New` -> `internal/client/client.go` `NewDetectionClient` -> `internal/detectioncall` (the only package that may send, ADR 0055 creds-4 redesign #2): `doJSON` and `exchange` (the store snapshot, the ledger append/verify) both set it through one `authorize` |
 | `DETECTION_SERVICE_TOKEN` | onboarding-py | **read + forwarded** as `Authorization: Bearer` | `services/onboarding-py/src/api.py` (~l.182, only if URL and token both set; else the audit answers 502) -> `src/integrations/revenue_recovery.py` `HttpRevenueRecoveryClient` |
-| `Authorization: Bearer <ZBM_SERVICE_TOKEN>` | Andre (operator, curl over an SSH tunnel) | **forwarded** by hand | `docs/deploy/railway.md` "connecting a real store" steps 10-12 (`~/zbm/det.hdr`) |
+| `Authorization: Bearer <ZBM_SERVICE_TOKEN>` | Andre (operator, `devtools/det-call` over an SSH tunnel) | **forwarded** by hand | `docs/deploy/railway.md` "connecting a real store" steps 10-12 (`~/zbm/det.hdr`) |
 
 Issued: by hand (`openssl rand -hex 32`, `docs/deploy/railway.md` l.191); IaC preserves it (`.railway/railway.ts`:
 detection `ZBM_SERVICE_TOKEN: preserve()`, orchestrator `DETECTION_SERVICE_TOKEN: preserve()`); gate5 maps

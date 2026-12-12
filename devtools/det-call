@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""devtools/det-call METHOD PATH [--header-file FILE]... [--json BODY|@FILE]
+
+The operator's only way to call detection-py (ADR 0055, creds-4 redesign #2). It refuses, before anything is sent,
+any METHOD PATH that is not on ROUTE_ALLOWLIST["operator"] as committed in docs/security/service-identity-routes.json
+(read from this checkout), then runs curl with exactly the arguments the runbook used to spell out by hand:
+
+    GET : curl -sS -H @$DET_HDR [-H @FILE]... URL
+    POST: curl -sS -X POST -H @$DET_HDR [-H @FILE]... -H 'Content-Type: application/json' -d BODY URL
+
+URL is $DET_CALL_BASE + PATH (default http://127.0.0.1:18000, the SSH tunnel of the runbook; only http to 127.0.0.1
+or localhost is accepted). DET_HDR is the bearer header file (default ~/zbm/det.hdr), so the token is never on a
+command line. Signed mode (DETECTION_SERVICE_IDENTITY=on) is not implemented here yet.
+Standard library only; nothing is imported from the repository.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+INVENTORY = Path(__file__).resolve().parents[1] / "docs" / "security" / "service-identity-routes.json"
+DEFAULT_BASE = "http://127.0.0.1:18000"
+SEGMENT = r"[A-Za-z0-9._~<>:-]+"
+
+
+def refuse(msg: str) -> "NoReturn":  # noqa: F821
+    print(f"det-call: refused: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def operator_routes() -> list[tuple[str, str]]:
+    try:
+        doc = json.loads(INVENTORY.read_text(encoding="utf-8"))
+        rows = doc["callers"]["operator"]["routes"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        refuse(f"cannot read the operator allowlist ({type(exc).__name__})")
+    out = []
+    for r in rows:
+        if not (isinstance(r, list) and len(r) == 2 and all(isinstance(x, str) for x in r)):
+            refuse("malformed operator allowlist")
+        out.append((r[0], r[1]))
+    return out
+
+
+def route_of(method: str, path: str, routes: list[tuple[str, str]]) -> tuple[str, str] | None:
+    p, _, query = path.partition("?")
+    if not p.startswith("/") or "//" in p or "#" in path or re.search(r"\s", path):
+        return None
+    if any(seg in (".", "..") for seg in p.split("/")) or "%" in p:
+        return None
+    if query and not re.fullmatch(r"[A-Za-z0-9_.~=&<>:-]+", query):
+        return None
+    for m, template in routes:
+        pat = "".join(SEGMENT if part.startswith("{") else re.escape(part)
+                      for part in re.split(r"(\{[^}]+\})", template))
+        if m == method and re.fullmatch(pat, p):
+            return (m, template)
+    return None
+
+
+def build_argv(argv: list[str], env: dict[str, str]) -> list[str]:
+    if len(argv) < 2:
+        refuse("usage: det-call METHOD PATH [--header-file FILE]... [--json BODY|@FILE]")
+    method, path, rest = argv[0], argv[1], argv[2:]
+    if method not in ("GET", "POST"):
+        refuse(f"method {method!r} (GET or POST)")
+    if route_of(method, path, operator_routes()) is None:
+        refuse(f"{method} {path} is not on ROUTE_ALLOWLIST['operator'] (docs/security/service-identity-routes.json)")
+    extra, body, i = [], None, 0
+    while i < len(rest):
+        opt = rest[i]
+        if opt not in ("--header-file", "--json") or i + 1 >= len(rest):
+            refuse(f"unknown or incomplete option {opt!r}")
+        val = rest[i + 1]
+        if opt == "--header-file":
+            if not val or val.startswith("-"):
+                refuse("--header-file needs a file")
+            extra.append(val)
+        else:
+            if body is not None:
+                refuse("--json given twice")
+            body = val
+        i += 2
+    if method == "POST" and body is None:
+        refuse("POST needs --json BODY or --json @FILE")
+    if method == "GET" and body is not None:
+        refuse("GET takes no body")
+    base = env.get("DET_CALL_BASE", DEFAULT_BASE)
+    if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):\d{1,5}", base):
+        refuse("DET_CALL_BASE must be http://127.0.0.1:<port> or http://localhost:<port> (the tunnel)")
+    hdr = env.get("DET_HDR") or str(Path(env.get("HOME", "~")) / "zbm" / "det.hdr")
+    out = ["curl", "-sS"]
+    if method == "POST":
+        out += ["-X", "POST"]
+    out += ["-H", "@" + hdr]
+    for f in extra:
+        out += ["-H", "@" + f]
+    if body is not None:
+        out += ["-H", "Content-Type: application/json", "-d", body]
+    return out + [base + path]
+
+
+def main() -> None:
+    cmd = build_argv(sys.argv[1:], dict(os.environ))
+    os.execvp("curl", cmd)
+
+
+if __name__ == "__main__":
+    main()

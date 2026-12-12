@@ -21,6 +21,7 @@ import ast
 import importlib.util
 import inspect
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -330,9 +331,62 @@ def runbook_evidence(markdown: str, name: str, app_table: Mapping[Route, bool], 
                         continue
                     if _bound_for_detection(host, port, path, app_table):
                         ev.records.append(Record("operator", method, _template(method, path, app_table), where))
+        for line, args in detcall_occurrences(markdown):
+            where = f"{name}:{line}"
+            ev.executed += 1
+            for argv in _run_detcall(args, work):
+                try:
+                    reqs = curl_requests(argv)
+                except CurlRefused as exc:
+                    ev.failures.append(f"{where}: {exc}")
+                    continue
+                for method, url in reqs:
+                    host, port, path = _target(url)
+                    if _bound_for_detection(host, port, path, app_table):
+                        ev.records.append(Record("operator", method, _template(method, path, app_table), where))
     if not strict:
         ev.failures = []
     return ev
+
+
+# --- operator: devtools/det-call, executed for real under the recording curl (creds-4 redesign #2) ---------------
+
+DETCALL = REPO / "devtools" / "det-call"
+_DETCALL_AT = re.compile(r"(?<![\w/.-])(?:\./)?devtools/det-call(?=\s)")
+
+
+def detcall_occurrences(markdown: str) -> list[tuple[int, list[str]]]:
+    """Every devtools/det-call invocation (inline code spans joined across their line wrap, fenced lines), as
+    (line, argv after the program)."""
+    out = []
+    for m in _DETCALL_AT.finditer(markdown):
+        line = markdown.count("\n", 0, m.start()) + 1
+        before = markdown[:m.start()]
+        inline = before.count("`") % 2 == 1
+        rest = markdown[m.end():]
+        end = rest.find("`") if inline else rest.find("\n")
+        text = " ".join(rest[:end if end != -1 else len(rest)].split())
+        try:
+            out.append((line, shlex.split(text)))
+        except ValueError:
+            out.append((line, ["<unterminated quote>"]))
+    return out
+
+
+def _run_detcall(args: list[str], work: Path) -> list[list[str]]:
+    """Run devtools/det-call with the recording curl as the only program on PATH; the curl argv it ran."""
+    shim = work / "bin"
+    if not shim.exists():
+        shim.mkdir()
+        (shim / "curl").write_text(_SHIM)
+        (shim / "curl").chmod(0o700)
+    log = work / "curl.log"
+    log.write_text("")
+    env = {"PATH": str(shim), "HOME": str(work / "home"), "ZBM_SHIM_LOG": str(log), "LC_ALL": "C"}
+    subprocess.run([sys.executable, "-I", str(DETCALL), *args], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=20, check=False)
+    raw = log.read_text()
+    return [call.split("\x1f")[:-1] for call in raw.split(SHIM_SEP)[:-1]]
 
 
 # --- onboarding: the real client under a recording transport, with line coverage ------------------------------
@@ -544,6 +598,10 @@ def onboarding_evidence(app_table: Mapping[Route, bool], src_root: Path = ONBOAR
     spec = importlib.util.spec_from_file_location(name, client_path)
     mod = importlib.util.module_from_spec(spec)
     httpx.HTTPTransport.handle_request = escaped
+    # The client imports its choke point (integrations.detection_call, creds-4 redesign #2) from src_root: load that
+    # tree's copy, never a cached one, and restore whatever was imported before.
+    saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "integrations" or k.startswith("integrations.")}
+    sys.path.insert(0, str(src_root))
     try:
         with LineRecorder(sites) as rec:
             spec.loader.exec_module(mod)
@@ -564,6 +622,10 @@ def onboarding_evidence(app_table: Mapping[Route, bool], src_root: Path = ONBOAR
     finally:
         httpx.HTTPTransport.handle_request = real_handle
         sys.modules.pop(name, None)
+        sys.path.remove(str(src_root))
+        for k in [k for k in sys.modules if k == "integrations" or k.startswith("integrations.")]:
+            sys.modules.pop(k)
+        sys.modules.update(saved)
     rel_client = str(ONBOARDING_CLIENT_REL)
     for method, path in seen:
         ev.records.append(Record("onboarding", method, _template(method, path, app_table), rel_client))
