@@ -4,10 +4,14 @@
 None, 1.0, a list) raises ``StrictBoolError``. Strings are accepted only when the caller lists them in ``wire``, and
 only as exact matches of an exact ``str`` (no case folding, no trimming, no ``str`` subclasses).
 
-Pydantic: for JSON body fields use ``StrictBool`` (pydantic's own, re-exported here): it accepts JSON ``true`` and
-``false`` only. For values that arrive as strings (query strings, env-shaped config) use ``WireBool`` (``"true"`` /
-``"false"``) or ``wire_bool({...})`` with your own exact forms. ``StrictBoolError`` subclasses ``ValueError`` so
-pydantic reports it as a validation error (a 422 on a FastAPI route), never as an unhandled ``TypeError``.
+Pydantic and FastAPI: ``StrictBool`` (JSON ``true``/``false`` only) and ``WireBool`` (also exactly ``"true"`` /
+``"false"``, for query strings and headers) are real types that carry their own pydantic schema, so they hold in
+every FastAPI parameter style, including the house style ``x: WireBool = Query(False)`` / ``= Header(False)``, where
+an ``Annotated`` alias (pydantic's own ``StrictBool`` included) silently loses its validator (red team on 465b214,
+p62). ``wire_bool({...})`` builds one with your own exact forms. A refused value answers 422 and is never echoed:
+the error's ``input`` is ``REFUSED_PLACEHOLDER``. ``devtools/guards_lint.py`` flags the lax forms that remain
+possible (``bool``, pydantic's ``StrictBool`` or an ``Annotated`` alias with a ``= Query(...)``-style default).
+``StrictBoolError`` subclasses ``ValueError`` too, so code calling ``strict_bool`` inside a validator gets a 422.
 
 The error text names the field and the refused value's type, never the value itself (it may be a secret).
 
@@ -16,13 +20,15 @@ Environment switches and numbers: ``zbm_guards.env`` (``env_switch``, ``env_numb
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Annotated, Any, Final
+from typing import Any, ClassVar, Final, NoReturn
 
-from pydantic import PlainValidator, StrictBool, WithJsonSchema
+from pydantic import GetCoreSchemaHandler, GetJsonSchemaHandler
+from pydantic_core import PydanticCustomError, core_schema
 
-__all__ = ["ENV_WIRE", "StrictBool", "StrictBoolError", "WireBool", "WireSpecError", "strict_bool", "wire_bool"]
+__all__ = ["ENV_WIRE", "REFUSED_PLACEHOLDER", "StrictBool", "StrictBoolError", "WireBool", "WireSpecError",
+           "strict_bool", "wire_bool"]
 
 
 class StrictBoolError(TypeError, ValueError):
@@ -63,15 +69,62 @@ def strict_bool(value: object, *, field: str = "value", wire: Mapping[str, bool]
     raise StrictBoolError(field, value)
 
 
-def wire_bool(wire: Mapping[str, bool] = ENV_WIRE) -> Any:
-    """A pydantic field type accepting ``True``/``False`` and exactly the listed wire forms (copied at call time)."""
+REFUSED_PLACEHOLDER: Final = "<refused>"
+
+
+def _bool_schema(wire: Mapping[str, bool] | None) -> core_schema.CoreSchema:
+    """Two steps, so a refused value never reaches an error report: step 1 maps it to REFUSED_PLACEHOLDER, step 2
+    refuses anything that is not a bool (pydantic records step 2's input, the placeholder, as the error input)."""
+
+    def to_bool_or_placeholder(value: object) -> object:
+        try:
+            return strict_bool(value, wire=wire)
+        except StrictBoolError:
+            return REFUSED_PLACEHOLDER
+
+    def only_bool(value: object) -> bool:
+        if value is True or value is False:
+            return value
+        raise PydanticCustomError("strict_bool", "value must be a boolean")
+
+    return core_schema.chain_schema([core_schema.no_info_plain_validator_function(to_bool_or_placeholder),
+                                     core_schema.no_info_plain_validator_function(only_bool)])
+
+
+class _BoolType:
+    """A validation type whose values are plain ``bool``. It carries its own pydantic schema, so FastAPI keeps it in
+    every parameter style (``x: WireBool = Query(False)``, ``Header(False)``, ``Annotated[...]``) and in models."""
+
+    __slots__ = ()
+    _wire: ClassVar[Mapping[str, bool] | None] = None
+
+    def __new__(cls, *args: object, **kwargs: object) -> NoReturn:
+        raise TypeError(f"{cls.__name__} is a validation type; its values are plain bool")
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
+        return _bool_schema(cls._wire)
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema: core_schema.CoreSchema,
+                                     handler: GetJsonSchemaHandler) -> dict[str, str]:
+        return {"type": "boolean"}
+
+
+class StrictBool(_BoolType):
+    """JSON ``true``/``false`` (Python ``True``/``False``) only: every string, number or null is refused."""
+
+    __slots__ = ()
+
+
+class WireBool(_BoolType):
+    """``True``/``False`` or exactly the strings ``"true"``/``"false"`` (``ENV_WIRE``)."""
+
+    __slots__ = ()
+    _wire = ENV_WIRE
+
+
+def wire_bool(wire: Mapping[str, bool] = ENV_WIRE) -> type[_BoolType]:
+    """A validation type accepting ``True``/``False`` and exactly the listed wire forms (copied at call time)."""
     frozen: Mapping[str, bool] = MappingProxyType(dict(_check_wire(wire)))
-
-    def validate(value: object) -> bool:
-        return strict_bool(value, wire=frozen)
-
-    check: Callable[[object], bool] = validate
-    return Annotated[bool, PlainValidator(check), WithJsonSchema({"type": "boolean"})]
-
-
-WireBool = wire_bool(ENV_WIRE)
+    return type("WireBool", (_BoolType,), {"__slots__": (), "_wire": frozen})

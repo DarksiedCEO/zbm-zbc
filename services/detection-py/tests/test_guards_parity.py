@@ -22,11 +22,18 @@ import parity_example_rr_store as example
 from zbm_guards import parity as par
 from zbm_guards.parity import (CHANNELS, MAIN_BASE, ParityCapture, ParityFixtureError, ParityMismatch,
                                ParityRecorder, assert_switch_off_parity, compare, load_baseline, record_baseline,
-                               run_scenario, write_baseline)
+                               run_scenario)
 
 TESTS = Path(__file__).resolve().parent
 FIXTURE = TESTS / "fixtures" / "parity" / "rr_store_report.main.json"
 SW = "RR_DEMO_ENABLED"
+TREE = "a" * 40
+SRC_SHA = par.scenario_source_sha256(lambda rec, env: None)      # this file's source: its scenarios share it
+
+
+def write_baseline(path, capture, *, base, scenario):
+    """Round 2 made the writer private (baselines come from record); the round-1 rules use it through this."""
+    par._write_baseline(path, capture, base=base, tree=TREE, scenario=scenario, scenario_sha256=SRC_SHA)
 
 
 _VALS = {"status": b'200\n{"ok":true}', "snapshot": b'{"orders":[]}', "report_json": '{\n  "a": 1\n}',
@@ -90,7 +97,8 @@ def test_convenience_methods_fill_their_channel():
     rec.ledger_event({"e": 1})
     rec.request_body(b"r")
     rec.response("status", httpx.Response(409, content=b'{"detail":"x"}'))
-    assert rec.capture().channels == {"status": (b"s", b'409\n{"detail":"x"}'), "snapshot": (b"n",),
+    assert rec.capture().channels == {"status": (b"s", b'409\ncontent-length: 14\n\n{"detail":"x"}'),
+                                      "snapshot": (b"n",),
                                       "report_json": (b"j",), "report_md": (b"m",),
                                       "ledger_events": (b'{"e":1}',), "request_bodies": (b"r",)}
 
@@ -104,8 +112,10 @@ def test_record_requests_captures_method_url_and_exact_body_and_delegates():
         r1 = c.post("http://store.example.com/graphql?x=1", content=b'{"q": 1}')
         r2 = c.get("http://store.example.com/ping")
     assert r1.content == b'pong:{"q": 1}' and r2.content == b"pong:"
-    assert rec.capture().channels["request_bodies"] == (b'POST http://store.example.com/graphql?x=1\n{"q": 1}',
-                                                        b"GET http://store.example.com/ping\n")
+    first, second = rec.capture().channels["request_bodies"]
+    assert first.startswith(b"POST http://store.example.com/graphql?x=1\n") and first.endswith(b'\n\n{"q": 1}')
+    assert b"content-length: 8\n" in first and b"host: store.example.com\n" in first
+    assert second.startswith(b"GET http://store.example.com/ping\n") and second.endswith(b"\n\n")
 
 
 def test_capture_is_a_frozen_snapshot():
@@ -172,7 +182,7 @@ def test_baseline_roundtrip_keeps_exact_bytes(tmp_path):
     write_baseline(p, cap, base=MAIN_BASE, scenario="m:s")
     assert load_baseline(p, scenario="m:s") == cap
     doc = json.loads(p.read_text(encoding="utf-8"))
-    assert doc["format"] == "zbm-parity/1" and doc["base"] == MAIN_BASE and doc["scenario"] == "m:s"
+    assert doc["format"] == "zbm-parity/2" and doc["base"] == MAIN_BASE and doc["scenario"] == "m:s"
     assert list(doc["channels"]) == list(CHANNELS)
     kinds = {k for items in doc["channels"].values() for it in items for k in it if k != "sha256"}
     assert kinds == {"text", "b64"}
@@ -397,7 +407,7 @@ def test_record_refuses_a_run_that_imported_branch_code(tmp_path):
             import demo_mod
             rec.report_md(demo_mod.VALUE)
     """), encoding="utf-8")
-    with pytest.raises(ParityFixtureError, match="branch"):
+    with pytest.raises(ParityFixtureError, match="outside main"):
         record_baseline(repo=repo, ref="HEAD", service_dir="svc", scenario="demo_scenario:scenario",
                         scenario_dirs=[scen], out=tmp_path / "o.json", switches=("RR_DEMO_ENABLED",),
                         forbid_dirs=[repo / "svc" / "src"])
@@ -524,8 +534,8 @@ def test_write_baseline_makes_parent_dirs_and_pins_the_file_format(tmp_path):
     h = __import__("hashlib").sha256("caf\u00e9".encode()).hexdigest()
     items = {c: [] for c in CHANNELS}
     items["report_md"] = [{"text": "caf\u00e9", "sha256": h}]
-    want = json.dumps({"format": "zbm-parity/1", "base": MAIN_BASE, "scenario": "m:s", "channels": items}, indent=1,
-                      ensure_ascii=False) + "\n"
+    want = json.dumps({"format": "zbm-parity/2", "base": MAIN_BASE, "tree": TREE, "scenario": "m:s",
+                       "scenario_sha256": SRC_SHA, "channels": items}, indent=1, ensure_ascii=False) + "\n"
     assert p.read_text(encoding="utf-8") == want
     write_baseline(p, rec.capture(), base=MAIN_BASE, scenario="m:s")      # rewriting in place is fine
 
@@ -597,14 +607,6 @@ def test_main_requires_every_record_argument(tmp_path, drop):
     argv = ["record"] + [x for k, v in args.items() if k != drop for x in (k, v)]
     with pytest.raises(SystemExit) as e:
         par.main(argv)
-    assert e.value.code == 2
-
-
-@pytest.mark.parametrize("drop", ["--scenario", "--out", "--base"])
-def test_main_requires_every_child_argument(drop):
-    args = {"--scenario": "m:f", "--out": "o.json", "--base": MAIN_BASE}
-    with pytest.raises(SystemExit) as e:
-        par.main(["_record-child"] + [x for k, v in args.items() if k != drop for x in (k, v)])
     assert e.value.code == 2
 
 

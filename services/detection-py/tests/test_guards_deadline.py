@@ -77,7 +77,7 @@ def test_the_socket_backend_is_the_store_connectors(monkeypatch):
     with DripServer(body_len=3, interval=0.0) as srv:
         assert _get(srv, d).content == b"xxx"
     ((args, kw),) = seen
-    assert args == (d.clock, d.end) and kw == {"resolver": RES}
+    assert args == (d.now, d.end) and kw == {"resolver": RES}       # the guarded clock (round 2, p102)
 
 
 def test_default_resolver_is_the_store_connector_policy():

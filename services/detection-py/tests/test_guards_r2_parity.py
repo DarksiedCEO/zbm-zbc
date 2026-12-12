@@ -64,7 +64,8 @@ def test_response_headers_are_recorded():
     a.response("status", httpx.Response(200, content=b"{}", headers={"content-type": "application/json"}))
     b.response("status", httpx.Response(200, content=b"{}", headers={"content-type": "application/json",
                                                                      "retry-after": "3600"}))
-    assert a.capture().channels["status"][0].startswith(b"200\ncontent-type: application/json\n")
+    item = a.capture().channels["status"][0]
+    assert item.startswith(b"200\n") and b"\ncontent-type: application/json\n" in item and item.endswith(b"\n\n{}")
     with pytest.raises(ParityMismatch, match="status"):
         compare(a.capture(), b.capture())
     c = ParityRecorder()

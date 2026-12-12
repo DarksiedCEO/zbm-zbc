@@ -80,8 +80,7 @@ def _no_leak(r: httpx.Response) -> None:
 
 # ---- rule 1: known dependency/store/ledger errors map to 4xx/503 with a fixed generic detail ---------------------
 
-@pytest.mark.parametrize("kind", ["store", "store-409", "ledger", "deadline", "httpx-timeout", "httpx-connect",
-                                  "timeout", "conn"])
+@pytest.mark.parametrize("kind", ["ledger", "deadline", "httpx-timeout", "httpx-connect", "timeout", "conn"])
 def test_known_errors_are_503_with_a_fixed_detail(client, kind):
     r = client.get(f"/raise/{kind}")
     assert r.status_code == 503, (kind, r.status_code, r.text)
@@ -90,10 +89,18 @@ def test_known_errors_are_503_with_a_fixed_detail(client, kind):
     _no_leak(r)
 
 
+def test_store_errors_answer_their_own_status_and_closed_detail(client):
+    """Round 2 (coordinator ruling on Q1): an escaped StoreError answers its own status; 502 codes answer 503."""
+    r = client.get("/raise/store")                    # STORE_UNAVAILABLE: 502 in ADR 0020
+    assert r.status_code == 503 and r.json() == {"detail": StoreError("STORE_UNAVAILABLE").detail()}
+    r = client.get("/raise/store-409")                # NOT_CONNECTED
+    assert r.status_code == 409 and r.json() == {"detail": StoreError("NOT_CONNECTED").detail()}
+    _no_leak(r)
+
+
 def test_details_are_the_rules_text_exactly(client):
     by_type = {r.exc_type: r.detail for r in detection_py_rules()}
     assert client.get("/raise/ledger").json() == {"detail": by_type[LedgerNotRecorded]}
-    assert client.get("/raise/store").json() == {"detail": by_type[StoreError]}
     assert client.get("/raise/httpx-timeout").json() == {"detail": by_type[httpx.TimeoutException]}
     assert client.get("/raise/httpx-connect").json() == {"detail": by_type[httpx.TransportError]}
     assert client.get("/raise/deadline").json() == {"detail": by_type[TimeoutError]}

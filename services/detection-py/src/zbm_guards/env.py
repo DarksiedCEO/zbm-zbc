@@ -6,8 +6,9 @@ stripped or case-folded: ``" 1"``, ``"1\\n"``, ``""``, ``"true"``, ``"yes"`` rai
 switch, so a mistyped switch fails at startup instead of silently turning a feature on or off.
 
 ``env_number(env, NAME, default=, lo=, hi=)``: a finite decimal in ``[lo, hi]``. Absent is ``default``. Present,
-the raw text must be a plain decimal (``120``, ``7.5``, ``-1``; no exponent, no spaces, no ``nan``/``inf``) inside
-the range, else ``EnvValueError`` naming the variable. ``clamp=True`` clamps a finite in-format value into the range
+the raw text must be a plain decimal (``120``, ``7.5``, ``-1``; no exponent, no spaces, no ``nan``/``inf``) whose
+EXACT value lies inside the range (``10.0000000000000001`` is above 10, not rounded to it), else ``EnvValueError``
+naming the variable. The result is never ``-0.0``. ``clamp=True`` clamps a finite in-format value into the range
 instead of refusing it; ``nan``, ``inf`` and garbage are refused either way (``min(max(nan, lo), hi)`` is ``nan``:
 the clamp idiom does not stop it).
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
+from decimal import Decimal
 from types import MappingProxyType
 from typing import Final
 
@@ -59,11 +61,12 @@ def env_number(env: Mapping[str, str], name: str, *, default: float, lo: float, 
         return float(default)
     if type(raw) is not str or not _DECIMAL.fullmatch(raw):
         raise EnvValueError(name, "must be a plain decimal number")
-    value = float(raw)
-    if not math.isfinite(value):        # a 400-digit literal overflows to inf
+    exact = Decimal(raw)
+    if not math.isfinite(float(exact)):     # a 400-digit literal overflows to inf
         raise EnvValueError(name, "must be a finite number")
+    low, high = Decimal(lo), Decimal(hi)    # the floats' exact values: no literal rounds into range
     if clamp:
-        return min(max(value, float(lo)), float(hi))
-    if not lo <= value <= hi:
+        exact = min(max(exact, low), high)
+    elif not low <= exact <= high:
         raise EnvValueError(name, f"must be in [{lo:g}, {hi:g}]")
-    return value
+    return float(exact) + 0.0               # + 0.0 turns -0.0 into 0.0

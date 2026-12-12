@@ -185,11 +185,11 @@ def test_lint_scans_directories(tmp_path):
     assert r.returncode == 1 and "a.py:2" in r.stdout
 
 
-def test_the_lint_flags_main_api_only_where_bools_are_lax():
-    """Pin today's count on main's detection-py routes (the lint is report-only until lanes adopt the block)."""
+def test_detection_py_src_has_no_lax_boolean_parameters():
+    """Pinned: main's detection-py routes have none today, so any new one fails here."""
     src = Path(__file__).resolve().parents[1] / "src"
     r = subprocess.run([sys.executable, "-I", str(LINT), str(src)], capture_output=True, text=True, timeout=120)
-    assert r.returncode in (0, 1) and "zbm_guards" not in r.stdout
+    assert r.returncode == 0 and r.stdout == "", r.stdout
 
 
 # ---- env_number: exact range, no -0.0 -----------------------------------------------------------------------------
