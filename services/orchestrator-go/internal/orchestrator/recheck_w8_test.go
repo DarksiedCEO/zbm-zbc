@@ -4,6 +4,7 @@ package orchestrator
 // construction: see cmd/orchestrator/w8_resend_fairness_test.go for the end-to-end rule).
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -273,5 +274,35 @@ func TestW8_LedgerReadCountsRefusedReSends(t *testing.T) {
 	}
 	if len(v.resends) != 2 {
 		t.Errorf("histories %v, want only this tenant's fixes on this snapshot", v.resends)
+	}
+}
+
+// The whole ledger read (readRecheckLedger) counts refused re-sends with their read positions: later events have
+// later positions (the age tiebreak of resendOrder), and other events in between still advance the position.
+func TestW8_ReadRecheckLedgerKeepsTheLatestRefusedReSend(t *testing.T) {
+	other := "rrfp1-" + strings.Repeat("b", 40)
+	c := &chain{}
+	add := func(plan, run string) {
+		in, err := resendRefusedEvent(w5Tenant, w5Snap, plan, run, "RECHECK_IN_PROGRESS")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.event(in)
+	}
+	add(w5Plan, strings.Repeat("1", 32))
+	c.event(client.EventInput{EventID: "seo.x", Department: "seo", EventType: "x", Actor: "seo_py", SubjectID: "c",
+		PayloadSHA256: strings.Repeat("a", 64), Summary: "x"})
+	add(other, strings.Repeat("1", 32))
+	add(w5Plan, strings.Repeat("2", 32))
+	fl := &fakeLedger{entries: c.json(t)}
+	o := New(failingDetection(t).URL, "d", fl.server(t).URL, "l")
+	v, err := o.readRecheckLedger(context.Background(), w5Tenant, w5Snap, len(c.entries))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := v.resends[w5Plan], v.resends[other]
+	if a.count != 2 || b.count != 1 || a.last <= b.last || b.last <= 2 {
+		t.Fatalf("histories %+v / %+v: want 2 and 1 re-sends, the fix's latest after the other's, positions counted "+
+			"over every event read", a, b)
 	}
 }

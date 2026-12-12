@@ -114,6 +114,10 @@ func TestW8_EachRefusedReSendIsCountedOnTheLedger(t *testing.T) {
 			if !strings.HasPrefix(id, "rrk.r.") || ev["department"] != "revenue_recovery" {
 				t.Fatalf("attempt event %v is not rrk.r.* in revenue_recovery", ev)
 			}
+			if sum := w6Summary(ev); !strings.HasPrefix(sum, "rrk1 resend_refused fix="+w6Subject(ev)+" run=") ||
+				!strings.HasSuffix(sum, " c=RECHECK_IN_PROGRESS") {
+				t.Fatalf("attempt summary %q does not name the fix, the run and detection-py's code", sum)
+			}
 			out[w6Subject(ev)]++
 		}
 		return out
