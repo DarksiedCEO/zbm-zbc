@@ -51,9 +51,10 @@ Totals: 25 entries; 6 sites converted, 19 left: 12 already exact, 4 rates, 1 amb
 
 These are percentages, not money. Every money figure computed from them goes through `Decimal(str(rate))`, so
 the rate used is the float's shortest repr. That equals the sent decimal text for any rate with at most 15
-significant digits (every real discount or commission rate). A rate sent with 16 or more significant digits is
-cut to 17 digits by the JSON decoder before we see it. Making rates strings would change the cross-service
-wire contract (orchestrator-go, fixtures, dashboard). That needs a decision; it is not done here.
+significant digits (every real discount or commission rate). A rate sent with 16 or more significant digits used
+to be cut by the JSON decoder before we saw it (MQ-1). Since round 2 such a rate is refused, never cut: see
+"Round 2" below. Making rates strings would change the cross-service wire contract (orchestrator-go, fixtures,
+dashboard). That still needs a decision; it is not done here.
 
 ## C. Money arithmetic under the ambient Decimal context (converted)
 
@@ -153,3 +154,50 @@ Both are on inputs that the producing services never emit.
 | detection-py src/zbm_schema/money.py | test_exact_money_lane, test_money, test_money_bounds, test_money_vectors | all 136 | **0.9118** (124/136) | 12, all in pre-existing code (prec constant, wire-length constant, `_preview` boundaries, guard raises behind other guards, `Field(ge=0)` behind `to_money`'s own negative refusal); none in the new helpers. Run 48825542828 |
 | finance-py src/stripe_incoming.py | the 27 test files that import it, minus 3 that read sibling services | 80 of 277 sampled | **0.7625** (61/80) | 19, all in pre-existing Stripe-port code (timeouts, `__repr__`, session expiry, dispute/payout not-found paths); none in `to_cents`. Below the 0.80 money bar: a pre-existing gap. Run 48829725633 |
 | ooh-py src/policy.py | not run | | | |
+
+## Round 2 (red team money-a24ca9d, Dec 11 2026, lane money-2)
+
+Each fix is at the cause. Class tags are from the Falcon doctrine.
+
+| finding | class | cause (one line) | fix |
+|---|---|---|---|
+| M059/M060: `"quantity": 1` -> 2 or 0 survived the whole finance suite | C7 | the Stripe simulator (tests/stripe_sim.py) set `amount_total` from line 0's `unit_amount` alone | the simulator charges sum(quantity x unit_amount) over every line item, as Stripe does, and answers 400 for a line item without either; rule test: every checkout charges exactly the invoice cents, one line item, quantity 1 |
+| translate.py mutation 0.657 (M003-M034) | C7 | no test pinned the zero-value/non-USD code rules, the over-cap counter, or the SKU rule | behaviour tests per rule, plus a conservation property over long random reads: every order read is analysed or excluded under exactly one reason |
+| p40: one order whose allocations sum past 10^15 failed the whole store read | C2 | the allocation-total comparison used a bounded helper outside the per-order guard | the comparison is in unbounded integer cents, and each order is translated on its own (`_order`): a refusal excludes that order (`discount_total_mismatch` / `schema_refused`) and the read goes on |
+| MQ-1: percent_off 49.9999999999999999 kept as 50.0 | NEW (lossy decode) | every JSON parser here (pydantic's too, even into a Decimal field) decodes a number to a double first | `zbm_schema.money.refuse_inexact_json_numbers`: a JSON number whose exact decimal value differs from its double's shortest repr is refused, at every HTTP body (422) and in `Order` / `DiscountApplication` / `AffiliateAttribution.model_validate_json`; every rate a double holds is unchanged |
+| MQ-2: OOH exposure sums under the ambient context | NEW (ambient context) | `sum()` and `+`/`-` on Decimals in svc_campaigns.py used `decimal.getcontext()` | every money sum/difference goes through `policy.total` / `plus` / `minus` under `MONEY_CONTEXT`; a static rule test forbids `sum()` and money `+`/`-` anywhere else in svc_campaigns.py |
+| p51: `to_cents` computed `10 ** |exponent|` | C3-style (unbounded work) | the range check bounded the value, not the exponent | zero answers at once; trailing zeros fold into the exponent before any power of ten, which is then at most 10^16 |
+| `to_cents("0.00")` opened a 0-cent checkout | C5 | the docstring said "positive", the regex allowed zero | `create_checkout` refuses 0 cents before calling Stripe; the docstring now says non-negative |
+| `amount_total == cents` passed JSON `true` and 12345678.0 | C1 | Python equality across types | `type(amount_total) is int` is required |
+| "no float" AST test saw only the name `float` | C7 | too narrow | `float_sources` also flags float literals, true division outside the money context, float dunders, float-returning modules, `json.loads` without `parse_float`; each kind has a planted-source test |
+
+Not changed, still open: Shopify's `PricingPercentageValue.percentage` reaches translate already decoded by the
+store connector's envelope parser. Shopify's GraphQL `Float` is a double, so it cannot carry more digits than a
+double holds (unverified: needs a docs check on how Shopify serializes Float). `rr_report` projections can exceed the
+wire bound for an observed figure near the maximum (p36, pre-existing, client report only).
+
+
+### Round 2 mutation results (changed lines a24ca9d..HEAD)
+
+Local runner, rt-mutagen's operator set (copied) on every changed line, all candidates (no sampling), plus
+hand-written string mutants of the new regex and checks. One fresh tree per mutant; tests: the files that import the
+module (detection 639, finance 154, ooh 82 tests pass unmutated); ooh survivors re-run against the whole ooh suite.
+
+| module | mutants | killed | equivalent | survived | score |
+|---|---|---|---|---|---|
+| detection-py src/store_connector/translate.py | 25 | 25 | 0 | 0 | **1.000** |
+| detection-py src/zbm_schema/money.py | 34 | 30 (1 by timeout) | 4 | 0 | **1.000** |
+| finance-py src/stripe_incoming.py | 9 | 9 | 0 | 0 | **1.000** |
+| ooh-py src/policy.py | 8 | 8 | 0 | 0 | **1.000** |
+| ooh-py src/svc_campaigns.py | 9 | 8 | 0 | 1 | **0.889** |
+
+Equivalent: `return value` deleted in `_exact_json_float` (json.loads' result is discarded); the trailing `return`
+in `refuse_inexact_json_numbers`' except (falls off the end: same None); `\` and `-` added to the prefilter's
+look-behind (a match can still start at the `-`; a backslash never precedes a JSON number); the `isfinite` guard
+deleted (`Decimal('inf') != Decimal('1e400')` still refuses; NaN never reaches parse_float).
+Survivor: svc_campaigns `_gate_problem` `o["authorization_id"] != a.get(...)` -> `==` (pre-existing logic on a
+re-wrapped line; it matters only with a second open authorization on the campaign, which no test flow builds yet).
+
+The whole-module stripe_incoming re-measure ran on GitHub (run 48886087046: all 252-odd candidates, 27 test files,
+20 shards, merge job green), but its merged report is stored where this sandbox cannot read it (blob host refused);
+the score is in that run's mutation-merge job summary.
