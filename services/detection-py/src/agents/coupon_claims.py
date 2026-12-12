@@ -1,6 +1,6 @@
 """
 Lane L claim book: coupon-leak figures capped by the evidence ledger, by construction (docs/rr/coupon-leaks.md
-section 9; redesign approved by Andre Dec 11 2026 20:17 PT).
+section 6; redesign approved by Andre Dec 11 2026 20:17 PT).
 
 Why: ``coupon_leaks.detect`` is stateless. Two reads of one code (a back-fill, a read that starts earlier, a read
 cut part-way through a day) can give one surge two onsets, so two finding ids, each with a figure from the same

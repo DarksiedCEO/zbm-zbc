@@ -18,10 +18,13 @@ POST /stores/sync {client_id}                         detection-py api.py store_
 
 POST /stores/snapshot {client_id}                     api.py store_snapshot: the held snapshot, no outbound call
 
-POST /agents/coupon-leaks/detect                      api.py detect_coupon_leaks (bearer token; no side effect)
+POST /agents/coupon-leaks/detect                      api.py detect_coupon_leaks (bearer token; records claims)
      {client_id, as_of: coverage.taken_at, coupon_uses: snapshot.coupon_uses (<= 1000), rules?}
   -> CouponLeaksRequest                               body limit computed from the model (request_limits)
-  -> _run_agent(coupon_leaks.detect, group_by=code)   agents/coupon_leaks.py: per code (simple case variants), every
+  -> _run_agent(ClaimBook.report, group_by=code)      agents/coupon_claims.py (coupon-leaks.md section 6): reads
+                                                      rr_store claims (read_events), records rr_coupon_claim, caps
+                                                      each figure by ledger order; unreadable/unrecorded: 503 coded
+  -> coupon_leaks.episodes                            agents/coupon_leaks.py: per code (simple case variants), every
                                                       key of the request passed along (distinct entity ids), exact
                                                       repeats dropped, one order's case variants counted once,
                                                       conflicting rows 422; one finding per surge episode

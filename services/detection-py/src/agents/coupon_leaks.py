@@ -3,8 +3,9 @@ Agent: Coupon-code leak tracker (Lane L, Dec 8 2026; docs/rr/coupon-leaks.md)
 
 Single job: flag a discount code whose redemptions in one block of days ran far above that code's own earlier
 daily rate (a usage-velocity break): the order-data trace of a code that escaped its intended audience, e.g. posted
-on a coupon site. Read-only; one finding per code per surge episode, its id anchored to the episode's onset day so
-the next day's scan updates the same finding instead of adding one.
+on a coupon site. Reads only the records it is given; one finding per code per surge episode, its id anchored to the
+episode's onset day so the next day's scan updates the same finding instead of adding one. Stateless: the route
+reports through agents/coupon_claims.py, which caps every figure by the claims on the evidence ledger (C8).
 
 What it does NOT do, because another agent already does or the data cannot: stacked codes on one order
 (discount-misuse-v1), affiliate windows (affiliate-coupon-extension-v1), first-time-customer surges (the connector

@@ -1,4 +1,4 @@
-"""Lane L rule tests for the ledger-capped claim book (Falcon rule 1; docs/rr/coupon-leaks.md section 9).
+"""Lane L rule tests for the ledger-capped claim book (Falcon rule 1; docs/rr/coupon-leaks.md section 6).
 
 C8: no dollar figure, across any sequence of scans or finding ids, exceeds the money recorded. Two rounds broke C8
 through a stateless ``detect`` (an earlier-onset re-claim; back-filled data). The claim book removes the class by

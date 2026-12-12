@@ -1,4 +1,4 @@
-"""An in-memory evidence ledger for the coupon-leak claim book (docs/rr/coupon-leaks.md section 9).
+"""An in-memory evidence ledger for the coupon-leak claim book (docs/rr/coupon-leaks.md section 6).
 
 It behaves like ledger-rust for what the claim book uses: ``record`` appends an event with the next seq (the same
 event id with the same content is the ledger's 200 and appends nothing; other content is its 409), and

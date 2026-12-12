@@ -34,7 +34,7 @@ from zbm_schema.coupons import CouponLeakRules, CouponUse
 
 @pytest.fixture(autouse=True)
 def _coupon_claim_ledger(monkeypatch):
-    """docs/rr/coupon-leaks.md section 9: the route reports only through the claim book; one in-memory ledger."""
+    """docs/rr/coupon-leaks.md section 6: the route reports only through the claim book; one in-memory ledger."""
     from _coupon_ledger import use_memory_claim_book
     return use_memory_claim_book(monkeypatch, api)
 

@@ -1,6 +1,7 @@
 # Coupon-code leak tracker (Lane L, `coupon-leaks-v1`)
 
-Read-only. Uses only order fields the store connector already reads (`ORDERS_QUERY`: each order's `createdAt`,
+Reads the store read-only; the detect route records one claim per priced finding on the evidence ledger (section 6).
+Uses only order fields the store connector already reads (`ORDERS_QUERY`: each order's `createdAt`,
 financial status, test/cancelled flags, `discountApplications` with each code, and the per-line
 `discountAllocations`). No new scope, no new query field (ADR 0020 sections 4 and 6). Switch:
 `RR_STORE_COUPON_CHECKS_ENABLED=1` on detection-py; default off, and off the snapshot is byte-for-byte what it was.
@@ -162,8 +163,12 @@ A truncated read (oldest orders not read) is fine: each code's baseline starts a
   twice.
 - A store read whose window rolls forward (the oldest orders drop out of each day's read) moves each code's first
   use in the read, so the baselines change between scans and the figure of one finding id moves with them (each
-  figure stays within the recorded dollars of its own episode's uses). Two ids over the same days are prevented by
-  the cross-read check (section 2), which replaces the limit disclosed and ruled on before (eng-leak-36: "6 of 300
+  figure stays within the recorded dollars of its own episode's uses). The cross-read check (section 2) removes two
+  ids over the same days for reads of one rolling history, but NOT when data arrives late (back-fill): the Dec 11
+  red team's own oracle still finds two ids over overlapping days on 11 of 150 seeds (`own_oracle.py 0 150`, DOUBLE
+  11). Their dollars are capped by the evidence ledger (section 6), so the sum never exceeds what was recorded
+  (OVER 0 through the claim book). The table below is the earlier measurement, which replaced the limit disclosed
+  and ruled on before (eng-leak-36: "6 of 300
   still show two ids over overlapping days ... never more dollars than recorded (was 5 of 300)"; the Dec 11 red
   team showed that line understated both the rate and the money). Measured on eng-leak-45's head with the Dec 11
   red team's own harness, unchanged (`rolling_fuzz.py`, sha256 8aa8a49d...; same profiles and seed counts as the
@@ -213,3 +218,55 @@ A truncated read (oldest orders not read) is fine: each code's baseline starts a
 - `tests/test_dollar_range.py::test_class_names_are_the_detectors_own` requires the e-commerce agents' classes to
   equal `LeakCategory` exactly, so the new `coupon_leak` category fails it. The test is not edited; the question is
   in `/home/claude/briefs/coupon-questions.md`.
+
+## 6. Claims capped by the evidence ledger (C8 by construction; redesign approved Dec 11 2026 20:17 PT)
+
+Why: `detect` is stateless. A read with late-arriving (back-filled) uses, a read that starts earlier, or one cut
+part-way through a day can give one surge two onsets, so two finding ids, each with a figure from the same days'
+dollars. No per-read check can know what another read claimed; C8 failed twice that way (AEGIS
+rt-2026-12-11/lane-l-888b276: `backfill_repro.py 21` over_by=$356.72; `own_oracle.py` OVER on 11 of 150 seeds).
+
+The route reports only through `agents/coupon_claims.py` `ClaimBook.report`:
+
+1. `coupon_leaks.episodes()` finds the episodes (the same ones `detect` turns into findings).
+2. The book reads every entry of department `rr_store` after the last one it holds (`HttpLedger.read_events`, pages
+   of 10,000, one overall deadline of 20 s, at most 1,000,000 entries held). Entries of event type `rr_coupon_claim`
+   are claims; the department's other events (store syncs) are skipped.
+3. For each priced finding it records a claim (`ll1 <scope> <finding id> <first day> <last day> <recorded cents>
+   <figure cents>`; scope = 40 hex of SHA-256 over client id and code key, so no code text or client name is on the
+   ledger; the event id is derived from the summary, so the same claim made again is the ledger's idempotent 200).
+4. It reads again and reports each finding with its **effective** figure. Per scope, in ledger order:
+   `eff = max(0, min(figure, recorded cents on its days - sum over every other finding id of the largest effective
+   figure of that id's earlier claims overlapping those days))`. Every reader computes the same value from the same
+   ledger prefix, so a writer racing another is capped by ledger order.
+5. A finding left with its whole figure is byte-for-byte `detect`'s. A smaller figure keeps the id and period and
+   says "Capped: part of the discount recorded on these days is already claimed by an earlier finding of this code"
+   (methodology `coupon_velocity_capped`); nothing left gives no dollar figure (`coupon_velocity_claimed`).
+
+Why it holds (proof in the module docstring, induction on ledger order): for any set of claims with distinct ids,
+the sum of their effective figures is at most the recorded dollars on the union of their days. A read's recorded
+cents are at most what Shopify recorded on those days, so for any group of ids and any arrival order the largest
+figure each id was ever reported with sums to no more than the dollars recorded on their days.
+
+Fail closed: ledger not configured or unreadable, an entry that is not a well-formed claim of this department, a
+claim the ledger did not record, the overall deadline, or the size bound: HTTP 503
+`{"detail": {"reason": "COUPON_LEDGER_UNREADABLE" | "COUPON_LEDGER_STATE_UNREADABLE" | "COUPON_CLAIM_NOT_RECORDED" |
+"COUPON_LEDGER_DEADLINE" | "COUPON_LEDGER_TOO_LARGE", "message": ...}}` and no findings at all. A request with no
+surge needs no ledger and answers 200 with no findings.
+
+Kept: the LL11-F5 guard and the cross-read certification (section 2). Tests show C8 holds with the certification
+switched off (`test_c8_holds_by_the_ledger_cap_alone_without_the_replay_certification`); it was not removed tonight
+because its removal re-pins many lane tests (it also keeps a second id from appearing on most rolling reads).
+
+Measured (eng-leak-45; Dec 11 red team's `own_oracle.py`, unchanged, seeds 0-149, default rules):
+
+| Commit / path | ids | DOUBLE | OVER | OVER_SINGLE |
+|---|---|---|---|---|
+| c82f4da, `detect` | 333 | 52 | 52 | 0 |
+| 888b276, `detect` | 278 | 11 | 11 | 0 |
+| this head, `detect` alone (unchanged; not the reporting path) | 278 | 11 | 11 | 0 |
+| this head, through `ClaimBook` (the route's path) | 278 | 11 | **0** | 0 |
+
+Not wired: department `rr_store` is detection-py's one write grant (`devtools/ledger_callers.py`); whether that grant
+may read its own department through `GET /ledger/entries?department=rr_store` in the deployed ledger is the same
+open item as Lane C's `read_events` (same file content). orchestrator-go does not call the route yet.

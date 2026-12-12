@@ -633,7 +633,7 @@ def detect_renewal_never_triggered(req: SubscriptionsRequest = Depends(wire_body
         req.subscriptions, "subscriptions"))
 
 
-# docs/rr/coupon-leaks.md section 9: coupon figures are reported only through the claim book, which caps each one by
+# docs/rr/coupon-leaks.md section 6: coupon figures are reported only through the claim book, which caps each one by
 # the claims already on the evidence ledger (C8). One book per process (its cache of the ledger only grows); built on
 # first use from DETECTION_LEDGER_URL / DETECTION_LEDGER_TOKEN_FILE. No ledger configured: every request with a
 # finding is refused (503 COUPON_LEDGER_UNREADABLE), never answered with an uncapped figure.
