@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
@@ -133,15 +134,54 @@ def test_an_unreadable_number_is_refused_and_quarantined_by_hash(desk):
     assert (r.status_code, r.json()["detail"]) == (422, "FD_NUMBER_UNREADABLE")
     q = [x for x in desk.svc.frontdesk.log.records() if x["kind"] == "quarantine"]
     assert len(q) == 1
-    # round 8 (lane-own edit, for red-team review): "7946" in json.dumps(record) also matched the 64-hex sha/prev and
-    # *_sha256 fields about 0.19% of the time. Assert on the fields instead: the number is kept only as its hash, no
-    # other field holds any of its digits, and none of its full forms appears anywhere in the record.
-    data = q[0]["data"]
-    assert data["number_sha256"] == hashlib.sha256("+44 20 7946 0000".encode()).hexdigest()
-    plain = {k: v for k, v in data.items() if not k.endswith("_sha256")}
-    assert "7946" not in json.dumps(plain)
-    for form in ("+44 20 7946 0000", "+442079460000", "442079460000", "2079460000"):
-        assert form not in json.dumps(q[0])
+    # rounds 8-9 (lane-own edits, for red-team review): "7946" in json.dumps(record) also matched the 64-hex sha/prev
+    # and *_sha256 fields about 0.19% of the time, and the round-8 field check missed the number written with other
+    # separators ("44-20-7946-0000" in an id, "20 7946 0000" in a field). Every string and number in the record, ids
+    # included, is reduced to its digits and searched for the number's digits and its significant suffix; only the
+    # hash fields are left out, by name.
+    assert_no_number_leak(q[0], "+44 20 7946 0000")
+    assert q[0]["data"]["number_sha256"] == hashlib.sha256("+44 20 7946 0000".encode()).hexdigest()
+
+
+HASH_FIELDS = ("sha", "prev")
+
+
+def _leaves(obj, name=""):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if (k in HASH_FIELDS or k.endswith("_sha256")) and (v is None or (
+                    isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v))):
+                continue                                          # a real sha256 (or none): not searched
+            yield from _leaves(k, "key")
+            yield from _leaves(v, k)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _leaves(v, name)
+    elif isinstance(obj, (str, int)) and not isinstance(obj, bool):
+        yield str(obj)
+
+
+def assert_no_number_leak(record: dict, raw: str) -> None:
+    """No field (ids and keys included, hash fields excluded by name) holds the number in any separator form: its
+    full digit sequence or its significant suffix (the last 8 digits, the subscriber number). Digits are compared
+    with every non-digit removed from each field on its own. A hash field is skipped only when it holds a real
+    sha256 (64 lowercase hex) or nothing; anything else in it is searched like any other field."""
+    digits = "".join(c for c in raw if c.isdigit())
+    needles = {digits, digits[-8:]}
+    for leaf in _leaves(record):
+        only = "".join(c for c in leaf if c.isdigit())
+        assert not any(n in only for n in needles), leaf
+
+
+def test_the_leak_check_catches_the_number_in_any_form_and_any_field():
+    """C7: the check above fails on the red team's plants (leak_plant.py P1, P2) and on other spellings."""
+    clean = {"id": "ev-x#1791300000", "data": {"event_id": "ev-x", "number_sha256": "0" * 64}, "sha": "1" * 64}
+    assert_no_number_leak(clean, "+44 20 7946 0000")
+    for plant in ({"id": "ev-x#1791300000#44-20-7946-0000"}, {"data": {"text_sha256": "20 7946 0000"}},
+                  {"data": {"note": "20 7946 0000"}},
+                  {"data": {"t": 79460000}}, {"data": {"x": ["+442079460000"]}}, {"7946.0000": 1}):
+        with pytest.raises(AssertionError):
+            assert_no_number_leak(dict(clean, **plant), "+44 20 7946 0000")
 
 
 @pytest.mark.parametrize("kind, caller", [("opt_in", "sms_gateway"), ("inbound_sms", "hub"),
