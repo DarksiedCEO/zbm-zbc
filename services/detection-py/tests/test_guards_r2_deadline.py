@@ -262,18 +262,23 @@ def test_stalled_lookups_for_one_name_do_not_starve_other_names(fake_dns, monkey
     # so it could not fail. Restored: at least 64 stalls on ONE name (the global cap), then other names still resolve.
     monkeypatch.setattr(dl, "HOST_GATES", dl.HostGates())
     long_stall = threading.Event()                          # the fixture's 3 s stall can end mid-churn on a busy box
+    entered = []
 
     def fake(host, port, *a, **k):
         if host == "stall.example":
+            entered.append(1)
             long_stall.wait(30)
         raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
     monkeypatch.setattr(socket, "getaddrinfo", fake)
-    for _ in range(40):                                     # 80 callers, two at a time, each giving up at once
-        stalls = [threading.Thread(target=_try, args=("http://stall.example/", 0.05)) for _ in range(2)]
+    # 80 callers, two at a time, each giving up. 0.5 s each so a caller reaches DNS even on a busy box (building the
+    # transport alone can take more than 0.05 s); past the name's own cap they are refused at once, so it stays fast.
+    for _ in range(40):
+        stalls = [threading.Thread(target=_try, args=("http://stall.example/", 0.5)) for _ in range(2)]
         for s in stalls:
             s.start()
         for s in stalls:
             s.join()
+    assert len(entered) >= 2, len(entered)                  # the stall was really reached (the test can fail)
     third = _try("http://stall.example/", 5.0)              # the stalled name is held to its own bound
     assert "abandoned" in third or "busy" in third, third
     victim = _try("http://victim.example/", 5.0)
