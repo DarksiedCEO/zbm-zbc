@@ -133,14 +133,21 @@ def test_a_sync_waiting_on_a_stuck_flight_is_bounded_by_its_own_deadline():
 
 
 def test_the_flights_error_reaches_every_sharer_with_its_own_tail():
+    # Edited (rt-blackout int7 Q-SF4-2, Dec 12 2026; for red-team review): a sharer with at least one page read
+    # (PAGE_READ_S, 10 s, for a ledger client that states none) left now retries once in a new flight. The sync
+    # deadline here is 5 s, so the sharer has less than a page read left and still gets the flight's own error, and
+    # the ledger is read exactly once (test_recheck_flight_deadline.py covers the retry).
     waiting = threading.Event()
+    reads = []
 
     def read(after, limit):
+        reads.append(after)
         assert waiting.wait(5)                # the second sync has joined the flight
         raise LedgerUnreadable("down")
 
     led = type("L", (), {"read_events": staticmethod(read), "record": None})()
-    svc = rr_recheck.RecheckService(ledger=led)
+    svc = rr_recheck.RecheckService(ledger=led, sync_deadline_s=5.0)
+    assert svc.sync_deadline_s < rr_recheck.PAGE_READ_S
     orig_await = svc._await_flight
 
     def watched(fl, timeout):
@@ -167,6 +174,7 @@ def test_the_flights_error_reaches_every_sharer_with_its_own_tail():
     assert (e.value.http_status, e.value.reason) == (503, "LEDGER_UNAVAILABLE")
     assert e.value.message.startswith("the evidence ledger could not be read; ")
     assert "may be recorded" in e.value.message
+    assert len(reads) == 1, "the sharer read the ledger itself instead of sharing the flight's error"
 
 
 def test_a_crashed_flight_never_wedges_later_syncs():

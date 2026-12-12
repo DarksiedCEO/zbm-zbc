@@ -202,7 +202,8 @@ def test_h1_a_record_then_read_back_chain_shares_one_deadline_through_the_route(
     t0 = time.monotonic()
     r = world.plan(fid, OPT_A)
     took = time.monotonic() - t0
-    assert r.status_code == 503 and r.json()["detail"]["code"] in ("LEDGER_UNAVAILABLE", "FIX_BUSY"), r.text
+    assert r.status_code == 503 and r.json()["detail"]["code"] in (
+        "LEDGER_UNAVAILABLE", "LEDGER_READ_INCOMPLETE", "FIX_BUSY"), r.text
     assert took <= D + SLACK, f"one request held {took:.2f} s (deadline {D} s)"
     world.ledger = inner                            # the ledger recovers: the same request works, nothing is stuck
     world.restart()
@@ -381,3 +382,13 @@ def test_http_ledger_refuses_a_budget_that_is_not_a_finite_number(bad):
         led.read_events(None, 10, budget=bad)
     with pytest.raises(ValueError):
         led.record("rrx2.e.1", "rr_fix_plan_created", "acme", {}, "s", budget=bad)
+
+
+def test_r2_a_page_is_not_started_when_less_time_is_left_than_the_last_page_took(scaled, monkeypatch):
+    monkeypatch.setattr(fix_service, "READ_PAGE", 5)
+    led = Backlog(50, pause=0.3 * D)                  # pages end at 0.3D, 0.6D, 0.9D: 0.1D left for a 4th
+    svc = _fixer(led)
+    with pytest.raises(FixError) as e:
+        svc.get("acme", "plan-x")
+    assert e.value.code == "LEDGER_READ_INCOMPLETE"
+    assert led.reads == 3 and svc._cursor == 14, (led.reads, svc._cursor)

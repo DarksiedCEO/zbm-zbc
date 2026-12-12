@@ -144,9 +144,10 @@ def test_a_waiter_moving_to_a_second_flight_never_exceeds_its_own_budget(spent):
 
 
 def test_b1_a_waiter_behind_a_slow_leader_read_is_refused_at_its_deadline_without_a_second_read():
-    """B1 (documented, bounded by Lane B's HttpLedger overall deadline): a leader's single read that runs past every
-    deadline (a drip-fed page) keeps its flight open. A waiter is refused 503 at its own deadline, and it does not
-    start a second read beside the running one (two flights would apply pages to one index out of order)."""
+    """B1: a leader's read that runs past a later-arriving waiter's deadline keeps its flight open (the leader's page
+    is bounded by the leader's OWN deadline: each page gets only what is left of it, rt-blackout int7 R1/R3; a fake
+    ledger without ``accepts_budget`` is not cut, as here). A waiter is refused 503 at its own deadline, and it does
+    not start a second read beside the running one (two flights would apply pages to one index out of order)."""
     clock = [1000.0]
     led = Gated(1)
     svc = _service(led, clock)

@@ -224,3 +224,14 @@ def test_qsf42_retries_never_make_two_live_flights_and_every_ok_is_caught_up():
     assert state["max"] == 1, "two flights were live at once"
     assert stale == [] and svc._flight is None
     assert set(outcomes) <= {"ok", "LEDGER_UNAVAILABLE"} and "ok" in outcomes
+
+
+def test_r3_a_page_is_not_started_when_less_time_is_left_than_the_last_page_took():
+    """A page cut at the deadline is wasted ledger work and wasted progress: once a page of this flight took t, the
+    leader starts the next one only with at least t left (it refuses earlier instead, progress kept)."""
+    led = Paged(10 * PAGE, pause=0.3)                 # pages end at 0.3, 0.6, 0.9; 0.1 s would be left for a 4th
+    svc = _svc(led, 1.0)
+    res, took = _sync(svc)
+    assert res[:2] == (503, "LEDGER_UNAVAILABLE") and "progress is kept" in res[2], res
+    assert led.reads == 3, f"{led.reads} reads: a page was started that could not finish in the time left"
+    assert svc._index.cursor == 3 * PAGE - 1 and took < 1.0
