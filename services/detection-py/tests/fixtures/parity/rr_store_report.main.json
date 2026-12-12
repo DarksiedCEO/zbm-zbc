@@ -4,6 +4,23 @@
  "tree": "afeab42adc673960216ff71f250656901780c73a",
  "scenario": "parity_example_rr_store:scenario",
  "scenario_sha256": "8fd2b5afece9a544cb4ac263c50befce653b10a1bbb4c98ab9eb4ad3d9ee903c",
+ "isolation": {
+  "mode": "landlock",
+  "layers": [
+   "digest",
+   "hook",
+   "imports",
+   "landlock",
+   "seccomp"
+  ],
+  "landlock_abi": 7,
+  "handled_access_fs": 65535,
+  "handled_access_net": 3,
+  "scoped": 3,
+  "restrict_flags": 0,
+  "seccomp": "deny-socket",
+  "old_landlock_allowed": false
+ },
  "channels": {
   "status": [
    {

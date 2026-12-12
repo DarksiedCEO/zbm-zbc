@@ -36,19 +36,23 @@ One ``Deadline`` may be passed to several calls (retries, pages): they share the
 expires the deadline (it never lengthens it), and ``remaining()`` never exceeds the budget.
 
 Response bodies (red team on 465b214, rt-siphon HIGH): the raw bytes are read and decoded HERE, never inside httpx,
-at most ``DECODE_STEP`` bytes of output per step, with the deadline and ``max_bytes`` checked on every step. One
+at most ``DECODE_STEP`` bytes of output per step, with the deadline and ``max_bytes`` checked on every step. The raw
+(compressed) bytes are capped too (``max_wire_bytes``, default ``max_bytes`` + 1/512 + 4 KiB, above deflate's worst
+expansion), so a body of empty deflate blocks that decodes to nothing stops there, not at the deadline (round 4). One
 content-coding layer is accepted (``gzip``/``x-gzip``/``deflate``; ``identity`` tokens are ignored); a stacked or
 unknown coding raises ``ResponseRefused`` before anything is decoded; a corrupt or truncated body raises
 ``ResponseDecodeError``. Requests advertise ``Accept-Encoding: gzip, deflate`` unless the caller sets it.
 
-DNS (rt-siphon p70, p71): the default resolver takes a slot on a gate PER HOST NAME (``HOST_GATES``: 2 lookups per
-name, at most 16 names with a caller waiting). Names are normalised first (case-folded, one trailing dot stripped,
-IDNA), so ``StallX.Example.`` and ``stallx.example`` share one gate. A caller that finds 16 names busy waits for a
-place inside its own deadline. A caller that gives up abandons its lookup: the name's slot and its place among the 16
-are freed at once. The abandoned lookup's thread keeps running until ``getaddrinfo`` returns (a thread cannot be
-cancelled) and counts toward ``max_abandoned`` (64) instead; past that, new lookups are refused at once (fail
-closed). So stuck threads stay bounded (64 + 2 x 16), and stalled names cannot starve other names until 64 are
-stuck at once. ``InternalResolver`` has its own gate.
+DNS (rt-siphon p70, p71, p210): the default resolver takes a slot on a gate PER HOST NAME (``HOST_GATES``: 2 lookups
+per name, at most 16 names with a caller waiting). Names are normalised first (case-folded, one trailing dot
+stripped, IDNA), so ``StallX.Example.`` and ``stallx.example`` share one gate. A caller that finds 16 names busy waits
+for a place inside its own deadline. A caller that gives up abandons its lookup: the name's slot and its place among
+the 16 are freed at once. The abandoned lookup's thread keeps running until ``getaddrinfo`` returns (a thread cannot
+be cancelled) and counts toward two caps: the name's own (``max_abandoned_per_name``, default 2 = ``per_host``) and
+the global ``max_abandoned`` (64). Past the name's cap, that name's callers are refused at once and every other name
+keeps resolving (round 4: one stalled name hit by many short-deadline callers can no longer fill the global cap);
+past the global cap, new lookups are refused at once (fail closed). So stuck threads stay bounded (64 + 2 x 16 in
+all, 2 + 2 per name), and it takes 32 stalled names to reach the global cap. ``InternalResolver`` has its own gate.
 
 The backend is installed through httpx's private ``HTTPTransport._pool._network_backend`` (pinned httpx 0.28.1,
 httpcore 1.x), the seam ``ShopifySession`` already uses; a call fails closed (``RuntimeError``) if it is missing.
@@ -72,6 +76,7 @@ import httpx
 from store_connector.net import DeadlineBackend, DnsGate, Resolver, ip_literal, system_resolve
 
 __all__ = ["ACCEPT_ENCODING", "DECODE_STEP", "DEFAULT_MAX_BYTES", "HOST_GATES", "MAX_DEADLINE_S", "MAX_MAX_BYTES",
+           "MAX_WIRE_BYTES",
            "BoundedResponse", "Deadline", "DeadlineExceeded", "HostGates", "InternalResolver", "ResponseDecodeError",
            "ResponseRefused", "ResponseTooLarge", "StaticResolver", "abounded_request", "bounded_request"]
 
@@ -173,7 +178,8 @@ class StaticResolver:
 
 class _NameSlot:
     """One lookup's hold on a name. ``release()``: the lookup ended. ``abandon()``: its caller gave up while the
-    lookup still runs; the name's slot is freed at once and the lookup counts only as abandoned until it ends."""
+    lookup still runs; the name's slot is freed at once and the lookup counts as abandoned (for the name and in all)
+    until it ends."""
 
     __slots__ = ("_gate", "_state")
 
@@ -187,6 +193,7 @@ class _NameSlot:
                 self._gate.held -= 1
             elif self._state == "abandoned":
                 owner.abandoned_n -= 1
+                self._gate.abandoned -= 1
             self._state = "done"
             owner.cond.notify_all()
 
@@ -196,18 +203,19 @@ class _NameSlot:
             if self._state != "held":
                 return
             self._gate.held -= 1
+            self._gate.abandoned += 1
             owner.abandoned_n += 1
             self._state = "abandoned"
             owner.cond.notify_all()
 
 
 class _NameGate:
-    """``per_host`` lookups at once for one (normalised) name; abandoned lookups do not count."""
+    """``per_host`` lookups at once for one (normalised) name; abandoned lookups are counted apart (``abandoned``)."""
 
-    __slots__ = ("held", "owner", "workers")
+    __slots__ = ("abandoned", "held", "owner", "workers")
 
     def __init__(self, owner: HostGates, workers: int) -> None:
-        self.owner, self.workers, self.held = owner, workers, 0
+        self.owner, self.workers, self.held, self.abandoned = owner, workers, 0, 0
 
     @property
     def busy(self) -> int:
@@ -227,14 +235,20 @@ class HostGates:
 
     ``per_host`` lookups per name and at most ``max_hosts`` names with a caller still waiting. A caller that gives up
     abandons its lookup: the name's slot and its place under ``max_hosts`` are freed at once, and the lookup counts
-    only toward ``max_abandoned`` until ``getaddrinfo`` returns (a thread cannot be cancelled), so stuck threads stay
-    bounded by ``max_abandoned + per_host * max_hosts``. Names are normalised (``key``) before gating.
+    toward ``max_abandoned_per_name`` (default ``per_host``) and ``max_abandoned`` until ``getaddrinfo`` returns (a
+    thread cannot be cancelled). A name over its own cap refuses its callers; the others keep resolving. Stuck threads
+    stay bounded by ``max_abandoned + per_host * max_hosts``. A name's gate is kept while it has abandoned lookups (so
+    its count is not reset). Names are normalised (``key``) before gating.
     """
 
-    def __init__(self, *, per_host: int = 2, max_hosts: int = 16, max_abandoned: int = 64) -> None:
-        if per_host < 1 or max_hosts < 1 or max_abandoned < 1:
-            raise ValueError("per_host, max_hosts and max_abandoned must be at least 1")
+    def __init__(self, *, per_host: int = 2, max_hosts: int = 16, max_abandoned: int = 64,
+                 max_abandoned_per_name: int | None = None) -> None:
+        per_name = per_host if max_abandoned_per_name is None else max_abandoned_per_name
+        if not all(type(v) is int for v in (per_host, max_hosts, max_abandoned, per_name)) or \
+                per_host < 1 or max_hosts < 1 or max_abandoned < 1 or per_name < 1:
+            raise ValueError("per_host, max_hosts, max_abandoned and max_abandoned_per_name must be ints >= 1")
         self.per_host, self.max_hosts, self.max_abandoned = per_host, max_hosts, max_abandoned
+        self.max_abandoned_per_name = per_name
         self.cond = threading.Condition(threading.Lock())
         self.abandoned_n = 0
         self._gates: dict[str, _NameGate] = {}
@@ -274,9 +288,9 @@ class HostGates:
         if gate is not None:
             return gate
         if len(self._gates) >= self.max_hosts:
-            for name in [n for n, g in self._gates.items() if g.held == 0]:
+            for name in [n for n, g in self._gates.items() if g.held == 0 and g.abandoned == 0]:
                 del self._gates[name]
-        if len(self._gates) >= self.max_hosts:
+        if sum(1 for g in self._gates.values() if g.held) >= self.max_hosts:
             return None
         gate = self._gates[key] = _NameGate(self, self.per_host)
         return gate
@@ -301,6 +315,8 @@ class HostGates:
                     raise httpcore.ConnectError("too many abandoned DNS lookups are still running")
                 gate = self._gate_locked(key)
                 if gate is not None:
+                    if gate.abandoned >= self.max_abandoned_per_name:
+                        raise httpcore.ConnectError("too many abandoned DNS lookups for this name are still running")
                     if gate.held >= gate.workers:
                         raise httpcore.ConnectError("every DNS worker is busy")
                     gate.held += 1
@@ -434,8 +450,9 @@ class _Decoder:
     """Decodes one content-coding layer, yielding at most DECODE_STEP bytes per piece.
 
     "deflate" is tried as a zlib stream first; if that fails before any output, the bytes seen so far (kept up to
-    ``_REPLAY_MAX``) are replayed as a raw deflate stream, so the choice does not depend on how the body was chunked
-    (red team on 758db69, p13: raw deflate sent one byte at a time).
+    ``_REPLAY_MAX``; a first chunk of any size) are replayed as a raw deflate stream, so the choice does not depend
+    on how the body was chunked (red team on 758db69, p13: raw deflate sent one byte at a time; round 4: a first
+    chunk over 64 KiB).
     """
 
     _REPLAY_MAX: Final = 64 * 1024
@@ -445,7 +462,7 @@ class _Decoder:
         self._raw_deflate = False
         self._started = False
         self._produced = False
-        self._seen = bytearray()
+        self._seen: bytearray | None = bytearray()       # every byte fed while undecided; None once over _REPLAY_MAX
         self._d = self._new() if coding else None
 
     def _new(self) -> Any:
@@ -455,21 +472,25 @@ class _Decoder:
 
     def _step(self, buf: bytes) -> bytes:
         undecided = self._coding == "deflate" and not self._raw_deflate and not self._produced
-        if undecided and len(self._seen) + len(buf) <= self._REPLAY_MAX:
-            self._seen += buf
         try:
             out = self._d.decompress(buf, DECODE_STEP)
         except zlib.error:
-            if undecided and len(self._seen) <= self._REPLAY_MAX and self._seen.endswith(buf):
-                self._raw_deflate = True                 # "deflate" sent as a raw stream (no zlib header)
+            first = self._seen is not None and not self._seen
+            if undecided and self._seen is not None and (first or len(self._seen) + len(buf) <= self._REPLAY_MAX):
+                # "deflate" sent as a raw stream (no zlib header): replay every byte fed so far. A FIRST chunk of any
+                # size replays: it is already in memory, nothing was kept for it (rt-gremlin, round 4); later chunks
+                # replay while the kept bytes plus the chunk fit ``_REPLAY_MAX``.
+                self._raw_deflate = True
                 self._d = self._new()
-                replay, self._seen = bytes(self._seen), bytearray()
+                replay, self._seen = bytes(self._seen) + buf, bytearray()
                 return self._step(replay)
             raise ResponseDecodeError("the compressed body does not decode") from None
         self._started = True
         if out:
             self._produced = True
             self._seen = bytearray()
+        elif undecided and self._seen is not None:
+            self._seen = self._seen + buf if len(self._seen) + len(buf) <= self._REPLAY_MAX else None
         return out
 
     def feed(self, data: bytes) -> Iterator[bytes]:
@@ -512,14 +533,32 @@ class BoundedResponse:
     content: bytes
 
 
-def _setup(deadline: float | Deadline, max_bytes: int, kwargs: dict[str, Any]) -> Deadline:
+def _default_wire(max_bytes: int) -> int:
+    return max_bytes + max_bytes // 512 + 4096
+
+
+MAX_WIRE_BYTES: Final = _default_wire(MAX_MAX_BYTES)
+
+
+def _setup(deadline: float | Deadline, max_bytes: int, max_wire_bytes: int | None,
+           kwargs: dict[str, Any]) -> tuple[Deadline, int]:
     if "timeout" in kwargs:
         raise TypeError("no per-request timeout; the overall deadline replaces it")
     if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_MAX_BYTES:
         raise ValueError(f"max_bytes must be an int in 1..{MAX_MAX_BYTES}")
+    wire = _default_wire(max_bytes) if max_wire_bytes is None else max_wire_bytes
+    if type(wire) is not int or not 1 <= wire <= MAX_WIRE_BYTES:
+        raise ValueError(f"max_wire_bytes must be an int in 1..{MAX_WIRE_BYTES}")
     d = deadline if isinstance(deadline, Deadline) else Deadline(deadline)
     d.check()
-    return d
+    return d, wire
+
+
+def _take_wire(seen: int, raw: bytes, max_wire_bytes: int) -> int:
+    seen += len(raw)
+    if seen > max_wire_bytes:
+        raise ResponseTooLarge(f"compressed response body exceeds {max_wire_bytes} bytes")
+    return seen
 
 
 def _deadline_transport(d: Deadline, resolver: ResolverFn | None) -> httpx.HTTPTransport:
@@ -541,18 +580,20 @@ def _take(body: bytearray, chunk: bytes, d: Deadline, max_bytes: int) -> None:
 
 def bounded_request(method: str, url: str, *, deadline: float | Deadline, max_bytes: int = DEFAULT_MAX_BYTES,
                     resolver: ResolverFn | None = None, transport: httpx.BaseTransport | None = None,
-                    **request_kwargs: Any) -> BoundedResponse:
+                    max_wire_bytes: int | None = None, **request_kwargs: Any) -> BoundedResponse:
     """Send one request and read the whole response within ``deadline`` (seconds, or a shared ``Deadline``).
 
     ``request_kwargs`` go to ``httpx.Client.build_request`` (content, json, headers, params, ...); ``timeout`` is
     refused. No redirects are followed and no proxy or environment settings are read. Raises ``DeadlineExceeded``
     (a ``TimeoutError``) when the deadline passes in any phase, ``ResponseTooLarge`` past ``max_bytes`` of decoded
-    body, ``ResponseRefused`` / ``ResponseDecodeError`` for a coding it will not or cannot decode; any other httpx
-    error (refused connection, unresolvable or refused host) propagates unchanged.
+    body or ``max_wire_bytes`` of raw (compressed) body, ``ResponseRefused`` / ``ResponseDecodeError`` for a coding
+    it will not or cannot decode; any other httpx error (refused connection, unresolvable or refused host) propagates
+    unchanged.
     """
-    d = _setup(deadline, max_bytes, request_kwargs)
+    d, max_wire = _setup(deadline, max_bytes, max_wire_bytes, request_kwargs)
     tr = transport if transport is not None else _deadline_transport(d, resolver)
     body = bytearray()
+    wire = 0
     try:
         # The transport is always explicit, so httpx applies no environment proxy (it reads them only when
         # transport is None); tests/test_guards_deadline.py::test_proxy_settings_in_the_environment_are_ignored.
@@ -570,6 +611,7 @@ def bounded_request(method: str, url: str, *, deadline: float | Deadline, max_by
                     decoder = _Decoder(_coding(response.headers))
                     for raw in response.iter_raw():
                         d.check()
+                        wire = _take_wire(wire, raw, max_wire)
                         for piece in decoder.feed(raw):
                             _take(body, piece, d, max_bytes)
                     decoder.finish()
@@ -581,10 +623,12 @@ def bounded_request(method: str, url: str, *, deadline: float | Deadline, max_by
 
 
 async def abounded_request(client: httpx.AsyncClient, method: str, url: str, *, deadline: float | Deadline,
-                           max_bytes: int = DEFAULT_MAX_BYTES, **request_kwargs: Any) -> BoundedResponse:
+                           max_bytes: int = DEFAULT_MAX_BYTES, max_wire_bytes: int | None = None,
+                           **request_kwargs: Any) -> BoundedResponse:
     """The async form: any ``AsyncClient``; the whole call is cancelled at the deadline."""
-    d = _setup(deadline, max_bytes, request_kwargs)
+    d, max_wire = _setup(deadline, max_bytes, max_wire_bytes, request_kwargs)
     body = bytearray()
+    wire = 0
     try:
         async with asyncio.timeout(d.remaining()):
             request = client.build_request(method, url, **_with_accept_encoding(request_kwargs))
@@ -597,6 +641,7 @@ async def abounded_request(client: httpx.AsyncClient, method: str, url: str, *, 
                     decoder = _Decoder(_coding(response.headers))
                     async for raw in response.aiter_raw():
                         d.check()
+                        wire = _take_wire(wire, raw, max_wire)
                         for piece in decoder.feed(raw):
                             _take(body, piece, d, max_bytes)
                     decoder.finish()

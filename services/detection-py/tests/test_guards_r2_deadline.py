@@ -261,6 +261,13 @@ def test_stalled_lookups_for_one_name_do_not_starve_other_names(fake_dns, monkey
     # Round 4 (red team on 2348e293, p210): the round-3 edit checked only 2 stalls, below the global abandoned cap,
     # so it could not fail. Restored: at least 64 stalls on ONE name (the global cap), then other names still resolve.
     monkeypatch.setattr(dl, "HOST_GATES", dl.HostGates())
+    long_stall = threading.Event()                          # the fixture's 3 s stall can end mid-churn on a busy box
+
+    def fake(host, port, *a, **k):
+        if host == "stall.example":
+            long_stall.wait(30)
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
     for _ in range(40):                                     # 80 callers, two at a time, each giving up at once
         stalls = [threading.Thread(target=_try, args=("http://stall.example/", 0.05)) for _ in range(2)]
         for s in stalls:
@@ -272,6 +279,7 @@ def test_stalled_lookups_for_one_name_do_not_starve_other_names(fake_dns, monkey
     victim = _try("http://victim.example/", 5.0)
     assert "does not resolve" in victim and "busy" not in victim and "abandoned" not in victim, victim
     assert dl.HOST_GATES.abandoned <= dl.HOST_GATES.per_host < dl.HOST_GATES.max_abandoned
+    long_stall.set()
 
 
 def test_host_gates_are_bounded_and_idle_gates_are_reused():

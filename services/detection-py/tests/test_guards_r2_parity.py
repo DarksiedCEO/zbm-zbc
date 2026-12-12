@@ -23,6 +23,11 @@ from zbm_guards.parity import (CHANNELS, MAIN_BASE, ParityFixtureError, ParityMi
                                assert_switch_off_parity, compare, load_baseline, record_baseline, run_scenario,
                                verify_baseline)
 
+# Round 4 (red team on 2348e293, R1): every baseline states its isolation. Hand-written test fixtures carry a
+# consistent landlock record (what a forger would write; verify is what tells them apart).
+_ISO = par._isolation_record("landlock", ["digest", "hook", "imports", "landlock", "seccomp"], 8, "deny-socket")
+
+
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
        "-c", "init.defaultBranch=main"]
 
@@ -110,7 +115,7 @@ def test_the_writer_is_not_public():
 def _fixture(tmp_path: Path, scenario, *, tree: str = "a" * 40, base: str = MAIN_BASE) -> Path:
     p = tmp_path / "fx.json"
     par._write_baseline(p, run_scenario(scenario, {}), base=base, tree=tree, scenario=par.scenario_name(scenario),
-                        scenario_sha256=par.scenario_source_sha256(scenario))
+                        scenario_sha256=par.scenario_source_sha256(scenario), isolation=_ISO)
     return p
 
 
@@ -321,7 +326,7 @@ def test_verify_refuses_a_forged_fixture(tmp_path):
     forged = ParityRecorder()
     forged.report_json({"out": "BRANCH-OUTPUT"})
     par._write_baseline(out, forged.capture(), base=doc["base"], tree=doc["tree"], scenario=doc["scenario"],
-                        scenario_sha256=doc["scenario_sha256"])
+                        scenario_sha256=doc["scenario_sha256"], isolation=_ISO)
     with pytest.raises(ParityFixtureError, match="not main's output"):
         verify_baseline(out, repo=repo, service_dir="services/svc", scenario="scn_plain:scenario",
                         scenario_dirs=[repo / "services/svc/tests"], switches=("RR_X",))
@@ -508,7 +513,7 @@ def test_the_private_writer_validates_its_binding(tmp_path, kw, match):
     rec = ParityRecorder()
     rec.report_md("x")
     with pytest.raises(ParityFixtureError, match=match):
-        par._write_baseline(tmp_path / "x.json", rec.capture(), **args)
+        par._write_baseline(tmp_path / "x.json", rec.capture(), **args, isolation=_ISO)
 
 
 def test_a_scenario_without_a_source_file_is_refused():

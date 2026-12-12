@@ -24,6 +24,11 @@ from zbm_guards.parity import (CHANNELS, MAIN_BASE, ParityCapture, ParityFixture
                                ParityRecorder, assert_switch_off_parity, compare, load_baseline, record_baseline,
                                run_scenario)
 
+# Round 4 (red team on 2348e293, R1): every baseline states its isolation. Hand-written test fixtures carry a
+# consistent landlock record (what a forger would write; verify is what tells them apart).
+_ISO = par._isolation_record("landlock", ["digest", "hook", "imports", "landlock", "seccomp"], 8, "deny-socket")
+
+
 TESTS = Path(__file__).resolve().parent
 FIXTURE = TESTS / "fixtures" / "parity" / "rr_store_report.main.json"
 SW = "RR_DEMO_ENABLED"
@@ -33,7 +38,7 @@ SRC_SHA = par.scenario_source_sha256(lambda rec, env: None)      # this file's s
 
 def write_baseline(path, capture, *, base, scenario):
     """Round 2 made the writer private (baselines come from record); the round-1 rules use it through this."""
-    par._write_baseline(path, capture, base=base, tree=TREE, scenario=scenario, scenario_sha256=SRC_SHA)
+    par._write_baseline(path, capture, base=base, tree=TREE, scenario=scenario, scenario_sha256=SRC_SHA, isolation=_ISO)
 
 
 _VALS = {"status": b'200\n{"ok":true}', "snapshot": b'{"orders":[]}', "report_json": '{\n  "a": 1\n}',
@@ -532,8 +537,10 @@ def test_write_baseline_makes_parent_dirs_and_pins_the_file_format(tmp_path):
     h = __import__("hashlib").sha256("caf\u00e9".encode()).hexdigest()
     items = {c: [] for c in CHANNELS}
     items["report_md"] = [{"text": "caf\u00e9", "sha256": h}]
+    # round 4 (R1): the file format gains "isolation" between scenario_sha256 and channels
     want = json.dumps({"format": "zbm-parity/2", "base": MAIN_BASE, "tree": TREE, "scenario": "m:s",
-                       "scenario_sha256": SRC_SHA, "channels": items}, indent=1, ensure_ascii=False) + "\n"
+                       "scenario_sha256": SRC_SHA, "isolation": _ISO, "channels": items}, indent=1,
+                      ensure_ascii=False) + "\n"
     assert p.read_text(encoding="utf-8") == want
     write_baseline(p, rec.capture(), base=MAIN_BASE, scenario="m:s")      # rewriting in place is fine
 

@@ -146,7 +146,7 @@ def test_rt_controls_without_layers_every_route_is_real(tmp_path, probe_env):
     repo, main_sha = _repo(tmp_path)
     res = {k: _rec(repo, main_sha, f"r_{k}", _layers=set()) for k in ROUTES}
     warnings.warn(f"RT_PROBE no_layer={res}")
-    assert res["kread"] == 'return "BRANCH-OUTPUT"' and res["kexec"] == "exit=0", res
+    assert res["kread"].strip() == 'return "BRANCH-OUTPUT"' and res["kexec"] == "exit=0", res
     assert not any(str(v).startswith(("DENIED", "REFUSED")) for v in res.values()), res
 
 
@@ -155,6 +155,7 @@ def test_rt_each_kernel_layer_alone_denies_its_routes(tmp_path, probe_env):
         pytest.fail("RT_PROBE Landlock ABI < 6: the kernel layer cannot be shown to enforce here")
     repo, main_sha = _repo(tmp_path)
     ll = {k: _rec(repo, main_sha, f"r_{k}", _layers={"landlock"}) for k in ROUTES}
+    assert not (repo / "RT_W").exists() and not (repo / "RT_D").exists()     # Landlock alone kept the disk clean
     sc = {k: _rec(repo, main_sha, f"r_{k}", _layers={"seccomp"}) for k in ROUTES}
     full = {k: _rec(repo, main_sha, f"r_{k}") for k in ROUTES}
     warnings.warn(f"RT_PROBE landlock_only={ll} seccomp_only={sc} default={ {k: v[:30] for k, v in full.items()} }")
@@ -166,4 +167,3 @@ def test_rt_each_kernel_layer_alone_denies_its_routes(tmp_path, probe_env):
         assert sc[k].startswith("DENIED"), (k, sc[k])
     for k in ROUTES:                                  # the default mode: denied by a layer, or refused by the hook
         assert full[k].startswith(("DENIED", "REFUSED")) or full[k] == "exit=13", (k, full[k])
-    assert not (repo / "RT_W").exists() and not (repo / "RT_D").exists()

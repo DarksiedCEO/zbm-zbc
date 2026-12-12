@@ -32,6 +32,11 @@ from zbm_guards import parity as par
 from zbm_guards.parity import (MAIN_BASE, MAIN_SERVICE_TREE, ParityFixtureError, assert_switch_off_parity,
                                record_baseline, run_scenario, scenario_name, scenario_source_sha256, verify_baseline)
 
+# Round 4 (red team on 2348e293, R1): every baseline states its isolation. Hand-written test fixtures carry a
+# consistent landlock record (what a forger would write; verify is what tells them apart).
+_ISO = par._isolation_record("landlock", ["digest", "hook", "imports", "landlock", "seccomp"], 8, "deny-socket")
+
+
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
        "-c", "init.defaultBranch=main"]
 GUARDS_SRC = str(Path(par.__file__).resolve().parents[1])
@@ -339,20 +344,6 @@ def test_without_the_kernel_layer_the_same_child_does_reach_the_branch(tmp_path)
     assert (tmp_path / "MK").is_dir()
 
 
-@pytest.mark.skipif(not par.namespace_available(), reason="mount namespaces are not available here")
-def test_the_mount_namespace_covers_the_branch_tree(tmp_path):
-    branch = tmp_path / "branch"
-    branch.mkdir()
-    (branch / "f.py").write_text("BRANCH")
-    code = (f"import sys, os\nsys.path.insert(0, {GUARDS_SRC!r})\nfrom zbm_guards.parity import _hide\n"
-            f"print(_hide([{str(branch)!r}]))\nprint(sorted(os.listdir({str(branch)!r})))\n")
-    r = subprocess.run([*par._unshare_argv(), sys.executable, "-I", "-c", code], capture_output=True, text=True,
-                       timeout=60)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.split("\n")[:2] == ["1", "[]"], r.stdout
-    assert (branch / "f.py").read_text() == "BRANCH"             # private namespace: the host still sees it
-
-
 def test_isolation_names_are_checked(world, tmp_path):
     repo, sha, _ = world
     with pytest.raises(ParityFixtureError, match="isolation"):
@@ -395,7 +386,7 @@ def test_p40_cases_a_to_c_are_differences_with_the_new_writer(tmp_path, scn):
     IMPL["v"] = "main"
     try:
         par._write_baseline(fx, run_scenario(scn, {}), base=MAIN_BASE, tree=MAIN_SERVICE_TREE,
-                            scenario=scenario_name(scn), scenario_sha256=scenario_source_sha256(scn))
+                            scenario=scenario_name(scn), scenario_sha256=scenario_source_sha256(scn), isolation=_ISO)
         IMPL["v"] = "branch"
         with pytest.raises((par.ParityMismatch, ParityFixtureError)):
             assert_switch_off_parity(scn, fx, switches=("RR_X",))
@@ -411,7 +402,7 @@ def test_p40_case_d_a_forged_baseline_is_refused_by_verify(world, tmp_path):
     forged = tmp_path / "forged.json"
     cap = par.ParityCapture({c: ((b'{"out":"BRANCH-OUTPUT"}',) if c == "report_json" else ()) for c in par.CHANNELS})
     par._write_baseline(forged, cap, base=doc["base"], tree=doc["tree"], scenario=doc["scenario"],
-                        scenario_sha256=doc["scenario_sha256"])
+                        scenario_sha256=doc["scenario_sha256"], isolation=_ISO)
     with pytest.raises(ParityFixtureError, match="not main's output"):
         verify_baseline(forged, repo=repo, service_dir="services/svc", scenario="scn_plain:scenario",
                         scenario_dirs=[repo / "services/svc/tests"], switches=("RR_X",))
@@ -546,9 +537,13 @@ def test_unknown_layers_are_refused(world, tmp_path):
 
 @needs_landlock
 def test_landlock_abi_1_is_enough(world, tmp_path, monkeypatch):
+    # Round 4 (red team on 2348e293, H2): below ABI 6 (no signal / abstract-socket scope) recording refuses unless
+    # allow_old_landlock=True; ABI 1 is still enough when that is passed.
     repo, sha, _ = world
     monkeypatch.setattr(par, "landlock_abi", lambda: 1)
-    _record(repo, sha, "scn_plain:scenario", tmp_path / "o.json", isolation="landlock")
+    with pytest.raises(ParityFixtureError, match="ABI 1"):
+        _record(repo, sha, "scn_plain:scenario", tmp_path / "o.json", isolation="landlock")
+    _record(repo, sha, "scn_plain:scenario", tmp_path / "o.json", isolation="landlock", allow_old_landlock=True)
 
 
 # ---- unit rules for the kernel-layer helpers -------------------------------------------------------------------
@@ -631,7 +626,7 @@ def test_landlock_grants_exactly_the_listed_rights(tmp_path):
         before = nfds()
         got = _landlock(read=["/nonexistent-first", {str(ro)!r}, *sorted({{sys.prefix, sys.base_prefix}})],
                         write=[{str(rw)!r}])
-        print("abi_ok", got == landlock_abi() and got >= 1)
+        print("abi_ok", got["landlock_abi"] == landlock_abi() and got["landlock_abi"] >= 1)
         print("fds_ok", nfds() == before)
         print("read", open({str(ro / "r.txt")!r}).read(), sorted(os.listdir({str(ro)!r})))
         def tryit(fn):
@@ -785,7 +780,7 @@ def test_landlock_rules_carry_the_exact_rights(tmp_path, monkeypatch):
     abi = par._landlock([str(tmp_path), str(tmp_path / "missing")], [str(tmp_path), str(f)])
     handled = par._ll_handled(3)
     file_bits = par._LL_EXECUTE | par._LL_WRITE_FILE | par._LL_READ_FILE | par._LL_TRUNCATE | par._LL_IOCTL_DEV
-    assert abi == 3
+    assert abi["landlock_abi"] == 3                               # round 4: _landlock reports the ABI and rights
     assert lib.rules == [(par._LL_READ_FILE | par._LL_READ_DIR, 12), (handled & ~par._LL_EXECUTE, 12),
                          (handled & ~par._LL_EXECUTE & file_bits, 12)]
     assert ("prctl", (38, 1, 0, 0, 0)) in lib.calls and lib.calls[-1] == par._LL_RESTRICT
@@ -800,36 +795,3 @@ def test_landlock_refuses_without_the_kernel_feature(monkeypatch):
     monkeypatch.setattr(par, "_libc", lambda: lib)
     with pytest.raises(OSError, match="create_ruleset"):        # ABI 1 is accepted (it reaches the create call)
         par._landlock([], [])
-
-
-def test_hide_mounts_an_empty_read_only_noexec_tmpfs(monkeypatch):
-    lib = _FakeLibc()
-    monkeypatch.setattr(par, "_libc", lambda: lib)
-    assert par._hide(["/a", "/b"]) == 2
-    assert lib.mounts == [(b"tmpfs", b"/a", b"tmpfs", 15, b"size=4k,mode=0555"),
-                          (b"tmpfs", b"/b", b"tmpfs", 15, b"size=4k,mode=0555")]
-    lib2 = _FakeLibc(mount_rc=-1)
-    monkeypatch.setattr(par, "_libc", lambda: lib2)
-    assert par._hide(["/a"]) == 0                                # a refused mount is counted as not covered
-
-
-def test_unshare_argv_maps_a_user_namespace_only_when_not_root(monkeypatch):
-    monkeypatch.setattr(par.os, "geteuid", lambda: 0)
-    assert par._unshare_argv() == ["unshare", "--mount", "--propagation", "private", "--"]
-    monkeypatch.setattr(par.os, "geteuid", lambda: 1000)
-    assert par._unshare_argv() == ["unshare", "--mount", "--propagation", "private", "--user", "--map-root-user",
-                                   "--"]
-
-
-def test_namespace_probe_is_false_without_unshare_and_cached(monkeypatch):
-    monkeypatch.setattr(par, "_NS_CACHE", {})
-    monkeypatch.setattr(par.shutil, "which", lambda name: None)
-    assert par.namespace_available() is False
-    monkeypatch.setattr(par.shutil, "which", lambda name: "/usr/bin/unshare")
-    assert par.namespace_available() is False                     # cached
-    monkeypatch.setattr(par, "_NS_CACHE", {})
-
-    def boom(*a, **k):
-        raise OSError("no unshare")
-    monkeypatch.setattr(par.subprocess, "run", boom)
-    assert par.namespace_available() is False
